@@ -3,14 +3,15 @@
 //!
 //! COMPAT(0.8.1): Goes with 0.8.1, when every computer on a beta has 0.8.0.
 
-use std::{io, path::{Path, PathBuf}};
+use std::{fs, io, path::{Path, PathBuf}};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use super::{Alert, Sent, from_files::{letters, names, parsed, text, written}};
+use crate::files;
+use super::{Alert, Contents, Sent, from_files::{letters, names, parsed, text, written}};
 
 /// The last delivery of a wake-up, by its letters (`.occurrences`).
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 struct Completion {
     name: String,
     next: Option<String>,
@@ -24,18 +25,31 @@ fn completion(folder: &Path, key: &str) -> io::Result<Option<Completion>> {
     Ok(text(&folder.join(".occurrences").join(key))?.and_then(|text| serde_json::from_str(&text).ok()))
 }
 
-/// Where a folder's wake-ups and watches may be, those in use first.
+/// Where a folder's wake-ups and watches may be, those in use first. (A sandbox wrote the others:
+/// one that's a link is no place of theirs.)
 pub(super) fn roots(folder: &Path) -> Vec<PathBuf> {
-    ["", ".took", ".taking", "inbox"].iter().map(|name| folder.join(name)).collect()
+    let stages = [".took", ".taking", "inbox"].iter().map(|name| folder.join(name))
+        .filter(|stage| fs::symlink_metadata(stage).is_ok_and(|stage| stage.is_dir()));
+    std::iter::once(folder.to_owned()).chain(stages).collect()
 }
 
-pub(super) fn cancelled(folder: &Path, key: &str) -> io::Result<bool> {
+/// Whether a sandbox's file is one: no link to another's, and not too large for a note.
+pub(super) fn plain(file: &Path) -> bool {
+    let Ok(found) = fs::symlink_metadata(file) else { return false };
+    #[cfg(unix)]
+    let one = std::os::unix::fs::MetadataExt::nlink(&found) == 1;
+    #[cfg(not(unix))]
+    let one = true;
+    found.is_file() && found.len() <= 65_536 && one
+}
+
+pub(super) fn cancelled(folder: &Path, key: &str) -> bool {
     for place in [".cancelled", "inbox/cancel", ".took/cancel", ".taking/cancel"] {
-        if folder.join(place).join(key).try_exists()? {
-            return Ok(true);
+        if fs::symlink_metadata(folder.join(place).join(key)).is_ok() {
+            return true;
         }
     }
-    Ok(false)
+    false
 }
 
 /// The name a wake-up's file should have: its next one where the file is still of a time that went,
@@ -66,14 +80,63 @@ pub(super) fn sent(folder: &Path, session: &str) -> io::Result<Vec<Sent>> {
     Ok(all)
 }
 
+#[derive(Deserialize, Serialize)]
+struct Pending {
+    next: i64,
+    #[serde(flatten)]
+    alert: Alert,
+}
+
 /// A watch's change on its way, and when its check runs after it.
 pub(super) fn alert(watch: &Path) -> io::Result<Option<(Alert, i64)>> {
-    #[derive(Deserialize)]
-    struct Pending {
-        next: i64,
-        #[serde(flatten)]
-        alert: Alert,
-    }
     let pending = text(&watch.join("pending-v1.json"))?.and_then(|text| serde_json::from_str::<Pending>(&text).ok());
     Ok(pending.map(|pending| (pending.alert, pending.next)))
+}
+
+/// The same as `Contents::save`, as a beta reads it: for a move to a computer that has one.
+pub(super) fn write(folder: &Path, all: &Contents) -> io::Result<()> {
+    let put = |path: PathBuf, text: &str| {
+        files::create_private_dirs(files::parent(&path)?)?;
+        files::write_atomic(&path, text.as_bytes())
+    };
+    if let Some(session) = &all.place.session {
+        put(folder.join("directory"), &all.place.directory)?;
+        put(folder.join("session"), session)?;
+    }
+    if let Some(hold) = &all.place.hold {
+        put(folder.join("paused"), hold)?;
+    }
+    for wake in &all.wakes {
+        put(folder.join("wakes").join(&wake.name), &wake.note)?;
+        for (part, name, text) in [("summaries", &wake.letters, &wake.summary), (".delivering", &wake.name, &wake.sending)] {
+            if let Some(text) = text {
+                put(folder.join(part).join(name), text)?;
+            }
+        }
+    }
+    for sent in &all.sent {
+        let next = all.wakes.iter().find(|wake| wake.letters == sent.letters).map(|wake| wake.name.clone());
+        let kept = Completion {
+            name: sent.name.clone(), next, delivery: Some(sent.delivery.clone()), delivery_session: Some(sent.session.clone()), made: Some(sent.made),
+        };
+        put(folder.join(".occurrences").join(&sent.letters), &serde_json::to_string(&kept)?)?;
+    }
+    for watch in &all.watches {
+        let (at, reading) = (folder.join("watches").join(&watch.letters), &watch.reading);
+        let number = |number: i64| Some(number.to_string());
+        for (field, text) in [
+            ("every", Some(watch.every.clone())), ("check", Some(watch.check.clone())), ("note", Some(watch.note.clone())),
+            ("summary", watch.summary.clone()), ("next", number(watch.next)), ("last", reading.last.clone()),
+            ("previous", reading.previous.clone()), ("streak", number(reading.streak)), ("seen", reading.seen.and_then(number)),
+            ("paused", reading.paused.clone()),
+        ] {
+            if let Some(text) = text {
+                put(at.join(field), &text)?;
+            }
+        }
+        if let Some(alert) = &reading.alert {
+            put(at.join("pending-v1.json"), &serde_json::to_string(&Pending { next: watch.next, alert: alert.clone() })?)?;
+        }
+    }
+    Ok(())
 }

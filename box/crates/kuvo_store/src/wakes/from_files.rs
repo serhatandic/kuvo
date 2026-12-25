@@ -9,26 +9,31 @@
 
 use std::{collections::BTreeSet, fs, io, path::Path, time::UNIX_EPOCH};
 
-use super::{Alert, Contents, Database, Place, Reading, Wake, Watch, from_betas};
+use super::{Alert, CARRIED, Contents, Database, Place, Reading, Wake, Watch, from_betas};
 use crate::{at_computer::BACK, files, sqlite};
 use kuvo_protocol::display_words::WHEN_BACK;
 
-/// `state`'s record of the files: `TRIED` while they're the ones that count, `TAKEN` once they aren't.
+/// `state`'s record of the files: `TRIED` while they're the ones that count, `TAKEN` once they
+/// aren't, `AWAY` once they're in the trash too.
 const FILES: &str = "files";
 const TRIED: &str = "tried";
 const TAKEN: &str = "taken";
+const AWAY: &str = "away";
 /// How long what's in the trash stays there.
 pub const TRASH: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
 /// A bot's folder has other things too.
 const OF_A_BOT: [&str; 11] =
     ["wakes", "watches", "summaries", "paused", ".retry", ".cancelled", ".occurrences", ".delivering", "inbox", ".taking", ".took"];
 
-/// Takes in the files of the home at `home`, all of them or none, unless they were before.
-/// `trial`: this version may still be gone back from, and the files count until `settle`.
-pub fn take_in(home: &Path, trial: bool, now_ms: i64) -> Result<(), sqlite::Error> {
-    let database = Database::of(home);
-    if database.read(|tables| tables.state(FILES))?.as_deref() == Some(TAKEN) {
-        return Ok(put_away(home, now_ms)?);
+/// The files were taken in, by this process: they may be put away.
+#[must_use]
+pub struct TakenIn(());
+
+/// Takes in the files of the home at `home`, all of them or none, unless they were before. They
+/// count until `settle`.
+pub fn take_in(home: &Path, now_ms: i64) -> Result<TakenIn, sqlite::Error> {
+    if !tried(home)? {
+        return Ok(TakenIn(()));
     }
     let mut found = Vec::new();
     for (root, bot) in [("bots", true), ("wakes", false)] {
@@ -36,7 +41,7 @@ pub fn take_in(home: &Path, trial: bool, now_ms: i64) -> Result<(), sqlite::Erro
             found.extend(read(&home.join(root).join(&id), &id, bot)?);
         }
     }
-    database.write(|tables| {
+    Database::of(home).write(|tables| {
         for place in tables.places()? {
             tables.remove_place(&place.id)?;
         }
@@ -44,21 +49,70 @@ pub fn take_in(home: &Path, trial: bool, now_ms: i64) -> Result<(), sqlite::Erro
         tables.forget_sent(now_ms - TRASH.as_millis() as i64)?;
         tables.put_state(FILES, TRIED)
     })?;
-    if trial { Ok(()) } else { settle(home, now_ms) }
+    Ok(TakenIn(()))
 }
 
 /// This version stays: from now on only the database counts.
-pub fn settle(home: &Path, now_ms: i64) -> Result<(), sqlite::Error> {
+pub fn settle(home: &Path, now_ms: i64, _: &TakenIn) -> Result<(), sqlite::Error> {
     let database = Database::of(home);
-    if database.read(|tables| tables.state(FILES))?.as_deref() == Some(TRIED) {
-        database.write(|tables| tables.put_state(FILES, TAKEN))?;
+    let state = database.read(|tables| tables.state(FILES))?;
+    if state.as_deref() == Some(AWAY) {
+        return Ok(());
     }
-    Ok(put_away(home, now_ms)?)
+    database.write(|tables| tables.put_state(FILES, TAKEN))?;
+    // (What can't go to the trash now goes at the next start.)
+    match put_away(home, now_ms) {
+        Ok(()) => database.write(|tables| tables.put_state(FILES, AWAY)),
+        Err(error) => {
+            eprintln!("The older files of the wake-ups couldn't go to the trash yet: {error}");
+            Ok(())
+        }
+    }
 }
 
 /// Whether the files may still be the ones that count.
 pub fn tried(home: &Path) -> Result<bool, sqlite::Error> {
-    Ok(Database::of(home).read(|tables| tables.state(FILES))?.as_deref() != Some(TAKEN))
+    Ok(!matches!(Database::of(home).read(|tables| tables.state(FILES))?.as_deref(), Some(TAKEN | AWAY)))
+}
+
+/// What bots' folders brought with them (`Contents::carried`): one just made, or put back from the
+/// trash. `leaves`: a bot whose folder isn't looked at now. Whether there was any.
+pub fn take_carried(home: &Path, leaves: impl Fn(&str) -> bool) -> Result<bool, sqlite::Error> {
+    let database = Database::of(home);
+    if database.read(|tables| tables.state(FILES))?.as_deref() != Some(AWAY) {
+        return Ok(false);
+    }
+    let mut any = false;
+    for id in listed(&home.join("bots"))? {
+        let folder = home.join("bots").join(&id);
+        if ![CARRIED].iter().chain(&OF_A_BOT).any(|part| fs::symlink_metadata(folder.join(part)).is_ok()) || leaves(&id) {
+            continue;
+        }
+        match database.read(|tables| tables.place(&id))? {
+            Some(place) if place.moving() => continue,
+            // (Left by a move that was given up as Kuvo ended.)
+            Some(_) => {}
+            None => {
+                if let Some(all) = Contents::carried(&folder, &id)? {
+                    database.write(|tables| tables.put_all(&all))?;
+                }
+            }
+        }
+        Contents::leave(&folder)?;
+        any = true;
+    }
+    Ok(any)
+}
+
+pub(super) fn remove(folder: &Path) -> io::Result<()> {
+    OF_A_BOT.iter().try_for_each(|part| {
+        let part = folder.join(part);
+        match kind(&part)? {
+            Some(kind) if kind.is_dir() => files::remove_tree_synced(&part),
+            Some(_) => files::remove_file_synced(&part),
+            None => Ok(()),
+        }
+    })
 }
 
 fn put_away(home: &Path, now_ms: i64) -> io::Result<()> {
@@ -81,14 +135,34 @@ fn put_away(home: &Path, now_ms: i64) -> io::Result<()> {
     Ok(())
 }
 
+/// What's at `path`, links followed; none where nothing is.
+fn kind(path: &Path) -> io::Result<Option<fs::FileType>> {
+    present(fs::metadata(path)).map(|found| found.map(|found| found.file_type()))
+}
+
+/// (A path through what isn't a folder leads to nothing either.)
+fn present<T>(found: io::Result<T>) -> io::Result<Option<T>> {
+    match found {
+        Ok(found) => Ok(Some(found)),
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// The folders of a folder, dot-files left out, sorted.
 fn listed(folder: &Path) -> io::Result<Vec<String>> {
-    Ok(names(folder)?.into_iter().filter(|name| folder.join(name).is_dir()).collect())
+    let mut folders = Vec::new();
+    for name in names(folder)? {
+        if kind(&folder.join(&name))?.is_some_and(|kind| kind.is_dir()) {
+            folders.push(name);
+        }
+    }
+    Ok(folders)
 }
 
 /// A folder's entries, dot-files left out, sorted; none where there's no such folder.
 pub(super) fn names(folder: &Path) -> io::Result<Vec<String>> {
-    if !fs::symlink_metadata(folder).is_ok_and(|entry| entry.is_dir()) {
+    if !kind(folder)?.is_some_and(|kind| kind.is_dir()) {
         return Ok(Vec::new());
     }
     let mut names: Vec<_> = files::list_checked(folder)?
@@ -99,11 +173,11 @@ pub(super) fn names(folder: &Path) -> io::Result<Vec<String>> {
 
 /// A file's text without the line ends at its end; none for one that isn't there or is empty.
 pub(super) fn text(file: &Path) -> io::Result<Option<String>> {
-    if fs::symlink_metadata(file).is_ok_and(|entry| !entry.is_file()) {
+    if !kind(file)?.is_some_and(|kind| kind.is_file()) {
         return Ok(None);
     }
-    let text = files::read(file)?.map(|bytes| String::from_utf8_lossy(&bytes).trim_end_matches(['\n', '\r']).to_owned());
-    Ok(text.filter(|text| !text.is_empty()))
+    let text = fs::read(file).map(|bytes| String::from_utf8_lossy(&bytes).trim_end_matches(['\n', '\r']).to_owned())?;
+    Ok(Some(text).filter(|text| !text.is_empty()))
 }
 
 pub(super) fn written(file: &Path) -> i64 {
@@ -148,7 +222,8 @@ pub fn read(folder: &Path, id: &str, bot: bool) -> io::Result<Option<Contents>> 
         for name in names(&root.join("wakes"))? {
             let file = root.join("wakes").join(&name);
             let Some((_, key, _)) = parsed(&name) else { continue };
-            if !file.is_file() || letters(key) && (known.contains(key) || from_betas::cancelled(folder, key)?) {
+            let stage = root != folder;
+            if !kind(&file)?.is_some_and(|kind| kind.is_file()) || stage && !from_betas::plain(&file) || letters(key) && (known.contains(key) || from_betas::cancelled(folder, key)) {
                 continue;
             }
             // (One without letters of its own gets some. It keeps its name, by which it's delivered.)
@@ -159,7 +234,7 @@ pub fn read(folder: &Path, id: &str, bot: bool) -> io::Result<Option<Contents>> 
                 due: (repeat != Some(BACK) || due != WHEN_BACK).then_some(due),
                 repeat: repeat.map(str::to_owned),
                 note: text(&file)?.unwrap_or_default(),
-                summary: text(&root.join("summaries").join(&key))?,
+                summary: if stage && !from_betas::plain(&root.join("summaries").join(&key)) { None } else { text(&root.join("summaries").join(&key))? },
                 made: written(&file),
                 sending: text(&folder.join(".delivering").join(&name))?,
                 letters: key.clone(),
@@ -167,8 +242,8 @@ pub fn read(folder: &Path, id: &str, bot: bool) -> io::Result<Option<Contents>> 
             });
             known.insert(key);
         }
-        for key in names(&root.join("watches"))? {
-            if !letters(&key) || known.contains(&key) || from_betas::cancelled(folder, &key)? {
+        for key in listed(&root.join("watches"))? {
+            if !letters(&key) || known.contains(&key) || from_betas::cancelled(folder, &key) {
                 continue;
             }
             if let Some(watch) = watch(&root.join("watches").join(&key), &key)? {
@@ -188,21 +263,24 @@ fn watch(folder: &Path, key: &str) -> io::Result<Option<Watch>> {
     let field = |name: &str| text(&folder.join(name));
     let number = |name: &str| Ok::<_, io::Error>(field(name)?.and_then(|text| text.trim().parse::<i64>().ok()));
     let (Some(every), Some(check)) = (field("every")?, field("check")?) else { return Ok(None) };
-    let mut next = number("next")?.unwrap_or_default();
-    let alert = match from_betas::alert(folder)? {
-        Some((alert, after)) => {
+    let (mut next, mut seen) = (number("next")?.unwrap_or_default(), number("seen")?);
+    let alert = match (from_betas::alert(folder)?, field("pending")?, field("message")?) {
+        (Some((alert, after)), ..) => {
             next = after;
             Some(alert)
         }
-        // (Both or neither: with one of them the check just runs again.)
-        None => field("pending")?.zip(field("message")?).map(|(sum, message)| Alert {
-            id: format!("legacy-{next}"), sum, message, observation: None, sending: None,
-        }),
+        (None, Some(sum), Some(message)) => Some(Alert { id: format!("legacy-{next}"), sum, message, observation: None, sending: None }),
+        (None, None, None) => None,
+        // (Half written: its check runs again at once.)
+        _ => {
+            (next, seen) = (0, None);
+            None
+        }
     };
     Ok(Some(Watch {
         letters: key.to_owned(), every: every.trim().to_owned(), check, note: field("note")?.unwrap_or_default(), summary: field("summary")?, next,
         reading: Reading {
-            last: field("last")?, previous: field("previous")?, streak: number("streak")?.unwrap_or_default(), seen: number("seen")?,
+            last: field("last")?, previous: field("previous")?, streak: number("streak")?.unwrap_or_default(), seen,
             paused: field("paused")?, alert,
         },
     }))

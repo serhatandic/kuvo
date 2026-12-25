@@ -5,16 +5,19 @@
 //! name goes into a conversation once, however often it's sent. So a wake-up is marked as being
 //! sent, delivered, and only then settled: cut off in between, it's delivered again by its name.
 
-use crate::sqlite;
+use crate::{files, format::ObjectFormat, sqlite};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::{io, path::Path};
 
 mod from_betas;
 pub mod from_files;
 
 pub const FILE: &str = "wakes/wakes.db";
 pub const FAMILY: &str = "Wake-ups and watches";
+/// The most wake-ups one keeps waiting, and the most watches.
+pub const WAKE_LIMIT: usize = 50;
+pub const WATCH_LIMIT: usize = 20;
 
 const STEPS: &[sqlite::Step] = &[|db| {
     db.execute_batch(
@@ -39,7 +42,8 @@ const STEPS: &[sqlite::Step] = &[|db| {
 }];
 
 /// Whose they are: a bot (its ID; its conversation is in its own folder), or a conversation.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Place {
     pub id: String,
     /// None for a bot.
@@ -52,7 +56,14 @@ pub struct Place {
     pub retry: Option<(i64, i64)>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl Place {
+    /// On its way to another computer: nothing goes, and nothing changes here until it's there.
+    pub fn moving(&self) -> bool {
+        self.hold.as_deref().is_some_and(|hold| hold == "moving" || hold.starts_with("moving:"))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Wake {
     /// They name it for good; one that comes back keeps them.
     pub letters: String,
@@ -69,7 +80,7 @@ pub struct Wake {
     pub sending: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct Watch {
     pub letters: String,
     pub every: String,
@@ -124,7 +135,7 @@ pub struct Observation {
 }
 
 /// The last delivery of a wake-up.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Sent {
     pub letters: String,
     pub name: String,
@@ -137,12 +148,48 @@ pub struct Sent {
 }
 
 /// All of one place's, as it's taken in and moved.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default)]
 pub struct Contents {
     pub place: Place,
     pub wakes: Vec<Wake>,
     pub watches: Vec<Watch>,
     pub sent: Vec<Sent>,
+}
+
+/// All of one place's in a folder that goes elsewhere or came from there: a bot's as it's made,
+/// moved or deleted, a conversation's as it's moved or ended.
+pub const CARRIED: &str = "wakes.json";
+const CARRIED_FORMAT: ObjectFormat = ObjectFormat::additive("Wake-ups carried in a folder");
+
+impl Contents {
+    pub fn save(&self, folder: &Path) -> io::Result<()> {
+        let serde_json::Value::Object(fields) = serde_json::to_value(self)? else { unreachable!("a struct") };
+        files::create_private_dirs(folder)?;
+        files::write_atomic_through(&folder.join(CARRIED), &serde_json::to_vec(&CARRIED_FORMAT.encode(fields))?, folder)
+    }
+
+    /// As `save`, with the older files a beta reads beside it.
+    pub fn save_for_betas(&self, folder: &Path) -> io::Result<()> {
+        self.save(folder)?;
+        from_betas::write(folder, self)
+    }
+
+    /// What `folder` brings for `id`; none where it brings none.
+    pub fn carried(folder: &Path, id: &str) -> io::Result<Option<Self>> {
+        let Some(kept) = CARRIED_FORMAT.read(&folder.join(CARRIED)).map_err(io::Error::other)? else {
+            return from_files::read(folder, id, !id.starts_with("ses_"));
+        };
+        let mut all: Self = serde_json::from_value(kept.fields.into())?;
+        all.place.id = id.to_owned();
+        Ok(Some(all))
+    }
+
+    /// It's kept elsewhere: `folder` no longer brings any.
+    pub fn leave(folder: &Path) -> io::Result<()> {
+        files::remove_file_synced(&folder.join(CARRIED))?;
+        from_files::remove(folder)
+    }
 }
 
 pub struct Wakes;
@@ -241,6 +288,19 @@ impl Tables<'_> {
         Ok(Some(Contents { place, wakes: self.wakes(id)?, watches: self.watches(id)?, sent: self.sent(id)? }))
     }
 
+    /// The conversation `id`, archived or brought back: what it has waits while it's archived. A
+    /// hold of the person's own stays; a move's becomes archiving's.
+    pub fn hold_archived(&self, id: &str, archived: bool) -> Kept<()> {
+        let Some(mut place) = self.place(id)? else { return Ok(()) };
+        let hold = place.hold.as_deref();
+        place.hold = match archived {
+            true if matches!(hold, None | Some("moving")) => Some("archived".into()),
+            false if matches!(hold, Some("archived" | "")) => None,
+            _ => return Ok(()),
+        };
+        self.put_place(&place)
+    }
+
     /// Everything of `id`'s goes.
     pub fn remove_place(&self, id: &str) -> Kept<()> {
         for table in ["place WHERE id", "wake WHERE place", "watch WHERE place", "sent WHERE place"] {
@@ -304,6 +364,11 @@ impl Tables<'_> {
     /// Whether it was there.
     pub fn remove_watch(&self, place: &str, letters: &str) -> Kept<bool> {
         Ok(self.0.prepare_cached("DELETE FROM watch WHERE place = ?1 AND letters = ?2")?.execute([place, letters])? > 0)
+    }
+
+    /// Whether `letters` name something of `place`'s, or did lately.
+    pub fn named(&self, place: &str, letters: &str) -> Kept<bool> {
+        Ok(self.wake(place, letters)?.is_some() || self.watch(place, letters)?.is_some() || self.last_sent(place, letters)?.is_some())
     }
 
     pub fn sent(&self, place: &str) -> Kept<Vec<Sent>> {
