@@ -47,7 +47,13 @@ Use the owner's Terminal with the login Keychain unlocked. Finish what's new fir
 scripts/release.sh ship 0.8.0-beta.101
 ```
 
-When the plan shows the right version, commit, files and channel, type `0.8.0-beta.101` and press Return. For stable use `0.8.0` both times. Ship checks public main for the same tree, then the local commit ID if main has moved. If public history was rewritten and main has since advanced, append `--target <full-public-commit-SHA>` to the command. The target must have the build's exact tree. The binaries keep the local commit stamp. The script never pushes the checkout.
+For a stable release the command has to say so in words:
+
+```sh
+scripts/release.sh ship 0.8.0 --stable
+```
+
+It asks nothing on the way. It checks by itself what's about to go out, prints that plan and goes on, or stops with the reason and changes nothing ([what it checks](#what-publishing-checks)). Ship checks public main for the same tree, then the local commit ID if main has moved. If public history was rewritten and main has since advanced, append `--target <full-public-commit-SHA>` to the command. The target must have the build's exact tree. The binaries keep the local commit stamp. The script never pushes the checkout.
 
 Leave Terminal open. This can take hours. To resume, run the same command from the same checkout with the same settings. `scripts/release.sh status <version>` shows completed stages. Logs and outputs live under `~/.kuvo-code-build/releases/<version>/`, including `signed/sign-box.log`, `signed/sign-apps.log` and the staged inventory in `release/files.txt`. Preserve this folder, even after an interrupted upload. Never reuse a published version.
 
@@ -83,10 +89,30 @@ Preflight runs `xcrun notarytool history` with the same `--key`, `--key-id` and 
 2. Builds and checks six native programs and the Mac app. Signs Windows program copies on the PC when configured, before packing. Signs and notarizes the Mac programs and Helper, then signs the bridge record and the list of packs every installer must carry. The legacy archive stays outside the Mac app.
 3. Builds Windows x64 and ARM64 installers and Linux x64 and ARM64 archives on the PC and Mini. Signs Windows apps and launchers before packing and each setup afterwards when configured. Creates `install.sh` and `install.ps1`, exercises the x64 Linux archive and self-tests in an isolated WSL home, and tests `install.ps1` in Windows PowerShell 5.1 with a stand-in server and setup.
 4. Signs, notarizes and staples the Mac app and disk image. Signs the Sparkle feed and a final list naming the five app archives. The installers embed the first list and the app archives depend on those bytes. A single list containing their own hashes would be circular. Both signing stages run automatically. `sign-desktop-app.sh` also signs the small copy of Kuvo Helper in `Kuvo.app/Contents/Library`, and `check-desktop-app.sh` fails the release unless that copy is build 1000, for Apple silicon, and has the packed Helper's bundle ID, designated requirement and entitlements ([Mac permissions](architecture/mac-permissions.md)). It's notarized and stapled as part of the app, with no step of its own.
-5. Writes the published `install.sh` (which also names the signed Mac app) and `install.ps1`, assembles and verifies each file, opens the disk image, checks the setup payloads, verifies the public commit and existing tag, then prints the same plan as a publish dry run. Only the typed version authorizes changes. The publisher signs the release time once, checks each upload by downloading it, publishes the complete draft as a prerelease or stable Latest, refreshes the beta channel with `install.ps1` and `install.sh` last, and checks the public links. A retry rechecks the plan and reuses verified uploads. If only the final link check failed, the retry repeats that read-only step without another confirmation. A channel file may be unavailable briefly if interrupted during replacement. A release staged before `install.ps1` existed is finished from the checkout that built it: this one stops with “No install.ps1” before it changes anything.
+5. Writes the published `install.sh` (which also names the signed Mac app) and `install.ps1`, assembles and verifies each file, opens the disk image, checks the setup payloads, verifies the public commit and existing tag, then prints the same plan as a publish dry run and goes on. The publisher signs the release time once, checks each upload by GitHub's own record of it, publishes the complete draft as a prerelease or stable Latest, refreshes the beta channel with `install.ps1` and `install.sh` last, and only then looks whether people get it all. A retry rechecks the plan and reuses what's in place. A channel file may be unavailable briefly if interrupted during replacement. A release staged before `install.ps1` existed is finished from the checkout that built it: this one stops with “No install.ps1” before it changes anything.
 6. After **0.8.0** the lead commits the generated `release-gateway.json` as `scripts/release-gateway.json` before the next release (see below). Check that online computers confirm the update. Keep a disposable Windows machine for full install, launch, repair, update and uninstall tests. Website changes require separate approval.
 
-**Recovery and rehearsal.** The individual `build`, `sign`, `publish` (including `--dry-run` and `--target`), `status` and `check` commands remain available. Standalone build still waits for the owner's signatures. `scripts/release.sh check <version>` repeats public verification. For isolated testing on the Mini run `scripts/heavy.sh mac-build python3 -m unittest scripts.test_release_ship`. It uses tiny compiler fixtures, a local PC substitute, ad hoc Mac signatures, test keys and a loopback GitHub stand-in. For a full compiler rehearsal use `scripts/release.sh test-keys <folder> http://127.0.0.1:<port>`, then `scripts/release.sh ship <version> --test <folder> --trial <directory-with-stand-in-gh>` with the local server running. Test releases stay in `~/.kuvo-code-build/test-releases/`. Test keys cannot publish to GitHub.
+### What publishing checks
+
+Before anything is public it stops, with the reason, unless all of this holds:
+
+- The files, the checkout and the tag are one commit. The tag may be on another public commit only if its source is exactly the same (`--target`, or public main). A checkout that changed only the release scripts since may go on.
+- A beta goes out as a pre-release on the beta channel, and GitHub's Latest can be read and isn't that beta. Before 0.8.0, Latest has to be v0.7.2.
+- A stable release has `--stable` in its command, and a beta doesn't.
+- The beta channel has nothing newer.
+
+Once the version's own tag is public, GitHub has to say the same: published, a pre-release or not, at that commit, with Latest where the plan has it. Otherwise it stops there and the beta channel stays as it was.
+
+Two questions are kept apart:
+
+1. **Is the right file in place?** GitHub's own record answers at once, with the file's name, id and SHA-256. That decides whether the next step is taken. Another file there stops it.
+2. **Do people get it yet?** GitHub's cache can give an older file at a public address for a while. So this is asked once, at the very end, for every file on the version's tag, on the beta tag and at `latest/download/` together, when nothing is left to change. The command names each address that's behind and why, and looks again every minute until all are through. Then `check` reads the release as a computer does.
+
+You can close Terminal while it looks: everything is published by then, and the same command only looks again. It also stops looking when a later release has taken the place of this one, and it doesn't keep that one from being published.
+
+A run cut off at any point, also between two changes on GitHub, goes on with the same command. It takes what GitHub has as it is and does nothing twice.
+
+**Recovery and rehearsal.** The individual `build`, `sign`, `publish` (including `--dry-run` and `--target`), `status` and `check` commands remain available. Standalone build still waits for the owner's signatures. `scripts/release.sh check <version>` repeats public verification. For isolated testing on the Mini run `scripts/heavy.sh mac-build python3 -m unittest discover -s scripts -p test_release_ship.py`. It cuts a publication off after each change, keeps every public address behind, and has each check fail once. It uses tiny compiler fixtures, a local PC substitute, ad hoc Mac signatures, test keys and a loopback GitHub stand-in. For a full compiler rehearsal use `scripts/release.sh test-keys <folder> http://127.0.0.1:<port>`, then `scripts/release.sh ship <version> --test <folder> --trial <directory-with-stand-in-gh>` (`--stable` too for a stable version) with the local server running. Test releases stay in `~/.kuvo-code-build/test-releases/`. Test keys cannot publish to GitHub.
 
 ## Two feeds
 
