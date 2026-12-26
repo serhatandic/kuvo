@@ -454,7 +454,7 @@ for (const legacy of [true, false]) test(legacy
   const older = process.env[variable];
   if (process.platform === "win32" || !older) return t.skip(`Supply the released Unix Rust executable in ${variable}.`);
   const { main, member } = await pairedUpdateComputers(t);
-  const version = "0.8.0", previous = legacy ? "0.8.0-beta.60" : "0.8.0-beta.63", engine = "2.2.6";
+  const version = "0.8.0", previous = legacy ? "0.8.0-beta.60" : "0.8.0-beta.103", engine = "2.2.6";
   const initial = `versions/${previous}-000000000000/bin`;
   const native = fs.readFileSync(releaseProgram(binary));
   const source = path.join(main.env.HOME, "pack");
@@ -466,10 +466,13 @@ for (const legacy of [true, false]) test(legacy
   assert.equal(spawnSync("tar", ["cf", archive, "-C", source, "box.json", "bin"], { timeout: 90000 }).status, 0);
   const offer = await fixtureReleaseFeed(t, gzipSync(fs.readFileSync(archive), { level: 1 }));
   // The returning computer's own channel initially names nothing newer.
-  let feedAvailable = false, feedChecks = 0, firstMemberOfferDownloads;
+  let feedAvailable = false, feedChecks = 0, firstMemberOfferDownloads, firstMemberOfferCheck;
+  let hint, hintTaken;
   const empty = createServer((_req, res) => {
     feedChecks++;
+    if (feedChecks === 1 && !legacy) hintTaken = fs.fstatSync(hint).nlink === 0;
     if (feedAvailable) {
+      firstMemberOfferCheck ??= feedChecks;
       firstMemberOfferDownloads ??= offer.downloaded();
       res.end(offer.signed);
     } else res.writeHead(404).end();
@@ -503,9 +506,14 @@ for (const legacy of [true, false]) test(legacy
     assert.equal(active(member), initial);
     const initialDownloads = offer.downloaded();
     assert.ok(initialDownloads >= 1, "the main fetched its signed pack");
-    // Model the empty hint a newer resident can leave beside an older keeper.
-    const hint = path.join(member.home, "run/keeper-check-peer");
-    if (!legacy) write(hint, "");
+    // Beta 103 takes an existing hint before its scheduled startup check. Watch
+    // that file itself, since a connected peer can leave another at the same path.
+    if (!legacy) {
+      const marker = path.join(member.home, "run/keeper-check-peer");
+      write(marker, "");
+      hint = fs.openSync(marker, "r");
+      t.after(() => fs.closeSync(hint));
+    }
     const back = performance.now();
     start(member);
     if (!legacy) {
@@ -524,15 +532,18 @@ for (const legacy of [true, false]) test(legacy
         } catch { return false; }
       }, () => `Feed checks: ${feedChecks}, last check: ${JSON.stringify(checked)}, main: ${JSON.stringify(seen)}\n${diagnostics()}`, 30000);
       assert.equal(active(member), initial);
-      assert.equal(feedChecks, 1, "the released keeper keeps its own schedule");
-      assert.equal(fs.statSync(hint).size, 0);
+      assert.equal(hintTaken, true, "the startup check must consume the waiting peer hint");
+      assert.equal(feedChecks, 1, "the hint and startup share one check of the member's feed");
       assert.equal(offer.downloaded(), initialDownloads, "the returning computer does not follow its main's offer");
       feedAvailable = true;
       write(path.join(member.home, "run/keeper-check-now"), "");
     }
     await until(() => confirmed(member), diagnostics, releaseReturnMs);
-    if (!legacy) assert.equal(firstMemberOfferDownloads, initialDownloads,
-      "the member received its own signed manifest before downloading its pack");
+    if (!legacy) {
+      assert.equal(firstMemberOfferCheck, 2, "the requested check must be the next check");
+      assert.equal(firstMemberOfferDownloads, initialDownloads,
+        "the member received its own signed manifest before downloading its pack");
+    }
     t.diagnostic(`the returning computer updated in ${Math.round(performance.now() - back)} ms`);
     assert.ok(offer.downloaded() > initialDownloads, "each computer fetched the signed pack itself");
     const serving = readJSON(path.join(member.home, "run/serve.json"));
