@@ -26,6 +26,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     hold::{
+        INSTRUCTIONS,
         AgentProcess, Controller, Directory, Exit, HoldKind, Limits, Metadata, Output, Start,
         TurnNote,
     },
@@ -376,7 +377,7 @@ impl Recovery {
         let instructions = controller
             .welcome
             .meta
-            .get("claudeInstructions")
+            .get(INSTRUCTIONS)
             .and_then(Value::as_str)
             .map(str::to_owned);
         let saved_children = child_checkpoints(&controller.welcome.meta);
@@ -2656,7 +2657,7 @@ impl Actor {
                     .note(Metadata::from_iter([
                         ("claudeReconnect".into(), Value::Bool(pipe.can_reconnect)),
                         (
-                            "claudeInstructions".into(),
+                            INSTRUCTIONS.into(),
                             Value::String(instructions.to_owned()),
                         ),
                         (

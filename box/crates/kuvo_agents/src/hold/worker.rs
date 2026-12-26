@@ -128,6 +128,7 @@ pub(super) async fn run(
         Err(error) => Agent::failed(error),
     };
     let mut state = State {
+        published: Vec::new(),
         record: Record {
             proto: PROTOCOL.into(),
             holder: RUST_HOLDER.into(),
@@ -370,6 +371,8 @@ fn read_stderr(mut output: impl Read, sender: mpsc::Sender<String>) {
 
 struct State {
     record: Record,
+    /// The record's file as it was last written.
+    published: Vec<u8>,
     files: Files,
     journal: Journal,
     controller: Option<Controller>,
@@ -470,8 +473,15 @@ impl Controller {
 }
 
 impl State {
-    fn publish(&self) -> io::Result<()> {
-        kuvo_store::files::write_atomic(&self.files.record, &serde_json::to_vec(&self.record)?)
+    fn publish(&mut self) -> io::Result<()> {
+        let mut kept = self.record.clone();
+        kept.meta.retain(|name, _| name != protocol::INSTRUCTIONS);
+        let kept = serde_json::to_vec(&kept)?;
+        if kept != self.published {
+            kuvo_store::files::write_atomic(&self.files.record, &kept)?;
+            self.published = kept;
+        }
+        Ok(())
     }
 
     /// A card-answer message has one native delivery, even if controllers
