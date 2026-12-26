@@ -1228,16 +1228,20 @@ fn place_now(
             "The move was already placed.",
         ));
     }
-    // Before any destination file is changed, prove every session is new.
+    // Placement and undo share a lock. An earlier process can die between
+    // mkdir and recording its claim. Only rmdir can discard that orphan
+    // without taking even one file from an existing conversation.
     for session in &manifest.sessions {
-        if store
-            .folder(&session.id)
-            .is_none_or(|folder| folder.exists())
-        {
-            return Err(io::Error::new(
-                ErrorKind::AlreadyExists,
-                "Its conversations are here already.",
-            ));
+        let conflict = || io::Error::new(ErrorKind::AlreadyExists, "Its conversations are here already.");
+        let folder = store.folder(&session.id).ok_or_else(conflict)?;
+        match fs::symlink_metadata(&folder) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+            Ok(meta) if !meta.is_dir() => return Err(conflict()),
+            Ok(_) => match files::remove_empty_dir_synced(&folder) {
+                Err(error) if error.kind() == ErrorKind::DirectoryNotEmpty => return Err(conflict()),
+                result => result?,
+            },
         }
     }
     let used = in_use(store, roster)?;
@@ -1379,6 +1383,8 @@ fn place_now(
         // arrival cannot be mistaken for one we created and later undo it.
         files::private_folder(&store.root)?;
         fs::create_dir(&destination)?;
+        #[cfg(test)]
+        tests::at_cut("created");
         files::private_folder(&destination)?;
         placed.sessions.push(session.id.clone());
         placed.save(keep)?;
@@ -1399,23 +1405,23 @@ fn place_now(
             .iter()
             .find(|proof| proof.path == format!("sessions/{}/messages.json", session.id))
             .ok_or(ErrorKind::InvalidData)?;
-        let array = stage.path().join("messages.json");
         let legacy = files::NewPayload::create(&stage, "messages.json")?;
-        let mut out = io::BufWriter::new(legacy.file());
-        if let Some(messages) = rewritten.get(&session.id) {
+        let expected = if let Some(messages) = rewritten.get(&session.id) {
+            // The rewritten rows have a different digest from the bundle's.
+            let mut measured = Measure::new(None, u64::MAX)?;
+            measured.file = Some(legacy.file().try_clone()?);
+            let mut out = io::BufWriter::new(&mut measured);
             serde_json::to_writer(&mut out, messages)?;
             out.flush()?;
+            drop(out);
+            hex::encode(measured.hash.finalize())
         } else {
-            io::copy(&mut files::open_payload(&under(from, &clean(&proof.path)?)?)?, &mut out)?;
-            out.flush()?;
-            if file_hash(&array)? != proof.sha256 {
-                return Err(invalid("Its conversation didn't come whole."));
-            }
-        }
-        drop(out);
+            io::copy(&mut files::open_payload(&under(from, &clean(&proof.path)?)?)?, &mut legacy.file())?;
+            proof.sha256.clone()
+        };
         #[cfg(test)]
         tests::at_cut("array");
-        stage_transcript(store, &session.id, &stage, legacy, &mut drafts)?;
+        stage_transcript(store, &session.id, &stage, legacy, &expected, &mut drafts)?;
         // Only the header wakes the list. It must find the agent and all the messages already there.
         #[cfg(test)]
         tests::at_cut("verified");
@@ -1442,10 +1448,15 @@ fn stage_transcript(
     id: &str,
     stage: &tempfile::TempDir,
     legacy: files::NewPayload,
+    expected: &str,
     drafts: &mut Vec<files::NewPayload>,
 ) -> io::Result<()> {
+    let path = stage.path().join("messages.json");
+    if file_hash(&path)? != expected {
+        return Err(invalid("Its conversation didn't come whole."));
+    }
     // Match only an empty array, without loading a nonempty transcript into memory.
-    let array = io::BufReader::new(fs::File::open(stage.path().join("messages.json"))?);
+    let array = io::BufReader::new(files::open_payload(&path)?);
     if serde_json::from_reader::<_, [Value; 0]>(array).is_ok() {
         return Ok(());
     }
@@ -1458,7 +1469,15 @@ fn stage_transcript(
                 return Ok(());
             }
         }
-        Err(error) => eprintln!("Kuvo couldn't take in the transcript of {id}: {error}"),
+        Err(error) => {
+            // The conversion itself may have failed reading the only copy
+            // we're about to publish. Prove it is still readable and whole.
+            super::visit_legacy_rows(files::open_payload(&path)?, &mut |_| {})?;
+            if file_hash(&path)? != expected {
+                return Err(invalid("Its conversation didn't come whole."));
+            }
+            eprintln!("Kuvo couldn't take in the transcript of {id}: {error}");
+        }
     }
     drafts.push(legacy);
     Ok(())
@@ -1661,7 +1680,7 @@ pub(super) mod tests {
         files::private_folder(&bundle).unwrap();
         let (packed, _) = blocking(|| read(&source, &roster, id, &[id.into()], false, Some(&bundle), u64::MAX)).unwrap();
         files::write_new(&bundle.join("carry.json"), &serde_json::to_vec(&packed).unwrap()).unwrap();
-        for step in ["claim", "waiting", "agent", "array", "imported", "closed", "verified", "listed"] {
+        for step in ["created", "claim", "waiting", "agent", "array", "imported", "closed", "verified", "listed"] {
             let mut child = Command::new(std::env::current_exe().unwrap())
                 .args(["an_interrupted_import_can_be_undone_at_every_step", "--nocapture"])
                 .current_dir(home.path()).env(CUT, step)
@@ -1688,6 +1707,16 @@ pub(super) mod tests {
             }
             let keep = home.path().join("keep");
             blocking(|| undo_now(&target, &keep)).unwrap();
+            if step == "created" {
+                // The journal couldn't claim this folder. A later arrival can use it.
+                let verified = manifest(&bundle, id).unwrap();
+                let retry = home.path().join("retry");
+                blocking(|| place_now(
+                    &target, &roster, &BTreeMap::new(), &verified, &bundle, &retry,
+                    &home.path().join("work"), &BTreeMap::new(), &BTreeSet::new(), true,
+                )).unwrap();
+                blocking(|| undo_now(&target, &retry)).unwrap();
+            }
             assert!(!target.folder(id).unwrap().exists());
             fs::remove_dir_all(keep).unwrap();
         }
@@ -1833,6 +1862,26 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_failed_conversion_cannot_publish_a_truncated_array() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().join("agents/sessions"));
+        let stage = tempfile::tempdir_in(home.path()).unwrap();
+        let legacy = files::NewPayload::create(&stage, "messages.json").unwrap();
+        legacy.file().write_all(br#"[{"type":"user","id":"msg_a"}"#).unwrap();
+        let mut drafts = Vec::new();
+        let digest = file_hash(&stage.path().join("messages.json")).unwrap();
+        assert!(stage_transcript(&store, "ses_brought", &stage, legacy, &digest, &mut drafts).is_err());
+        assert!(drafts.is_empty());
+        // Even a well-formed empty array can't stand in for a nonempty one.
+        let fresh = tempfile::tempdir_in(home.path()).unwrap();
+        let legacy = files::NewPayload::create(&fresh, "messages.json").unwrap();
+        legacy.file().write_all(b"[]").unwrap();
+        let expected = hex::encode(Sha256::digest(br#"[{"type":"user","id":"msg_a"}]"#));
+        assert!(stage_transcript(&store, "ses_brought", &fresh, legacy, &expected, &mut drafts).is_err());
+        assert!(drafts.is_empty());
+    }
+
+    #[test]
     fn a_trial_keeps_the_array_and_a_failed_conversion_keeps_only_the_array() {
         let id = "ses_brought";
         let rows = br#"[{"type":"user","id":"msg_a","text":"Keep me"}]"#;
@@ -1851,7 +1900,8 @@ pub(super) mod tests {
                 fs::create_dir(stage.path().join(TRANSCRIPT)).unwrap();
             }
             let mut drafts = Vec::new();
-            stage_transcript(&store, id, &stage, legacy, &mut drafts).unwrap();
+            let digest = hex::encode(Sha256::digest(rows));
+            stage_transcript(&store, id, &stage, legacy, &digest, &mut drafts).unwrap();
             files::publish_new_with_header(stage, drafts, &folder.join("session.json"), b"{}").unwrap();
             assert_eq!(fs::read(folder.join("messages.json")).unwrap(), rows);
             assert_eq!(folder.join(TRANSCRIPT).is_file(), trial);
@@ -1940,6 +1990,15 @@ pub(super) mod tests {
                 )
             })
         };
+        // Even without a header, files in an unclaimed directory are never ours to remove.
+        let destination = target.folder(&ids[0]).unwrap();
+        fs::create_dir_all(&destination).unwrap();
+        let other = destination.join("another");
+        fs::write(&other, "keep").unwrap();
+        assert!(matches!(place("conflict"), Err(e) if e.kind() == ErrorKind::AlreadyExists));
+        assert_eq!(fs::read_to_string(&other).unwrap(), "keep");
+        fs::remove_file(other).unwrap();
+        fs::remove_dir(destination).unwrap();
         // Stopped at its messages: whoever lists the conversations then doesn't see it yet.
         let (messages, aside) = (stage.join("sessions/ses_root/messages.json"), temp.path().join("aside"));
         fs::rename(&messages, &aside).unwrap();

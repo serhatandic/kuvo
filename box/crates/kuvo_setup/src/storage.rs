@@ -62,6 +62,11 @@ impl Files {
         kuvo_store::files::read_json(&path).map_err(|error| file_error(&path, "read", error))
     }
 
+    pub fn read_process<T: DeserializeOwned>(&self, relative: &str) -> Result<Option<T>, Error> {
+        let path = self.path(relative);
+        kuvo_store::files::read_process(&path).map_err(|error| file_error(&path, "read", error))
+    }
+
     /// A file Kuvo's release carries (`kuvo_store::home::carried`).
     pub fn read_carried<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
         let path = kuvo_store::home::carried(&self.home, name);

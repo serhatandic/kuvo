@@ -157,8 +157,7 @@ fn retain_uri(attachments: &Path, session: &str, uri: &str, mime: &str) -> Optio
     if file.exists() {
         // A previous import may have left damaged bytes at the expected name.
         // Keep the original inline if we can't prove it's the same picture.
-        let mut existing = kuvo_store::files::open_payload(&file).ok()?;
-        if !kuvo_store::files::holds(&mut existing, &data).ok()? {
+        if !kuvo_store::files::seal_matching_file(&file, &data).ok()? {
             return None;
         }
     } else {
@@ -220,6 +219,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_picture_left_by_an_interrupted_import_is_kept_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("ses_1").join(FOLDER);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(format!("{:x}.png", Sha256::digest(b"abc")));
+        std::fs::write(&file, b"abc").unwrap();
+        let before = kuvo_store::files::file_stamp(&file).unwrap();
+        let uri = retain_uri(root.path(), "ses_1", "data:image/png;base64,YWJj", "image/png");
+        assert_eq!(uri, Some(file_url(&file)));
+        assert_eq!(kuvo_store::files::file_stamp(&file).unwrap(), before);
+    }
 
     #[test]
     fn keeps_a_tools_picture_as_a_file_once() {

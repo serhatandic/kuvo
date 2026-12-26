@@ -95,6 +95,17 @@ pub fn read_state<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Opt
     .map(Option::flatten)
 }
 
+/// The resident recreates these two discovery hints on every start. A torn
+/// one names no process. Keep errors reading other process records strict.
+pub fn read_process<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match path.file_name().and_then(|name| name.to_str()) {
+        // Take a single observation. During startup the name can appear
+        // between a failed open and read_record's missing-file check.
+        Some("link.pid" | "serve.json") => Ok(read(path)?.and_then(|bytes| serde_json::from_slice(&bytes).ok())),
+        _ => read_json(path),
+    }
+}
+
 pub fn read_text(path: &Path) -> io::Result<Option<String>> {
     read_record(path, |bytes| {
         std::str::from_utf8(bytes)
@@ -347,9 +358,10 @@ pub fn publish_new_with_header(
             return Err(io::ErrorKind::InvalidInput.into());
         }
         cut("file", path)?;
-        platform::write_out_file(file).map_err(|error| at("syncing", path, error))?;
-        #[cfg(test)]
-        power::note(|| power::Step::Bytes(path.clone(), fs::read(path).unwrap()));
+        platform::write_out_file(file, || {
+            #[cfg(test)]
+            power::note(|| power::Step::Bytes(path.clone(), fs::read(path).unwrap()));
+        }).map_err(|error| at("syncing", path, error))?;
     }
     settle([folder])?;
     // One attachment inventory change spans the whole publication. Taking
@@ -795,6 +807,16 @@ pub fn seal_state(path: &Path) -> io::Result<()> {
 pub fn seal_file(path: &Path) -> io::Result<()> {
     sync_file(path)?;
     sync_parent(path)
+}
+
+/// A matching payload may be left over from a save that failed after
+/// installation. Seal its name before replacing inline data with a reference.
+pub fn seal_matching_file(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    if !holds(&mut open_payload(path)?, bytes)? {
+        return Ok(false);
+    }
+    seal_file(path)?;
+    Ok(true)
 }
 
 /// Publish a hard link to a previously sealed payload, and seal its destination
@@ -1445,6 +1467,18 @@ mod durability_scenarios {
         }
         write_atomic(&file, b"new").unwrap();
         assert_eq!(fs::read(file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_reused_picture_must_survive_the_loss_of_unflushed_names() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().canonicalize().unwrap();
+        let picture = folder.join("saved.png");
+        fs::write(&picture, b"abc").unwrap();
+        fail("directory", &folder);
+        assert!(!seal_matching_file(&picture, b"abcd").unwrap());
+        assert!(seal_matching_file(&picture, b"abc").is_err());
+        assert!(seal_matching_file(&picture, b"abc").unwrap());
     }
 
     #[test]

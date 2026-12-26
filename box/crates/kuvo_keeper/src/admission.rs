@@ -113,7 +113,7 @@ impl Admission {
             None
         };
         let serving =
-            files::read_json::<ServeRecord>(&install.run.join("serve.json"))?.ok_or_else(lost)?;
+            files::read_process::<ServeRecord>(&install.run.join("serve.json"))?.ok_or_else(lost)?;
         if serving.pid != std::process::id()
             || serving.generation != generation
             || kuvo_updates::switching(&install.home)

@@ -1977,6 +1977,14 @@ fn visit_legacy_retention(
     folder: &Path,
     visit: &mut impl FnMut(&[Value]),
 ) -> io::Result<()> {
+    match fs::File::open(folder.join("messages.json")) {
+        Ok(file) => visit_legacy_rows(file, visit),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn visit_legacy_rows(file: fs::File, visit: &mut impl FnMut(&[Value])) -> io::Result<()> {
     use serde::de::{SeqAccess, Visitor};
     use std::fmt;
 
@@ -2006,16 +2014,12 @@ fn visit_legacy_retention(
             Ok(())
         }
     }
-    let file = match fs::File::open(folder.join("messages.json")) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
     let mut reader = serde_json::Deserializer::from_reader(io::BufReader::new(file));
     serde::de::Deserializer::deserialize_seq(
         &mut reader,
         Stream { visit, batch: Vec::new() },
     )
+    .and_then(|()| reader.end())
     .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))
 }
 

@@ -1562,6 +1562,7 @@ fn a_damaged_or_old_discovery_record_never_prevents_a_start() {
         computer.control(&["select", INITIAL]);
         let run = computer.home.join("run");
         fs::write(run.join("serve.json"), record).unwrap();
+        fs::write(run.join("link.pid"), "").unwrap();
         let lock = run.join(".client-owner");
         fs::create_dir(&lock).unwrap();
         fs::write(

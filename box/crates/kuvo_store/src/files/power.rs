@@ -88,6 +88,9 @@ fn a_power_cut_cannot_leave_a_visible_header_without_its_whole_contents() {
     assert_eq!(before.iter().filter(|s| matches!(s, Step::Names(p) if p == &folder)).count(), 1);
     for file in ["agent", "transcript", "rollback"] {
         check(before, &folder.join(file), None, Some(file.as_bytes())).unwrap();
+        let mut missing = before.to_owned();
+        missing.retain(|s| !matches!(s, Step::Bytes(path, _) if path.ends_with(file)));
+        assert!(check(&missing, &folder.join(file), None, Some(file.as_bytes())).is_err());
     }
     check(&steps, &header, None, Some(b"listed")).unwrap();
     let mut missing = before.to_owned();
