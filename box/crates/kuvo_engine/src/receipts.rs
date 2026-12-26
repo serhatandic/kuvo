@@ -57,8 +57,8 @@ impl Receipt {
 
     /// Whether it may have been taken though nothing here knows of it (`done::refusal`).
     pub(crate) async fn may_be_forgotten(&self) -> io::Result<bool> {
-        let made = self.made;
-        self.messages.read(move |db| Ok(done::refusal(db, made)?.is_some())).await
+        let (kind, made) = (self.of.kind(), self.made);
+        self.messages.read(move |db| Ok(done::refusal(db, kind, made)?.is_some())).await
     }
 
     /// Keeps what it `begun` with until it's answered. One that's known stays as it is.

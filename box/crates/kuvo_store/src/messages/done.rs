@@ -4,7 +4,7 @@
 //!
 //! Each of these is part of its caller's transaction (`Messages::change`).
 
-use super::{Messages, damaged};
+use super::{Messages, set_state, state};
 use crate::{age, attachment_changes, now_ms, sqlite::Error};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -82,18 +82,50 @@ impl Made {
 /// (The largest whole number JavaScript holds: a larger one can't be read there.)
 const NEVER: i64 = (1 << 53) - 1;
 
+/// Until when a repair may have lost rows (`messages::damaged`).
+const DAMAGED: &str = "damaged";
+/// Until when rows were forgotten (`end`).
+const FORGOTTEN: &str = "forgotten";
+
+/// One of those times. One that's still to come is of a clock that was wrong: from here on it's now,
+/// or nothing new would be done until then.
+fn passed(db: &Connection, name: &str, now: i64) -> Result<Option<i64>, Error> {
+    let at = state(db, name)?.and_then(|at| at.parse().ok());
+    if at.is_some_and(|at: i64| at > now) {
+        set_state(db, name, &now.to_string())?;
+        return Ok(Some(now));
+    }
+    Ok(at)
+}
+
+/// Whether what was asked for at `made` and isn't known here may have been done, and forgotten
+/// before its time: in a repair, or by a clock that ran ahead.
+pub fn lost(db: &Connection, made: i64, now: i64) -> Result<bool, Error> {
+    let until = passed(db, DAMAGED, now)?.max(passed(db, FORGOTTEN, now)?);
+    Ok(age::lost(Some(made), until, now))
+}
+
 /// Why what isn't known here isn't done, by when it was `made`: it may have been done and be
 /// forgotten. None: it's new.
-pub fn refusal(db: &Connection, made: Made) -> Result<Option<&'static str>, Error> {
-    let at = match made {
-        Made::At(at) => Some(at),
-        Made::Unknown => None,
-        Made::Lately => return Ok(None),
-    };
-    if let Some(why) = at.and_then(|at| age::refusal(at, now_ms())) {
-        return Ok(Some(why));
+pub fn refusal(db: &Connection, kind: &str, made: Made) -> Result<Option<&'static str>, Error> {
+    let now = now_ms();
+    match made {
+        Made::Lately => Ok(None),
+        Made::At(at) => Ok(match age::refusal(at, now) {
+            None if lost(db, at, now)? => Some(age::LOST),
+            why => why,
+        }),
+        // (Its row is never forgotten: only a repair loses it.)
+        Made::Unknown => {
+            let repaired = passed(db, DAMAGED, now)?;
+            if ![TOOL, VAULT].contains(&kind) {
+                return Ok(age::lost(None, repaired, now).then_some(age::LOST));
+            }
+            // An agent's program that runs since before an update names its calls without a time.
+            // It sends one again for some eighty seconds after a restart: later, it's another.
+            Ok(repaired.is_some_and(|at| now - at < HOUR.as_millis() as i64).then_some(age::LOST_FOR_NOW))
+        }
     }
-    Ok(age::lost(at, damaged(db)?).then_some(age::LOST))
 }
 
 fn text(value: &Value) -> Result<String, Error> {
@@ -124,7 +156,7 @@ pub fn claim(db: &Connection, kind: &str, id: &str, digest: Option<&str>, made: 
         Some(known) if known.digest.is_some() && digest.is_some() && known.digest.as_deref() != digest => Ok(Claim::Other),
         Some(known) => Ok(Claim::Known(known)),
         None => {
-            if let Some(why) = refusal(db, made)? {
+            if let Some(why) = refusal(db, kind, made)? {
                 return Ok(Claim::Refused(why));
             }
             db.prepare_cached("INSERT INTO done (kind, id, digest, ends) VALUES (?1, ?2, ?3, ?4)")?.execute(params![kind, id, digest, made.ends()])?;
@@ -192,14 +224,26 @@ pub fn answers(db: &Connection, kind: &str) -> Result<Vec<(String, Value)>, Erro
 pub fn end(db: &Connection, now: i64) -> Result<usize, Error> {
     let kinds = KINDS.map(|kind| format!("'{kind}'")).join(", ");
     let kept = age::ends(0);
-    // (One brought along from a beta's files has none yet.)
-    db.execute("UPDATE done SET ends = coalesce(at, ?1) + ?2 WHERE ends IS NULL", [now, kept])?;
+    // (One brought along from a beta's files has none yet. A call says when it was made; the IDs of
+    // the others don't.)
+    db.execute(
+        "UPDATE done SET ends = CASE WHEN kind IN (?1, ?2, ?3) THEN ?4 ELSE coalesce(at, ?5) + ?6 END WHERE ends IS NULL",
+        params![TOOL, OWNER, VAULT, NEVER, now, kept],
+    )?;
     // Of what stays only its words go: nobody waits for those by then.
     db.execute(
         "UPDATE done SET answer = NULL WHERE kind IN (?1, ?2, ?3) AND ends = ?4 AND at < ?5 AND answer IS NOT NULL",
         params![TOOL, OWNER, VAULT, NEVER, now - kept],
     )?;
-    Ok(db.execute(&format!("DELETE FROM done WHERE kind IN ({kinds}) AND ends < ?1 AND coalesce(at, 0) < ?2"), [now, now - kept])?)
+    let over = format!("FROM done WHERE kind IN ({kinds}) AND ends < ?1 AND coalesce(at, 0) < ?2");
+    let last: Option<i64> = db.query_row(&format!("SELECT max(ends) {over}"), [now, now - kept], |row| row.get(0))?;
+    let Some(last) = last else { return Ok(0) };
+    // Where the clock runs ahead, these aren't old, and once it's right they'd be done again. So it's
+    // kept until when they were begun, and a day more, as the clock of who asked can be ahead too.
+    // (With a clock that's right that's more than 30 days ago, which is refused anyway.)
+    let until = passed(db, FORGOTTEN, now)?.max(Some(last - age::KEPT));
+    set_state(db, FORGOTTEN, &until.unwrap_or_default().to_string())?;
+    Ok(db.execute(&format!("DELETE {over}"), [now, now - kept])?)
 }
 
 const HOUR: Duration = Duration::from_secs(3600);

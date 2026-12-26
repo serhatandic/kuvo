@@ -12,7 +12,7 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     io,
     path::{Path, PathBuf},
     sync::LazyLock,
@@ -38,7 +38,10 @@ const KINDS: [&str; 3] = [TOOL, CALL, ANSWERED];
 /// the Kuvo before wrote since.
 const BROUGHT: &str = "old-files";
 pub(super) static RUN: LazyLock<String> = LazyLock::new(|| format!("{}-{}", std::process::id(), crate::now_ms()));
-pub(super) const LOOK_AGAIN: Duration = Duration::from_secs(10);
+const LOOK_AGAIN: Duration = Duration::from_secs(10);
+/// How often one that couldn't be read just then is tried again, each time after twice as long: over
+/// some eleven hours.
+const TRIES: u32 = 12;
 
 pub(super) fn home(db: &Connection) -> Option<PathBuf> {
     // (`run/messages/messages.db`)
@@ -65,31 +68,70 @@ pub(super) fn check(db: &Connection, kind: &str) -> Result<(), Error> {
 /// Brings the files along on a thread of its own, and deletes them once the update this Kuvo came
 /// with is no longer on trial. A run is marked where there are none too: on trial it writes some.
 pub fn start(home: &Path) {
+    settle(home, Kept { thread: "old-files", bring, again, delete });
+}
+
+/// One of the betas' ways to keep what was done in files. What `bring` and `again` give are the IDs
+/// of those that couldn't be read just then: they count as done, and are tried again.
+pub(super) struct Kept {
+    pub thread: &'static str,
+    pub bring: fn(&Path) -> io::Result<Vec<String>>,
+    pub again: fn(&Path, &[String]) -> io::Result<Vec<String>>,
+    pub delete: fn(&Path) -> io::Result<()>,
+}
+
+pub(super) fn settle(home: &Path, kept: Kept) {
     let home = home.to_owned();
     let messages = Messages::of(&home);
-    let work = move || loop {
-        let done = bring(&home).and_then(|()| if messages.on_trial()? { Ok(false) } else { delete(&home).map(|()| true) });
-        match done {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(error) => eprintln!("What an earlier Kuvo kept of what it did can't be brought along yet: {error}"),
+    let later = |times: u32| std::thread::sleep(LOOK_AGAIN * 2u32.pow(times));
+    let work = move || {
+        let mut failed = 0;
+        let mut left = loop {
+            match (kept.bring)(&home) {
+                Ok(left) => break left,
+                Err(error) => eprintln!("What an earlier Kuvo kept of what it did can't be brought along yet: {error}"),
+            }
+            later(failed.min(6));
+            failed += 1;
+        };
+        for times in 0..TRIES {
+            if left.is_empty() { break; }
+            later(times);
+            match (kept.again)(&home, &left) {
+                Ok(still) => left = still,
+                Err(error) => eprintln!("What an earlier Kuvo kept of what it did can't be read again yet: {error}"),
+            }
         }
-        std::thread::sleep(LOOK_AGAIN);
+        if !left.is_empty() {
+            eprintln!("{} records of what an earlier Kuvo did can't be read. What they were of isn't done again.", left.len());
+        }
+        let mut failed = 0;
+        loop {
+            match messages.on_trial().and_then(|trial| if trial { Ok(false) } else { (kept.delete)(&home).map(|()| true) }) {
+                Ok(true) => return,
+                Ok(false) => later(0),
+                Err(error) => {
+                    eprintln!("The files of what an earlier Kuvo did can't be deleted yet: {error}");
+                    later(failed);
+                    failed = (failed + 1).min(TRIES);
+                }
+            }
+        }
     };
-    if let Err(error) = std::thread::Builder::new().name("old-files".into()).spawn(work) {
+    if let Err(error) = std::thread::Builder::new().name(kept.thread.into()).spawn(work) {
         eprintln!("What an earlier Kuvo kept of what it did can't be brought along: {error}");
     }
 }
 
 /// Everything in the files is on disk in the database once this answers, or none of it. For a
-/// thread that may wait.
-pub fn bring(home: &Path) -> io::Result<()> {
+/// thread that may wait. The IDs of what couldn't be read just then, for `again`.
+pub fn bring(home: &Path) -> io::Result<Vec<String>> {
     let messages = Messages::of(home);
     if messages.read_blocking(brought)? {
-        return Ok(());
+        return Ok(Vec::new());
     }
     // (Nobody writes them meanwhile: each change here is refused until they're in.)
-    let rows = read(home)?;
+    let (rows, left) = read(home, None)?;
     messages.change_blocking(move |db| {
         for (kind, id, row) in &rows {
             put(db, kind, id, row)?;
@@ -102,7 +144,17 @@ pub fn bring(home: &Path) -> io::Result<()> {
     })?;
     #[cfg(debug_assertions)]
     crate::test_stop::at("old-files-in");
-    Ok(())
+    Ok(left)
+}
+
+/// Reads those of `left` once more. The ones that still can't be.
+pub fn again(home: &Path, left: &[String]) -> io::Result<Vec<String>> {
+    let (rows, still) = read(home, Some(left))?;
+    let read: Vec<_> = rows.into_iter().filter(|(_, id, _)| !still.contains(id)).collect();
+    if !read.is_empty() {
+        Messages::of(home).change_blocking(move |db| read.iter().try_for_each(|(kind, id, row)| put(db, kind, id, row)))?;
+    }
+    Ok(still)
 }
 
 fn delete(home: &Path) -> io::Result<()> {
@@ -117,32 +169,45 @@ fn delete(home: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// What's here already stays, unless the Kuvo before got further with it since.
+/// What's here already stays, unless the Kuvo before got further with it since, or it's what's put
+/// for a file that couldn't be read: only that has neither what was asked nor an answer.
 pub(super) fn put(db: &Connection, kind: &str, id: &str, row: &Row) -> Result<(), Error> {
     db.prepare_cached(
         "INSERT INTO done (kind, id, digest, progress, answer, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT (kind, id) DO UPDATE SET
+            digest = coalesce(digest, excluded.digest),
             progress = CASE WHEN excluded.at IS NULL THEN coalesce(excluded.progress, progress) END,
             answer = excluded.answer, at = excluded.at
-         WHERE done.at IS NULL",
+         WHERE done.at IS NULL OR (done.digest IS NULL AND done.answer IS NULL)",
     )?.execute(params![kind, id, row.digest, row.progress.as_ref().map(text).transpose()?, row.answer.as_ref().map(text).transpose()?, row.at])?;
     Ok(())
 }
 
 type Found = (&'static str, String, Row);
 
+/// Some of the files' records, or all.
+struct Reads<'a> {
+    home: &'a Path,
+    only: Option<&'a [String]>,
+    /// The IDs of what couldn't be read just then.
+    left: BTreeSet<String>,
+}
+
 /// A folder's records by their files' names. One that's cut off or can't be read is null: something
 /// was begun under its ID, so it's never done again, and it doesn't hold up the others.
-fn records(home: &Path, folder: &str) -> io::Result<HashMap<String, Value>> {
-    let folder = home.join(folder);
+fn records(reads: &mut Reads, folder: &str) -> io::Result<HashMap<String, Value>> {
+    let folder = reads.home.join(folder);
     let mut found = HashMap::new();
     for name in files::list_checked(&folder)? {
         let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else { continue };
+        let of = id.strip_suffix(".receipt").unwrap_or(id);
+        if reads.only.is_some_and(|only| !only.iter().any(|id| id == of)) { continue }
         let value = match files::read(&folder.join(&name)) {
             Ok(None) => continue,
             Ok(Some(bytes)) => serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object),
             Err(error) => {
                 eprintln!("A record of something an earlier Kuvo did can't be read: {error}");
+                reads.left.insert(of.to_owned());
                 None
             }
         };
@@ -172,12 +237,14 @@ fn key(value: &Value) -> Option<String> {
     Some(URL_SAFE_NO_PAD.encode(serde_json::from_value::<[u8; 32]>(value.clone()).ok()?))
 }
 
-fn read(home: &Path) -> io::Result<Vec<Found>> {
+/// And the IDs of what couldn't be read just then.
+fn read(home: &Path, only: Option<&[String]>) -> io::Result<(Vec<Found>, Vec<String>)> {
+    let reads = &mut Reads { home, only, left: BTreeSet::new() };
     let now = crate::now_ms();
     let at = |record: &Value| Some(record["at"].as_i64().unwrap_or(now));
     let mut found: Vec<Found> = Vec::new();
 
-    let mut tools = records(home, TOOLS)?;
+    let mut tools = records(reads, TOOLS)?;
     let receipts: Vec<_> = tools.keys().filter_map(|name| name.strip_suffix(".receipt")).map(str::to_owned).collect();
     for id in receipts {
         let Some(mut receipt) = tools.remove(&format!("{id}.receipt")) else { continue };
@@ -192,7 +259,7 @@ fn read(home: &Path) -> io::Result<Vec<Found>> {
             answer,
         }));
     }
-    for (id, command) in records(home, COMMANDS)? {
+    for (id, command) in records(reads, COMMANDS)? {
         let answer = command_answer(&command["result"]);
         let row = match found.iter_mut().find(|(_, known, _)| *known == id) {
             Some((.., row)) => row,
@@ -206,8 +273,8 @@ fn read(home: &Path) -> io::Result<Vec<Found>> {
         }
     }
 
-    let mut starts = records(home, STARTS)?;
-    for (id, mut result) in records(home, RESULTS)? {
+    let mut starts = records(reads, STARTS)?;
+    for (id, mut result) in records(reads, RESULTS)? {
         let (Some(sender), Some(lead)) = (key(&result["sender"]), result["lead"].as_str()) else {
             // (A start's own record may still say.)
             if !starts.contains_key(&id) { found.push((CALL, id, begun())); }
@@ -243,11 +310,15 @@ fn read(home: &Path) -> io::Result<Vec<Found>> {
         found.push((CALL, id, row));
     }
 
-    for (id, answer) in records(home, ANSWERS)? {
+    for (id, answer) in records(reads, ANSWERS)? {
         let digest = key(&answer["key"]).zip(answer["lead"].as_str()).map(|(sender, lead)| format!("{sender} {lead}"));
         found.push((ANSWERED, id, Row { digest, at: at(&answer), ..Row::default() }));
     }
-    Ok(found)
+    // (What else was read of it could pass for all there is, and `again` would leave it.)
+    for (_, _, row) in found.iter_mut().filter(|(kind, id, _)| *kind == TOOL && reads.left.contains(id)) {
+        *row = Row { at: Some(now), ..Row::default() };
+    }
+    Ok((found, std::mem::take(&mut reads.left).into_iter().collect()))
 }
 
 /// Writes what's here of `id` as the Kuvo before kept it, while an update is on trial.

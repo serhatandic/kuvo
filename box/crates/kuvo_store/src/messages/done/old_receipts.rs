@@ -5,7 +5,7 @@
 //! a thousand at a time, and their files go once no update is on trial. Nothing waits for them:
 //! until all are in, one that's asked for is looked up in its own file.
 
-use super::{OWNER, Row, VAULT, old_files::{LOOK_AGAIN, RUN, home, put}, text};
+use super::{OWNER, Row, VAULT, old_files::{Kept, RUN, home, put, settle}, text};
 use crate::{files, locks::OwnedLock, messages::Messages, sqlite::Error};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -87,20 +87,7 @@ pub(super) fn keep(home: &Path, id: &str, row: Row) -> Result<(), Error> {
 /// Brings them along on a thread of its own, and deletes their files once the update this
 /// Kuvo came with is no longer on trial.
 pub fn start(home: &Path) {
-    let home = home.to_owned();
-    let messages = Messages::of(&home);
-    let work = move || loop {
-        let done = bring(&home).and_then(|()| if messages.on_trial()? { Ok(false) } else { delete(&home).map(|()| true) });
-        match done {
-            Ok(true) => return,
-            Ok(false) => {}
-            Err(error) => eprintln!("The receipts an earlier Kuvo kept can't be brought along yet: {error}"),
-        }
-        std::thread::sleep(LOOK_AGAIN);
-    };
-    if let Err(error) = std::thread::Builder::new().name("old-receipts".into()).spawn(work) {
-        eprintln!("The receipts an earlier Kuvo kept can't be brought along: {error}");
-    }
+    settle(home, Kept { thread: "old-receipts", bring, again, delete });
 }
 
 /// In the table's order: a thousand at a time then go to one place in it, not all over it.
@@ -111,27 +98,15 @@ fn ids(home: &Path) -> io::Result<Vec<String>> {
     Ok(ids)
 }
 
-/// For a thread that may wait.
-pub fn bring(home: &Path) -> io::Result<()> {
+/// For a thread that may wait. The IDs of those that couldn't be read just then, for `again`.
+pub fn bring(home: &Path) -> io::Result<Vec<String>> {
     let messages = Messages::of(home);
+    let mut left = Vec::new();
     if messages.read_blocking(brought)? {
-        return Ok(());
+        return Ok(left);
     }
     for some in ids(home)?.chunks(BATCH) {
-        let mut rows = Vec::new();
-        for id in some {
-            match read(home, id) {
-                Ok(row) => rows.extend(row.map(|row| (id.clone(), row))),
-                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-                    eprintln!("A receipt an earlier Kuvo kept can't be read ({id}): {error}");
-                    // (Its file stays, and it's never done again.)
-                    rows.push((id.clone(), Row { at: Some(crate::now_ms()), ..Row::default() }));
-                }
-                // (Its content isn't known to be bad: all of these are tried again.)
-                Err(error) => return Err(error),
-            }
-        }
-        messages.change_blocking(move |db| rows.iter().try_for_each(|(id, row)| kinds(row).iter().try_for_each(|kind| put(db, kind, id, row))))?;
+        left.extend(again(home, some)?);
         #[cfg(debug_assertions)]
         crate::test_stop::at("old-receipts-in");
     }
@@ -139,7 +114,26 @@ pub fn bring(home: &Path) -> io::Result<()> {
         db.execute("DELETE FROM done WHERE kind = ?1", [BROUGHT])?;
         db.execute("INSERT INTO done (kind, id, at) VALUES (?1, ?2, ?3)", params![BROUGHT, RUN.as_str(), crate::now_ms()])?;
         Ok(())
-    })
+    })?;
+    Ok(left)
+}
+
+/// Takes in `some` of them. The ones that can't be read just then: until they can, they count as
+/// done, like one whose content can't be understood. Its file stays, and it's never done again.
+pub fn again(home: &Path, some: &[String]) -> io::Result<Vec<String>> {
+    let (mut rows, mut left) = (Vec::new(), Vec::new());
+    for id in some {
+        match read(home, id) {
+            Ok(row) => rows.extend(row.map(|row| (id.clone(), row))),
+            Err(error) => {
+                eprintln!("A receipt an earlier Kuvo kept can't be read ({id}): {error}");
+                if error.kind() != io::ErrorKind::InvalidData { left.push(id.clone()); }
+                rows.push((id.clone(), Row { at: Some(crate::now_ms()), ..Row::default() }));
+            }
+        }
+    }
+    Messages::of(home).change_blocking(move |db| rows.iter().try_for_each(|(id, row)| kinds(row).iter().try_for_each(|kind| put(db, kind, id, row))))?;
+    Ok(left)
 }
 
 /// Those that are answered. One begun and never answered stays: it may be a message's, which is
