@@ -481,7 +481,7 @@ describe("the work licence", () => {
     assert.deepEqual((await call("GET", "/v1/licence", { token })).json, { active: true, via: "plan", subscriptionId: sandbox });
   }
 
-  for (const plan of ["starter", "pro", "max"]) {
+  for (const plan of ["pro", "max"]) {
     it(`a paid ${plan} stops the separate licence's renewal and preserves its paid period`, async () => {
       await setCapacity(10);
       const token = await signIn("owner@example.com");
@@ -502,12 +502,12 @@ describe("the work licence", () => {
     });
   }
 
-  it("a licence checkout paid after Starter stops its own renewal", async () => {
+  it("a licence checkout paid after Medium stops its own renewal", async () => {
     await setCapacity(10);
     const token = await signIn("late-licence@example.com");
     const checkout = await call("POST", "/v1/licence/checkout", { token, body: { billing: "monthly" } });
     assert.equal(checkout.status, 201, checkout.text);
-    const { subscriptionId: sandbox } = await buy(token, "starter");
+    const { subscriptionId: sandbox } = await buy(token, "pro");
     const paid = creem().pay(checkoutIdOf(checkout.json.checkoutUrl));
     // Only the first event of the payment arrives: Creem may send the others late, or never.
     assert.equal((await deliver(paid.events[0]!)).status, 200);
@@ -524,7 +524,7 @@ describe("the work licence", () => {
     await setCapacity(10);
     const token = await signIn("overlap@example.com");
     const licence = await buyLicence(token, licenceBilling);
-    const { subscriptionId: sandbox } = await buy(token, "starter", sandboxBilling);
+    const { subscriptionId: sandbox } = await buy(token, "pro", sandboxBilling);
     // State before automatic cancellation existed, on both sides.
     creem().sub(licence).status = "active";
     db().run("UPDATE subscriptions SET status = 'active' WHERE id = ?", licence);
@@ -539,7 +539,7 @@ describe("the work licence", () => {
     });
   }
 
-  it("ending monthly Small before the annual licence renews keeps the licence renewing", async () => {
+  it("ending monthly Medium before the annual licence renews keeps the licence renewing", async () => {
     const { token, licence, sandbox } = await existingOverlap();
     assert.ok(creem().sub(sandbox).periodEnd < creem().sub(licence).periodEnd);
     const stopped = await call("POST", `/v1/subscriptions/${sandbox}/cancel`, { token });
@@ -552,7 +552,7 @@ describe("the work licence", () => {
     assert.equal(creem().sub(licence).status, "active");
   });
 
-  it("a final paid year of Small still covers the monthly licence renewal", async () => {
+  it("a final paid year of Medium still covers the monthly licence renewal", async () => {
     const { token, licence, sandbox } = await existingOverlap("monthly", "yearly");
     assert.ok(creem().sub(sandbox).periodEnd > creem().sub(licence).periodEnd);
     await deliver(creem().setStatus(sandbox, "scheduled_cancel"));
@@ -566,7 +566,7 @@ describe("the work licence", () => {
     await setCapacity(10);
     const token = await signIn("reactivate@example.com");
     const licence = await buyLicence(token);
-    const { subscriptionId: sandbox } = await buy(token, "starter");
+    const { subscriptionId: sandbox } = await buy(token, "pro");
     await checkOverlap(token, licence, sandbox);
     await deliver(creem().setStatus(licence, "active"));
     await deliver(creem().updated(licence));
@@ -585,7 +585,7 @@ describe("the work licence", () => {
     const client = deps().creem;
     const cancel = client.cancel.bind(client);
     client.cancel = async () => { throw new Error("unavailable"); };
-    const { subscriptionId: sandbox } = await buy(token, "starter");
+    const { subscriptionId: sandbox } = await buy(token, "pro");
     client.cancel = cancel;
     const slow = creem().slowNextRead();
     const retry = minuteJob();
@@ -614,7 +614,7 @@ describe("the work licence", () => {
         if (failure === "response") await cancel(id, mode);
         throw new Error("unavailable");
       };
-      const { subscriptionId: sandbox } = await buy(token, "starter");
+      const { subscriptionId: sandbox } = await buy(token, "pro");
       matches((await subscriptions(token)).find(s => s.id === licence), { status: "active" });
       client.cancel = cancel;
       await minuteJob();
@@ -623,7 +623,61 @@ describe("the work licence", () => {
     });
   }
 
-  it("the work licence bought on its own or included with any sandbox", async () => {
+  it("Small neither includes the licence nor stops one bought on its own", async () => {
+    await setCapacity(10);
+    const [own, small] = [await signIn("own@example.com"), await signIn("small@example.com")];
+    const licence = await buyLicence(own);
+    await buy(own, "starter");
+    await minuteJob();
+    assert.equal(creem().sub(licence).status, "active");
+    assert.deepEqual((await call("GET", "/v1/licence", { token: own })).json, { active: true, via: "subscription", subscriptionId: licence });
+
+    await buy(small, "starter");
+    assert.deepEqual((await call("GET", "/v1/licence", { token: small })).json, { active: false, via: null, subscriptionId: null });
+    const bought = await buyLicence(small);
+    assert.deepEqual((await call("GET", "/v1/licence", { token: small })).json, { active: true, via: "subscription", subscriptionId: bought });
+    assert.equal((await overview()).includedLicences, 0);
+  });
+
+  it("a plan moving to Small keeps its licence until the move, and no longer stops one that renews after it", async () => {
+    const { token, licence, sandbox } = await existingOverlap();
+    assert.ok(creem().sub(sandbox).periodEnd < creem().sub(licence).periodEnd);
+    const moved = await call("POST", `/v1/subscriptions/${sandbox}/change`, { token, body: { plan: "starter", billing: "monthly" } });
+    assert.equal(moved.status, 200, moved.text);
+    matches(moved.json.sandbox ?? moved.json.subscription?.sandbox, { plan: "pro", pendingPlan: "starter" });
+    await deliver(creem().updated(licence));
+    await minuteJob();
+    assert.equal(creem().sub(licence).status, "active", "the yearly licence goes on after Medium ends");
+    assert.equal((await overview()).includedLicences, 1, "Medium's is paid for until then");
+
+    clock.advance(31 * DAY);
+    await deliver(creem().renew(sandbox));
+    matches((await subscriptions(token)).find(s => s.id === sandbox), { sandbox: { plan: "starter" } });
+    assert.deepEqual((await call("GET", "/v1/licence", { token })).json, { active: true, via: "subscription", subscriptionId: licence });
+    assert.equal((await overview()).includedLicences, 0);
+  });
+
+  it("a Small bought while it included the licence keeps it until its plan changes", async () => {
+    await setCapacity(10);
+    const token = await signIn("early@example.com");
+    const { subscriptionId: sandbox } = await buy(token, "starter");
+    db().run("UPDATE sandboxes SET licence_kept = 1");
+    const included = { active: true, via: "plan", subscriptionId: sandbox };
+    assert.deepEqual((await call("GET", "/v1/licence", { token })).json, included);
+    assert.equal((await overview()).includedLicences, 1);
+    clock.advance(31 * DAY);
+    await deliver(creem().renew(sandbox));
+    assert.deepEqual((await call("GET", "/v1/licence", { token })).json, included);
+    for (const plan of ["pro", "starter"]) {
+      const changed = await call("POST", `/v1/subscriptions/${sandbox}/change`, { token, body: { plan, billing: "monthly" } });
+      assert.equal(changed.status, 200, changed.text);
+    }
+    clock.advance(31 * DAY);
+    await deliver(creem().renew(sandbox));
+    assert.equal((await call("GET", "/v1/licence", { token })).json.active, false);
+  });
+
+  it("the work licence bought on its own or included with Medium and Large", async () => {
     await setCapacity(10);
     const [lea, max, ned] = [await signIn("lea@example.com"), await signIn("max@example.com"), await signIn("ned@example.com")];
     assert.deepEqual((await call("GET", "/v1/licence", { token: lea })).json, { active: false, via: null, subscriptionId: null });
@@ -639,18 +693,18 @@ describe("the work licence", () => {
     assert.equal((await call("POST", "/v1/licence/checkout", { token: lea, body: { billing: "monthly" } })).json.error, "licence_active");
     matches(await overview(), { licences: { monthly: 0, yearly: 1 }, liveUnits: 0 });
 
-    // Every live sandbox includes the licence and blocks a duplicate checkout.
+    // A live Medium or Large includes the licence and blocks a duplicate checkout.
     await setCapacity(10);
     const pro = await buy(max, "pro");
     matches((await call("GET", "/v1/licence", { token: max })).json, { active: true, via: "plan", subscriptionId: pro.subscriptionId });
     assert.equal((await call("POST", "/v1/licence/checkout", { token: max, body: { billing: "monthly" } })).json.error, "licence_active");
-    const starter = await buy(ned, "starter");
-    assert.deepEqual((await call("GET", "/v1/licence", { token: ned })).json, { active: true, via: "plan", subscriptionId: starter.subscriptionId });
+    const large = await buy(ned, "max");
+    assert.deepEqual((await call("GET", "/v1/licence", { token: ned })).json, { active: true, via: "plan", subscriptionId: large.subscriptionId });
     assert.equal((await call("POST", "/v1/licence/checkout", { token: ned, body: { billing: "monthly" } })).json.error, "licence_active");
 
     const nedSubscriptions = await subscriptions(ned);
     assert.equal(nedSubscriptions.length, 1);
-    matches(nedSubscriptions[0], { id: starter.subscriptionId, status: "active", kind: "sandbox" });
+    matches(nedSubscriptions[0], { id: large.subscriptionId, status: "active", kind: "sandbox" });
 
     // A cancelled licence runs to its period's end.
     await call("POST", `/v1/subscriptions/${licence}/cancel`, { token: lea });

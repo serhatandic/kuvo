@@ -57,7 +57,7 @@ pub(super) fn handoff(title: &'static str, detail: impl Into<SharedString>, stat
         .child(TextRow::wrapping("checkout-order", order.what).debug_selector("checkout-order")
             .text_size(TypeSize::Body).font_weight(MEDIUM)
             .trailing(div().tabular().child(order.price)))
-        .children(order.line.map(|line| div().text_ui(TypeSize::Small).text_color(c.text_muted).child(line)));
+        .children(order.line.map(|line| div().debug_selector({ let line = line.clone(); move || format!("checkout-line-{line}") }).text_ui(TypeSize::Small).text_color(c.text_muted).child(line)));
     modal.child(Divider::horizontal()).child(summary).child(Divider::horizontal())
 }
 

@@ -89,8 +89,6 @@ pub struct Cloud {
     pub paused: bool,
     /// Whether the licence is on sale by its own switch (none: a service from before it had one).
     pub licence_sold: Option<bool>,
-    /// No price marked as a launch price (`launchPrice: false`).
-    pub no_launch_prices: bool,
     /// Joining a waitlist is refused (the service unreachable).
     pub refuse_waitlist: bool,
     /// Starting a checkout is refused, as the box says it: status, reason and words.
@@ -205,7 +203,7 @@ impl Cloud {
         let plan = |id: &str, name: &str, monthly: u64, licence: bool| {
             let (cpus, memory, disk) = size(id);
             let granted = self.signed_in && self.granted == Some(id);
-            let mut plan = json!({ "id": id, "name": name, "units": cpus / 2, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": (!self.paused && self.sold_out != Some(id)) || granted, "includesLicence": licence, "launchPrice": !self.no_launch_prices, "cpus": cpus, "memoryGb": memory, "diskGb": disk });
+            let mut plan = json!({ "id": id, "name": name, "units": cpus / 2, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": (!self.paused && self.sold_out != Some(id)) || granted, "includesLicence": licence, "cpus": cpus, "memoryGb": memory, "diskGb": disk });
             if !self.no_words {
                 plan["paused"] = json!(self.paused && !granted);
             }
@@ -218,7 +216,7 @@ impl Cloud {
             }
             plan
         };
-        let mut licence = json!({ "name": "Work Licence", "currency": "USD", "monthlyCents": 1200, "yearlyCents": 12000, "launchPrice": !self.no_launch_prices });
+        let mut licence = json!({ "name": "Work Licence", "currency": "USD", "monthlyCents": 1200, "yearlyCents": 12000 });
         if !self.no_words {
             licence["available"] = json!(!self.paused && self.licence_sold.unwrap_or(true));
         }
@@ -227,7 +225,7 @@ impl Cloud {
         }
         let open = !self.paused || (self.signed_in && self.granted.is_some());
         let mut availability = json!({ "sales": if open { "open" } else { "paused" }, "sandboxLimit": self.sandbox_limit.unwrap_or(5),
-            "plans": [plan("starter", "Small", 1900, true), plan("pro", "Medium", 4900, true), plan("max", "Large", 9900, true)],
+            "plans": [plan("starter", "Small", 1900, false), plan("pro", "Medium", 4900, true), plan("max", "Large", 9900, true)],
             "licence": licence });
         if !self.no_words {
             let rented = if self.signed_in { self.sandboxes.iter().filter(|sandbox| sandbox.state != "ended" && !self.cancelled.contains(&format!("sub_{}", sandbox.name))).count() as u64 } else { 0 };

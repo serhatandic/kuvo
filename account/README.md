@@ -10,7 +10,7 @@ VPS beside the relay. It does:
 - **payments through Creem**: checkouts, webhooks (signature checked, repeats ignored, the state
   always read back from Creem's API), renewals, failed payments, cancelling, plan changes,
   chargebacks and the billing portal;
-- **the work licence**: $12 a month or $120 a year per person, included with every sandbox plan;
+- **the work licence**: $12 a month or $120 a year per person, included with Medium and Large (`includesLicence` in `src/plans.ts`; a Small bought while it included one keeps it until its plan changes);
 - **the waitlist**: sign-ups from the website or the app, mailed in order when room opens;
 - **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
   release is out, with a one-click unsubscribe;
@@ -104,7 +104,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 
 | Route | Who | What |
 |---|---|---|
-| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sandbox sales are paused (`sales`), which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now, whatever `sales` says (`licence.onSale`; `licence.available` is for apps up to 0.8.0-beta.104, whose button works only while sandboxes are on sale). Signed in, an account's granted plans show as on sale even while sales are paused, each with `most` (how many one rent takes on its grant). A plan off sale only because sales are paused says `paused` (not sold out) |
+| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sandbox sales are paused (`sales`), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now, whatever `sales` says (`licence.onSale`; `licence.available` is for apps up to 0.8.0-beta.104, whose button works only while sandboxes are on sale). Signed in, an account's granted plans show as on sale even while sales are paused, each with `most` (how many one rent takes on its grant). A plan off sale only because sales are paused says `paused` (not sold out) |
 | `POST /feedback` | anyone | `{message, replyEmail?, environment?: {version, os}}` with `Idempotency-Key` and `Kuvo-Feedback-Install` (a random 32-digit lowercase hex token specific to feedback). 202 once accepted, including mail queued for retry. |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?, setupId?, holder?}` returns a session token, making the account if new. A setup supplies both setupId and holder. An active setup cannot be replaced here. |
@@ -637,7 +637,7 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
   (`granted_plan`). Cancelling it in the app stops the renewals: it ends at its period's end as a
   revoke would, and the grant stays, so Resubscribe inside the export window brings the same
   sandbox back on it. After confirmed deletion the place becomes available on a standing grant again.
-  A granted sandbox includes the work licence, as a paid one does.
+  A granted Medium or Large includes the work licence, as a paid one does.
 - `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
   the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted
 (up to 7 days later if it's still the owner's main computer). `{"erase": true}` (also after a

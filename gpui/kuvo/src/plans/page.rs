@@ -258,7 +258,7 @@ impl PlansView {
             Choice::Plan(id) => {
                 let plan = availability.plan(id)?;
                 let shown = plan.shown.as_ref()?;
-                let licence = plan.includes_licence.then_some("Work licence included".to_owned());
+                let licence = plan.includes_licence.then(|| if account.own_licence().is_some() { "Work licence included, so yours stops renewing" } else { "Work licence included" }.to_owned());
                 let line = [shown.size.clone(), licence].into_iter().flatten().collect::<Vec<_>>().join(" · ");
                 let what = if self.count > 1 { format!("{} × {} sandbox", self.count, plan.price.name) } else { format!("{} sandbox", plan.price.name) };
                 Some(super::checkout::Order { what: what.into(), price: shown.billed(self.billing).total(self.count)?.to_owned().into(), line: (!line.is_empty()).then(|| line.into()) })

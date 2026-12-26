@@ -34,7 +34,7 @@ async function available(): Promise<Record<string, boolean>> {
 const UNITS: Record<string, number> = { starter: 1, pro: 2, max: 4 };
 
 describe("capacity holds", () => {
-  it("availability lists the plans with their prices, each marked as a launch price, with their words", async () => {
+  it("availability lists the plans with their prices and words", async () => {
     await setCapacity(4);
     const answer = await call("GET", "/v1/availability");
     for (const plan of answer.json.plans) {
@@ -46,19 +46,19 @@ describe("capacity holds", () => {
       sales: "open",
       plans: [
         {
-          id: "starter", name: "Small", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, paused: false, cpus: 2, memoryGb: 4, diskGb: 50, includesLicence: true, launchPrice: true,
+          id: "starter", name: "Small", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, paused: false, cpus: 2, memoryGb: 4, diskGb: 50, includesLicence: false,
           recommended: false,
         },
         {
-          id: "pro", name: "Medium", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, paused: false, cpus: 4, memoryGb: 8, diskGb: 50, includesLicence: true, launchPrice: true,
+          id: "pro", name: "Medium", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, paused: false, cpus: 4, memoryGb: 8, diskGb: 50, includesLicence: true,
           recommended: true,
         },
         {
-          id: "max", name: "Large", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, paused: false, cpus: 8, memoryGb: 16, diskGb: 110, includesLicence: true, launchPrice: true,
+          id: "max", name: "Large", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, paused: false, cpus: 8, memoryGb: 16, diskGb: 110, includesLicence: true,
           recommended: false,
         },
       ],
-      licence: { name: "Work licence", currency: "USD", monthlyCents: 1200, yearlyCents: 12000, launchPrice: true, available: true, onSale: true },
+      licence: { name: "Work licence", currency: "USD", monthlyCents: 1200, yearlyCents: 12000, available: true, onSale: true },
     });
   });
 

@@ -15,7 +15,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
-import { PLANS, type Billing, type PlanId, type Product } from "./plans.ts";
+import { PLANS, WITH_LICENCE, WITH_LICENCE_NEXT, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
 import { CHECKOUT_WAIT, createHold, endSandbox, licenceOnSale, planFits, recordSale, requestErase, reservationOf, resumable, salesState, takeUpgrade, type HoldView, type ReservationView } from "./sales.ts";
 import { requireActiveSession, type Signedin } from "./sessions.ts";
@@ -379,7 +379,8 @@ function applyPlan(deps: Deps, sandbox: SandboxRow, product: Product, sub: Creem
   if (product.kind !== "sandbox") throw new Error("a sandbox billed as a licence");
   const set = (plan: PlanId, billing: Billing) => {
     deps.db.run(
-      `UPDATE sandboxes SET plan = ?2, billing = ?3, units = ?4, pending_plan = NULL, pending_billing = NULL, pending_from = NULL
+      `UPDATE sandboxes SET licence_kept = CASE WHEN plan = ?2 THEN licence_kept ELSE 0 END,
+         plan = ?2, billing = ?3, units = ?4, pending_plan = NULL, pending_billing = NULL, pending_from = NULL
        WHERE id = ?1`,
       sandbox.id,
       plan,
@@ -833,24 +834,23 @@ export interface LicenceStatus {
   subscriptionId: string | null;
 }
 
-const licensedPlans = Object.values(PLANS).filter(p => p.includesLicence).map(p => `'${p.id}'`).join(", ");
-
 function licencePlan(deps: Deps, accountId: string) {
   return deps.db.get<{ subscription_id: string | null }>(
-    `SELECT subscription_id FROM sandboxes WHERE account_id = ? AND state = 'live' AND plan IN (${licensedPlans}) LIMIT 1`,
+    `SELECT s.subscription_id FROM sandboxes s WHERE s.account_id = ? AND s.state = 'live' AND ${WITH_LICENCE} LIMIT 1`,
     accountId,
   );
 }
 
-// A renewing plan has no scheduled end. A plan on its last paid period must still
-// cover the licence renewal. Grants provide access without changing paid subscriptions.
+// A renewing plan has no scheduled end. A plan on its last paid period, or its last with the
+// licence before it changes to one without, must still cover the licence renewal. Grants
+// provide access without changing paid subscriptions.
 function coversRenewal(deps: Deps, accountId: string, renewal: number | null): boolean {
   return !!deps.db.get(
     `SELECT 1 FROM sandboxes s JOIN subscriptions b ON b.id = s.subscription_id AND b.account_id = s.account_id
      JOIN accounts a ON a.id = s.account_id
-     WHERE s.account_id = ?1 AND a.blocked_at IS NULL AND s.state = 'live' AND s.plan IN (${licensedPlans})
+     WHERE s.account_id = ?1 AND a.blocked_at IS NULL AND s.state = 'live' AND ${WITH_LICENCE}
        AND b.kind = 'sandbox' AND b.grant_id IS NULL
-       AND (b.status = 'active' OR (b.status = 'scheduled_cancel' AND b.period_end > ?2 AND b.period_end >= ?3))
+       AND ((b.status = 'active' AND ${WITH_LICENCE_NEXT}) OR (b.status IN ('active', 'scheduled_cancel') AND b.period_end > ?2 AND b.period_end >= ?3))
      LIMIT 1`,
     accountId, deps.clock.now(), renewal,
   );

@@ -53,7 +53,7 @@ still a 503.
 
 | Method / path | Request | Success |
 |---|---|---|
-| GET availability | — | 200: `sales: open / paused`, `plans[]` (id, name, units, currency, monthlyCents, yearlyCents, available, includesLicence; optional cpus, memoryGb, diskGb, launchPrice, and the words Plans shows: pitch, points[], note, recommended), `licence` (name, currency, monthlyCents, yearlyCents; optional launchPrice, available, onSale), optional sandboxLimit |
+| GET availability | — | 200: `sales: open / paused`, `plans[]` (id, name, units, currency, monthlyCents, yearlyCents, available, includesLicence; optional cpus, memoryGb, diskGb, and the words Plans shows: pitch, points[], note, recommended), `licence` (name, currency, monthlyCents, yearlyCents; optional available, onSale), optional sandboxLimit |
 | POST signin/start | email, optional idempotencyKey (stable across retry of the same send) | 202: challengeId, expiresAt, resendAt |
 | POST signin/verify | challengeId, code (8 characters) | 200: account {id,email,created?}, sessionId; never token |
 | GET me | — | 200: account {id,email} and sessionId; both null if signed out |
@@ -95,8 +95,9 @@ Computers rental from the accepted change immediately, including if the next lis
 other computers get the scheduled fields on their next successful subscription refresh.
 
 A licence included with a sandbox names that subscription by `subscriptionId`; find the sandbox
-name in the subscription list. All three live sandbox plans include the work licence. Once Creem confirms
-a sandbox payment, the account service schedules a separate licence to end at its paid-through
+name in the subscription list. A live Medium or Large includes the work licence; Small doesn't, except one
+bought while it did, until its plan changes. A plan moving to Small keeps it until the move. Once
+Creem confirms a payment for a plan with the licence, the account service schedules a separate licence to end at its paid-through
 date if the sandbox renews or its scheduled end reaches the licence renewal. If the person
 reactivates that licence in the portal, the service leaves its renewals alone. The minute job
 retries pending requests and checks coverage again just before sending each cancellation. Once

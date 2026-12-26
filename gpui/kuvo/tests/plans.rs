@@ -301,6 +301,10 @@ fn a_licence_held_isnt_offered_again(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "plans-buy-pro") && !shown(cx, "plans-licence"));
+    // A plan that includes one stops it renewing, said before anything is bought and in the order.
+    assert!(shown(cx, "plans-own-licence"));
+    click(cx, "plans-buy-pro");
+    assert!(shown(cx, "checkout-line-4 CPUs · 8 GB memory · 50 GB disk · Work licence included, so yours stops renewing"));
 }
 
 /// A plan or billing that changes at renewal says so on its card, billing as the box says it
@@ -478,13 +482,10 @@ fn the_waitlist_signs_in_then_joins_and_buys_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut cloud = Cloud::signed_out();
     cloud.sold_out = Some("max");
-    cloud.no_launch_prices = true;
     stand_in.cloud(cloud);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
-    // (No launch price unless the box marks one.)
-    assert!(!shown(cx, "plans-launch-line"));
     assert!(shown(cx, "plans-sold-out") && !shown(cx, "plans-buy-max") && !shown(cx, "plans-count-max"));
     assert!(shown(cx, "plans-buy-pro"), "the others are still on sale");
     click(cx, "plans-waitlist-max");
@@ -515,7 +516,6 @@ fn while_sales_are_paused_nothing_can_be_bought_and_the_waitlist_still_works(cx:
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "plans-not-on-sale"));
-    assert!(shown(cx, "plans-launch-line"));
     assert!(["starter", "pro", "max"].iter().all(|plan| shown(cx, &format!("plans-waitlist-{plan}")) && !shown(cx, &format!("plans-buy-{plan}")) && !shown(cx, &format!("plans-count-{plan}"))));
     assert!(!shown(cx, "plans-licence-get"), "the licence can't be bought while it isn't for sale");
     // Bought from a stale page: still nothing goes to checkout.
@@ -563,11 +563,11 @@ fn plans_show_the_supplied_pitches_and_work_without_them(cx: &mut TestAppContext
     }
 }
 
-/// Small includes the licence even at the rental limit. With room for two, a stepper goes no higher.
+/// At the rental limit nothing more is bought, and the licence isn't offered again. With room for two, a stepper goes no higher.
 #[gpui::test]
-fn starter_includes_the_licence_and_counts_towards_the_limit(cx: &mut TestAppContext) {
+fn small_counts_towards_the_limit(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let five = ["a", "b", "c", "d", "e"].map(|name| Sandbox::new(name, "starter", "monthly", "ready", "2027-01-03T00:00:00.000Z")).to_vec();
+    let five = ["a", "b", "c", "d", "e"].map(|name| Sandbox::new(name, "pro", "monthly", "ready", "2027-01-03T00:00:00.000Z")).to_vec();
     stand_in.cloud(Cloud::signed_in(five, Licence::Included));
     let (workspace, page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
@@ -1418,6 +1418,7 @@ fn a_smaller_plan_can_always_be_picked_and_a_bigger_one_needs_room(cx: &mut Test
     show(cx, rented());
     assert!(shown(cx, "plans-switch-starter") && shown(cx, "plans-switch-max"));
     assert!(shown(cx, "plans-summary-Pick its new plan. It keeps its sessions, bots and files."));
+    assert!(shown(cx, "plans-change-licence"), "Small doesn't include the licence that comes with Medium");
 
     // The last room went after the page was read.
     stand_in.cloud(Cloud { sold_out: Some("max"), ..rented() });

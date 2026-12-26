@@ -85,6 +85,13 @@ impl PlansView {
         let name = sandbox.as_ref().and_then(|sandbox| sandbox.name.clone()).unwrap_or_else(|| "this sandbox".into());
         let current = self.current_plan(cx);
         let hint = change_hint(availability, current.as_deref());
+        let includes = current.as_deref().is_some_and(|id| account.includes_licence(id));
+        let licence = if includes {
+            let without = licensed(availability).1;
+            (!without.is_empty()).then(|| format!("{} doesn’t include the work licence: the one with this plan ends when it changes.", without.join(" and ")))
+        } else {
+            account.own_licence().and_then(|_| including(availability)).map(|which| format!("{which} the work licence: pick one and yours stops renewing."))
+        };
         let columns = self.columns(availability, current.as_deref(), false, cx);
         div()
             .relative()
@@ -109,7 +116,8 @@ impl PlansView {
                             .flex_col()
                             .gap(space::S1)
                             .child(div().debug_selector(|| "plans-headline".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(format!("Change {name}’s plan")))
-                            .child(div().debug_selector({ let hint = hint.clone(); move || format!("plans-summary-{hint}") }).text_ui(TypeSize::Small).text_color(c.text_muted).child(hint)),
+                            .child(div().debug_selector({ let hint = hint.clone(); move || format!("plans-summary-{hint}") }).text_ui(TypeSize::Small).text_color(c.text_muted).child(hint))
+                            .children(licence.map(|words| div().debug_selector(|| "plans-change-licence".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(words))),
                     )
                     .child(self.billing_pill(availability.saving.clone(), cx)),
             )
@@ -177,6 +185,11 @@ impl PlansView {
         let account = self.account.read(cx);
         let licence = account.me.is_some() && (!account.signed_in() || account.licence.is_some()) && account.licence_now() == Held::None;
         let rented = account.sandboxes().len();
+        // (Said before anything is bought: nobody pays for two without knowing.)
+        let own = account.own_licence().filter(|_| offers.open()).and_then(|own| {
+            let day = own.period_end.as_deref().and_then(super::super::long_day).unwrap_or_else(|| "the end of what you paid for".into());
+            including(offers).map(|which| format!("{which} the work licence. Buy one and yours stops renewing: it stays valid until {day} and isn’t refunded."))
+        });
         let narrow = self.narrow();
         // Sandboxes aren't on sale and the licence is: it comes first, and they follow with their waitlist.
         let paused = !offers.open();
@@ -203,13 +216,11 @@ impl PlansView {
             .child(note(full, "plans-full").child(format!("You have the most sandboxes an account can rent ({rented}).")));
         // Show common terms once. Annual equivalents still sit with their own rate.
         let shared = one_under(offers, self.billing).filter(|words| !words.is_empty());
-        let launch = offers.plans.iter().any(|plan| plan.price.launch_price);
-        let terms = if launch { "Launch prices stay yours while you’re subscribed. Prices before tax." } else { "Prices before tax." };
+        let terms = "Prices before tax.";
         // Keep the licence in place when the shared terms wrap onto a second line.
         let terms = div()
             .grid()
             .grid_cols(1)
-            .when(launch, |d| d.debug_selector(|| "plans-launch-line".into()))
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
             .child(div().col_start(1).row_start(1).when(!paused && shared.is_some(), |d| d.invisible()).child(terms))
@@ -234,6 +245,7 @@ impl PlansView {
                     .child(terms),
             )
             .children((licence && !first).then(|| div().pt(if narrow { space::S4 } else { space::S10 }).child(self.licence_line(offers, false, cx))))
+            .children(own.map(|words| div().debug_selector(|| "plans-own-licence".into()).pt(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words)))
             .into_any_element()
     }
 
@@ -496,12 +508,13 @@ impl PlansView {
         let c = cx.theme().colors.clone();
         let can = availability.licence_available();
         let price = availability.licence_shown.as_ref().map(|shown| shown.short(self.billing).to_owned());
-        // Older account services may still exclude the smallest size.
-        let description = if !availability.plans.is_empty() && availability.plans.iter().all(|p| p.includes_licence) {
-            "Use Kuvo for work on computers you already have. Every sandbox includes it."
-        } else {
-            "Use Kuvo for work on computers you already have."
-        };
+        // (An account service from before Small went without it includes it with every plan.)
+        let description = including(availability).map_or_else(String::new, |which| {
+            let without = licensed(availability).1;
+            let not = if without.is_empty() { String::new() } else { format!(", {} doesn’t", without.join(" and ")) };
+            format!(" {which} it{not}.")
+        });
+        let description = format!("Use Kuvo for work, on any computer.{description}");
         ListRow::new("plans-licence", if first { "Work licence" } else { "Just the work licence" })
             .selector("plans-licence")
             .description(description)
@@ -526,6 +539,23 @@ impl PlansView {
             )
             .in_card(true, true)
             .into_any_element()
+    }
+}
+
+/// The plans that include the work licence, and those that don't, by name.
+fn licensed(availability: &Availability) -> (Vec<&str>, Vec<&str>) {
+    let names = |includes: bool| availability.plans.iter().filter(move |plan| plan.includes_licence == includes).map(|plan| plan.price.name.as_str()).collect();
+    (names(true), names(false))
+}
+
+/// Which plans include it, as a sentence starts: "Medium and Large include".
+fn including(availability: &Availability) -> Option<String> {
+    let (with, without) = licensed(availability);
+    match with.as_slice() {
+        [] => None,
+        _ if without.is_empty() => Some("Every sandbox includes".into()),
+        [one] => Some(format!("{one} includes")),
+        _ => Some(format!("{} include", with.join(" and "))),
     }
 }
 

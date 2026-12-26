@@ -157,6 +157,12 @@ impl Account {
         }
     }
 
+    /// The licence bought on its own, while it renews: a plan that includes one stops that.
+    pub fn own_licence(&self) -> Option<&Subscription> {
+        let Held::Own(Some(id)) = self.licence_now() else { return None };
+        self.subscription(&id).filter(|own| own.status != "scheduled_cancel")
+    }
+
     pub fn includes_licence(&self, plan: &str) -> bool {
         matches!(&self.availability, Reading::Ready(availability) if availability.plan(plan).is_some_and(|offer| offer.includes_licence))
     }

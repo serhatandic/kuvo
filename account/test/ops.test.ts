@@ -339,7 +339,7 @@ describe("migrations", () => {
       const db = new Db(path);
       try {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
-        assert.deepEqual(db.all("SELECT * FROM sandboxes").map((r) => ({ ...(r as object) })), sandboxesBefore.map((r) => ({ ...r })));
+        assert.deepEqual(db.all("SELECT * FROM sandboxes").map((r) => ({ ...(r as object) })), sandboxesBefore.map((r) => ({ ...r, licence_kept: 0 })));
         assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
         assert.deepEqual(db.all<{ quantity: number }>("SELECT quantity FROM holds ORDER BY id").map((r) => r.quantity), [1, 1]);
         assert.equal(db.get<{ machine_id: string }>("SELECT machine_id FROM rentals WHERE sandbox_id = 'sbx_1'")?.machine_id, "bx_1");
@@ -542,6 +542,28 @@ describe("migration order", () => {
         assert.deepEqual(columns(db, "pending_licence_cancellations"), ["subscription_id"]);
         assert.equal(db.get<{ email: string }>("SELECT email FROM accounts")?.email, "owner@example.com");
         assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("at 25, a Small that runs keeps the licence it was bought with, others don't", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = built(scratch, files().slice(0, 25));
+      const old = new DatabaseSync(path);
+      old.exec("PRAGMA foreign_keys = OFF");
+      for (const [id, plan, state] of [["small", "starter", "live"], ["ended", "starter", "ended"], ["medium", "pro", "live"]]) {
+        old.exec(`INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at)
+          VALUES ('${id}', 'acc', 'hold_${id}', '${plan}', 'monthly', 1, '${state}', 0, 1)`);
+      }
+      old.close();
+      const db = new Db(path);
+      try {
+        assert.deepEqual(db.all<{ id: string }>("SELECT id FROM sandboxes WHERE licence_kept = 1").map((s) => s.id), ["small"]);
       } finally {
         db.close();
       }

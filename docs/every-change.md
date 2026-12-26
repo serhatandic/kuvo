@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- The work licence comes with Medium and Large, no longer with Small. Plans says so, and tells you before you buy or change a plan what happens to the licence you have. A Small you already rent keeps its licence.
+- Plans no longer marks prices as launch prices.
 - Computers from Kuvo has its own button at the foot of the sidebar, beside your plans’ rings.
 - Moving a sandbox to a bigger plan needs room for it. When there’s none, Kuvo says so before anything is charged. You can always move to a smaller plan.
 - While you pay for a sandbox it’s reserved for five minutes: Kuvo shows the time left, and what you can do when it ends. Cancel or quit, and the spot is free again. Others on your network never stop you from buying.

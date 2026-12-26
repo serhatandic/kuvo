@@ -16,7 +16,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError, parseErrorCode } from "./errors.ts";
 import { listPauses, listProviderPauses, type PauseView, type ProviderPauseView } from "./pauses.ts";
-import { LICENCE, PLAN_IDS, PLANS, type Billing, type PlanId } from "./plans.ts";
+import { LICENCE, PLAN_IDS, PLANS, WITH_LICENCE, type Billing, type PlanId } from "./plans.ts";
 import { EXPORT_WINDOW, MAIN_HOLD } from "./rentals.ts";
 import type { Signedin } from "./sessions.ts";
 import { activeAlerts, listFlags, type AlertView, type FlagView } from "./spikes.ts";
@@ -274,7 +274,7 @@ export function recordSale(deps: Deps, holdId: string): Sale {
   return deps.db.transaction(() => {
     const revived = deps.db.get<{ id: string; over_capacity: number }>(
       `UPDATE sandboxes SET hold_id = h.id, plan = h.plan, billing = h.billing, units = h.units, state = 'live',
-         ended_at = NULL, ended_reason = NULL, pending_plan = NULL, pending_billing = NULL, pending_from = NULL,
+         ended_at = NULL, ended_reason = NULL, pending_plan = NULL, pending_billing = NULL, pending_from = NULL, licence_kept = 0,
          over_capacity = CASE WHEN h.state = 'open' AND h.expires_at > ?2 THEN 0
               WHEN ${LIVE_UNITS} + ${heldUnits("?2")} + h.units > ${CAPACITY} THEN 1 ELSE 0 END
        FROM holds h
@@ -385,8 +385,6 @@ export interface Availability {
     memoryGb: number;
     diskGb: number;
     includesLicence: boolean;
-    /** A launch price: kept by whoever subscribes at it, while they stay subscribed. */
-    launchPrice: boolean;
     /** What it is for and whether Plans raises it (`src/plans.ts`). */
     pitch: string;
     recommended: boolean;
@@ -395,7 +393,7 @@ export interface Availability {
    * `onSale`: whether the licence can be bought now, whatever `sales` says of sandboxes. `available` is
    * for apps up to 0.8.0-beta.104, whose button for it does nothing while `sales` is paused.
    */
-  licence: { name: string; currency: "USD"; monthlyCents: number; yearlyCents: number; launchPrice: boolean; available: boolean; onSale: boolean };
+  licence: { name: string; currency: "USD"; monthlyCents: number; yearlyCents: number; available: boolean; onSale: boolean };
 }
 
 /** Whether the account can buy the licence now. It takes no capacity and no provider: only a pause of all sales stops it. */
@@ -437,12 +435,11 @@ export function availability(deps: Deps, granted: ReadonlyMap<PlanId, number> = 
         memoryGb: plan.spec.memoryGb,
         diskGb: plan.spec.diskGb,
         includesLicence: plan.includesLicence,
-        launchPrice: plan.launchPrice,
         pitch: plan.pitch,
         recommended: plan.recommended,
       };
     }),
-    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly, launchPrice: LICENCE.launchPrice, available: licence && sales === "open", onSale: licence },
+    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly, available: licence && sales === "open", onSale: licence },
   };
 }
 
@@ -527,7 +524,7 @@ export function overview(deps: Deps): Overview {
     openRentals: deps.db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM rentals r JOIN sandboxes s ON s.id = r.sandbox_id
       WHERE s.state = 'live' AND r.ended_at IS NULL AND r.deleted_at IS NULL AND r.erase_requested = 0`)!.n,
     includedLicences: deps.db.get<{ n: number }>(`SELECT COUNT(DISTINCT s.account_id) AS n FROM sandboxes s
-      JOIN accounts a ON a.id = s.account_id WHERE s.state = 'live' AND a.blocked_at IS NULL`)!.n,
+      JOIN accounts a ON a.id = s.account_id WHERE s.state = 'live' AND a.blocked_at IS NULL AND ${WITH_LICENCE}`)!.n,
     feedback: deps.db.get<Overview["feedback"]>(`SELECT (SELECT feedback_since FROM owner_settings WHERE id = 1) AS since,
       COALESCE(SUM(count) FILTER (WHERE window_start >= ?1), 0) AS day,
       COALESCE(SUM(count) FILTER (WHERE window_start >= ?2), 0) AS week, COALESCE(SUM(count), 0) AS month
