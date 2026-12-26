@@ -38,7 +38,6 @@ pub trait Whole: Send + Sync {
     fn page(&self, rows: Range<usize>, page: usize, of: usize) -> Value;
 }
 
-/// How a value goes in mail; none if it's too big.
 /// Where a line's mail goes, and how.
 #[derive(Clone)]
 struct Way {

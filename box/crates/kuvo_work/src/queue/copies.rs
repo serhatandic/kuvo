@@ -1126,6 +1126,7 @@ impl Copies {
             if took != Took::In {
                 // (Its copy isn't what its check says: all of the giver's.)
                 self.send_to(&from, json!({"copyGive":{"setup":setup,"term":term}}));
+                catching.giver = Some((from, Instant::now()));
                 return Ok(());
             }
         } else {

@@ -146,6 +146,8 @@ pub fn told(mut steps: Vec<Value>, now: &[&Items]) -> Result<Option<Vec<Value>>,
                     None => _ = fields.shift_remove(&name),
                 }
             }
+            // (Before it had a version it said nothing: one that went may have come back with other texts.)
+            if was.from.is_null() { fields.clear(); }
             versions.insert(id, (was.from, fields));
         }
     }
@@ -474,8 +476,12 @@ mod tests {
             states.push(vec![row[0].take(), item("b", 1)]);
         }
         let last = states.last().unwrap()[0].clone();
-        states.extend([vec![item("b", 1)], vec![last.clone(), item("b", 1)]]);
-        states.push(vec![last.clone()]);
+        // It goes, and comes back with a note it didn't have.
+        let mut back = last.clone();
+        let newest = back["offlineEdits"]["versions"].as_array_mut().unwrap().last_mut().unwrap();
+        newest["fields"]["note:back"] = "Only since it's back.".into();
+        states.extend([vec![item("b", 1)], vec![back.clone(), item("b", 1)]]);
+        states.push(vec![back]);
 
         let (mut at, mut check) = ((3, 7), check_of(&items(&states[0]), (3, 7)));
         let mut copy = Applying::new(&items(&states[0]), at, check.clone());
