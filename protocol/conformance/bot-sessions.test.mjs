@@ -14,6 +14,7 @@ import { openLine, request, until, withoutPersonLine, write } from "./adapter.mj
 import { offShape } from "./match.mjs";
 import { asksWhich } from "./acp.mjs";
 import { askFirst, canUse, provider, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
+import { setWakes } from "./wakes.mjs";
 import { savedLine } from "./line.mjs";
 
 const headers = { "x-kuvo-from": "app" };
@@ -283,6 +284,29 @@ const receipt = (claude, session) => JSON.parse(fs.readFileSync(path.join(claude
 const usageLimit = seconds => result(["$UUID"], "error_during_execution", {
   result: "Claude AI usage limit reached" + (seconds ? "|" + Math.floor(Date.now() / 1000 + seconds) : ""),
   errors: ["Claude AI usage limit reached"],
+});
+
+// Use a bot of its own so the two starts don't count against the other bot's ten-minute limit.
+describe("a bot's approval mode", () => {
+  const h = botHarness();
+
+  test("a session it starts is made with its lead and its mode, and is listed as the bot's", async () => {
+    const { ask, bot, claude, start, tool } = h;
+    const route = `kuvo/sessions/${bot.session}/approval`;
+    const check = async (lead, mode) => {
+      assert.equal(lead.status, 200, lead.text);
+      assert.equal(lead.json.approval, mode);
+      const session = await start(`Made with its lead in ${mode}`, [say("Ok."), result(["$UUID"])]);
+      const record = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "session.json"), "utf8"));
+      assert.equal(record.metadata.kuvo.startedBy, bot.session);
+      assert.deepEqual(record.metadata.kuvo.by, { bot: bot.id, name: "Foreman" });
+      assert.equal(record.metadata.kuvo.approval, lead.json.approval);
+      const listed = await tool("list_sessions", {});
+      assert.match(listed.text, new RegExp(session));
+    };
+    await check(await ask("GET", route), "fullAccess");
+    await check(await ask("PUT", route, { approval: "askFirst" }), "askFirst");
+  });
 });
 
 describe("a bot and the sessions it starts", () => {
@@ -727,20 +751,10 @@ describe("a bot and the sessions it starts", () => {
     await claude.idles(session, 1);
   });
 
-  test("a session it starts is made with its lead and its mode, and is listed as the bot's", async () => {
-    const session = await start("Made with its lead", [say("Ok."), result(["$UUID"])]);
-    const record = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "session.json"), "utf8"));
-    assert.equal(record.metadata.kuvo.startedBy, bot.session);
-    assert.deepEqual(record.metadata.kuvo.by, { bot: bot.id, name: "Foreman" });
-    assert.ok(["askFirst", "auto", "allow"].includes(record.metadata.kuvo.approval), JSON.stringify(record.metadata.kuvo));
-    const listed = await tool("list_sessions", {});
-    assert.match(listed.text, new RegExp(session));
-  });
-
   test("its message to the bot isn't delivered: it's told its report reaches it; to another agent it goes, and it's told so in its own instructions", async () => {
     const session = await start("Report by message", [say("Ready."), result(["$UUID"])]);
     await claude.idles(session, 1);
-    // Told in its own instructions, as its agent is told Kuvo Code's.
+    // Told in its own instructions, as its agent is told Kuvo's.
     const agent = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "agent.json"), "utf8"));
     assert.match(agent.kuvoInstructions["kuvo.started"], /Your last message reaches Foreman by itself, once for each of Foreman's requests/);
     assert.match(agent.kuvoInstructions["kuvo.started"], /use your question tool/);
@@ -1676,22 +1690,15 @@ test("a late answer step recovers its exact identity without guessing the title"
 // receipt IDs even when two finished sessions were folded into a single report.
 function idleLead(verdict, window = 45000) {
   const h = botHarness({ KUVO_TEST_ROUTINE_GATHER_MS: String(window) }, verdict);
-  let folder;
-  before(() => {
-    folder = fs.readdirSync(path.join(h.claude.home, "bots")).map(name => path.join(h.claude.home, "bots", name))
-      .find(dir => fs.existsSync(path.join(dir, "session")) && fs.readFileSync(path.join(dir, "session"), "utf8").trim() === h.bot.session);
-    assert.ok(folder);
-  });
   const now = () => Math.floor(Date.now() / 1000);
   h.schedule = (seconds = 0) => {
     const wake = (now() + seconds) + (seconds ? "-Later1" : "-Sched1");
-    write(path.join(folder, "wakes", wake), wake);
+    setWakes(h.claude.home, h.bot.id, { wakes: { [wake]: wake } });
     return wake;
   };
   h.watch = (id, check) => {
     // The prior check saw a change. This round confirms it.
-    const fields = { every: "5m", check, note: id, last: "2/before", seen: now() - 125, next: now() - 1 };
-    for (const [key, value] of Object.entries(fields)) write(path.join(folder, "watches", id, key), String(value));
+    setWakes(h.claude.home, h.bot.id, { watches: { [id]: { check, note: id, next: now() - 1, reading: { last: "2/before", seen: now() - 125 } } } });
   };
   h.editAndWatch = async () => {
     const file = path.join(h.claude.home, "result.txt"), check = `cat '${file}'`;

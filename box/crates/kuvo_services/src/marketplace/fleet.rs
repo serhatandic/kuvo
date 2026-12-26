@@ -237,7 +237,7 @@ impl MarketplaceService {
         let Some(port) = self.connections.relay_port() else { return no(503, "The sign-in return service is starting."); };
         let (status, answer) = self.on_computer(&c, "remote-start", app, json!({"port":port})).await;
         if status != 200 { return (status, answer); }
-        match self.connections.keep_remote_flow(app, c.key, self.peers.clone(), &answer) {
+        match self.connections.keep_remote_flow(app, c.key, self.peers.clone(), &answer).await {
             Ok(()) => (200, answer),
             Err(e) => conn_pair(e),
         }

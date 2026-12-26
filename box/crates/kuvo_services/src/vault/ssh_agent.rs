@@ -68,7 +68,8 @@ impl Agents {
         let marker = home.join("run/ssh-agents-ready");
         let process = ProcessIdentity::read(std::process::id())?
             .ok_or_else(|| io::Error::other("Cannot identify the vault resident"))?;
-        kuvo_store::files::write_secret(&marker, &serde_json::to_vec(&process)?)?;
+        kuvo_store::files::private_folder(&home.join("run"))?;
+        kuvo_store::files::write_atomic_unflushed(&marker, &serde_json::to_vec(&process)?)?;
         let unwatched = marker.clone();
         let task = tokio::spawn(async move {
             tokio::pin!(watch);

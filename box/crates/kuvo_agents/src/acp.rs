@@ -74,7 +74,7 @@ pub struct AcpFactory {
 }
 
 impl AcpFactory {
-    /// `relay`: the resident's, for Kuvo Code's tools and the
+    /// `relay`: the resident's, for Kuvo's tools and the
     /// computer's MCP servers.
     pub fn new(
         home: Home,
@@ -159,6 +159,11 @@ impl Acp {
 impl Agent for Acp {
     fn probe_account(&self) -> BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
         self.flavour().probe()
+    }
+
+    /// (Only while it does nothing but wait on what it left running, which isn't known beforehand.)
+    fn takes_steers(&self) -> bool {
+        false
     }
 
     fn open_for_usage(&self) -> AdapterCall<'_, Option<crate::roster::UsageOpen>> {

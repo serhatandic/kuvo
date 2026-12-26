@@ -58,8 +58,9 @@ pub(super) struct LaunchSettings {
 
 impl LaunchSettings {
     fn for_arguments(arguments: &[String]) -> Self {
-        // Include the inherited descriptor-limit policy as well as the command-line overrides.
-        let settings = json!([kuvo_os::process::OPEN_FILES_WANTED, arguments]);
+        // Include the inherited descriptor-limit policy as well as the command-line overrides, and the
+        // hook a Codex that has such hooks is given besides (`with_hook`).
+        let settings = json!([kuvo_os::process::OPEN_FILES_WANTED, arguments, super::weigh::arguments()]);
         Self {
             launch_settings_fingerprint: Some(fingerprint(&settings.to_string())),
         }
@@ -203,7 +204,7 @@ impl Program {
     pub fn launch(
         &self,
         compaction: &str,
-    ) -> io::Result<(Start, crate::program_updates::store::Staged)> {
+    ) -> io::Result<(Start, crate::program_updates::store::Staged, Option<String>)> {
         if let (Some(home), Some(yours)) = (&self.managed, self.your_codex()) {
             shadow_home(home, &yours);
         }
@@ -221,6 +222,7 @@ impl Program {
             executable.path(),
             Some("@openai/codex"),
         )?;
+        let version = staged.known_version(executable.path(), &self.home.run().join("agents/program-cache"));
         let arguments = self.launch_arguments();
         let settings = LaunchSettings::for_arguments(&arguments);
         let mut command = vec![staged.executable.clone()];
@@ -251,7 +253,21 @@ impl Program {
                 portable_requests: None,
             },
             staged,
+            version,
         ))
+    }
+
+    /// `launch` with the hook its steps are weighed by, where its Codex has such hooks. (An earlier
+    /// one wouldn't start with it.)
+    pub async fn with_hook(&self, launch: &mut Start, kept: Option<String>) {
+        let Some(executable) = launch.command.first().cloned() else { return };
+        let version = match kept {
+            Some(version) => Some(version),
+            None => crate::program_updates::installed_version(&executable).await,
+        };
+        if version.is_some_and(|version| super::weigh::fits(&version)) {
+            launch.command.extend(super::weigh::arguments().map(PathBuf::from));
+        }
     }
 
     pub(super) fn launch_settings(&self) -> LaunchSettings {

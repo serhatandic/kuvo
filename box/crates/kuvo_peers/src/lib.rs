@@ -38,11 +38,14 @@ pub mod stale;
 pub mod work_rows;
 
 pub use computer_words::needs_newer_kuvo;
-pub use parts::{PeerMailParts, peer_mails, usage_peer_mails, work_queue_mails};
+pub use parts::{Answered, PeerMailParts, answer_mails, peer_mails, usage_peer_mails, work_queue_mails};
 pub const WORK_QUEUE_SNAPSHOTS: &str = "work-queue.elsewhere";
 /// A computer that keeps the Work Queue on the main computer: as the main, it takes every write and
 /// sends each change on; otherwise it keeps a read copy and writes through the main (#5340).
 pub const WORK_QUEUE_MAIN: &str = "work-queue.main";
+/// It sends and takes just what changed in the queue: the main's changes one after another, each
+/// checked, rather than the items they're in.
+pub const WORK_QUEUE_STEPS: &str = "work-queue.steps";
 /// A computer that moves its own older Work Queue items to the main once, and takes another's
 /// move as the main (#5340).
 pub const WORK_QUEUE_MOVE: &str = "work-queue.move";

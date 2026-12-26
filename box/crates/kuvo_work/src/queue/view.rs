@@ -640,7 +640,10 @@ fn counts<'a>(
     let needs_you_at: Vec<i64> = items
         .iter()
         .filter(|row| row.computer.is_none() && row.status == "needs-you")
-        .map(|row| row.updated as i64)
+        .filter_map(|row| match &row.full {
+            rows::Full::Of(item) => Some(item.needs_you_at()),
+            rows::Full::Told(_) => None,
+        })
         .collect();
     json!({
         "open": open, "statuses": by_status, "priorities": by_priority, "labels": by_label,
@@ -1039,7 +1042,7 @@ pub(super) fn can_elsewhere(row: &Value, peers: &View, away: bool) -> Value {
     } else if key.is_some_and(|key| peers.advertises(&key, super::items::MOVE_FEATURE)) {
         format!("It's on its way to the main computer from {there}: it can be changed in a moment.")
     } else {
-        format!("{there} needs the latest Kuvo Code: it can be changed once {there} is updated and has sent its items to the main computer.")
+        format!("{there} needs the latest version of Kuvo: it can be changed once {there} is updated and has sent its items to the main computer.")
     };
     json!({"edit":false,"set":false,"assign":false,"close":false,"delete":false,"restore":false,"attach":false,"why":why})
 }

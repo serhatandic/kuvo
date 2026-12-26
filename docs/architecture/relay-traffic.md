@@ -109,15 +109,49 @@ An app open here or there changes none of this, nor does an agent at work that n
 - **The main's word counts.** A member that hears `lease-changed` from its main doesn't read the
   lease from the relay for a minute. It never leads by that word (`lease.rs`, `vouch`).
 - **What changed, never the whole.** Lists and the announcement go as changes. After a restart the two
-  compare digests first (`setupListsCheck`). A change is cut at each field, and of a long text only
-  the place that changed goes (`copy_delta.rs`). Of the bots and projects, only those that changed.
+  compare digests first (`setupListsCheck`), and the announcement goes as what changed since the one
+  told last: both sides keep that one word for word (`setup_lists/word.rs`). While a computer still reads
+  its own list, it announces the agents it told last. After an update the announcement goes whole, as
+  calls held during a trial go by it. A change is cut at each field, and of a long text only
+  the place that changed goes (`copy_delta.rs`). Of the bots and projects, only those that changed, and of
+  a session that was there only its changed fields. What a starting computer hasn't read yet (its
+  accounts, who's signed in) isn't said to be gone: before, all lists went whole for that after one
+  restart in four, 11 KB each time with short lists.
+- **A minute that says the same is a few bytes.** The minute's mail that says what the last one did only
+  names that one (`relay/still.rs`).
+- **A computer that comes back gets what it lacks.** What it asks for names what it has
+  (`has`, in `setup_lists.rs`), so a list that is the same there only gets its new revision, and one that
+  changed goes as the change. It asks once, and mail is packed from the first one. Before, the main's
+  archive went whole, twice and unpacked, after each restart: 544 KB of the 634 KB a computer with 500
+  archived conversations was sent. `computer-back.test.mjs` holds this.
 - **What changes together goes together.** A turn that begins changes its session, its bot, what's
   at work and the announcement one after another. They wait a quarter of a second for each other and
   go as one message (`publish.rs`, `GATHERS`). A group chat's changes wait the same way (`news.rs`).
+- **The Work Queue goes as what changed, once.** The main sends each change as the parts of the item
+  that changed (`patch.rs`, `steps.rs`), and only to computers that are there. Its size is that
+  change's own, whatever the item's history and however long the queue, and a save that changes nothing
+  says nothing. Each change ends in a check of eight bytes made of the one before it: two computers
+  with the same check have the same queue, so that check is all that's compared, in `activity` and
+  after a reconnect. A computer that was away gets what it lacks out of the last 2,000 changes (4 MB)
+  kept, and only behind those the whole queue in pages. `work-queue-traffic.test.mjs` holds these
+  rules, and counts the whole queues sent: none for any change, turn, lost answer, restart or short
+  absence.
+- **A turn changes no item.** What shows as In progress or Needs you because a session works or asks is
+  worked out on every computer from the session lists (`queue/turns.rs`). For that a list's row has to
+  keep saying that its session is at work, and `waiting` what it asks since when: a turn's start or end
+  costs about 460 bytes to each computer, for the lists and everything drawn from them. Before, each
+  start and end was also two writes of every item the session was on, 5,900 bytes for a small one.
+- **Mail about the Work Queue is packed** where that's shorter (`line.mail-packed`, `kuvo_wire::mail`).
 - **Usage on demand.** It goes while somebody looks, and once a day (`usage-readings.md`).
 - **One message keeps all that's followed on a computer**, every 30 seconds, and an agent's words go
   at most twice a second (`session_follow.rs`).
 - **Files as bytes**, a quarter less than as text (`kuvo_wire::mail`).
+- **Each mail's number is 21 bytes**, and no message of its own (`relay/door.rs`; a computer that lost its
+  number while that was ahead of its clock is told it, at most every 30 seconds). Kept on disk, these numbers
+  take about two writes a day for its own. For what it heard, the first number and each change
+  between numbered and unnumbered mail schedule a save. After that, no writes at rest or while a quiet
+  conversation is followed, and at most one in ten seconds while mail changes something. Two computers with an agent
+  at work in a followed conversation wrote four times in 30 seconds together (December 26).
 - **A rented computer asks for held messages when told**, and once a minute. One on an earlier
   version anywhere in the setup keeps it at every five seconds.
 - **Reconnects are spread** over a few seconds, so a restarted relay isn't met by all at once.
@@ -191,3 +225,54 @@ These runs model lost connections with residents still running. A resident resta
 its in-memory send history. Unknown revisions, a peer missing its base, or an older peer
 can still require whole copies. The measurements do not establish the cause of production
 bursts with other data sizes, release combinations or active clients.
+
+## A new main
+
+A checkpoint carries the signed lists that named an added computer: about 1 KB for one of two computers,
+0.3 KB more for each further one, 32 KB at most, and only as part of a checkpoint that's sent anyway. A
+computer that can't place a later main isn't sent that checkpoint with each of its heartbeats: 13 times
+on the first day, 3 a day after that, and again when it starts or connects again (`tip_again` in `kuvo_setup/src/actor/replication.rs`, held by its test).
+
+## A computer removed while it's off
+
+Bodies of the requests, without what HTTPS puts around each (about 250 bytes up and 180 down). Debug boxes over the
+conformance relay, December 26.
+
+| | Sends |
+|---|---|
+| The computer that removes it, alone from then on | a renewal (0.6 KB), the removal (2.1 KB), five messages for it (1.9 KB); then nothing, and no connection after two minutes |
+| The same, while the other stays off or comes back | nothing |
+| The removed one as it's back | its question who leads (0.4 KB), what was left for it (0.4 KB; 2 KB come down), that it's done (0.4 KB) |
+| The first again, as somebody opens the computers list | what they said (0.4 KB, once a minute at most), and that it can go (0.4 KB); then nothing |
+
+The removal is up to 8 KB where signed lists have to lead to that main. The relay writes to its disk three
+times for all that: the removal, that it's done, and that both are gone. "A lost main computer is erased as it comes back" in
+`protocol/conformance/handover.test.mjs` holds these. A computer the relay doesn't know any more asks about ten times
+in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
+long as it ran.
+
+## The Vault's list
+
+Two computers, what both sent together (debug boxes over the conformance relay, December 26). Before,
+the whole list went with every change, within one document that filled up at 394 logins.
+
+| | Before | A row per login |
+|---|---:|---:|
+| One added | 7 messages, 3.9 KB | 4 to 5, 2.9 to 3.3 KB |
+| One permission | | 2, 1.6 KB |
+| One removed | | 2, 1.5 KB |
+| Import of 300 | 1.18 MB | 13, 199 KB |
+| Import of 5,000 | 1.72 MB for the 393 that went in | 147, 3.31 MB |
+| A computer joins, 300 on it | 1.46 MB, with 177 of them there | 152, 343 KB, all of joining |
+| At rest | none | none |
+
+A change is its row, sealed with its password, and the signed line of what the list comes to. A computer
+that was away gets the rows changed since, and the whole list only where a removal it missed isn't kept
+any more (the last 1,000 are, and every one for 90 days). "With thousands of logins and a long history" in
+`protocol/conformance/vault-list.test.mjs` holds these with 3,000 logins and 100 removals.
+
+A main put back from a backup is told once by each member what it signed since, as the setup's document it
+had last (`setup-shared`, up to a few hundred KB; without passwords or the list's rows). With 300 logins and
+five changes to take back, that and the start of the main came to 62 messages and 110 KB, and to nothing
+after it. It's told again only as long as it says older things: after 30 seconds, 1, 2 minutes and so on
+up to 2 hours. "A main put back from a backup" in the same file holds that.

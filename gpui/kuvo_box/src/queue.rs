@@ -385,6 +385,9 @@ pub fn not_now(error: &Error) -> bool {
 
 pub const DELIVERY_FEATURE: &str = "typed.delivery";
 
+/// This box keeps the files of a message to another computer until that computer has brought them.
+pub const FILES_FEATURE: &str = "delivery.files";
+
 /// The client's own box takes responsibility for delivery to this conversation's computer.
 #[derive(Clone)]
 pub struct DeliveryBox {
@@ -395,6 +398,15 @@ pub struct DeliveryBox {
 impl DeliveryBox {
     pub fn new(client: BoxClient, computer: Option<String>) -> Self {
         Self { client, computer }
+    }
+
+    /// The files at `paths` as this box takes them for the conversation at `conversation`'s
+    /// computer (`parts::carried`, `parts::handed_over`).
+    pub fn files(&self, paths: &[std::path::PathBuf], conversation: &BoxClient, passing: &dyn Fn(&std::path::Path) -> bool) -> std::result::Result<Vec<File>, String> {
+        if !conversation.here() && self.client.here() && self.client.has_feature(FILES_FEATURE).unwrap_or(false) {
+            return crate::parts::handed_over(paths);
+        }
+        crate::parts::carried(paths, conversation.here(), passing)
     }
 
     fn path(&self, session: &str, suffix: &str) -> String {

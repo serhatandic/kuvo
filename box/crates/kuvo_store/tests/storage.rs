@@ -6,7 +6,7 @@ use kuvo_store::{
     format::{self, Error as VersionError, ObjectFormat},
     home::Home,
     layout::{self, Layout},
-    locks::{OnBusy, OwnedLock, StaleLock, file_lock, try_file_lock, try_shared_file_lock},
+    locks::{OwnedLock, file_lock, file_lock_within, try_file_lock, try_shared_file_lock},
     sqlite,
 };
 use serde_json::json;
@@ -19,7 +19,6 @@ use std::{
 };
 
 const WAIT: Duration = Duration::from_secs(2);
-const STALE: Duration = Duration::from_secs(300);
 const EXAMPLE: ObjectFormat = ObjectFormat::additive("example");
 
 #[test]
@@ -374,6 +373,19 @@ fn writer_locks_refuse_live_owners_and_reclaim_a_process_that_exits() {
     assert!(try_file_lock(&path).is_ok());
 }
 
+/// One that hangs is an error once waited for, never a hung save; one that let go is waited for.
+#[test]
+fn a_lock_waited_for_is_an_error_only_while_its_held() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("writer.lock");
+    let held = try_file_lock(&path).unwrap();
+    let busy = file_lock_within(&path, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+    let waiting = std::thread::spawn(move || file_lock_within(&path, Duration::from_secs(60)).map(drop));
+    drop(held);
+    waiting.join().unwrap().unwrap();
+}
+
 /// A program being started has a copy of every open file until it execs, a lock's too. The lock is
 /// free once its holder lets go, not only once that program runs.
 #[cfg(unix)]
@@ -417,23 +429,6 @@ fn a_program_being_started_does_not_keep_a_lock_its_holder_let_go() {
         assert!(refused, "{name}: held until it's let go");
         assert!(next.is_ok(), "{name}: free once it's let go, though the program hasn't started yet");
     }
-}
-
-#[test]
-fn required_legacy_lock_fails_closed_and_best_effort_reports_no_guard() {
-    let temp = tempfile::tempdir().unwrap();
-    let lock = temp.path().join("stale");
-    let guard = StaleLock::acquire(&lock, STALE, Duration::ZERO, OnBusy::Refuse)
-        .unwrap()
-        .unwrap();
-    assert!(StaleLock::acquire(&lock, STALE, Duration::ZERO, OnBusy::Refuse).is_err());
-    assert!(
-        StaleLock::acquire(&lock, STALE, Duration::ZERO, OnBusy::Proceed)
-            .unwrap()
-            .is_none()
-    );
-    drop(guard);
-    assert!(!lock.exists());
 }
 
 #[test]
@@ -551,6 +546,7 @@ const RUST_ONLY_KINDS: &[(&str, &str)] = &[
     ("marketplaceWaits", "links GitHub made this computer wait for came after the TypeScript box was frozen"),
     ("skillUpdateCheck", "the daily skill update check came after the TypeScript box was frozen"),
     ("waitingProposals", "what agents propose for the person to approve came after the TypeScript box was frozen"),
+    ("vaultList", "the Vault's list beside the setup document came after the TypeScript box was frozen"),
     ("asksCounted", "counting what the person is asked came after the TypeScript box was frozen"),
 ];
 
@@ -586,7 +582,7 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 69);
+    assert_eq!(families.len(), 70);
 
     for (kind, family) in [
         ("group_chats", "Group chats"),
@@ -893,29 +889,25 @@ fn a_link_owner_merges_an_independent_change_and_refuses_a_stale_or_unreadable_r
     }
 }
 
+/// What Kuvo keeps in a database is only this account's to read, as its files are: a new one's, and
+/// one an older version left open.
+#[cfg(unix)]
 #[test]
-fn a_lock_taken_over_after_its_stale_limit_is_left_to_its_new_holder() {
-    let temp = tempfile::tempdir().unwrap();
-    let lock = temp.path().join(".firing");
-    let ours = StaleLock::take(&lock, STALE).expect("free");
-    // Held past the stale limit, another process takes it over: its own folder in its place, made
-    // (as a takeover always is) well after this one, even should Linux give it the same inode.
-    fs::remove_dir(&lock).unwrap();
-    std::thread::sleep(Duration::from_millis(1100));
-    fs::create_dir(&lock).unwrap();
-    drop(ours);
-    assert!(lock.is_dir(), "the other process's lock stays");
-    assert!(StaleLock::take(&lock, STALE).is_none(), "still held");
-}
-
-#[test]
-fn a_stale_lock_is_taken_over_in_one_try() {
-    let temp = tempfile::tempdir().unwrap();
-    let lock = temp.path().join(".firing");
-    fs::create_dir(&lock).unwrap();
-    assert!(StaleLock::take(&lock, STALE).is_none(), "fresh: still its holder's");
-    std::thread::sleep(Duration::from_millis(20));
-    let guard = StaleLock::take(&lock, Duration::from_millis(1)).expect("stale: taken over at once");
-    drop(guard);
-    assert!(!lock.exists());
+fn a_database_is_only_this_accounts() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("kept.db");
+    let files = ["kept.db", "kept.db-wal", "kept.db-shm"].map(|name| home.path().join(name));
+    let access = || files.each_ref().map(|file| std::fs::metadata(file).unwrap().permissions().mode() & 0o777);
+    let open = || kuvo_store::sqlite::open_wal(&path, std::time::Duration::from_secs(1), "Test", &[|db| db.execute_batch("CREATE TABLE kept (id TEXT)")]).unwrap();
+    let first = open();
+    first.execute("INSERT INTO kept VALUES ('a')", []).unwrap();
+    assert_eq!(access(), [0o600; 3]);
+    for file in &files {
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    }
+    let second = open();
+    second.execute("INSERT INTO kept VALUES ('b')", []).unwrap();
+    assert_eq!(access(), [0o600; 3]);
+    drop((first, second));
 }

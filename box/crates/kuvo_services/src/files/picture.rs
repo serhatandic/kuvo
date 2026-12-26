@@ -2,7 +2,7 @@
 //! PNG of exactly the asked size (scaled to cover it, then cropped: a picture about its middle, a
 //! PDF's first page from its top), with `sips` and Quick Look, kept in `library/previews` beside
 //! the Library's thumbnails: made once however many ask at a time, a failed making remembered,
-//! the newest 200 kept. Elsewhere a picture of a common type up to 25 MB is sent as it is, and
+//! the newest 200 kept. Elsewhere a picture of a common type up to 50 MB is sent as it is, and
 //! others have none.
 
 use std::fs::{self, File};

@@ -6,6 +6,7 @@ use crate::{
     },
     entries,
     pictures::Looks,
+    queue::chat_references::{self, Items},
     quote_reply::OnBar,
 };
 use kuvo_box::messages::{Content, Message as Drawn, Step, Time, UserMessage};
@@ -14,7 +15,7 @@ use kuvo_ui::{
     menu::{Menu, MenuEntry, PopoverMenu},
     selection::{self, Lead, SelectableText, SelectionState, Unit, UnitId},
 };
-use std::rc::Rc;
+use std::{borrow::Cow, rc::Rc};
 
 const STATUS: &str = "group-chat-status";
 /// The way back to earlier messages, while there are some.
@@ -29,9 +30,9 @@ pub(super) struct Row {
     pub(super) drawn: Option<Drawn>,
 }
 impl Row {
-    fn units(&self) -> Vec<Unit> {
+    fn units(&self, items: Option<&Items>) -> Vec<Unit> {
         match (&self.drawn, &self.message) {
-            (Some(drawn), _) => entries::message_units(drawn, &HashSet::new(), None),
+            (Some(drawn), _) => entries::message_units(drawn, &HashSet::new(), items),
             (None, Some(m)) => vec![Unit::new(&[0], m.text.clone(), Lead::Paragraph)],
             (None, None) => Vec::new(),
         }
@@ -167,6 +168,7 @@ impl Chat {
             };
             let mut looks = Looks::none();
             looks.previews = Some(self.composer.read(cx).previews().read(cx));
+            looks.items = self.items.items();
             let open = opens_file(view);
             looks.file_actions.open_path = Rc::new(move |path, uri, _, cx| open(path, uri, cx));
             // (A picture is named by its message and its path.)
@@ -316,11 +318,19 @@ impl Chat {
             cx,
         )
     }
+    /// Asks which items its messages name, newest first, as its leader's own conversation has them.
+    pub(super) fn read_items(&mut self, d: &GroupChatDetail, cx: &mut Context<Self>) {
+        let Some(owner) = leader(d).and_then(|person| person.conversation.as_deref()) else { return };
+        let texts = self.rows.iter().rev().filter_map(|row| row.drawn.as_ref()).flat_map(chat_references::message_text).map(Cow::Borrowed);
+        self.items.refresh(texts, owner, &self.client, self.live, self.list.clone(), cx);
+    }
     fn selected_text(&self) -> String {
-        self.selection.text(&self.rows, |r| &r.key, Row::units, false)
+        let items = self.items.items();
+        self.selection.text(&self.rows, |r| &r.key, |r| r.units(items.as_deref()), false)
     }
     fn clipboard_text(&self) -> String {
-        self.selection.clipboard_text(&self.rows, |r| &r.key, Row::units)
+        let items = self.items.items();
+        self.selection.clipboard_text(&self.rows, |r| &r.key, |r| r.units(items.as_deref()))
     }
     /// Whether it's read yet, so there's a composer to answer a quote in.
     fn quotes(&self, cx: &App) -> bool {
@@ -334,7 +344,8 @@ impl Chat {
     pub(super) fn selection_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let quote: Option<OnBar<Self>> = self.quotes(cx).then(|| Rc::new(Self::quote_selection) as OnBar<Self>);
         let markdown: OnBar<Self> = Rc::new(|this, _, cx| {
-            selection::copy_to_clipboard(this.selection.text(&this.rows, |r| &r.key, Row::units, true), cx);
+            let items = this.items.items();
+            selection::copy_to_clipboard(this.selection.text(&this.rows, |r| &r.key, |r| r.units(items.as_deref()), true), cx);
             this.selection.put_card_away();
             cx.notify();
         });

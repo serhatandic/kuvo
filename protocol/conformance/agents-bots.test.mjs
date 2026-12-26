@@ -10,6 +10,7 @@ import { keptRows, openLine, readJSON, request, until, write } from "./adapter.m
 import { canUse, provider as claude, result, scriptedClaude, toolResult } from "./claude.mjs";
 import { provider as codex, scriptedCodex } from "./codex.mjs";
 import { fixtureAgent, seedCatalog } from "./marketplace-fixture.mjs";
+import { setWakes, wakesOf } from "./wakes.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -51,7 +52,7 @@ for (const [name, providerID, id, scripted] of agents) {
       assert.equal(saved.metadata.kuvo.bot, bot.id);
       assert.equal(typeof saved.metadata.kuvo.approval, "string");
       assert.ok(saved.permissions.some(rule => rule.action === "external_directory" && rule.resource === path.join(folder, "*") && rule.effect === "allow"), JSON.stringify(saved.permissions));
-      // Told what it is, as its agent is told Kuvo Code's instructions.
+      // Told what it is, as its agent is told Kuvo's instructions.
       const agent = readJSON(path.join(harness.home, "agents", "sessions", session, "agent.json"));
       assert.match(agent.kuvoInstructions["kuvo.bot"], /Scout/);
       // It writes first: its greeting starts its turn.
@@ -156,9 +157,9 @@ for (const [name, providerID, id, scripted] of agents) {
       assert.equal(sent.status, 200, sent.text);
       await until(() => agentHeard().includes("[Wake-up] Check the build"), "Wake Up Now never reached its agent.", 30000, 100);
       assert.deepEqual((await ask("GET", wakes)).json.wakes, [], "one that doesn't repeat goes once sent");
-      write(path.join(folder, "wakes", `${Math.floor(Date.now() / 1000) + 2}-a1b2c3d4e5f60718`), "Look at the logs\n");
+      setWakes(harness.home, bot.id, { wakes: { [`${Math.floor(Date.now() / 1000) + 2}-a1b2c3d4e5f60718`]: "Look at the logs" } });
       await until(() => agentHeard().includes("[Wake-up] Look at the logs"), "Its due wake-up never reached its agent.", 45000, 250);
-      await until(() => fs.readdirSync(path.join(folder, "wakes")).length === 0, "Its due wake-up stayed.", 15000, 100);
+      await until(() => wakesOf(harness.home, bot.id).wakes.length === 0, "Its due wake-up stayed.", 15000, 100);
 
       // Add Agent in the Marketplace, on the same model.
       const catalogAgent = `kuvo/marketplace/agents/${fixtureAgent.id}`;
@@ -309,7 +310,7 @@ test("Create Bot starts the saved job once, even when retried", { timeout: 12000
     assert.equal(bot.jobDetails, details);
     assert.equal(firstMessage, null);
     assert.equal((await make(body)).json.bot.id, bot.id);
-    assert.equal(harness.saved(bot.session).metadata.kuvo.approval, "askFirst");
+    assert.equal(harness.saved(bot.session).metadata.kuvo.approval, "fullAccess");
     const rows = await harness.idles(bot.session);
     assert.deepEqual(rows.filter(row => ["user", "synthetic"].includes(row.type)).map(row => row.text), [details]);
     assert.equal(harness.heard().filter(row => row.type === "user" && JSON.stringify(row).includes("Watch the build.")).length, 1);

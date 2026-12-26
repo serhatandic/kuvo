@@ -61,7 +61,7 @@ pub async fn clear(store: &ArtifactStore, mut due: Vec<Due>, conversations: &dyn
     // (Each conversation is read once, for all the files made in it.)
     let mut made = BTreeMap::<&str, Vec<(String, String)>>::new();
     for file in &due {
-        for session in file.sessions.iter().filter(|session| here.contains(*session)) {
+        for session in file.sessions.iter().filter(|session| here.contains_key(*session)) {
             let name = Path::new(&file.path).file_name().unwrap_or(file.path.as_ref()).to_string_lossy().into_owned();
             made.entry(session).or_default().push((file.id.clone(), name));
         }

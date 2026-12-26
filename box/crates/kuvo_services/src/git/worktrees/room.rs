@@ -766,6 +766,15 @@ impl Keeper for Owner {
                 .map_err(io::Error::other)
         })
     }
+
+    fn could_bring_back(&self, folder: &Path) -> bool {
+        let whole = Place::of(folder);
+        let inside = |tree: &Tree| folder.starts_with(&tree.root) || Place::of(&tree.root).holds(&whole);
+        read(&self.home).is_ok_and(|records| {
+            records.worktrees.iter().chain(records.restorable.iter().map(|saved| &saved.tree))
+                .any(|tree| inside(tree) && Path::new(&tree.project).is_dir())
+        })
+    }
 }
 
 impl From<Stays> for kuvo_server::Refusal {

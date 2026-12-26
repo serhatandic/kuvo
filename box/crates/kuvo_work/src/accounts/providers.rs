@@ -394,7 +394,7 @@ fn hint(offered: &[(Way, bool, Value)], name: &str) -> String {
     }
 }
 
-/// Whether OpenCode's sign-in `method` for `provider` is a plan's that Kuvo Code signs in to
+/// Whether OpenCode's sign-in `method` for `provider` is a plan's that Kuvo signs in to
 /// through a coding agent instead (ChatGPT's, through Codex): Accounts offers only its key, so a
 /// sign-in with the plan never makes OpenCode's models run.
 fn plan_hides(provider: &str, method: &str) -> bool {
@@ -602,7 +602,7 @@ mod tests {
     }
 
     /// A sign-in asked for from this app for another computer (a server, a sandbox) whose page is
-    /// on that computer itself: no longer refused with "Open Kuvo Code on …" (#5635). The page on
+    /// on that computer itself: no longer refused with "Open Kuvo on …" (#5635). The page on
     /// the web it leads to opens here, and the address the browser ends on, pasted, is loaded there:
     /// the code lands with the program on that computer.
     #[tokio::test]

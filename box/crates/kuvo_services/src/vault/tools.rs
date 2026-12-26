@@ -219,10 +219,11 @@ impl Resident {
         let caller = caller.clone();
         self.on_lane(move |resident| {
             // (Items another computer keeps are in the setup's list, not this vault.)
-            let listed = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().map(|catalogue| catalogue.items).unwrap_or_default();
+            let listed = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().unwrap_or_default();
             resident.with(|local| {
                 let items: Vec<_> = local.vault.items()?.into_iter().filter(Item::for_agents).collect();
-                let elsewhere: Vec<_> = listed.into_iter().filter(|item| item.for_agents() && !items.iter().any(|here| here.id == item.id)).collect();
+                let here: std::collections::HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+                let elsewhere: Vec<_> = listed.items.iter().filter(|item| item.for_agents() && !here.contains(item.id.as_str())).collect();
                 if let Some(why) = local.vault.paused_for(caller.bot.as_ref().map(|bot| bot.id.as_str()), Some(&caller.root))? { return Ok(Answer::spoken(why)); }
                 let grants = local.vault.grants()?;
                 let mut usable = 0;
@@ -438,7 +439,7 @@ fn cut(text: &str, maximum: usize) -> String {
     cut
 }
 
-fn definitions() -> Vec<Value> {
+pub(crate) fn definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "vault_items", "title": "List vault items",
@@ -886,6 +887,24 @@ mod tests {
             told.push(all);
         }
         assert_eq!(told[0], told[1]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_browser_offers_an_earlier_login_for_the_same_host_on_a_port() {
+        let root = tempfile::tempdir().unwrap();
+        let here = resident(root.path());
+        here.with(|local| local.vault.make().map(drop)).unwrap();
+        let login = |name: &str, site: &str| add(&here, json!({
+            "kind":"login", "name":name, "sites":[site], "username":"Lee", "values":{"password":PASSWORD}
+        }), None);
+        let old = login("Local", "localhost");
+        login("Another port", "localhost:3001");
+        login("Another host", "example.org");
+        let choices = here.browser_saved_choices("http://localhost:3000").await.unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["id"], old.id);
+        assert!(!choices[0].to_string().contains(PASSWORD));
+        assert!(!old.usable_on("localhost:3000"));
     }
 
     /// A yes that comes late is for the call that asked: the same one uses it, one that only shows
@@ -1363,7 +1382,7 @@ mod tests {
         let key = proposal.item.unwrap();
         let mut catalogue = Catalogue::default();
         catalogue.items.push(key.clone());
-        resident.with(|local| local.vault.set_fleet_fence("setup", "peer", &catalogue)).unwrap();
+        resident.with(|local| local.vault.set_fleet_fence("setup", "peer", &Arc::new(catalogue.clone()), None)).unwrap();
         let finish = json!({"answer":"allowKey","ticket":"test","item":key.id,"changed":key.changed,"revision":key.revision});
         assert_eq!(post(&routes, &path, finish.clone()).await.0, 425);
         assert!(resident.broker.asks.deliveries().is_empty());
@@ -1441,7 +1460,7 @@ mod tests {
         )).unwrap();
         let old = proposal.item.unwrap();
         let catalogue = Catalogue { items: vec![old.clone()], ..Default::default() };
-        resident.with(|local| local.vault.set_fleet_fence("setup", "peer", &catalogue)).unwrap();
+        resident.with(|local| local.vault.set_fleet_fence("setup", "peer", &Arc::new(catalogue.clone()), None)).unwrap();
         let request = DispatchRequest {
             method: http::Method::GET,
             path: format!("kuvo/sessions/{SESSION}/asks"),

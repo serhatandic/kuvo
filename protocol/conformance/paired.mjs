@@ -7,14 +7,17 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { inflateRawSync } from "node:zlib";
 import { readJSON, relayAddress, until } from "./adapter.mjs";
 
 export const wireFixture = releasedFixture("kuvo-link.js");
 
 export const hasWire = () => fs.existsSync(wireFixture);
 
-/** Mail as JSON alone: a newer box sends a long base64 text in it as bytes after the JSON (PROTOCOL.md, `line.mail-bytes`). */
+/** Mail as JSON alone: a newer box packs it (PROTOCOL.md, `line.mail-packed`), and sends a long base64 text in it as bytes
+ * after the JSON (`line.mail-bytes`). */
 function asText(payload) {
+  if (payload[0] === 1) payload = inflateRawSync(payload.subarray(1));
   if (payload[0] !== 0) return payload;
   const end = 5 + payload.readUInt32BE(1);
   const { mail, bytes } = JSON.parse(payload.subarray(5, end));
@@ -61,6 +64,32 @@ export async function loadWire(home, env) {
       else process.env[key] = value;
     }
   }
+}
+
+/** Mail exchanged by two scratch computers. A retry keeps the request, but the sender
+ * gives each transmission a new number, just as it does in relay/door.rs. */
+export function mailBetween(relay, codec, sender, recipient) {
+  const link = computer => readJSON(path.join(computer.home, "run/link.json"));
+  const source = link(sender), destination = link(recipient);
+  const address = link => relayAddress(Buffer.from(link.secret, "base64url"));
+  const from = address(source), to = address(destination);
+  const own = Buffer.from(source.key, "base64url"), other = Buffer.from(destination.key, "base64url");
+  const sourceKey = codec.publicOf(own), destinationKey = codec.publicOf(other);
+  const read = packet => {
+    if (!packet.from.equals(from) || !packet.to.equals(to)) return;
+    const frame = codec.readFrame(packet.payload);
+    if (frame?.kind === codec.Frame.mail) return JSON.parse(codec.openOneWay(frame.body, other, sourceKey).payload);
+  };
+  const sent = (since = 0) => relay.delivered.slice(since).map(read).filter(Boolean);
+  const send = fields => {
+    // Use the next free number after what arrived, leaving the live sender's clock ahead.
+    const last = sent().reduce((n, mail) => Math.max(n, mail.n ?? 0), 0);
+    const at = Date.now(), n = last ? last + 1 : at * 1000;
+    const bytes = Buffer.from(JSON.stringify({ at, ...fields, n }));
+    const { message } = codec.sealOneWay(bytes, own, destinationKey);
+    relay.replay({ from, to, payload: codec.frame(codec.Frame.mail, 0, message) });
+  };
+  return { read, sent, send };
 }
 
 /** Pairs a desktop with `computer` (its local `ask`) under `secret`, and opens a session `session`

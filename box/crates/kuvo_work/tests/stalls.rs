@@ -24,7 +24,7 @@ use kuvo_server::Registry;
 use kuvo_store::now_ms_u64;
 use kuvo_work::{
     bots::{Bots, Setting, setup::NoSetup},
-    wakes::Wakes,
+    wakes::{Taken, Wakes},
     work::{
         Work, WorkSettings,
         stalls::{
@@ -338,7 +338,7 @@ async fn fixture(probe: Option<Arc<dyn ProcessProbe>>) -> Fixture {
             name: "Fixture".into(),
             is_mac: false,
         },
-        Wakes::new(home.path(), engine.clone()),
+        Wakes::new(home.path(), engine.clone(), Taken::at_start(home.path()).await.unwrap()),
         peers.reader(),
         sessions.clone(),
         engine,

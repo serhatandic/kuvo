@@ -5,7 +5,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use sha2::{Digest, Sha256};
+
 use kuvo_store::files;
 use zeroize::Zeroizing;
 
@@ -23,6 +23,8 @@ pub struct Vault {
     signed: Signed,
     backend: Backend,
     fence: Option<Fence>,
+    /// Whether what a stopped write left was cleared, once in a run.
+    swept: bool,
 }
 
 enum Backend {
@@ -175,10 +177,6 @@ impl Transaction {
     }
 }
 
-fn digest(value: &Value) -> String {
-    hex::encode(Sha256::digest(super::signed::stringify(value).as_bytes()))
-}
-
 #[derive(Serialize, Deserialize)]
 enum ValueChange {
     Put {
@@ -187,6 +185,18 @@ enum ValueChange {
         values: Values,
     },
     Remove { id: String },
+    /// Many at once. (A Kuvo that can't read this keeps the transaction as it is, and changes nothing.)
+    PutMany(Vec<Put>),
+}
+
+/// The most values written to the disk together.
+const PUT_AT_ONCE: usize = if cfg!(test) { 7 } else { 500 };
+
+#[derive(Serialize, Deserialize)]
+struct Put {
+    id: String,
+    #[serde(serialize_with = "serialize_values")]
+    values: Values,
 }
 
 fn serialize_values<S: serde::Serializer>(values: &Values, serializer: S) -> std::result::Result<S::Ok, S::Error> {
@@ -235,12 +245,13 @@ impl Vault {
             signed: Signed::new(home),
             backend,
             fence: None,
+            swept: false,
         }
     }
 
     /// Explicit stand-in for integration tests with disposable homes.
     pub fn open_fixture(home: &Path) -> Self {
-        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::fixture(home)), fence: None }
+        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::fixture(home)), fence: None, swept: false }
     }
 
     /// A vault whose key is kept the given way, for tests.
@@ -248,7 +259,7 @@ impl Vault {
     pub(super) fn open_with_key(home: &Path, key: impl FnOnce(&Path) -> super::system_key::Store) -> Self {
         let folder = home.join("box/vault");
         let store = key(&folder);
-        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::with_store(folder, store)), fence: None }
+        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::with_store(folder, store)), fence: None, swept: false }
     }
 
     /// The refusal for a locked vault, with its reason when known.
@@ -342,6 +353,14 @@ impl Vault {
     }
 
     pub fn prime(&mut self) -> Result<()> {
+        if !self.swept {
+            // (A box that was killed may have left its lock, too, which counts for a few seconds:
+            // nothing waits for that, and the next one that comes tries again.)
+            self.swept = self.sweep_drafts().unwrap_or_else(|error| {
+                eprintln!("Vault: what a stopped write left couldn't be cleared: {error}");
+                true
+            });
+        }
         if let Backend::Encrypted(store) = &mut self.backend {
             store.prime();
         }
@@ -402,6 +421,13 @@ impl Vault {
         }
     }
 
+    fn put_many(&self, all: &[Put]) -> Result<()> {
+        match &self.backend {
+            Backend::Encrypted(store) => store.put_many(all.iter().map(|put| (put.id.as_str(), &put.values))),
+            Backend::Keychain(store) => all.iter().try_for_each(|put| store.put_values(&put.id, &put.values)),
+        }
+    }
+
     fn delete_values(&self, id: &str) -> Result<()> {
         match &self.backend {
             Backend::Encrypted(store) => store.delete_values(id),
@@ -420,7 +446,7 @@ impl Vault {
         })
     }
 
-    fn read_for_change<T: serde::de::DeserializeOwned>(&mut self, file: File) -> Result<Option<T>> {
+    fn read_for_change<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(&mut self, file: File) -> Result<Option<T>> {
         let key = self.require_file_key()?;
         self.signed.read_for_change(file, &key)
     }
@@ -478,34 +504,36 @@ impl Vault {
         Ok(())
     }
 
-    fn plan<T>(&mut self, file: File, data: T) -> Result<Plan<T>> {
-        let prior: Option<Value> = self.read_for_change(file)?;
+    fn plan<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(&mut self, file: File, data: T) -> Result<Plan<T>> {
+        let prior: Option<T> = self.read_for_change(file)?;
         let before = self.signed.newest(file).unwrap_or_default();
         let after = before.checked_add(1)
             .ok_or_else(|| Error::refused(409, "The vault's generation is out of range."))?;
-        Ok(Plan { before, before_hash: prior.as_ref().map(digest), after, data })
+        Ok(Plan { before, before_hash: prior.and_then(|_| self.signed.digest(file).map(str::to_owned)), after, data })
     }
 
     /// Verify *every* affected generation before any backend side effects.
     /// An intent recovered at its target is a retry, not a new generation.
-    fn verify_plan<T: Serialize>(&mut self, file: File, plan: &Plan<T>) -> Result<bool> {
-        let current: Option<Value> = self.read_for_change(file)?;
+    fn verify_plan<T: Serialize + serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(&mut self, file: File, plan: &Plan<T>) -> Result<bool> {
+        let current = self.read_for_change::<T>(file)?.and_then(|_| self.signed.digest(file).map(str::to_owned));
         let generation = self.signed.newest(file).unwrap_or_default();
         if plan.before.checked_add(1) != Some(plan.after) {
             return Err(Error::refused(409, "Invalid vault transaction generation."));
         }
-        let target = serde_json::to_value(&plan.data)
-            .map_err(|_| Error::refused(503, "Couldn't encode the vault's metadata."))?;
-        if generation == plan.after && current.as_ref() == Some(&target) {
-            return Ok(true);
+        if generation == plan.after {
+            let target = serde_json::to_value(&plan.data)
+                .map_err(|_| Error::refused(503, "Couldn't encode the vault's metadata."))?;
+            if current == Some(super::signed::digest(&super::signed::stringify(&target))) {
+                return Ok(true);
+            }
         }
-        if generation == plan.before && current.as_ref().map(digest) == plan.before_hash {
+        if generation == plan.before && current == plan.before_hash {
             return Ok(false);
         }
         Err(Error::refused(409, "The kept vault transaction conflicts with newer metadata."))
     }
 
-    fn publish_plan<T: Serialize>(&mut self, file: File, plan: &Plan<T>, applied: bool) -> Result<()> {
+    fn publish_plan<T: Serialize + Clone + Send + Sync + 'static>(&mut self, file: File, plan: &Plan<T>, applied: bool) -> Result<()> {
         if applied {
             self.signed.seal(file)?;
         } else {
@@ -536,6 +564,13 @@ impl Vault {
             self.put_values(id, values)?;
             super::cut("values")?;
         }
+        if let Some(ValueChange::PutMany(all)) = &transaction.values {
+            for some in all.chunks(PUT_AT_ONCE) {
+                self.put_many(some)?;
+                super::cut("first values")?;
+            }
+            super::cut("values")?;
+        }
         if let Some((plan, applied)) = transaction.items.as_ref().zip(items) {
             self.publish_plan(File::Items, plan, applied)?;
             super::cut("items")?;
@@ -548,15 +583,16 @@ impl Vault {
             self.delete_values(id)?;
         }
         let mut activity = Activity::new(&self.home);
-        for entry in &transaction.activity {
-            activity.note_locked(entry)?;
+        match transaction.activity.as_slice() {
+            [entry] => activity.note_locked(entry)?,
+            all => activity.notes_locked(all)?,
         }
         super::cut("activity")?;
         files::remove_file_synced(&self.home.join(TRANSACTION))
             .map_err(|error| Error::disk("Couldn't retire the vault transaction.", error))
     }
 
-    fn read<T: serde::de::DeserializeOwned>(&mut self, file: File) -> Result<Option<T>> {
+    fn read<T: serde::de::DeserializeOwned + Clone + Send + Sync + 'static>(&mut self, file: File) -> Result<Option<T>> {
         let key = self.file_key();
         self.signed.read(file, key.as_ref())
     }
@@ -597,11 +633,8 @@ impl Vault {
         self.add_for(given, now, by, None)
     }
 
-    /// Adds an item; a person's add (`by`) also says who may use it, in the same step: `who`
-    /// (`[]`: nobody but you), else My Bots.
-    pub(super) fn add_for(&mut self, mut given: Map<String, Value>, now: u64, by: Option<String>, who: Option<&[Choice]>) -> Result<Item> {
-        let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+    /// The items before new ones are added, and what a vault without a pause record yet gets.
+    fn items_for_add(&mut self) -> Result<(Vec<Item>, Option<Plan<Pause>>)> {
         let roster: Option<Vec<Item>> = self.read_for_change(File::Items)?;
         if roster.is_none() && !self.on_host() {
             match std::fs::read_dir(self.home.join("box/vault/values")) {
@@ -612,12 +645,54 @@ impl Vault {
                 Err(error) => return Err(Error::disk("Couldn't read the vault's values.", error)),
             }
         }
-        let mut current = roster.unwrap_or_default();
-        let pause: Option<Pause> = self.read_for_change(File::Paused)?;
-        let pause = if pause.is_none() {
-            if !current.is_empty() { return Err(Error::refused(409, TAMPERED)); }
-            Some(self.plan(File::Paused, Pause::default())?)
-        } else { None };
+        let current = roster.unwrap_or_default();
+        let pause = match self.read_for_change::<Pause>(File::Paused)? {
+            Some(_) => None,
+            None if !current.is_empty() => return Err(Error::refused(409, TAMPERED)),
+            None => Some(self.plan(File::Paused, Pause::default())?),
+        };
+        Ok((current, pause))
+    }
+
+    /// Adds many new items in one write, each with who may use it, as an import does: the answer
+    /// for each, in their order. All that are added are, or none is.
+    pub(super) fn add_many_for(&mut self, given: Vec<(Map<String, Value>, Option<Vec<Choice>>)>, now: u64, by: &str) -> Result<Vec<Result<Item>>> {
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_locked()?;
+        let (mut current, pause) = self.items_for_add()?;
+        let mut names: std::collections::HashSet<String> = current.iter().map(|item| item.name.to_lowercase()).collect();
+        let mut grants: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
+        let (mut puts, mut activity) = (Vec::new(), Vec::new());
+        let results: Vec<Result<Item>> = given.into_iter().map(|(mut given, who)| {
+            let mut item = Item::new(&given, &[], now)?;
+            if names.contains(&item.name.to_lowercase()) {
+                return Err(items::name_taken(&item.name));
+            }
+            let mut values = Values::new();
+            items::merge(&mut values, items::changes(given.remove("values"), false)?);
+            item.finish_values(&mut values, &given)?;
+            activity.push(Entry::client(Action::Added, Some(&item), None, None, by.to_owned(), now)?);
+            grants.extend(Grant::chosen_for(&item, who.as_deref(), now, None));
+            names.insert(item.name.to_lowercase());
+            puts.push(Put { id: item.id.clone(), values });
+            current.push(item.clone());
+            Ok(item)
+        }).collect();
+        if puts.is_empty() {
+            return Ok(results);
+        }
+        let transaction = Transaction { items: Some(self.plan(File::Items, current)?), pause,
+            grants: Some(self.plan(File::Grants, grants)?), values: Some(ValueChange::PutMany(puts)), activity };
+        self.start_transaction(&transaction)?;
+        Ok(results)
+    }
+
+    /// Adds an item; a person's add (`by`) also says who may use it, in the same step: `who`
+    /// (`[]`: nobody but you), else My Bots.
+    pub(super) fn add_for(&mut self, mut given: Map<String, Value>, now: u64, by: Option<String>, who: Option<&[Choice]>) -> Result<Item> {
+        let _writer = Writer::acquire(&self.home)?;
+        self.recover_locked()?;
+        let (mut current, pause) = self.items_for_add()?;
         let replacing = given.contains_key("replaceSaved");
         if replacing && !who.is_some_and(<[Choice]>::is_empty) {
             return Err(Error::refused(400, "A replacement cannot grant access."));

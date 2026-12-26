@@ -154,7 +154,7 @@ fn link_of(link: &kuvo_store::link::Link, is_mac: bool, setup: &dyn super::setup
     HeldLink { secret, setup }
 }
 
-use kuvo_store::now_ms;
+use kuvo_store::{locks::{FileLock, HELD_EDITS, try_file_lock}, now_ms};
 
 fn is_bot(id: &str) -> bool {
     id.strip_prefix("bot_").is_some_and(|rest| {
@@ -301,24 +301,13 @@ impl Bots {
     }
 
     fn link(&self) -> Option<HeldLink> {
-        let link = kuvo_store::link::read::<kuvo_store::link::Link>(&self.inner.run.join("link.json"))
+        let link = kuvo_store::link::read::<kuvo_store::link::Link>(&self.inner.run.join(kuvo_store::link::NAME))
             .map_err(|error| eprintln!("{error}")).ok()?.unwrap_or_default();
         Some(link_of(&link, self.inner.is_mac, self.inner.setup.as_ref()))
     }
 
-    /// COMPAT(2027-03-11): The edits lock (`run/.bots-held.lock`), as the TypeScript box takes it.
-    /// Goes once no supported upgrade, repair or rollback can reach this older installation.
-    async fn held_lock(&self) -> Option<kuvo_store::locks::StaleLock> {
-        let lock = self.inner.run.join(".bots-held.lock");
-        for _ in 0..60 {
-            if let Some(held) =
-                kuvo_store::locks::StaleLock::take(&lock, Duration::from_secs(10))
-            {
-                return Some(held);
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        None
+    async fn held_lock(&self) -> Option<FileLock> {
+        edits_lock(&self.inner.run).await
     }
 
     fn read_held(&self, bot: &str, link: &HeldLink) -> io::Result<Option<Held>> {
@@ -469,7 +458,7 @@ impl Bots {
         }
         let missing = missing_feature(held.change.as_ref(), &features)?;
         Some(format!(
-            "{computer} needs an update before it takes {missing}: this goes once Kuvo Code is updated on {computer}."
+            "{computer} needs an update before it takes {missing}: this goes once Kuvo is updated on {computer}."
         ))
     }
 
@@ -564,7 +553,7 @@ impl Bots {
         let paired = caller.pairing().is_some();
         let Some(submitter) = submitter_of(caller).filter(|_| !paired || link.setup.is_some())
         else {
-            return no(403, "Use a paired Kuvo Code client to hold this change.");
+            return no(403, "Use a paired Kuvo client to hold this change.");
         };
         let scope = link
             .setup
@@ -820,7 +809,7 @@ impl Bots {
             let Some(mut events) = events else { return; };
             let mut changes = std::pin::pin!(changes);
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-            files.set_targets(vec![bots.inner.run.join("link.json")], vec![(bots.held_dir(), false)]);
+            files.set_targets(vec![bots.inner.run.join(kuvo_store::link::NAME)], vec![(bots.held_dir(), false)]);
             let mut readers = bots.inner.peers.clone();
             let mut view = readers.view();
             let (mut pending, mut next) = bots.send_held(now_ms()).await;
@@ -1840,11 +1829,23 @@ pub(super) fn elsewhere_said(
     all
 }
 
+/// The edits lock (`HELD_EDITS`), waited for up to 3 s.
+async fn edits_lock(run: &Path) -> Option<FileLock> {
+    let lock = run.join(HELD_EDITS);
+    for _ in 0..60 {
+        if let Ok(held) = try_file_lock(&lock) {
+            return Some(held);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::{Value, json};
 
-    use super::link_of;
+    use super::{edits_lock, link_of};
     use crate::bots::setup::Setup;
 
     /// A setup holding this computer's secret, as a Mac's does from your Keychain.
@@ -1880,5 +1881,17 @@ mod tests {
         let read = link_of(&serde_json::from_value(link).unwrap(), false, &Holding([7; 32]));
         assert_eq!(read.secret, Some([9; 32]));
         assert_eq!(read.setup, Some(("set_one".to_owned(), true)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_lock_a_killed_box_left_refuses_no_held_change() {
+        let run = tempfile::tempdir().unwrap();
+        // (As one from before this lock left it, and as one with it does.)
+        std::fs::create_dir(run.path().join(".bots-held.lock")).unwrap();
+        std::fs::write(run.path().join(super::HELD_EDITS), "").unwrap();
+        let held = edits_lock(run.path()).await.expect("free");
+        assert!(edits_lock(run.path()).await.is_none(), "one in use refuses, once waited for");
+        drop(held);
+        assert!(edits_lock(run.path()).await.is_some());
     }
 }

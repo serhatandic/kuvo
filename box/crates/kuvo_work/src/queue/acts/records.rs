@@ -4,12 +4,13 @@ use crate::queue::{saved::ACT, store::{Error, Store}};
 use kuvo_store::{
     files,
     format::{Fields, ObjectFormat},
-    locks::{LineLock, OnBusy, StaleLock},
+    locks::file_lock_within,
+    messages::{Messages, done::{self, Claim, Made, OWNER}},
     work_queue::{self, change},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::{io, path::{Path, PathBuf}, time::Duration};
+use std::{io, path::{Path, PathBuf}, sync::Arc, time::Duration};
 
 const REQUEST: ObjectFormat = ObjectFormat::additive("Work Queue forwarded request");
 const ANSWER: ObjectFormat = ObjectFormat::additive("Work Queue forwarded answer");
@@ -97,6 +98,27 @@ impl Act {
                         .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
             }))
         .then_some(act)
+    }
+
+    /// What a main on this version is sent: the mail itself says when it's from, and a write on
+    /// the main is always a POST.
+    pub fn mailed(&self) -> Result<Value, serde_json::Error> {
+        let mut said = serde_json::to_value(self)?;
+        if matches!(self.kind(), Some(RequestKind::Main)) && let Some(said) = said.as_object_mut() {
+            said.remove("at");
+            said.remove("method");
+        }
+        Ok(said)
+    }
+
+    /// One that came in `envelope`, whole or as `mailed` says it.
+    pub fn from_mail(envelope: &Value) -> Option<Self> {
+        let mut raw = envelope["workQueue"].get("act")?.clone();
+        if raw["area"] == crate::queue::items::MAIN_AREA && let Some(said) = raw.as_object_mut() {
+            said.entry("at").or_insert_with(|| envelope["at"].clone());
+            said.entry("method").or_insert_with(|| "POST".into());
+        }
+        Self::parse(&raw)
     }
 
     pub fn kind(&self) -> Option<RequestKind<'_>> {
@@ -347,12 +369,7 @@ pub(in crate::queue) fn forget_receipt(store: &Store, peer: &str, act: &ReceiptR
 /// Reads the receipts kept in a file, and saves what `make` changed before it answers. One that
 /// can't be read refuses, as nothing says then whether a request was made already.
 fn in_receipts<T>(store: &Store, make: impl FnOnce(&mut Fields) -> Result<T, Error>) -> Result<T, Error> {
-    let _lock = StaleLock::acquire(
-        &store.root.join(".acted.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )?;
+    let _lock = file_lock_within(&store.root.join(".acted-edit.lock"), Duration::from_secs(3))?;
     let file = store.root.join("acted.json");
     let before = RECEIPTS.read(&file)?.map(|record| record.fields).unwrap_or_default();
     let mut entries = before.clone();
@@ -365,85 +382,52 @@ fn in_receipts<T>(store: &Store, make: impl FnOnce(&mut Fields) -> Result<T, Err
 }
 
 // A named owner write has a longer-lived decision than its individual forwarded act.
-// This is the TypeScript ownership/mutation.ts record (format and digest).
 pub(in crate::queue) struct Mutation {
-    path: PathBuf,
+    messages: Arc<Messages>,
+    key: String,
     digest: String,
+    made: Made,
 }
 
 impl Mutation {
     pub fn new(
-        run: &std::path::Path,
+        run: &Path,
         setup: &str,
         operation: &str,
         path: &str,
         value: &Value,
     ) -> Self {
         use kuvo_peers::forward_ledger::fingerprint;
-        let key = fingerprint(&json!([setup, operation]));
         Self {
-            path: run.join("owned-data/mutations").join(format!("{key}.json")),
+            messages: Messages::of(run.parent().unwrap_or(run)),
+            key: fingerprint(&json!([setup, operation])),
             digest: fingerprint(&json!({"path":path,"method":"POST","value":value})),
+            made: Made::of(operation),
         }
     }
 
+    /// On disk before anything is done. None: it's this caller's to do.
     pub fn claim(&self) -> Result<Option<Reply>, Error> {
-        let _lock = self.lock()?;
-        let format = ObjectFormat::additive("Owned data");
-        if let Some(record) = format.read(&self.path)? {
-            if record.fields.get("digest").and_then(Value::as_str) != Some(self.digest.as_str()) {
-                return Ok(Some(Reply::refused("That operation id is already in use.")));
-            }
-            let answer = record
-                .fields
-                .get("answer")
-                .cloned()
-                .map(serde_json::from_value)
-                .transpose()
-                .map_err(io::Error::other)?;
-            return Ok(Some(answer.unwrap_or_else(|| {
-                Reply::refused(
+        let (key, digest, made) = (self.key.clone(), self.digest.clone(), self.made);
+        let claimed = self.messages.change_blocking(move |db| done::claim(db, OWNER, &key, Some(&digest), made))
+            .map_err(|error| io::Error::new(error.kind(), format!("Nothing was changed: {}", done::not_begun(&error))))?;
+        Ok(match claimed {
+            Claim::New => None,
+            Claim::Other => Some(Reply::refused("That operation id is already in use.")),
+            Claim::Refused(why) => Some(Reply::refused(why)),
+            Claim::Known(row) => Some(match row.answer {
+                Some(answer) => serde_json::from_value(answer).map_err(io::Error::other)?,
+                None => Reply::refused(
                     "The owner has claimed this operation. Check the record before trying again.",
-                )
-            })));
-        }
-        self.write(None, None)?;
-        Ok(None)
+                ),
+            }),
+        })
     }
 
     pub fn decide(&self, answer: &Reply, now: i64) -> Result<(), Error> {
-        let _lock = self.lock()?;
-        self.write(Some(answer), Some(now))
-    }
-
-    /// (This program's writers take their turn: only another program's hold is waited on with a
-    /// limit.)
-    fn lock(&self) -> Result<LineLock, Error> {
-        let folder = self.path.parent().expect("mutation in owned data");
-        std::fs::create_dir_all(folder)?;
-        let lock = folder.parent().expect("owned data").join(".mutations.lock");
-        Ok(LineLock::acquire(&lock, Duration::from_secs(3))?)
-    }
-
-    fn write(&self, answer: Option<&Reply>, at: Option<i64>) -> Result<(), Error> {
-        let mut fields = serde_json::Map::new();
-        fields.insert("digest".into(), self.digest.clone().into());
-        if let Some(answer) = answer {
-            fields.insert(
-                "answer".into(),
-                serde_json::to_value(answer).map_err(io::Error::other)?,
-            );
-        }
-        if let Some(at) = at {
-            fields.insert("at".into(), at.into());
-        }
-        if let Some(folder) = self.path.parent() {
-            std::fs::create_dir_all(folder)?;
-        }
-        let bytes = serde_json::to_vec(&ObjectFormat::additive("Owned data").encode(fields))
-            .map_err(io::Error::other)?;
-        files::write_atomic(&self.path, &bytes)?;
-        Ok(())
+        let (key, digest, made) = (self.key.clone(), self.digest.clone(), self.made);
+        let answer = serde_json::to_value(answer).map_err(io::Error::other)?;
+        Ok(self.messages.change_blocking(move |db| done::answer(db, OWNER, &key, Some(&digest), &answer, now, made))?)
     }
 }
 
@@ -456,6 +440,26 @@ mod tests {
             id: "wqa_0123456789abcdef".into(), at: 1_000, item: item.into(), method: Method::Post, action: None,
             name: None, area: Some(area.into()), body: None, operation: None,
         }
+    }
+
+    /// A write on the main goes without what the mail says already, and is read as it was made;
+    /// one from a computer that still says it, and a request about something else, as before.
+    #[test]
+    fn a_write_on_the_main_is_mailed_without_what_the_mail_says() {
+        let mail = |act: &Value| json!({"at": 1_000, "workQueue": {"act": act}});
+        for (area, item, goes) in [(crate::queue::items::MAIN_AREA, "tool", true), ("marketplace", "options/scout", false)] {
+            let act = act(area, item);
+            let whole = serde_json::to_value(&act).unwrap();
+            let mailed = act.mailed().unwrap();
+            assert_eq!(mailed.get("at").is_none() && mailed.get("method").is_none(), goes, "{area}");
+            for said in [&whole, &mailed] {
+                let read = Act::from_mail(&mail(said)).unwrap();
+                assert_eq!(serde_json::to_value(&read).unwrap(), whole);
+            }
+        }
+        let mut other = act("marketplace", "options/scout").mailed().unwrap();
+        other.as_object_mut().unwrap().remove("at");
+        assert!(Act::from_mail(&mail(&other)).is_none(), "only a write on the main is said shorter");
     }
 
     /// A request about something else is known and answered once also while the Work Queue isn't
@@ -498,6 +502,19 @@ mod tests {
             assert!(matches!(Spool { to: "peer".into(), act }.write(&store), Err(Error::Starting)));
             assert!(matches!(receipt(&store, "peer", &given, 1_000, None), Err(Error::Starting)));
         }
+    }
+
+    #[test]
+    fn a_change_too_old_to_know_of_is_refused_and_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let change = |days: i64| {
+            let made = kuvo_store::now_ms() - days * 86_400_000;
+            let operation = format!("msg_{:012x}ABCDEFGHIJKLMN", (made << 12) & 0xffff_ffff_ffff);
+            Mutation::new(&home.path().join("run"), "setup", &operation, "kuvo/sessions/ses_a/queue/hold", &json!({}))
+        };
+        assert!(change(29).claim().unwrap().is_none(), "it's done");
+        let refused = change(31).claim().unwrap().unwrap();
+        assert_eq!((refused.status, refused.value["message"].as_str()), (409, Some(kuvo_store::age::TOO_OLD)));
     }
 
     #[test]

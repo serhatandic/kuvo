@@ -2,6 +2,9 @@
 //! follow links, and are also used for requests the page makes itself. Kuvo's
 //! own secret places are refused to every conversation, Full Access too.
 use kuvo_engine::Engine;
+use crate::tool_access::ToolAccess;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 use kuvo_store::secret_places::SecretPlaces;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -9,12 +12,18 @@ use url::Url;
 
 #[derive(Clone)]
 pub(super) struct Access {
+    pub(super) resources: ToolAccess,
+    // An agent step waits for its own paused requests. Chrome's shared
+    // event reader stays available to every other page during a card.
+    pub(super) requests: Arc<tokio::sync::RwLock<()>>,
+    pub(super) refused: Arc<std::sync::OnceLock<String>>,
+    pub(super) restoring: bool,
     anywhere: bool,
     places: Vec<PathBuf>,
     secret: SecretPlaces,
 }
 impl Access {
-    pub async fn for_session(engine: &Engine, secret: &SecretPlaces, session: Option<&str>) -> Self {
+    pub async fn for_session(home: &Path, engine: &Engine, secret: &SecretPlaces, session: Option<&str>, cancel: &CancellationToken) -> Result<Self, String> {
         let finder = engine.work_engine();
         let mut id = session.map(str::to_owned);
         let mut found = None;
@@ -28,10 +37,14 @@ impl Access {
             if data["id"] != session {
                 break;
             }
-            id = data["parentID"].as_str().map(str::to_owned);
+            id = data["parentID"].as_str().or(data["metadata"]["kuvo"]["engineFor"].as_str()).map(str::to_owned);
             found = Some(data);
         }
         let anywhere = found.as_ref().is_some_and(|data| {
+            if let Some(mode) = kuvo_store::session_rules::Approval::of(&data["metadata"]["kuvo"]["applied"]) {
+                return !mode.asks_before_commands();
+            }
+            // Sessions from earlier versions have only the generated rules.
             !data["permissions"]
                 .as_array()
                 .into_iter()
@@ -69,14 +82,57 @@ impl Access {
             .into_iter()
             .filter_map(|p| p.canonicalize().ok())
             .collect();
-        Self { anywhere, places, secret: secret.clone() }
+        let resources = ToolAccess::new(home, engine, found.as_ref().unwrap_or(&Value::Null), session, cancel).await?;
+        Ok(Self { resources, requests: Default::default(), refused: Default::default(), restoring: false, anywhere, places, secret: secret.clone() })
     }
+
+    pub fn checks_addresses(&self) -> bool {
+        self.resources.holds("webfetch") || self.resources.holds("read") || self.resources.holds("external_directory")
+    }
+
+    pub async fn open(&self, address: &str) -> Result<(), String> {
+        if !self.checks_addresses() { return Ok(()) }
+        if self.restoring && self.held(address) {
+            return Err(kuvo_agents::permissions::NOT_ALLOWED.into());
+        }
+        let Ok(mut url) = Url::parse(address) else { return Ok(()) };
+        url.set_fragment(None);
+        match url.scheme() {
+            "file" => {
+                let path = local_file_path(&url).map_err(|_| kuvo_os::given_path::REFUSAL)?.ok_or(kuvo_agents::permissions::NOT_ALLOWED)?;
+                if self.secret.holds(&path) { return Err(secret_note(&path.to_string_lossy())); }
+                self.resources.files("read", &[path]).await?;
+            }
+            "http" | "https" => self.resources.website(url.as_str()).await?,
+            _ => return Ok(()),
+        }
+        Ok(())
+    }
+    // Listing tabs or loading files in a frame never prompts the user.
+    pub fn held(&self, address: &str) -> bool {
+        if !self.checks_addresses() { return false; }
+        let Ok(mut url) = Url::parse(address) else { return false };
+        url.set_fragment(None);
+        match url.scheme() {
+            "http" | "https" => self.resources.held("webfetch", &[url.into()]),
+            "file" => local_file_path(&url).ok().flatten().is_none_or(|path| {
+                self.resources.file_names("read", &[path])
+                    .map_or(true, |names| self.resources.held("read", &names))
+            }),
+            _ => false,
+        }
+    }
+
     pub fn anywhere(&self) -> bool {
         self.anywhere
     }
-    pub fn allows(&self, path: &Path) -> bool {
-        !self.secret.holds(path)
+    pub fn can_look_up(&self, path: &Path) -> bool {
+        self.resources.check_path(path).is_ok()
+    }
+    pub fn allows(&self, action: &str, path: &Path) -> bool {
+        self.can_look_up(path) && !self.secret.holds(path)
             && (self.anywhere
+                || self.resources.approved_file(action, path)
                 || real_target(path).is_some_and(|path| self.places.iter().any(|p| path.starts_with(p))))
     }
     /// The file `address` names that this conversation may not open: one of Kuvo's own secret
@@ -94,11 +150,11 @@ impl Access {
             return Some(address.to_owned());
         }
         match url.to_file_path() {
-            Ok(path) if self.allows(&path) => None,
+            Ok(path) if self.allows("read", &path) => None,
             Ok(path) => Some(path.to_string_lossy().into_owned()),
             // (A host Chrome takes as this computer, `file://127.0.0.1/…`: its path is still looked at.)
             Err(_) => match file_path_of(&url) {
-                Some(path) if self.secret.holds(&path) => Some(path.to_string_lossy().into_owned()),
+                Some(path) if !self.can_look_up(&path) || self.secret.holds(&path) => Some(path.to_string_lossy().into_owned()),
                 _ if self.anywhere => None,
                 _ => Some(url.path().into()),
             },
@@ -106,7 +162,9 @@ impl Access {
     }
     /// Why `file` (from [`Self::outside`]) isn't opened, for the agent.
     pub fn refusal(&self, file: &str) -> String {
-        if self.secret.holds(Path::new(file)) {
+        if !self.can_look_up(Path::new(file)) || Url::parse(file).is_ok_and(|u| u.scheme() == "file" && !local_file_host(&u)) {
+            kuvo_os::given_path::REFUSAL.to_owned()
+        } else if self.secret.holds(Path::new(file)) {
             secret_note(file)
         } else {
             super::page::outside_note(file)
@@ -114,17 +172,17 @@ impl Access {
     }
     /// Whether `file` is one of Kuvo's own secret files.
     pub fn is_secret(&self, file: &str) -> bool {
-        self.secret.holds(Path::new(file))
+        self.can_look_up(Path::new(file)) && self.secret.holds(Path::new(file))
     }
 }
 
-/// Whether a `file:` address names this computer (an empty host only). Any other host is refused
+/// Whether a `file:` address names this computer (including its WSL hosts). Any other host is refused
 /// before its path is looked at.
 pub(super) fn local_file_host(url: &Url) -> bool {
     if url.scheme() != "file" {
         return false;
     }
-    matches!(url.host_str(), None | Some(""))
+    url.host_str().is_none_or(|host| host.is_empty() || kuvo_os::given_path::wsl(host))
 }
 
 /// The file a `file:` address names, checked for a local host before looking its path up.
@@ -142,7 +200,11 @@ fn classify_file_url(
     if !local_file_host(url) {
         return Err(());
     }
-    Ok(path_of(url))
+    let path = path_of(url);
+    if path.as_deref().is_some_and(|p| kuvo_os::given_path::check(p, None).is_err()) {
+        return Err(());
+    }
+    Ok(path)
 }
 
 /// The file a `file:` address names, whatever host it's written with (Chrome opens
@@ -189,20 +251,7 @@ pub(super) fn secret_page(file: &str) -> String {
         escape(file)
     )
 }
-pub(super) fn real_target(path: &Path) -> Option<PathBuf> {
-    let mut place = path;
-    let mut parts = Vec::new();
-    loop {
-        if let Ok(mut real) = place.canonicalize() {
-            for part in parts.iter().rev() {
-                real.push(part);
-            }
-            return Some(real);
-        }
-        parts.push(place.file_name()?);
-        place = place.parent()?;
-    }
-}
+use crate::tool_access::real_target;
 pub(super) fn outside_in_tree(tree: &Value, access: &Access) -> Option<String> {
     for address in [
         tree["frame"]["url"].as_str(),
@@ -247,6 +296,14 @@ mod tests {
         assert!(local_file_path(&url).is_err());
         assert!(local_file_path(&Url::parse("file:///work/page.html").unwrap()).unwrap().is_some());
         assert!(local_file_path(&Url::parse("file://127.0.0.1/work/page.html").unwrap()).is_err());
+    }
+
+    #[test]
+    fn wsl_files_belong_to_this_computer() {
+        for host in ["wsl$", "wsl.localhost"] {
+            let url = Url::parse(&format!("file://{host}/Ubuntu/work/a.txt")).unwrap();
+            assert!(local_file_host(&url));
+        }
     }
 
     #[test]

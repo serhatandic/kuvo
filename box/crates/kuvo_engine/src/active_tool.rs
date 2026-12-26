@@ -81,6 +81,21 @@ impl Engine {
         self.active_tool_matching(session, name, Some(input)).await
     }
 
+    /// As [`Self::active_tool`], for a call that can't go on without its step: it may arrive just
+    /// before the transcript has that.
+    pub async fn active_tool_soon(
+        &self,
+        session: &str,
+        name: &str,
+        input: &Value,
+        cancel: &tokio_util::sync::CancellationToken,
+    ) -> Option<ActiveTool> {
+        self.caught_up(cancel, || async {
+            // (The same call twice: one of them has ended, which the transcript doesn't have yet.)
+            self.active_tool(session, name, input).await.filter(|active| active.call.is_some())
+        }).await
+    }
+
     /// A trusted in-process tool already knows which invocation it is serving.
     /// The live transcript still has to name exactly one matching running tool.
     pub async fn active_tool_named(&self, session: &str, name: &str) -> Option<ActiveTool> {
@@ -118,12 +133,21 @@ impl Engine {
         if origin.is_none() {
             return self.queue_active_tool_now(session, name, input, origin, None).await;
         }
+        self.caught_up(cancel, || self.queue_active_tool_now(session, name, input, origin, None)).await
+    }
+
+    /// What `look` finds, now or as soon as the transcript has it.
+    async fn caught_up<F: Future<Output = Option<ActiveTool>>>(
+        &self,
+        cancel: &tokio_util::sync::CancellationToken,
+        look: impl Fn() -> F,
+    ) -> Option<ActiveTool> {
         let source = self.agent_source()?;
         // Subscribe before reading, so neither a new child becoming active
         // nor its first tool block being saved can be missed.
         let changes = source.message_changes();
         let running = source.running_changes();
-        if let Some(caller) = self.queue_active_tool_now(session, name, input, origin, None).await {
+        if let Some(caller) = look().await {
             return Some(caller);
         }
         let (Some(mut changes), Some(mut running)) = (changes, running) else {
@@ -142,7 +166,7 @@ impl Engine {
                     // need not produce another local watch notification.
                     () = tokio::time::sleep(std::time::Duration::from_millis(250)) => {},
                 }
-                if let Some(caller) = self.queue_active_tool_now(session, name, input, origin, None).await {
+                if let Some(caller) = look().await {
                     return Some(caller);
                 }
             }

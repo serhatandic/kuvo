@@ -9,6 +9,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+base64 = "0.22"
 regex = "1"
 jiff = "0.2"
 getrandom = "0.4"
@@ -20,7 +21,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "rt", "sync"] }
+tokio = { version = "1", features = ["fs", "rt", "sync", "time"] }
 url = "2"
 sha2 = "0.10"
 
@@ -30,9 +31,11 @@ tokio = { version = "1", features = ["signal", "time"] }
 [target.'cfg(windows)'.dev-dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 flate2 = "1"
 tar = "0.4"
-base64 = "0.22"
 sha2 = "0.10"
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }

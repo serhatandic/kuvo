@@ -1262,6 +1262,7 @@ impl ConversationView {
     pub fn take_queue(&mut self, mut queue: Queue, cx: &mut Context<Self>) {
         if queue.items.is_none() {
             queue.items = self.queue.items.take();
+            queue.bar.running = std::mem::take(&mut self.queue.bar.running);
         }
         Self::omit_arrived(&mut queue, |id| self.received.contains(id));
         // Held at a usage limit: what's said over what waits, in its own view.
@@ -1287,9 +1288,11 @@ impl ConversationView {
         // Yours from here it lists are drawn as its rows say; one it listed and no longer does was
         // handed to the agent, and stays drawn until the conversation has it.
         let line = self.queue.delivery_line.clone();
+        let only_queues = self.queue.bar.only_queues();
         self.composer.update(cx, |composer, cx| {
             composer.queue_has(|id| waiting.contains(id), cx);
             composer.take_delivery_line(line, cx);
+            composer.set_only_queues(only_queues, cx);
         });
         self.show_outgoing(cx);
     }
@@ -1343,8 +1346,13 @@ impl ConversationView {
     /// Yours sent from here for after the run that its box's queue doesn't list yet: drawn in the
     /// queue at once, as the box's row will be, until its row takes their place. What's offered on
     /// one is what its box said beforehand (`sendingOffer`); its row's own, once it's listed.
-    fn pending_queued(&self, cx: &App) -> Vec<Item> {
-        let offer = self.client.sending_offer();
+    pub fn pending_queued(&self, cx: &App) -> Vec<Item> {
+        let mut offer = self.client.sending_offer();
+        if let Some(offer) = &mut offer && self.queue.bar.only_queues() {
+            // (Nothing to steer it into: its row offers the next in its menu, Send Now.)
+            offer.actions.running.menu.retain(|action| action.id != "steer");
+            offer.actions.running.go = offer.actions.running.menu.first().cloned();
+        }
         let listed: HashSet<&str> = self.queued().iter().map(|item| item.id.as_str()).collect();
         self.composer.read(cx).outgoing().iter()
             .filter(|outgoing| outgoing.is_queued() && !outgoing.arrived && outgoing.failed.is_none() && !listed.contains(outgoing.id.as_str()))
@@ -1442,8 +1450,17 @@ impl ConversationView {
             })
             .map(|(item, files, pictures)| (Entry::Outgoing {
                 id: item.id.clone(), words: item.words.clone(), pasted: Vec::new(), files, pictures,
-                failed: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(),
+                failed: None, waits: running, held: false, editing: false, delivery_line: item.delivery_line.clone(), at_end: false,
             }, if running { u64::MAX - 2 } else { u64::MAX })));
+        // (Steered from elsewhere, where its agent reads it only once it finishes.)
+        if self.queue.bar.only_queues() {
+            for (entry, revision) in &mut drawn {
+                if let Entry::Outgoing { at_end, .. } = entry {
+                    *at_end = true;
+                    *revision = revision.wrapping_sub(8);
+                }
+            }
+        }
         // (Its agent has it: drawn again, without what was offered on it.)
         for (entry, revision) in &mut drawn {
             if let Entry::Outgoing { id, .. } = entry && listed.get(id.as_str()).is_some_and(|item| item.handed_over()) {

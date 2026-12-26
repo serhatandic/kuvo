@@ -1,12 +1,9 @@
 //! A source's departure and a destination's activation survive either
 //! resident stopping between journal, ownership, and receipt writes.
 
-use std::{collections::BTreeSet, io, path::Path, time::Duration};
+use std::{collections::BTreeSet, io, path::Path};
 
-use kuvo_store::{
-    files,
-    locks::{OnBusy, StaleLock},
-};
+use kuvo_store::{files, locks::try_file_lock};
 use serde_json::Value;
 
 use super::{
@@ -134,12 +131,9 @@ fn write_owners<'a>(
     arrived: bool,
 ) -> io::Result<()> {
     let root = run.join("moves");
-    let _lock = StaleLock::acquire(
-        &root.join(".departures.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )?;
+    files::create_private_dirs(&root)?;
+    // (One task moves conversations, so nobody's waited for.)
+    let _lock = try_file_lock(&root.join(".departures-edit.lock"))?;
     let arrived = arrived.then_some(true);
     let mut rows = departures(run).map_err(io::Error::other)?;
     let mut changed = BTreeSet::new();

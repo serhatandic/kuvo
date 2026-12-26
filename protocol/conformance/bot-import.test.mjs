@@ -8,6 +8,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { bench } from "./bench.mjs";
 import { request, until, write } from "./adapter.mjs";
+import { wakesOf } from "./wakes.mjs";
+import { saveSettings, settingsOf } from "./settings-store.mjs";
 
 const fixtures = fileURLToPath(new URL("./fixtures/bot-import/", import.meta.url));
 const words = new URL("../../box/resources/shared/bot-words.json", import.meta.url);
@@ -148,11 +150,12 @@ for (const [source, fixture, file] of sources) {
     }
     if (source === "open-claw" || source === "open-maus-bot") assert.match(memory, /2026-11-17.md/);
     assert.match(fs.readFileSync(path.join(folder, "skills", "garden-notes", "SKILL.md"), "utf8"), /Sort notes by plant/);
-    assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
-    const name = fs.readdirSync(path.join(folder, "wakes"))[0];
-    assert.match(name, /-1h$/);
-    assert.match(fs.readFileSync(path.join(folder, "wakes", name), "utf8"), /Review garden notes each hour/);
-    const config = JSON.parse(fs.readFileSync(path.join(home, "box", "kuvo-settings-v1.json"), "utf8"));
+    // (Its new folder brings them, and they're taken in as the bot is looked at.)
+    const [wake, ...more] = await until(() => { const { wakes } = wakesOf(home, done.bots[0].botId); return wakes.length && wakes; }, "It has no wake-up.");
+    assert.equal(more.length, 0);
+    assert.match(wake.name, /-1h$/);
+    assert.match(wake.note, /Review garden notes each hour/);
+    const config = settingsOf(home);
     const servers = Object.values(config.mcp.servers);
     assert.equal(servers.length, 1);
     assert.equal(servers[0].disabled, true);
@@ -188,7 +191,7 @@ for (const [source, fixture, file] of sources) {
     assert.equal(updated.bots[0].botId, done.bots[0].botId);
     assert.equal(fs.readdirSync(path.join(home, "bots")).filter(n => n.startsWith("bot_")).length, 1);
     // An update replaces its own wake-up rather than adding a second; chats aren't brought twice.
-    assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
+    assert.equal(wakesOf(home, done.bots[0].botId).wakes.length, 1);
     if (source === "hermes") assert.ok(fs.existsSync(path.join(folder, "skills", "garden-script")));
     if (withChats) assert.equal((await chats(call, done.bots[0].botId)).length, 1);
   });
@@ -227,9 +230,9 @@ test("Import a local OpenBot database without changing it or copying chat histor
   assert.match(fs.readFileSync(path.join(folder, "memory", "kuvo-import.md"), "utf8"), /watered on Tuesdays/);
   assert.ok(!fs.readFileSync(path.join(folder, "memory", "kuvo-import.md"), "utf8").includes("CHAT MUST STAY BEHIND"));
   assert.ok(fs.existsSync(path.join(folder, "skills", "garden-notes", "SKILL.md")));
-  assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
+  await until(() => wakesOf(home, made.bots[0].botId).wakes.length === 1, "It has no wake-up.");
   assert.equal(preview.bots[0].items.find(i => i.kind === "channel").state, "skipped");
-  assert.equal(Object.values(JSON.parse(fs.readFileSync(path.join(home, "box", "kuvo-settings-v1.json"), "utf8")).mcp.servers)[0].disabled, true);
+  assert.equal(Object.values(settingsOf(home).mcp.servers)[0].disabled, true);
   assert.ok(preview.bots[0].items.some(i => i.kind === "secret" && i.name === "GARDEN_TOKEN"));
   noSecret(home);
 });
@@ -250,7 +253,7 @@ test("One bot failing leaves the others, and Try Again brings only that bot", { 
   assert.equal(fs.readdirSync(path.join(home, "bots")).filter(n => n.startsWith("bot_")).length, 1);
   const goodId = done.bots[1].botId;
   noSecret(home);
-  assert.deepEqual(JSON.parse(fs.existsSync(path.join(home, "box", "kuvo-settings-v1.json")) ? fs.readFileSync(path.join(home, "box", "kuvo-settings-v1.json"), "utf8") : "{}").mcp?.servers ?? {}, {});
+  assert.deepEqual(settingsOf(home)?.mcp?.servers ?? {}, {});
 
   // Bell announced the partial finish once (no watcher was connected). (It's told just after the
   // run is saved as done, so it's waited for; once there, it's there once.)
@@ -424,7 +427,7 @@ test("A preview is read-only and single-use, updates are on by default, and an u
   const before = await ask("POST", "preview", { source: "hermes" });
   assert.equal(before.bots[0].items.find(i => i.name === "scripted").state, "ready");
   assert.ok(!fs.existsSync(path.join(home, "bots")) || fs.readdirSync(path.join(home, "bots")).every(n => !n.startsWith("bot_")));
-  assert.deepEqual(JSON.parse(fs.existsSync(path.join(home, "box", "kuvo-settings-v1.json")) ? fs.readFileSync(path.join(home, "box", "kuvo-settings-v1.json"), "utf8") : "{}").mcp?.servers ?? {}, {});
+  assert.deepEqual(settingsOf(home)?.mcp?.servers ?? {}, {});
   // Input changes after preview do not change what was approved.
   write(path.join(root, "SOUL.md"), "Different instructions after preview.");
   const made = await applyAndWait(ask, options(before));
@@ -433,7 +436,7 @@ test("A preview is read-only and single-use, updates are on by default, and an u
   const folder = path.join(home, "bots", made.bots[0].botId);
   assert.match(fs.readFileSync(path.join(folder, "job.json"), "utf8"), /Review garden notes/);
   assert.ok(fs.existsSync(path.join(folder, "skills", "garden-script", "scripts", "report.sh")));
-  assert.equal(fs.readdirSync(path.join(folder, "wakes")).length, 1);
+  await until(() => wakesOf(home, made.bots[0].botId).wakes.length === 1, "It has no wake-up.");
   // Update replaces only imported data; a note and skill added locally stay.
   write(path.join(folder, "MEMORY.md"), fs.readFileSync(path.join(folder, "MEMORY.md"), "utf8") + "\nMy own memory.\n");
   write(path.join(folder, "skills", "local-skill", "SKILL.md"), "Local skill");
@@ -483,7 +486,7 @@ test("A remote integration brings only its public origin and its key names, turn
   assert.equal(preview.bots[0].items.find(i => i.kind === "memory").state, "skipped");
   const made = await applyAndWait(ask, options(preview));
   assert.equal(made.bots[0].state, "imported", JSON.stringify(made));
-  const servers = Object.values(JSON.parse(fs.readFileSync(path.join(home, "box", "kuvo-settings-v1.json"), "utf8")).mcp.servers);
+  const servers = Object.values(settingsOf(home).mcp.servers);
   assert.deepEqual(servers, [{ type: "remote", url: "https://fixture.example", disabled: true, codemode: false }]);
   noSecret(home);
 });
@@ -495,7 +498,7 @@ test("Starting Kuvo clears abandoned import integrations but keeps ones the pers
   const id = "a".repeat(64), prefix = "import-" + id.slice(0, 16) + "-";
   const original = { type: "local", command: ["notes-mcp"], disabled: true };
   const changed = { ...original, command: ["notes-mcp", "--chosen-by-user"] };
-  write(path.join(home, "box", "kuvo-settings-v1.json"), JSON.stringify({ mcp: { servers: { [prefix + "lost"]: original, [prefix + "changed"]: changed } } }));
+  saveSettings(home, { mcp: { servers: { [prefix + "lost"]: original, [prefix + "changed"]: changed } } });
   write(path.join(home, "run", "bot-import", id + ".json"), JSON.stringify({ [prefix + "lost"]: original, [prefix + "changed"]: original }));
   const ready = await lab.start().ready();
   const config = await request(ready, "GET", "kuvo/config", undefined, { "x-kuvo-from": "app" });

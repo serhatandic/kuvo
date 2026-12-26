@@ -10,6 +10,7 @@ import { openLine, readJSON, until, write } from "./adapter.mjs";
 import { ASKS, CAREFUL, SESSION, app, desk } from "./agent-desk.mjs";
 import { github } from "./github-fixture.mjs";
 import { oauth } from "./marketplace-provider.mjs";
+import { settingsOf } from "./settings-store.mjs";
 
 const NONE = "http://127.0.0.1:1";
 const offline = { KUVO_TEST_MARKETPLACE_CATALOG: `${NONE}/index.json`, KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_PATH_ONLY: "1", KUVO_TEST_NPM_REGISTRY: NONE };
@@ -20,7 +21,7 @@ const skill = (name, used, steps) => Buffer.from(`---\nname: ${name}\ndescriptio
 const by = (card, key) => card.proposal.changes.find(change => change.key === key);
 const yes = (card, more = {}) => ({ answer: "once", version: card.proposal.version, ...more });
 const ok = said => { assert.equal(said.isError, false, said.text); return said.text; };
-const servers = box => readJSON(path.join(box.home, "box/kuvo-settings-v1.json"))?.mcp?.servers ?? {};
+const servers = box => settingsOf(box.home)?.mcp?.servers ?? {};
 /** What the last turn's steps say was changed at once. */
 const changed = async d => (await d.rows()).filter(row => row.type === "assistant").flatMap(row => row.content ?? []).flatMap(part => part.changed ?? []);
 const undo = async (d, id) => {
@@ -427,3 +428,28 @@ test("a service without a sign-in is added by its address with the person's yes,
   await undo(d, (await changed(d)).at(-1).id);
   assert.match(ok((await d.agent([["service_read", {}]]))[0]), /Tide Tables, localhost, works on Studio/);
 });
+
+for (const [session, mode] of [[SESSION, "fullAccess"], [CAREFUL, "askFirst"]]) {
+  test(`Marketplace rechecks the source when a proposal is accepted in ${mode}`, async t => {
+    const {saveSettings} = await import("./settings-store.mjs");
+    const d = await desk(t, offline);
+    const folder = path.join(d.box.home, "..", "work", "tidy-notes");
+    const file = path.join(folder, "SKILL.md");
+    write(file, skill("tidy-notes", "Notes are a mess", "Sort them."));
+    const command = "node /nowhere/notes-mcp.mjs";
+    const calls = [["skill_add", {from:folder}], ["service_add", {from:command, name:"notes"}]];
+    for (const reply of await d.agent(calls, session)) assert.match(ok(reply), /^Asked the user/);
+    const cards = await d.cards(session);
+    assert.equal(cards.length, 2);
+    saveSettings(d.box.home, {...settingsOf(d.box.home), permissions:[
+      {action:"read", resource:file, effect:"deny"},
+      {action:"shell", resource:command, effect:"deny"}
+    ]});
+    for (const card of cards) await t.test(card.proposal.kind, async () => {
+      const reply = await d.call("POST", `kuvo/sessions/${session}/asks/${card.id}`, yes(card), app);
+      assert.match(reply.text, /Settings › Permissions/);
+      assert.equal(fs.existsSync(d.folder("tidy-notes")), false);
+      assert.deepEqual(servers(d.box), {});
+    });
+  });
+}

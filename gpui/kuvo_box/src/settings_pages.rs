@@ -84,6 +84,21 @@ pub struct Tab {
     pub sections: Vec<Page>,
     #[serde(default, rename = "retryAfter")]
     pub retry_after: Option<u64>,
+    #[serde(default, rename = "firstLine")]
+    first_line: Option<String>,
+}
+
+impl Tab {
+    // Reassemble before the latest-value channel can coalesce the snapshot and its update.
+    fn assembled(self, previous: &mut Option<Self>) -> Option<Self> {
+        if let Some(line) = self.first_line {
+            let tab = previous.as_mut().filter(|tab| tab.id == self.id)?;
+            tab.sections.first_mut()?.line = (!line.is_empty()).then_some(line);
+        } else {
+            *previous = Some(self);
+        }
+        previous.clone()
+    }
 }
 
 /// An action that opens this client's own sign-in sheets (Accounts' Sign In, Add Another Account).
@@ -163,7 +178,7 @@ pub enum Tone {
 }
 
 /// What a row is drawn as. One a newer box sends that this client doesn't know is `Unknown`: its
-/// title and line are drawn, with words that a newer Kuvo Code changes it.
+/// title and line are drawn, with words that a newer Kuvo changes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
@@ -363,7 +378,7 @@ impl Form {
 }
 
 /// What a form's field is drawn as; one this client doesn't know is `Unknown` (its title is drawn,
-/// with words that a newer Kuvo Code changes it, and its value is sent as it came).
+/// with words that a newer Kuvo changes it, and its value is sent as it came).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FieldKind {
@@ -1211,7 +1226,8 @@ impl BoxClient {
         let events = format!("kuvo/settings/tabs/{}/events", segment(tab));
         // Overview needs to withdraw permission warnings while the computer is restarting.
         if tab == "overview" {
-            crate::follow::follow_lines_saying_unready(self, events)
+            let mut previous = None;
+            crate::follow::follow_lines_with(self, format!("{events}?lines=1"), move |tab: Tab| tab.assembled(&mut previous), true)
         } else {
             follow_lines(self, events)
         }
@@ -1392,6 +1408,23 @@ fn answered(request: &Request, response: &crate::transport::Response) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_overview_line_arrives_and_clears_without_losing_the_computers_settings() {
+        let read = |value: Value| -> Tab {
+            kuvo_protocol::later::answer("GET", "kuvo/settings/tabs/overview/events?lines=1", 200, &value).unwrap()
+        };
+        let mut previous = None;
+        let snapshot = read(json!({"id":"overview", "sections":[{"id":"computer","title":"Linux",
+            "groups":[{"id":"computer","rows":[{"id":"storage","title":"Storage","kind":"status"}]}]}],"retryAfter":10000}));
+        let update = |line: &str| read(json!({"id":"overview","sections":[],"retryAfter":10000,"firstLine":line}));
+        assert!(update("early").assembled(&mut previous).is_none());
+        snapshot.clone().assembled(&mut previous).unwrap();
+        let shown = update("warning").assembled(&mut previous).unwrap();
+        assert_eq!(shown.sections[0].line.as_deref(), Some("warning"));
+        assert!(shown.sections[0].row("storage").is_some());
+        assert_eq!(update("").assembled(&mut previous), Some(snapshot));
+    }
 
     #[test]
     fn a_page_reads_every_kind_and_keeps_a_row_of_a_kind_it_doesnt_know() {

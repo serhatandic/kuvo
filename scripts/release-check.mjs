@@ -20,7 +20,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { gunzipSync, zstdDecompressSync } from "node:zlib";
-import { GATEWAY, STONE, gatewayPins, isPinned, isStable, lane, plan, readListing, requires, staged as stagedNames, stagedCopies } from "./release-lanes.mjs";
+import { GATEWAY, MAC_DMG, OLD_MAC_DMG, STONE, gatewayPins, isPinned, isStable, lane, plan, readListing, requires, staged as stagedNames, stagedCopies } from "./release-lanes.mjs";
 
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 export const GITHUB = "https://github.com/serhatandic/kuvo/releases";
@@ -58,7 +58,7 @@ export function realKeys() {
 /** The files a release publishes on its own tag, by name (with the TypeScript bridge's pack, of `bridge`'s version). */
 export function expected(version, bridge) {
   const names = stagedNames(version);
-  return ["KuvoCode.dmg", names.appcast, ...Object.keys(SETUPS), ...Object.keys(ARCHIVES), "install.sh", "install.ps1", names.boxes, "files.txt",
+  return [MAC_DMG, names.appcast, ...Object.keys(SETUPS), ...Object.keys(ARCHIVES), "install.sh", "install.ps1", names.boxes, "files.txt",
     ...stagedCopies(version).map(([copy]) => copy),
     `box-${version}.tar.gz`, ...TARGETS.map(target => `box-${version}-${target}.tar.gz`), ...APP_TARGETS.map(target => `app-${version}-${target}.tar.gz`), macApp(version),
     ...(bridge ? [`box-${bridge}.tar.gz`] : [])];
@@ -228,7 +228,7 @@ function checkFeed(text, version, dmg, address, sparkleKey, where) {
   if (item.build !== version.replace("-beta.", "b") || item.channel !== (isStable(version) ? undefined : "beta")) {
     fault(`${where}: wrong Sparkle build or channel for ${version}.`);
   }
-  if (item.url !== `${address}/download/v${version}/KuvoCode.dmg`) fault(`${where}: the Mac's feed downloads ${item.url}.`);
+  if (item.url !== `${address}/download/v${version}/${MAC_DMG}`) fault(`${where}: the Mac's feed downloads ${item.url}.`);
   if (dmg) {
     if (item.length !== dmg.length) fault(`${where}: the Mac's feed says the disk image is ${item.length} bytes; it's ${dmg.length}.`);
     if (!item.signature || !crypto.verify(null, dmg, publicKey(sparkleKey), Buffer.from(item.signature, "base64"))) {
@@ -293,7 +293,7 @@ function staged(folder) {
   const files = new Map(names.filter(name => want.includes(name)).map(name => [name, fs.readFileSync(path.join(dir, name))]));
   checkManifest(manifest, version, address, [key], own.boxes);
   checkPacks(manifest, files, version, own.boxes, bridge);
-  // (0.8.0 has its feed and record under both names: the very same bytes.)
+  // Both Mac download names must serve the same bytes, as must the two copies of each 0.8.0 feed.
   for (const [copy, of] of stagedCopies(version)) if (files.has(copy) && !sameBytes(files.get(copy), files.get(of))) fault(`${copy} isn't ${of}.`);
   const carriedText = fs.readFileSync(path.join(folder, "signed/carried/boxes.json"));
   const carried = signed(carriedText, [key], "the carried boxes.json");
@@ -377,7 +377,7 @@ function staged(folder) {
 
   // What people download it with: the scripts, and the Mac's feed.
   for (const name of ["install.sh", "install.ps1"]) if (files.has(name)) checkScript(name, files.get(name), version, address, meta.test, files);
-  if (files.has(own.appcast)) checkFeed(files.get(own.appcast).toString(), version, files.get("KuvoCode.dmg"), address, sparkle, own.appcast);
+  if (files.has(own.appcast)) checkFeed(files.get(own.appcast).toString(), version, files.get(MAC_DMG), address, sparkle, own.appcast);
 
   said.push(`${files.size} files of ${version}, built from ${short}, signed with ${meta.test ? `the test key ${key}` : "Kuvo's release key"}.`);
   return { dir, files };
@@ -437,6 +437,7 @@ async function served(address, version, folder) {
     if (sha256(data) !== sum || data.length !== size) fault(`${own(name)} isn't what files.txt says.`);
     files.set(name, data);
   }
+  if (files.has(OLD_MAC_DMG) && !sameBytes(files.get(OLD_MAC_DMG), files.get(MAC_DMG))) fault(`${OLD_MAC_DMG} isn't ${MAC_DMG}.`);
   checkManifest(manifest, version, address, keys, channel(live.boxes));
   if (feed) publicOnly(feed, meta?.test ? address : GITHUB, channel(live.boxes));
   if (manifest) {
@@ -488,8 +489,8 @@ async function served(address, version, folder) {
     checkScript(name, script, version, address, meta?.test, files, channel(name));
   }
   if (appcast) publicOnly(appcast, meta?.test ? address : GITHUB, channel(live.appcast));
-  if (appcast) checkFeed(appcast.toString(), version, files.get("KuvoCode.dmg") ?? await fetched(own("KuvoCode.dmg")), address, sparkle, channel(live.appcast));
-  for (const name of ["KuvoCode.dmg", ...Object.keys(SETUPS)]) {
+  if (appcast) checkFeed(appcast.toString(), version, files.get(MAC_DMG) ?? await fetched(own(MAC_DMG)), address, sparkle, channel(live.appcast));
+  for (const name of [MAC_DMG, OLD_MAC_DMG, ...Object.keys(SETUPS)]) {
     const data = await fetched(channel(name));
     if (data && listed.get(name) && sha256(data) !== listed.get(name).sum) fault(`${channel(name)} isn't ${version}'s.`);
   }

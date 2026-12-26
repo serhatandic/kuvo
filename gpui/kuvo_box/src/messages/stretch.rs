@@ -4,7 +4,7 @@
 
 use serde::Deserialize;
 
-use super::{Conversation, Location, Message, Page, ReadParts, Where, earlier_route, newest_route};
+use super::{Conversation, Location, Message, Page, ReadParts, Where, earlier_route};
 use crate::client::BoxClient;
 use crate::error::{Error, Result};
 use crate::paths;
@@ -69,9 +69,7 @@ impl Reader {
     }
 
     fn page(&self, rest: &str) -> Result<Page> {
-        let mut route = newest_route(self.place, &self.session, READ);
-        route.truncate(route.find('?').unwrap_or(route.len()));
-        let page: Page = self.client.get(&self.location.message_route(&self.session, format!("{route}?{rest}")))?;
+        let page: Page = self.client.get(&self.location.message_route(&self.session, self.place.session_route(&self.session, &format!("/message?{rest}"))))?;
         match &page.away {
             Some(away) => Err(Error::Unreachable(format!("{} is offline.", away.computer.name))),
             None => Ok(page),

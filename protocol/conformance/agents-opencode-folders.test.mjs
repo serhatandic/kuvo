@@ -10,6 +10,7 @@ import { after, before, describe, test } from "node:test";
 import { stopFixtureHolders } from "./claude.mjs";
 import { boxBinary, isolatedEnv, localRelay, openLine, privateHome, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { installOpenCode, openCodeConfig, openCodeEnv, STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const headers = { "x-kuvo-from": "app" };
@@ -171,7 +172,7 @@ describe("the folders OpenCode keeps open", { skip }, () => {
   });
 
   test("one-off answers given at once share one folder", { timeout: 90000 }, async () => {
-    write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify({ suggestion_model: "standin/other" }));
+    saveSettings(home, { suggestion_model: "standin/other" });
     const lines = [];
     try {
       await Promise.all(["first", "second", "third"].map(async name => {

@@ -217,7 +217,7 @@ impl Writer {
         &self,
         id: &str,
         links: &LinkChange,
-        operation: Option<&str>,
+        operation: Option<&Once>,
         answer: Value,
     ) -> Result<Value, Refusal> {
         if links.is_empty() {
@@ -231,7 +231,7 @@ impl Writer {
                 return Ok(answer);
             }
             let answer = with_links(answer, &linked);
-            self.answer_with(&all, changes, id, operation, answer)
+            self.answer_with(changes, id, operation, answer)
         })
     }
 
@@ -241,7 +241,7 @@ impl Writer {
         &self,
         id: &str,
         links: &LinkChange,
-        operation: Option<&str>,
+        operation: Option<&Once>,
         answer: Value,
     ) -> Result<Value, Refusal> {
         let refusal = match self.link_with(id, links, operation, answer) {
@@ -250,7 +250,7 @@ impl Writer {
         };
         let value = tokio::runtime::Handle::current().block_on(refusal_value(refusal.reply()));
         let answer = refused(value["message"].as_str().unwrap_or("The Work Queue couldn't do that."));
-        self.answer_with(&self.own_items()?, replace::Changes::default(), id, operation, answer)
+        self.answer_with(replace::Changes::default(), id, operation, answer)
     }
 
     /// Only the links of an item, and nothing else of it.
@@ -259,11 +259,11 @@ impl Writer {
         id: String,
         name: String,
         links: LinkChange,
-        operation: Option<String>,
+        operation: Option<Once>,
     ) -> Result<Value, Refusal> {
         let writer = self.clone();
         tokio::task::spawn_blocking(move || writer.edit_existing(false, |all, _| {
-            if let Some(answer) = operation.as_deref().map(|operation| receipt::kept_answer(&writer.store, all, operation)).transpose()?.flatten() {
+            if let Some(answer) = mutate::answered(&writer.store, operation.as_ref())? {
                 return Ok(answer);
             }
             let mut changes = replace::Changes::default();
@@ -271,20 +271,18 @@ impl Writer {
             if linked.is_empty() {
                 return Ok(said(format!("{name} is linked so already.")));
             }
-            writer.answer_with(all, changes, &id, operation.as_deref(), said(format!("{name} is {linked} now.")))
+            writer.answer_with(changes, &id, operation.as_ref(), said(format!("{name} is {linked} now.")))
         })).await.map_err(internal)?
     }
 
     fn answer_with(
         &self,
-        all: &[Arc<Item>],
         mut changes: replace::Changes,
         id: &str,
-        operation: Option<&str>,
+        operation: Option<&Once>,
         answer: Value,
     ) -> Result<Value, Refusal> {
-        let item = all.iter().find(|item| item.id == id).expect("the linked item");
-        keep_reply(changes.row(item), operation.map(str::to_owned), &answer);
+        changes.made(operation, id, Some(&answer));
         changes.save(&self.store).map_err(storage_refusal)?;
         Ok(answer)
     }

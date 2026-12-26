@@ -262,6 +262,21 @@ impl Encrypted {
     }
 
     pub(crate) fn put_values(&self, id: &str, values: &Values) -> Result<()> {
+        let encoded = self.sealed(id, values)?;
+        files::write_secret(&self.folder.join("values").join(id), encoded.as_bytes())
+            .map_err(|error| Error::disk("Couldn't write the vault's encrypted values.", error))
+    }
+
+    /// Many at once, flushed together: each by itself waits for the disk twice.
+    pub(crate) fn put_many<'a>(&self, all: impl Iterator<Item = (&'a str, &'a Values)>) -> Result<()> {
+        let folder = self.folder.join("values");
+        let writes = all.map(|(id, values)| Ok((folder.join(id), self.sealed(id, values)?.into_bytes()))).collect::<Result<Vec<_>>>()?;
+        files::private_folder(&folder)
+            .and_then(|()| files::write_atomic_batch(&folder, &writes, &[], |_| {}))
+            .map_err(|error| Error::disk("Couldn't write the vault's encrypted values.", error))
+    }
+
+    fn sealed(&self, id: &str, values: &Values) -> Result<String> {
         check_id(id)?;
         let key = &self.require_keys()?.store;
         let exposed: BTreeMap<_, _> = values
@@ -270,9 +285,7 @@ impl Encrypted {
             .collect();
         let mut plain = Zeroizing::new(Vec::new());
         serde_json::to_writer(&mut *plain, &exposed).expect("string fields serialize");
-        let encoded = crypto::seal(key, plain, id)?;
-        files::write_secret(&self.folder.join("values").join(id), encoded.as_bytes())
-            .map_err(|error| Error::disk("Couldn't write the vault's encrypted values.", error))
+        crypto::seal(key, plain, id)
     }
 
     pub(crate) fn delete_values(&self, id: &str) -> Result<()> {

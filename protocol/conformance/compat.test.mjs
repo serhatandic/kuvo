@@ -2,18 +2,21 @@
 import { hasWire, loadWire } from "./paired.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { queueReady, boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, relayAddress, until, write } from "./adapter.mjs";
+import { queueReady, boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, serving, startBox, relayAddress, until, write } from "./adapter.mjs";
 import { currentChecks } from "./compat/current-checks.mjs";
 import { standInEngine } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { generateCurrent, generateRelease } from "./compat/generate.mjs";
 import { fixed, runSync, tags, withTag } from "./compat/tagged.mjs";
+import { announcedAgents, publicKey } from "./peer-fixture.mjs";
 import { saveItems, savedItems } from "./queue-store.mjs";
+import { wakesOf } from "./wakes.mjs";
 import { savedQueue } from "./line.mjs";
 
 function command(binary, home, env, args, input) {
@@ -138,7 +141,7 @@ test("the current TypeScript beta's setup records survive opening at layout 23",
     const linkFile = path.join(home, "run/link.json");
     const original = readJSON(linkFile);
     proc = startBox({ binary, home, env, relay });
-    const reply = await request(await proc.ready(), "GET", "kuvo/setup");
+    const reply = await request(await serving(proc), "GET", "kuvo/setup");
     assert.equal(reply.status, 200, reply.text);
     assert.equal(reply.json.setup, "set_8gOLfHXdUhmcVfSh9NOsAQ");
     assert.deepEqual(reply.json.computers.map(({ name, role }) => [name, role]), [["Golden Computer", "primary"]]);
@@ -200,7 +203,7 @@ test("the beta.1 Mac alone replaces its peer list, even before its address is kn
       () => "unexpected computer roster: " + JSON.stringify(readJSON(file)), 10000);
     const heard = async (peer, at) => until(() => {
       const entries = path.join(home, "run/peer-agents.json");
-      return existsSync(entries) && readJSON(entries)[peer]?.at === at;
+      return existsSync(entries) && announcedAgents(home)[peer]?.at === at;
     }, "peer announcement did not arrive");
     await waitFor([roster.own.key]);
     send(mac, roster.added);
@@ -298,11 +301,11 @@ test("a rename on a beta.1 machine is handed to the Mac that keeps its records",
     assert.match(isMac.json.message, /is a Mac: it goes by the name it has there\./);
     const older = await rename(roster.second.key, "Bench");
     assert.equal(older.status, 409, older.text);
-    assert.match(older.json.message, /needs a newer Kuvo Code to rename your machines\./);
+    assert.match(older.json.message, /needs a newer version of Kuvo to rename your machines\./);
     mac.send(recipient, seal({ at: at + 20, agents: { at: at + 20, list: [], features: ["computers.manage"] } }));
     await until(() => {
       const told = path.join(home, "run/peer-agents.json");
-      return existsSync(told) && readJSON(told)[key]?.features?.includes("computers.manage");
+      return existsSync(told) && announcedAgents(home)[key]?.features?.includes("computers.manage");
     }, "the Mac's features did not arrive");
     // The received announcement is saved before the in-memory view is
     // published. The route exposes that view's list of advertised features.
@@ -472,6 +475,18 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     const workQueue = path.join(home, "run/work-queue");
     const queueItems = readJSON(path.join(workQueue, "queues/usr_you.json")).items;
     saveItems(workQueue, "usr_you", queueItems);
+    // The Vault's list came after the capture: one a computer has of the setup it's in.
+    const vaultLists = path.join(home, "box/vault/lists");
+    const listName = createHash("sha256").update("set_8gOLfHXdUhmcVfSh9NOsAQ").digest("hex").slice(0, 32) + ".db";
+    mkdirSync(vaultLists, { recursive: true, mode: 0o700 });
+    const list = new DatabaseSync(path.join(vaultLists, listName));
+    list.exec(readFileSync(new URL("../../box/crates/kuvo_store/src/vault_list.rs", import.meta.url), "utf8").match(/CREATE TABLE row \([^]+?WITHOUT ROWID;"/)[0].slice(0, -1) + " PRAGMA user_version = 1;");
+    list.close();
+    // The capture's wake-up, on a conversation that still has it and at a time to come.
+    const wakeFolder = path.join(home, "wakes/ses_golden"), wakeFile = "4102444800-3e5c1f7281e20bca-1w";
+    write(path.join(wakeFolder, "session"), "ses_golden");
+    renameSync(path.join(wakeFolder, "wakes/1760604800-3e5c1f7281e20bca-1w"), path.join(wakeFolder, "wakes", wakeFile));
+    const wake = [wakeFile, readFileSync(path.join(wakeFolder, "wakes", wakeFile), "utf8"), readFileSync(path.join(wakeFolder, "summaries/3e5c1f7281e20bca"), "utf8")];
     const families = currentChecks(root);
     const durable = [
       "folder-version.json", "box/projects.json", "box/opencode.json", "box/time-zone.json",
@@ -495,13 +510,15 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     } finally { transcriptBefore.close(); }
     assert.equal(layout(home), 23);
     proc = startBox({ binary, home, env, relay });
-    const server = await proc.ready();
+    const server = await serving(proc);
     const get = async route => {
       const reply = await request(server, "GET", route);
       assert.equal(reply.status, 200, reply.text);
       return reply.json;
     };
-    assert.deepEqual((await get("kuvo/projects")).projects, [{ name: "Golden Project", displayName: "Golden Project", directory, run: "npm test", folders: [] }]);
+    const { projects } = await get("kuvo/projects");
+    assert.match(projects[0].id, /^project_[0-9a-f]{16}$/);
+    assert.deepEqual(projects, [{ id: projects[0].id, name: "Golden Project", displayName: "Golden Project", directory, run: "npm test", folders: [] }]);
     assert.deepEqual((await get("kuvo/personalities")).personalities,
       [{ id: "custom.golden", name: "Golden Notes", description: "Keep precise notes.", symbol: "note.text", updated: 1 }]);
     const setup = await get("kuvo/setup");
@@ -559,14 +576,23 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       assert.deepEqual(link[key], original[key], key);
     }
     assert.deepEqual(savedItems(workQueue, "usr_you"), queueItems);
+    assert.deepEqual(wakesOf(home, "ses_golden").wakes.map(({ name, note, summary }) => [name, note, summary]), [wake]);
     for (const { family, result, entries } of families) {
       if (!result.startsWith("Preserved")) continue;
       for (const { file, bytes } of entries) assert.deepEqual(readFileSync(path.join(root, file)), bytes, family + " · " + file);
     }
-    durable.forEach((file, i) => assert.deepEqual(readFileSync(path.join(home, file)), bytes[i], file));
+    durable.forEach((file, i) => {
+      if (file !== "box/projects.json") return assert.deepEqual(readFileSync(path.join(home, file)), bytes[i], file);
+      // (Each project gets an ID as Kuvo starts, and has its other folders written, none here. The rest stays.)
+      const before = JSON.parse(bytes[i]);
+      before.projects = before.projects.map((project, at) => ({ folders: [], ...project, id: projects[at].id }));
+      assert.deepEqual(readJSON(path.join(home, file)), before, file);
+    });
     const transcript = new DatabaseSync(path.join(home, "agents/sessions/ses_golden/messages-v1.sqlite"), { readOnly: true });
     const insights = new DatabaseSync(path.join(home, "agents/usage/insights.sqlite"), { readOnly: true });
+    const keptList = new DatabaseSync(path.join(vaultLists, listName), { readOnly: true });
     try {
+      assert.equal(keptList.prepare("PRAGMA user_version").get().user_version, 1);
       const messages = transcript.prepare("SELECT body FROM message ORDER BY position").all().map(row => JSON.parse(row.body));
       assert.equal(messages.length, 2);
       assert.deepEqual(messages[0], originalMessage);
@@ -581,6 +607,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     } finally {
       transcript.close();
       insights.close();
+      keptList.close();
     }
   } finally {
     await proc?.stop();

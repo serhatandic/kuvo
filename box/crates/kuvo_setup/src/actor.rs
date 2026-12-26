@@ -45,7 +45,8 @@ pub(crate) mod primary_bot;
 mod vault_catalog;
 mod model_stars;
 mod predecessor;
-mod removal;
+mod put_back;
+pub(crate) mod removal;
 mod replication;
 pub mod analytics;
 mod changes;
@@ -281,6 +282,15 @@ impl SetupHandle {
                 json!(format!("{} is becoming the main computer. Then {} is {done}.", name(&next), name(key)));
         }
         Ok(Some(answer))
+    }
+
+    /// Somebody looks at the computers: what a removed one said to the relay is asked for, where this
+    /// computer left it something there. Heard only later, in the list itself.
+    pub fn computers_shown(&self) {
+        if self.views.borrow().removals_left {
+            let (reply, _) = oneshot::channel();
+            let _ = self.inbox.try_send(Request { command: Command::ComputersShown, reply });
+        }
     }
 
     /// Ask the setup owner at the point of a coordinated update decision.
@@ -558,6 +568,7 @@ pub(crate) struct View {
     ownership: kuvo_peers::ownership::SetupState,
     local_wipe: bool,
     pending_wipes: Vec<kuvo_protocol::routes::types::GetKuvoComputersStatus200WipePendingItem>,
+    removals_left: bool,
     pub(crate) manage: kuvo_peers::manage::ManageFacts,
     insight_origins: std::collections::BTreeMap<String, String>,
     analytics: analytics::Shared,
@@ -583,6 +594,8 @@ pub(crate) enum Command {
     Welcome(bool),
     /// A peer's roster entry or the setup values it reads changed.
     PeersHeard,
+    /// Somebody looks at the computers.
+    ComputersShown,
     ComputerViaMain(computer_requests::ComputerRequest, edits::Submitter),
     Analytics {
         set: Option<bool>,
@@ -617,12 +630,14 @@ pub(crate) enum Command {
     Personalities(preferences::PersonalityChange),
     QueueNumberLease,
     QueueLabelsSave(work_queue::Save),
-    VaultCatalogSave {
+    VaultSave {
+        kind: SharedKind,
         setup: String,
         epoch: u64,
         primary: String,
         source: String,
-        expected: u64,
+        /// The sequences of the catalogue and of the list.
+        expected: (u64, u64),
         value: Value,
     },
     MarketplaceSnapshot(Option<u64>, Value),
@@ -730,6 +745,16 @@ struct Owner {
     next_unlink: Instant,
     unlink_tries: u32,
     unlink_back: Option<Instant>,
+    /// A computer that's to hear it was removed is there: it's told directly, whatever the relay keeps.
+    unlink_heard: bool,
+    /// Until when one that was just told so may answer.
+    unlink_answers: Option<Instant>,
+    looked_at_removals: Option<Instant>,
+    looked_for_removal: Option<Instant>,
+    /// While the main seems to be from an earlier day.
+    handed_back: Option<put_back::HandedBack>,
+    /// Which tip a computer that's behind was sent, when last and how often.
+    tips_told: HashMap<[u8; 32], (String, Instant, u32)>,
 }
 
 impl Owner {
@@ -1000,9 +1025,9 @@ impl Owner {
             let renewal = Rotation { own, relay: rotation, config };
             // Held bot changes are sealed with the old relay secret.
             // Keep them readable until they can move with the setup.
-            let _held = kuvo_store::locks::StaleLock::take(
-                &self.files.path("run/.bots-held.lock"), Duration::from_secs(10),
-            ).ok_or(Error::Conflict)?;
+            let _held = kuvo_store::locks::try_file_lock(
+                &self.files.path("run").join(kuvo_store::locks::HELD_EDITS),
+            ).map_err(|_| Error::Conflict)?;
             if self.files.names("run/bots-held")?.iter().any(|name| name.starts_with("bot_") && name.ends_with(".json")) {
                 return Err(installer::desktop::unmovable());
             }
@@ -1149,7 +1174,7 @@ impl Owner {
                 if !submitter.current(&self.link) {
                     return Ok(Response {
                         status: 403,
-                        value: json!({"message": "Open this from a paired Kuvo Code client."}),
+                        value: json!({"message": "Open this from a paired Kuvo client."}),
                     });
                 }
                 let mut outgoing = edits::Outgoing::stage(
@@ -1319,19 +1344,29 @@ impl Owner {
                 Ok(Response::ok(json!(receipt)))
             }
             Command::QueueNumberLease => Ok(Response::ok(json!(self.work_queue_number_lease()))),
-            Command::VaultCatalogSave { setup, epoch, primary, source, expected, value } => {
+            Command::VaultSave { kind, setup, epoch, primary, source, expected, value } => {
                 let position = &self.link.setup()?.position;
                 if position.id != setup || position.epoch != epoch || position.primary != primary
                     || !self.link.member_list()?.boxes.iter().any(|peer| peer.key == source) {
                     return Err(Error::Conflict);
                 }
-                let receipt = self.save(SharedKind::VaultCatalog, value, Some(expected), None).await?;
+                let now = |kind| self.link.shared.get(&kind).map_or(0, |entry| entry.sequence);
+                if (now(SharedKind::VaultCatalog), now(SharedKind::VaultList)) != expected
+                    || kind == SharedKind::VaultCatalog && expected.1 > 0 {
+                    return Err(Error::Conflict);
+                }
+                let of = if kind == SharedKind::VaultList { expected.1 } else { expected.0 };
+                let receipt = self.save(kind, value, Some(of), None).await?;
                 Ok(Response::ok(json!(receipt)))
             }
             Command::MarketplaceSnapshot(after, known) => self.marketplace_snapshot(after, &known),
             Command::MarketplaceAccept(snapshot) => self.accept_marketplace_snapshot(snapshot).await,
             Command::MarketplaceSave { expected, value } => {
                 self.save_marketplace_installations(expected, value).await
+            }
+            Command::ComputersShown => {
+                self.look_at_removals().await?;
+                Ok(Response::ok(json!({})))
             }
             Command::PeersHeard => {
                 if let Err(error) = self.peers_changed().await {
@@ -1373,6 +1408,10 @@ impl Owner {
         self.can_write()?;
         let mut next = self.link.clone();
         let receipt = next.put(self.own()?, kind, value, expected, operation)?;
+        if kind == SharedKind::VaultList && vault_catalog::later(&next) <= vault_catalog::number(&next.shared[&kind].value["at"]) {
+            next.extra.shift_remove(vault_catalog::LATER);
+        }
+        next.shared.one_vault_list();
         self.commit(next).await?;
         if let Err(error) = self.publish(false).await {
             eprintln!("publishing saved setup values: {error}");

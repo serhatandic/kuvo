@@ -200,7 +200,7 @@ impl Request {
                 // (None for a turn being stopped, or a subagent's that ended: your settings had no
                 // say in it.)
                 let Some(sink) = sink else {
-                    return Ok(refused("Kuvo Code stopped this."));
+                    return Ok(refused("Kuvo stopped this."));
                 };
                 let verdict = sink.preflight(ask, native_plan).await?;
                 // In plan mode its edits are its own to weigh: its plan, to its file, goes; any
@@ -213,9 +213,8 @@ impl Request {
                 Ok(match verdict {
                     Preflight::NoOverride => crate::hooks::pre_tool_use(None, background),
                     Preflight::Ask => crate::hooks::pre_tool_use(Some("ask"), background),
-                    Preflight::Deny => refused(
-                        "Kuvo Code's settings don't allow this (Settings › Permissions, or this session's rules).",
-                    ),
+                    Preflight::Deny => refused(crate::permissions::NOT_ALLOWED),
+                    Preflight::PathRefused => refused(kuvo_os::given_path::REFUSAL),
                 })
             }
             Self::CanUseTool {

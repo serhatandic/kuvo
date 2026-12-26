@@ -53,8 +53,9 @@ Only the authenticated local app on the Mac where they were saved gets this offe
 (`GET kuvo/box/rehome`: `state:"done"`, `way:"move"`, `owed` has `"passwords"`; `signInsCard` carries
 the offer, absence means none). Say first that macOS may ask to let Kuvo read the old Keychain entries.
 Start with `POST kuvo/box/rehome {signIns:true}`; `signInsDismissed` hides the offer. The registered
-helper is preferred for reading only if it has the original app's signing identifier. An entry that
-can't be verified in the vault stays in the old Keychain: no silent loss.
+helper is preferred for reading only if it has the original app's signing identifier. The resident compares each login directly with its local Vault before removing an original.
+A mismatch leaves the original in the Keychain and the move continues with the next login.
+App comparisons have a separate limit of ten mismatches in a rolling minute.
 
 ## Setup-wide list and computer-local copies
 
@@ -105,6 +106,56 @@ computer's app marks a shared item's `shows` with `local:true`: the app reads it
 computer. The app does so whether or not the other box says `local`, so older boxes (beta.60, beta.61)
 aren't asked either; an older app reading a newer box gets the refusal. A value Show read is never sent
 back with Save (it goes as unchanged).
+
+### The setup's list
+
+The list of a setup's items, with who may use each, isn't in the setup document: every computer has it in
+a database of its own ([stored formats](stored-formats.md#the-vaults-list)), and the document signs what it
+comes to (`vaultList`: a number, a count, a digest, the main that signed it and the last small changes).
+So the document doesn't grow with the Vault, and a change is one row.
+
+- **Only the main changes it.** It writes the change beside its list, signs it, and then takes it. Killed in
+  between, the next start goes by the document.
+- **Whoever lacks rows** asks the main, or else another computer, for the groups that differ, and takes them
+  only where the whole comes to what's signed. Until then the last whole list counts.
+- **Where nobody has them** and the main can't be reached, an item in a group that changed asks first. A new
+  main goes on from its last whole list once everyone else has said they lack the rows, or after ten minutes.
+  It signs that with a higher number and says what it goes back from; items that may have changed ask first
+  from then on, and a notice says so.
+- **Its number only goes up.** A main that took over with an older list signs it again, above the later one,
+  as soon as it knows of that: its own, or another computer's (`listOlder`). One that was put back to an
+  earlier day in its own turn hears it with the setup's other values (`Owner::take_back`, "A main put back
+  to an earlier day" in [PROTOCOL.md](../../protocol/PROTOCOL.md)), changes nothing until it has signed
+  what it has as a branch above both (also while the Vault is locked), sends none of the setup's values
+  before that, and the others then give it again
+  what was said since. Of two changes to one login in the same turn, the one made later counts, by the time
+  each has: the main counted on from the earlier day, so there the higher number may be the older.
+- **A list that can't be read any more** is put aside (`.damaged`) and comes back from the others, on the main
+  too. A computer that leaves a setup removes its list.
+- **A pause counts at once.** A computer that lacks rows still takes a pause of a bot or of everything from
+  the signed document.
+- **A computer that comes back** gives the main what it alone had: items as they were, with their pause, and
+  removals, pauses and narrower permissions. A wider permission is given again by the person. All
+  of it keeps the number it was made with, so of two changes of one item, or a change and a removal, the
+  later one stays whoever comes back first. Where something was signed after that computer's list that
+  nobody has, its items ask first.
+- **Only an answer for good lets go of a change that waited** (400, 404, 410 or 422). The main refuses with 409
+  also while it has no lease, or another computer needs an update: that change is sent again, less and less
+  often, and at once when a computer comes, goes or updates. A new item whose name was taken meanwhile
+  comes in with its computer's name behind it. The person who's waiting for an answer gets any refusal.
+- **A computer without `vault.list`** in a setup that has one can't see that its change was taken, and lets go
+  of the password on any refusal. The main takes its new item first and refuses it then, saying it's in the
+  Vault. Items from its own Vault aren't answered: it keeps them, and brings them over once it's updated.
+- **A change that waits outlives an older list.** Where a new main has the item as it was before the change it
+  builds on, it goes on from the one that main has; where it lacks the item, everything asked of that waits until it's back, also a removal: that the
+  main doesn't have it doesn't say it was removed. Something stricter (a pause, a permission taken away)
+  counts whatever the list said when it was asked for.
+- **Many at once wait in a batch**, sealed, until the main has them. A batch goes once each of its own items is
+  in the list, was removed, or is kept here unused. It outlives the setup it was for: where the computer
+  leaves that one, its items are its own again and go to the next.
+- **An item that isn't in the list** and wasn't removed keeps its password, unused. Where the computer was
+  away too long to know, or another item has its name by then, the item shows as paused: Remove lets go of
+  it, Resume adds it again.
 
 ### Showing a value in the app
 
@@ -184,6 +235,12 @@ elsewhere.
 internally and fills the fields. Raw `POST kuvo/vault/fill` is for the authenticated local browser
 only, not an agent API. A request from another site is refused and recorded. A user decision made while
 the page changes never fills the password into the new page.
+
+The saved site includes a non-default port. A host saved without a port matches the default
+port only for automatic use. Older logins kept just the host. For another port on that same
+host, the browser offers the login for an explicit choice. An agent needs approval for that
+one sign-in, even with a standing grant. The card names the port. The browser checks the
+original origin again when approval returns and in the document immediately before filling it.
 
 A conversation’s asks include live browser sign-ins as `kind: "browser"` on the local and peer
 routes. The fields use the question card with a `masked` flag. Keep every field out of drafts,
@@ -344,7 +401,7 @@ advertise `vault.run`.
 - **What's logged.** The activity journal keeps the item, conversation, bot, computer, the program's name
   (the command's first word past any `NAME=value`, left out where it holds a quote, `$` or backtick),
   `why`, and how it was allowed; never a value, the command's text or its output. The box's log and the
-  replay ledger (`run/owned-data/mutations`) hold only the masked answer.
+  replay ledger (`done` in `run/messages/messages.db`, kind `vault`) hold only the masked answer.
 - **Hiding in output.** The whole output (stdout and stderr, at most 4 MB kept) is masked once it ends,
   every form of every value in one pass (leftmost, longest), so a value split across chunks is still
   found. Forms: as written, standard, unpadded and URL-safe base64 (also with a line break, and wrapped

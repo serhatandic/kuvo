@@ -42,8 +42,16 @@ async function send(res: ServerResponse, response: Response): Promise<void> {
 }
 
 export function createHttpServer(service: Service, options: HttpOptions): Server {
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     try {
+      // Check the original target before URL parsing, routing or reading a body. All route
+      // names and IDs use unreserved characters. The query is separate and may be encoded.
+      const target = req.url ?? "";
+      const path = target.split("?", 1)[0]!;
+      if (!/^\/[A-Za-z0-9._~/-]*$/.test(path) || path.includes("//") || path.split("/").some(part => part === "." || part === "..")) {
+        await send(res, Response.json({ error: "bad_path" }, { status: 400 }));
+        return;
+      }
       const method = req.method ?? "GET";
       const body = method === "GET" || method === "HEAD" ? null : await readBody(req);
       if (body === "too_large") {
@@ -57,7 +65,7 @@ export function createHttpServer(service: Service, options: HttpOptions): Server
         for (const each of Array.isArray(value) ? value : [value]) headers.append(name, each);
       }
       // The host is fixed: the URL only carries the path and query to the router.
-      const request = new Request(new URL(req.url ?? "/", "http://account.local"), {
+      const request = new Request(new URL(target, "http://account.local"), {
         method,
         headers,
         body: body && body.length > 0 ? new Uint8Array(body) : null,
@@ -70,4 +78,11 @@ export function createHttpServer(service: Service, options: HttpOptions): Server
       res.end(JSON.stringify({ error: "internal" }));
     }
   });
+  // Not being able to listen ends the service, as ever; one connection it couldn't take in (the host
+  // is short of something) is only that connection.
+  server.on("error", (error) => {
+    if (!server.listening) throw error;
+    console.error("a connection couldn't be taken in");
+  });
+  return server;
 }

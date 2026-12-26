@@ -77,7 +77,9 @@ impl SessionStore {
                     .as_u64()
                     .or_else(|| row["time"]["created"].as_u64())
             })
-            .unwrap_or_else(crate::turn_projection::now);
+            // An undated turn didn't become active when we repaired it.
+            // Zero leaves it undated for the decision to resume its line.
+            .unwrap_or(0);
         changed.push(json!({
             "type":"idle", "id":SessionStore::make_id("msg")?, "time":{"created":at},
             "outcome":"interrupted", "reason":"restart",

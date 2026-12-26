@@ -127,14 +127,11 @@ impl Engine {
     ) -> Result<(), Refusal> {
         let path = self.home.join(RECORD);
         tokio::task::spawn_blocking(move || {
-            let _lock = kuvo_store::locks::StaleLock::acquire(
-                &path.with_extension("json.lock"),
-                Duration::from_secs(10),
+            let _lock = kuvo_store::locks::file_lock_within(
+                &path.with_extension("edit.lock"),
                 Duration::from_secs(3),
-                kuvo_store::locks::OnBusy::Refuse,
             )
-            .map_err(|_| unavailable())?
-            .ok_or_else(unavailable)?;
+            .map_err(|_| unavailable())?;
             let mut entries = read(&path)
                 .map_err(|error| Refusal::new(StatusCode::CONFLICT, error.to_string()))?;
             match credential {

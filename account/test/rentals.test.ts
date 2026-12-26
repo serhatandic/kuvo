@@ -880,3 +880,25 @@ it("a create in the last two hours can retry unchanged without extending its lea
   assert.ok(clock.now() + bodies[1].ttlSeconds * 1000 <= end);
   await registerMachine(rental.sandboxId);
 });
+
+it("a wake whose work can't be written down leaves the service running, and the next round does it", async t => {
+  await setCapacity(4);
+  const token = await signIn("full@example.com");
+  const { sandboxId } = await buy(token, "starter");
+  await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: "setup-full" } });
+  const run = db().run.bind(db());
+  let full = false;
+  const disk = t.mock.method(db(), "run", (sql: string, ...values: never[]) => {
+    if (full) throw new Error("database or disk is full");
+    if (sql.includes("demand=1,")) full = true;
+    return run(sql, ...values);
+  });
+  assert.equal((await call("POST", `/v1/rentals/${sandboxId}/wake`, { token })).status, 202);
+  // An error nobody hears would end the process here, and so this test.
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.ok(full);
+  disk.mock.restore();
+  clock.advance(MINUTE);
+  await minuteJob();
+  assert.equal(boat().machines.size, 1);
+});

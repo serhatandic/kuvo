@@ -36,7 +36,7 @@ pub use new_install::interrupted as unfinished_install;
 pub use new_install::{new_home, new_home_from_media, new_readiness};
 pub use publication::{
     ClaudeKeychain, CutoverStep, GenericPassword, KeychainItems, Outcome, Run, back,
-    owns_sign_ins_home, resume, resume_with_keychain, settle, settle_started, set_sign_ins_dismissed, sign_ins, sign_ins_waiting, unfinished,
+    owns_sign_ins_home, resume, resume_with_keychain, settle, settle_started, set_sign_ins_dismissed, sign_ins, sign_ins_with, sign_ins_waiting, unfinished,
 };
 
 const STAGE: &str = "updates/rehome/rust-stage";
@@ -263,7 +263,6 @@ fn prepare(
     snapshots::rewrite(&Disk(data.join("opencode")), &map, changes)?;
     for name in [
         "config/opencode/opencode.json",
-        kuvo_store::settings::FILE,
         "box/projects.json",
         "box/worktrees.json",
         "bots.json",
@@ -274,16 +273,20 @@ fn prepare(
             && let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes)
             && map.json(&mut value)
         {
-            if name == kuvo_store::settings::FILE {
-                let fields = value.as_object().ok_or_else(|| invalid("Kuvo's settings aren't an object"))?;
-                kuvo_store::settings::validate(fields).map_err(|source| Error::Input { path: file.clone(), source })?;
-            }
             let next = paths::serialize_json(&value, &bytes).map_err(|source| Error::Input {
                 path: file.clone(),
                 source,
             })?;
             files::rewrite_mac_entry(&file, &next)?;
         }
+    }
+    if kuvo_store::settings::are_its_own(&staging_disk.0)
+        && let Ok(Some(settings)) = kuvo_store::settings::load(&staging_disk.0, true)
+        && let mut value = serde_json::Value::Object(settings)
+        && map.json(&mut value)
+        && let serde_json::Value::Object(settings) = &value
+    {
+        kuvo_store::settings::save(&staging_disk.0, settings)?;
     }
     for parent in ["bots", "wakes"] {
         for entry in entries(&staging_disk.path(parent)?)? {

@@ -337,25 +337,8 @@ pub(super) fn start(
                 _ = timer.tick() => false,
                 result = changes.changed() => if result.is_err() { break } else { true },
             };
-                let roots = wakes.roots().clone();
-                let deadline = tokio::task::spawn_blocking(move || {
-                    let scheduled = wakes::next_wake(&roots)
-                        .filter(|seconds| seconds.is_finite() && *seconds >= 0.0)
-                        .map(|seconds| (seconds * 1000.0) as u64);
-                    let watches = roots.folders().any(|(_, folder)| {
-                        folder.join("session").exists()
-                            && !folder.join("paused").exists()
-                            && !wakes::folder::names(&folder.join("watches")).is_empty()
-                    });
-                    if watches {
-                        Some(scheduled.map_or((wakes::now() as u64 + 60) * 1000, |at| {
-                            at.min((wakes::now() as u64 + 60) * 1000)
-                        }))
-                    } else {
-                        scheduled
-                    }
-                })
-                .await;
+                let looked = wakes.clone();
+                let deadline = tokio::task::spawn_blocking(move || looked.next().map(|at| at.max(0) as u64 * 1000)).await;
             let Ok(deadline) = deadline else { continue; };
             let accepted = setup.queue_setup().map(|scope| scope.id);
             if accepted != state.setup { gate.revoke(); }

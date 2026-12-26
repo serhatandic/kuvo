@@ -2,14 +2,14 @@
 //! attachments (`<home>/attachments/<session>/transcript-pictures/<sha256>.<ext>`), so the
 //! transcript holds where they are rather than their bytes.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use base64::Engine;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-const FOLDER: &str = "transcript-pictures";
+use kuvo_store::once::TRANSCRIPT_PICTURES as FOLDER;
 const LARGEST_URI: usize = 35 * 1024 * 1024;
 const LARGEST_FILE: usize = 25 * 1024 * 1024;
 
@@ -154,13 +154,25 @@ fn retain_uri(attachments: &Path, session: &str, uri: &str, mime: &str) -> Optio
         .join(session)
         .join(FOLDER)
         .join(format!("{hash}.{}", extension(mime)));
-    if !file.exists() {
+    if file.exists() {
+        // A previous import may have left damaged bytes at the expected name.
+        // Keep the original inline if we can't prove it's the same picture.
+        if !kuvo_store::files::seal_matching_file(&file, &data).ok()? {
+            return None;
+        }
+    } else {
         // A full disk must leave the original picture readable.
         let folder = file.parent()?;
         std::fs::create_dir_all(folder).ok()?;
-        kuvo_store::files::write_secret(&file, &data).ok()?;
+        // (One that was sent is among the conversation's attachments too.)
+        let near = files_in(&attachments.join(session)).filter(|folder| !folder.ends_with(FOLDER)).flat_map(|folder| files_in(&folder));
+        kuvo_store::once::write(attachments.parent()?, &file, &data, near).ok()?;
     }
     Some(file_url(&file))
+}
+
+fn files_in(folder: &Path) -> impl Iterator<Item = PathBuf> + use<> {
+    std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.path())
 }
 
 fn extension(mime: &str) -> &'static str {
@@ -207,6 +219,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn a_picture_left_by_an_interrupted_import_is_kept_in_place() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("ses_1").join(FOLDER);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join(format!("{:x}.png", Sha256::digest(b"abc")));
+        std::fs::write(&file, b"abc").unwrap();
+        let before = kuvo_store::files::file_stamp(&file).unwrap();
+        let uri = retain_uri(root.path(), "ses_1", "data:image/png;base64,YWJj", "image/png");
+        assert_eq!(uri, Some(file_url(&file)));
+        assert_eq!(kuvo_store::files::file_stamp(&file).unwrap(), before);
+    }
 
     #[test]
     fn keeps_a_tools_picture_as_a_file_once() {

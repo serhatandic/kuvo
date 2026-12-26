@@ -88,7 +88,6 @@ impl Bots {
             }).map(|done| done.map(|()| bots.pins(&said)))
         }).await.map_err(|error| unsaved(error.to_string()))?.map_err(|error| unsaved(error.to_string()))?;
         let pins = changed?;
-        setup_choices::look();
         self.changed();
         pins.ok_or_else(|| unsaved("what’s pinned can’t be read".into()))
     }

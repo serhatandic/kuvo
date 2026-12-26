@@ -25,7 +25,7 @@ A choice changed on one computer counts on all of them. For a day, its row says 
 
 Each computer keeps these for itself. Pick the computer in the sidebar, then a tab:
 
-- **Overview**: how much is free, whether it stays awake while agents work, and whether your other computers can start work there. The last two can be changed while it's away: they count once it's back.
+- **Overview**: how much is free, whether it stays awake while agents work, and whether your other computers can start work there. The last two can be changed while it's away: they count once it's back. “Your other computers can start work here” is a preference among computers you trust, so turning it off still allows messages, moves and shared settings.
 - **Projects**: **New Projects** (where projects your bots make go).
 - **Storage**: how much is free, what Kuvo takes, its worktrees and where new ones go, old sessions and downloads.
 - **Advanced**: Kuvo's logs, and anything else.

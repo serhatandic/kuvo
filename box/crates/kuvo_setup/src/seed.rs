@@ -6,7 +6,7 @@ use kuvo_agents::opencode::{NativeSignInSession, NativeSignIns};
 use kuvo_store::{
     home::Home,
     layout,
-    locks::{OnBusy, OwnedLock, StaleLock},
+    locks::OwnedLock,
 };
 use reqwest::Method;
 use serde::Serialize;
@@ -17,7 +17,6 @@ use crate::{lease, model::Link, preferences, storage::Files};
 pub(crate) mod source;
 
 const MARK: &str = "run/seeded.json";
-const SETTINGS: &str = kuvo_store::settings::FILE;
 const INVALID: &str =
     "box seed takes JSON on its standard input: {credentials: [{integrationID, label, value}]}.";
 const KEYS_FAILED: &str = "The selected keys could not be saved.";
@@ -187,7 +186,7 @@ pub async fn take(home: &Home, input: &[u8]) -> Answer {
             source,
         })?;
         crate::actor::validate_disk(&files)?;
-        let link = files.read::<Link>(crate::actor::LINK)?;
+        let link = files.link::<Link>()?;
         if link.is_some_and(|link| {
             ["localUnlink", "localWipe", "removalSource"]
                 .iter()
@@ -214,7 +213,7 @@ pub(crate) async fn apply_installer(
             .get("formatVersion")
             .is_some_and(|value| !matches!(value.as_f64(), Some(0.0 | 1.0)))
         || !files
-            .read::<Value>(crate::actor::LINK)
+            .link::<Value>()
             .is_ok_and(|actual| actual.as_ref() == Some(expected))
     {
         return Err(None);
@@ -231,7 +230,7 @@ async fn take_selected(files: &Files, given: &Value, once: bool) -> Answer {
         return Answer::refuse(400, INVALID);
     };
     let keys = if let Some(keys) = given["keys"].as_object() {
-        let Ok(count) = take_keys(files, keys) else {
+        let Ok(count) = take_keys(files, keys).await else {
             return Answer::refuse(503, KEYS_FAILED);
         };
         if take_integrations(files, keys, &given["integrations"]).is_err() {
@@ -299,13 +298,13 @@ async fn save_new(opencode: &OpenCode, portable: Vec<Credential>) -> Result<usiz
     Ok(taken)
 }
 
-fn settings_lock(files: &Files) -> io::Result<Option<StaleLock>> {
-    StaleLock::acquire(
-        &files.path("run/.config.lock"),
-        Duration::from_secs(10),
-        Duration::from_secs(3),
-        OnBusy::Refuse,
-    )
+/// The lock every writer of the settings takes (`ConfigPaths::lock_file`): it names its owner, so
+/// one a killed program left is taken over at once.
+async fn settings_lock(files: &Files) -> io::Result<OwnedLock> {
+    let lock = files.path("run/.config.lock");
+    tokio::task::spawn_blocking(move || OwnedLock::acquire(&lock, Duration::from_secs(3)))
+        .await
+        .map_err(io::Error::other)?
 }
 
 pub(crate) fn lock(files: &Files) -> io::Result<OwnedLock> {
@@ -338,11 +337,11 @@ fn host_keys(files: &Files) -> bool {
         || files.path("run/host.json").exists()
 }
 
-fn take_keys(files: &Files, keys: &Map<String, Value>) -> io::Result<usize> {
+async fn take_keys(files: &Files, keys: &Map<String, Value>) -> io::Result<usize> {
     if host_keys(files) {
         return Err(io::Error::other("copy requires the host key store"));
     }
-    let _guard = settings_lock(files)?;
+    let _guard = settings_lock(files).await?;
     let key_dir = files.path("box/keys");
     no_redirected_path(&files.path("box"))?;
     no_redirected_path(&key_dir)?;
@@ -391,18 +390,23 @@ fn take_integrations(
     let entries = catalog["integrations"]
         .as_array()
         .ok_or(crate::Error::Invalid("installed integration catalog"))?;
-    let _guard = settings_lock(files).map_err(|source| crate::Error::File {
-        action: "claiming",
-        path: files.path(SETTINGS),
+    kuvo_store::settings::change(files.root(), false, |settings| {
+        add_integrations(files, selected, given, entries, settings).map_err(io::Error::other)
+    })
+    .map_err(|source| crate::Error::File {
+        action: "saving settings in",
+        path: files.path(kuvo_store::settings_store::FILE),
         source,
-    })?;
-    no_redirected_path(&files.path(SETTINGS)).map_err(|source| crate::Error::File {
-        action: "opening",
-        path: files.path(SETTINGS),
-        source,
-    })?;
-    let mut settings = kuvo_store::settings::load(files.root(), false).map_err(|source| crate::Error::File { action: "reading settings at", path: files.path(SETTINGS), source })?.unwrap_or_default();
-    let mut changed = false;
+    })
+}
+
+fn add_integrations(
+    files: &Files,
+    selected: &Map<String, Value>,
+    given: &[Value],
+    entries: &[Value],
+    settings: &mut Map<String, Value>,
+) -> Result<(), crate::Error> {
     for entry in entries {
         let Some(id) = entry["id"]
             .as_str()
@@ -458,15 +462,6 @@ fn take_integrations(
             &files.path("box/keys").to_string_lossy(),
         );
         servers.insert(id.into(), configuration);
-        changed = true;
-    }
-    if changed {
-        kuvo_store::settings::validate(&settings).map_err(|_| crate::Error::Invalid("settings"))?;
-        let mut settings = Value::Object(settings);
-        settings.sort_all_objects();
-        let mut bytes = serde_json::to_vec_pretty(&settings).expect("JSON settings serialize");
-        bytes.push(b'\n');
-        files.write_bytes(SETTINGS, &bytes)?;
     }
     Ok(())
 }
@@ -483,5 +478,22 @@ fn name_key_paths(value: &mut Value, folder: &str) {
             .values_mut()
             .for_each(|item| name_key_paths(item, folder)),
         _ => (),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The settings' lock as a program killed while it wrote them leaves it.
+    #[tokio::test]
+    async fn keys_are_taken_though_a_killed_program_left_the_settings_locked() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("run/.config.lock")).unwrap();
+        let files = Files::new(home.path().to_owned());
+        let keys = json!({ "KUVO_KEY_EXAMPLE": "sk-test" });
+        assert_eq!(take_keys(&files, keys.as_object().unwrap()).await.unwrap(), 1);
+        assert!(!home.path().join("run/.config.lock").exists(), "let go once they're kept");
     }
 }

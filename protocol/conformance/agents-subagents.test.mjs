@@ -8,6 +8,7 @@ import { request, until, write } from "./adapter.mjs";
 import { askFirst, headers, toolCalls, texts, scriptedClaude, streams, toolResult, result, stopFixtureHolders, canUse } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 const helperNote = (title) => `This is a helper of “${title}”. Write to it there instead.`;
 // Until its turn is over, so a message passed on starts a turn of its own there. (The box once
@@ -316,7 +317,7 @@ test("Cursor inherits history and offers a configured child its own transcript",
   const id="ses_cursorContinuity", call="task-review", base=cursor.route(id);
   try{
     cursor.seed(id,{model:"composer-2"});
-    write(path.join(cursor.home,"box/kuvo-settings-v1.json"),JSON.stringify({agents:{reviewer:{mode:"subagent",description:"Review a change.",system:"Review without editing.",model:"cursor/composer-2"}}}));
+    saveSettings(cursor.home, {agents:{reviewer:{mode:"subagent",description:"Review a change.",system:"Review without editing.",model:"cursor/composer-2"}}});
     write(path.join(cursor.home,"agents/sessions",id,"messages.json"),JSON.stringify([{type:"user",id:"msg_priorUser",time:{created:1},text:"Explain the parser."},{type:"assistant",id:"msg_priorAgent",agent:"build",model:{providerID:"claude-code",id:"haiku"},time:{created:2,completed:3},content:[{type:"text",id:"part_prior",text:"Reads a token."}]},{type:"idle",id:"msg_priorIdle",time:{created:4},outcome:"succeeded"}]));
     const task={type:"task",args:{description:"Review the parser",prompt:"Check it",subagentType:{kind:"reviewer"}}};
     cursor.script("Use the reviewer",{steps:[{type:"tool-call-started",callId:call,toolCall:task},{type:"tool-call-delta",callId:call,taskUpdate:{type:"text-delta",text:"The child checked it."}},{type:"tool-call-completed",callId:call,toolCall:{...task,result:{status:"success",value:{result:"Review done."}}}},{type:"text-delta",text:"Review received."}],result:{status:"finished"}});

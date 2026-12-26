@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { test } from "node:test";
 import { readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { installOpenCode, openCodeConfig, openCodeEnv, STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
 
 const app = { "x-kuvo-from": "app" };
@@ -65,7 +65,7 @@ test("a session on OpenCode and a bot on Antigravity open a file and a picture a
   const ask = studio.connect(onStudio);
   const logs = () => JSON.stringify([studio, lab].map(each => each.agents.heard().filter(line => line.mcp))) + "\n" + a.log() + "\n" + b.log();
   const hears = (box, key) => until(() => {
-    try { return readJSON(path.join(box.home, "run/peer-agents.json"))[key]?.features?.includes("group_chats.files"); } catch { return false; }
+    try { return announcedAgents(box.home)[key]?.features?.includes("group_chats.files"); } catch { return false; }
   }, logs, 30000);
   await Promise.all([hears(studio, member.key), hears(lab, main.key)]);
 

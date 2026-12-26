@@ -108,32 +108,57 @@ test('setup lease survives relay restart and leaves two minutes for the holder t
   assert.equal((await f.request(f.b, 'claim', { alwaysOn: true })).lease.term, 2);
 });
 
-test('one address starts only so many setups an hour, computers on the relay\'s host aside, and the relay keeps only so many', async t => {
+function firstClaims(t: TestContext) {
   const folder = mkdtempSync(join(tmpdir(), 'kuvo-lease-test-'));
   const relays: ReturnType<typeof createRelay>[] = [];
   t.after(async () => {
     for (const relay of relays) await relay.close();
     rmSync(folder, { recursive: true, force: true });
   });
-  async function start(relayHost: boolean) {
-    const relay = createRelay({ leases: new SetupLeases(folder, Date.now, { max: 3 }),
+  const warnings: string[] = [];
+  let now = Date.UTC(2026, 10, 7, 12);
+  async function start(relayHost: boolean, daily = false) {
+    const relay = createRelay({ leases: new SetupLeases(folder, Date.now, { max: daily ? 10 : 3, log: line => warnings.push(line) }),
+      trustProxy: true, setupClock: () => now, setupsPerDay: daily ? { network: 2, prefix: 3 } : undefined,
       setupsPerHour: 2, leaseRelayHostIPs: relayHost ? ['127.0.0.1'] : [] });
     relays.push(relay);
     await new Promise<void>(resolve => relay.server.listen(0, '127.0.0.1', resolve));
     return 'http://127.0.0.1:' + (relay.server.address() as { port: number }).port + '/setup-lease';
   }
   const who = identity();
-  async function bootstrap(url: string) {
+  async function bootstrap(url: string, address = '127.0.0.1') {
     const bytes = Buffer.from(JSON.stringify({ action: 'claim', setup: 'set_' + randomBytes(16).toString('base64url'), at: Date.now(),
       computer: who.computer, sign: who.sign, term: 0, high: 0, bootstrap: true, roster: { [who.computer]: who.sign } }));
-    const response = await fetch(url, { method: 'POST', body: JSON.stringify({ data: bytes.toString('base64url'),
+    const response = await fetch(url, { method: 'POST', headers: { 'x-forwarded-for': address }, body: JSON.stringify({ data: bytes.toString('base64url'),
       signature: sign(null, Buffer.concat([Buffer.from('kuvo-link setup lease v1\0'), bytes]), who.privateKey).toString('base64url') }) });
     return { status: response.status, holder: ((await response.json().catch(() => ({}))) as { lease?: { holder: string } }).lease?.holder };
   }
+  return { start, bootstrap, warnings, folder, who, advance: (hours: number) => { now += hours * 3_600_000; } };
+}
+
+test('first claims count by IPv4 or /64 and across a /48 even after the hourly allowance refills', async t => {
+  const { start, bootstrap, advance } = firstClaims(t);
+  const url = await start(false, true);
+  for (const ip of ['192.0.2.1', '::ffff:192.0.2.1', '2001:db8:1:2::1', '2001:db8:1:2::2']) {
+    assert.equal((await bootstrap(url, ip)).status, 200);
+  }
+  advance(2);
+  assert.equal((await bootstrap(url, '192.0.2.1')).status, 429);
+  assert.equal((await bootstrap(url, '2001:0db8:1:2::3')).status, 429);
+  assert.equal((await bootstrap(url, '2001:db8:1:3::1')).status, 200);
+  assert.equal((await bootstrap(url, '2001:db8:1:4::1')).status, 429);
+  assert.equal((await bootstrap(url, '2001:db8:2:4::1')).status, 200);
+  advance(24);
+  assert.equal((await bootstrap(url, '2001:db8:1:2::1')).status, 200);
+});
+
+test('one address starts only so many setups an hour, computers on the relay\'s host aside, and the relay keeps only so many', async t => {
+  const { start, bootstrap, warnings, folder, who } = firstClaims(t);
   const elsewhere = await start(false);
   assert.deepEqual(await bootstrap(elsewhere), { status: 200, holder: who.computer });
   assert.deepEqual(await bootstrap(elsewhere), { status: 200, holder: who.computer });
   assert.equal((await bootstrap(elsewhere)).status, 429);
+  assert.equal(warnings.length, 1, 'warn once at half capacity');
   const onHost = await start(true);
   assert.deepEqual(await bootstrap(onHost), { status: 200, holder: who.computer });
   // Three kept: a fourth is refused, though its address may start more.

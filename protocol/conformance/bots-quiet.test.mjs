@@ -10,6 +10,7 @@ import path from "node:path";
 import test from "node:test";
 import { readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { carriedIn, setWakes, wakesOf } from "./wakes.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const session = (id) => `ses_${id.replace(/_/g, "")}`;
@@ -149,16 +150,16 @@ test("a committed delete keeps the bot off both lists across restarts while tras
   const intent = readJSON(path.join(home, "run", "bots-deleting", QUIET + ".json"));
   assert.equal(intent.id, QUIET);
   assert.equal(intent.retired, false);
-  const wake = path.join("wakes", "1700000000-Ab1-1d");
-  const folder = path.join(home, "bots", QUIET);
-  await two.restarted(() => write(path.join(folder, wake), "Due"));
+  const wake = "1700000000-Ab1-1d";
+  await two.restarted(() => setWakes(home, QUIET, { wakes: { [wake]: "Due" } }));
   await two.record("pending");
-  assert.deepEqual({ ...two.steps.pending, scheduled: fs.existsSync(path.join(folder, wake)) },
+  assert.deepEqual({ ...two.steps.pending, scheduled: wakesOf(home, QUIET).wakes.some(each => each.name === wake) },
     { studio: [LEAD], lab: [LEAD], scheduled: true });
 
   await two.restarted(() => write(ledger, JSON.stringify({ deleted: [] })));
   await two.record("finished");
   assert.deepEqual(two.steps.finished, { studio: [LEAD], lab: [LEAD] });
-  await until(() => fs.existsSync(path.join(home, "trash", intent.trash, QUIET, wake)),
+  const put = path.join(home, "trash", intent.trash, QUIET);
+  await until(() => fs.existsSync(path.join(put, "wakes.json")) && carriedIn(put).wakes[0].name === wake && !wakesOf(home, QUIET).there,
     "The pending wake did not move to trash", 20000, 100);
 });

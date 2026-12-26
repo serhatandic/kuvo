@@ -7,6 +7,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use kuvo_store::wakes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -197,18 +198,21 @@ pub(crate) fn offered_includes(offered: &Value, model: &Value) -> bool {
     }))
 }
 
-/// A routine of an agent's, as a wake-up of its bot's: its title as its summary, due a day or a
-/// week from now, and again as often.
-pub(crate) fn seed_routine(folder: &Path, routine: &super::catalog::Routine, now_seconds: i64) -> std::io::Result<()> {
-    let due = now_seconds + if routine.every == "1w" { 7 } else { 1 } * 86_400;
-    let mut random = [0u8; 8];
-    getrandom::fill(&mut random).map_err(std::io::Error::other)?;
-    let letters = hex::encode(random);
-    let summaries = folder.join("summaries");
-    fs::create_dir_all(&summaries)?;
-    kuvo_store::files::write_atomic(&summaries.join(&letters), routine.title.as_bytes())?;
-    fs::create_dir_all(folder.join("wakes"))?;
-    kuvo_store::files::write_atomic(&folder.join("wakes").join(format!("{due}-{letters}-{}", routine.every)), routine.note.as_bytes())
+/// Routines of an agent's, as wake-ups of its bot's in the `folder` it's made in: each one's title as
+/// its summary, due a day or a week from now, and again as often.
+pub(crate) fn seed_routines(folder: &Path, routines: &[&super::catalog::Routine], paused: bool, now_seconds: i64) -> std::io::Result<()> {
+    let wakes = routines.iter().map(|routine| {
+        let due = Some(now_seconds + if routine.every == "1w" { 7 } else { 1 } * 86_400);
+        let mut random = [0u8; 8];
+        getrandom::fill(&mut random).map_err(std::io::Error::other)?;
+        let letters = hex::encode(random);
+        Ok(wakes::Wake {
+            name: wakes::name(due, &letters, Some(&routine.every)), letters, due, repeat: Some(routine.every.clone()),
+            note: routine.note.clone(), summary: Some(routine.title.clone()), made: now_seconds * 1000, sending: None,
+        })
+    }).collect::<std::io::Result<_>>()?;
+    let place = wakes::Place { hold: paused.then(|| "paused".into()), ..Default::default() };
+    wakes::Contents { place, wakes, ..Default::default() }.save_as_files(folder)
 }
 
 pub(crate) fn valid_request_id(s: &str) -> bool {

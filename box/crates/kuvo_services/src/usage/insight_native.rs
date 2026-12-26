@@ -131,7 +131,7 @@ impl Service {
         if whole || changed {
             let _gate = self.hold();
             native_index::keep_observations(
-                &mut self.open()?,
+                &mut *self.open()?,
                 &mut self.native_observations.lock().expect("native usage observations"),
             )?;
         }

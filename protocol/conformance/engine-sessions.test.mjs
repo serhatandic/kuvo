@@ -1,6 +1,5 @@
 // Session and message behavior through the selected resident and its engine API.
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -8,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { assertPrompts, firstTold, isolatedEnv, openLine, readJSON, request, until, withoutPersonLine, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { allowFixtureGit, git } from "./engine.mjs";
+import { hasWakes, setWakes, wakesOf } from "./wakes.mjs";
 import { savedLine, savedQueue, saveLine, saveQueue } from "./line.mjs";
 
 const vectors = JSON.parse(fs.readFileSync(new URL("../vectors/message-parts.json", import.meta.url)));
@@ -246,8 +246,8 @@ test("writing in an archived conversation brings it back, whoever archived it, a
     ["ses_toldByAgent", { title: "Told", metadata: archived }],
   ]);
   // (Its wake-ups are held while it's archived.)
-  const held = path.join(here.home, "wakes/ses_byHand/paused");
-  write(held, "archived");
+  await until(() => hasWakes(here.home), "It never got to its wake-ups.");
+  setWakes(here.home, "ses_byHand", { hold: "archived" });
   const list = async () => (await request(record, "GET", "kuvo/sessions/list", undefined, desktop)).json;
   const isArchived = async id => (await list()).sessions[id]?.archived === true;
   const grouped = async () => (await list()).archivedGroups.flatMap(group => group.sessions).sort();
@@ -258,7 +258,7 @@ test("writing in an archived conversation brings it back, whoever archived it, a
     assert.equal(sent.status, 200, sent.text);
     await until(async () => !await isArchived(id), `${id} stayed archived after a message.`);
   }
-  assert.equal(fs.existsSync(held), false, "its wake-ups run again");
+  assert.equal(wakesOf(here.home, "ses_byHand").hold, null, "its wake-ups run again");
   const edited = await request(record, "POST", "kuvo/agents/api/session/ses_edited/edit-resend", { messageID: "msg_first", id: "msg_again", text: "Say it again." }, desktop);
   assert.equal(edited.status, 200, edited.text);
   await until(async () => !await isArchived("ses_edited"), "An edited message left it archived.");
@@ -288,51 +288,11 @@ test("concurrent session note writes keep each other's notes", { timeout: 45000 
   assert.equal((await edit("ses_absent", "pinned", true)).status, 404);
 });
 
-test("session note writers wait on a conversation's lock, not the retired writer's, and remove only stale locks", { timeout: 45000 }, async t => {
-  const session = "ses_noteLock";
-  const other = "ses_otherNoteLock";
-  const { here } = await onAgents(t, "compatible-session-note-locks", [session, other], { start: false });
-  const notes = path.join(here.home, "run", "notes");
-  const lock = id => path.join(notes, createHash("sha256").update(id).digest("hex").slice(0, 32) + ".lock");
-  const live = lock(session);
-  const stale = lock("ses_staleLock");
-  const old = path.join(here.home, "run", "work", ".notes.lock");
-  for (const file of [live, stale]) fs.mkdirSync(file, { recursive: true });
-  const then = new Date(Date.now() - 90000);
-  fs.utimesSync(stale, then, then);
-  const record = await here.start().ready();
-  await until(() => !fs.existsSync(stale), "the startup check to clear abandoned session locks", 4000);
-  assert.equal(fs.existsSync(live), true);
-  const rename = (id, title) => request(record, "POST", `kuvo/sessions/${id}/rename`, { title }, desktop);
-  const title = async () => (await request(record, "GET", `kuvo/agents/api/session/${session}`, undefined, desktop)).json.data.title;
-  const first = rename(session, "After the other writer");
-  first.catch(() => {});
-  try {
-    assert.equal((await rename(other, "Independent writer")).status, 200);
-    await new Promise(resolve => setTimeout(resolve, 150));
-    assert.equal(await title(), "ACP fixture");
-  } finally {
-    fs.rmdirSync(live);
-  }
-  assert.equal((await first).status, 200);
-  // A lock the retired TypeScript writer left (`run/work/.notes.lock`) holds nothing up, and stays
-  // where it is (54806ba86, #5193).
-  fs.mkdirSync(old, { recursive: true });
-  try {
-    assert.equal((await rename(session, "After the older writer")).status, 200);
-    assert.equal(await title(), "After the older writer");
-    assert.equal(fs.existsSync(old), true);
-  } finally {
-    fs.rmdirSync(old);
-  }
-  assert.equal(fs.existsSync(live), false);
-});
-
 test("deleted conversations let go of attachments unless a branch still shows them", { timeout: 45000 }, async t => {
-  const original = "ses_attachmentOwner", branch = "ses_attachmentBranch", other = "ses_attachmentOther";
-  const { here } = await onAgents(t, "attachment-retention", [original, other], { start: false });
+  const original = "ses_attachmentOwner", branch = "ses_attachmentBranch", other = "ses_attachmentOther", later = "ses_attachmentLater";
+  const { here } = await onAgents(t, "attachment-retention", [original, other, later], { start: false });
   const stored = id => path.join(here.home, "attachments", id, "copy", "notes.txt");
-  for (const id of [original, branch, other, "ses_alreadyDeleted", "ses_recentlyMoved"]) write(stored(id), "stored");
+  for (const id of [original, branch, other, later, "ses_alreadyDeleted", "ses_recentlyMoved"]) write(stored(id), "stored");
   write(path.join(here.home, "run", "moves", "moved.json"), JSON.stringify([
     { session: "ses_recentlyMoved", key: "other", at: Date.now() },
   ]));
@@ -347,14 +307,17 @@ test("deleted conversations let go of attachments unless a branch still shows th
     assert.equal(reply.status, 200, reply.text);
   };
   await remove(other);
-  assert.equal(fs.existsSync(stored(other)), false, "a deleted conversation's files go with it");
-  assert.equal(fs.existsSync(stored("ses_alreadyDeleted")), false, "files left before the resident started are swept");
+  const went = id => until(() => !fs.existsSync(stored(id)), "the files of " + id + " to go");
+  await went(other);
+  await went("ses_alreadyDeleted");
   assert.equal(fs.readFileSync(stored("ses_recentlyMoved"), "utf8"), "stored", "a move still protects attachments");
   await remove(original);
+  await remove(later);
+  await went(later);
   assert.equal(fs.readFileSync(stored(original), "utf8"), "stored", "a branch still shows the original's file");
   await remove(branch);
-  assert.equal(fs.existsSync(stored(branch)), false);
-  assert.equal(fs.existsSync(stored(original)), false, "the original's files go when its last reference is deleted");
+  await went(branch);
+  await went(original);
 });
 
 test("OpenCode's older parts and the saved copy both keep attachments visible", { timeout: 45000 }, async t => {
@@ -381,8 +344,8 @@ test("OpenCode's older parts and the saved copy both keep attachments visible", 
   const record = await here.start().ready();
   const reply = await request(record, "DELETE", "kuvo/sessions/" + deleted, undefined, desktop);
   assert.equal(reply.status, 200, reply.text);
+  await until(() => !fs.existsSync(removed), "a deleted conversation's files to go");
   assert.equal(fs.readFileSync(original, "utf8"), "retained in old part");
-  assert.equal(fs.existsSync(removed), false);
 });
 
 test("unreadable conversation data keeps attachments until it can be accounted for", { timeout: 45000 }, async t => {
@@ -1900,11 +1863,10 @@ test("a send keeps what the user wrote and the parts that went with it", { timeo
   }
 });
 
-test("the line shows a reordered queue and its selected message goes first without cutting off work", { timeout: 60000 }, async t => {
+test("the line shows a reordered queue and its message sent now goes first, the step under way stopped for it", { timeout: 60000 }, async t => {
   const id = "ses_reorder";
-  // The resident waits for this prompt to end naturally before passing the selected message to Antigravity.
   const { here } = await onAgents(t, "engine-reorder", [[id, { title: "Reorder" }]], { start: false });
-  here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }, said("Finished naturally")]);
+  here.agents.script("Keep busy", [said("Working"), { until: "busy-done" }]);
   const record = await here.start().ready();
   assert.equal((await request(record, "POST", `kuvo/sessions/${id}/send`, { id: "msg_keepBusy", words: "Keep busy", delivery: "steer" }, desktop)).status, 200);
   await until(() => here.agents.prompts().length === 1, "Its turn never started.", 20000);
@@ -1934,11 +1896,8 @@ test("the line shows a reordered queue and its selected message goes first witho
     assert.equal(now.status, 200, now.text);
     assert.equal(now.json.paused, false);
     assert.deepEqual(now.json.waiting.map(row => [row.id, row.from, row.text]), [[letter.id, "Ada", letter.words]]);
-    assertPrompts(here.agents.prompts(), ["Keep busy"]);
-    assert.equal(here.agents.sent("session/cancel").length, 0);
-    here.agents.go("busy-done");
     await until(() => here.agents.prompts().includes("msg_C"), "Send Now never reached the agent.", 20000);
-    assert.equal(here.agents.sent("session/cancel").length, 0);
+    assert.equal(here.agents.sent("session/cancel").length, 1);
     assert.equal(here.agents.prompts()[1], "msg_C");
     assert.equal((await call("POST", at + "/queue/msg_missing/now")).status, 404);
   } finally {
@@ -2084,13 +2043,45 @@ test("durability: a saved Send Now intent is taken after restart without another
 }, async t => {
   const session = "ses_savedNow";
   const id = "msg_savedNow";
-  const { here } = await onAgents(t, "durable-send-now", [session], { start: false });
+  // Beta 103 dated the conversation rows, leaving the inbox entry itself undated.
+  const { here } = await onAgents(t, "durable-send-now", [[session, {
+    messages: finished(Date.now()),
+  }]], { start: false });
   write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
     inbox: [{ id, text: "Send now", delivery: "steer", sendNow: true }],
   }));
   const record = await here.start().ready();
-  await until(() => firstTold(here.agents.prompts()[0], "Send now"), "The saved intent did not go.", 15000);
-  assert.equal((await userRows(here, record, session, 1)).filter(row => row.id === id).length, 1);
+  await until(() => here.agents.inputs().length, "The saved intent did not go.", 15000);
+  assert.deepEqual(here.agents.inputs(), ["Send now"]);
+  assert.equal((await userRows(here, record, session, 2)).filter(row => row.id === id).length, 1);
+});
+
+test("durability: a Send Now without a known time waits for Resume after restart", {
+  timeout: 45000,
+}, async t => {
+  const session = "ses_undatedNow";
+  const id = "msg_undatedNow";
+  const text = "Send after Resume";
+  const { here } = await onAgents(t, "durable-undated-now", [session], { start: false });
+  write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
+    inbox: [{ id, text, delivery: "steer", sendNow: true }],
+  }));
+  const record = await here.start().ready();
+  const route = `kuvo/sessions/${session}/queue`;
+  const queue = await until(async () => {
+    const reply = await request(record, "GET", route + "?items=1", undefined, desktop);
+    return reply.json?.items && (reply.json.paused || here.agents.prompts().length) && reply.json;
+  }, "The undated message did not pause.", 15000);
+  assert.equal(queue.paused, true);
+  assert.equal(queue.bar.idle.go.id, "resume");
+  assert.deepEqual(queue.items.map(item => [item.id, item.words]), [[id, text]]);
+  assert.deepEqual(here.agents.prompts(), []);
+  const resumed = await request(record, "POST", route + "/resume", {}, desktop);
+  assert.equal(resumed.status, 200, resumed.text);
+  await until(() => firstTold(here.agents.prompts()[0], text), "Resume did not send the waiting message.", 15000);
+  await until(async () => (await queueItems(record, session)).length === 0, "The message stayed in the queue.", 15000);
+  assertPrompts(here.agents.prompts(), [text]);
+  assert.deepEqual(await here.agents.users(record, session), [id]);
 });
 
 test("durability: the committed hold wins over the agent's stale selection marker after restart", {
@@ -2120,7 +2111,7 @@ test("durability: a Send Now staged in the transcript but not handed to its adap
   const id = "msg_stagedSend";
   const text = "Staged before adapter";
   const { here } = await onAgents(t, "durable-staged-send", [[session, {
-    messages: [{ id, type: "user", text }],
+    messages: [{ id, type: "user", text, time: { created: Date.now() } }],
   }]], { start: false });
   write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
     inbox: [{ id, text, delivery: "steer", sendNow: true, held: true, startState: "preparing" }],

@@ -37,6 +37,7 @@ fn bounds(cx: &mut VisualTestContext, selector: &str) -> Option<Bounds<Pixels>> 
     cx.debug_bounds(Box::leak(selector.to_owned().into_boxed_str()))
 }
 
+#[track_caller]
 fn click(cx: &mut VisualTestContext, selector: &str) {
     let at = bounds(cx, selector).unwrap_or_else(|| panic!("{selector} isn't on screen"));
     cx.simulate_click(at.center(), Modifiers::default());
@@ -128,6 +129,53 @@ fn while_it_works_return_steers_and_cmd_return_queues_for_after_the_run(cx: &mut
     // The box's row takes its place, where it was.
     follow_queue(&view, &workspace, "ses_signup", cx);
     assert_eq!(bounds(cx, &row).map(|row| row.origin.y), Some(pending.origin.y), "shown in the queue, last, where it was");
+}
+
+// Where the agent takes nothing partway through its turn, whatever's sent meanwhile is queued, in
+// the order written, by Return as by ⌘Return, and nothing promises its next step.
+#[gpui::test]
+fn an_agent_that_takes_nothing_while_it_works_is_queued_for(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.takes_nothing_mid_turn("ses_signup");
+    stand_in.set_queue("ses_signup", vec![]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (view, composer) = open_session(&workspace, "ses_signup", cx);
+    follow_queue(&view, &workspace, "ses_signup", cx);
+    let placeholder = |cx: &mut VisualTestContext| composer.read_with(cx, |composer, cx| composer.field().read(cx).placeholder_text().to_owned());
+    assert_eq!(placeholder(cx), "Sent to the agent when it finishes…");
+    // One waiting offers Send Now, not Steer, on its way as once it's listed.
+    let offered = |cx: &mut VisualTestContext| view.read_with(cx, |view, cx| view.queued().iter().cloned().chain(view.pending_queued(cx)).map(|item| {
+        let running = &item.actions.as_ref().expect("what's offered on it").running;
+        (running.go.as_ref().map(|go| go.id.clone()), running.menu.iter().any(|action| action.id == "steer"))
+    }).collect::<Vec<_>>());
+    for (words, keys) in [("Run the tests", "enter"), ("Then commit", "cmd-enter"), ("And push", "enter")] {
+        cx.simulate_input(words);
+        cx.run_until_parked();
+        // The same two ways, whether or not something waits already.
+        click(cx, "send-choices");
+        assert!(bounds(cx, "menu-item-Send").is_none(), "{words}");
+        assert!(bounds(cx, "menu-item-Queue for After This Run").is_some() && bounds(cx, "menu-item-Send Now").is_some(), "{words}");
+        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert_eq!(offered(cx).last(), Some(&(Some("now".into()), false)), "{words}, on its way");
+        follow_queue(&view, &workspace, "ses_signup", cx);
+        assert_eq!(offered(cx).last(), Some(&(Some("now".into()), false)), "{words}, listed");
+    }
+    assert_eq!(sent(&stand_in, "ses_signup"), ["Run the tests", "Then commit", "And push"].map(|words| (words.to_owned(), "queue".to_owned())));
+    // The one an older app or another agent steers waits in the conversation, and says when it's read.
+    stand_in.set_queue("ses_signup", vec![json!({ "id": "msg_w0", "words": "From an older app", "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false })]);
+    follow_queue(&view, &workspace, "ses_signup", cx);
+    let at_end = view.read_with(cx, |view, _| view.entries().iter().find_map(|entry| match entry {
+        kuvo::entries::Entry::Outgoing { waits: true, at_end, .. } => Some(*at_end),
+        _ => None,
+    }));
+    assert_eq!(at_end, Some(true));
+    // (Said still while its box can't read what waits.)
+    let unread = serde_json::from_value(json!({ "paused": false, "bar": { "running": {}, "idle": {} }, "items": null })).unwrap();
+    view.update(cx, |view, cx| view.take_queue(unread, cx));
+    cx.run_until_parked();
+    assert_eq!(placeholder(cx), "Sent to the agent when it finishes…");
 }
 
 #[gpui::test]

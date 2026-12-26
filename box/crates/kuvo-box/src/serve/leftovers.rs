@@ -49,7 +49,14 @@ async fn let_go(home: &Home, sessions: &SessionStore) {
 
 fn retire(run: &Path) {
     for name in RETIRED {
-        if let Err(error) = kuvo_store::files::remove_file_synced(&run.join(name)) {
+        let path = run.join(name);
+        // These are obsolete files, with no migration or receipt awaiting their removal.
+        if let Err(error) = path.symlink_metadata()
+            && error.kind() == std::io::ErrorKind::NotFound
+        {
+            continue;
+        }
+        if let Err(error) = kuvo_store::files::remove_file_synced(&path) {
             eprintln!("Couldn't remove {name}, which nothing uses any more: {error}");
         }
     }

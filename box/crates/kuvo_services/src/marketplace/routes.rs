@@ -30,7 +30,7 @@ use super::{
     bots::{
         AgentBotRef, AgentBots, AgentSetup, MARKETPLACE_SCOPE, MarketplaceScope, bot_options, bots_dir_for,
         local_agent_bots, marketplace_scope, missing_apps, offered_includes, project_bot_scope,
-        seed_routine, valid_request_id,
+        seed_routines, valid_request_id,
     },
     catalog::{CatalogAgent, CatalogCheck, CatalogSkill, CatalogStore, DOWNLOAD_FAILED, is_endpoint},
     connections::{ConnectionError, Connections},
@@ -1322,12 +1322,9 @@ impl MarketplaceService {
             // scheduled, paused (unless `routine` turns them all on).
             let picked: Vec<_> = routines.iter().filter(|routine| chosen.as_ref().is_some_and(|chosen| chosen.contains(&json!(routine.id)))).collect();
             if !picked.is_empty() {
-                return picked.into_iter().try_for_each(|routine| seed_routine(folder, routine, now));
+                return seed_routines(folder, &picked, false, now);
             }
-            kuvo_store::files::write_atomic(&folder.join("paused"), b"paused")?;
-            routines.iter().try_for_each(|routine| seed_routine(folder, routine, now))?;
-            if turned_on { kuvo_store::files::remove_file_synced(&folder.join("paused"))?; }
-            Ok(())
+            seed_routines(folder, &routines.iter().collect::<Vec<_>>(), !turned_on, now)
         };
         let name = body.get("name").filter(|name| !name.is_null()).cloned().unwrap_or_else(|| json!(agent.title));
         let mut given = json!({ "request": request, "name": name, "model": model });

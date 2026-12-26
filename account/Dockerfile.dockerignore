@@ -4,6 +4,7 @@
 !account/package.json
 !account/migrations/**
 !account/src/**
+!relay/src/address.ts
 !account/boat-template/setup-script.ts
 !account/boat-template/prepare
 !account/boat-template/kuvo-install

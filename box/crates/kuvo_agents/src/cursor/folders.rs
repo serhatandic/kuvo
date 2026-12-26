@@ -186,14 +186,13 @@ async fn sweep_for(
     if folders.is_empty() {
         return Ok(());
     }
-    let known: HashSet<String> =
-        sessions.retention_headers().await?.iter().map(|header| header.id().to_owned()).collect();
+    let known = sessions.retention_stamps().await?;
     if known.is_empty() {
         return Ok(());
     }
     let waiting = tokio::task::spawn_blocking(waiting).await??;
     for (id, folder) in folders {
-        if !known.contains(&id)
+        if !known.contains_key(&id)
             && !waiting.contains(&id)
             && let Err(error) = remove(home, user.clone(), &id, folder).await
         {

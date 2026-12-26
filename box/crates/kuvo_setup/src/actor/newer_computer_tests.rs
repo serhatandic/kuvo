@@ -36,7 +36,7 @@ async fn a_member_takes_more_than_it_writes_and_can_lead_with_it() {
     for part in documents::split(&doc.envelope).unwrap() {
         whole = parts.receive(signer.key, part).unwrap();
     }
-    member.take_replica(whole.unwrap()).await.unwrap();
+    member.take_from_main(whole.unwrap()).await.unwrap();
     drop(member);
     task.abort();
 
@@ -64,6 +64,40 @@ async fn a_member_takes_more_than_it_writes_and_can_lead_with_it() {
     let host = member.host(&peer).unwrap();
     let sent = documents::verify(member.signed_replica(&host, None).unwrap()).unwrap();
     assert_eq!(sent.body["replica"]["setupTimeZone"]["value"], "Europe/Istanbul");
+    task.abort();
+}
+
+/// Once the Vault's list is beside the setup, the one in it goes on every computer, and a main that
+/// was away as it moved doesn't bring it back.
+#[tokio::test]
+async fn the_vaults_list_moves_out_of_the_setup_on_every_computer_for_good() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut main, member) = pair(root.path()).await;
+    let (old, new) = (json!({"items": []}), json!({"at": [1, 1], "count": 0}));
+    main.link.shared.insert(KIND, entry(old.clone()));
+    let signer = main.identity.as_ref().unwrap();
+    let before = replica(&main.link, &signer.seed);
+    main.link.shared.remove(&KIND);
+    main.link.shared.insert(SharedKind::VaultList, entry(new.clone()));
+    let moved = replica(&main.link, &signer.seed);
+    let (mut member, task) = member.owner(None).unwrap();
+    member.take_from_main(before.clone()).await.unwrap();
+    assert_eq!(member.link.value(KIND), Some(&old));
+    for doc in [moved, before] {
+        member.take_from_main(doc).await.unwrap();
+        assert_eq!((member.link.value(KIND), member.link.value(SharedKind::VaultList)), (None, Some(&new)));
+    }
+    // One that was away leads, and moves the list again: its entry starts over, its number goes on.
+    let mut link = member.link.clone();
+    link.shared.insert(SharedKind::VaultList, Entry { sequence: 10, ..entry(json!({"at": [1, 10], "count": 0})) });
+    member.commit(link).await.unwrap();
+    let again = json!({"at": [2, 1], "count": 0});
+    for value in [again.clone(), json!({"at": [1, 11], "count": 0})] {
+        main.link.shared.insert(SharedKind::VaultList, entry(value));
+        let doc = replica(&main.link, &main.identity.as_ref().unwrap().seed);
+        member.take_from_main(doc).await.unwrap();
+        assert_eq!(member.link.value(SharedKind::VaultList), Some(&again));
+    }
     task.abort();
 }
 

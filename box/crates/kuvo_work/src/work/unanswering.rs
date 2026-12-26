@@ -10,7 +10,7 @@
 use std::{path::PathBuf, sync::LazyLock, time::Duration};
 
 use kuvo_engine::{BotEngine, EngineEvent};
-use kuvo_store::locks::{OnBusy, StaleLock};
+use kuvo_store::locks::Turn;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -234,9 +234,10 @@ impl Unanswerings {
     }
 
     fn change(&self, now: u64, edit: impl FnOnce(Vec<Unanswering>) -> Vec<Unanswering>) {
-        let lock = self.file.with_extension("json.lock");
-        let wait = Duration::from_secs(3);
-        let _lock = StaleLock::acquire(&lock, Duration::from_secs(10), wait, OnBusy::Proceed);
+        let _turn = match Turn::take(&self.file, Duration::from_secs(3)) {
+            Ok(turn) => turn,
+            Err(error) => return eprintln!("Which models can't answer now couldn't be saved: {error}"),
+        };
         let text = serde_json::to_string(&edit(self.read(now))).expect("JSON");
         let _ = kuvo_store::files::write_secret(&self.file, text.as_bytes());
     }
@@ -499,6 +500,21 @@ mod tests {
         );
         kept.note_answered(&paid, 3_000);
         assert!(kept.read(3_000).is_empty());
+    }
+
+    #[test]
+    fn a_hold_is_never_saved_beside_another_change() {
+        let run = tempfile::tempdir().unwrap();
+        let kept = Unanswerings::new(run.path());
+        let (one, two) = (ModelRef::new("one", "m"), ModelRef::new("two", "m"));
+        let holds = || kept.read(2_000).into_iter().map(|each| each.key).collect::<Vec<_>>();
+        kept.note_failed(&one, &funds(), 2_000).unwrap();
+        let changing = Turn::take(&run.path().join("work/unanswering.json"), Duration::ZERO).unwrap();
+        kept.note_failed(&two, &funds(), 2_000);
+        assert_eq!(holds(), ["one"], "another change goes on");
+        drop(changing);
+        kept.note_failed(&two, &funds(), 2_000);
+        assert_eq!(holds(), ["one", "two"]);
     }
 
     #[test]

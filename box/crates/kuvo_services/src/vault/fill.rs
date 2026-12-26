@@ -129,13 +129,15 @@ impl Resident {
             // Consent can take minutes; do not use an item changed, removed or
             // paused while the person was answering.
             let current = local.vault.item(&item.id)?.ok_or_else(super::store::missing)?;
-            if current.changed != item.changed || current.revision != item.revision || !current.usable_on(&site) {
+            if current.changed != item.changed || current.revision != item.revision || !current.offered_on(&site) {
                 return Err(Error::refused(409, "This vault item changed while you were answering. Try signing in again."));
             }
             if let Some(why) = local.vault.item_paused(&item.id)?.or(local.vault.paused_for(caller.bot.as_ref().map(|bot| bot.id.as_str()), Some(&caller.root))?) {
                 return Err(Error::refused(403, why));
             }
-            if !matches!(allowed, super::broker::Allowed::Once) && caller.grant(&current, &local.vault.grants()?, false) != Some(super::How::Own) {
+            if !matches!(allowed, super::broker::Allowed::Once)
+                && (!current.usable_on(&site) || caller.grant(&current, &local.vault.grants()?, false) != Some(super::How::Own))
+            {
                 return Err(Error::refused(403, "The permission to use this item changed."));
             }
             let values = local.vault.values(&item.id)?;
@@ -176,7 +178,7 @@ impl Resident {
             let items = local.vault.items()?;
             let mut choices = Vec::new();
             for item in items {
-                if item.kind != Kind::Login || !item.usable_on(&site) || !item.fields.iter().any(|field| field == "password") || local.vault.item_paused(&item.id)?.is_some() { continue; }
+                if item.kind != Kind::Login || !item.offered_on(&site) || !item.fields.iter().any(|field| field == "password") || local.vault.item_paused(&item.id)?.is_some() { continue; }
                 let mut choice = json!({"id":item.id,"name":item.name,"changed":item.changed});
                 if let Some(username) = item.username { choice["username"] = json!(username); }
                 choices.push(choice);
@@ -207,7 +209,7 @@ impl Resident {
                 .item(&id)?
                 .filter(|item| item.kind == Kind::Login && item.changed == changed)
                 .ok_or_else(|| Error::refused(409, "That saved sign-in changed. Pick it again."))?;
-            if !item.usable_on(&site) {
+            if !item.offered_on(&site) {
                 return Err(Error::refused(
                     403,
                     "That sign-in isn't saved for this site.",
@@ -263,7 +265,7 @@ impl Resident {
             let item = local.vault.item(id)?
                 .filter(|item| item.kind == Kind::Login && item.changed == changed)
                 .ok_or_else(|| Error::refused(409, "That saved sign-in changed. Pick it again."))?;
-            if !item.usable_on(&site) {
+            if !item.offered_on(&site) {
                 return Err(Error::refused(403, "That sign-in isn't saved for this site."));
             }
             if let Some(why) = local.vault.item_paused(id)? {
@@ -294,7 +296,7 @@ impl Resident {
                 let name = named.as_str().unwrap_or_default();
                 let item = local.vault.named(name)?
                     .ok_or_else(|| Error::refused(404, format!("There's no item “{}” in the vault.", one_line(name, 80))))?;
-                if !item.usable_on(site) {
+                if !item.usable_on(site) && (field || !item.needs_port_approval(site)) {
                     let why = format!("It tried to use “{}” on {site}, which isn't one of its sites.", item.name);
                     let who = caller.bot.as_ref().map(|bot| bot.id.as_str()).unwrap_or(&caller.root);
                     let place = Where { site: Some(site.to_owned()), ..Where::default() };
@@ -314,13 +316,20 @@ impl Resident {
             }
             if field { return Err(Error::refused(400, "Name the item to fill from.")); }
             let grants = local.vault.grants()?;
-            let mut items = local.vault.items()?.into_iter().filter(|item| {
-                item.kind == Kind::Login && item.usable_on(site)
-                    && (caller.grant(item, &grants, true).is_some() || resident.broker.has_once(caller, item, false))
-            });
-            let item = items.next().ok_or_else(|| Error::refused(404, "No sign-in in the vault is yours to use on this site."))?;
-            if items.next().is_some() { return Err(Error::refused(404, "More than one sign-in fits this site.")); }
-            Ok(item)
+            let items = local.vault.items()?;
+            // An older host-only login is a fallback, never a second match
+            // alongside one already saved for this port.
+            for matches in [Item::usable_on as fn(&Item, &str) -> bool, Item::needs_port_approval] {
+                let mut choices = items.iter().filter(|item| {
+                    item.kind == Kind::Login && matches(item, site)
+                        && (caller.grant(item, &grants, true).is_some() || resident.broker.has_once(caller, item, false))
+                });
+                if let Some(item) = choices.next() {
+                    if choices.next().is_some() { return Err(Error::refused(404, "More than one sign-in fits this site.")); }
+                    return Ok(item.clone());
+                }
+            }
+            Err(Error::refused(404, "No sign-in in the vault is yours to use on this site."))
         })).await
     }
 }
@@ -336,7 +345,7 @@ fn page_site(text: &str) -> Option<String> {
     if page.scheme() != "https" && (page.scheme() != "http" || host != "localhost") {
         return None;
     }
-    super::site_of(host)
+    super::site_of(page.as_str())
 }
 
 fn filled(item: &Item, mut values: Values, field: bool, named: Option<&str>) -> Result<Values> {
@@ -403,5 +412,24 @@ impl super::Resident {
                 .collect())
         })
         .await
+    }
+}
+
+#[test]
+fn saved_and_live_sign_ins_agree_on_the_port() {
+    let given = json!({"kind":"login","name":"Example","sites":["https://example.org:8443/login"]});
+    let saved = Item::new(given.as_object().unwrap(), &[], 1).unwrap();
+    assert!(saved.usable_on("example.org:8443"));
+    assert!(saved.usable_on("www.example.org:8443"));
+    assert!(!saved.usable_on("example.org"));
+    assert!(!saved.usable_on("example.org:8444"));
+    for (url, expected) in [
+        ("https://example.org:8443/login", "example.org:8443"),
+        ("https://example.org:443/login", "example.org"),
+        ("http://localhost:8080", "localhost:8080"),
+    ] {
+        assert_eq!(Resident::browser_site(url).as_deref(), Some(expected));
+        assert_eq!(super::site_of(url).as_deref(), Some(expected));
+        assert_eq!(super::site_of(expected).as_deref(), Some(expected));
     }
 }

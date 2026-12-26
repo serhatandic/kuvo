@@ -75,6 +75,16 @@ binary 20 MB stripped.
 | Grok Build | The pinned `@cursor/sdk` in a small pinned Bun sidecar under a holder, installed on first use (the headless CLI's stream lacks what Kuvo consumes). The only SDK sidecar. |
 | OpenCode | Its own server (`opencode serve`), one process per computer, started only when needed ([design](opencode-agent.md)). Opening the app starts none. |
 
+Codex asks before most steps, but not before one a rules file of its own allows (`~/.codex/rules`, a
+project's `.codex/rules`), nor before one that only looks. Where the person said something is never
+allowed or always asked about, a `PreToolUse` hook has Codex 0.173.0 or newer call `weigh_step` before
+each step (`codex/weigh.rs`): a tool of Kuvo's server that's in no list, answered by what the person
+said alone (`AskSink::by_what_you_said`). What nothing holds back is answered beside the conversation's
+own loop, which may be busy saving rows (`Answering`); the rest goes through it. A step that gets no answer is refused (`onFailure`); the
+forwarder waits through an update. The hook is in the launch settings, so nothing is written to a Codex
+folder. Codex runs it only in a thread that's told its hash, so a conversation without such a rule asks
+nothing. A first rule counts from an open conversation's next turn, later ones from the next step.
+
 A permission ask answered Always goes to the agent as allow-once: remembering Always is Kuvo's job,
 never the agent's.
 
@@ -247,10 +257,10 @@ filesystem polling fallback is not an application timer.
   rounds follow release facts, not each transfer chunk; a failed direct download picks the next holder from
   the current peer view. Saved Codex terminal output keeps its last applied holder line per item, so a
   replay after a fast switch never appends twice.
-- **Wake-ups, approvals, letters, peers:** wake-ups sleep until the next due time and watch their folders
-  (Windows: recursive watches on the stable wake-up roots, not handles inside a removable bot). Approvals
-  use live channels and file watches. Letters follow the outbox, replies and peer changes. The relay's
-  departure push (`0x07`) marks a computer away instead of waiting for a rejected send.
+- **Wake-ups, approvals, letters, peers:** wake-ups sleep until the next due time and hear of
+  each change to them; the bots' folder is watched for one that brings its own. Approvals use live
+  channels and file watches. Letters follow the outbox, replies and peer changes. The relay's departure
+  push (`0x07`) marks a computer away instead of waiting for a rejected send.
 - **Setup lease and Work Queue numbers:** a one-computer setup neither reads nor renews a relay lease. A
   live installer invitation starts it, and enrollment is fenced until the relay high-water mark covers the
   local number ledger. Solo numbering uses a durable local ceiling, carrying the last relay floor forward

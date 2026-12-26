@@ -114,6 +114,8 @@ pub(crate) struct Projection {
 pub(crate) struct Waits {
     pub stop: tokio_util::sync::CancellationToken,
     pub making_way: tokio_util::sync::CancellationToken,
+    /// Its Stop is the person's Send Now: another message goes next.
+    pub superseded: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Waits {
@@ -185,8 +187,8 @@ impl Projection {
     }
 
     /// The agent has the message the turn starts with, or the turn ended: no restart sends it again.
-    async fn started(&self) {
-        if let Err(error) = self.store.start_settled(&self.session, &self.turn).await {
+    async fn started(&self, over: bool) {
+        if let Err(error) = self.store.start_settled(&self.session, &self.turn, over).await {
             eprintln!("Kuvo could not settle the start in {}: {error}", self.session);
         }
     }
@@ -489,7 +491,7 @@ impl Projection {
         self.note_seen(&last, result).await?;
         if result.took_prompt {
             self.settle_start().await;
-            self.started().await;
+            self.started(false).await;
         }
         Ok(())
     }
@@ -1157,7 +1159,13 @@ impl Projection {
                 }
                 let id = self.id();
                 let at = saved_time(self.prior.get(&id), "created");
-                rows.push(idle(id, at, result, &self.model));
+                let mut end = idle(id, at, result, &self.model);
+                if matches!(result.outcome, Outcome::Interrupted)
+                    && self.waits.as_ref().is_some_and(|waits| waits.superseded.load(std::sync::atomic::Ordering::SeqCst))
+                {
+                    end["reason"] = json!("superseded");
+                }
+                rows.push(end);
                 rows
             }
             TurnEvent::Context { .. }
@@ -1330,7 +1338,7 @@ impl TurnWriter for Projection {
             if accepted && !std::mem::replace(&mut self.heard, true) {
                 #[cfg(debug_assertions)]
                 kuvo_store::test_stop::at("start-heard");
-                self.started().await;
+                self.started(false).await;
             }
             let mut ended = None;
             if let TurnEvent::Finished(result) = &event.event {
@@ -1381,7 +1389,7 @@ impl TurnWriter for Projection {
                 self.settle_start().await;
             }
             if finished {
-                self.started().await;
+                self.started(true).await;
             }
             self.leave_recorded().await;
             if matches!(&event.event, TurnEvent::Tool { .. }) {
@@ -2554,7 +2562,7 @@ mod tests {
             bot: false,
         };
         let stop = tokio_util::sync::CancellationToken::new();
-        let waits = Waits { stop: stop.clone(), making_way: Default::default() };
+        let waits = Waits { stop: stop.clone(), making_way: Default::default(), superseded: Default::default() };
         let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None)
             .await
             .unwrap()

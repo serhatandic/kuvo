@@ -5,8 +5,9 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use super::{Command, SetupHandle, View};
+use kuvo_wire::documents;
 use crate::{
-    Error, Receipt, SharedKind,
+    Error, Receipt, SharedKind, checkpoint,
     model::{Link, Role},
 };
 
@@ -14,10 +15,29 @@ use crate::{
 pub struct VaultSetup {
     pub id: String,
     pub epoch: u64,
+    /// The relay's number for this main's turn. Two computers that each took over without hearing of
+    /// the other lead with the same `epoch`, never with the same term.
+    pub term: u64,
     pub primary: String,
     pub main_here: bool,
     pub sequence: u64,
     pub value: Option<Arc<Value>>,
+    /// What the list beside the setup comes to (`kuvo_store::vault_list`), and its own sequence.
+    pub list: Option<(u64, Arc<Value>)>,
+    /// The number of a list this main signed and doesn't know of, as another computer has it. Until
+    /// it signed above that, it changes nothing.
+    pub later: Option<(u64, u64)>,
+}
+
+pub(crate) const LATER: &str = "vaultListLater";
+
+/// A list's number as it's written.
+pub(crate) fn number(at: &Value) -> Option<(u64, u64)> {
+    Some((at[0].as_u64()?, at[1].as_u64()?))
+}
+
+pub(crate) fn later(link: &Link) -> Option<(u64, u64)> {
+    number(link.extra.get(LATER)?)
 }
 
 pub(super) fn accepted(link: &Link) -> Option<VaultSetup> {
@@ -25,13 +45,16 @@ pub(super) fn accepted(link: &Link) -> Option<VaultSetup> {
     Some(VaultSetup {
         id: setup.position.id.clone(),
         epoch: setup.position.epoch,
+        term: link.leadership.get(&setup.position.epoch).and_then(|tip| checkpoint::certificate(&documents::verify(tip.clone()).ok()?).ok()).map_or(setup.position.epoch, |tip| tip.relay_term),
         primary: setup.position.primary.clone(),
         main_here: setup.role == Role::Primary,
         sequence: link
             .shared
             .get(&SharedKind::VaultCatalog)
             .map_or(0, |entry| entry.sequence),
-        value: link.value(SharedKind::VaultCatalog).cloned().map(Arc::new),
+        value: link.value(SharedKind::VaultCatalog).filter(|_| !link.shared.contains_key(&SharedKind::VaultList)).cloned().map(Arc::new),
+        list: link.shared.get(&SharedKind::VaultList).map(|entry| (entry.sequence, Arc::new(entry.value.clone()))),
+        later: later(link).filter(|_| setup.role == Role::Primary),
     })
 }
 
@@ -73,13 +96,23 @@ impl SetupHandle {
         source: &str,
         value: Value,
     ) -> Result<Receipt, Error> {
+        self.save_vault(expected, source, SharedKind::VaultCatalog, value).await
+    }
+
+    /// The same for what the list beside the setup comes to. The first one ends the catalogue.
+    pub async fn save_vault_list(&self, expected: &VaultSetup, source: &str, value: Value) -> Result<Receipt, Error> {
+        self.save_vault(expected, source, SharedKind::VaultList, value).await
+    }
+
+    async fn save_vault(&self, expected: &VaultSetup, source: &str, kind: SharedKind, value: Value) -> Result<Receipt, Error> {
         let response = self
-            .request_command(Command::VaultCatalogSave {
+            .request_command(Command::VaultSave {
+                kind,
                 setup: expected.id.clone(),
                 epoch: expected.epoch,
                 primary: expected.primary.clone(),
                 source: source.into(),
-                expected: expected.sequence,
+                expected: (expected.sequence, expected.list.as_ref().map_or(0, |list| list.0)),
                 value,
             })
             .await?;

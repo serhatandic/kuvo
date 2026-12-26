@@ -7,7 +7,7 @@ import { releasedFixture } from "./released-pack.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
-import { boxBinary, until } from "./adapter.mjs";
+import { boxBinary, serving, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const otherFile = process.env.KUVO_LEAD_BIN || releasedFixture("kuvo-link.js");
@@ -23,7 +23,7 @@ async function pair(t, session, ownerOther) {
   const listing = await computer("Listing", ownerOther ? undefined : other);
   const owner = await computer("Owner", ownerOther ? other : undefined);
   const listingBox = listing.start();
-  const primary = listing.connect(await listingBox.ready());
+  const primary = listing.connect(await serving(listingBox));
   const setup = await primary("GET", "kuvo/setup");
   assert.equal(setup.status, 200, setup.text);
   const invitation = await primary("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
@@ -34,7 +34,7 @@ async function pair(t, session, ownerOther) {
   const joined = await owner.join(invitation.json.code, other.typescript ? { joinWith: boxBinary() } : {});
   assert.equal(joined.code, 0, joined.log);
   owner.agents.seed(session, { directory: owner.home });
-  const target = owner.connect(await owner.start().ready());
+  const target = owner.connect(await serving(owner.start()));
   const membership = await target("GET", "kuvo/setup");
   assert.equal(membership.status, 200, membership.text);
   const key = membership.json.you.key;

@@ -257,7 +257,7 @@ async fn a_member_never_passes_on_a_library_an_older_computer_cannot_read() {
         "an older computer would accept this document"
     );
     member
-        .take_replica(documents::verify(full).unwrap())
+        .take_from_main(documents::verify(full).unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -313,7 +313,7 @@ async fn updated_computers_keep_larger_skills_and_settings_under_an_older_main()
     let without = library(&[app("notes")], &[small("small")]);
     for (sequence, zone) in [(2, (1, "UTC")), (3, (2, "Europe/Istanbul"))] {
         member
-            .take_replica(sent(sequence, without.clone(), zone))
+            .take_from_main(sent(sequence, without.clone(), zone))
             .await
             .unwrap();
         assert_eq!(
@@ -326,7 +326,7 @@ async fn updated_computers_keep_larger_skills_and_settings_under_an_older_main()
     // Its own changes are taken. What it never knew isn't a removal.
     let changed = library(&[app("notes"), app("mail")], &[small("second")]);
     member
-        .take_replica(sent(4, changed, (2, "Europe/Istanbul")))
+        .take_from_main(sent(4, changed, (2, "Europe/Istanbul")))
         .await
         .unwrap();
     let state = held(&member);
@@ -338,7 +338,7 @@ async fn updated_computers_keep_larger_skills_and_settings_under_an_older_main()
     removed["removedSkills"] =
         json!([{"name": "large", "key": "00000000-0000-4000-8000-000000000000"}]);
     member
-        .take_replica(sent(5, removed, (2, "Europe/Istanbul")))
+        .take_from_main(sent(5, removed, (2, "Europe/Istanbul")))
         .await
         .unwrap();
     let state = held(&member);
@@ -387,7 +387,7 @@ async fn a_computer_gets_the_skills_it_lacks_once_it_can_read_them() {
     for sequence in [available(&member), None] {
         let replica = main.signed_replica(&host, sequence).unwrap();
         member
-            .take_replica(documents::verify(replica).unwrap())
+            .take_from_main(documents::verify(replica).unwrap())
             .await
             .unwrap();
         assert_eq!(member.link.value(KIND), Some(&all));

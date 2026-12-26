@@ -304,6 +304,8 @@ struct State {
     queue_waits: HashMap<String, Value>,
     /// What each session's queue says over it in each state (`bar`), as a box from #5616 says it.
     queue_bars: HashMap<String, Value>,
+    /// The conversations whose agent takes nothing partway through its turn.
+    reads_at_the_end: HashSet<String>,
     /// Steer and Send Now as each was asked (`steer <id>`, `now <id>`), in order.
     queue_asked: Vec<String>,
     /// Hold renewals as each was asked (`renew <id>`), in order.
@@ -3362,6 +3364,13 @@ impl StandIn {
         state.told(session, Followed::Queue);
     }
 
+    /// `session`'s agent takes nothing partway through its turn, as its box says with the queue.
+    pub fn takes_nothing_mid_turn(&self, session: &str) {
+        let mut state = self.state();
+        state.reads_at_the_end.insert(session.to_owned());
+        state.told(session, Followed::Queue);
+    }
+
     /// What `session`'s queue says over it in each state (`bar`), as a box from #5616 says it.
     pub fn queue_bar(&self, session: &str, bar: Value) {
         let mut state = self.state();
@@ -3796,7 +3805,7 @@ fn signup(now: f64) -> Vec<Value> {
             "wake": { "summary": "Check the preview deploy", "note": "Check the preview deploy: open its URL, sign up with a taken email, and say whether the form keeps what was typed.\n\nIf it's still building, schedule another wake-up in 10 minutes." } } } }),
         user("msg_s4", t + 120_000.0, "Keep what they typed, and say which field is wrong"),
         json!({ "type": "assistant", "id": "msg_s5", "time": { "created": t + 121_000.0 }, "agent": "build", "model": { "providerID": "anthropic", "id": "claude-opus-5-5" }, "content": [
-            // Kuvo Code's own tool, by the title its box gives it.
+            // Kuvo's own tool, by the title its box gives it.
             json!({ "type": "tool", "id": "call_k1", "name": "kuvo_read_conversation", "title": "Read Check the other forms’s conversation", "doing": "Reading Check the other forms’s conversation", "state": { "status": "completed", "input": { "of": "Check the other forms" } } }),
             tool("call_r2", "read", "completed", json!({ "filePath": "/Users/sam/Projects/website/src/components/SignupForm.tsx" })),
             tool_with("call_3", "edit", "completed", json!({ "filePath": "/Users/sam/Projects/website/src/components/SignupForm.tsx" }), json!({ "metadata": { "files": [{ "file": "web/src/signup/Form.tsx", "additions": 4, "deletions": 2, "status": "modified", "patch": SIGNUP_PATCH }] } })),
@@ -4218,6 +4227,7 @@ impl State {
     /// `session`'s queue, as a box says it: what waits (the draft Edit puts back is the stand-in's
     /// own), why, and what it says of those that haven't left.
     fn queue_said(&self, session: &str) -> Value {
+        let steers = !self.reads_at_the_end.contains(session);
         let items: Vec<Value> = self.queues.get(session).into_iter().flatten().map(|item| {
             let mut item = item.clone();
             if let Some(item) = item.as_object_mut() {
@@ -4229,7 +4239,7 @@ impl State {
             }
             if item["actions"].is_null() {
                 let shown = item["shownIn"].clone();
-                waiting::item(&mut item);
+                waiting::item(&mut item, steers);
                 if !shown.is_null() { item["shownIn"] = shown; }
             }
             item
@@ -4247,7 +4257,7 @@ impl State {
         if let Some(waits) = self.queue_waits.get(session) {
             said["waitsForYou"] = waits.clone();
         }
-        if said["bar"].is_null() { waiting::bar(&mut said, false); }
+        if said["bar"].is_null() { waiting::bar(&mut said, false, steers); }
         if let Some(line) = self.delivery_line(session) {
             said["deliveryLine"] = json!(line);
         }
@@ -5602,7 +5612,7 @@ impl StandIn {
                 // The owner's queue (while it answers), then what still waits here for it.
                 let mut said = state.peers.get(&computer).filter(|peer| !peer.state().down).map(|peer| peer.state().queue_said(session)).unwrap_or_else(|| {
                     let mut said = json!({ "paused": false, "held": [], "items": [] });
-                    waiting::bar(&mut said, false);
+                    waiting::bar(&mut said, false, true);
                     said
                 });
                 let mut items = said["items"].as_array().cloned().unwrap_or_default();
@@ -5613,7 +5623,7 @@ impl StandIn {
                         let delivery = if draft["message"]["delivery"] == "queue" { "queue" } else { "steer" };
                         let files: Vec<_> = draft["message"]["files"].as_array().into_iter().flatten().filter_map(|file| file["name"].as_str()).collect();
                         let mut item = json!({ "id": draft["id"], "words": draft["text"], "files": files, "from": null, "on": "box", "delivery": delivery, "held": false });
-                        waiting::item(&mut item);
+                        waiting::item(&mut item, true);
                         item["attachments"] = Value::Array(files.iter().map(|name| attachment(name, draft["text"].as_str().unwrap_or_default())).collect());
                         if let Some(unsent) = &unsent {
                             item["deliveryLine"] = json!(unsent);

@@ -138,6 +138,40 @@ impl AgentSessionSource for Accepts {
     }
 }
 
+/// A message that waited for more than a month still goes, and one that went then doesn't go
+/// again, though nothing but its conversation knows of it any more.
+#[tokio::test]
+async fn an_old_message_goes_once_also_when_its_receipt_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Accepts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let dispatcher = routes(&engine);
+    let made = kuvo_store::now_ms() - 40 * 86_400_000;
+    let id = format!("msg_{:012x}ABCDEFGHIJKLMN", (made << 12) & 0xffff_ffff_ffff);
+    for way in ["send", "draft", "send"] {
+        let words = if way == "send" { "words" } else { "text" };
+        let mut body = json!({ "id": id, "delivery": "queue" });
+        body[words] = "Hello".into();
+        if way == "draft" { body = json!({ "id": id, "text": "Hello", "message": {} }); }
+        let (status, answer) = call(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/{way}"), body).await;
+        assert_eq!(status, StatusCode::OK, "{way}: {answer}");
+        assert_eq!(*agents.0.lock().unwrap(), [id.clone()], "{way}");
+        let messages = kuvo_store::messages::Messages::of(home.path());
+        messages.change(|db| Ok(db.execute("DELETE FROM done", [])?)).await.unwrap();
+    }
+    // A new one whose receipt went with a damaged database: the same.
+    let id = super::super::send::new_id(&engine).ok().unwrap();
+    for _ in 0..2 {
+        let (status, answer) = call(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/send"), json!({ "id": id, "words": "Hello again" })).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(agents.0.lock().unwrap().iter().filter(|sent| **sent == id).count(), 1);
+        kuvo_store::messages::Messages::of(home.path()).change(|db| {
+            db.execute("DELETE FROM done", [])?;
+            kuvo_store::messages::set_state(db, "damaged", &(kuvo_store::now_ms() + 1).to_string())
+        }).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_direct_prompt_waits_at_a_provider_limit_even_without_a_configured_cap() {
     use super::{QueueEvent, react};
@@ -628,7 +662,7 @@ async fn a_limit_is_the_models_its_turn_ran_on_not_the_one_picked_since() {
 #[tokio::test]
 async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
     use super::{QueueEvent, react};
-    use crate::{LedQueue, StoppedBy};
+    use crate::{FirstWaiting, LedQueue, Resumed, StoppedBy};
     for (by, theirs) in [("lead", true), ("failure", true), ("hold", false), ("hold, then lead", false), ("stop", false), ("stop at rest", false), ("older version", false)] {
         let home = tempfile::tempdir().unwrap();
         let agents = Arc::new(Ran::default());
@@ -651,7 +685,7 @@ async fn an_agent_resumes_only_what_its_stop_or_a_failure_holds() {
         }
         assert!(engine.queues.get(SESSION).await.unwrap().is_paused(), "{by}");
         let was = super::led_queue(&engine, SESSION, true).await.unwrap_or_else(|_| panic!("{by}"));
-        assert_eq!(was, if theirs { LedQueue::Paused(1) } else { LedQueue::UsersPause }, "{by}");
+        assert_eq!(was, if theirs { LedQueue::Resumed(Resumed { waited: 1, unconfirmed: 0, first: FirstWaiting::Went }) } else { LedQueue::UsersPause }, "{by}");
         assert_eq!(agents.sent.lock().unwrap().len(), usize::from(theirs), "{by}");
         assert_eq!(engine.queues.get(SESSION).await.unwrap().is_paused(), !theirs, "{by}");
     }
@@ -1790,4 +1824,85 @@ async fn a_stop_heard_of_late_holds_nothing_sent_since() {
             }
         }
     }
+}
+
+// What's attached to a waiting message is kept once, beside it: the queue is read and saved whole
+// with each change to it, so it has none of the bytes. Whoever opens the message, takes it out or
+// moves its conversation gets them as they came.
+#[tokio::test]
+async fn a_waiting_message_leaves_what_is_attached_beside_the_queue() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(Arc::new(Ran::default()));
+    let routes = routes(&engine);
+    engine.queues.put(SESSION, |queue| queue.hold_for_person()).await.unwrap();
+    let files = json!([{ "uri": "data:image/png;base64,iVBORwABAgM=", "name": "one.png" }, { "uri": "data:text/plain;base64,cmVtZW1iZXI=", "name": "notes.txt" }]);
+    let queue = format!("kuvo/sessions/{SESSION}/queue");
+    for id in ["msg_opened", "msg_moved"] {
+        let (status, answer) = call(&routes, Method::POST, &format!("kuvo/sessions/{SESSION}/send"), json!({ "id": id, "words": "Look", "delivery": "queue", "files": files })).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let light = async |engine: &Engine, id: &str| {
+        let kept = engine.queues.get(SESSION).await.unwrap().all().to_string();
+        assert!(kept.contains(id) && !kept.contains("iVBORw") && !kept.contains("cmVtZW1i"), "{kept}");
+    };
+    light(&engine, "msg_opened").await;
+
+    let (_, opened) = call(&routes, Method::GET, &format!("{queue}/msg_opened/edit"), json!({})).await;
+    assert_eq!((&opened["files"], &opened["attached"]), (&files, &files));
+    let (status, saved) = call(&routes, Method::POST, &format!("{queue}/msg_opened/edit"), json!({ "words": "Look again", "revision": 0, "files": files })).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    light(&engine, "Look again").await;
+
+    let packed = super::pack_move(&engine, super::Target(&Ran::default()), &[SESSION.to_owned()]).await.unwrap_or_else(|_| panic!("not packed"));
+    assert_eq!(packed[SESSION]["waiting"][1]["message"]["files"], files);
+    let there = tempfile::tempdir().unwrap();
+    let other = Engine::new(there.path().to_owned(), Default::default()).unwrap().with_agent_sessions(Arc::new(Ran::default()));
+    super::place_move(&other, &[SESSION.to_owned()], packed).await.unwrap();
+    light(&other, "msg_moved").await;
+
+    // (What it was given from is there as long as its conversation.)
+    for (engine, home) in [(&engine, &home), (&other, &there)] {
+        let (status, removed) = call(&self::routes(engine), Method::DELETE, &format!("{queue}/msg_moved"), json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{removed}");
+        assert_eq!(removed["removed"]["files"], files, "{}", home.path().display());
+    }
+}
+
+/// No conversation is on this computer any more.
+struct NoneHere;
+
+impl crate::AttachmentSource for NoneHere {
+    fn conversations(&self) -> crate::AttachmentRead<'_, std::collections::BTreeMap<String, Option<String>>> {
+        Box::pin(async { Ok(Default::default()) })
+    }
+
+    fn transcript<'a>(&'a self, _: &'a str, _: crate::AttachmentVisitor) -> crate::AttachmentRead<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn protected(&self, _: &str) -> bool { false }
+}
+
+// The copy a waiting message points to is the only one there is: the clean-up of attachments leaves
+// it for as long as the message waits, even where nothing else says its conversation is here.
+#[tokio::test]
+async fn what_is_attached_to_a_waiting_message_is_never_cleaned_up() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap()
+        .with_agent_sessions(Arc::new(Ran::default()))
+        .with_attachment_source(Arc::new(NoneHere), None);
+    engine.queues.put(SESSION, |queue| queue.hold_for_person()).await.unwrap();
+    let files = json!([{ "uri": "data:image/png;base64,iVBORwABAgM=", "name": "one.png" }]);
+    let (status, answer) = call(&routes(&engine), Method::POST, &format!("kuvo/sessions/{SESSION}/send"), json!({ "id": "msg_waits", "words": "Look", "delivery": "queue", "files": files })).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let queue = engine.queues.get(SESSION).await.unwrap();
+    let copy = kuvo_store::message_files::inline_bytes(&queue.waiting[0].prompt.files[0]);
+    assert_eq!(copy.unwrap().unwrap(), ("image/png", "iVBORwABAgM=".to_owned()));
+
+    let kept = home.path().join("attachments").join(SESSION);
+    engine.reconcile_attachments().await.unwrap();
+    assert!(kept.exists(), "cleaned up while its message waits");
+    engine.queues.clear(SESSION, "msg_waits", true).await.unwrap();
+    engine.reconcile_attachments().await.unwrap();
+    assert!(!kept.exists(), "kept with nothing using it");
 }

@@ -49,7 +49,7 @@ pub(super) fn offered(home: &Path) -> Value {
         "List the Work Queue",
         "List open items across Work Queues by status. Use done for closed items too. Follow the next page with the same filters. Use queue_show with an item number, ID or issue reference for details.",
         json!({
-            "owner":field(json!("string"),"Filter by session address, group ID, or usr_you."),
+            "owner":field(json!("string"),"Whose queue: a session's address, or user for the user's own."),
             "status":field(json!("string"),"Only this one."),
             "label":field(json!("string"),"Only with this label."),
             "query":field(json!("string"),"Words in it or its notes."),
@@ -92,7 +92,7 @@ pub(super) fn offered(home: &Path) -> Value {
             "status":status,"priority":priority,"labels":labels,"assignee":assignee,"due":due,"top":top,
             "before":field(json!(["string","integer"]),"Just before this item."),
             "after":field(json!(["string","integer"]),"Just after this item."),
-            "progress":progress,"progress_note":progress_note,"note":string,"reply_to":field(json!("integer"),"The note's number in queue_show (queue_read): note answers it."),
+            "progress":progress,"progress_note":progress_note,"note":string,"reply_to":field(json!("integer"),"The note's number in queue_show: note answers it."),
             "edit_note":field(json!("integer"),"Your note's number in queue_show. Give note with the replacement text."),
             "delete_note":field(json!("integer"),"Your note's number in queue_show, to remove it."),"links":links,"files":files,
             "remove":array("Links or files to take away."),"working":working,"sessions":array("Sessions to link, by address."),

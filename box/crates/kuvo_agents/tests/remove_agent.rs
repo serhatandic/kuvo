@@ -1,13 +1,13 @@
 #![cfg(unix)]
 //! Removing a coding agent from a computer (#993), through the real resident, its account index,
-//! Accounts' rows and Kuvo Code's own folders, with fake agent programs in a scratch home: it's
-//! taken out of Kuvo Code only. Kuvo Code's own copies of it go; what works without Kuvo Code
-//! stays (#5626): its program on PATH, even one Kuvo Code's Install put there, and its own
+//! Accounts' rows and Kuvo's own folders, with fake agent programs in a scratch home: it's
+//! taken out of Kuvo only. Kuvo's own copies of it go; what works without Kuvo
+//! stays (#5626): its program on PATH, even one Kuvo's Install put there, and its own
 //! sign-in, never signed out. Accounts you added wait, hidden, and its conversations stay to read;
 //! it's added back from Add a Coding Agent.
 //!
 //! Every agent is removed alike; Codex, Claude Code and Grok Build stand for three cases (a program
-//! Kuvo Code's Install put on PATH, one installed with Homebrew, and one with none on PATH).
+//! Kuvo's Install put on PATH, one installed with Homebrew, and one with none on PATH).
 
 use kuvo_agents::{
     account_check::{AccountStatus, CheckFailure},
@@ -112,7 +112,7 @@ async fn an_agent_removed_keeps_its_program_and_sign_in_loses_only_kuvos_copies_
     let temp = tempfile::tempdir().unwrap();
     let prefix = temp.path().canonicalize().unwrap();
     let home = kuvo_store::home::Home::new(prefix.join("box")).unwrap();
-    // Codex's program, put on PATH by Kuvo Code's Install, and its own sign-in, which the terminal
+    // Codex's program, put on PATH by Kuvo's Install, and its own sign-in, which the terminal
     // shares; Claude Code's program, installed with Homebrew.
     let ours = prefix.join("local/bin/codex");
     let theirs = prefix.join("homebrew/bin/claude");
@@ -139,7 +139,7 @@ async fn an_agent_removed_keeps_its_program_and_sign_in_loses_only_kuvos_copies_
     .await
     .unwrap();
     let agents = agents.with_feed(Feed::default());
-    // Kuvo Code's own copies of Codex: its staged program and an SDK of its.
+    // Kuvo's own copies of Codex: its staged program and an SDK of its.
     let staged = home.root().join("run/agents/programs/codex");
     std::fs::create_dir_all(staged.join("v_1")).unwrap();
     std::fs::write(staged.join("v_1/codex"), "").unwrap();
@@ -169,7 +169,7 @@ async fn an_agent_removed_keeps_its_program_and_sign_in_loses_only_kuvos_copies_
     assert_eq!(stands[&AgentKind::Codex].sign_outs.load(Ordering::SeqCst), 0);
     assert!(ours.exists() && sign_in.exists());
     assert!(!home.root().join("agents/installs.json").exists(), "nothing notes what Install put where");
-    // Kuvo Code's copies gone; it's removed here, its own row the one to add back.
+    // Kuvo's copies gone; it's removed here, its own row the one to add back.
     assert!(!staged.join("v_1").exists() && !sdk.exists());
     assert!(agents.removed().has(AgentKind::Codex));
     let codex = rows.one(&provider("codex-cli")).await.unwrap();
@@ -192,7 +192,7 @@ async fn an_agent_removed_keeps_its_program_and_sign_in_loses_only_kuvos_copies_
     assert_eq!(rows.one(&provider("claude-code")).await.unwrap()["metadata"]["program"], json!({ "path": shown(&theirs) }));
 
     // None on PATH: removed alike. Added back from Add a Coding Agent (its program comes with
-    // Kuvo Code: nothing to install), on Accounts again.
+    // Kuvo: nothing to install), on Accounts again.
     agents.remove(provider("cursor"), false).await.unwrap();
     assert!(agents.removed().has(AgentKind::Cursor));
     let back = rows.install(&provider("cursor")).await.unwrap_or_else(|refused| panic!("{}", refused.message));

@@ -119,16 +119,7 @@ impl ApprovalService {
             .map(|rules| rules.iter().filter_map(Rule::of).collect())
             .unwrap_or_default();
         let (approval, _) = self.approvals.effective(wanted);
-        let held: Vec<Rule> = at.data["metadata"]["kuvo"]["held"]
-            .as_array()
-            .map(|rules| {
-                rules
-                    .iter()
-                    .filter_map(Rule::of)
-                    .filter(Rule::holds_back)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let held = kuvo_store::session_rules::brought(&at.data);
         let permissions = self.approvals.rules(approval, &current, &held);
         let kuvo = &at.data["metadata"]["kuvo"];
         if json!(permissions) == at.data["permissions"]
@@ -356,9 +347,7 @@ impl ApprovalService {
             let mut sessions = service.sessions.clone();
             let mut last: Option<String> = None;
             let mut settings_made: Option<String> = None;
-            let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-            files.set_files(vec![service.approvals.home.join(kuvo_store::settings::FILE)]);
-            let mut chosen = kuvo_store::settings_store::changes(&[kuvo_store::settings_store::APPROVAL]);
+            let mut chosen = kuvo_store::settings_store::changes(&service.approvals.home, &[kuvo_store::settings_store::SETTINGS, kuvo_store::settings_store::APPROVAL]);
             loop {
                 let mut retry = false;
                 // Adopt after a short, one-shot grace once an engine or settings event arrives.
@@ -373,13 +362,15 @@ impl ApprovalService {
                 };
                 if let Some(started) = started {
                     let now = format!("{} {started}", service.approvals.full_access_allowed());
-                    let settings = json!(service.approvals.permissions_here()).to_string();
+                    let here = service.approvals.permissions_here();
+                    let settings = json!(here).to_string();
                     let changed =
                         last.as_ref() != Some(&now) || settings_made.as_ref() != Some(&settings);
                     if let Some(engine) = service.engine.bot_engine() {
                         if changed
                             && service
-                                .reapply(&engine, settings_made.as_ref() != Some(&settings))
+                                // (While yours can't be read, each goes on with those it has.)
+                                .reapply(&engine, here.is_some() && settings_made.as_ref() != Some(&settings))
                                 .await
                         {
                             last = Some(now);
@@ -396,7 +387,6 @@ impl ApprovalService {
                 tokio::select! {
                     changed = states.changed() => if changed.is_err() { return },
                     changed = sessions.changed_beyond_moments() => if !changed { return },
-                    _ = files.changed() => {},
                     _ = chosen.changed() => {},
                     _ = timer_fires::sleep(Timer::ApprovalRetry, RETRY), if retry => {},
                 }

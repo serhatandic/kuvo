@@ -27,7 +27,7 @@ async function working(t, then = [
   claude.codexHeard = () => fs.readFileSync(path.join(claude.env.HOME, "codex-heard.jsonl"), "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line));
   const folder = path.join(claude.home, "..", "work");
   fs.mkdirSync(folder, { recursive: true });
-  claude.seed(lead, { directory: folder });
+  claude.seed(lead, { directory: fs.realpathSync(folder) });
   claude.script(task, [
     ...streams("$UUID", [{ type: "text", text: "Making part one." }, { type: "tool_use", id: "toolu_one", name: "Bash", input: { command: "make one" } }], usage(40)),
     ...then,

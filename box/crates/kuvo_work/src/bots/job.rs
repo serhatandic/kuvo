@@ -8,7 +8,6 @@ use serde_json::{Map, Value, json};
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::here::{BotHere, change_description, plain_name};
-use crate::wakes::folder::moving;
 
 const JOB_FILE: &str = "job.json";
 
@@ -80,6 +79,20 @@ pub fn project_job(folder: &Path, job: &Job) -> io::Result<()> {
     }
     let value = json!({ "line": job.line, "details": job.details, "updated": stamp() });
     kuvo_store::files::write_atomic_through(&file, &serde_json::to_vec_pretty(&value)?, folder)
+}
+
+/// On startup the caller holds the bot's claim. A completed projection and
+/// matching copy need no repair. A pending job still needs its barriers,
+/// even if the last attempt made the new bytes visible.
+pub(super) fn repair_job(here: &BotHere) -> io::Result<()> {
+    let Some(job) = here.described.get("offlineJob") else { return Ok(()) };
+    if here.described.get("jobPending") != Some(&Value::Bool(true))
+        && here.described.get("jobProjected") == Some(job)
+        && read_job(&here.folder)? == Some(checked(job, true)?)
+    {
+        return Ok(());
+    }
+    project_saved_job(&here.folder).map(drop)
 }
 
 /// Reconcile the projection from a fresh description under its writer lock.
@@ -221,7 +234,7 @@ pub(super) fn settle_job(here: &BotHere) -> io::Result<()> {
 pub fn job_of(here: &BotHere, save: bool) -> Job {
     match job_checked(here) {
         Ok(job) => {
-            if save && !moving(&here.folder) && !here.described.contains_key("offlineJob")
+            if save && !here.moving() && !here.described.contains_key("offlineJob")
                 && !here.folder.join(JOB_FILE).exists()
             {
                 // COMPAT(2027-03-11): Listing may discover a legacy job while the mover or
@@ -231,7 +244,7 @@ pub fn job_of(here: &BotHere, save: bool) -> Job {
                     let claims = home.join("run/bots-deleting");
                     if let Ok(_claim) = kuvo_store::locks::OwnedLock::acquire(
                         &claims.join(format!("{}.lock", here.id)), std::time::Duration::ZERO,
-                    ) && !moving(&here.folder)
+                    ) && !here.moving()
                         && matches!(claims.join(format!("{}.json", here.id)).try_exists(), Ok(false))
                         && let Err(error) = migrate_job(here, &job)
                     {

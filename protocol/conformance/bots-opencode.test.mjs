@@ -146,7 +146,7 @@ for (const [where, mac, told] of [
       const heard = await until(() => model.requests.slice(beforeBot).find(asked => asked.tools?.length), "The bot's turn never reached the model.", 90000, 250);
       // (Where in the request it's said is each one's own: the system prompt, or a reminder.)
       const system = JSON.stringify(heard.messages).replaceAll("\\u2019", "'").replaceAll("’", "'");
-      assert.ok(system.includes(`You are ${fixtureAgent.title}, one of the user's bots in Kuvo Code`), system.slice(0, 1500));
+      assert.ok(system.includes(`You are ${fixtureAgent.title}, one of the user's bots in Kuvo`), system.slice(0, 1500));
       assert.ok(system.includes(told), `It wasn't told "${told}": ${system.slice(0, 1500)}`);
     });
   });

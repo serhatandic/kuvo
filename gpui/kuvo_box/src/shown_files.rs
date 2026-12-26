@@ -170,7 +170,7 @@ struct InfoReply {
 }
 
 /// Maximum number of bytes a box will return from `kuvo/file`.
-pub const FILE_MOST: usize = 25 * 1024 * 1024;
+pub const FILE_MOST: usize = 50 * 1024 * 1024;
 
 impl BoxClient {
     /// A file on this box's computer, by its `file://` address: its bytes, at most `max`, and MIME

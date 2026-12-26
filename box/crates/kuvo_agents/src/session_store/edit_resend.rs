@@ -1,8 +1,8 @@
 //! Edit-and-resend uses the durable inbox as its delivery boundary. Before it
 //! accepts the new input, a rollback record covers both the repository and the
 //! removed transcript. No native turn is started while that record exists.
-use super::snapshot_notes::{FILES_GONE, Going, Marks, NOT_EDITABLE, REVERT, notes, written_by_you};
-use super::{SessionStore, TRANSCRIPT, line::Line, open_transcript, read_agent, write_messages};
+use super::snapshot_notes::{FILES_GONE, Going, Marks, NOT_EDITABLE, REVERT, notes, say_left, written_by_you};
+use super::{Rewinding, SessionStore, TRANSCRIPT, line::Line, open_transcript, read_agent, write_messages};
 use crate::{inbox::Input, session_runs::EditNameLookup};
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
@@ -108,7 +108,9 @@ impl SessionStore {
             .is_some_and(|folder| pending(&folder))
     }
 
-    pub(crate) async fn recover_edit(&self, id: &str) -> io::Result<()> {
+    /// (Only on the conversation's own line: an edit under way has the same record as one cut short.)
+    pub(crate) async fn recover_edit(&self, line: &Rewinding) -> io::Result<()> {
+        let id = line.session();
         let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
         let Some(bytes) = tokio::fs::read(folder.join(JOURNAL))
             .await
@@ -217,7 +219,22 @@ impl SessionStore {
         roster: Option<std::sync::Arc<crate::roster::Roster>>,
         names: Option<&EditNameLookup>,
     ) -> io::Result<Input> {
-        self.recover_edit(id).await?;
+        let line = self.rewinding(id).await;
+        let edited = self.edit_and_resend(&line, message, input, roster, names).await;
+        self.settle_own(&line, false).await;
+        edited
+    }
+
+    async fn edit_and_resend(
+        &self,
+        line: &Rewinding,
+        message: &str,
+        input: Input,
+        roster: Option<std::sync::Arc<crate::roster::Roster>>,
+        names: Option<&EditNameLookup>,
+    ) -> io::Result<Input> {
+        let id = line.session();
+        self.recover_edit(line).await?;
         let receipt = json!({"messageID":message,"input":input});
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
@@ -233,7 +250,7 @@ impl SessionStore {
         }
         let _pin = self.snapshots.pin(&directory).await?;
         // The files go back too where they're kept (a Git repository); elsewhere they stay.
-        let mut left = Value::Null;
+        let mut stay = Vec::new();
         let restoring = match self.edit_candidates(id, message, false).await? {
             Some(Going::Words(editable)) if editable.contains(message) => None,
             Some(Going::Words(_)) => {
@@ -252,9 +269,7 @@ impl SessionStore {
                     return Err(io::Error::new(ErrorKind::InvalidInput, FILES_GONE));
                 }
                 let paths: Vec<String> = serde_json::from_value(status["paths"].clone())?;
-                if !status["left"].is_null() {
-                    left = json!({"id": input.id, "left": status["left"], "warning": status["warning"]});
-                }
+                stay = serde_json::from_value(status["left"].clone()).unwrap_or_default();
                 let marks = notes(&self.snapshot_agent(id).await?);
                 let mark = marks.get(message).ok_or(ErrorKind::NotFound)?;
                 let before = mark.before.clone().ok_or(ErrorKind::NotFound)?;
@@ -266,6 +281,10 @@ impl SessionStore {
             }
             None => return Err(io::Error::new(ErrorKind::InvalidInput, FILES_GONE)),
         };
+        let own = self.take_back_own(line, message).await?;
+        let mut left = json!({});
+        say_left(&mut left, &stay, &own);
+        if left["warning"].is_null() { left = Value::Null } else { left["id"] = json!(input.id) }
         let cut = message.to_owned();
         let backup_tree = restoring.as_ref().map(|back| back.now.clone());
         let backup_paths = restoring.as_ref().map(|back| back.paths.clone()).unwrap_or_default();
@@ -331,6 +350,7 @@ impl SessionStore {
                 super::whose_files::ends_at(&mut marks, &cut);
                 marks.retain(|id, _| !removed.contains(id));
                 agent.insert("snapshots".into(), json!(marks));
+                super::own_changes::forget_removed(&mut agent, &cut, &removed.iter().map(String::as_str).collect());
                 for key in super::LEGACY { agent.remove(key); }
                 // What you had waiting after the edited message leaves too. Another agent's
                 // letter, a wake-up or a note of the box's waiting there didn't follow it: it
@@ -362,7 +382,7 @@ impl SessionStore {
             // A failed final barrier has an ambiguous outcome. Recovery
             // either restores the old state or seals the settled marker;
             // only a matching *durable* inbox receipt permits success.
-            self.recover_edit(id).await?;
+            self.recover_edit(line).await?;
             let agent = self.snapshot_agent(id).await?;
             if agent.get("editResendReceipt") != Some(&expected_receipt) {
                 return Err(error);

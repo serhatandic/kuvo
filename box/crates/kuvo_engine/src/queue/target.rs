@@ -68,6 +68,11 @@ impl Target<'_> {
             .map_err(api::Error::Invalid)
     }
 
+    /// Whether its agent reads a steer at its next step (where it can't be told, as most do).
+    pub(crate) async fn takes_steers(self, session: &str) -> bool {
+        self.0.takes_steers(session).await.unwrap_or(true)
+    }
+
     /// Whether the conversation's transcript has message `id`.
     pub(crate) async fn has_message(self, _engine: &Engine, session: &str, id: &str) -> Result<bool, api::Error> {
         self.0.has_message(session, id).await.map_err(answered)

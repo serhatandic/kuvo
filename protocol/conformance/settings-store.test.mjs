@@ -6,12 +6,13 @@ import path from "node:path";
 import { test } from "node:test";
 import { bench } from "./bench.mjs";
 import { write } from "./adapter.mjs";
-import { chosen } from "./settings-store.mjs";
+import { chosen, settingsOf } from "./settings-store.mjs";
 
 const files = {
   "box/approval.json": { fullAccess: true, last: "acceptEdits", since: 10 },
   "box/work.json": { keepsAwake: false },
   "box/agents-update-themselves.json": true,
+  "browser/settings.json": { searchEngine: "kagi" },
 };
 
 test("settings the bridge kept survive a stop at any point", { timeout: 120000 }, async t => {
@@ -41,6 +42,7 @@ test("settings the bridge kept survive a stop at any point", { timeout: 120000 }
   await running(ask => confirmed(ask, true));
   assert.equal(chosen(box.home, "work").keepsAwake, false);
   assert.equal(chosen(box.home, "agent-updates").themselves, true);
+  assert.deepEqual(chosen(box.home, "browser"), { searchEngine: "kagi" });
   assert.deepEqual(asThey(), before);
 
   // Then each save is whole, or not there.

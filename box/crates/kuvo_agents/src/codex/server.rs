@@ -53,6 +53,8 @@ pub(super) struct Server {
     pub(super) resume_from: Option<u64>,
     pub(super) settled_questions: super::replay_questions::SettledQuestions,
     skill_roots: Mutex<SkillRoots>,
+    /// What has a thread trust Kuvo's hook in it (`weigh`), once asked for. None where it has none.
+    weighs: tokio::sync::OnceCell<Option<Value>>,
     // Set before releasing the slot so a pending user cannot take up this server again.
     stopping: AtomicBool,
     /// Who it's signed in as: it reads its sign-in as it starts, and keeps it.
@@ -100,6 +102,18 @@ impl Server {
             Err(error) => return Err(error.into()),
         }
         Ok(())
+    }
+
+    /// What has a thread's steps weighed by the box before they're taken, where its Codex can.
+    pub(super) async fn weighs(&self, folder: &std::path::Path) -> io::Result<Option<Value>> {
+        self.weighs.get_or_try_init(|| async {
+            match self.rpc.request("hooks/list", Some(json!({"cwds": [folder]})), Some(INITIALIZE)).await {
+                Ok(listed) => Ok(super::weigh::trust(&listed)),
+                // (One from before hooks.)
+                Err(crate::rpc::Failure::Refused(_)) => Ok(None),
+                Err(error) => Err(io::Error::from(error)),
+            }
+        }).await.cloned()
     }
 
     pub(super) fn child_of(&self, child: &str, parent: &str) {
@@ -463,10 +477,11 @@ impl Shared {
     ) -> io::Result<Arc<Server>> {
         let mut halted = self.shutdowns.subscribe();
         let program = self.program.clone();
-        let (mut launch, _staged) = {
+        let (mut launch, _staged, version) = {
             let compaction = compaction.to_owned();
             tokio::task::spawn_blocking(move || program.launch(&compaction)).await??
         };
+        self.program.with_hook(&mut launch, version).await;
         // Keep the evidence with the holder, not the resident. A later resident
         // must never assume the running process re-read auth.json during handover.
         launch.meta.insert(
@@ -493,7 +508,7 @@ impl Shared {
         let initialize = server.rpc.request(
             "initialize",
             Some(json!({
-                "clientInfo": {"name":"kuvo-code","title":"Kuvo Code","version":"1"},
+                "clientInfo": {"name":"kuvo-code","title":"Kuvo","version":"1"},
                 "capabilities": {"experimentalApi":true,"optOutNotificationMethods":["turn/diff/updated"]},
             })),
             Some(INITIALIZE),
@@ -537,8 +552,8 @@ impl Shared {
 
     /// An app-server an earlier resident left held, this resident's own again as it is
     /// (initialized already: Codex refuses a second time). One running an older staged version
-    /// (or beside an active one) is adopted as retired so its turns finish while new turns use
-    /// the current version.
+    /// or with different launch settings keeps only its existing work. A new conversation must
+    /// get today's permission hook even while an old one is waiting for an answer.
     pub async fn adopt(
         self: &Arc<Self>,
         controller: Controller,
@@ -596,7 +611,7 @@ impl Shared {
                 .await;
         }
         // COMPAT(2027-03-11): Check whether a predecessor Codex holder may be reused. Goes once no supported old holder can remain or be resumed.
-        let outdated = legacy_holder
+        let outdated = settings_changed || legacy_holder
             || crate::program_updates::store::is_outdated_executable(
                 self.program.home.root(),
                 "codex",
@@ -608,15 +623,18 @@ impl Shared {
             .as_ref()
             .is_some_and(|running| !running.closed());
         if outdated || has_active {
+            if settings_changed {
+                eprintln!("Retiring Codex app-server: launch settings changed");
+            }
             slot.retired.push(server.clone());
         } else {
             slot.server = Some(server.clone());
             slot.release_at = None;
-            if settings_changed {
-                mark(&mut slot, server.id, "launch settings");
-            }
         }
         drop(slot);
+        if settings_changed && !has_active {
+            self.account.forget_models();
+        }
         if !outdated {
             self.refresh_catalog(server.clone());
         }
@@ -705,6 +723,7 @@ impl Shared {
             rpc,
             resume_from,
             settled_questions,
+            weighs: tokio::sync::OnceCell::new(),
             skill_roots: Mutex::new(SkillRoots {
                 current: current_roots,
                 kept: kept_skills,
@@ -851,7 +870,7 @@ impl Shared {
             } => {
                 // A tool of the app's: it gives Codex none.
                 if method == "item/tool/call" {
-                    let answer = json!({"success":false,"contentItems":[{"type":"inputText","text":"Kuvo Code has no such tool."}]});
+                    let answer = json!({"success":false,"contentItems":[{"type":"inputText","text":"Kuvo has no such tool."}]});
                     return server.rpc.answer(Asked { id, sequence }, Ok(answer)).await;
                 }
                 let thread = params["threadId"]

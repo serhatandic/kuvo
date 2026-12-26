@@ -39,6 +39,8 @@ const ALLOWED: &[(&str, &str, &str)] = &[
     ("kuvo_ui/src/icon.rs", "appearance == crate::theme::Appearance::Dark", "the Kuvo mark is a picture, black or white for the theme's appearance"),
     ("kuvo/src/yours/mod.rs", "kuvo_ui::Appearance::Light => Theme::Light", "your light or dark pick, kept as a setting: no colour"),
     ("kuvo/src/yours/mod.rs", "kuvo_ui::Appearance::Dark => Theme::Dark", "your light or dark pick, kept as a setting: no colour"),
+    ("kuvo/src/yours/mod.rs", "kuvo_ui::Appearance::Light => \"lightTheme\"", "the name the light theme's pick is kept under: no colour"),
+    ("kuvo/src/yours/mod.rs", "kuvo_ui::Appearance::Dark => \"darkTheme\"", "the name the dark theme's pick is kept under: no colour"),
 ];
 
 /// Where a pattern is found in a line, if it is: a pattern that's the end of a longer name

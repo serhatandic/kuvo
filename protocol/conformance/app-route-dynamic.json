@@ -48,6 +48,7 @@
   "follow.rs:follow_sessions GET route": "kuvo/setup/sessions/list/events kuvo/sessions/list/events",
   "follow.rs:follow_sessions GET route.clone()": "kuvo/setup/sessions/list/events kuvo/sessions/list/events",
   "follow.rs:earlier_page GET &location.message_route(session, messages::earlier_route(place, session, cursor, READ))": "api/session/:id/message kuvo/agents/api/session/:id/message kuvo/peer-session/:computer/:session/messages",
+  "stretch.rs:page GET &self.location.message_route(&self.session, self.place.session_route(&self.session, &format!(\"/message?{rest}\")))": "api/session/:id/message kuvo/agents/api/session/:id/message kuvo/peer-session/:computer/:session/messages",
   "follow.rs:runtime_run GET &format!(\"{}api/session/active\", place.prefix())": "api/session/active kuvo/agents/api/session/active",
   "follow.rs:follow_conversation GET location.read_route(&session, place.events_route(), \"events\")": "api/event kuvo/agents/api/event kuvo/peer-session/:computer/:session/events",
   "follow.rs:follow_lines GET events": "-",

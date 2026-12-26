@@ -41,7 +41,7 @@
         { "given": { "wake": { "session": "ses_ben", "in": 7200, "note": "Morning digest", "letters": "AbC123" } } },
         {
           "send": "GET kuvo/bots",
-          "why": "A machine keeps a deleted bot's folder in Kuvo Code's trash folder, and names itself; a Mac's goes on to the Trash where its app answers to take it there. Neither box here has a link of its own, so neither says what it holds, nor the bots elsewhere (a client keeps what it last heard).",
+          "why": "A machine keeps a deleted bot's folder in Kuvo's trash folder, and names itself; a Mac's goes on to the Trash where its app answers to take it there. Neither box here has a link of its own, so neither says what it holds, nor the bots elsewhere (a client keeps what it last heard).",
           "expect": { "status": 200, "json": {
             "bots": [
               { "id": "bot_ada", "deletes": [
@@ -94,7 +94,7 @@
       "steps": [
         { "send": "POST kuvo/bots", "body": { "name": "Fern", "template": "nope" }, "headers": { "x-kuvo-from": "app" }, "expect": { "status": 400, "json": { "message": "There’s no template “nope”." } } },
         { "send": "POST kuvo/bots", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Fern", "personality": "preset.nope" }, "expect": { "status": 400, "json": { "message": "There’s no personality “preset.nope”." } } },
-        { "send": "POST kuvo/bots", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Fern", "project": "/nowhere/at/all" }, "expect": { "status": 400, "json": { "message": "That project isn’t in Kuvo Code." } } },
+        { "send": "POST kuvo/bots", "headers": { "x-kuvo-from": "app" }, "body": { "name": "Fern", "project": "/nowhere/at/all" }, "expect": { "status": 400, "json": { "message": "That project isn’t in Kuvo." } } },
         { "send": "GET kuvo/bots", "expect": { "status": 200, "json": { "bots": [] } } }
       ]
     },

@@ -11,12 +11,27 @@ use kuvo_peers::setup_lists::Reader;
 use kuvo_setup::{QueueNumberLease, QueueSetup, SetupHandle};
 use kuvo_store::{format::Fields, work_queue::state};
 use serde_json::{Value, json};
-use std::{io, sync::Arc};
+use std::{collections::HashSet, io, sync::Arc};
 
 const MAX: u64 = 999_999;
 const BLOCK: u64 = 50;
 const LOW: u64 = 15;
 const MOST_RANGES: usize = 400;
+
+/// The numbers the list's items have. A main can hold some of them in reserve still: it was put back to
+/// an earlier day, or began with an empty list, and got the items given numbers since from another
+/// computer's copy. Those aren't given out again.
+pub(super) struct Held(HashSet<u64>);
+
+impl Held {
+    pub fn by(items: &[Arc<store::Item>]) -> Self {
+        Self(items.iter().filter_map(|item| item.number).map(|number| number as u64).collect())
+    }
+
+    fn highest(&self) -> u64 {
+        self.0.iter().copied().max().unwrap_or(0)
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Numbers {
@@ -37,12 +52,12 @@ impl Numbers {
         }
     }
 
-    pub async fn allocate(&self, count: usize, local_max: u64, now: i64) -> Result<Vec<u64>, Error> {
+    pub async fn allocate(&self, count: usize, held: Held, now: i64) -> Result<Vec<u64>, Error> {
         let mut turn = self.turn().await?;
-        tokio::task::spawn_blocking(move || turn.allocate(count, local_max, now)).await.map_err(io::Error::other)?
+        tokio::task::spawn_blocking(move || turn.allocate(count, &held, now)).await.map_err(io::Error::other)?
     }
 
-    pub async fn answer_own(&self, local_max: u64, now: i64) -> Result<Option<Grant>, Error> {
+    pub async fn answer_own(&self, held: Held, now: i64) -> Result<Option<Grant>, Error> {
         let Some(setup) = self.setup.queue_setup().filter(|setup| setup.main_here) else {
             return Ok(None);
         };
@@ -53,7 +68,7 @@ impl Numbers {
             return Ok(None);
         }
         let mut turn = self.turn().await?;
-        tokio::task::spawn_blocking(move || turn.change(local_max, |ledger, scope| {
+        tokio::task::spawn_blocking(move || turn.change(&held, |ledger, scope| {
             let Some(mut ask) = ledger
                 .fields
                 .get("asking")
@@ -107,8 +122,8 @@ pub(super) struct Turn {
 }
 
 impl Turn {
-    pub fn allocate(&mut self, count: usize, local_max: u64, now: i64) -> Result<Vec<u64>, Error> {
-        self.allocate_with_used(count, Vec::new(), local_max, now)
+    pub fn allocate(&mut self, count: usize, held: &Held, now: i64) -> Result<Vec<u64>, Error> {
+        self.allocate_with_used(count, Vec::new(), held, now)
     }
 
     /// Records existing claims and assigns the remaining items in one ledger write.
@@ -116,17 +131,17 @@ impl Turn {
         &mut self,
         count: usize,
         used: Vec<u64>,
-        local_max: u64,
+        held: &Held,
         now: i64,
     ) -> Result<Vec<u64>, Error> {
         if count == 0 && used.is_empty() {
             return Ok(Vec::new());
         }
-        self.change(local_max, |ledger, scope| {
+        self.change(held, |ledger, scope| {
             let allocated = if count == 0 {
                 Vec::new()
             } else {
-                ledger.allocate(scope, count, now)?
+                ledger.allocate(scope, count, held, now)?
             };
             ledger.note_used(used);
             Ok(allocated)
@@ -135,7 +150,7 @@ impl Turn {
 
     fn change<T>(
         &mut self,
-        local_max: u64,
+        held: &Held,
         change: impl FnOnce(&mut Ledger, &Scope) -> io::Result<T>,
     ) -> Result<T, Error> {
         // (The queue's turn can come a while after this one: numbers are only given out by the
@@ -145,7 +160,7 @@ impl Turn {
             return Err(Error::Busy);
         }
         let fields = self.store.fields(state::NUMBERS)?;
-        let mut ledger = Ledger::read(fields.clone(), local_max);
+        let mut ledger = Ledger::read(fields.clone(), held.highest());
         let result = change(&mut ledger, &self.scope)?;
         if ledger.fields != fields {
             self.store.put_state(state::NUMBERS, &ledger.fields)?;
@@ -185,7 +200,7 @@ impl Ledger {
         }
     }
 
-    fn allocate(&mut self, scope: &Scope, count: usize, now: i64) -> io::Result<Vec<u64>> {
+    fn allocate(&mut self, scope: &Scope, count: usize, held: &Held, now: i64) -> io::Result<Vec<u64>> {
         let setup = scope.setup.as_ref();
         if setup.is_some_and(|setup| setup.merging) {
             return Ok(Vec::new());
@@ -209,7 +224,7 @@ impl Ledger {
         let before = self.leases.clone();
         let mut allocated = Vec::new();
         let mut used = Vec::new();
-        for _ in 0..count {
+        while allocated.len() < count {
             if self.leases.is_empty() && main {
                 let ceiling = self.ceiling(setup, scope.lease.as_ref());
                 if let Some(ceiling) = ceiling {
@@ -230,8 +245,10 @@ impl Ledger {
             } else {
                 range[0] += 1;
             }
-            allocated.push(number);
             used.push(number);
+            if !held.0.contains(&number) {
+                allocated.push(number);
+            }
         }
         if self.leases != before {
             self.fields.insert("leases".into(), json!(self.leases));
@@ -468,4 +485,34 @@ fn intersect(left: &[[u64; 2]], right: &[[u64; 2]]) -> Vec<[u64; 2]> {
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn numbered(numbers: impl IntoIterator<Item = u64>) -> Held {
+        Held::by(&numbers.into_iter().map(|number| {
+            let item = json!({"id":format!("wqi_{number:020}"),"title":"Made up","status":"todo","number":number});
+            Arc::new(store::Item::read("usr_you", &item).expect("an item"))
+        }).collect::<Vec<_>>())
+    }
+
+    /// The main began with an empty list or was put back to an earlier day: it holds numbers in reserve
+    /// that items have which came to it since.
+    #[test]
+    fn a_number_in_reserve_that_an_item_has_is_not_given_out() {
+        let scope = Scope { setup: None, lease: None, independent: true };
+        let give = |fields: Value, count: usize, held: Held| {
+            let mut ledger = Ledger::read(fields.as_object().expect("fields").clone(), held.highest());
+            let given = ledger.allocate(&scope, count, &held, 0).unwrap();
+            (given, ledger.leases)
+        };
+        let reserve = json!({"next":51,"leases":[[2,50]],"used":[[1,1]]});
+        assert_eq!(give(reserve.clone(), 2, numbered(1..=40)), (vec![41, 42], vec![[43, 50]]));
+        // One made elsewhere with a number far on takes nothing else out of it.
+        assert_eq!(give(reserve.clone(), 2, numbered([1, 3, 700])), (vec![2, 4], vec![[5, 50]]));
+        // More came than it holds in reserve: the next blocks are gone through as well.
+        assert_eq!(give(reserve, 1, numbered(1..=160)), (vec![161], vec![[162, 200]]));
+    }
 }

@@ -2,7 +2,7 @@
 """Generates mac/AppIcon.icon, the app icon in Icon Composer's format, from its artwork.
 
 The icon is two pictures, mac/AppIcon.icon/Assets/artwork-light.png and artwork-dark.png at
-1024 x 1024: Kuvo Code's bots peeking out from behind a big coral one, on a light tile and on a
+1024 x 1024: Kuvo's bots peeking out from behind a big coral one, on a light tile and on a
 dark one. The Mac shows the one that matches its appearance. Xcode compiles the file with the app.
 
 `--light <image> --dark <image>` takes in new artwork: pictures of the icon, ideally its tile

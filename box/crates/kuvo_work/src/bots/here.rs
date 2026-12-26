@@ -185,7 +185,11 @@ impl BotHere {
 
     /// On its way to another computer: nothing reaches it or changes here until it's there.
     pub fn moving(&self) -> bool {
-        crate::wakes::folder::moving(&self.folder)
+        // (Where the wake-ups can't be read, as the move itself has it: the bot isn't held up by them.)
+        self.folder.ancestors().nth(2).is_some_and(|home| {
+            kuvo_store::wakes::moving(home, &self.id)
+                .unwrap_or_else(|_| kuvo_peers::moves::bot_moving_here(&home.join("run"), &self.id).is_some())
+        })
     }
 }
 
@@ -266,4 +270,28 @@ pub fn plain_name(text: &str) -> String {
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+    use kuvo_store::wakes::{Database, Place, from_files};
+
+    /// Wake-ups that can't be read say nothing of a bot moving: it goes on.
+    #[test]
+    fn a_bot_moves_only_where_that_is_known() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("bots/bot_ada");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("session"), "ses_ada").unwrap();
+        fs::write(folder.join("bot.json"), r#"{"kuvo":1,"id":"bot_ada","name":"Ada"}"#).unwrap();
+        let here = BotHere::read(&home.path().join("bots"), "bot_ada").unwrap();
+        assert!(kuvo_store::wakes::moving(home.path(), "bot_ada").is_err() && !here.moving());
+        let _taken = from_files::take_in(home.path(), 0).unwrap();
+        let place = Place { id: "bot_ada".into(), hold: Some("moving:mov_abc".into()), ..Place::default() };
+        Database::of(home.path()).write(|tables| tables.put_place(&place)).unwrap();
+        assert!(here.moving());
+    }
 }

@@ -729,7 +729,12 @@ impl Stalls {
     pub fn start(&self) -> tokio::task::JoinHandle<()> {
         let stalls = self.clone();
         tokio::spawn(async move {
-            stalls.write(Some("{}\n".to_owned()));
+            let path = &stalls.inner.path;
+            if !path.symlink_metadata().is_ok_and(|m| m.is_file() && m.len() == 3)
+                || std::fs::read(path).as_deref().ok() != Some(b"{}\n")
+            {
+                stalls.write(Some("{}\n".to_owned()));
+            }
             stalls.tracker().written = Some("{}\n".to_owned());
             let mut running = stalls
                 .inner
@@ -811,7 +816,8 @@ impl Stalls {
         if let Some(parent) = self.inner.path.parent() {
             let _ = kuvo_store::files::create_private_dirs(parent);
         }
-        let _ = kuvo_store::files::write_atomic(&self.inner.path, text.as_bytes());
+        // Every resident starts with an empty view and samples its own processes.
+        let _ = kuvo_store::files::write_atomic_unflushed(&self.inner.path, text.as_bytes());
     }
 
     /// Called for each agent event (in tests and by the resident's follower).
@@ -1243,7 +1249,7 @@ impl Stalls {
         if let Some(id) = &notice.stall.command_id {
             extra.insert("commandId".into(), json!(id));
         }
-        self.inner.notices.tell(Notice {
+        let notice = Notice {
             title: match (reason, notice.stall.after_stop) {
                 (StallReason::NoOutput, false) if !notice.stall.unstarted => format!("{title} has a quiet command"),
                 _ => format!("{title} is stuck"),
@@ -1253,7 +1259,8 @@ impl Stalls {
             category: "blocked".to_owned(),
             thread: Some(notice.session.clone()),
             data: extra,
-        })
+        };
+        self.inner.notices.apart(|notices| notices.tell(notice)).await == Some(true)
     }
 
     /// Stops only the stuck command of `session` (its process tree), not the session, and tells

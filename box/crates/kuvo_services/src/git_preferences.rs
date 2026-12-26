@@ -1,9 +1,6 @@
 //! COMPAT(2027-03-11): Compatibility with Git preferences held by pre-0.8 Macs and boxes.
 //! Goes once no supported upgrade, repair or rollback can reach this older installation.
-use crate::config::{
-    ConfigPaths, SettingChange, SettingsChanged, SettingsRead, UNOWNED_SETTINGS,
-    write_settings_file,
-};
+use crate::config::{ConfigPaths, SettingChange, SettingsChanged, UNOWNED_SETTINGS};
 use http::StatusCode;
 use kuvo_protocol::routes::post_kuvo_git_settings_move;
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
@@ -35,15 +32,6 @@ fn read(path: &Path) -> Result<Map<String, Value>, Refusal> {
 fn save(path: &Path, fields: Map<String, Value>) -> Result<(), Refusal> {
     files::write_secret(path, FORMAT.encode(fields).to_string().as_bytes()).map_err(failed)
 }
-fn settings(paths: &ConfigPaths) -> Result<Map<String, Value>, Refusal> {
-    match paths.read_settings() {
-        SettingsRead::Ok(settings) => Ok(settings),
-        SettingsRead::Problem(problem) => Err(Refusal::new(
-            StatusCode::CONFLICT,
-            format!("The engine's settings file can't be changed from here: {problem}"),
-        )),
-    }
-}
 fn change(key: &str, value: Value) -> SettingChange {
     SettingChange {
         path: vec![key.to_owned()],
@@ -51,13 +39,16 @@ fn change(key: &str, value: Value) -> SettingChange {
         was: None,
     }
 }
-fn write(
-    paths: &ConfigPaths,
-    current: &Map<String, Value>,
-    changes: &[SettingChange],
-) -> Result<(), Refusal> {
-    match write_settings_file(current, changes, &paths.config_file, &paths.keys_named) {
-        SettingsChanged::Ok(_) => Ok(()),
+/// Sets each of `changes` that nothing was chosen for yet, and says whether there was one.
+fn fill(paths: &ConfigPaths, mut changes: Vec<SettingChange>) -> Result<bool, Refusal> {
+    let mut any = false;
+    let changed = paths.change_with(|current| {
+        changes.retain(|change| !current.contains_key(&change.path[0]));
+        any = !changes.is_empty();
+        Ok(changes)
+    });
+    match changed {
+        SettingsChanged::Ok(_) => Ok(any),
         SettingsChanged::Err {
             status,
             message,
@@ -70,10 +61,7 @@ fn take(paths: &ConfigPaths, path: &Path) -> Result<(), Refusal> {
     let Some(prefix) = kept.remove("branchPrefix") else {
         return Ok(());
     };
-    let current = settings(paths)?;
-    if prefix.is_string() && !current.contains_key("branch_prefix") {
-        write(paths, &current, &[change("branch_prefix", prefix)])?;
-    }
+    fill(paths, prefix.is_string().then(|| change("branch_prefix", prefix)).into_iter().collect())?;
     save(path, kept)
 }
 pub fn keep_old_branch_prefix(paths: &ConfigPaths) {
@@ -116,24 +104,18 @@ fn move_given(paths: &ConfigPaths, given: Value) -> Result<bool, Refusal> {
         return Err(Refusal::new(StatusCode::CONFLICT, UNOWNED_SETTINGS));
     }
     let _guard = OwnedLock::acquire(&paths.lock_file, Duration::from_secs(15)).map_err(failed)?;
-    let current = settings(paths)?;
     let path = paths.home.join("box/git.json");
     let mut kept = read(&path)?;
     let moved = kept.get("moved") == Some(&Value::Bool(true));
     let real = !offered.is_empty();
-    let changes: Vec<_> = offered
-        .into_iter()
-        .filter(|change| !moved && !current.contains_key(&change.path[0]))
-        .collect();
-    if !changes.is_empty() {
-        write(paths, &current, &changes)?;
-    }
+    let mut any = false;
     if !moved && real {
+        any = fill(paths, offered)?;
         kept.insert("moved".into(), json!(true));
         save(&path, kept)?;
     }
     take(paths, &path)?;
-    Ok(!changes.is_empty())
+    Ok(any)
 }
 pub(crate) fn register(routes: &mut Registry, paths: ConfigPaths) {
     keep_old_branch_prefix(&paths);

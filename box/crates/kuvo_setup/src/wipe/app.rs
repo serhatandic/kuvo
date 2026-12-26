@@ -20,13 +20,13 @@ use tokio::time::{self, Instant};
 
 use super::member::{Completion, MemberWipe, Report};
 use super::{
-    AppWipeKeychain, AppWipeKind, Files, Home, Journal, LINK, Layout, LocalWipe, OwnedLock, Phase,
+    AppWipeKeychain, AppWipeKind, Files, Home, Journal, Layout, LocalWipe, OwnedLock, Phase,
     UNSUPPORTED, app_boundary, erase_approved, identity, layout, parent, private, read_journal,
     uninstall, validate_disk,
 };
 use crate::model::Link;
 
-const FAILED: &str = "Kuvo Code’s app-owned background work could not be stopped.";
+const FAILED: &str = "Kuvo couldn’t stop its background work.";
 const STOP_WITHIN: Duration = Duration::from_secs(20);
 const ROOT_SETTINGS: &[&str] = &[
     "KUVO_BOTS",
@@ -128,7 +128,7 @@ impl Target {
     ) -> io::Result<super::InstallerWipe> {
         use super::{InstallerWipe, ReinstallReceipt, pending_hint};
         let kept = self.box_files();
-        if kept.read::<Value>(LINK).ok().flatten().is_some_and(|link| {
+        if kept.link::<Value>().ok().flatten().is_some_and(|link| {
             link["setup"]["role"] == "member"
                 && link["setup"]["id"].is_string()
                 && link["setup"]["id"] == link["removalSource"]["setup"]
@@ -380,7 +380,7 @@ impl Target {
         {
             if Instant::now() >= deadline {
                 return Err(io::Error::other(
-                    "Kuvo Code is still running. Stop it before wiping this computer.",
+                    "Kuvo is still running. Stop it before wiping this computer.",
                 ));
             }
             time::sleep(Duration::from_millis(100)).await;
@@ -469,7 +469,7 @@ fn resolved_data(path: &Path) -> io::Result<PathBuf> {
 fn verify_approval(kept: &Files, kind: AppWipeKind, journal: &Journal) -> io::Result<Link> {
     validate_disk(kept).map_err(io::Error::other)?;
     let link = kept
-        .read::<Link>(LINK)
+        .link::<Link>()
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("The wipe has no accepted removal."))?;
     // The authenticated resident verified the app's Helper identity before it wrote the

@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { boxBinary, boxCommand, isolatedEnv, scratch, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
-const FILE_LIMIT = 25 * 1024 * 1024;
+const FILE_LIMIT = 50 * 1024 * 1024;
 const windows = process.platform === "win32";
 // Windows keeps no execute bits: every file's bytes say it can't be run, as Node's `stat` says there.
 const executableBit = bit => windows ? "0" : bit;

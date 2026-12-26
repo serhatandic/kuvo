@@ -144,7 +144,7 @@ pub(super) fn finish(group_chat: &mut GroupChat, f: Finish, host: &dyn Host) -> 
         )?;
         require(
             q.for_you || !q.before_work,
-            "Only a question for the person can hold back the work. Say forYou too, or ask a member.",
+            "Only a question for the person can hold back the work. Say for_you too, or ask a member.",
         )?;
     }
     for p in &group_chat.agenda {

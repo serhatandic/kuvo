@@ -135,8 +135,10 @@ async fn this_computer(engine: &Engine) -> (Option<[u8; 32]>, Option<String>) {
     let (key, name) = match engine.ownership.as_ref().and_then(|ownership| ownership.here()) {
         Some(here) => (here.key, Some(here.name)),
         None => {
-            let link = disk::read::<kuvo_store::link::Link>(&engine.home.join(kuvo_store::link::PATH))
-                .await.inspect_err(|error| eprintln!("{error}")).ok().flatten().unwrap_or_default();
+            let path = engine.home.join(kuvo_store::link::PATH);
+            let link = tokio::task::spawn_blocking(move || kuvo_store::link::read::<kuvo_store::link::Link>(&path))
+                .await.unwrap_or_else(|error| Err(error.into()))
+                .inspect_err(|error| eprintln!("{error}")).ok().flatten().unwrap_or_default();
             let key = link.key.as_deref()
                 .and_then(keys::decode_exact::<32>)
                 .map(|key| keys::Identity::from_bytes(key, [0; 32]).public());
@@ -380,6 +382,13 @@ async fn create_as(
                 Some(_) => bad(format!("Say where it works on {here}: one of its projects (project, from list_projects with this computer), a folder there (folder, a full path), or chat.")),
                 None => bad("Give the folder it works in (folder), as a full path."),
             })?;
+        // A named project has already been chosen here. An agent-supplied folder hasn't.
+        if !person && string("folder").is_some()
+            && kuvo_os::given_path::check(&path, parent.as_ref().map(|p| Path::new(p.directory()))).is_err()
+            && !projects.iter().any(|project| kuvo_os::given_path::check(&path, Some(&project.directory)).is_ok())
+        {
+            return Err(bad(kuvo_os::given_path::REFUSAL));
+        }
         if !path.is_absolute() || !fs::metadata(&path).await.is_ok_and(|meta| meta.is_dir()) {
             return Err(bad(format!(
                 "{} isn't a folder on {name}. Give a full path to one.",
@@ -641,6 +650,17 @@ async fn create_as(
             notes["limits"] = limits.clone();
         }
     }
+    // (What its lead never allows of its own holds for it too, whenever its rules are made again.)
+    if notes["held"].is_null()
+        && let Some(parent) = &parent
+    {
+        let lead = json!({ "permissions": parent.extra.get("permissions"), "metadata": { "kuvo": parent.notes() } });
+        let yours = kuvo_store::session_rules::read(settings["permissions"].as_array().map(Vec::as_slice).unwrap_or_default());
+        let own = kuvo_store::session_rules::own(&lead, &yours);
+        if !own.is_empty() {
+            notes["held"] = json!(own);
+        }
+    }
     let mut body = json!({ "location": { "directory": folder }, "metadata": { "kuvo": notes },
         "permissions": permissions(applied, &settings, parent.as_ref(), &brought, project) });
     let agent = if parent.is_none() {
@@ -850,8 +870,15 @@ async fn create_as(
         let person = person && parent.is_none() && remote.is_none();
         let metadata = json!({ "kuvo": { "parts": parts::read_parts(&text), "person": person } });
         let message = send::new_id(engine)?;
-        if let Some(steps) = steps {
-            steps.making(&json!({ "session": id, "prompt": { "id": message, "text": text }, "started": answer }));
+        let not_given = |why: &str| Refusal::json(
+            StatusCode::BAD_GATEWAY,
+            json!({ "session": id, "message": format!("Started a session (address {id}), but {why}.") }),
+        );
+        if let Some(steps) = steps
+            && let Err(error) = steps.making(json!({ "session": id, "prompt": { "id": message, "text": text }, "started": answer })).await
+        {
+            eprintln!("A new session's task couldn't be kept: {error}");
+            return Err(not_given("its task couldn't be kept, so it wasn't given to it"));
         }
         if let Some(steps) = steps {
             steps.prompting(id).await;
@@ -865,8 +892,9 @@ async fn create_as(
             Ok(true) => {
                 answer["waits"] = json!(true);
                 answer["line"] = json!(engine.queues.get(id).await.ok().and_then(|q| q.limit_line(&engine.home)));
+                // (Its task is in its line already: this only says that it waits.)
                 if let Some(steps) = steps {
-                    steps.making(&json!({"session":id,"prompt":{"id":prompt.id,"text":prompt.text},"started":answer}));
+                    let _ = steps.making(json!({"session":id,"prompt":{"id":prompt.id,"text":prompt.text},"started":answer})).await;
                 }
                 true
             }
@@ -874,14 +902,10 @@ async fn create_as(
             Err(_) => false,
         };
         if !sent {
-            return Err(Refusal::json(
-                StatusCode::BAD_GATEWAY,
-                json!({ "session": id,
-                "message": format!("Started a session (address {id}), but the task didn't reach it.") }),
-            ));
+            return Err(not_given("the task didn't reach it"));
         }
         if let Some(steps) = steps {
-            steps.prompted();
+            steps.prompted().await;
         }
         if wait && remote.is_none() {
             answer["answer"] = Value::Null;
@@ -936,20 +960,20 @@ pub struct RemoteLead {
     pub cap_lead: Option<Value>,
 }
 
+pub type StartStep<'a, T = ()> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
 /// What a start keeps of itself as it goes, so it can be finished from the step it got to: the
 /// session made, and its task given.
 pub trait StartSteps: Send + Sync {
-    /// About to be made: its marks (`kuvo`) and its task's message (`prompt`: `id`, `text`).
-    fn making(&self, _making: &Value) {}
     fn made(&self, _session: &str) {}
+    /// Made, and about to be given its task's message (`prompt`: `id`, `text`), which it isn't
+    /// where this can't be kept: sent again, it would be given twice.
+    fn making<'a>(&'a self, making: Value) -> StartStep<'a, std::io::Result<()>>;
     /// Just before the new session (`session`) is given its task: what's to be ready by then.
-    fn prompting<'a>(
-        &'a self,
-        _session: &'a str,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+    fn prompting<'a>(&'a self, _session: &'a str) -> StartStep<'a> {
         Box::pin(async {})
     }
-    fn prompted(&self) {}
+    fn prompted<'a>(&'a self) -> StartStep<'a>;
 }
 
 /// A conversation here starting a session with its agent's tool, as the box knows it: its name as
@@ -1341,11 +1365,13 @@ fn permissions(
     brought: &[Value],
     project: Option<&Project>,
 ) -> Vec<Permission> {
-    let local = Vec::<Permission>::deserialize(&settings["permissions"]).unwrap_or_default();
-    let mut inherited = parent
-        .and_then(|parent| parent.extra.get("permissions"))
-        .and_then(|permissions| Vec::<Permission>::deserialize(permissions).ok())
-        .unwrap_or_default();
+    let local = kuvo_store::session_rules::read(settings["permissions"].as_array().map(Vec::as_slice).unwrap_or_default());
+    let mut inherited: Vec<Permission> = parent
+        .and_then(|parent| parent.extra.get("permissions")?.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|rule| Permission::deserialize(rule).ok())
+        .collect();
     // (A lead elsewhere's Don't Allows hold here too.)
     inherited.extend(
         brought
@@ -1368,7 +1394,7 @@ fn permissions(
             "external_directory",
             "kuvo_browser_save_pdf",
             "kuvo_browser_upload",
-            "kuvo_watch_for_change",
+            // A watch asks about its actual shell command when created.
         ] {
             if action == "external_directory" && !outside {
                 continue;
@@ -1632,6 +1658,8 @@ pub(crate) async fn git(folder: &Path, args: &[&str]) -> Option<String> {
         .kill_on_drop(true)
         .current_dir(folder)
         .args(args)
+        // A deletion preview mustn't refresh the index while Storage is putting it away.
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR");
@@ -1981,18 +2009,7 @@ pub(crate) async fn change_records(
 ) -> std::io::Result<()> {
     let _guard = engine.turn("worktree-records").await;
     let path = engine.home.join("box/worktrees.json");
-    let lock = path.with_extension("json.lock");
-    let _file_lock = tokio::task::spawn_blocking(move || {
-        kuvo_store::locks::StaleLock::acquire(
-            &lock,
-            Duration::from_secs(10),
-            Duration::from_secs(3),
-            kuvo_store::locks::OnBusy::Refuse,
-        )
-    })
-    .await
-    .map_err(std::io::Error::other)??
-    .ok_or_else(|| std::io::Error::other("Could not lock worktree records"))?;
+    let _file_lock = kuvo_store::locks::worktree_records(&engine.home).await?;
     let mut record = disk::read::<Value>(&path)
         .await?
         .unwrap_or_else(|| json!({ "worktrees": [], "removed": {}, "restorable": [] }));
@@ -2041,7 +2058,10 @@ async fn undo_tree(engine: &Engine, tree: &Tree) {
                 .worktree_git(&tree.project, &["branch", "-D", "--", branch], false)
                 .await;
         }
-        let _ = store_tree(engine, tree, false).await;
+        // (The sweep of the worktrees lets go of a record whose folder is gone.)
+        if let Err(error) = store_tree(engine, tree, false).await {
+            eprintln!("The record of a worktree that wasn't kept stays until the next sweep: {error}");
+        }
     }
 }
 

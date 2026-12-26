@@ -25,7 +25,10 @@ impl Writer {
     /// Open items unless asked for closed ones too, in the queue view's order.
     pub(super) async fn list_words(&self, args: Value, owner: String, visible: bool) -> Result<Value, Refusal> {
         let qs = given(&args, "query").trim().to_owned();
-        let owner_filter = given(&args, "owner").trim().to_owned();
+        let owner_filter = match given(&args, "owner").trim() {
+            "user" => "usr_you",
+            owner => owner,
+        }.to_owned();
         let status_filter = match given(&args, "status").trim() {
             "" => None,
             status => Some(status_of(&status.into())?),
@@ -314,11 +317,13 @@ impl Writer {
                 if row_owner == owner {
                     String::new()
                 } else {
-                    format!(", in the queue of {row_owner}")
+                    format!(", in {}", if row_owner == "usr_you" { "the user's own queue".into() } else { format!("the queue of {row_owner}") })
                 }
             )
         } else if row_owner == owner {
             String::new()
+        } else if row_owner == "usr_you" {
+            " · in the user's own queue".into()
         } else {
             format!(" · in {}'s queue ({row_owner})", title(row_owner))
         };
@@ -523,6 +528,8 @@ fn line(
     let remote = row.get("computer").is_some();
     let whose = if row_owner == owner {
         String::new()
+    } else if row_owner == "usr_you" {
+        " · in the user's own queue".into()
     } else if row_owner.starts_with("grp_") {
         format!(" · in {} group's queue", if remote { "a" } else { "the" })
     } else {

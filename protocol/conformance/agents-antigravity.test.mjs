@@ -12,6 +12,7 @@ import { after, before, describe, test } from "node:test";
 import { boxBinary, boxCommand, isolatedEnv, localRelay, privateHome, request, scratch, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { answerSessionAsk, askFirst, assertCommandCard, assertMatch, headers, idles, sessionAsks, texts, toolCalls, keptListener, stopFixtureHolders, stopPids, transcript, twoReleases } from "./claude.mjs";
 import { providers, scriptedAcp, standInAcp, seedAgyAuth, seedAcpSession } from "./acp.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 const provider = providers.agy;
 const oauth = `kuvo/agents/api/integration/${provider}/connect/oauth`;
@@ -686,7 +687,7 @@ describe("A command Antigravity leaves running", () => {
 
   // (#5776: a message sent meanwhile waited for the command's end, as ACP turns took none partway;
   // `agy` takes another prompt then, answering the one before at once, and goes on with the command.)
-  test("a message sent while it waits on the command, steered or Send Now, is answered at once; the command goes on and its end comes after", { timeout: 120000 }, async () => {
+  test("a message sent while it waits on the command, is answered at once, twice over; the command goes on and its end comes after", { timeout: 120000 }, async () => {
     const id = "ses_agy_steered_meanwhile";
     await withAgy({}, async (acp) => {
       const brain = path.join(acp.home, "agents", "antigravity", "profile", "antigravity-acp", "brain");
@@ -736,16 +737,16 @@ describe("A command Antigravity leaves running", () => {
       await new Promise((done) => setTimeout(done, 2500));
       await going("After the message");
 
-      // Send Now, while it waits again: the same, with nothing stopped.
-      const now = await send("msg_agySentNow", "And 3+3", "now");
+      // Another, while it waits again: the same, with nothing stopped.
+      const now = await send("msg_agySecond", "And 3+3", "steer");
       assert.equal(now.status, 200, now.text);
-      await until(() => prompts("And 3+3").length === 1, "Send Now didn't reach agy.", 8000);
-      await until(async () => texts(await acp.rows(id)).join("").includes("6"), "Its answer to Send Now never showed.", 8000);
-      assert.equal(acp.sent("session/cancel").length, 0, "Send Now stopped it");
+      await until(() => prompts("And 3+3").length === 1, "The second didn't reach agy.", 8000);
+      await until(async () => texts(await acp.rows(id)).join("").includes("6"), "Its answer to the second never showed.", 8000);
+      assert.equal(acp.sent("session/cancel").length, 0, "It was stopped");
       const stepsLater = [...stepsAfter, { type: "USER_INPUT", created_at: new Date().toISOString(), content: "And 3+3" }, { type: "PLANNER_RESPONSE", content: "6" }];
       record(native, stepsLater);
       await new Promise((done) => setTimeout(done, 2500));
-      await going("After Send Now");
+      await going("After the second");
       // Each answer in a row of its own, after its message.
       const all = await acp.rows(id);
       const index = (match) => all.findIndex(match);
@@ -901,7 +902,7 @@ test("Antigravity's record children and parent finish once through a resident re
     const system=process.platform==="win32"?[path.join(base.SystemRoot,"System32"),path.dirname(binary.file)]:["/usr/bin:/bin"];
     const env={...base,KUVO_TEST_PATH_ONLY:"1",KUVO_SANDBOX:"off",KUVO_ACP_ROOT:base.HOME,PATH:[bin,...system].join(path.delimiter)};
     write(path.join(home,"folder-version.json"),'{"version":23}\n');
-    write(path.join(home,"box/kuvo-settings-v1.json"),"{}\n");
+    saveSettings(home, {});
     seedAgyAuth(home);seedAcpSession(home,parent,providers.agy);
     const chunk=text=>({update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}});
     write(path.join(base.HOME,"acp-script.json"),JSON.stringify({"Keep a worker":[chunk("Worker starting."),{until:"agy-after-tool"},chunk("Parent continuing."),{until:"agy-finish-parent"},chunk("Parent done.")]}));

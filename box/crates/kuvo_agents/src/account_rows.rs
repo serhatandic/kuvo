@@ -77,7 +77,7 @@ pub struct Facts {
     pub remote_sign_in: bool,
     /// Its list is every model it runs once it's listed them (otherwise always).
     pub lists_when_listed: bool,
-    /// Kuvo Code reads its program's version and updates it.
+    /// Kuvo reads its program's version and updates it.
     pub program: bool,
 }
 
@@ -377,10 +377,10 @@ impl AccountRows {
     /// The shared maintenance cache limits ordinary remote checks to the same interval;
     /// locally replaced executables invalidate cached readings and retire their notices.
     fn check_programs(&self) {
-        let rows = Arc::downgrade(&self.0);
+        let (rows, home) = (Arc::downgrade(&self.0), self.0.home.clone());
         tokio::spawn(async move {
             // (How they're updated: chosen anew, it counts at once.)
-            let mut choice = kuvo_store::settings_store::changes(&[kuvo_store::settings_store::AGENT_UPDATES]);
+            let mut choice = kuvo_store::settings_store::changes(&home, &[kuvo_store::settings_store::AGENT_UPDATES]);
             let mut chosen;
             {
                 let Some(inner) = rows.upgrade() else { return };

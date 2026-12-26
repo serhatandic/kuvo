@@ -153,13 +153,21 @@ pub fn symlink(target: &Path, link: &Path, folder: bool) -> io::Result<()> {
 pub fn private_file(_: &File) -> io::Result<()> {
     Ok(())
 }
+pub fn private_from_the_start(_: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Only on a ReFS disk, which few have.
+pub fn clone_file(_: &Path, _: &Path) -> io::Result<File> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 pub fn restrict_folder(folder: &Path) -> io::Result<()> {
     crate::windows::private_folder(folder)
 }
 
-/// Nothing to do: Windows exposes no equivalent of fsync on a directory. A name is kept by the
-/// move that makes it (`move_file`, `MOVEFILE_WRITE_THROUGH`, which returns once it's on the disk),
-/// of a file whose own bytes were flushed before (`sync_all`, `FlushFileBuffers`).
+/// No directory fsync here. We flush file contents and request MOVEFILE_WRITE_THROUGH.
+/// Its explicit flush guarantee covers copy-and-delete moves. We rename on one volume.
 pub fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
 }
@@ -173,7 +181,12 @@ pub fn write_out(path: &Path, folder: bool) -> io::Result<()> {
     if folder {
         return Ok(());
     }
-    open_for_sync(path)?.sync_all()
+    write_out_file(&open_for_sync(path)?, || {})
+}
+
+/// Like `write_out`, retaining the writer's handle for delayed write errors.
+pub fn write_out_file(file: &File, flushed: impl FnOnce()) -> io::Result<()> {
+    file.sync_all().map(|()| flushed())
 }
 
 /// Nothing left to wait for, as with `sync_dir`.
@@ -337,68 +350,6 @@ pub fn directory_conflict(error: &io::Error) -> bool {
 
 pub fn open_for_sync(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).open(path)
-}
-
-pub fn directory_id_of(meta: &Metadata) -> Option<u64> {
-    use std::time::UNIX_EPOCH;
-    u64::try_from(
-        meta.created()
-            .ok()?
-            .duration_since(UNIX_EPOCH)
-            .ok()?
-            .as_nanos(),
-    )
-    .ok()
-}
-
-/// Remove the empty folder at `path` if `wanted` says so of it, and only that very folder: never
-/// one made at the same path since. Says whether it went. Here the open folder is what's deleted,
-/// whatever is at its path by then.
-pub fn remove_dir_if(path: &Path, wanted: impl FnOnce(&Metadata) -> bool) -> io::Result<bool> {
-    use windows_sys::Win32::{
-        Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED},
-        Storage::FileSystem::{
-            FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-            FILE_DISPOSITION_INFO_EX, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-            FILE_READ_ATTRIBUTES, FileDispositionInfoEx,
-        },
-    };
-    let folder = OpenOptions::new()
-        .access_mode(DELETE | FILE_READ_ATTRIBUTES)
-        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    let opened = folder.metadata()?;
-    if !opened.is_dir() || !wanted(&opened) {
-        return Ok(false);
-    }
-    // (POSIX semantics free the name at once, though another process still has the folder open.)
-    let info = FILE_DISPOSITION_INFO_EX {
-        Flags: FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS,
-    };
-    // SAFETY: the folder is open with delete access, and info is the struct this class reads, of
-    // the size given; both live through the call.
-    let removed = unsafe {
-        SetFileInformationByHandle(
-            folder.as_raw_handle(),
-            FileDispositionInfoEx,
-            ptr::from_ref(&info).cast(),
-            size_of::<FILE_DISPOSITION_INFO_EX>() as u32,
-        )
-    } != 0;
-    if removed {
-        return Ok(true);
-    }
-    let error = io::Error::last_os_error();
-    drop(folder);
-    match error.raw_os_error().map(|code| code as u32) {
-        // A file system without it (FAT, some shares): by its path, as ever.
-        Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED) => {
-            fs::remove_dir(path)?;
-            Ok(true)
-        }
-        _ => Err(error),
-    }
 }
 
 pub fn file_stamp(path: &Path) -> io::Result<super::FileStamp> {
@@ -720,13 +671,14 @@ impl super::PinnedDirectory {
         self.check_child(name)?;
         let mut draft = tempfile::NamedTempFile::new_in(&self.path)?;
         draft.write_all(bytes)?;
+        super::note_wait(&self.path);
         draft.as_file().sync_all()?;
         let draft = draft.into_temp_path();
         self.check()?;
         check()?;
         let target = self.path.join(name);
         if replace_existing {
-            replace(&draft, &target)
+            super::replace(&draft, &target)
         } else {
             publish_new(&draft, &target)
         }

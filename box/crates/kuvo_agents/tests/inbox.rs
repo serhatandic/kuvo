@@ -27,10 +27,14 @@ use std::{
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 
+#[path = "inbox/now.rs"]
+mod now;
 #[path = "inbox/queue.rs"]
 mod queue;
 #[path = "inbox/reads.rs"]
 mod reads;
+#[path = "inbox/restart.rs"]
+mod restart;
 #[path = "inbox/switch.rs"]
 mod switch;
 
@@ -68,6 +72,8 @@ struct Script {
     gate: Option<Arc<Notify>>,
     /// Its thread opens (its agent started) only once this says so.
     opening: Option<Arc<Notify>>,
+    /// The next turn waits for cancellation before it can send its prompt.
+    starting: Option<Arc<Notify>>,
     /// Its turns say their first words only once this says so, and say so back once they're
     /// answered (saved, or kept to be).
     words: Option<Arc<Notify>>,
@@ -119,6 +125,7 @@ fn script() -> Shared {
         missed: Vec::new(),
         gate: None,
         opening: None,
+        starting: None,
         words: None,
         spoke: 0,
         resolve: None,
@@ -270,6 +277,12 @@ impl Thread for StandThread {
     ) -> AdapterCall<'_, Arc<dyn ActiveTurn>> {
         let script = self.0.clone();
         Box::pin(async move {
+            let starting = script.lock().unwrap().starting.take();
+            if let Some(starting) = starting {
+                starting.notify_one();
+                input.start_cancel.cancelled().await;
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
             let continuity = script.lock().unwrap().continuity;
             let text = match &input.kind {
                 TurnKind::Prompt(prompt) if continuity => {
@@ -652,6 +665,18 @@ async fn start_after(
     kind: AgentKind,
     update: Update,
 ) -> SessionRuns {
+    let (runs, start) = prepare_after(root, store, script, kind, update).await;
+    start(runs.notice_requests());
+    runs
+}
+
+async fn prepare_after(
+    root: &Path,
+    store: &SessionStore,
+    script: &Shared,
+    kind: AgentKind,
+    update: Update,
+) -> (SessionRuns, impl FnOnce(kuvo_agents::session_runs::NoticeRequests)) {
     let home = kuvo_store::home::Home::new(root.to_owned()).unwrap();
     let kinds = [Some(kind), script.lock().unwrap().also];
     let factories = kinds.into_iter().flatten()
@@ -661,7 +686,7 @@ async fn start_after(
         .await
         .unwrap();
     script.lock().unwrap().agents = Some(agents.clone());
-    SessionRuns::start_with_limits(
+    SessionRuns::prepare_with_limits(
         agents,
         store.clone(),
         root.to_owned(),
@@ -669,6 +694,7 @@ async fn start_after(
         update,
         Arc::new(StandLimits(script.clone())),
         String::new(),
+        None,
     )
 }
 
@@ -1052,8 +1078,9 @@ async fn a_stop_for_a_busy_conversation_stops_its_turn_at_once() {
     let id = case.create("ses_lock_stop");
     case.send(&id, "work", Delivery::Steer).await;
     until("its turn", || case.runs().len() == 1).await;
-    let first = case.send(&id, "first", Delivery::Queue).await;
-    case.runs.advance_line(id.clone(), first, true).await.unwrap();
+    // (Another agent's: the person's own would have stopped it.)
+    let first = case.hears(&id, "first", Delivery::Queue).await;
+    case.runs.advance_line_retry(id.clone(), first, true, false).await.unwrap();
     assert!(case.inbox(&id).await[0].send_now, "sent now");
     let mut events = case.runs.events();
     let runs = case.runs.clone();
@@ -1231,7 +1258,7 @@ async fn a_stop_for_the_turn_under_way_stops_it() {
     let turn = case.send(&id, "work", Delivery::Steer).await;
     let said = answered(async {
         loop {
-            if let InboxEvent::Started { session, turn } = events.recv().await.unwrap() && session == id {
+            if let InboxEvent::Started { session, turn, .. } = events.recv().await.unwrap() && session == id {
                 break turn;
             }
         }
@@ -1316,11 +1343,9 @@ async fn send_now_starts_the_message_you_picked_then_the_rest_in_line() {
         .advance_line(id.clone(), picked, true)
         .await
         .unwrap();
-    assert_eq!(case.runs(), ["first"]);
-    case.release(Outcome::Succeeded);
     case.settled(&id, 3).await;
     assert_eq!(case.runs(), ["first", "third", "second"]);
-    assert_eq!(case.rows(&id).await.iter().find(|row| row["type"] == "idle").unwrap()["outcome"], "succeeded");
+    assert_eq!(case.rows(&id).await.iter().find(|row| row["type"] == "idle").unwrap()["reason"], "superseded");
     assert!(case.inbox(&id).await.is_empty());
 }
 
@@ -3104,7 +3129,7 @@ async fn agent_exit_retry_keeps_its_approvals_and_its_limit_under_the_next_resid
     let mut events = case.runs.events();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let InboxEvent::Started { session, turn: started } = events.recv().await.unwrap() {
+            if let InboxEvent::Started { session, turn: started, .. } = events.recv().await.unwrap() {
                 assert_eq!(session, id);
                 assert_eq!(started, turn);
                 break;
@@ -4645,10 +4670,8 @@ impl Suggesting {
 
     /// As the setup writes what another computer chose.
     fn picked_elsewhere(&self, model: Option<&str>) {
-        let file = self.case.root.join(kuvo_store::settings::FILE);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         let settings = model.map_or(json!({}), |model| json!({"suggestion_model": model}));
-        std::fs::write(file, settings.to_string()).unwrap();
+        kuvo_store::settings::save(&self.case.root, settings.as_object().unwrap()).unwrap();
     }
 
     fn asked(&self) -> usize {

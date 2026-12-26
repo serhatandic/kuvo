@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import { setFlagsFromString } from 'node:v8';
 import { runInNewContext } from 'node:vm';
 import { WebSocket as Client } from 'ws';
-import { addressGroup } from '../src/limits.ts';
+import { addressGroup } from '../src/address.ts';
 import { addressOf, createRelay } from '../src/relay.ts';
 
 async function smallRelay(options: Partial<Parameters<typeof createRelay>[0]>) {
@@ -142,6 +142,8 @@ test('one IPv6 network counts as one address', async () => {
   assert.equal(addressGroup('2001:db8:1:2::1'), '2001:db8:1:2::/64');
   assert.equal(addressGroup('2001:0db8:0001:0002:abcd:0:0:9'), '2001:db8:1:2::/64');
   assert.equal(addressGroup('::ffff:198.51.100.7'), '198.51.100.7');
+  assert.equal(addressGroup('::ffff:c633:6407'), '198.51.100.7');
+  assert.equal(addressGroup('2001:0db8:0001:0002::', 48), '2001:db8:1::/48');
   assert.equal(addressGroup('fe80::1%en0'), 'fe80:0:0:0::/64');
   const { relay, url } = await smallRelay({ connectionsPerAddress: 1, trustProxy: true });
   try {

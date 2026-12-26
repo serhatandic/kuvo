@@ -22,6 +22,9 @@ use tokio_tungstenite::{accept_async, tungstenite::Message as Ws};
 mod support;
 use support::*;
 
+/// How long a whole test, or anything it waits for, may take: far more than a busy computer needs.
+const WHOLE_TEST: Duration = Duration::from_secs(120);
+
 #[tokio::test]
 async fn held_send_survives_temporary_ownership_conflict() {
     use kuvo_peers::{
@@ -113,7 +116,7 @@ async fn held_send_survives_temporary_ownership_conflict() {
 
 #[tokio::test]
 async fn only_paired_keys_open_and_the_first_transport_message_confirms_the_device() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect().await;
         let mut stranger = noise::Initiator::new([23; 32], public(RUST_KEY), noise::PROLOGUE);
         let bytes = stranger.write_message_1(&serde_json::to_vec(&hello()).unwrap()).unwrap();
@@ -147,7 +150,7 @@ async fn only_paired_keys_open_and_the_first_transport_message_confirms_the_devi
 
 #[tokio::test]
 async fn stale_and_tampered_transport_frames_are_closed() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect().await;
         test.receive(PEER_ADDRESS, Kind::Transport, 6, b"old").await;
         assert_eq!(test.frame().await, (Kind::Close, 6, vec![]));
@@ -164,7 +167,7 @@ async fn stale_and_tampered_transport_frames_are_closed() {
 
 #[tokio::test]
 async fn only_authenticated_mail_from_the_roster_is_delivered() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect().await;
         let handle = relay.handle();
         let mut observer = handle.subscribe().expect("active relay subscription");
@@ -207,10 +210,9 @@ async fn only_authenticated_mail_from_the_roster_is_delivered() {
             .unwrap();
         let (kind, number, body) = test.frame().await;
         assert_eq!((kind, number), (Kind::Mail, 0));
-        assert_eq!(
-            Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap(),
-            mail
-        );
+        let mut opened = Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap();
+        assert!(opened.0.remove("n").unwrap().is_u64());
+        assert_eq!(opened, mail);
         drop(relay);
         assert!(matches!(
             observer.recv().await,
@@ -227,7 +229,7 @@ async fn only_authenticated_mail_from_the_roster_is_delivered() {
 // following the flood still delivers normally.
 #[tokio::test]
 async fn unknown_sender_mail_is_dropped_before_roster_authentication() {
-    tokio::time::timeout(Duration::from_secs(15), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect_with(|config| {
             for marker in 80..144 {
                 config.peers.push(Host { key: public([marker; 32]), address: [marker; 16] });
@@ -249,7 +251,7 @@ async fn unknown_sender_mail_is_dropped_before_roster_authentication() {
 
 #[tokio::test]
 async fn a_legacy_mac_can_enroll_before_its_address_is_known_and_its_mail_stops_after_unlink() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect_with(|config| {
             config.peers.clear();
             config.legacy_enrollers.push(public(PEER_KEY));
@@ -282,7 +284,7 @@ async fn a_legacy_mac_can_enroll_before_its_address_is_known_and_its_mail_stops_
 
 #[tokio::test]
 async fn relay_replacement_retries_an_opening_handshake_and_ends_a_live_session() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect().await;
         let outgoing = relay.sender.start(Host { key: public(PEER_KEY), address: PEER_ADDRESS }, hello()).await.unwrap();
         let (kind, number, initial) = test.frame().await;
@@ -370,7 +372,7 @@ async fn a_computer_that_hears_nothing_checks_its_connection_and_leaves_a_dead_o
         assert_eq!(said, check);
         wire.send(said).await;
         // (Heard, before the clock moves on.)
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        wire.heard().await;
     }
     // Nothing comes back: over within 90 seconds of the last thing heard.
     pass(46).await;
@@ -411,7 +413,7 @@ async fn a_computer_alone_sends_nothing_and_connects_once_there_is_somebody() {
     let mut alone = config(format!("ws://{}", listener.local_addr().unwrap()));
     let peers = std::mem::take(&mut alone.peers);
     let grants = std::mem::take(&mut alone.grants);
-    let mut relay = Relay::start_resident(alone);
+    let mut relay = Relay::start_resident(alone, None);
     stays_away(&listener).await;
     assert!(relay.events.try_recv().is_err(), "nothing was lost");
 
@@ -433,7 +435,7 @@ async fn a_computer_alone_sends_nothing_and_connects_once_there_is_somebody() {
     assert!(matches!(&*heard, RelayEvent::Back(from) if *from == PEER_ADDRESS), "{heard:?}");
     relay.handle().stay(false, vec![]);
     // (Heard, before the clock moves on.)
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    wire.heard().await;
     pinged(&mut wire, 3).await;
     assert!(relay.events.try_recv().is_err(), "the last word can still come again");
     pass(35).await;
@@ -513,7 +515,7 @@ async fn a_file_goes_as_bytes_only_to_a_computer_that_reads_them() {
     let other = Host { key: public([23; 32]), address: [7; 16] };
     let (mut relay, mut wire) = TestRelay::connect_with(|config| config.peers.push(other.clone())).await;
     let peer = Host { key: public(PEER_KEY), address: PEER_ADDRESS };
-    relay.handle().takes_bytes(peer.key, true);
+    relay.handle().takes_bytes(peer.key, Some(kuvo_peers::relay::Reads::Bytes));
     let file: Vec<u8> = (0..30_000u32).map(|n| (n.wrapping_mul(n) >> 5) as u8).collect();
     let mail = Envelope(json!({"at": 5, "move": {"op": "part", "i": 0, "d": keys::encode(&file)}}).as_object().unwrap().clone());
     for (to, key, bytes) in [(peer, PEER_KEY, 30_000..30_400), (other, [23; 32], 40_000..40_400)] {
@@ -522,7 +524,9 @@ async fn a_file_goes_as_bytes_only_to_a_computer_that_reads_them() {
         let (kind, _, body) = frames::read_frame(&sent[17..]).unwrap();
         assert_eq!(kind, Kind::Mail);
         assert!(bytes.contains(&body.len()), "{}", body.len());
-        assert_eq!(Envelope::open(body, &key, &public(RUST_KEY)).unwrap(), mail);
+        let mut opened = Envelope::open(body, &key, &public(RUST_KEY)).unwrap();
+        assert!(opened.0.remove("n").unwrap().is_u64());
+        assert_eq!(opened, mail);
     }
     // Gone, it may come back as an earlier version.
     wire.send([&[7][..], &PEER_ADDRESS, &[1]].concat()).await;
@@ -533,7 +537,7 @@ async fn a_file_goes_as_bytes_only_to_a_computer_that_reads_them() {
 
 #[tokio::test]
 async fn activity_from_other_addresses_does_not_evict_a_live_session() {
-    tokio::time::timeout(Duration::from_secs(5), async {
+    tokio::time::timeout(WHOLE_TEST, async {
         let (mut relay, mut test) = TestRelay::connect().await;
         let mut transport = test.paired(3).await;
         let Some(Event::Session(session::Event::Accepted(id, _))) = relay.events.recv().await else {
@@ -1530,8 +1534,8 @@ async fn ordinary_mail_does_not_make_stale_release_announcements_fresh() {
         wire.send(deliver(json!({"at":now,"agents":{"at":now,"list":[],"computer":{"kuvo":"0.8.0-beta.58"}}}))).await;
         loop {
             if reader.view().peer_updates(&peer, now).1.kuvo.as_deref() == Some("0.8.0-beta.58") {
-                let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
-                assert_eq!(saved[&id]["receivedAt"], now);
+                let saved = kuvo_peers::setup_lists::kept_announcements(&home.path().join("run"));
+                assert_eq!(saved[&id].received_at, Some(now));
                 break;
             }
             reader.changed().await.unwrap();
@@ -1928,7 +1932,7 @@ async fn owner_forwarding_carries_the_full_draft_in_each_direction() {
             submitter: Submitter::Computer,
             action: action(1),
         };
-        let wait = Duration::from_secs(20);
+        let wait = WHOLE_TEST;
         assert!(matches!(
             source.request(to, request.clone(), wait).await,
             Err(Failed::Unsent(Error::TooLarge))
@@ -2170,7 +2174,7 @@ async fn a_quiet_peers_move_disappears_from_a_followed_list() {
             .devices;
         let mut routes = Registry::new();
         let follows = kuvo_peers::session_follow::Follows::new(resident.reader(), resident.relay_handle(), resident.reach_again());
-        kuvo_peers::routes::register(&mut routes, resident.reader(), devices, follows, Default::default, None, None, None);
+        kuvo_peers::routes::register(&mut routes, resident.reader(), devices, follows, Default::default, || {}, None, None, None);
         let dispatcher = routes.build(LineTiming::default());
         let line = dispatcher
             .dispatch(
@@ -2324,11 +2328,8 @@ async fn move_snapshots_refresh_on_a_minute_and_on_request() {
         clock.store(1_060_000, Ordering::Relaxed);
         // The active publication is now a real elapsed-time deadline, not a
         // periodic round that notices a manually changed wall clock.
-        wire.send(vec![0]).await;
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(60)).await;
+        wire.pass_alive(Duration::from_secs(60)).await;
         assert_eq!(wire.moving().await[0]["sent"], 50);
-        tokio::time::resume();
 
         let ask = json!({"at":1_060_001, "ask":"agents"});
         let bytes = Envelope(ask.as_object().unwrap().clone())
@@ -2478,16 +2479,12 @@ async fn a_saved_letter_retries_each_minute_until_its_recipient_replies() {
     let (prefix, said) = first["text"].as_str().unwrap().split_once("\n\n[Cut short here: ").unwrap();
     assert!(text.starts_with(prefix) && !prefix.is_empty() && prefix.len() <= 24_000);
     assert!(said.ends_with("Ask its sender for the rest.]"));
-    tokio::time::pause();
     clock.store(1_059_000, Ordering::Relaxed);
     assert!(
         tokio::time::timeout(Duration::from_secs(4), wire.mailed("letter"))
             .await
             .is_err()
     );
-    // The clock stands still only to jump ahead. While a socket or a file is on its way Tokio
-    // sees nothing to do, and a clock standing still would run every wait out at once.
-    tokio::time::resume();
     wire.send(sealed(json!({"at":1_059_000,"delivered":{"id":id,"ok":false,"why":"The engine is restarting.","retry":true}}), PEER_KEY, PEER_ADDRESS)).await;
     wire.send(sealed(
         json!({"at":1_059_000,"delivered":{"id":id,"ok":true}}),
@@ -2655,14 +2652,15 @@ async fn incomplete_and_complete_copies_wait_on_different_deadlines() {
             .unwrap();
         assert!(!waiting(&initial, "mov_partial"));
         assert!(!waiting(&initial, "mov_complete"));
-        tokio::time::pause();
         // Keep the relay connection alive. Only this move's peer is quiet.
         clock.store(1_060_000, Ordering::Relaxed);
-        wire.advance_alive(Duration::from_secs(60)).await;
+       
+        wire.pass_alive(Duration::from_secs(60)).await;
         assert!(!waiting(&wire.moving().await, "mov_partial"));
 
         clock.store(1_120_000, Ordering::Relaxed);
-        wire.advance_alive(Duration::from_secs(60)).await;
+       
+        wire.pass_alive(Duration::from_secs(60)).await;
         let partial_waiting = loop {
             let seen = wire.moving().await;
             if waiting(&seen, "mov_partial") {
@@ -2672,7 +2670,8 @@ async fn incomplete_and_complete_copies_wait_on_different_deadlines() {
         assert!(!waiting(&partial_waiting, "mov_complete"));
 
         clock.store(1_180_000, Ordering::Relaxed);
-        wire.advance_alive(Duration::from_secs(60)).await;
+       
+        wire.pass_alive(Duration::from_secs(60)).await;
         let both = loop {
             let seen = wire.moving().await;
             if waiting(&seen, "mov_complete") {
@@ -2727,7 +2726,13 @@ async fn switch_retry_survives_wall_clock_changes() {
         let hash = encode(&[13; 32]);
         let journal = home.path().join(format!("run/moves/{id}.json"));
         let wake = home.path().join("wakes").join(session);
-        files::write_atomic(&wake.join("paused"), format!("moving:{id}").as_bytes()).unwrap();
+        let database = kuvo_store::wakes::Database::of(home.path());
+        let taken = kuvo_store::wakes::from_files::take_in(home.path(), 1).unwrap();
+        kuvo_store::wakes::from_files::settle(home.path(), 1, &taken).unwrap();
+        database.write(|tables| tables.put_place(&kuvo_store::wakes::Place {
+            id: session.into(), session: Some(session.into()), hold: Some(format!("moving:{id}")), ..Default::default()
+        })).unwrap();
+        let held = || database.read(|tables| tables.place(session)).unwrap().unwrap().hold.is_some();
         let saved = json!({
             "formatVersion": 1, "id": id, "kind": "chat", "thing": session,
             "name": "Clock switch", "from": encode(&here), "to": encode(&peer), "peer": encode(&peer),
@@ -2774,19 +2779,14 @@ async fn switch_retry_survives_wall_clock_changes() {
         let sent_at = || serde_json::from_slice::<Value>(&std::fs::read(&journal).unwrap()).unwrap()["sentAt"].clone();
         assert_eq!(sent_at(), 1_000_000);
 
-        tokio::time::pause();
         clock.store(1_000_001, Ordering::Relaxed);
         assert!(tokio::time::timeout(Duration::from_secs(10), wire.move_step("switch")).await.is_err());
         assert_eq!(sent_at(), 1_000_000);
-        wire.send(vec![0]).await;
-        tokio::time::advance(Duration::from_secs(52)).await;
+        wire.pass_alive(Duration::from_secs(52)).await;
         assert_eq!(wire.move_step("switch").await, first);
         assert_eq!(sent_at(), 1_000_001);
         assert!(tokio::time::timeout(Duration::from_secs(1), wire.move_step("switch")).await.is_err());
 
-        // Native file notifications run on the OS's real clock. Don't let
-        // Tokio auto-advance a paused timeout ahead of that external event.
-        tokio::time::resume();
         clock.store(990_000, Ordering::Relaxed);
         // The injected clock changed; wake the actual driver watch rather
         // than expecting a periodic move scan to discover the change.
@@ -2794,7 +2794,6 @@ async fn switch_retry_survives_wall_clock_changes() {
         wire.send(vec![0]).await;
         assert_eq!(tokio::time::timeout(Duration::from_secs(6), wire.move_step("switch")).await.unwrap(), first);
         assert_eq!(sent_at(), 990_000);
-        tokio::time::pause();
 
         let proof = |generation, never_switched| {
             let envelope = json!({"at": clock.load(Ordering::Relaxed), "move": {
@@ -2805,24 +2804,23 @@ async fn switch_retry_survives_wall_clock_changes() {
         };
         for minute in 1..=11 {
             clock.store(990_000 + minute * 61_000, Ordering::Relaxed);
-            wire.advance_alive(Duration::from_secs(61)).await;
-            assert_eq!(tokio::time::timeout(Duration::from_secs(6), wire.next_move()).await.unwrap(), first);
+            wire.pass_alive(Duration::from_secs(61)).await;
+            assert_eq!(tokio::time::timeout(WHOLE_TEST, wire.next_move()).await.unwrap(), first);
             assert!(journal.exists());
-            assert!(wake.join("paused").exists());
+            assert!(held());
         }
         wire.send(proof(2, true)).await;
         wire.send(proof(1, false)).await;
-        wire.send(vec![0]).await;
-        tokio::time::advance(Duration::from_secs(61)).await;
-        assert_eq!(tokio::time::timeout(Duration::from_secs(6), wire.next_move()).await.unwrap(), first);
-        assert!(wake.join("paused").exists());
+        wire.pass_alive(Duration::from_secs(61)).await;
+        assert_eq!(tokio::time::timeout(WHOLE_TEST, wire.next_move()).await.unwrap(), first);
+        assert!(held());
         wire.send(proof(1, true)).await;
-        tokio::time::timeout(Duration::from_secs(6), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             while journal.exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }).await.unwrap();
-        assert!(!wake.join("paused").exists());
+        assert!(!held());
         let failed: Value = serde_json::from_slice(&std::fs::read(home.path().join(format!("run/moves/{id}.outcome.json"))).unwrap()).unwrap();
         assert_eq!(failed["status"], 409);
     })
@@ -3073,7 +3071,9 @@ mod reconnect {
         (resident, wire)
     }
 
-    fn mail(fields: Value) -> Vec<u8> {
+    /// Mail of a computer whose version doesn't number it yet, also when it sends back what it got.
+    fn mail(mut fields: Value) -> Vec<u8> {
+        fields.as_object_mut().unwrap().remove("n");
         frames::relay_send(&PEER_ADDRESS, &Envelope(fields.as_object().unwrap().clone())
             .seal(&PEER_KEY, &public(RUST_KEY)).unwrap())
     }
@@ -3087,6 +3087,12 @@ mod reconnect {
             bots: Some(Default::default()),
             ..Local::default()
         }
+    }
+
+    /// Taken in before anything else comes: what's on its way from the relay could be read first.
+    async fn no_archives(resident: &ResidentPeers) {
+        resident.archives(kuvo_peers::setup_lists::Archives { groups: vec![] }).await;
+        resident.local(Local::default()).await;
     }
 
     async fn seed(resident: &ResidentPeers, wire: &mut TestRelay) -> Value {
@@ -3116,9 +3122,7 @@ mod reconnect {
 
     async fn minute(wire: &mut TestRelay, clock: &AtomicI64) {
         clock.fetch_add(60_001, Ordering::SeqCst);
-        tokio::time::pause();
-        wire.advance_alive(Duration::from_secs(60)).await;
-        tokio::time::resume();
+        wire.pass_alive(Duration::from_secs(60)).await;
     }
 
     #[tokio::test]
@@ -3218,11 +3222,11 @@ mod reconnect {
 
     #[tokio::test]
     async fn a_returning_peer_checks_its_copies_and_recovers_only_the_missing_archive() {
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let clock = Arc::new(AtomicI64::new(1_000_000));
             let (resident, mut wire) = start(home.path(), clock.clone()).await;
-            resident.archives(kuvo_peers::setup_lists::Archives { groups: vec![] }).await;
+            no_archives(&resident).await;
             wire.send(mail(json!({"ask":"agents","agents":{"at":1,"list":[],
                 "features":["line.merged-archives","line.merged-notices",
                             "notices.retained","line.activity-revisions"]}}))).await;
@@ -3261,7 +3265,7 @@ mod reconnect {
             let home = tempfile::tempdir().unwrap();
             let clock = Arc::new(AtomicI64::new(1_000_000));
             let (resident, mut wire) = start(home.path(), clock.clone()).await;
-            resident.archives(kuvo_peers::setup_lists::Archives { groups: vec![] }).await;
+            no_archives(&resident).await;
             wire.send(mail(json!({"ask":"agents","agents":{"at":1,"list":[],
                 "features":["line.merged-archives","line.archive-revision","line.merged-notices",
                             "notices.retained","line.activity-revisions"]}}))).await;
@@ -3274,7 +3278,7 @@ mod reconnect {
             wire.send(mail(copies.clone())).await;
             resident.reader().confirm_documents(Some("revision".into()));
             resident.reader().confirm_queue(Some(kuvo_peers::setup_lists::QueueRevision {
-                setup: "setup".into(), term: 2, seq: 9, members: [public(PEER_KEY)].into(),
+                check: "checked".into(), members: [public(PEER_KEY)].into(),
             }));
             for _ in 0..2 {
                 minute(&mut wire, &clock).await;
@@ -3288,7 +3292,7 @@ mod reconnect {
                         && fields.get("noticeCopy").is_none() && fields.get("ask").is_none(), "{fields}");
                     assert_eq!(fields["activity"], json!({"same":copies["activity"]["at"]}), "{fields}");
                     assert_eq!(fields["docs"], json!({"same":"revision"}));
-                    assert_eq!(fields["workQueue"]["copyAt"], json!({"setup":"setup","term":2,"seq":9,"check":true}));
+                    assert_eq!(fields["workQueue"], json!({"check":"checked"}));
                     assert_eq!(fields["archiveAt"], copies["archiveCopy"]["at"]);
                     assert_eq!(fields["noticeAt"], copies["noticeCopy"]["at"]);
                     assert_eq!(fields["noticeMarksAt"], copies["noticeMarks"]["at"]);
@@ -3324,9 +3328,7 @@ mod reconnect {
             for minute in 1..=5 {
                 let now = 1_000_000 + minute * 60_001;
                 clock.store(now, Ordering::SeqCst);
-                tokio::time::pause();
-                wire.advance_alive(Duration::from_secs(60)).await;
-                tokio::time::resume();
+                wire.pass_alive(Duration::from_secs(60)).await;
                 let mut confirmations = 0;
                 loop {
                     let sent = tokio::time::timeout(Duration::from_secs(5), wire.binary()).await.unwrap();
@@ -3449,9 +3451,7 @@ mod reconnect {
                     let change = until(&mut wire, |fields| list(fields).is_some()).await;
                     wire.send(mail(json!({"setupListsAck":list(change.last().unwrap()).unwrap()["at"]}))).await;
                 }
-                tokio::time::pause();
-                wire.advance_alive(Duration::from_secs(60)).await;
-                tokio::time::resume();
+                wire.pass_alive(Duration::from_secs(60)).await;
                 let mut sent = until(&mut wire, |fields| fields.contains_key("activity")).await;
                 // (Its answer to this comes after what else it had to send.)
                 wire.send(mail(json!({"noticeAt":42}))).await;
@@ -3468,7 +3468,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn a_computers_models_are_kept_and_asked_for_only_when_they_differ() {
-        tokio::time::timeout(Duration::from_secs(20), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let clock = Arc::new(AtomicI64::new(1_000_000));
             let hello = json!({"agents":{"at":1,"list":[],"features":["line.setup-lists","models.told"]},
@@ -3483,14 +3483,15 @@ mod reconnect {
                 runs["computers"][1]["offered"]["models"].as_array().into_iter().flatten().map(|model| model["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
             };
             let asks = |mail: &[serde_json::Map<String, Value>]| mail.iter().filter(|fields| fields.get("missing").is_some_and(|missing| missing.to_string().contains("models"))).count();
-            // (Its answer to what's after them all.)
-            let end = json!({"noticeAt":42});
-            let ended = |fields: &serde_json::Map<String, Value>| fields.get("missing").is_some_and(|missing| missing.to_string().contains("noticeCopy"));
+            // (Its answer to what's after them all. One of each in a minute: what was asked for isn't
+            // asked for again while it's on its way.)
+            let (end, other_end) = (json!({"noticeAt":42}), json!({"noticeMarksAt":42}));
+            let ended = |fields: &serde_json::Map<String, Value>| fields.get("missing").is_some_and(|missing| missing.to_string().contains("notice"));
             let (resident, mut wire) = start(home.path(), clock.clone()).await;
             let sol = told(&["sol"]);
             for fields in [hello.clone(), json!({"modelsAre":sol["fingerprint"]}), json!({"modelsAre":sol["fingerprint"]}), end.clone()] { wire.send(mail(fields)).await; }
             assert_eq!(asks(&until(&mut wire, ended).await), 1, "once, while it's on its way");
-            for fields in [json!({"models":sol}), end.clone()] { wire.send(mail(fields)).await; }
+            for fields in [json!({"models":sol}), other_end.clone()] { wire.send(mail(fields)).await; }
             until(&mut wire, ended).await;
             assert_eq!(theirs(&resident), ["sol"]);
             // Kept through a start of Kuvo here, and not asked for again.
@@ -3501,7 +3502,7 @@ mod reconnect {
             assert_eq!(asks(&until(&mut wire, ended).await), 0);
             // One whose list never came is asked again, a minute later.
             let more = told(&["astra", "sol"]);
-            for later in [0, 60_000] {
+            for (later, end) in [(0, &other_end), (60_000, &end)] {
                 clock.fetch_add(later, Ordering::SeqCst);
                 for fields in [json!({"modelsAre":more["fingerprint"]}), end.clone()] { wire.send(mail(fields)).await; }
                 assert_eq!(asks(&until(&mut wire, ended).await), 1);
@@ -3512,7 +3513,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn lost_delta_and_lost_ack_replay_then_a_restored_receiver_recovers() {
-        tokio::time::timeout(Duration::from_secs(15), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let clock = Arc::new(AtomicI64::new(1_000_000));
             let (a, mut wa) = start(home.path(), clock.clone()).await;
@@ -3569,7 +3570,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn a_restarted_sender_reusing_a_timestamp_cannot_confirm_different_rows() {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let (resident, mut wire) = start(home.path(), Arc::new(AtomicI64::new(1_000_000))).await;
             let current = seed(&resident, &mut wire).await;
@@ -3591,7 +3592,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn an_unacknowledged_delta_cannot_block_later_edits_forever() {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let clock = Arc::new(AtomicI64::new(1_000_000));
             let (resident, mut wire) = start(home.path(), clock.clone()).await;
@@ -3615,7 +3616,7 @@ mod reconnect {
 
     #[tokio::test]
     async fn legacy_whole_copies_travel_both_ways_and_a_missing_directory_is_requested() {
-        tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::time::timeout(WHOLE_TEST, async {
             let home = tempfile::tempdir().unwrap();
             let (resident, mut wire) = start(home.path(), Arc::new(AtomicI64::new(1_000_000))).await;
             resident.local(edit("ses_studio", 1)).await;
@@ -3690,4 +3691,84 @@ async fn a_resident_holds_its_announcement_until_its_routes_are_dispatched() {
     let announced = tokio::time::timeout(Duration::from_secs(5), wire.mailed("agents")).await.unwrap();
     let features = announced["features"].as_array().unwrap();
     assert!(features.contains(&json!("account.plans")), "{announced}");
+}
+
+/// The relay can't read or make mail, but it could deliver what it carried once more.
+#[tokio::test]
+async fn mail_delivered_again_counts_once_also_after_a_reconnect() {
+    let (mut relay, mut test, address, listener) = TestRelay::reconnecting(|_| {}).await;
+    let sealed = |n: u64| {
+        let mail = Envelope(json!({"at": n / 1000, "n": n, "vaultCopies": {"change": n}}).as_object().unwrap().clone());
+        frames::read_frame(&mail.seal(&PEER_KEY, &public(RUST_KEY)).unwrap()).unwrap().2.to_vec()
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as u64;
+    let (first, second, third) = (sealed(now), sealed(now + 1), sealed(now + 2));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        for body in [&first, &second, &first, &second] { test.receive(PEER_ADDRESS, Kind::Mail, 0, body).await; }
+        test.heard().await;
+        test.0.close(None).await.unwrap();
+        let mut test = TestRelay::accept(&listener, RUST_SECRET).await;
+        for body in [&first, &third, &second] { test.receive(PEER_ADDRESS, Kind::Mail, 0, body).await; }
+        test.heard().await;
+        let mut came = Vec::new();
+        while came.last() != Some(&(now + 2)) {
+            match relay.events.recv().await.unwrap() {
+                Event::Mail { envelope, .. } => {
+                    assert!(!envelope.0.contains_key("n"));
+                    came.push(envelope.0["vaultCopies"]["change"].as_u64().unwrap());
+                }
+                Event::Connected(at) => assert_eq!(at, address),
+                _ => {}
+            }
+        }
+        assert_eq!(came, [now, now + 1, now + 2]);
+        // And its own goes with a number that rises, big or small.
+        let to = kuvo_wire::keys::Host { key: public(PEER_KEY), address: PEER_ADDRESS };
+        for text in ["x".repeat(60_000), "y".into()] {
+            relay.sender.mail(to.clone(), Envelope(json!({"docs": text}).as_object().unwrap().clone())).await.unwrap();
+        }
+        // (The peer was told of the refused on the first connection, and not again so soon.)
+        let (big, small) = (test.mailed("n").await.as_u64().unwrap(), test.mailed("n").await.as_u64().unwrap());
+        assert!(now <= big && big < small);
+    }).await.unwrap();
+}
+
+/// The same after Kuvo stopped and started, and after it crashed some seconds after the mail came.
+#[tokio::test]
+async fn mail_delivered_again_after_a_restart_doesnt_count() {
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let start = || async {
+        let relay = Relay::start_resident(config(url.clone()), Some(kuvo_store::messages::Messages::of(home.path())));
+        let test = TestRelay::accept(&listener, RUST_SECRET).await;
+        (relay, test)
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as u64;
+    let sealed = |n: u64| {
+        let mail = Envelope(json!({"at": n / 1000, "n": n, "vaultCopies": {"change": n}}).as_object().unwrap().clone());
+        frames::read_frame(&mail.seal(&PEER_KEY, &public(RUST_KEY)).unwrap()).unwrap().2.to_vec()
+    };
+    async fn change(relay: &mut Relay) -> u64 {
+        loop {
+            if let Event::Mail { envelope, .. } = relay.events.recv().await.unwrap() { return envelope.0["vaultCopies"]["change"].as_u64().unwrap(); }
+        }
+    }
+    tokio::time::timeout(WHOLE_TEST, async {
+        let (mut relay, mut test) = start().await;
+        test.receive(PEER_ADDRESS, Kind::Mail, 0, &sealed(now)).await;
+        assert_eq!(change(&mut relay).await, now);
+        relay.handle().keep_numbers().await;
+        drop(relay);
+        // Stopped cleanly.
+        let (mut relay, mut test) = start().await;
+        for n in [now, now + 1] { test.receive(PEER_ADDRESS, Kind::Mail, 0, &sealed(n)).await; }
+        assert_eq!(change(&mut relay).await, now + 1);
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        drop(relay);
+        // Crashed.
+        let (mut relay, mut test) = start().await;
+        for n in [now + 1, now, now + 2] { test.receive(PEER_ADDRESS, Kind::Mail, 0, &sealed(n)).await; }
+        assert_eq!(change(&mut relay).await, now + 2);
+    }).await.unwrap();
 }

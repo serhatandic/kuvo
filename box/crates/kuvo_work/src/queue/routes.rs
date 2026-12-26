@@ -61,7 +61,9 @@ pub async fn register(
     })
     .await??;
 
+    // The engine counts saved items. Only the queue's view follows turns, which own the engine.
     engine.attach_queue_items(Arc::new(super::waiting::Kept(store.clone())));
+    let store = store.with_turns(super::turns::Turns::new(engine.clone(), sessions.clone(), peers.clone(), home.to_owned()));
     let ready = store.clone();
     let computers = peers.clone();
     let kind = if kuvo_os::mac_box::is_mac(home) { "mac" } else { "machine" };
@@ -496,6 +498,8 @@ impl Views {
 #[derive(PartialEq)]
 struct Standing {
     queue: Shown,
+    /// What the sessions on its items make them show.
+    covered: Vec<(String, super::turns::Covered)>,
     /// When GitHub is asked again after a read that failed.
     retry: i64,
     /// What it shows of the bots and conversations here.
@@ -512,7 +516,7 @@ impl Standing {
         let mut bots = assignees.rows();
         bots.extend(assignees.bots().map(|(id, _, session)| json!([id, session])));
         Ok(Self {
-            queue: store.view()?.shown(), bots,
+            queue: store.view()?.shown(), covered: store.covered()?, bots,
             retry: views.github.retry(),
             conversations: view::conversations_shown(&Sessions::read(&views.sessions)),
             setup: views.setup.queue_setup(),
@@ -567,7 +571,8 @@ fn follow(registry: &mut Registry, views: Views) {
                         last = Some(value);
                         yield JsonLine::new(answer)?;
                     }
-                    // Ignore peer traffic that can't change the queue's routing or standing, or whose an item is.
+                    // Ignore peer traffic that can't change the queue's routing or standing, whose an item is,
+                    // or what the sessions on it make it show.
                     loop {
                         let now = kuvo_store::now_ms();
                         let peer_now = peers.now();
@@ -594,7 +599,8 @@ fn follow(registry: &mut Registry, views: Views) {
                                 if changed.is_err() { return; }
                                 let current = peers.view();
                                 let changed = super::items::queue_routing_changed(&peer_view, &current, peers.now())
-                                    || view::owners_changed(&peer_view, &current, peers.now());
+                                    || view::owners_changed(&peer_view, &current, peers.now())
+                                    || !standing.as_ref().is_some_and(|before| reader.store.covered().is_ok_and(|now| now == before.covered));
                                 peer_view = current;
                                 changed
                             }

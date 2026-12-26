@@ -90,7 +90,7 @@ const agents = {
 };
 
 const day = 24 * 3_600_000;
-/** A queue as Kuvo Code beta.62 kept one (#5749): not paused, no stop kept, a limit it went on
+/** A queue as Kuvo beta.62 kept one (#5749): not paused, no stop kept, a limit it went on
  * from days ago, and two messages from another agent that waited weeks. (Made-up words.) */
 const keptQueue = (now, rows) => ({ paused: false, held: [], resumedLimitAt: now - 5 * day,
   waiting: rows.map(([id, text, at]) => ({ id, text, from: "The lead", at })) });
@@ -307,7 +307,7 @@ for (const [name, agent] of Object.entries(agents)) {
       await box.idles(id, 1, "The one sent never ended.");
       let last;
       const held = await until(async () => { last = await queue(id); return last.limit && last.items?.length === 1 && last; },
-        () => `It never stopped at the limit: ${JSON.stringify(last)}\n${fs.readFileSync(path.join(box.home, "run", "queues.json"), "utf8")}\n${box.log()}`, 20000, 50);
+        () => `The queue never showed the new limit with one message left. Last reply for ${id}: ${JSON.stringify(last)}\n${box.log()}`, 20000, 50);
       waitsAWhile(held);
       assert.deepEqual(held.items.map(item => item.words), ["From the lead: one more for the icons."]);
       assert.equal(await told(id, "From the lead: finish the drafts."), 1);

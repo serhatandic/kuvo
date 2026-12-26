@@ -1,5 +1,4 @@
-//! The browser preferences shared with released versions. Edits preserve other
-//! fields and publish under the same on-disk lock as the previous resident.
+//! The built-in browser's settings, `browser` in the settings' database.
 use http::StatusCode;
 use kuvo_protocol::{
     JsonStatus, RouteSpec,
@@ -9,13 +8,10 @@ use kuvo_protocol::{
     },
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
-use kuvo_store::{files, locks::OwnedLock};
+use kuvo_store::settings_store::{self, BROWSER};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use std::{
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::path::{Path, PathBuf};
 
 const ENGINES: [(&str, &str); 6] = [
     ("google", "Google"),
@@ -53,43 +49,32 @@ fn engine(value: &Value) -> Option<&'static str> {
         .map(|(id, _)| *id)
 }
 
-fn kept(folder: &Path) -> Map<String, Value> {
-    files::read(&folder.join("settings.json"))
-        .ok()
-        .flatten()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
 /// As kept (nothing kept: nothing chosen); one that can't be read is an error, never "nothing chosen".
-pub(crate) fn kept_for_change(folder: &Path) -> std::io::Result<Map<String, Value>> {
-    match files::read(&folder.join("settings.json"))? {
-        Some(bytes) => serde_json::from_slice(&bytes).map_err(std::io::Error::other),
-        None => Ok(Map::new()),
-    }
+pub(crate) fn kept(home: &Path) -> std::io::Result<Map<String, Value>> {
+    settings_store::read(home, BROWSER)
 }
 
-/// Writes choices made on another computer: each its name, its value (null: none) and what it
+/// What's searched with, as chosen here.
+pub(super) fn search_engine(home: &Path) -> Option<&'static str> {
+    engine(kept(home).ok()?.get("searchEngine")?)
+}
+
+/// Takes choices made on another computer: each its name, its value (null: none) and what it
 /// must still be here.
-pub(crate) fn take(folder: &Path, choices: &[(&str, &Value, &Value)]) -> std::io::Result<()> {
-    files::create_private_dirs(folder)?;
-    let _lock = OwnedLock::acquire(&folder.join(".settings.lock"), Duration::from_secs(3)).map_err(|error| std::io::Error::other(error.to_string()))?;
-    let mut kept = kept_for_change(folder)?;
-    let before = kept.clone();
-    for (name, value, was) in choices {
-        if kept.get(*name).unwrap_or(&Value::Null) != *was {
-            continue;
+pub(crate) fn take(home: &Path, choices: &[(&str, &Value, &Value)]) -> std::io::Result<()> {
+    settings_store::change(home, BROWSER, |kept| {
+        for (name, value, was) in choices {
+            if kept.get(*name).unwrap_or(&Value::Null) != *was {
+                continue;
+            }
+            if value.is_null() {
+                kept.shift_remove(*name);
+            } else {
+                kept.insert((*name).to_owned(), (*value).clone());
+            }
         }
-        if value.is_null() {
-            kept.shift_remove(*name);
-        } else {
-            kept.insert((*name).to_owned(), (*value).clone());
-        }
-    }
-    if kept == before {
-        return Ok(());
-    }
-    files::write_secret(&folder.join("settings.json"), &serde_json::to_vec(&kept)?)
+        Ok(())
+    })
 }
 
 fn never(kept: &Map<String, Value>) -> Vec<String> {
@@ -102,8 +87,8 @@ fn never(kept: &Map<String, Value>) -> Vec<String> {
         .collect()
 }
 
-fn settings(folder: &Path) -> Settings {
-    let kept = kept(folder);
+fn settings(home: &Path) -> Settings {
+    let kept = kept(home).unwrap_or_default();
     Settings {
         search_engine: kept
             .get("searchEngine")
@@ -118,9 +103,9 @@ fn settings(folder: &Path) -> Settings {
     }
 }
 
-pub(super) fn offers_to_save(folder: &Path, host: &str) -> bool {
+pub(super) fn offers_to_save(home: &Path, host: &str) -> bool {
     let Some(site) = site(host) else { return false };
-    let settings = settings(folder);
+    let settings = settings(home);
     let bare = url::Url::parse(host)
         .ok()
         .and_then(|url| url.host_str().map(str::to_owned));
@@ -155,17 +140,17 @@ fn site(value: &str) -> Option<String> {
     .then_some(host)
 }
 
-fn save(folder: &Path, fields: &Map<String, Value>) -> Result<(), Refusal> {
-    files::write_secret(
-        &folder.join("settings.json"),
-        &serde_json::to_vec(fields).map_err(failed)?,
-    )
-    .map_err(failed)?;
-    crate::setup_choices::look();
-    Ok(())
+/// Changes what's kept; nothing is where `change` refuses.
+fn save(home: &Path, change: impl FnOnce(&mut Map<String, Value>) -> Result<(), Refusal>) -> Result<(), Refusal> {
+    let mut refused = None;
+    let saved = settings_store::change(home, BROWSER, |kept| change(kept).map_err(|why| {
+        refused = Some(why);
+        std::io::Error::other("refused")
+    }));
+    saved.map_err(|error| refused.unwrap_or_else(|| failed(error)))
 }
 
-fn change(folder: &Path, given: Value) -> Result<(), Refusal> {
+fn change(home: &Path, given: Value) -> Result<(), Refusal> {
     let given = given
         .as_object()
         .ok_or_else(|| invalid("Send the settings to change, as an object."))?;
@@ -205,29 +190,26 @@ fn change(folder: &Path, given: Value) -> Result<(), Refusal> {
     } else {
         None
     };
-    let mut kept = kept(folder);
-    for name in ["searchEngine", "offersToSave"] {
-        if let Some(value) = given.get(name) {
-            kept.insert(name.into(), value.clone());
+    save(home, |kept| {
+        for name in ["searchEngine", "offersToSave"] {
+            if let Some(value) = given.get(name) {
+                kept.insert(name.into(), value.clone());
+            }
         }
-    }
-    if let Some(sites) = sites {
-        kept.insert("never".into(), json!(sites));
-    }
-    save(folder, &kept)
+        if let Some(sites) = sites {
+            kept.insert("never".into(), json!(sites));
+        }
+        Ok(())
+    })
 }
 
 pub(super) async fn never_save(home: &Path, site: String) -> Result<(), Refusal> {
-    let folder = home.join("browser");
-    tokio::task::spawn_blocking(move || {
-        let _lock = OwnedLock::acquire(&folder.join(".settings.lock"), Duration::from_secs(3)).map_err(failed)?;
-        change_site(&folder, &site, true)
-    }).await.map_err(failed)?
+    let home = home.to_owned();
+    tokio::task::spawn_blocking(move || save(&home, |kept| change_site(kept, &site, true))).await.map_err(failed)?
 }
 
-fn change_site(folder: &Path, name: &str, add: bool) -> Result<(), Refusal> {
-    let mut kept = kept(folder);
-    let mut sites = never(&kept);
+fn change_site(kept: &mut Map<String, Value>, name: &str, add: bool) -> Result<(), Refusal> {
+    let mut sites = never(kept);
     let bad = || invalid("Name a site by its host (example.com).");
     let host = if !add && sites.iter().any(|v| v == name) {
         name.to_owned()
@@ -258,21 +240,19 @@ fn change_site(folder: &Path, name: &str, add: bool) -> Result<(), Refusal> {
         sites.retain(|v| v != &host);
     }
     kept.insert("never".into(), json!(sites));
-    save(folder, &kept)
+    Ok(())
 }
 
 async fn edit<R>(
-    folder: PathBuf,
+    home: PathBuf,
     change: impl FnOnce(&Path) -> Result<(), Refusal> + Send + 'static,
 ) -> Result<RouteReply<R>, Refusal>
 where
     R: RouteSpec + JsonStatus<200>,
 {
     let answer = tokio::task::spawn_blocking(move || {
-        let _lock = OwnedLock::acquire(&folder.join(".settings.lock"), Duration::from_secs(3))
-            .map_err(failed)?;
-        change(&folder)?;
-        Ok::<_, Refusal>(settings(&folder))
+        change(&home)?;
+        Ok::<_, Refusal>(settings(&home))
     })
     .await
     .map_err(failed)??;
@@ -280,36 +260,27 @@ where
 }
 
 pub fn register(routes: &mut Registry, home: &Path) {
-    let folder = home.join("browser");
-    let read = folder.clone();
-    routes.register::<get::Spec, _, _>(Access::Any, move |_| {
-        let folder = read.clone();
-        async move {
-            let answer = tokio::task::spawn_blocking(move || settings(&folder))
-                .await
-                .map_err(failed)?;
-            Ok(RouteReply::json_as_kept::<200>(json!(answer)))
-        }
-    });
-    let write = folder.clone();
+    let read = home.to_owned();
+    routes.register::<get::Spec, _, _>(Access::Any, move |_| edit(read.clone(), |_| Ok(())));
+    let write = home.to_owned();
     routes.register::<patch::Spec, _, _>(Access::Any, move |call| {
-        let folder = write.clone();
         let given = serde_json::from_slice(&call.request.body).unwrap_or(Value::Null);
-        edit(folder, move |folder| change(folder, given))
+        edit(write.clone(), move |home| change(home, given))
     });
-    let insert = folder.clone();
+    let insert = home.to_owned();
     routes.register::<add::Spec, _, _>(Access::Any, move |call| {
-        let folder = insert.clone();
         let host = call.param("host").unwrap_or_default().to_owned();
-        edit(folder, move |folder| {
-            change_site(folder, &decode(&host)?, true)
+        edit(insert.clone(), move |home| {
+            let host = decode(&host)?;
+            save(home, |kept| change_site(kept, &host, true))
         })
     });
+    let home = home.to_owned();
     routes.register::<remove::Spec, _, _>(Access::Any, move |call| {
-        let folder = folder.clone();
         let host = call.param("host").unwrap_or_default().to_owned();
-        edit(folder, move |folder| {
-            change_site(folder, &decode(&host)?, false)
+        edit(home.clone(), move |home| {
+            let host = decode(&host)?;
+            save(home, |kept| change_site(kept, &host, false))
         })
     });
 }

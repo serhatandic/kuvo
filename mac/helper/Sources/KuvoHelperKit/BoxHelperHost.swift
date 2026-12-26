@@ -5,7 +5,7 @@ import os
 
 /// The host interface a Mac's box in a home of its own asks its helper for (KuvoLink's PROTOCOL.md,
 /// "Host interface" and "This Mac's box: its helper"), as it asked the app's keeper before: its keys
-/// in your Keychain (its integrations', its vault's values, its link's), opening Kuvo Code for its
+/// in your Keychain (its integrations', its vault's values, its link's), opening Kuvo for its
 /// agents' browser, and moving what it let go of to the Finder's Trash. The same calls, proofs and
 /// answers as the keeper's (`HostProof`); what only the open app answers (the panel's sites, a
 /// phone's ask of the Mac's own routes) says the app isn't open.
@@ -21,7 +21,7 @@ public final class BoxHelperHost {
     let keychain: HostKeychain
     /// Its items' prefix: its own bundle ID.
     let prefix: String
-    /// The app's bundle ID (`/app/open` opens only Kuvo Code).
+    /// The app's bundle ID (`/app/open` opens only Kuvo).
     let app: String
     private let password = HostProof.secret()
     /// Given to the box alone, on `serve`'s stdin (`BoxHelper`), for its vault's calls.
@@ -283,6 +283,9 @@ public final class BoxHelperHost {
                 let status = keychain.delete(vault, id)
                 return status == errSecSuccess || status == errSecItemNotFound ? .json([:]) : Self.failed
             }
+        case "/link/inspect":
+            // The keeper can still go back. Never create, promote or record a key.
+            return identity(readOnly: true)
         case "/link/identity":
             return identity()
         case "/link/rotate":
@@ -317,7 +320,7 @@ public final class BoxHelperHost {
         case "/sites/signed-in", "/link/route":
             // What only the open app answers: the box asks the app's own host for it, as the app
             // registered it (`kuvo/box/app`'s `host`, #333 piece 6b), never through here.
-            return Self.said(503, "Kuvo Code isn’t open on this Mac.")
+            return Self.said(503, "Kuvo isn’t open on this Mac.")
         default:
             return HTTPResponse(status: 404)
         }
@@ -343,30 +346,31 @@ public final class BoxHelperHost {
         return link
     }
 
-    private func selectedIdentity(_ current: Data) -> HTTPResponse? {
+    private func selectedIdentity(_ current: Data, readOnly: Bool) -> HTTPResponse? {
         guard case .found(let data) = keychain.read(linkService, "pending"),
               let staged = LinkIdentityRotation.read(data),
               let selected = selection(), LinkIdentityRotation.publicKey(of: staged.key) == selected.keyNow else { return nil }
         let active = LinkIdentityRotation.read(current)?.key ?? current
         guard let key = LinkIdentityRotation.publicKey(of: active),
               key == staged.previous || key == selected.keyNow else { return Self.failed }
+        if readOnly { return staged.answer }
         if key == selected.keyNow || keychain.replace(linkService, "key", data, label: LinkIdentityRotation.label) == errSecSuccess {
             keychain.delete(linkService, "pending")
         }
         return staged.answer
     }
 
-    func identity() -> HTTPResponse {
+    func identity(readOnly: Bool = false) -> HTTPResponse {
         switch keychain.read(linkService, "key") {
         case .found(let data):
-            if let selected = selectedIdentity(data) { return selected }
+            if let selected = selectedIdentity(data, readOnly: readOnly) { return selected }
             if let rotated = LinkIdentityRotation.read(data) { return rotated.answer }
             guard LinkIdentityRotation.isLegacy(data, in: keychain, service: linkService) else { return Self.failed }
-            return legacyIdentity()
+            return legacyIdentity(readOnly: readOnly)
         case .refused(let status):
             return unread("phone-link/key", status)
         case .missing:
-            return legacyIdentity()
+            return legacyIdentity(readOnly: readOnly)
         }
     }
 
@@ -406,7 +410,7 @@ public final class BoxHelperHost {
         return replacement.answer
     }
 
-    private func legacyIdentity() -> HTTPResponse {
+    private func legacyIdentity(readOnly: Bool) -> HTTPResponse {
         var given: [String: Any] = ["rotation": true]
         let parts: [(account: String, valid: (Data) -> Bool, make: () -> Data)] = [
             ("key", { (try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: $0)) != nil }, { Curve25519.KeyAgreement.PrivateKey().rawRepresentation }),
@@ -414,6 +418,14 @@ public final class BoxHelperHost {
             ("sign", { (try? Curve25519.Signing.PrivateKey(rawRepresentation: $0)) != nil }, { Curve25519.Signing.PrivateKey().rawRepresentation }),
         ]
         for part in parts {
+            if readOnly {
+                switch keychain.read(linkService, part.account) {
+                case .found(let data) where part.valid(data): given[part.account] = data.base64URLText
+                case .refused(let status): return unread("phone-link/\(part.account)", status)
+                case .found, .missing: return Self.missingIdentity
+                }
+                continue
+            }
             switch keep("phone-link", part.account, label: "Kuvo Code phone link", valid: part.valid, make: part.make) {
             case .found(let data), .made(let data): given[part.account] = data.base64URLText
             case .missing:
@@ -425,14 +437,14 @@ public final class BoxHelperHost {
         return .json(given)
     }
 
-    /// Kuvo Code at `bundle`, opened in the background for its box's browser (the box decides when,
-    /// PROTOCOL.md, `app/open`): any copy of Kuvo Code signed by this helper's team (the box names
+    /// Kuvo at `bundle`, opened in the background for its box's browser (the box decides when,
+    /// PROTOCOL.md, `app/open`): any copy of Kuvo signed by this helper's team (the box names
     /// the one that registered with it; an ad hoc build, only one carrying this very helper), and
     /// one running already is left as it is (opening it again would bring its window up). 410 when
     /// it isn't there, 403 for another app, 502 with why it couldn't be opened.
     func openApp(_ bundle: URL) async -> HTTPResponse {
         guard FileManager.default.fileExists(atPath: bundle.path(percentEncoded: false)) else { return Self.said(410, "It isn’t there any more.") }
-        guard BoxHelperBundle.isKuvoCode(bundle, identifier: app) else { return Self.said(403, "That isn’t Kuvo Code.") }
+        guard BoxHelperBundle.isKuvoCode(bundle, identifier: app) else { return Self.said(403, "That isn’t Kuvo.") }
         if let executable = Bundle(url: bundle)?.executableURL, RunningApp.runs(executable) { return .json([:]) }
         do {
             let result = try await ShortCommand.run(opener, ["-g", "-j", "-a", bundle.path(percentEncoded: false), "--args", "--in-background"], limit: .seconds(20))

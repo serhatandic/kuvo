@@ -306,6 +306,13 @@ impl ProposalKind for SkillProposals {
         })
     }
 
+    fn with_message<'a>(&'a self, payload: &'a Value, back: bool, left: Option<&'a Value>) -> Later<'a, Result<Option<Value>, Refusal>> {
+        Box::pin(async move {
+            let act = Act::of(payload).and_then(Result::ok).ok_or_else(|| Refusal::new(http::StatusCode::NOT_FOUND, "This can't be undone any more."))?;
+            self.0.act_with_message(&act, back, left).await.map_err(refusal)
+        })
+    }
+
     fn past(&self, payload: &Value) -> Option<String> {
         self.0.act_past(&Act::of(payload)?.ok()?)
     }
@@ -364,7 +371,9 @@ impl ProposalKind for SkillProposals {
     fn apply<'a>(&'a self, payload: &'a Value, answer: Answer) -> Later<'a, Result<Done, Refusal>> {
         Box::pin(async move {
             if let Some(act) = Act::of(payload) {
-                return self.0.act_apply(act.map_err(|why| Refusal::new(http::StatusCode::CONFLICT, why))?, answer).await;
+                let act = act.map_err(|why| Refusal::new(http::StatusCode::CONFLICT, why))?;
+                let access = answer.source_access(&self.0.home).await?;
+                return crate::skills::look::SOURCE.scope(access, self.0.act_apply(act, answer)).await;
             }
             let payload: Payload = serde_json::from_value(payload.clone())
                 .map_err(|_| Refusal::new(http::StatusCode::CONFLICT, "Kuvo couldn't read this proposal."))?;

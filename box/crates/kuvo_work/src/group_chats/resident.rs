@@ -74,7 +74,7 @@ pub fn open<'a>(
 const KEPT: &str = "Kuvo couldn’t read what it kept. Nothing was deleted, and Kuvo tries again when it next starts.";
 
 fn tell(work: &Work, title: String, body: String) {
-    work.notices.tell(crate::notices::Notice { title, body: Some(body), category: "group-chats".into(), ..Default::default() });
+    work.notices.tell_apart(crate::notices::Notice { title, body: Some(body), category: "group-chats".into(), ..Default::default() });
 }
 
 pub(super) struct Native {
@@ -168,7 +168,7 @@ impl Native {
             }
         }
         let home = self.home.clone();
-        let cleared = tokio::task::spawn_blocking(move || {
+        let _ = tokio::task::spawn_blocking(move || {
             if let Err(error) = old_groups::call_off_meeting(&home, &id)
                 // (The old one names its conversations: it stays until the last of them is gone.)
                 .and_then(|()| if kept { Ok(()) } else { old_groups::erase(&home, &id) })
@@ -178,9 +178,6 @@ impl Native {
             kuvo_store::pins::change(&home, |pins| pins.unpin(id.as_str(), &kuvo_store::pins::Now { chief: None, there: &|_| true }))
                 .inspect_err(|error| eprintln!("Kuvo could not unpin the deleted group chat {id}: {error}"))
         }).await;
-        if matches!(cleared, Ok(Ok(()))) {
-            kuvo_services::setup_choices::look();
-        }
     }
 }
 

@@ -1,7 +1,7 @@
 use kuvo_os::files as platform;
 use std::{
     fs::{self, Metadata},
-    io::{self, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 #[cfg(test)]
@@ -19,6 +19,7 @@ pub(crate) use kuvo_os::files::parent;
 /// Remove the drafts in `folder` that no write has finished for `age`: what a writer killed
 /// mid-write leaves. A draft is never published, so nothing it held is lost. Returns how many went.
 pub fn sweep_drafts(folder: &Path, age: std::time::Duration) -> io::Result<usize> {
+    crate::fence::check()?;
     let mut removed = 0;
     for name in list_checked(folder)? {
         if !is_write_draft(&name) {
@@ -34,9 +35,16 @@ pub fn sweep_drafts(folder: &Path, age: std::time::Duration) -> io::Result<usize
                     .is_some_and(|elapsed| elapsed >= age)
         });
         if abandoned {
-            remove_file_synced(&draft)?;
-            removed += 1;
+            match platform::remove_file(&draft) {
+                Ok(()) => removed += 1,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(at("retiring", &draft, error)),
+            }
         }
+    }
+    // (There may be thousands: the folder is flushed once.)
+    if removed > 0 {
+        sync_ancestry(folder)?;
     }
     Ok(removed)
 }
@@ -85,6 +93,17 @@ pub fn read_state<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Opt
             .ok())
     })
     .map(Option::flatten)
+}
+
+/// The resident recreates these two discovery hints on every start. A torn
+/// one names no process. Keep errors reading other process records strict.
+pub fn read_process<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match path.file_name().and_then(|name| name.to_str()) {
+        // Take a single observation. During startup the name can appear
+        // between a failed open and read_record's missing-file check.
+        Some("link.pid" | "serve.json") => Ok(read(path)?.and_then(|bytes| serde_json::from_slice(&bytes).ok())),
+        _ => read_json(path),
+    }
 }
 
 pub fn read_text(path: &Path) -> io::Result<Option<String>> {
@@ -154,6 +173,14 @@ pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let folder = parent(path)?;
     private_folder(folder)?;
     write_atomic(path, bytes)
+}
+
+/// `write_atomic_unflushed` for a small restart record that often stays the same.
+pub fn write_atomic_unflushed_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|kept| kept == bytes) {
+        return Ok(());
+    }
+    write_atomic_unflushed(path, bytes)
 }
 
 /// `write_atomic` without flushing to the disk, for what matters only while the computer stays
@@ -297,6 +324,70 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, bytes, None, platform::publish_new).map_err(|error| at("publishing", path, error))
 }
 
+/// A file being built in a private directory. Keep the original handle through
+/// write-out so an error reported after a successful write cannot go unnoticed.
+pub struct NewPayload {
+    path: PathBuf,
+    file: fs::File,
+}
+
+impl NewPayload {
+    pub fn create(stage: &tempfile::TempDir, name: &str) -> io::Result<Self> {
+        if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let path = stage.path().join(name);
+        let file = fs::File::create_new(&path)?;
+        platform::private_file(&file)?;
+        Ok(Self { path, file })
+    }
+
+    pub fn file(&self) -> &fs::File {
+        &self.file
+    }
+}
+
+/// Install finished files in a newly claimed folder. The header makes the set visible, so
+/// even a cut during its rename must leave every file it describes whole. Only the caller's
+/// journal may undo a partial set. No name in the destination can be overwritten.
+pub fn publish_new_with_header(
+    staging: tempfile::TempDir,
+    drafts: Vec<NewPayload>,
+    header: &Path,
+    bytes: &[u8],
+) -> io::Result<()> {
+    crate::fence::check()?;
+    let folder = parent(header)?;
+    if parent(staging.path())? != folder {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for NewPayload { path, file } in &drafts {
+        if parent(path)? != staging.path() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        cut("file", path)?;
+        platform::write_out_file(file, || {
+            #[cfg(test)]
+            power::note(|| power::Step::Bytes(path.clone(), fs::read(path).unwrap()));
+        }).map_err(|error| at("syncing", path, error))?;
+    }
+    settle([folder])?;
+    // One attachment inventory change spans the whole publication. Taking
+    // the read guard a second time could deadlock behind a waiting sweep.
+    let _change = crate::attachment_changes::begin();
+    for NewPayload { path, file } in drafts {
+        crate::fence::check()?;
+        drop(file);
+        let to = folder.join(path.file_name().unwrap());
+        cut("rename", &to)?;
+        platform::publish_new_alone(&path, &to)?;
+        renamed(&path, &to);
+    }
+    staging.close()?;
+    sync_ancestry(folder)?;
+    publish_prepared(header, None, platform::publish_new, platform::private_file, |file| file.write_all(bytes))
+}
+
 /// `write_new` for a file that must only ever have one name (the vault's key file, which is
 /// refused with a second): moved into place rather than linked, so no draft is left beside it
 /// holding the same file.
@@ -347,6 +438,50 @@ pub fn write_generated_new(
     .map_err(|error| at("generating new file", path, error))
 }
 
+/// `write_secret` as a clone of the first of `like` that holds `bytes`, where the disk can.
+pub(crate) fn write_like(path: &Path, bytes: &[u8], like: impl Iterator<Item = PathBuf>) -> io::Result<()> {
+    let same_size = |file: &PathBuf| fs::symlink_metadata(file).is_ok_and(|found| found.is_file() && found.len() == bytes.len() as u64);
+    private_folder(parent(path)?)?;
+    let _change = crate::attachment_changes::publishing(path, bytes);
+    publish_draft(path, None, platform::replace, |folder| {
+        for from in like.filter(same_size) {
+            // (The clone is what's read: the other can change meanwhile.)
+            if let Ok(mut clone) = draft().make_in(folder, |draft| platform::clone_file(&from, draft))
+                && holds(clone.as_file_mut(), bytes).unwrap_or(false)
+            {
+                return Ok(clone);
+            }
+        }
+        let mut whole = draft().tempfile_in(folder)?;
+        platform::private_file(whole.as_file())?;
+        whole.write_all(bytes)?;
+        Ok(whole)
+    })
+    .map_err(|error| at("replacing", path, error))
+}
+
+/// Compare from the current position through the end, without a second full copy.
+pub fn holds(file: &mut fs::File, bytes: &[u8]) -> io::Result<bool> {
+    if file.metadata()?.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let mut buffer = [0; 8192];
+    for part in bytes.chunks(buffer.len()) {
+        let read = &mut buffer[..part.len()];
+        file.read_exact(read)?;
+        if read != part {
+            return Ok(false);
+        }
+    }
+    Ok(file.read(&mut buffer[..1])? == 0)
+}
+
+fn draft() -> tempfile::Builder<'static, 'static> {
+    let mut draft = tempfile::Builder::new();
+    draft.prefix(DRAFT_PREFIX);
+    draft
+}
+
 fn publish_prepared(
     path: &Path,
     through: Option<&Path>,
@@ -354,17 +489,27 @@ fn publish_prepared(
     prepare: impl FnOnce(&fs::File) -> io::Result<()>,
     generate: impl FnOnce(&mut fs::File) -> io::Result<()>,
 ) -> io::Result<()> {
+    publish_draft(path, through, operation, |folder| {
+        let mut temp = draft().tempfile_in(folder)?;
+        prepare(temp.as_file())?;
+        generate(temp.as_file_mut())?;
+        Ok(temp)
+    })
+}
+
+fn publish_draft(
+    path: &Path,
+    through: Option<&Path>,
+    operation: impl FnOnce(&Path, &Path) -> io::Result<()>,
+    make: impl FnOnce(&Path) -> io::Result<tempfile::NamedTempFile>,
+) -> io::Result<()> {
     crate::fence::check()?;
     let folder = parent(path)?;
     if let Some(through) = through {
         check_ancestor(folder, through)?;
     }
     platform::private_dirs(folder)?;
-    let mut temp = tempfile::Builder::new()
-        .prefix(DRAFT_PREFIX)
-        .tempfile_in(folder)?;
-    prepare(temp.as_file())?;
-    generate(temp.as_file_mut())?;
+    let mut temp = make(folder)?;
     temp.flush()?;
     cut("file", path)?;
     settle_file(temp.as_file(), temp.path())?;
@@ -672,6 +817,16 @@ pub fn seal_file(path: &Path) -> io::Result<()> {
     sync_parent(path)
 }
 
+/// A matching payload may be left over from a save that failed after
+/// installation. Seal its name before replacing inline data with a reference.
+pub fn seal_matching_file(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    if !holds(&mut open_payload(path)?, bytes)? {
+        return Ok(false);
+    }
+    seal_file(path)?;
+    Ok(true)
+}
+
 /// Publish a hard link to a previously sealed payload, and seal its destination
 /// before a record may refer to it. Failed publication may leave an orphan.
 pub fn link_synced(from: &Path, to: &Path) -> io::Result<()> {
@@ -700,8 +855,9 @@ pub fn sync_entries(entries: &[(PathBuf, bool)], disk: &Path) -> io::Result<()> 
         power::note(|| if *folder { power::Step::Names(path.clone()) } else { power::Step::Bytes(path.clone(), fs::read(path).unwrap()) });
         Ok(())
     };
-    let threads = std::thread::available_parallelism().map_or(4, |count| count.get().min(16));
-    if entries.len() < 64 || threads < 2 {
+    // (They wait for the disk, not a processor: a small computer has as much from it.)
+    let threads = std::thread::available_parallelism().map_or(8, |count| count.get().clamp(8, 16));
+    if entries.len() < 64 {
         entries.iter().try_for_each(one)?;
     } else {
         let next = AtomicUsize::new(0);
@@ -820,12 +976,13 @@ fn settle<'a>(paths: impl IntoIterator<Item = &'a Path>) -> io::Result<()> {
 }
 
 /// A file's own whole flush: its disk keeps its bytes.
-fn settle_file(file: &fs::File, _path: &Path) -> io::Result<()> {
+fn settle_file(file: &fs::File, path: &Path) -> io::Result<()> {
+    platform::note_wait(path);
     file.sync_all()?;
     #[cfg(test)]
     {
-        power::note(|| power::Step::Bytes(_path.to_owned(), fs::read(_path).unwrap()));
-        power::note(|| power::Step::Settled(vec![parent(_path).unwrap().to_owned()]));
+        power::note(|| power::Step::Bytes(path.to_owned(), fs::read(path).unwrap()));
+        power::note(|| power::Step::Settled(vec![parent(path).unwrap().to_owned()]));
     }
     Ok(())
 }
@@ -990,9 +1147,33 @@ pub fn append_staged_line(path: &Path, complete_length: u64, line: &[u8]) -> io:
         }
         file.seek(SeekFrom::Start(complete_length))?;
         file.write_all(line)?;
+        platform::note_added(path, line.len());
         cut("file", path)?;
         settle_file(&file, path)?;
         sync_parent(path)
+    };
+    write().map_err(|error| at("adding a journal entry to", path, error))
+}
+
+/// `append_staged_line` without flushing to the disk, for what's told again if a power cut takes
+/// it: after one, the file may end anywhere, or in something else than what was written.
+pub fn append_unflushed(path: &Path, complete_length: u64, line: &[u8]) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+
+    let write = || {
+        crate::fence::check()?;
+        platform::private_dirs(parent(path)?)?;
+        let mut file = open_staged(path)?;
+        let length = file.metadata()?.len();
+        if length < complete_length {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the journal was shortened"));
+        }
+        if length > complete_length {
+            file.set_len(complete_length)?;
+        }
+        file.seek(SeekFrom::Start(complete_length))?;
+        platform::note_added(path, line.len());
+        file.write_all(line)
     };
     write().map_err(|error| at("adding a journal entry to", path, error))
 }
@@ -1074,7 +1255,7 @@ fn cut(_: &str, _: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 thread_local! {
-    static DIRECTORY_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DIRECTORY_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CUT: std::cell::RefCell<Option<(&'static str, PathBuf)>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -1279,6 +1460,22 @@ mod durability_scenarios {
         assert!(save(b"4").contains(&power::Step::Kept(root)));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_restart_publishes_only_a_changed_build_without_waiting_for_the_disk() {
+        use std::os::unix::fs::MetadataExt;
+        let run = tempfile::tempdir().unwrap();
+        let path = run.path().join("link.version");
+        let publish = |build: &[u8]| {
+            assert!(power::record(|| write_atomic_unflushed_if_changed(&path, build).unwrap()).is_empty());
+            assert_eq!(fs::read(&path).unwrap(), build);
+            fs::metadata(&path).unwrap().ino()
+        };
+        let first = publish(b"first");
+        assert_eq!(publish(b"first"), first);
+        assert_ne!(publish(b"next"), first);
+    }
+
     /// A save that waits for nothing may be lost, and even leave half a file.
     #[cfg(unix)]
     #[test]
@@ -1319,6 +1516,18 @@ mod durability_scenarios {
         }
         write_atomic(&file, b"new").unwrap();
         assert_eq!(fs::read(file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_reused_picture_must_survive_the_loss_of_unflushed_names() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().canonicalize().unwrap();
+        let picture = folder.join("saved.png");
+        fs::write(&picture, b"abc").unwrap();
+        fail("directory", &folder);
+        assert!(!seal_matching_file(&picture, b"abcd").unwrap());
+        assert!(seal_matching_file(&picture, b"abc").is_err());
+        assert!(seal_matching_file(&picture, b"abc").unwrap());
     }
 
     #[test]

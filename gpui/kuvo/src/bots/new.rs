@@ -312,6 +312,7 @@ impl NewBotPage {
         }
         let composer = self.composer.read(cx);
         let mut first = composer.first_message(cx);
+        let home = composer.home_delivery();
         let (client, computer, model) = (composer.client().clone(), composer.runs_on().map(str::to_owned), composer.model());
         let place = composer.runs_on_name(computer.as_deref());
         let details: String = first.draft.text.trim().chars().take(LONGEST_JOB).collect();
@@ -336,7 +337,7 @@ impl NewBotPage {
         let pasted = crate::pasted::folder(cx);
         let work = move || {
             // (Its files first: one that can't go makes nothing.)
-            first.read_files(&client, &pasted)?;
+            first.read_files(&home, &client, &pasted)?;
             let made = client.make_bot(&new).map_err(|error| not_made(&error, &place))?;
             Ok::<_, String>((made.bot, first))
         };

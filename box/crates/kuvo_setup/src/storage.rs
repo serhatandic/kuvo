@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use kuvo_store::{messages, work_queue};
+use kuvo_store::{messages, wakes, work_queue};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::Error;
@@ -31,6 +31,12 @@ impl Files {
         work_queue::read(&self.home, read).map_err(|error| file_error(&self.path(work_queue::FILE), "read", io::Error::other(error)))
     }
 
+    /// Reads the wake-ups and watches as they were last saved: each bot's and conversation's that has any.
+    pub fn wakes(&self) -> Result<Vec<wakes::Contents>, Error> {
+        let all = wakes::from_files::saved(&self.home).map_err(|error| file_error(&self.path(wakes::FILE), "read", io::Error::other(error)))?;
+        Ok(all.into_iter().filter(|all| !all.wakes.is_empty() || !all.watches.is_empty()).collect())
+    }
+
     pub fn queue_state<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
         let Some(kept) = self.queue(|tables| tables.state(name))?.flatten() else { return Ok(None) };
         serde_json::from_value(kept).map(Some).map_err(|error| file_error(&self.path(work_queue::FILE), "read", error.into()))
@@ -56,10 +62,20 @@ impl Files {
         kuvo_store::files::read_json(&path).map_err(|error| file_error(&path, "read", error))
     }
 
+    pub fn read_process<T: DeserializeOwned>(&self, relative: &str) -> Result<Option<T>, Error> {
+        let path = self.path(relative);
+        kuvo_store::files::read_process(&path).map_err(|error| file_error(&path, "read", error))
+    }
+
     /// A file Kuvo's release carries (`kuvo_store::home::carried`).
     pub fn read_carried<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
         let path = kuvo_store::home::carried(&self.home, name);
         kuvo_store::files::read_json(&path).map_err(|error| file_error(&path, "read", error))
+    }
+
+    pub fn link<T: DeserializeOwned>(&self) -> Result<Option<T>, Error> {
+        let path = self.path(kuvo_store::link::PATH);
+        kuvo_store::link::read(&path).map_err(|error| file_error(&path, "read", error))
     }
 
     pub fn lock_link(&self) -> Result<kuvo_store::locks::OwnedLock, Error> {
@@ -100,7 +116,10 @@ impl Files {
 
     pub fn write_bytes(&self, relative: &str, bytes: &[u8]) -> Result<(), Error> {
         let path = self.path(relative);
-        let published = if relative.starts_with("run/setup-checkpoints/") {
+        let published = if relative == "run/link.version" {
+            // The current resident's answer identifies the build after a restart.
+            kuvo_store::files::write_atomic_unflushed_if_changed(&path, bytes)
+        } else if relative.starts_with("run/setup-checkpoints/") {
             kuvo_store::files::write_atomic_through(&path, bytes, &self.path("run"))
         } else {
             kuvo_store::files::write_atomic(&path, bytes)

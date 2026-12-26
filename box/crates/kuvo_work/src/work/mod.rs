@@ -9,6 +9,8 @@ pub mod asks;
 pub mod background_commands;
 pub mod bot;
 pub mod elsewhere;
+mod own_changes;
+pub use own_changes::{OwnUndo, unsettled};
 pub mod placements;
 pub mod policy;
 pub mod projects;
@@ -93,6 +95,9 @@ pub struct Work {
     /// Projects put on this computer from your others.
     pub placements: placements::Placements,
     home: PathBuf,
+    messages: std::sync::Arc<kuvo_store::messages::Messages>,
+    /// The tool calls being done now.
+    in_hand: agent_tools::InHand,
     late_delivery: std::sync::Arc<tokio::sync::Mutex<()>>,
     bots: PathBuf,
     list: crate::bots::Bots,
@@ -167,6 +172,8 @@ impl Work {
             records: Records::new(&home.join("run")),
             unanswering: Unanswerings::new(&home.join("run")),
             home: home.to_owned(),
+            messages: kuvo_store::messages::Messages::of(home),
+            in_hand: Default::default(),
             late_delivery: std::sync::Arc::default(),
             bots: bots.bots_folder().to_owned(),
             list: bots,
@@ -285,9 +292,7 @@ impl Work {
         if let Some(link) = self.links.get().cloned()
             && let Some(events) = self.list.engine().agent_events()
         {
-            let engine = self.list.engine().clone();
-            let sessions = self.sessions.clone();
-            watchers.push(tokio::spawn(follow_queue_turns(engine, sessions, link, events)));
+            watchers.push(tokio::spawn(follow_queue_turns(link, events)));
         }
         let (work, events) = (self.clone(), self.list.engine().agent_events());
         tokio::spawn(async move {
@@ -314,7 +319,8 @@ impl Work {
                     && let (Some(session), Some(id)) = (heard.data["sessionID"].as_str(),
                         heard.data["requestID"].as_str().or(heard.data["id"].as_str()))
                 {
-                    work.notices.retire_request(session, id);
+                    let (session, id) = (session.to_owned(), id.to_owned());
+                    work.notices.apart(move |notices| notices.retire_request(&session, &id)).await;
                 }
                 work.news(&heard.kind, heard.data, Value::Null);
             }
@@ -368,13 +374,10 @@ impl Work {
         let mut again = soon;
         loop {
             let open = read(&waiting.borrow_and_update());
-            told.retain(|id, session| {
-                let still = open.iter().any(|ask| ask.key().0 == id);
-                if !still {
-                    work.notices.retire_request(session, id);
-                }
-                still
-            });
+            let over: Vec<_> = told.extract_if(.., |id, _| !open.iter().any(|ask| ask.key().0 == id)).collect();
+            if !over.is_empty() {
+                work.notices.apart(move |notices| over.iter().for_each(|(id, session)| notices.retire_request(session, id))).await;
+            }
             for ask in &open {
                 let (id, session, at) = ask.key();
                 if told.contains_key(id) {
@@ -399,7 +402,7 @@ impl Work {
                     OpenAsk::GroupChat(ask) => Some(crate::notices::news::group_chat_notice(ask)),
                 };
                 if let Some(notice) = notice
-                    && matches!(work.notices.keep_at(notice, false, at, |_| None), Some(Ok(_)))
+                    && matches!(work.notices.apart(move |notices| notices.keep_at(notice, false, at, |_| None)).await, Some(Some(Ok(_))))
                 {
                     told.insert(id.to_owned(), session.to_owned());
                 }
@@ -445,11 +448,14 @@ impl Work {
             };
             let heard = news.notice_for(&kind, &data, &location).await;
             if let Some(failure) = failure {
-                let told = heard.is_some_and(|heard| work.notices.hear(heard));
+                let told = match heard {
+                    Some(heard) => work.notices.apart(|notices| notices.hear(heard)).await == Some(true),
+                    None => false,
+                };
                 work.failures.told(&session, &failure, told);
             } else if let Some(heard) = heard {
                 // (Past its limits, a bot's message keeps its dot.)
-                work.notices.hear(heard);
+                work.notices.apart(|notices| notices.hear(heard)).await;
             } else if kind == "session.execution.succeeded"
                 && let Some(id) = data["sessionID"].as_str()
             {
@@ -501,7 +507,7 @@ impl Work {
         let hub = kuvo_os::watch::WatchHub::default();
         let mut files = kuvo_os::watch::FileSet::new(hub.clone());
         let mut bot_files = kuvo_os::watch::FileSet::new(hub);
-        let mut chosen = kuvo_store::settings_store::changes(&[kuvo_store::settings_store::WORK]);
+        let mut chosen = kuvo_store::settings_store::changes(&self.home, &[kuvo_store::settings_store::WORK]);
         if kind != Follow::Oversight { bot_files.set_child_files(self.bots.clone(), ["bot.json", "session"]); }
         async_stream::try_stream! {
             let mut previous: Option<Value> = None;
@@ -621,7 +627,7 @@ impl Work {
                     if !Access::DesktopOrPaired.admits(&call.request.caller)
                         || call.request.caller.pairing().is_some_and(|pair| !pair.is_current())
                     {
-                        return Err(Refusal::new(StatusCode::FORBIDDEN, "Answer it from a paired Kuvo Code client."));
+                        return Err(Refusal::new(StatusCode::FORBIDDEN, "Answer it from a paired Kuvo client."));
                     }
                     if call.cancel.is_cancelled() {
                         return Err(Refusal::new(StatusCode::NOT_FOUND, "It isn't waiting any more."));
@@ -765,121 +771,29 @@ impl Work {
     }
 }
 
-/// The agents all publish these events from SessionRuns. A turn ending with
-/// another immediately behind it does not make the session idle.
-async fn follow_queue_turns(
-    engine: kuvo_engine::Engine,
-    mut sessions: LocalSessions,
-    link: crate::queue::StartLink,
-    mut events: kuvo_engine::AgentEvents,
-) {
-    use crate::queue::Activity;
-    let mut running = (*engine.running_sessions()).clone();
-    for session in &running {
-        queue_activity(&sessions, &link, session, Activity::Started).await;
-    }
-    let mut queue_changes = link.turn_changes();
-    let mut settled = std::collections::HashSet::new();
-    // (A fixed moment: other sessions' events keep this loop going round.)
-    let again = |leaving: bool| leaving.then(|| tokio::time::Instant::now() + Duration::from_secs(2));
-    let mut look_again = again(link.recover_turns(&mut settled).await);
-    let mut asking = std::collections::BTreeSet::new();
-    let mut recovered = false;
-    reconcile_queue_asks(&sessions, &link, &mut asking, &mut recovered).await;
+/// The turns that begin here, told to the queue: a status chosen before one shows no longer in place
+/// of it. One that went on through a restart of Kuvo isn't a new one.
+async fn follow_queue_turns(link: crate::queue::StartLink, mut events: kuvo_engine::AgentEvents) {
+    let mut over = std::collections::HashSet::new();
+    let mut changes = link.queue_changes();
     loop {
-        let event = tokio::select! {
+        tokio::select! {
             biased;
-            event = events.recv() => event,
-            changed = sessions.changed_beyond_moments() => {
-                if !changed { return; }
-                reconcile_queue_asks(&sessions, &link, &mut asking, &mut recovered).await;
-                continue;
-            }
-            changed = queue_changes.changed() => {
-                if changed.is_err() { return; }
-                look_again = again(link.recover_turns(&mut settled).await);
-                continue;
-            }
-            () = async { match look_again {
-                Some(at) => timer_fires::sleep_until(Timer::WorkQueueRecovery, at).await,
-                None => std::future::pending().await,
-            } } => {
-                look_again = again(link.recover_turns(&mut settled).await);
-                continue;
-            }
-        };
-        match event {
-            Ok(event) => match event.kind {
-                "session.execution.started" => {
-                    running.insert(event.session.clone());
-                    let catalog = sessions.catalog();
-                    let title = catalog.title(&event.session).unwrap_or(&event.session);
-                    link.turn_activity(&event.session, title, Activity::Started, event.data["turn"].as_str()).await;
-                    if asking.contains(&event.session) {
-                        queue_activity(&sessions, &link, &event.session, Activity::Asked).await;
+            event = events.recv() => match event {
+                Ok(event) => match event.kind {
+                    "session.execution.started" if event.data["goesOn"] != true => {
+                        let at = event.data["at"].as_i64().unwrap_or_else(kuvo_store::now_ms);
+                        link.turn_began(&event.session, at, &mut over).await;
                     }
-                }
-                "session.idle" | "session.deleted" => {
-                    running.remove(&event.session);
-                    link.session_idle(&event.session).await;
-                }
-                _ => {}
+                    _ => continue,
+                },
+                // (A turn that began unheard leaves the chosen status until the one after it.)
+                Err(kuvo_engine::NotHeard::Missed) => continue,
+                Err(kuvo_engine::NotHeard::Closed) => return,
             },
-            Err(kuvo_engine::NotHeard::Missed) => {
-                let current = engine.running_sessions();
-                for session in running.difference(&current) {
-                    link.session_idle(session).await;
-                }
-                // (One running before and now may be in a later turn: its id says.)
-                for session in current.iter() {
-                    queue_activity(&sessions, &link, session, Activity::Started).await;
-                    if asking.contains(session) {
-                        queue_activity(&sessions, &link, session, Activity::Asked).await;
-                    }
-                }
-                running = (*current).clone();
-            }
-            Err(kuvo_engine::NotHeard::Closed) => return,
+            // (What the main couldn't be told yet.)
+            changed = changes.changed() => if changed.is_err() { return },
         }
+        link.end_held(&mut over).await;
     }
-}
-
-async fn reconcile_queue_asks(
-    sessions: &LocalSessions,
-    link: &crate::queue::StartLink,
-    asking: &mut std::collections::BTreeSet<String>,
-    recovered: &mut bool,
-) {
-    use crate::queue::Activity;
-    // Asks have their own lifetime, including ones that survive a turn.
-    let catalog = sessions.catalog();
-    // The first published list may be a cached checkpoint, before asks have
-    // been read from the agents. Never treat absence there as an answer.
-    if !catalog.is_listed() || catalog.pending().iter().any(|pending| pending == "bridge") {
-        return;
-    }
-    if !*recovered {
-        asking.extend(link.waiting_sessions().await.into_iter().filter(|id| catalog.row(id).is_some_and(|row| !row.flag("away"))));
-        *recovered = true;
-    }
-    let current: std::collections::BTreeSet<String> = catalog.asking()
-        .filter(|(_, row)| !row.ask_for_bot())
-        .map(|(id, _)| id.to_owned()).collect();
-    for session in current.difference(asking) {
-        queue_activity(sessions, link, session, Activity::Asked).await;
-    }
-    for session in asking.difference(&current) {
-        queue_activity(sessions, link, session, Activity::Answered).await;
-    }
-    *asking = current;
-}
-
-async fn queue_activity(
-    sessions: &LocalSessions,
-    link: &crate::queue::StartLink,
-    session: &str,
-    activity: crate::queue::Activity,
-) {
-    let catalog = sessions.catalog();
-    link.session_activity(session, catalog.title(session).unwrap_or(session), activity).await;
 }

@@ -707,9 +707,10 @@ impl AgentSettings {
         })
     }
 
-    /// Puts back what `done` changed, where it's still as that left it. The words of what it is now.
-    /// `other`: for a line in a conversation on another computer. Only what an agent may do by itself.
-    pub(super) async fn put_back(&self, back: &Back, other: bool) -> Result<String, Refusal> {
+    /// Puts back what `done` changed, where it's still as that left it. The words of what it is now,
+    /// and whether that changed anything: it can be so already. `other`: for a line in a conversation
+    /// on another computer. Only what an agent may do by itself.
+    pub(super) async fn put_back(&self, back: &Back, other: bool) -> Result<(String, bool), Refusal> {
         if back.section == app::PAGE {
             return self.put_app_back(back).await;
         }
@@ -729,22 +730,26 @@ impl AgentSettings {
         let since = match action {
             None => {
                 body["value"] = back.before.clone();
+                if row["value"] == back.before { return Ok(("Put back as it was".into(), false)); }
                 row["value"] != back.set
             }
             Some(action) => {
                 let fields = action["form"]["fields"].as_array().map(Vec::as_slice).unwrap_or_default();
                 body["values"] = filled(fields, &back.before).map_err(bad)?;
-                back.set.as_object().into_iter().flatten().any(|(id, set)| fields.iter().find(|field| field["id"] == *id).is_none_or(|field| field["value"] != *set))
+                let is = |values: &Value| values.as_object().is_some_and(|values| values.iter().all(|(id, value)| fields.iter().any(|field| field["id"] == *id && field["value"] == *value)));
+                if is(&back.before) { return Ok(("Put back as it was".into(), false)); }
+                !is(&back.set)
             }
         };
         if since {
             return Err(refused(StatusCode::CONFLICT, "It’s been changed again since, so it stays as it is."));
         }
         let after = mutate(ctx, section, back.row.clone(), back.action.clone(), body).await?;
-        Ok(match (&back.action, find_row(&after, &back.row)) {
+        let words = match (&back.action, find_row(&after, &back.row)) {
             (None, Some(row)) => person_words(row, &row["value"]).filter(|now| short(now)).map(|now| format!("Back to {now}")),
             _ => None,
-        }.unwrap_or_else(|| "Put back as it was".into()))
+        };
+        Ok((words.unwrap_or_else(|| "Put back as it was".into()), true))
     }
 }
 

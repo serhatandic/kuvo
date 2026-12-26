@@ -9,6 +9,7 @@ use std::{collections::HashSet, time::Duration};
 use http::StatusCode;
 use kuvo_engine::{BotEngine, StoppedBy, WorkStopped, WorkStops};
 use kuvo_server::Refusal;
+use kuvo_store::wakes;
 use serde_json::Value;
 
 use super::{
@@ -63,25 +64,34 @@ impl Work {
         Kept::new(&self.home.join("run"))
     }
 
-    fn session_wakes(&self, session: &str) -> std::path::PathBuf {
-        self.home.join("wakes").join(session)
-    }
-
-    /// Whether a session has wake-ups or watches of its own waiting.
+    /// Whether a session may have wake-ups or watches of its own waiting: also where that can't be read.
     pub fn has_wake_ups(&self, session: &str) -> bool {
-        session_id(session)
-            && ["wakes", "watches"].iter().any(|kind| {
-                std::fs::read_dir(self.session_wakes(session).join(kind))
-                    .is_ok_and(|mut names| names.next().is_some())
-            })
+        let count = wakes::Database::of(&self.home).read(|tables| wakes::from_files::known_of(tables, session).and_then(|()| tables.count(session)));
+        !count.is_ok_and(|count| count == (0, 0))
     }
 
     // The wake-ups and watches a session keeps of its own (not a bot's, whose are its bot's).
     fn end_wake_ups(&self, session: &str) {
-        if session_id(session) {
+        if !session_id(session) {
+            return;
+        }
+        let database = wakes::Database::of(&self.home);
+        let cancelled = database.write(|tables| {
+            tables.cancel_all(session)?;
+            wakes::from_files::let_be(tables, session)
+        });
+        if let Err(error) = cancelled {
+            eprintln!("Kuvo could not cancel the wake-ups of {session}: {error}");
+        }
+        // (Those the version before finds, should it come back.)
+        if wakes::from_files::tried(&self.home).unwrap_or(true) {
             for kind in ["wakes", "watches"] {
-                let _ = std::fs::remove_dir_all(self.session_wakes(session).join(kind));
+                let _ = std::fs::remove_dir_all(self.home.join("wakes").join(session).join(kind));
             }
+        }
+        // (Again: what was just removed there isn't a change of the version before.)
+        if let Err(error) = database.write(|tables| wakes::from_files::let_be(tables, session)) {
+            eprintln!("Kuvo could not cancel the older wake-ups of {session}: {error}");
         }
     }
 

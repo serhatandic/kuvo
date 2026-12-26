@@ -2,21 +2,21 @@
 // `move_session` moves a conversation to another of them once the person said yes on a card, in
 // Full Access too. Real: the boxes, their relay link, moves, tools and cards. Stand-ins: the
 // scripted Antigravity each conversation runs on, and for the older computer a released box
-// (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN).
+// (0.8.0-beta.102, the last such: KUVO_CONFORMANCE_BETA102_BOX_BIN).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, readJSON, request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { provider as codex } from "./codex.mjs";
 import { transcript } from "./claude.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const everything = [{ action: "*", resource: "*", effect: "allow" }];
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+const previous = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
 const kept = (box, id) => fs.existsSync(path.join(box.home, "agents/sessions", id, "session.json"));
 
 /** Studio, whose agents ask, and Lab, joined through a relay; Spare is in the setup and out of reach. */
@@ -44,7 +44,7 @@ async function computers(t, { older, seed = () => {} } = {}) {
   const [onStudio, onLab] = await Promise.all([a.ready(), b.ready()]);
   const logs = () => a.log() + "\n" + b.log();
   const hears = (box, key) => until(() => {
-    try { return readJSON(path.join(box.home, "run/peer-agents.json"))[key]?.features?.includes("moves.two-computers"); } catch { return false; }
+    try { return announcedAgents(box.home)[key]?.features?.includes("moves.two-computers"); } catch { return false; }
   }, logs, 30000);
   await Promise.all([hears(studio, member.key), hears(lab, main.key)]);
   const ask = studio.connect(onStudio);
@@ -90,7 +90,7 @@ test("an agent reads how each computer stands: on with what runs there, and out 
 test("a session moves only once the person says yes, in full access too, and one that can't is refused with why", { timeout: 240000 }, async t => {
   const { studio, lab, tool, card, cards, answer, asksToMove, logs } = await computers(t);
   for (const session of ["ses_asks", "ses_full"]) {
-    const asked = await asksToMove({ session: "ses_task", computer: "Lab", reason: "The user told me to." }, session);
+    const asked = await asksToMove({ session: "ses_task", computer: "Lab", why: "The user told me to." }, session);
     assert.match(asked.text, /is for the user to decide: asked them, on a card in this conversation\. Nothing has moved yet\./);
     const shown = await card(session);
     assert.deepEqual([shown.shown.title, shown.shown.line, shown.proposal.reason], ["Move “Fix login” to Lab?", "From Studio", "The user told me to."]);
@@ -179,7 +179,7 @@ test("a restart while its own move waits for its turn loses nothing: it goes onc
   await until(() => !fs.readdirSync(path.join(studio.home, "run/proposals")).some(name => name.startsWith("prp_")), logs, 30000);
 });
 
-test("a session on a computer whose Kuvo is older is refused in plain words", { timeout: 180000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN." }, async t => {
+test("a session on a computer whose Kuvo is older is refused in plain words", { timeout: 180000, skip: !previous && "Supply 0.8.0-beta.102's executable in KUVO_CONFORMANCE_BETA102_BOX_BIN." }, async t => {
   const { tool, cards, logs } = await computers(t, { older: previous });
   let said;
   await until(async () => (said = (await tool("move_session", { session: "ses_build", computer: "Studio" })).text).includes("ses_build") === false, () => said + logs(), 30000);

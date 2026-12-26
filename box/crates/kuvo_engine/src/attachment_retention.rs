@@ -1,20 +1,22 @@
 //! A deleted conversation's files go only after the coding agents can account for them.
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     io,
     path::{Path, PathBuf},
     pin::Pin,
+    sync::{Arc, Mutex},
 };
 
 use kuvo_store::attachment_changes;
 use serde_json::Value;
 
-use crate::{Engine, attachments::session_folder};
+use crate::{Engine, attachment_uses::{Uses, named}, attachments::session_folder};
 
 /// Where a deleted conversation's files go on their way out.
 const TRASH: &str = ".sweep-";
+const TRIES: usize = 5;
 
 pub type AttachmentRead<'a, T> = Pin<Box<dyn Future<Output = io::Result<T>> + Send + 'a>>;
 pub type AttachmentVisitor = Box<dyn FnMut(&[Value]) + Send + 'static>;
@@ -22,7 +24,9 @@ pub type AttachmentVisitor = Box<dyn FnMut(&[Value]) + Send + 'static>;
 /// The coding-agent runtime supplies its own complete roster and transcripts.
 /// Move protection is read at deletion as well as during inventory.
 pub trait AttachmentSource: Send + Sync {
-    fn conversations(&self) -> AttachmentRead<'_, BTreeSet<String>>;
+    /// Every conversation here, with a stamp that changes whenever its transcript does. None: it's
+    /// being written now, or that can't be told.
+    fn conversations(&self) -> AttachmentRead<'_, BTreeMap<String, Option<String>>>;
     fn transcript<'a>(
         &'a self,
         session: &'a str,
@@ -31,22 +35,24 @@ pub trait AttachmentSource: Send + Sync {
     fn protected(&self, session: &str) -> bool;
 }
 
-pub(crate) async fn sweep(
+/// Lets go of the files of conversations that aren't here any more and no other names. `deleted`:
+/// those deleted just now.
+async fn sweep(
     engine: &Engine,
     source: &dyn AttachmentSource,
-    deleted: Option<&str>,
+    deleted: &BTreeSet<String>,
 ) -> io::Result<()> {
     let attachments = engine.home.join("attachments");
     let mut candidates = BTreeSet::new();
     // Deleting a branch can release its ancestors' files as well as its own, and
     // deleting a parent can remove more than one conversation. Reconsider local
-    // retained folders; the old Mac app's folder is only swept for the named ID.
-    if let Some(session) = deleted
-        && session_folder(session)
-        && let Some(root) = &engine.legacy_attachments
-        && root.join(session).try_exists()?
-    {
-        candidates.insert(session.to_owned());
+    // retained folders; the old Mac app's folder is only swept for the named IDs.
+    if let Some(root) = &engine.legacy_attachments {
+        for session in deleted.iter().filter(|session| session_folder(session)) {
+            if root.join(session).try_exists()? {
+                candidates.insert(session.clone());
+            }
+        }
     }
     match tokio::fs::read_dir(&attachments).await {
         Ok(mut entries) => {
@@ -63,70 +69,38 @@ pub(crate) async fn sweep(
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    if candidates.is_empty() {
-        return Ok(());
-    }
-    // Retry a racing change once. Under sustained writes leave the files for
-    // the next sweep rather than holding up a deletion or a new turn.
-    for _ in 0..2 {
+    // Retry a racing change: the next look reads only what changed. Under sustained writes leave
+    // the files for the next sweep.
+    for _ in 0..TRIES {
+        if candidates.is_empty() {
+            return Ok(());
+        }
         let before = attachment_changes::revision();
         let inventory = source.conversations().await?;
-        candidates.retain(|id| !inventory.contains(id) && !source.protected(id));
+        candidates.retain(|id| !inventory.contains_key(id) && !source.protected(id));
         if candidates.is_empty() {
             return Ok(());
         }
         // Copied paths can also appear outside a branch's recorded lineage.
         let home = engine.home.clone();
-        let pending = candidates.clone();
-        let referenced = tokio::task::spawn_blocking(move || {
-            let mut retained = BTreeSet::new();
-            attachment_changes::saved_payloads(&home, |text| {
-                find_text(text, &pending, &mut retained);
-            })?;
-            Ok::<_, io::Error>(retained)
+        let mut names = tokio::task::spawn_blocking(move || {
+            let mut names = BTreeSet::new();
+            attachment_changes::saved_payloads(&home, |text| named(text, &mut names))?;
+            io::Result::Ok(names)
         })
         .await??;
-        if referenced.len() == candidates.len() {
-            return Ok(());
-        }
-        // Transcripts may be larger than memory allows as a whole. Read them in
-        // bounded batches, still stopping on any unreadable data.
-        let found = std::sync::Arc::new(std::sync::Mutex::new(referenced));
-        for id in inventory {
-            let retain = std::sync::Arc::clone(&found);
-            let pending = candidates.clone();
-            source
-                .transcript(
-                    &id,
-                    Box::new(move |rows: &[Value]| {
-                        let mut retain = retain.lock().expect("attachment references");
-                        for row in rows {
-                            find_references(row, &pending, &mut retain);
-                        }
-                    }),
-                )
-                .await?;
-            if found.lock().expect("attachment references").len() == candidates.len() {
-                break;
-            }
-        }
-        let referenced = std::sync::Arc::try_unwrap(found)
-            .map(|found| found.into_inner().expect("attachment references"))
-            .unwrap_or_else(|found| {
-                found.lock().expect("attachment references").clone()
-            });
-        if referenced.len() == candidates.len() {
-            return Ok(());
-        }
+        names.extend(named_in_transcripts(engine, source, &inventory).await?);
+        candidates.retain(|session| !names.contains(&session.to_ascii_lowercase()));
+
         let mut changed = false;
-        for session in candidates.difference(&referenced) {
+        for session in &candidates {
             let detached = attachment_changes::if_unchanged(before, || -> io::Result<_> {
                 if source.protected(session) {
                     return Ok(Vec::new());
                 }
                 let mut removed = Vec::new();
                 detach(&attachments, session, &mut removed)?;
-                if deleted == Some(session.as_str())
+                if deleted.contains(session)
                     // COMPAT(2027-03-11): Include attachments saved under the former Mac app home. Goes when supported upgrades, restores and rollbacks no longer need the old records.
                     && let Some(root) = &engine.legacy_attachments
                 {
@@ -143,10 +117,41 @@ pub(crate) async fn sweep(
             }
         }
         if !changed {
-            break;
+            return Ok(());
         }
     }
-    Ok(())
+    Err(io::Error::other("the conversations kept changing"))
+}
+
+/// Whose files the conversations of `inventory` name. Each that changed since it was read is read
+/// again, and one that can't be stops it. What's read is kept at once, so a restart goes on.
+async fn named_in_transcripts(engine: &Engine, source: &dyn AttachmentSource, inventory: &BTreeMap<String, Option<String>>) -> io::Result<BTreeSet<String>> {
+    let (uses, mut kept) = Uses::open(&engine.home)?;
+    let mut names = BTreeSet::new();
+    for (session, stamp) in inventory {
+        let read = kept.remove(session);
+        if let Some((_, named)) = read.filter(|(at, _)| Some(at) == stamp.as_ref()) {
+            names.extend(named);
+            continue;
+        }
+        // (In bounded batches: one may be larger than memory allows as a whole.)
+        let found = Arc::new(Mutex::new(BTreeSet::new()));
+        let into = found.clone();
+        source
+            .transcript(session, Box::new(move |rows| {
+                let mut found = into.lock().expect("attachment references");
+                rows.iter().for_each(|row| find_references(row, &mut found));
+            }))
+            .await?;
+        let found = std::mem::take(&mut *found.lock().expect("attachment references"));
+        if let Some(stamp) = stamp {
+            uses.keep(session, stamp, &found)?;
+        }
+        names.extend(found);
+    }
+    // (What's left isn't here any more.)
+    kept.keys().try_for_each(|session| uses.forget(session))?;
+    Ok(names)
 }
 
 // Rename while the revision is pinned. Even a blocking removal that outlives
@@ -164,33 +169,17 @@ fn detach(root: &Path, session: &str, removed: &mut Vec<tempfile::TempDir>) -> i
     Ok(())
 }
 
-fn find_references(value: &Value, candidates: &BTreeSet<String>, retain: &mut BTreeSet<String>) {
+fn find_references(value: &Value, names: &mut BTreeSet<String>) {
     match value {
-        Value::String(text) => find_text(text, candidates, retain),
-        Value::Array(items) => {
-            for item in items {
-                find_references(item, candidates, retain);
-            }
-        }
+        Value::String(text) => named(text, names),
+        Value::Array(items) => items.iter().for_each(|item| find_references(item, names)),
         Value::Object(fields) => {
             for (key, item) in fields {
-                find_text(key, candidates, retain);
-                find_references(item, candidates, retain);
+                named(key, names);
+                find_references(item, names);
             }
         }
         _ => {}
-    }
-}
-
-fn find_text(text: &str, candidates: &BTreeSet<String>, retain: &mut BTreeSet<String>) {
-    let decoded = percent_encoding::percent_decode_str(text).decode_utf8_lossy();
-    let mut text = decoded.replace('\\', "/");
-    text.make_ascii_lowercase();
-    let text = text.replace("//", "/");
-    for file in candidates {
-        if text.contains(&format!("attachments/{}/", file.to_ascii_lowercase())) {
-            retain.insert(file.clone());
-        }
     }
 }
 
@@ -214,15 +203,22 @@ impl Engine {
         !crate::session_move::action_state(self, session).await.is_ok_and(|now| !now.held && now.elsewhere.is_none())
     }
 
-    /// A deletion has already committed; failures keep the attachments for the
-    /// next successful reconciliation rather than failing the conversation deletion.
-    pub(crate) async fn deleted_attachments(&self, session: &str) {
-        if let Some(source) = &self.attachment_source {
-            let _turn = self.turn("attachment-retention").await;
-            if let Err(error) = sweep(self, source.as_ref(), Some(session)).await {
+    /// Lets go of a deleted conversation's files, after the deletion was answered. Several deleted
+    /// at once go together, and a failure keeps the files for the next sweep.
+    pub(crate) fn deleted_attachments(&self, session: &str) {
+        let Some(source) = self.attachment_source.clone() else { return };
+        self.deleted_now.lock().expect("deleted conversations").insert(session.to_owned());
+        let engine = self.clone();
+        tokio::spawn(async move {
+            let _turn = engine.turn("attachment-retention").await;
+            let deleted = std::mem::take(&mut *engine.deleted_now.lock().expect("deleted conversations"));
+            if !deleted.is_empty()
+                && let Err(error) = sweep(&engine, source.as_ref(), &deleted).await
+            {
                 eprintln!("Kuvo could not release conversation attachments: {error}");
+                engine.deleted_now.lock().expect("deleted conversations").extend(deleted);
             }
-        }
+        });
     }
 
     /// Reconcile retained files when a runtime's inventory becomes available.
@@ -233,8 +229,12 @@ impl Engine {
             if cfg!(debug_assertions) && std::env::var_os("KUVO_TEST_HOLD_SWEEP").is_some() {
                 tokio::fs::read(self.home.join("run/sweep.pipe")).await?;
             }
-            sweep(self, source.as_ref(), None).await?;
+            sweep(self, source.as_ref(), &BTreeSet::new()).await?;
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "attachment_retention_tests.rs"]
+mod tests;

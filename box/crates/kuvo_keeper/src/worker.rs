@@ -67,7 +67,7 @@ impl Worker {
     pub fn adopt_unrecorded(home: &Path, record: &Path) -> io::Result<Option<Self>> {
         let run = home.join("run");
         let Some((pid, start)) =
-            files::read_state::<kuvo_server::ServeRecord>(&run.join("serve.json"))?
+            files::read_process::<kuvo_server::ServeRecord>(&run.join("serve.json"))?
                 .and_then(|serve| Some((serve.pid, serve.start_identity?)))
         else {
             return Ok(None);

@@ -47,7 +47,7 @@ pub fn fixture_invitation(input: &str) -> bool {
 /// Existing enrolled identity for a rental's restart; callers must also verify its broker record.
 pub fn rental_setup_identity(home: &Home) -> Option<([u8; 32], String)> {
     let files = crate::storage::Files::new(home.root().to_owned());
-    let link: Link = files.read(crate::actor::LINK).ok()??;
+    let link: Link = files.link().ok()??;
     Some((crate::model::Identity::read(&link).ok()?.key, link.setup().ok()?.position.id.clone()))
 }
 
@@ -72,6 +72,9 @@ pub fn ensure_machine_id(home: &Home) -> Result<(), Error> {
 
 pub(super) const INVITE_LIFETIME: u64 = 15 * 60_000;
 pub(super) const CLAIM_LIFETIME: u64 = 24 * 60 * 60_000;
+/// How long after it's given an invitation may still let its computer in: taken up at its last
+/// moment, with the whole of its claim to finish.
+pub const INVITATION_LIVES: u64 = INVITE_LIFETIME + CLAIM_LIFETIME;
 const PREFIX: &str = "kuvo-add-1.";
 const CANCELLATION: &str = "kuvo-cancel-";
 pub(crate) const RECOVERY_ROUTE: &str = "kuvo/setup/installer-recovery";
@@ -85,7 +88,7 @@ pub async fn apply_cancellation(home: &Home, receipt: &str) -> Result<String, Er
 
     let files = crate::storage::Files::new(home.root().to_owned());
     let service = files
-        .read::<LocalService>("run/serve.json")
+        .read_process::<LocalService>("run/serve.json")
         .ok()
         .flatten()
         .filter(|service| service.port != 0 && !service.password.is_empty())

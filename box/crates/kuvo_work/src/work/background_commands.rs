@@ -181,14 +181,13 @@ impl BackgroundCommands {
         }
         let note = given("note").unwrap_or(UNNAMED).to_owned();
 
-        let rules = data["permissions"].as_array().cloned().unwrap_or_default();
         let location = if is_mac {
             ConfigLocation::Desktop
         } else {
             ConfigLocation::Machine
         };
         let refused = || "Settings › Permissions don’t let this command run.".to_owned();
-        let standing = command_standing(&self.inner.home, location, &conversation_folder, &rules, command)
+        let standing = command_standing(&self.inner.home, location, &conversation_folder, &data, command)
             .await
             .map_err(|_| {
                 "Kuvo couldn’t check this computer’s permissions for this command, so it didn’t run."
@@ -199,7 +198,7 @@ impl BackgroundCommands {
         }
         let outside = folder_outside(&conversation_folder, &folder);
         let folder_standing =
-            folder_standing(&self.inner.home, location, &conversation_folder, &rules, &folder)
+            folder_standing(&self.inner.home, location, &conversation_folder, &data, &folder)
                 .await
                 .map_err(|_| {
                     "Kuvo couldn’t check this computer’s permissions for this command, so it didn’t run."

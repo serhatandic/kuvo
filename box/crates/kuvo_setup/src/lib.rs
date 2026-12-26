@@ -165,6 +165,8 @@ pub fn migrate_relay(relay: &str) -> &str {
 pub const ANALYTICS_FEATURE: &str = kuvo_peers::setup_lists::SETUP_ANALYTICS;
 /// What a computer whose release reads the setup's instructions for every session says it answers.
 pub const INSTRUCTIONS_FEATURE: &str = actor::instructions::FEATURE;
+/// Reads the Vault's list beside the setup, a row per login (`SharedKind::VaultList`).
+pub const VAULT_LIST_FEATURE: &str = "vault.list";
 pub use routes::{Settled, PERSONALITY_EXCHANGE, RecordEditAnswer, RecordEditCall, RecordEditFuture, RecordEdits};
 
 pub use preferences::{project_app_personalities, project_kit_personalities};

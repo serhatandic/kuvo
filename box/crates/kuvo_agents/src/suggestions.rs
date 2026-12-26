@@ -13,8 +13,8 @@ use crate::{
     session_runs::{SessionRuns, cheap_model},
     session_store::{MessageOrder, SessionHeader, SessionStore},
 };
-use kuvo_os::watch::{FileSet, WatchHub};
 use kuvo_protocol::settings_pages;
+use kuvo_store::settings_store;
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -147,9 +147,9 @@ impl Suggestions {
         mac: bool,
         plans: Arc<dyn Plans>,
     ) -> Self {
-        let settings = home.join(kuvo_store::settings::FILE);
         let events = runs.events();
         let feed = agents.feed().subscribe();
+        let settings = settings_store::changes(&home, &[settings_store::SETTINGS]);
         let service = Self(Arc::new(Inner {
             agents,
             store,
@@ -196,12 +196,10 @@ async fn follow(
     service: Weak<Inner>,
     mut events: broadcast::Receiver<InboxEvent>,
     mut feed: broadcast::Receiver<crate::feed::FeedEvent>,
-    settings: PathBuf,
+    // (The model may be picked on another computer.)
+    mut settings: settings_store::Changes,
 ) {
     use broadcast::error::RecvError;
-    // (The model may be picked on another computer, or by hand.)
-    let mut files = FileSet::new(WatchHub::default());
-    files.set_files(vec![settings]);
     loop {
         let missed = tokio::select! {
             event = events.recv() => match event {
@@ -226,7 +224,7 @@ async fn follow(
                 Err(RecvError::Lagged(_)) => true,
                 Err(RecvError::Closed) => return,
             },
-            _ = files.changed() => {
+            () = settings.changed() => {
                 let Some(service) = service.upgrade() else { return };
                 service.keep_only_the_picked();
                 false

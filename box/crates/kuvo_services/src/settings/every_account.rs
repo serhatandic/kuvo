@@ -171,7 +171,7 @@ pub(super) async fn ask(ctx: &Context, at: &Told, area: &str, item: &str, body: 
     let name = &at.origin.computer.name;
     // (Another computer is asked in this one's name: only for who's at this one.)
     if !matches!(ctx.asker().caller, kuvo_server::Caller::Local(_)) {
-        return Err(refused(StatusCode::FORBIDDEN, format!("Do this in Kuvo Code on {name}.")));
+        return Err(refused(StatusCode::FORBIDDEN, format!("Do this in Kuvo on {name}.")));
     }
     let silent = || refused(StatusCode::SERVICE_UNAVAILABLE, format!("{name} isn’t answering."));
     let peer = kuvo_wire::keys::decode_exact(&at.origin.computer.id).ok_or_else(silent)?;

@@ -651,7 +651,7 @@ fn all_data_that_cant_erase_keeps_the_vault_key() {
 }
 
 /// What works without Kuvo stays (#5626): an agent's program on the computer's PATH, even one
-/// Kuvo Code's Install put there (noted so by an older Kuvo), and the agent's own sign-in, which
+/// Kuvo's Install put there (noted so by an older Kuvo), and the agent's own sign-in, which
 /// the terminal shares, survive All Data on a Mac and on Linux; no agent is signed out.
 #[test]
 fn an_agents_program_on_path_and_its_own_sign_in_survive_all_data() {

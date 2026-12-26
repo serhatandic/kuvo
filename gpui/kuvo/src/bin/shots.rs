@@ -897,6 +897,11 @@ const SCREENS: &[Screen] = &[
     // Yours not yet off this computer, its conversation's computer away: the box's line under each.
     Screen { slug: "not-sent-yet", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "send-while-working-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_open) },
+    // The same with an agent that takes nothing partway through its turn: its words, on an empty box too.
+    Screen { slug: "send-while-working-finishes", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    // (With nothing waiting, then behind what waits.)
+    Screen { slug: "send-while-working-finishes-alone-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_open) },
+    Screen { slug: "send-while-working-finishes-menu", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_open) },
     // (#5354) A menu with a highlighted row carrying faint detail and shortcut text.
     Screen { slug: "contrast-menu-highlighted", width: 1280., height: 820., session: Some("ses_signup"), typed: Some("Also keep the focus on the email field after the error shows"), empty: false, opens: &[], walks: 0, attach: &[], panel: Some(send_menu_highlighted) },
     // What the agent did between its words, grouped: folded to a line (one that failed shows
@@ -7222,8 +7227,8 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug == "project-plus-elsewhere" {
                     let mini = stand_in.peer_box("key_devbox").expect("its peer");
                     mini.set_computer_name("mini-local");
-                    BoxClient::new(stand_in.clone()).make_project("/Users/sam/Desktop/main/kuvo-ai", Some("Kuvo Code"), &[]).expect("made here");
-                    BoxClient::new(mini).make_project("/Users/sam/Projects/kuvo-ai", Some("Kuvo Code"), &[]).expect("made there");
+                    BoxClient::new(stand_in.clone()).make_project("/Users/sam/Desktop/main/kuvo-ai", Some("Kuvo"), &[]).expect("made here");
+                    BoxClient::new(mini).make_project("/Users/sam/Projects/kuvo-ai", Some("Kuvo"), &[]).expect("made there");
                 }
                 if screen.slug.ends_with("-away") {
                     stand_in.setup_away("key_devbox", NOW - 20.0 * 60_000., false);
@@ -7674,11 +7679,17 @@ fn main() -> anyhow::Result<()> {
                 }), &[("shl_triage", "checked 12 of 40 reports")]);
             },
             _ if screen.slug.starts_with("send-while-working") => {
-                stand_in.set_queue("ses_signup", vec![
+                if screen.slug.contains("finishes") {
+                    stand_in.takes_nothing_mid_turn("ses_signup");
+                }
+                let mut waits = vec![
                     serde_json::json!({ "id": "msg_w0", "words": "Check the error copy against the tone guide too", "files": [], "from": null, "on": "engine", "delivery": "steer", "held": false }),
                     serde_json::json!({ "id": "msg_w1", "words": "Then do the same for the password field: keep it, and say what's wrong with it", "files": [], "from": null, "on": "engine", "delivery": "queue", "held": false }),
                     serde_json::json!({ "id": "msg_w2", "words": "The design review is at 3: the error copy should match the new tone guide.", "files": ["tone-guide.pdf"], "from": "Mira", "on": "box", "delivery": "queue", "held": false }),
-                ]);
+                ];
+                // (Nothing goes for the next step where there is none.)
+                if screen.slug.contains("finishes") { waits.remove(0); }
+                stand_in.set_queue("ses_signup", if screen.slug.contains("alone") { vec![] } else { waits });
             },
             _ if screen.slug.starts_with("project-place-") => {
                 use serde_json::json;
@@ -8582,7 +8593,7 @@ fn main() -> anyhow::Result<()> {
                     }
                     stand_in.set_output_computers("ses_signup", json!([
                         { "id": "key_here", "name": "MacBook Pro", "here": true, "state": "here" },
-                        { "id": "key_mini", "name": "mini-local", "state": "older", "message": "mini-local needs a newer Kuvo Code to show its outputs here. It updates by itself, then shows them." },
+                        { "id": "key_mini", "name": "mini-local", "state": "older", "message": "mini-local needs a newer version of Kuvo to show its outputs here. It updates by itself, then shows them." },
                         { "id": "key_lokum", "name": "lokum-tailscale", "state": "failed", "message": "lokum-tailscale’s outputs couldn’t be read. Try again in a moment." },
                     ]));
                     let at = |hours: f64| NOW / 1000. + hours * 3600.;
@@ -9488,7 +9499,7 @@ fn main() -> anyhow::Result<()> {
                     "projects-menu-read-all" | "projects-header-hover" => "header-projects",
                     "project-menu-read" => "project-Website",
                     "project-menu-elsewhere" => "project-Billing",
-                    _ => "project-Kuvo Code",
+                    _ => "project-Kuvo",
                 };
                 cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
                 cx.update_window(any, |_, window, _| window.refresh())?;
@@ -10118,7 +10129,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
     .collect();
     let stuck = "Kuvo was moving your sessions to their new place on this Mac and stopped part way. Try again to finish.";
     let two = "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet.";
-    let dropped = "Websites you were signed in to in Kuvo Code's browser need signing in again. Your history and saved passwords come along.";
+    let dropped = "Your browsing history moves to Kuvo. You’ll need to sign in to websites again.";
     for slug in [
         "launch-reinstall", "launch-setting-up", "launch-setting-up-step", "launch-starting", "launch-done", "launch-failed", "launch-failed-narrow", "launch-not-running",
         "launch-moving", "launch-move-getting-ready", "launch-move-starting", "launch-move-refused", "launch-move-refused-narrow", "launch-move-refused-download", "launch-move-stuck", "launch-move-waiting-long", "launch-moved", "launch-moved-dropped", "launch-two", "launch-moved-allow",
@@ -10155,7 +10166,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
                     "launch-move-starting" => launch.show_move(Stage::Starting, Moving { steps, at: Some(11), of: Some(11), title: Some("Starting Kuvo on this Mac".into()), finishing: true, ..Moving::default() }, None, cx),
                     "launch-move-refused" | "launch-move-refused-narrow" => launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: not_yet.into(), note: None, download: None }, Moving { steps, at: Some(1), of: Some(11), stopped_at: Some(1), ..Moving::default() }, None, cx),
                     "launch-move-refused-download" => {
-                        let download = kuvo_box::install::Download { label: "Download Kuvo 0.8.0".into(), url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/KuvoCode.dmg".into() };
+                        let download = kuvo_box::install::Download { label: "Download Kuvo 0.8.0".into(), url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/Kuvo.dmg".into() };
                         launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.".into(), note: None, download: Some(download) }, Moving { steps, ..Moving::default() }, None, cx)
                     }
                     "launch-move-stuck" => launch.show_move(Stage::Stopped { line: "Couldn’t finish moving".into(), message: stuck.into(), note: None, download: None }, Moving { steps, at: Some(11), of: Some(11), stopped_at: Some(11), ..Moving::default() }, None, cx),
@@ -10491,8 +10502,8 @@ fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::
     use kuvo::stand_in::{areas::removal_sheet, permissions::Permissions};
     use kuvo_protocol::settings_pages::{computer::NoAgent, storage::Disk};
     const THIS: &str = "";
-    let slugs: [(&str, &str); 28] = [
-        ("well", THIS), ("alone", THIS), ("full", THIS), ("battery", THIS), ("blocked", THIS), ("pressed", THIS), ("signed-out", THIS), ("not-installed", THIS),
+    let slugs: [(&str, &str); 29] = [
+        ("browser", "key_devbox"), ("well", THIS), ("alone", THIS), ("full", THIS), ("battery", THIS), ("blocked", THIS), ("pressed", THIS), ("signed-out", THIS), ("not-installed", THIS),
         ("stopped", THIS), ("silent", THIS), ("moving", THIS), ("starting", THIS), ("couldnt-start", THIS), ("remove-this", THIS), ("remove-last", THIS),
         ("other", "key_devbox"), ("asking", "key_devbox"), ("nobody", "key_devbox"), ("menu", "key_devbox"), ("rename", "key_devbox"), ("remove", "key_devbox"), ("remove-dirty", "key_devbox"),
         ("away", "key_devbox"), ("away-never-read", "key_studio"), ("asleep", "key_devbox"), ("remove-away", "key_studio"),
@@ -10535,6 +10546,10 @@ fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::
                     computer.disk = Some(Disk { free: 9_000_000_000, total: 494_000_000_000, almost_full: true });
                     computer.done_with = Some(31_000_000_000);
                 }),
+                "browser" => {
+                    mac.set_computer_system("key_devbox", Some("Ubuntu 24.04"));
+                    devbox.set_computer(|computer| computer.browser = Some(kuvo_protocol::settings_pages::computer::UnprotectedBrowser::Ubuntu));
+                }
                 "battery" => mac.set_computer(|computer| computer.battery = true),
                 "blocked" => mac.set_permissions(blocked),
                 "pressed" => {

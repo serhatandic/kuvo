@@ -188,6 +188,20 @@ impl WakeEngine {
         Ok(false)
     }
 
+    /// Whether a round of a wake-up that's due goes with its last, `occurrence`, which still waits
+    /// for its turn. Not with one nobody can say was heard, or whose turn was turned away: that waits
+    /// for the person, maybe for ever. None while its agent is still to be asked about it.
+    pub async fn takes_next_round(&self, session: &str, occurrence: &str) -> Result<Option<bool>, Unreachable> {
+        let id = occurrence_id(session, occurrence);
+        if let Some(source) = self.theirs(session).await? {
+            let inbox = queue::inbox(&self.engine, Target(source.as_ref()), session).await?;
+            if let Some(item) = inbox.iter().find(|item| (item.unconfirmed || item.turned_away) && item.acknowledges(&id)) {
+                return Ok((!item.settling).then_some(false));
+            }
+        }
+        self.waits_occurrence(session, occurrence).await.map(Some)
+    }
+
     /// Whether the wake-up `occurrence` sent to `session` still waits for its turn (`waits`),
     /// changing nothing.
     pub async fn wake_waits(&self, session: &str, occurrence: &str) -> bool {

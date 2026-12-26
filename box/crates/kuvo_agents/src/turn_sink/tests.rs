@@ -50,6 +50,10 @@ struct Held {
 }
 
 impl TurnPolicy for Held {
+    fn refuses_path(&self, ask: &PermissionAsk) -> bool {
+        self.rules.refuses_path(ask)
+    }
+
     fn recheck(&self, ask: &PermissionAsk, previous: usize) -> AdapterCall<'_, bool> {
         let ask = ask.clone();
         Box::pin(async move {
@@ -447,4 +451,13 @@ async fn a_conversation_reads_its_own_saved_outputs_unasked_and_no_others() {
         soon(case.runs.reply_permission(asked.key.clone(), Decision::Reject, || false)).await.unwrap();
         assert_eq!(asked.answered().await, Decision::Reject, "{id}");
     }
+}
+
+#[tokio::test]
+async fn an_agent_is_told_when_a_path_was_not_looked_up() {
+    let case = Case::new().await;
+    let call = case.call("ses_one", "turn", "read", "read", r"\\server\share\report");
+    let reply = call.answered().await;
+    assert_eq!(reply.decision, Decision::Reject);
+    assert_eq!(reply.words(), Some(kuvo_os::given_path::REFUSAL));
 }

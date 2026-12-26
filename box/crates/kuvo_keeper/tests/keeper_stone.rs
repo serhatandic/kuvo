@@ -591,20 +591,140 @@ fn a_release_and_its_stop_come_from_the_second_address_where_the_first_has_them_
     }
 }
 
-/// An older release at the second address, or one it doesn't trust: the computer stays where it is, and
-/// says of its updates what the first address gives reason to.
+#[test]
+fn the_installed_release_counts_on_its_own_channel_from_the_first_check() {
+    for (installed, path) in [
+        ("0.9.0", "/releases/latest/download/boxes-current.json"),
+        ("0.9.0-beta.2", "/releases/download/beta/boxes-current.json"),
+    ] {
+        for release in [Some("0.8.1"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("state");
+            let selected = on(&home, installed, "ab", &requiring(installed, "ab", "0.8.0"));
+            let (address, _asked) = releases(release.into_iter().map(|v| (path.to_owned(), requiring(v, "cd", "0.8.0"))).collect());
+            let keeper = keeper(dir.path(), &home, &address);
+            let status = || fs::read(home.join("run/update.json")).ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+            let checked = until("the first check", || status()["last"]["result"].is_string());
+            stop(keeper, &home);
+            checked.unwrap();
+            assert_eq!(status()["last"]["result"], "failed", "{installed}, {release:?}");
+            assert_eq!(fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap(), selected);
+        }
+    }
+}
+
+fn takes_release_with_bad_status(problem: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("state");
+    on(&home, "0.8.1", "ab", &requiring("0.8.1", "ab", "0.8.0"));
+    let next = made_ready(&home, "0.9.0", "cd");
+    let path = home.join("run/update.json");
+    match problem {
+        "damaged" => fs::write(&path, "{").unwrap(),
+        "newer" => fs::write(&path, r#"{"formatVersion":999}"#).unwrap(),
+        "unreadable" => {
+            fs::write(&path, "{}").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        }
+        // Reads still work. Only saving this record fails.
+        "cannot save" => fs::create_dir(home.join("run/.update-state.lock")).unwrap(),
+        _ => unreachable!(),
+    }
+    let (address, _asked) = releases(HashMap::from([
+        ("/releases/latest/download/boxes-current.json".into(), requiring("0.9.0", "cd", "0.8.0")),
+    ]));
+    let log = dir.path().join("updater.log");
+    let keeper = updater(Path::new(env!("CARGO_BIN_EXE_kuvo-keeper")), dir.path(), &home, &address)
+        .stderr(fs::File::create(&log).unwrap()).spawn().unwrap();
+    let selected = until("the release was selected", || fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap() == next);
+    stop(keeper, &home);
+    let said = fs::read_to_string(log).unwrap();
+    selected.unwrap_or_else(|why| panic!("{why}: {said}"));
+    // Only failed release checks get the longer retry interval.
+    assert!(!said.contains("Checking Kuvo's release:"), "{said}");
+    if problem != "cannot save" {
+        let state: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(state["formatVersion"], 1);
+        assert_eq!(state["seen"]["stable"], "0.9.0");
+    }
+}
+
+#[test]
+fn update_status_damaged() { takes_release_with_bad_status("damaged"); }
+#[test]
+fn update_status_newer_format() { takes_release_with_bad_status("newer"); }
+#[test]
+fn update_status_unreadable() { takes_release_with_bad_status("unreadable"); }
+#[test]
+fn update_status_cannot_save() { takes_release_with_bad_status("cannot save"); }
+
+#[test]
+fn a_signed_feed_counts_even_if_the_required_stop_cannot_be_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("state");
+    let selected = on(&home, "0.8.1", "ab", &requiring("0.8.1", "ab", "0.8.0"));
+    let (address, _paths) = releases(HashMap::from([
+        ("/releases/latest/download/boxes-current.json".into(), requiring("0.10.0", "cd", "0.9.0")),
+        ("/releases/download/v0.9.0/boxes-release.json".into(), requiring("0.9.1", "ef", "0.8.0")),
+    ]));
+    let keeper = keeper(dir.path(), &home, &address);
+    let status = || fs::read(home.join("run/update.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).unwrap_or(Value::Null);
+    let checked = until("the required stop was refused", || status()["last"]["result"] == "failed");
+    stop(keeper, &home);
+    checked.unwrap();
+    assert_eq!(status()["seen"]["stable"], "0.10.0");
+    assert_eq!(fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap(), selected);
+}
+
+#[test]
+fn a_beta_can_follow_stable_and_each_channel_remembers_its_own_highest_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("state");
+    let run = home.join("run");
+    let version = "0.9.0-beta.2";
+    let selected = on(&home, version, "ab", &requiring(version, "ab", "0.8.0"));
+    fs::create_dir_all(home.join("box")).unwrap();
+    let check = |beta: bool, found: Option<&str>, expect: &str| {
+        fs::write(home.join("box/kuvo-updates.json"), json!({"betas":beta}).to_string()).unwrap();
+        let path = if beta { "/releases/download/beta/boxes-current.json" } else { "/releases/latest/download/boxes-current.json" };
+        let (address, requests) = releases(found.into_iter().map(|v| (path.to_owned(), requiring(v, "cd", "0.8.0"))).collect());
+        let status = || fs::read(run.join("update.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+        let before = status()["last"]["at"].clone();
+        let keeper = keeper(dir.path(), &home, &address);
+        let looked = until("the new channel was checked", || status()["last"]["at"] != before);
+        stop(keeper, &home);
+        fs::remove_file(run.join("off")).unwrap();
+        looked.unwrap();
+        assert_eq!(requests.try_recv().unwrap(), path);
+        assert_eq!(status()["last"]["result"], expect, "{:?} beta={beta}: {}", found, status());
+        assert_eq!(fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap(), selected);
+    };
+    check(true, Some(version), "current");
+    check(false, None, "current");
+    check(false, Some("0.8.2"), "current");
+    check(true, Some("0.9.0-beta.1"), "failed");
+    check(false, Some("0.8.1"), "failed");
+    check(false, None, "failed");
+    check(false, Some("0.8.2"), "current");
+}
+
+/// A signed but older release fails the check on either address. An unusable second
+/// address leaves the first address's result alone. None changes the selected release.
 #[test]
 fn nothing_at_the_second_address_takes_a_computer_back() {
     let live = "/releases/latest/download/boxes-current.json";
     let forged = signed(&public("box/2", "0.9.1", "ef")).replacen(&STANDARD.encode(key().verifying_key().as_bytes()), &STANDARD.encode([9; 32]), 1);
     let closed = || format!("http://{}/releases", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
     let empty = || releases(HashMap::new()).0;
-    for (first, there, says) in [
-        (empty(), Some(requiring("0.8.1", "cd", "0.8.0")), "current"),
-        (empty(), Some(forged), "current"),
-        (empty(), None, "current"),
-        (closed(), Some(requiring("0.8.1", "cd", "0.8.0")), "failed"),
-        (closed(), None, "failed"),
+    for (first, there, unreachable) in [
+        (empty(), Some(requiring("0.8.1", "cd", "0.8.0")), false),
+        (empty(), Some(forged), false),
+        (empty(), None, false),
+        (closed(), Some(requiring("0.8.1", "cd", "0.8.0")), false),
+        (closed(), None, true),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("state");
@@ -620,11 +740,11 @@ fn nothing_at_the_second_address_takes_a_computer_back() {
         stop(keeper, &home);
         result.unwrap();
         let last = last.unwrap();
-        assert_eq!(last["result"], says, "{last}");
+        assert_eq!(last["result"], "failed", "{last}");
         assert!(!last.to_string().contains(&second), "{last}");
         assert_eq!(fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap(), selected);
         assert!(!run.join("keeper-feed.json").exists() && !run.join("previous").exists());
-        assert_eq!(run.join("keeper-feed-failure.json").exists(), says == "failed");
+        assert_eq!(run.join("keeper-feed-failure.json").exists(), unreachable);
     }
 }
 

@@ -26,6 +26,9 @@ pub enum SharedKind {
     MarketplaceInstallations,
     /// Vault item metadata and policy only; never values.
     VaultCatalog,
+    /// What the Vault's list comes to, signed: its rows are beside the setup, on each computer. Once
+    /// there is one, `VaultCatalog` counts no more.
+    VaultList,
     SetupPersonalities,
     SetupTimeZone,
     SetupStarredModels,
@@ -108,6 +111,13 @@ impl Shared {
     pub fn clear(&mut self) {
         self.known.clear();
         self.unknown.clear();
+    }
+
+    /// The Vault's list is in one place: once it's beside the setup, the catalogue goes.
+    pub fn one_vault_list(&mut self) {
+        if self.known.contains_key(&SharedKind::VaultList) {
+            self.known.remove(&SharedKind::VaultCatalog);
+        }
     }
 
     pub fn merge_unknown(&mut self, entries: BTreeMap<String, Value>) -> bool {
@@ -528,6 +538,18 @@ impl Link {
         membership(&self.shared, &setup.position, &setup.sign)
     }
 
+    /// Follows the main that removed this computer, also one that the list here doesn't name yet.
+    pub(crate) fn follow_out(&mut self, position: &Position, sign: &str, main: &Peer) -> Result<(), Error> {
+        self.setup = Some(crate::actor::new_setup(position.clone(), sign.into(), Role::Member));
+        let entry = self.shared.get_mut(&SharedKind::MembershipAndAccess).ok_or(Error::Invalid("missing membership"))?;
+        let mut members: Membership = serde_json::from_value(entry.value.clone()).map_err(|_| Error::Invalid("setup membership"))?;
+        if !members.boxes.iter().any(|peer| peer.key == main.key) {
+            members.boxes.push(main.clone());
+            entry.value = serde_json::to_value(members).expect("membership serializes");
+        }
+        self.member_list().map(|_| ())
+    }
+
     /// Only signed, admitted former members can be historical usage origins.
     /// Keep this authority check shared by backup restore and live Insights.
     pub(crate) fn historical_insight_origins(&self) -> Result<BTreeMap<String, String>, Error> {
@@ -812,7 +834,7 @@ impl Link {
         let mut vault: Vec<_> = self
             .shared_outcomes
             .iter()
-            .filter(|(_, outcome)| outcome.known().is_some_and(|o| o.kind == SharedKind::VaultCatalog))
+            .filter(|(_, outcome)| outcome.known().is_some_and(|o| matches!(o.kind, SharedKind::VaultCatalog | SharedKind::VaultList)))
             .map(|(operation, outcome)| (outcome.position(), operation.clone()))
             .collect();
         if vault.len() <= KEPT {
@@ -867,7 +889,7 @@ mod link_tests {
             }
         });
         files.write(LINK, &kept).unwrap();
-        let before: Link = files.read(LINK).unwrap().unwrap();
+        let before: Link = files.link().unwrap().unwrap();
         assert_eq!(before.id.as_deref(), Some("legacy"));
         assert_eq!(before.leadership[&1].d, "old document");
         let mut next = before.clone();
@@ -881,7 +903,7 @@ mod link_tests {
             files.write(LINK, &current).unwrap();
         }
         update_link(&files, &before, &mut next, ComputerKind::Machine).unwrap();
-        let actual: Value = files.read(LINK).unwrap().unwrap();
+        let actual: Value = files.link().unwrap().unwrap();
         assert_eq!(actual["phones"], json!([{"key":"old device"}]));
         assert_eq!(actual["shared"]["setupFutureKind"]["value"], "keep");
         assert_eq!(actual["shared"]["setupTimeZone"]["value"], "Europe/Istanbul");

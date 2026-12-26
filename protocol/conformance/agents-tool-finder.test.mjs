@@ -18,6 +18,7 @@ import { seedCodexSession, standInCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 import { openApp } from "./app-settings.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 const LISTED = ["queue_show", "queue_update", "queue_add", "queue_list", "send_message", "read_conversation", "plan_limits", "run_in_background"];
 const PAIR = ["find_tools", "call_tool"];
@@ -334,7 +335,7 @@ test("Codex in Ask First: a tool run through call_tool is weighed as that tool, 
   // The person's rules: kuvo_help blocked on this computer; listing projects and models asked about.
   const box = await onBox(t, codexEnvironment, (home, id, directory) => {
     seedCodexSession(home, id, { directory, permissions: rules.filter(rule => rule.effect !== "deny") });
-    write(path.join(home, "box", "kuvo-settings-v1.json"), JSON.stringify({ policies: [{ action: "tool.use", resource: "kuvo_kuvo_help", effect: "deny" }] }));
+    saveSettings(home, { policies: [{ action: "tool.use", resource: "kuvo_kuvo_help", effect: "deny" }] });
   });
   const { env, listener, route } = box;
   const through = (id, name, args) => {
@@ -494,11 +495,11 @@ test("Claude Code's native child keeps its own role's permission on an indirect 
     (binary, home, root) => ({ ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true }), KUVO_SANDBOX: "off" }),
     (home, id, directory) => {
       seedSession(home, id, { directory, model: "default", ...allowed });
-      write(path.join(home, "box", "kuvo-settings-v1.json"), JSON.stringify({
+      saveSettings(home, {
         agents: { reviewer: { mode: "subagent", description: "Review", system: "Review.", permissions: [
           { action: "kuvo_kuvo_help", resource: "*", effect: "deny" },
         ] } },
-      }));
+      });
     });
   const parent = "toolu_review", child = "toolu_help";
   const input = { name: "kuvo_help", arguments: { question: "What is a bot?" } };
@@ -534,11 +535,11 @@ test("a background child can ask for an indirect tool after the parent goes idle
     (binary, home, root) => ({ ...claudeEnvironment(binary, home, isolatedEnv(root), { turns: true }), KUVO_SANDBOX: "off" }),
     (home, id, directory) => {
       seedSession(home, id, { directory, model: "default", ...allowed });
-      write(path.join(home, "box", "kuvo-settings-v1.json"), JSON.stringify({
+      saveSettings(home, {
         agents: { reviewer: { mode: "subagent", description: "Review", system: "Review.", permissions: [
           { action: "kuvo_list_projects", resource: "*", effect: "ask" },
         ] } },
-      }));
+      });
     });
   const parent = "toolu_review", child = "toolu_list";
   const input = { name: "list_projects", arguments: {} };

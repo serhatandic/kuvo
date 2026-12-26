@@ -2,6 +2,8 @@
 
 mod allowance;
 mod settings;
+mod resources;
+pub use resources::Resources;
 mod shell;
 #[cfg(test)]
 mod tests;
@@ -18,6 +20,17 @@ use std::{
     collections::BTreeSet,
     path::{Component, Path, PathBuf},
 };
+
+/// What an agent hears of what a rule doesn't allow it.
+pub const NOT_ALLOWED: &str = "Kuvo's settings don't allow this (Settings › Permissions, or this session's rules).";
+
+/// A rule for nothing that says some of what its resource names, an action, is never allowed.
+pub(crate) const SOME_NEVER: &str = "kuvo_some_never";
+
+/// Whether Kuvo can tell all that `ask` would run.
+pub(crate) fn understood(ask: &PermissionAsk) -> bool {
+    !is_shell(&ask.action) || ask.resources.iter().all(|line| shell::split(line).known)
+}
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -130,9 +143,20 @@ impl Policy {
                 .is_some_and(|blocks| blocks.iter().all(|rule| rule.effect != Effect::Deny))
     }
 
+    fn refuses_path(&self, ask: &PermissionAsk) -> bool {
+        (on_files(&ask.action) || ask.action == "external_directory")
+            && ask.resources.iter().any(|raw| {
+                let refused = |path: &Path| kuvo_os::given_path::check(path, Some(&self.directory)).is_err();
+                refused(Path::new(raw)) || resolved(self, raw).as_deref().is_some_and(refused)
+            })
+    }
+
     /// Capture file information at the resident's I/O boundary before
     /// evaluating a question about paths.
     pub fn observe_paths(&mut self, ask: &PermissionAsk) {
+        if self.refuses_path(ask) {
+            return;
+        }
         self.real_directory = self.directory.canonicalize().ok();
         self.reads_own_skill = reads_own_skill(self, ask);
         self.path_types = outside_paths(self, ask, |_| false)
@@ -156,6 +180,9 @@ pub fn check(
     plan: bool,
     owns: impl Fn(&Path) -> bool,
 ) -> Option<Decision> {
+    if policy.refuses_path(ask) {
+        return Some(Decision::Deny);
+    }
     let action = &ask.action;
     let command = is_shell(action);
     let analyzed = command.then(|| {
@@ -236,7 +263,7 @@ pub fn check(
 
 /// Where a command one of Kuvo's own tools runs for a conversation (the vault's `vault_run`)
 /// stands, by the check its agent's own shell commands go through: this computer's Blocks with
-/// the project's, the agent's rules and the conversation's own (`session_rules`, as kept with it).
+/// the project's, the agent's rules and the conversation's own (`session`, as it's kept, with yours as they are now).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Standing {
     /// A Block or rule refuses it, in every mode.
@@ -253,7 +280,7 @@ async fn loaded_policy(
     home: &Path,
     location: ConfigLocation,
     folder: &Path,
-    session_rules: &[serde_json::Value],
+    session: &serde_json::Value,
 ) -> std::io::Result<Policy> {
     let layers = {
         let folder = folder.to_owned();
@@ -261,16 +288,16 @@ async fn loaded_policy(
     };
     let blocks = read_blocks(home, location, layers).await?;
     let mut policy = Policy::new(folder.to_owned(), Some(blocks));
-    policy.session_rules = session_rules
-        .iter()
-        .filter_map(|rule| serde_json::from_value::<Rule>(rule.clone()).ok())
-        .collect();
+    policy.session_rules = settings::rules_now(home, location, session.clone()).await?;
     Ok(policy)
 }
 
 /// Whether `folder` lies outside the conversation's `conversation_folder`, by its spelling or
 /// its real path.
 pub fn folder_outside(conversation_folder: &Path, folder: &Path) -> bool {
+    if kuvo_os::given_path::check(folder, Some(conversation_folder)).is_err() {
+        return true;
+    }
     if normalized(folder).starts_with(normalized(conversation_folder)) {
         return false;
     }
@@ -293,13 +320,16 @@ pub async fn folder_standing(
     home: &Path,
     location: ConfigLocation,
     conversation_folder: &Path,
-    session_rules: &[serde_json::Value],
+    session: &serde_json::Value,
     folder: &Path,
 ) -> std::io::Result<Standing> {
+    if kuvo_os::given_path::check(folder, Some(conversation_folder)).is_err() {
+        return Ok(Standing::Refused);
+    }
     if !folder_outside(conversation_folder, folder) {
         return Ok(Standing::Allowed);
     }
-    let policy = loaded_policy(home, location, conversation_folder, session_rules).await?;
+    let policy = loaded_policy(home, location, conversation_folder, session).await?;
     let pattern = external_directory_pattern(folder);
     let names = [pattern.as_str()];
     let blocks = policy.blocks.as_deref().unwrap_or_default();
@@ -320,10 +350,10 @@ pub async fn command_standing(
     home: &Path,
     location: ConfigLocation,
     folder: &Path,
-    session_rules: &[serde_json::Value],
+    session: &serde_json::Value,
     command: &str,
 ) -> std::io::Result<Standing> {
-    let mut policy = loaded_policy(home, location, folder, session_rules).await?;
+    let mut policy = loaded_policy(home, location, folder, session).await?;
     let ask = PermissionAsk {
         id: String::new(),
         tool_call_id: None,

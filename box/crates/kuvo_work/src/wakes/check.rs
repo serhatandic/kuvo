@@ -1,6 +1,6 @@
-//! A watch's check, run as `kuvo-wake` runs one: a shell command in the folder its conversation
-//! works in, for at most a minute, in the box's sandbox while that's on. What it prints is the
-//! reading; a run that's no reading (the network down, out of time) is said why.
+//! A watch's check: a shell command in the folder its conversation works in, for at most a minute.
+//! What it prints is the reading; a run that's no reading (the network down, out of time) is said
+//! why.
 //!
 //! A check's status alone can't tell an outage from "nothing there": in `curl -s … | grep -o …`
 //! it's grep's, 1 both times. So its curl, wget and gh say how they did, and a run is no reading
@@ -10,7 +10,7 @@
 use std::{
     ffi::OsString,
     fs,
-    path::{Path, PathBuf},
+    path::Path,
     process::ExitStatus,
     time::{Duration, Instant},
 };
@@ -30,42 +30,6 @@ wget() { command wget "$@"; kuvo_ran $? wget 3 8; }
 gh() { command gh "$@"; kuvo_ran $? gh 8 8; }
 "#;
 
-/// The box's sandbox, as checks see it: off, on (with its launcher), or set up but not on yet
-/// (checks wait rather than run without it).
-#[derive(Clone, Debug)]
-pub enum Fence {
-    Off,
-    On(PathBuf),
-    NotReady,
-}
-
-impl Fence {
-    pub fn of(home: &Path) -> Self {
-        if !home.join("run").is_dir() {
-            return Self::Off;
-        }
-        let launcher = home.join("bin").join("kuvo-fence");
-        if home.join("run/fence/on").is_file() && executable(&launcher) {
-            Self::On(launcher)
-        } else if home.join("run/fence/ready").is_file() {
-            Self::NotReady
-        } else {
-            Self::Off
-        }
-    }
-}
-
-#[cfg(unix)]
-fn executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn executable(path: &Path) -> bool {
-    path.is_file()
-}
-
 /// One run: what it printed (up to 4,000 bytes, line ends at its end left off), or why it's no
 /// reading.
 #[derive(Debug, Eq, PartialEq)]
@@ -74,41 +38,15 @@ pub enum Reading {
     None(String),
 }
 
-/// Runs a watch's check once (`watch`, its folder; `owner`, the folder of the conversation it's
-/// for). Blocking: call it on a worker.
-pub fn run(
-    watch: &Path,
-    owner: &Path,
-    fence: &Fence,
-    env: &kuvo_os::platform::Environment,
-) -> Reading {
+/// Runs a watch's check once in `directory`, with what it writes meanwhile in a folder of its own in
+/// `run`. Blocking: call it on a worker.
+pub fn run(check: &str, directory: &Path, run: &Path, env: &kuvo_os::platform::Environment) -> Reading {
     let Ok(_rental) = kuvo_os::rental::enter() else { return Reading::None("the rented computer cannot take work right now".into()); };
-    if matches!(fence, Fence::NotReady) {
-        return Reading::None("the check can't run yet".into());
-    }
-    let directory = PathBuf::from(super::folder::text(&owner.join("directory")));
-    let directory = if directory.is_absolute() && directory.is_dir() {
-        directory
-    } else if matches!(fence, Fence::On(_)) {
-        return Reading::None("its conversation's folder isn't there".into());
-    } else {
-        owner.to_owned()
-    };
-    let check = super::folder::text(&watch.join("check"));
-    let scratch = match tempfile::Builder::new().prefix(".run-").tempdir_in(watch) {
-        Ok(scratch) => scratch,
-        Err(_) => return Reading::None("the check didn't finish".into()),
+    let Ok(scratch) = tempfile::Builder::new().prefix("watch-check-").tempdir_in(run) else {
+        return Reading::None("the check didn't finish".into());
     };
     let (out, failed) = (scratch.path().join("out"), scratch.path().join("failed"));
-    let status = run_shell(
-        &format!("{NOTING}{check}"),
-        &directory,
-        &out,
-        &failed,
-        fence,
-        owner,
-        env,
-    );
+    let status = run_shell(&format!("{NOTING}{check}"), directory, &out, &failed, env);
     let printed = fs::read(&out).unwrap_or_default();
     let printed = String::from_utf8_lossy(&printed[..printed.len().min(OUTPUT)]);
     let printed = printed.trim_end_matches('\n').to_owned();
@@ -179,30 +117,11 @@ fn run_shell(
     directory: &Path,
     out: &Path,
     failed: &Path,
-    fence: &Fence,
-    owner: &Path,
     base: &kuvo_os::platform::Environment,
 ) -> Option<i32> {
     let mut env = base.clone();
     env.insert("KUVO_WATCH_FAILED".into(), failed.as_os_str().to_owned());
-    let mut spawn = match fence {
-        Fence::On(launcher) => {
-            env.insert("KUVO_FENCE_WORK".into(), directory.as_os_str().to_owned());
-            env.insert("KUVO_FENCE_SHELL".into(), "/bin/sh".into());
-            env.insert(
-                "OPENCODE_SESSION_ID".into(),
-                super::folder::text(&owner.join("session")).into(),
-            );
-            let mut spawn = Spawn::new(launcher.clone(), env);
-            spawn.args = vec!["-c".into(), OsString::from(script), "sh".into()];
-            spawn.cwd = Some(directory.to_owned());
-            spawn
-        }
-        _ => match plain_shell(script, directory, env) {
-            Ok(spawn) => spawn,
-            Err(_) => return Some(127),
-        },
-    };
+    let Ok(mut spawn) = plain_shell(script, directory, env) else { return Some(127) };
     spawn.priority = kuvo_os::process::Priority::Background;
     spawn.stdout = Stdio::File(fs::File::create(out).ok()?);
     let Ok(mut child) = spawn.spawn() else {
@@ -238,8 +157,8 @@ fn code(status: ExitStatus) -> i32 {
     status.code().unwrap_or(1)
 }
 
-/// What a check's output sums to, as `kuvo-wake` keeps it (`2/` and POSIX `cksum`'s line), so a
-/// watch a shell box kept goes on comparing alike.
+/// What a check's output sums to (`2/` and POSIX `cksum`'s line), as earlier versions kept it, so a
+/// watch of theirs goes on comparing alike.
 pub fn sum(output: &str) -> String {
     let bytes = output.as_bytes();
     let mut crc: u32 = 0;
@@ -311,14 +230,8 @@ mod tests {
     #[test]
     fn a_reading_or_why_not() {
         let folder = tempfile::tempdir().unwrap();
-        let owner = folder.path().join("owner");
-        let watch = owner.join("watches/abc");
-        fs::create_dir_all(&watch).unwrap();
         let env = environment();
-        let ask = |check: &str| {
-            fs::write(watch.join("check"), check).unwrap();
-            run(&watch, &owner, &Fence::Off, &env)
-        };
+        let ask = |check: &str| run(check, folder.path(), folder.path(), &env);
         assert_eq!(ask("printf 'up\\n\\n'"), Reading::Printed("up".into()));
         assert_eq!(ask("exit 1"), Reading::Printed(String::new()));
         assert_eq!(
@@ -336,10 +249,6 @@ mod tests {
         assert_eq!(
             ask("kill -9 $$"),
             Reading::None("the check was stopped (signal 9)".into())
-        );
-        assert_eq!(
-            run(&watch, &owner, &Fence::NotReady, &env),
-            Reading::None("the check can't run yet".into())
         );
     }
 }

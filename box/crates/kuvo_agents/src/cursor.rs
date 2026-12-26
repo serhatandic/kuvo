@@ -40,7 +40,7 @@ use crate::{
     tool_relay::ToolRelay,
 };
 
-pub use worker::CURSOR_SDK as SDK_VERSION;
+pub use worker::{CURSOR_SDK as SDK_VERSION, SDK_LOCK};
 use worker::{CURSOR_SDK, PREVIOUS_CURSOR_SDK};
 
 /// 2: each model with the full sets of settings the account may run it with. An earlier list has
@@ -201,6 +201,7 @@ impl Shared {
             self.home.root().join("agents/runtime"),
             self.home.root().join("agents/cache/bun"),
             Installer {
+                lock: SDK_LOCK,
                 program: resolved_bun.executable().to_owned(),
                 leading: Vec::new(),
                 env,
@@ -465,7 +466,7 @@ impl Agent for Cursor {
                 let msg = if self.shared.auth_file().is_file() {
                     "Your Grok Build sign-in expired. Sign in again."
                 } else {
-                    "Sign in with your Grok Build account. Kuvo Code downloads Grok Build's agent the first time."
+                    "Sign in with your Grok Build account. Kuvo downloads Grok Build's agent the first time."
                 };
                 return Ok(AccountStatus {
                     installed: true,
@@ -593,7 +594,7 @@ impl Agent for Cursor {
             if self.shared.env_api_key().is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "CURSOR_API_KEY is set in your environment: Kuvo Code uses that key.",
+                    "CURSOR_API_KEY is set in your environment: Kuvo uses that key.",
                 ));
             }
             let (bun, dir) = self.shared.ensure_runtime().await?;

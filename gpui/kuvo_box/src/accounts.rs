@@ -78,7 +78,7 @@ pub struct FormField {
     #[serde(default)]
     pub required: bool,
     /// `text`, `string`, `boolean`, …: this app draws text and on/off; any other kind is said to
-    /// need Kuvo Code on the Mac or iPhone.
+    /// need Kuvo on the Mac or iPhone.
     #[serde(default, rename = "type")]
     pub kind: Option<String>,
     #[serde(default)]

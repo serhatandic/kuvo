@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { relayStandIn } from "./stand-ins/relay-stand-in.mjs";
 import { watchTestProcesses } from "./stand-ins/test-home-processes.mjs";
+import { scenarioParts } from "./scenario-parts.mjs";
 import { createHash, createHmac } from "node:crypto";
 
 const scratchFolders = new Set();
@@ -138,6 +139,11 @@ function tiedLifetime() {
 /** `env`, marked as this run's: what's started with it goes when this process does. */
 export const tied = (env) => tiedLifetime()?.env(env) ?? env;
 
+// A runner can select an area or pass the scenario file straight to node --test.
+const area = process.env.KUVO_CONFORMANCE_AREA;
+const isolatedAccounts = area === "engine-sessions"
+  || scenarioParts("usage").includes(area ?? path.basename(process.argv[1] ?? "", ".test.mjs"));
+
 export function isolatedEnv(root) {
   const env = {};
   for (const name of ["PATH", "SystemRoot", "WINDIR", "PATHEXT"]) {
@@ -161,7 +167,7 @@ export function isolatedEnv(root) {
     KUVO_TEST_ROUTINE_GATHER_MS: "100",
     GIT_AUTHOR_NAME: "Tests", GIT_AUTHOR_EMAIL: "tests@example.com",
     GIT_COMMITTER_NAME: "Tests", GIT_COMMITTER_EMAIL: "tests@example.com",
-    ...(["usage", "engine-sessions"].includes(process.env.KUVO_CONFORMANCE_AREA) ? {
+    ...(isolatedAccounts ? {
       CODEX_HOME: path.join(account, ".codex"),
       CLAUDE_CONFIG_DIR: path.join(account, ".claude"), KUVO_TEST_PRICE_FEEDS: "off",
       KUVO_TEST_PATH_ONLY: "1",
@@ -205,7 +211,7 @@ export function releasedStart(home, env) {
     XDG_DATA_HOME: path.join(K, "data"), XDG_CONFIG_HOME: path.join(K, "config"), XDG_STATE_HOME: path.join(K, "state"),
     XDG_CACHE_HOME: path.join(K, "cache"), npm_config_cache: path.join(K, "cache", "npm"), BUN_INSTALL: path.join(K, "cache", "bun"),
     KUVO_INTEGRATIONS: path.join(K, "integrations"), TMPDIR: path.join(K, "tmp"),
-    PATH: [path.join(K, "bin"), env.PATH].join(path.delimiter), KUVO_BOTS: path.join(K, "bots"), KUVO_WAKES: path.join(K, "wakes"),
+    PATH: [path.join(K, "bin"), env.PATH].join(path.delimiter), KUVO_BOTS: path.join(K, "bots"),
   };
 }
 
@@ -315,6 +321,15 @@ export async function until(check, why, timeout = 10000, interval = 15) {
     if (performance.now() >= deadline) throw new Error(typeof why === "function" ? await why() : why);
     await delay(interval);
   }
+}
+
+/** That `count` gives `wanted` and still does once a second of the same would have come. */
+export async function staysAt(wanted, count, why, time = 6000) {
+  const end = performance.now() + time;
+  do {
+    assert.equal(count(), wanted, why);
+    await delay(50);
+  } while (performance.now() < end);
 }
 
 /** The resident answers health before the Work Queue is loaded (c0b922fd20).
@@ -449,6 +464,19 @@ export function startBox({ binary, home, env, relay, mac = false, args = [] }) {
   return { ...proc, ready };
 }
 
+// Discovery happens at bind, before recovery and service startup. For scenarios
+// that need a working resident, use the keeper's probe within the startup budget.
+export async function serving(proc, timeout = 25000) {
+  const deadline = performance.now() + timeout;
+  const record = await proc.ready(timeout);
+  const remaining = Math.ceil(deadline - performance.now());
+  assert.ok(remaining > 0, "The resident did not publish its listener within the startup budget");
+  const info = await request(record, "GET", "kuvo/info", undefined, {}, remaining);
+  assert.equal(info.status, 200, info.text);
+  if (record.generation) assert.equal(info.json?.serverGeneration, record.generation, "A different resident answered");
+  return record;
+}
+
 const authorization = password => "Basic " + Buffer.from(`opencode:${password}`).toString("base64");
 
 // Use origin-form paths directly so encoded paths reach the server without URL rewriting.
@@ -462,7 +490,12 @@ export async function request(record, method, route, body, headers = {}, timeout
         ...(data ? { "content-type": "application/json", "content-length": data.length } : {}),
         ...headers },
     }, resolve);
-    req.on("error", reject);
+    req.on("error", error => {
+      if (typeof timeout === "number" && error.code === "ABORT_ERR") {
+        error.message = `${method} ${route.split("?", 1)[0]} gave no reply within ${timeout} ms`;
+      }
+      reject(error);
+    });
     req.end(data);
   });
   const chunks = [];

@@ -2,9 +2,10 @@
 // Real residents on the in-memory relay; one member stays stopped so a handover to it waits.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { readJSON, until, write } from "./adapter.mjs";
+import { boxBinary, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
@@ -245,4 +246,452 @@ test("a member forwards an unfamiliar setup value with Chief and notices while t
     "Desk never received Studio's instructions from Lab.", 30000);
   assert.deepEqual(link(desk).setupReplica, cached.setupReplica);
   assert.deepEqual(link(desk).shared.setupFuture, cached.shared.setupFuture);
+});
+
+// Lab was off as two computers were added and led in turn. It has only ever heard of Studio.
+test("a computer that was off follows a main added since, by what the mains it knew signed", {
+  timeout: 240_000,
+}, async t => {
+  const { computer, leases } = await bench(t, { handover: true });
+  const [studio, lab, attic, spare] = [await computer("Studio"), await computer("Lab"), await computer("Attic"), await computer("Spare")];
+  const setup = box => readJSON(path.join(box.home, "run/link.json")).setup;
+  const running = { studio: studio.start() };
+  let main = studio.connect(await running.studio.ready());
+  const id = (await main("GET", "kuvo/setup")).json.setup;
+  const adds = async (box, start = true) => {
+    let offer;
+    await until(async () => (offer = await main("POST", "kuvo/computers/add/code", {}, fromMac)).status === 201, () => offer.text, 60_000, 500);
+    await until(() => leases.leaseFor(id), "Studio never held the lease");
+    const joined = await box.join(offer.json.code);
+    assert.equal(joined.code, 0, joined.log);
+    return start ? box.start() : undefined;
+  };
+  await adds(lab, false);
+  const leads = async (box, process, epoch) => {
+    const ask = box.connect(await process.ready());
+    const { key } = (await ask("GET", "kuvo/setup")).json.you;
+    let sent;
+    await until(async () => (sent = await main("POST", "kuvo/setup/handover", { primary: key, epoch: epoch - 1 }, fromMac, 30_000)).status === 202, () => sent.text, 90_000, 1000);
+    await until(() => setup(box).primary === key && setup(box).epoch === epoch, "it never led", 60_000, 250);
+    main = ask;
+    return key;
+  };
+  running.attic = await adds(attic);
+  await leads(attic, running.attic, 2);
+  running.spare = await adds(spare);
+  const last = await leads(spare, running.spare, 3);
+  await until(() => setup(studio).epoch === 3, "Studio never heard of the last main", 60_000, 250);
+  const before = setup(lab);
+  assert.equal(before.epoch, 1);
+  const back = lab.start();
+  await back.ready();
+  await until(() => setup(lab).primary === last && setup(lab).epoch === 3, () => `it stayed with ${JSON.stringify(setup(lab))}`, 60_000, 250);
+  assert.equal(setup(lab).role, "member");
+});
+
+// Spare was added and led on an older version while Lab was off, so nothing says how it came in.
+test("a computer follows no main it can't place, doesn't take over with its older values, and goes on with the next main it knows", {
+  timeout: 300_000,
+}, async t => {
+  const { computer, relay, leases } = await bench(t);
+  const [studio, lab, spare] = [await computer("Studio"), await computer("Lab"), await computer("Spare")];
+  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const { main, spare: later, rows, save } = seedPeerSetup(studio.home, relay.url, 1, 3);
+  const { signHere } = seedPeerSetup(spare.home, relay.url, 3, 3);
+  const { member } = seedPeerSetup(lab.home, relay.url, 2, 2);
+  const now = link(studio), { id } = now.setup;
+  const setup = { id, epoch: 2, primary: later.key };
+  const manifest = signHere("setup-checkpoint", { id, shared: now.shared, archives: [] }, 2);
+  const checkpoint = createHash("sha256").update(manifest.d).digest("base64url");
+  save(`run/setup-checkpoints/${checkpoint}.json`, manifest);
+  Object.assign(now.setup, setup, { sign: later.sign, role: "member" });
+  now.leadership[2] = signHere("leadership", { setup, previous: main.key, relayTerm: 2, checkpoint }, 2);
+  save("run/link.json", now);
+  leases.seed({ id, primary: later.key, sign: later.sign }, Object.fromEntries(rows.map(row => [row.key, row.sign])), 1).term = 2;
+
+  const at = box => { const { primary, epoch } = link(box).setup; return [primary, epoch]; };
+  let first = studio.start();
+  await first.ready();
+  const second = lab.start();
+  await second.ready();
+  const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
+  const told = () => relay.delivered.filter(mail => mail.from.equals(from) && mail.to.equals(to) && mail.payload.length > manifest.d.length / 2);
+  await until(() => told().length >= 2, "Studio never told it of the later main", 60_000, 250);
+  await new Promise(resolve => setTimeout(resolve, 10_000));
+  assert.deepEqual(at(lab), [main.key, 1], "it follows a main it can't place");
+  await first.stop();
+  await second.stop();
+  // Everyone else is gone, the lease has long lapsed, and this one starts again.
+  leases.advance(400_000);
+  await lab.start().ready();
+  const asked = leases.calls.length;
+  await until(() => leases.calls.slice(asked).filter(call => call.computer === member.key).length >= 3, "it never asked who leads", 150_000, 250);
+  assert.deepEqual([at(lab), leases.leaseFor(id).holder], [[main.key, 1], later.key], "it took over with what's older");
+  first = studio.start();
+  await first.ready();
+  for (const box of [studio, lab]) await until(() => at(box)[0] === main.key && at(box)[1] === 3, () => `${at(box)}`, 120_000, 250);
+  assert.deepEqual(link(lab).setup.role, "member");
+});
+
+/** Four computers of one setup, none started yet: Studio, its main, is off. */
+async function usedInTurn(t, { canonical = false, names = ["Studio", "Lab", "Spare", "Attic"] } = {}) {
+  const { computer, relay, leases } = await bench(t);
+  const all = [];
+  let seeded;
+  for (const [n, name] of names.entries()) {
+    all.push(await computer(name, undefined, undefined, { canonical }));
+    const row = seedPeerSetup(all[n].home, relay.url, n + 1, names.length);
+    // (Its OpenCode's stand-in is the bench's, and holds up an erase.)
+    if (canonical) fs.rmSync(path.join(all[n].home, "run/engine.json"), { force: true });
+    seeded ??= row;
+  }
+  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const { id } = link(all[0]).setup;
+  leases.seed({ id, primary: seeded.main.key, sign: seeded.main.sign },
+    Object.fromEntries(seeded.rows.map(row => [row.key, row.sign])), 1);
+  const [studio, lab, spare, attic] = all.map((box, n) => ({
+    box, key: seeded.rows[n].key, address: Buffer.from(seeded.rows[n].address, "base64url"),
+    link: () => link(box),
+    work: path.join(box.home, "bots/bot_kept/notes.md"),
+    /** Takes another out of the setup, `erase`: with all it has. Says when it's done with. */
+    async removes(other, erase) {
+      const operation = Buffer.from(other.key, "base64url").subarray(0, 16).toString("base64url");
+      const removed = await this.ask("POST", `kuvo/computers/${other.key}/unlink${erase ? "-and-wipe" : ""}`, { operation }, fromMac);
+      assert.equal(removed.status, 200, removed.text);
+    },
+    knowsOf: other => other.key in (link(box).shared.membershipAndAccess.value.removals ?? {}),
+    knowsGone: other => link(box).shared.membershipAndAccess.value.removals[other.key]?.delivered === true,
+    async start(kuvo) {
+      this.process = box.start(kuvo);
+      this.ask = box.connect(await this.process.ready());
+    },
+    follows(main, epoch) {
+      const { setup } = link(box);
+      return setup?.primary === main.key && setup.epoch === epoch;
+    },
+    /** The main has been gone for long: this one takes over from what it knows. */
+    async leads(epoch, kuvo) {
+      leases.advance(400_000);
+      await this.start(kuvo);
+      await until(() => this.follows(this, epoch), `it never led as ${epoch}`, 120_000, 250);
+    },
+    async writes(value) {
+      const route = "kuvo/settings/instructions";
+      const at = (await this.ask("GET", route)).json.groups[0].rows[0];
+      const change = await this.ask("PATCH", route, { row: at.id, was: at.revision, value });
+      assert.equal(change.status, 200, change.text);
+    },
+    has(value) {
+      return until(() => link(box).shared.setupInstructions?.value.text === value, `“${value}” never came`, 60_000, 250);
+    },
+    async adds(title) {
+      let answer;
+      await until(async () => (answer = await this.ask("POST", "kuvo/work-queue/items", { operation: title.replace(/[^a-z]+/gi, "-"), title }, { "x-kuvo-from": "app" })).status === 200,
+        () => answer.text, 60_000, 500);
+    },
+    async lists(...titles) {
+      let now;
+      await until(async () => {
+        now = (await this.ask("GET", "kuvo/work-queue?owner=all")).json?.items?.map(item => item.title).sort();
+        return JSON.stringify(now) === JSON.stringify(titles.sort());
+      }, () => `it lists ${now}, not ${titles}`, 60_000, 500);
+    },
+  }));
+  for (const each of [studio, lab, spare, attic]) if (each) write(each.work, "keep this work");
+  return { id, studio, lab, spare, attic, relay, leases, holder: () => leases.leaseFor(id).holder };
+}
+
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+/** What was said about a removal from one computer to another, and how many bytes that was. */
+function removalMail(relay, from, to) {
+  const mails = relay.delivered.filter(mail => mail.from.equals(from.address) && mail.to.equals(to.address)
+    && mail.payload.subarray(5, 21).equals(Buffer.from("kuvo-removal-v1\0")));
+  return { messages: mails.length, bytes: mails.reduce((all, mail) => all + mail.payload.length, 0) };
+}
+/** What one asked the relay since `from`, a place in `leases.calls`. */
+const askedOf = (leases, who, from = 0) => leases.calls.slice(from).filter(call => call.computer === who.key);
+
+// Three laptops used in turn: each takes over from the last one it heard of, so two lead by the
+// same number. The relay's later turn counts for everyone.
+test("a computer that led alone follows the one that took over by the same number, with what it added, and so does one that followed it", {
+  timeout: 420_000,
+}, async t => {
+  const { lab, spare, attic, holder } = await usedInTurn(t);
+  await lab.leads(2);
+  await spare.start();
+  await until(() => spare.follows(lab, 2), "Spare never followed Lab", 60_000, 250);
+  await lab.writes("From Lab, alone.");
+  await spare.has("From Lab, alone.");
+  await lab.adds("Lab's, alone");
+  await spare.lists("Lab's, alone");
+  await spare.process.stop();
+  await lab.process.stop();
+
+  // Attic was off all along.
+  await attic.leads(2);
+  await attic.writes("From Attic.");
+  await attic.adds("Attic's");
+
+  await lab.start();
+  await until(() => lab.follows(attic, 2), "Lab went on leading by itself", 60_000, 250);
+  assert.equal(lab.link().setup.role, "member");
+  await lab.has("From Attic.");
+  await lab.writes("From Lab, with Attic.");
+  await attic.has("From Lab, with Attic.");
+  // What Lab added while it led is on both.
+  for (const each of [attic, lab]) await each.lists("Lab's, alone", "Attic's");
+  await lab.adds("Lab's, with Attic");
+  for (const each of [attic, lab]) await each.lists("Lab's, alone", "Attic's", "Lab's, with Attic");
+  await lab.process.stop();
+  await lab.start();
+  assert.ok(lab.follows(attic, 2), "it's kept over a restart");
+
+  await spare.start();
+  await until(() => spare.follows(attic, 2), "Spare went on following Lab", 60_000, 250);
+  await spare.has("From Lab, with Attic.");
+  await spare.lists("Lab's, alone", "Attic's", "Lab's, with Attic");
+  assert.ok(attic.follows(attic, 2) && holder() === attic.key);
+});
+
+// One more turn, and the last to lead has the lower number: it leads on above the ones it missed.
+test("the last to take over is followed by one that led by a higher number, and by one that led before it", {
+  timeout: 420_000,
+}, async t => {
+  const { lab, spare, attic, holder } = await usedInTurn(t);
+  await lab.leads(2);
+  await spare.start();
+  await until(() => spare.follows(lab, 2), "Spare never followed Lab", 60_000, 250);
+  await spare.process.stop();
+  await lab.process.stop();
+  await spare.leads(3);
+  await spare.adds("Spare's, alone");
+  await spare.process.stop();
+
+  await attic.leads(2);
+  await attic.adds("Attic's");
+  await spare.start();
+  await until(() => attic.follows(attic, 4) && spare.follows(attic, 4), "Spare went on leading by itself", 60_000, 250);
+  await spare.writes("From Spare, with Attic.");
+  await attic.has("From Spare, with Attic.");
+  for (const each of [attic, spare]) await each.lists("Spare's, alone", "Attic's");
+
+  await lab.start();
+  await until(() => lab.follows(attic, 4), "Lab went on leading by itself", 60_000, 250);
+  await lab.lists("Spare's, alone", "Attic's");
+  assert.ok(attic.follows(attic, 4) && holder() === attic.key);
+});
+
+test("a computer that led before is erased by the one that leads now, also with another in between, and one that was only off keeps everything", {
+  skip: process.platform === "win32", timeout: 420_000,
+}, async t => {
+  const { id, studio, lab, spare, attic, leases, holder } = await usedInTurn(t, { canonical: true });
+  await lab.leads(2);
+  await lab.process.stop();
+  // Attic never heard of that. It leads as many, and removes the lost one.
+  await attic.leads(2);
+  await attic.removes(lab, true);
+  await until(() => leases.removals.get(id)?.[lab.key], "Attic left nothing for Lab", 60_000, 250);
+  const attics = leases.removals.get(id)[lab.key].note;
+  await spare.start();
+  await until(() => spare.follows(attic, 2) && spare.knowsOf(lab), "Spare never followed Attic", 60_000, 250);
+  await attic.process.stop();
+  await spare.process.stop();
+  await spare.leads(3);
+  await until(() => leases.removals.get(id)[lab.key].note !== attics, () => `Spare never said it anew: ${JSON.stringify([leases.leaseFor(id), leases.calls.slice(-20), spare.link().removalsLeft])}`, 60_000, 250);
+
+  // Both led once. Only one was removed.
+  await studio.start();
+  await until(() => studio.follows(spare, 3), "Studio never followed the one that leads now", 60_000, 250);
+  await lab.start();
+  await until(() => !fs.existsSync(lab.work), "Lab was never erased", 60_000, 250);
+  await until(() => spare.knowsGone(lab), "Spare never heard that Lab is erased", 60_000, 250);
+  await until(() => leases.removals.get(id)[lab.key] === undefined, "It's still with the relay", 60_000, 250);
+  assert.equal(fs.readFileSync(studio.work, "utf8"), "keep this work");
+  assert.equal(studio.link().localWipe, undefined);
+  assert.ok(studio.follows(spare, 3) && holder() === spare.key);
+});
+
+test("the main that comes after one hears what a removed computer said to that one, and doesn't wait for it again", {
+  skip: process.platform === "win32", timeout: 420_000,
+}, async t => {
+  const { id, lab, spare, attic, relay, leases } = await usedInTurn(t, { canonical: true });
+  await lab.leads(2);
+  await spare.start();
+  await until(() => spare.follows(lab, 2), "Spare never followed Lab", 60_000, 250);
+  await lab.removes(attic, true);
+  await until(() => leases.removals.get(id)?.[attic.key], "Lab left nothing for Attic", 60_000, 250);
+  await until(() => spare.knowsOf(attic), "Spare never heard that Attic was removed", 60_000, 250);
+  await spare.process.stop();
+  await lab.process.stop();
+  // Attic is back while nobody leads, and never again.
+  await attic.start();
+  await until(() => !fs.existsSync(attic.work) && leases.removals.get(id)[attic.key].done, "Attic was never erased", 60_000, 250);
+  await attic.process.stop();
+  await spare.leads(3);
+  await until(() => spare.knowsGone(attic), "Spare never heard that Attic is erased", 60_000, 250);
+  await until(() => leases.removals.get(id)[attic.key] === undefined, "It's still with the relay", 60_000, 250);
+
+  // Lab lets go of the setup as Spare tells it to, and Spare never hears that from it.
+  await lab.start();
+  await until(() => lab.follows(spare, 3), "Lab never followed Spare", 60_000, 250);
+  relay.intercept(lab.address, spare.address, () => lab.link().setup.id !== id || "localUnlink" in lab.link());
+  await spare.removes(lab, false);
+  await until(() => lab.link().setup.id !== id, "Lab never let go", 60_000, 250);
+  await until(() => lab.link().localUnlink === undefined, "Lab goes on telling Spare", 60_000, 250);
+  assert.equal(fs.readFileSync(lab.work, "utf8"), "keep this work");
+  await until(async () => (await spare.ask("GET", "kuvo/computers")) && spare.knowsGone(lab), "Spare never heard that Lab let go", 90_000, 1000);
+
+  // One that nobody hears any more ends after a day, also where an earlier Kuvo wrote it.
+  await until(() => leases.removals.get(id)[lab.key] === undefined, "It's still with the relay", 60_000, 250);
+  const primary = spare.link().shared.membershipAndAccess.value.boxes.find(row => row.key === spare.key);
+  const again = async until => {
+    await lab.process.stop();
+    write(path.join(lab.box.home, "run/link.json"), JSON.stringify({ ...lab.link(), localUnlink: { setup: id, operation: "o".repeat(22), primary, completed: true, until } }));
+    await lab.start();
+  };
+  await again();
+  await until(() => lab.link().localUnlink?.until > Date.now() + 23 * 3600_000, "Lab would tell Spare for ever", 60_000, 250);
+  await again(1);
+  await until(() => lab.link().localUnlink === undefined, "Lab goes on after a day", 60_000, 250);
+});
+
+// Alone, it says it once and is quiet from then on, whenever the other comes back.
+test("a lost main computer is erased as it comes back, by the only one that's left, which says nothing more until somebody looks", {
+  skip: process.platform === "win32", timeout: 420_000,
+}, async t => {
+  const { id, studio, lab, relay, leases } = await usedInTurn(t, { canonical: true, names: ["Studio", "Lab"] });
+  await lab.leads(2);
+  const removed = leases.calls.length, before = relay.carried(lab.address);
+  await lab.removes(studio, true);
+  await until(() => leases.removals.get(id)?.[studio.key], "Lab left nothing for Studio", 60_000, 250);
+  // (Its connection stays for two minutes, as with everyone who's alone from then on.)
+  await pause(130_000);
+  const said = askedOf(leases, lab, removed), after = relay.carried(lab.address);
+  const mail = { frames: after.frames - before.frames, bytes: after.bytes - before.bytes };
+  t.diagnostic(`the one that's left, as it removed the other: ${JSON.stringify(said.map(({ action, bytes }) => [action, bytes]))}, and ${JSON.stringify(mail)}`);
+  assert.ok(said.filter(call => call.action === "remove").length === 1 && said.length <= 4 && mail.frames <= 8);
+  assert.equal(relay.connections().open, 0, "it's still connected");
+  const quiet = leases.calls.length, listed = async () => (await lab.ask("GET", "kuvo/computers")).json.wipePending?.length ?? 0;
+  assert.equal(await listed(), 1);
+
+  await studio.start();
+  await until(() => !fs.existsSync(studio.work), "Studio was never erased", 60_000, 250);
+  await until(() => leases.removals.get(id)[studio.key].done, "Studio never said so", 60_000, 250);
+  await pause(60_000);
+  t.diagnostic(`the removed one: ${JSON.stringify(askedOf(leases, studio, quiet).map(({ action, bytes }) => [action, bytes]))}`);
+  const looks = askedOf(leases, lab, quiet).filter(call => call.action !== "removal");
+  assert.deepEqual([looks, relay.connections().open], [[], 0], "it says something by itself");
+  // Somebody looks at the computers.
+  await until(async () => await listed() === 0, "Lab still waits for Studio", 90_000, 1000);
+  assert.ok(lab.knowsGone(studio));
+  await until(() => leases.removals.get(id)[studio.key] === undefined, "It's still with the relay", 60_000, 250);
+  const rest = leases.calls.length;
+  for (let n = 0; n < 3; n++) await listed();
+  await pause(65_000);
+  await listed();
+  assert.equal(leases.calls.length, rest);
+});
+
+test("a computer that led by a higher number and was removed keeps its work, and can be added again", {
+  timeout: 420_000,
+}, async t => {
+  const { id, lab, spare, attic, relay, leases } = await usedInTurn(t);
+  await lab.leads(2);
+  await spare.start();
+  await until(() => spare.follows(lab, 2), "Spare never followed Lab", 60_000, 250);
+  await spare.process.stop();
+  await lab.process.stop();
+  await spare.leads(3);
+  await spare.process.stop();
+  await attic.leads(2);
+  await attic.removes(spare, false);
+  await until(() => leases.removals.get(id)?.[spare.key], "Attic left nothing for Spare", 60_000, 250);
+
+  await spare.start();
+  await until(() => spare.link().setup?.id !== id && attic.knowsGone(spare),
+    () => `Spare never heard that it was removed: ${JSON.stringify([spare, attic].map(each => ({ setup: each.link().setup, removal: each.link().localUnlink })))}`, 60_000, 250);
+  assert.equal(fs.readFileSync(spare.work, "utf8"), "keep this work");
+  await until(() => leases.removals.get(id)[spare.key] === undefined, "It's still with the relay", 60_000, 250);
+  assert.equal(spare.link().localUnlink, undefined);
+
+  await spare.process.stop();
+  const code = await attic.ask("POST", "kuvo/computers/add/code", {}, fromMac);
+  assert.equal(code.status, 201, code.text);
+  const joined = await spare.box.join(code.json.code);
+  assert.equal(joined.code, 0, joined.log);
+  await spare.start();
+  await until(() => spare.link().setup?.id === id && attic.link().shared.membershipAndAccess.value.boxes.some(row => row.name === "Spare"), "it was never added again", 60_000, 250);
+  const before = removalMail(relay, attic, spare).messages;
+  await pause(20_000);
+  assert.equal(removalMail(relay, attic, spare).messages, before, "nobody removes it again");
+  assert.equal(spare.link().setup.id, id);
+  assert.equal(fs.readFileSync(spare.work, "utf8"), "keep this work");
+  assert.equal((await attic.ask("GET", "kuvo/computers")).json.wipePending, undefined);
+  assert.deepEqual(leases.removals.get(id), {});
+});
+
+// An earlier relay keeps nothing for it, and says no more than that this computer isn't in the setup.
+test("a computer the relay refuses asks it less and less, and is neither removed nor erased by what another says", {
+  skip: process.platform === "win32", timeout: 300_000,
+}, async t => {
+  const { lab, attic, relay, leases } = await usedInTurn(t, { canonical: true });
+  leases.keepNoRemovals();
+  await lab.leads(2);
+  await lab.process.stop();
+  await attic.leads(2);
+  await attic.removes(lab, true);
+  const from = leases.calls.length;
+  await lab.start();
+  await until(() => removalMail(relay, attic, lab).messages >= 3, "Attic never told Lab", 60_000, 250);
+  const asked = () => askedOf(leases, lab, from).length;
+  await pause(60_000);
+  const first = asked();
+  await pause(60_000);
+  t.diagnostic(`asked ${first} times in the first minute, ${asked() - first} in the second`);
+  assert.ok(first <= 16 && asked() - first <= 4, "it goes on asking");
+  assert.equal(fs.readFileSync(lab.work, "utf8"), "keep this work");
+  assert.ok(lab.follows(lab, 2) && lab.link().localWipe === undefined && attic.knowsGone(lab) === false);
+});
+
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+test("computers on an earlier Kuvo are removed and remove others as before, and one that was off hears it once it's updated", {
+  skip: !previous && "Supply the last release's executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.", timeout: 600_000,
+}, async t => {
+  const earlier = boxBinary(previous);
+  const { id, studio, lab, spare, attic, relay, leases } = await usedInTurn(t, { canonical: true });
+  const erased = async (other, by) => {
+    await until(() => !fs.existsSync(other.work), "it was never erased", 60_000, 250);
+    await until(() => by.knowsGone(other), "its main never heard that", 60_000, 250);
+  };
+  // Both there: an earlier one by an updated main, and the other way round.
+  await lab.leads(2);
+  for (const each of [attic, spare]) {
+    await each.start(earlier);
+    await until(() => each.follows(lab, 2), "it never followed Lab", 60_000, 250);
+  }
+  await lab.removes(attic, true);
+  await erased(attic, lab);
+  await until(() => spare.knowsGone(attic), "Spare never heard that Attic is gone", 60_000, 250);
+  await lab.process.stop();
+  await spare.process.stop();
+  await spare.leads(3, earlier);
+  await lab.start();
+  await until(() => lab.follows(spare, 3), "Lab never followed Spare", 60_000, 250);
+  await spare.removes(lab, true);
+  await erased(lab, spare);
+
+  // Studio is off as the last one, updated by now, removes it, and is on an earlier Kuvo as it's back.
+  await spare.process.stop();
+  await spare.start();
+  await until(() => spare.removes(studio, true).then(() => true, () => false), "Spare couldn't remove Studio", 90_000, 2000);
+  await until(() => leases.removals.get(id)?.[studio.key], "Spare left nothing for Studio", 60_000, 250);
+  await pause(130_000);
+  const quiet = askedOf(leases, spare).length;
+  await studio.start(earlier);
+  await pause(30_000);
+  assert.equal(fs.readFileSync(studio.work, "utf8"), "keep this work");
+  assert.deepEqual([askedOf(leases, spare).length, relay.connections().open <= 1], [quiet, true], "Spare says something by itself");
+  await studio.process.stop();
+  await studio.start();
+  await until(() => !fs.existsSync(studio.work), "Studio was never erased", 60_000, 250);
 });

@@ -73,6 +73,16 @@ impl Of {
     }
 }
 
+/// Only lines an agent may need to take up at startup. `message_place` leaves
+/// out the delivery history, however long it is.
+pub fn waiting_sessions(db: &Connection) -> Result<Vec<String>, Error> {
+    let mut query = db.prepare(
+        "SELECT DISTINCT session FROM message
+         WHERE place IS NOT NULL AND state IN ('starting', 'waiting')",
+    )?;
+    Ok(query.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
 /// What's there, in its order.
 pub fn messages(db: &Connection, of: Of, session: &str) -> Result<Vec<Message>, Error> {
     Ok(placed(db, of, session)?.into_iter().map(|(_, message)| message).collect())
@@ -95,6 +105,12 @@ fn placed(db: &Connection, of: Of, session: &str) -> Result<Vec<(i64, Message)>,
 /// Makes `messages` what's there, in their order. Those no longer there left: as `sent` says, or
 /// taken out. Only rows that differ are written.
 pub fn set_messages(db: &Connection, of: Of, session: &str, messages: &[Message], sent: &[String]) -> Result<(), Error> {
+    set_messages_at(db, of, session, messages, sent, Some(crate::now_ms()))
+}
+
+/// Only new rows take this time. When importing a file, use the time
+/// in the old message ID where it has one. Zero means unknown.
+pub fn set_messages_at(db: &Connection, of: Of, session: &str, messages: &[Message], sent: &[String], arrived: Option<i64>) -> Result<(), Error> {
     let mut before: HashMap<String, (i64, Message)> =
         placed(db, of, session)?.into_iter().map(|(place, message)| (message.id.clone(), (place, message))).collect();
     // (Places stay, so a line that only moves up isn't written again.)
@@ -109,15 +125,22 @@ pub fn set_messages(db: &Connection, of: Of, session: &str, messages: &[Message]
             continue;
         }
         attachment_changes::publishing_until_saved(message.input.as_bytes());
+        let at = arrived.or_else(|| crate::age::made(&message.id, crate::now_ms())).unwrap_or(0);
         db.prepare_cached(
             "INSERT INTO message (session, id, state, place, input, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (session, id) DO UPDATE SET state = excluded.state, place = excluded.place, input = excluded.input",
-        )?.execute(params![session, message.id, message.state.name(), place, message.input, crate::now_ms()])?;
+        )?.execute(params![session, message.id, message.state.name(), place, message.input, at])?;
     }
     for id in before.into_keys() {
         leave(db, session, &id, if sent.contains(&id) { State::Sent } else { State::Gone })?;
     }
     Ok(())
+}
+
+/// The original arrival time survives edits, reordering and handoffs.
+pub fn waiting_since(db: &Connection, session: &str, id: &str) -> Result<Option<u64>, Error> {
+    let mut query = db.prepare_cached("SELECT at FROM message WHERE session = ?1 AND id = ?2 AND place IS NOT NULL AND at > 0")?;
+    Ok(query.query_row([session, id], |row| row.get(0)).optional()?)
 }
 
 fn leave(db: &Connection, session: &str, id: &str, state: State) -> Result<(), Error> {

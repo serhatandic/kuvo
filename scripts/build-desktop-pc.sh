@@ -111,6 +111,7 @@ fi
 if [[ "$target" == linux-* ]]; then
     "$here/desktop-pc/linux-archive.sh" "$work/source" "$work/kuvo" "$commit" "$work/$name.$ext"
 else
+    python3 -I "$work/source/scripts/desktop-pc/check-setup.py" "$work/KuvoSetup.exe" "$work/kuvo/launcher.exe"
     (cd "$work" && zip -qr "$name.$ext" kuvo)
 fi
 mv "$work/$name.$ext" "$out/$name.$ext"

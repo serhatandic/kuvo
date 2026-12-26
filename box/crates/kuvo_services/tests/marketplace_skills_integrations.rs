@@ -370,7 +370,7 @@ async fn integrations_upgrade_updates_pinned_packages_migrates_official_and_resp
     fs::write(home.join("box/keys").join(figma_key), "tok").unwrap();
     fs::write(home.join("box/keys").join(todoist_key), "tok").unwrap();
 
-    fs::write(&config.config_file, serde_json::to_string(&json!({
+    kuvo_store::settings::save(&home, json!({
         "model": "mine/best",
         "mcp": { "servers": {
             "todoist": { "type": "local", "command": ["kuvo-npx", "@doist/todoist-mcp@1.0.0"], "environment": { "TODOIST_API_KEY": format!("{{env:{todoist_key}}}") }, "disabled": true },
@@ -379,7 +379,7 @@ async fn integrations_upgrade_updates_pinned_packages_migrates_official_and_resp
             "kuvo": { "type": "local", "command": ["kuvo"] },
             "kuvo-browser": { "type": "local", "command": ["kuvo-browser"] },
         } }
-    })).unwrap()).unwrap();
+    }).as_object().unwrap()).unwrap();
 
     // Update trial prevents deleting figma key
     fs::write(home.join("run/update-trial"), "a release on trial").unwrap();

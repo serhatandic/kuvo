@@ -360,7 +360,7 @@ test("a 0.7 Mac's phone link can't put its bridge over the installed release or 
   // Even run, its setup only meets the delegate's refusal.
   const setup = visit(commands[1], JSON.stringify({ relay: "ws://127.0.0.1:8790", name: "Name the Mac knows", phones: [{ key: "phone2", name: "Phone" }] }));
   assert.equal(setup.status, 2, setup.stderr);
-  assert.match(setup.stderr, /Update Kuvo Code on this Mac to use this computer/);
+  assert.match(setup.stderr, /Update Kuvo on this Mac to use this computer/);
   assert.deepEqual(fs.readFileSync(linkFile), link);
   assert.equal(fs.existsSync(path.join(home, "run/link.pid")), false);
   assert.equal(fs.statSync(path.join(folder, "bin/kuvo-link.js.new")).isDirectory(), true);
@@ -404,8 +404,4 @@ test("the released 0.7 Mac leaves a machine running after authenticated activity
   const expired = new Date(Date.now() - 8 * 24 * 3600_000);
   fs.utimesSync(seen, expired, expired);
   assert.equal(leavesRunning(), false);
-  if (process.platform !== "win32") {
-    write(path.join(home, "wakes/ses_fixture/wakes/wake"), "waiting");
-    assert.equal(leavesRunning(), true);
-  }
 });

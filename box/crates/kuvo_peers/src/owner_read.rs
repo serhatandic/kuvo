@@ -30,6 +30,7 @@ use crate::{
 pub const FEATURE: &str = "data.ownership";
 const FORMAT: ObjectFormat = ObjectFormat::additive("Owned data");
 const MAX_READ: usize = 512 * 1024;
+const MAX_READ_FILES: usize = 128;
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -107,15 +108,16 @@ struct Cache {
 }
 
 impl Cache {
-    fn new(run: &Path, setup: &str, owner: &str, kind: &str, id: &str, offset: &str) -> Self {
-        let root = run.join("owned-data/reads");
+    fn new(run: &Path, setup: &str, peer: &crate::directory::ComputerKey, kind: &str, id: &str, offset: &str) -> Self {
+        let root = crate::setup_lists::copy_path(run, peer, "reads");
+        let owner = encode(peer);
         let key = |parts: &[&str]| {
             let bytes = serde_json::to_vec(parts).expect("snapshot address is serializable");
             root.join(format!("{}.json", encode(&Sha256::digest(bytes))))
         };
         Self {
-            mark: key(&[setup, owner, kind, id]),
-            page: key(&[setup, owner, kind, id, offset]),
+            mark: key(&[setup, &owner, kind, id]),
+            page: key(&[setup, &owner, kind, id, offset]),
         }
     }
 
@@ -132,8 +134,9 @@ impl Cache {
         answer: Option<Answer>,
     ) -> io::Result<(Option<Snapshot>, Refresh)> {
         tokio::task::spawn_blocking(move || {
-            let _guard =
-                OwnedLock::acquire(&self.mark.with_extension("lock"), Duration::from_secs(2))?;
+            // A write may evict a different page. Serialize just this peer's local writes.
+            let directory = kuvo_os::files::parent(&self.mark)?;
+            let _guard = OwnedLock::acquire(&directory.join("write.lock"), Duration::from_secs(2))?;
             let mut mark = read::<Mark>(&self.mark)?.unwrap_or_default();
             let last_page = |mark: &Mark| -> io::Result<Option<Snapshot>> {
                 if mark.withheld {
@@ -144,6 +147,7 @@ impl Cache {
                 Ok(page
                     .or_else(|| (mark.saved.absent && !mark.cleared).then(|| mark.saved.clone())))
             };
+            let answer = answer.filter(|answer| serde_json::to_vec(&answer.value).is_ok_and(|bytes| bytes.len() <= MAX_READ));
             let status = answer.as_ref().map(|answer| answer.status);
             let refresh = Refresh::for_status(status);
             if !matches!(status, Some(200 | 401 | 403 | 404 | 409)) {
@@ -156,9 +160,11 @@ impl Cache {
                     refresh,
                 ));
             }
-            if mark.revision != before.revision
-                && (mark.started >= started || mark.saved.generation != before.saved.generation)
-            {
+            // The first two requests can start before either has a mark. A first
+            // successful page starts their shared generation. An absence ends it.
+            let changed = mark.saved.generation != before.saved.generation
+                && (before.revision.is_some() || mark.saved.absent);
+            if mark.revision != before.revision && (mark.started >= started || changed) {
                 let refresh = if mark.withheld {
                     Refresh::Withheld
                 } else {
@@ -173,11 +179,14 @@ impl Cache {
             mark.revision = Some(revision.clone());
             if let Some(Answer { status: 200, value }) = answer {
                 let mut page = snapshot(at, value);
+                // An evicted mark must never make a page from an earlier generation readable.
+                mark.saved.generation.get_or_insert_with(|| revision.clone());
                 page.generation.clone_from(&mark.saved.generation);
                 mark.cleared = true;
                 mark.withheld = false;
                 keep(&self.page, &page)?;
                 keep(&self.mark, &mark)?;
+                crate::kept::trim_pages(directory, MAX_READ_FILES, &[&self.mark, &self.page])?;
                 return Ok((Some(page), Refresh::Live));
             }
             mark = Mark {
@@ -193,6 +202,7 @@ impl Cache {
                 withheld: !matches!(status, Some(404)),
             };
             keep(&self.mark, &mark)?;
+            crate::kept::trim_pages(directory, MAX_READ_FILES, &[&self.mark])?;
             Ok(((!mark.withheld).then_some(mark.saved), refresh))
         })
         .await?
@@ -430,7 +440,7 @@ impl Service {
         {
             return Err(Refusal::new(
                 StatusCode::FORBIDDEN,
-                "Open this from Kuvo Code.",
+                "Open this from Kuvo.",
             ));
         }
         if !session_id(id) {
@@ -473,7 +483,7 @@ impl Service {
         let cache = Cache::new(
             &self.reader.run,
             &setup,
-            &encode(&peer),
+            &peer,
             kind,
             id,
             data.offset.as_deref().unwrap_or(""),
@@ -599,5 +609,36 @@ fn empty(status: u16) -> Answer {
     Answer {
         status,
         value: Value::Null,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn owner_pages_are_bounded_and_an_evicted_mark_cannot_revive_an_old_page() {
+        let run = tempfile::tempdir().unwrap();
+        let page = |offset| Cache::new(run.path(), "setup", &[1; 32], "conversations", "ses_a", offset);
+        let folder = run.path().join("peers").join(encode(&[1; 32])).join("reads");
+        std::fs::create_dir_all(&folder).unwrap();
+        for n in 0..MAX_READ_FILES {
+            std::fs::write(folder.join(format!("{n}.json")), b"{}").unwrap();
+        }
+        let live = || Some(Answer { status: 200, value: Value::String("latest".into()) });
+        page("").observe(Mark::default(), 1, 1, live()).await.unwrap();
+        assert!(page("").page.exists() && page("").mark.exists());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), MAX_READ_FILES);
+        let (_, refresh) = page("next").observe(Mark::default(), 2, 2, live()).await.unwrap();
+        assert!(matches!(refresh, Refresh::Live), "a second page that started before the first answered");
+        let before = page("").mark().await.unwrap();
+        let large = Answer { status: 200, value: Value::String("x".repeat(MAX_READ)) };
+        let (saved, refresh) = page("").observe(before, 3, 3, Some(large)).await.unwrap();
+        assert!(matches!(refresh, Refresh::Unavailable));
+        assert_eq!(saved.unwrap().value.unwrap(), "latest");
+        std::fs::remove_file(page("").mark).unwrap();
+        page("older").observe(Mark::default(), 4, 4, live()).await.unwrap();
+        let before = page("").mark().await.unwrap();
+        assert!(page("").observe(before, 5, 5, None).await.unwrap().0.is_none());
     }
 }

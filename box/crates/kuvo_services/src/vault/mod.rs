@@ -33,6 +33,8 @@ mod tools;
 mod pool_load_tests;
 pub(crate) use asks::asked_and_open;
 pub(crate) use tools::VaultToolOrigin;
+#[cfg(test)]
+pub(crate) use tools::definitions as tool_definitions;
 
 pub use holder::Holder;
 #[cfg(target_os = "macos")]

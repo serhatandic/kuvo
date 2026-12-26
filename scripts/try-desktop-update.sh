@@ -104,9 +104,9 @@ done
 # The feed, as the release writes it: the new version's disk image, its item signed with the key,
 # merged as the release merges it.
 mkdir "$work/feed"
-APP="$work/build-$NEW/Kuvo.app" DMG="$work/feed/KuvoCode.dmg" ./scripts/build-dmg.sh
+APP="$work/build-$NEW/Kuvo.app" DMG="$work/feed/Kuvo.dmg" ./scripts/build-dmg.sh
 printf 'Made by scripts/try-desktop-update.sh.\n' > "$work/notes.md"
-SPARKLE_PRIVATE_KEY=$(cat "$work/key/private") ./scripts/appcast.sh "$NEW" "$work/feed/KuvoCode.dmg" "http://127.0.0.1:$PORT/KuvoCode.dmg" "$work/notes.md" > "$work/item.xml"
+SPARKLE_PRIVATE_KEY=$(cat "$work/key/private") ./scripts/appcast.sh "$NEW" "$work/feed/Kuvo.dmg" "http://127.0.0.1:$PORT/Kuvo.dmg" "$work/notes.md" > "$work/item.xml"
 python3 scripts/merge-appcast.py "$work/item.xml" > "$work/feed/appcast.xml"
 echo "The feed:"
 cat "$work/feed/appcast.xml"

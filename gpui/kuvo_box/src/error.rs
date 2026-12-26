@@ -6,7 +6,7 @@ use std::fmt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error {
     /// Nothing answers where the box was looked for: no record of its server, a record a stopped
-    /// server left, or nothing listening there. Kuvo Code on this computer isn't running (yet).
+    /// server left, or nothing listening there. Kuvo on this computer isn't running (yet).
     NotRunning(String),
     /// The box couldn't be reached at all (SSH failed, the connection dropped).
     Unreachable(String),

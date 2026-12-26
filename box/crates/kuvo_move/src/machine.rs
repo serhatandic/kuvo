@@ -15,13 +15,13 @@ pub(crate) mod settings;
 
 const LINK: ObjectFormat = ObjectFormat::additive("Link state");
 const EXISTING_MACHINE: &[&str] = &[
-    "run/link.json",
+    kuvo_store::link::PATH,
     "run/engine.json",
     "run/launch.env",
     "bin/kuvo-start",
     "config/opencode/opencode.json",
     "box/opencode.json",
-    kuvo_store::settings::FILE,
+    kuvo_store::settings_store::FILE,
     "keys/settings.json",
     "data/opencode/opencode.db",
 ];

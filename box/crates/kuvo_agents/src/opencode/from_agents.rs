@@ -337,7 +337,9 @@ mod tests {
         assert!(!command.exists());
         keep(home.path(), true).unwrap();
         assert!(command.is_file());
-        let person = std::env::join_paths(["/person/bin", "/usr/bin"].map(Path::new)).unwrap();
+        // (On Windows only folders on a drive count.)
+        let folders = if cfg!(windows) { [r"C:\person\bin", r"C:\Windows"] } else { ["/person/bin", "/usr/bin"] };
+        let person = std::env::join_paths(folders.map(Path::new)).unwrap();
         let agents = first(home.path(), &person);
         assert_eq!(std::env::split_paths(&agents).next(), Some(folder(home.path())));
         // Once, also where the box was itself started from an agent's shell.
@@ -385,7 +387,9 @@ mod tests {
         };
         older();
         let mut running = std::process::Command::new(&wake).args(["--ignored", "--exact", "opencode::from_agents::tests::runs_for_a_while"])
-            .stdout(std::process::Stdio::null()).spawn().unwrap();
+            .stdout(std::process::Stdio::piped()).spawn().unwrap();
+        // (Once it says something: macOS ends a program whose file moves while it's being started.)
+        std::io::Read::read_exact(running.stdout.as_mut().unwrap(), &mut [0]).unwrap();
         keep_wake(home.path()).unwrap();
         assert_eq!(stamp(&wake), stamp(&own));
         assert!(running.try_wait().unwrap().is_none(), "the call goes on");

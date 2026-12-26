@@ -246,7 +246,7 @@ pub enum Error {
     #[error("This app was removed from your devices.")]
     Removed,
     #[error(
-        "You have as many paired devices as Kuvo Code keeps. Remove one you no longer use, then try again."
+        "You’ve reached Kuvo’s limit for paired devices. Remove one you no longer use, then try again."
     )]
     Full,
     #[error("This machine has no relay to pair through.")]
@@ -567,10 +567,10 @@ type IdentityKeys = ([u8; 32], ComputerKey);
 type Loaded = (Store, Roster, Option<IdentityKeys>, Option<relay::Config>);
 
 fn load(home: &Path, fallback_name: String, kind: ComputerKind) -> io::Result<Loaded> {
-    let path = home.join("run/link.json");
+    let path = home.join(link::PATH);
     let mut link: Link = link::read(&path)?.unwrap_or_default();
     if link.format_version > 1 {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "Unsupported run/link.json format version"));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Unsupported {} format version", link::PATH)));
     }
     let setup = link.setup.clone().filter(|setup| setup.primary.is_some());
     let shared: Option<Shared> = link

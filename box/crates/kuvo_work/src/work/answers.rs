@@ -6,7 +6,7 @@
 use std::time::Duration;
 
 use kuvo_engine::LateAnswer;
-use kuvo_store::locks::{OnBusy, StaleLock};
+use kuvo_store::locks::Turn;
 use serde_json::{Map, Value, json};
 
 use super::{Work, projects, session_asks::{is_reset, needs_folder}};
@@ -150,8 +150,8 @@ impl Work {
             .min()
     }
 
-    /// The asks as `change` leaves them, under their lock (`run/work/.asks.lock`, the TS box's
-    /// too), and their cards told: answered ones go once their conversation is told (a week at
+    /// The asks as `change` leaves them, each change in its turn,
+    /// and their cards told: answered ones go once their conversation is told (a week at
     /// most); unanswered ones of a bot that's gone, or asked a week ago and more.
     pub(super) fn change_asks<T>(
         &self,
@@ -159,8 +159,8 @@ impl Work {
     ) -> Result<T, Refused> {
         let folder = self.records.folder();
         std::fs::create_dir_all(folder).map_err(failed)?;
-        let (stale, wait) = (Duration::from_secs(10), Duration::from_secs(3));
-        let _lock = StaleLock::acquire(&folder.join(".asks.lock"), stale, wait, OnBusy::Proceed);
+        let file = folder.join("asks.json");
+        let turn = Turn::take(&file, Duration::from_secs(3)).map_err(failed)?;
         let mut asks = self.kept_asks();
         let made = change(&mut asks);
         let week = 7 * 24 * 60 * MINUTE;
@@ -174,8 +174,8 @@ impl Work {
             _ => each["bot"].as_str().is_none_or(here) && since(&each["at"]) < week,
         });
         let text = serde_json::to_string_pretty(&json!({ "asks": asks })).map_err(failed)?;
-        let file = folder.join("asks.json");
         kuvo_store::files::write_secret(&file, text.as_bytes()).map_err(failed)?;
+        drop(turn);
         self.work_asks.changed();
         Ok(made)
     }
@@ -373,7 +373,30 @@ impl Work {
             ready = self.allow_always(bot, action).map_err(|error| error.to_string());
         }
         match ready {
-            Ok(()) => self.do_work(ask).await,
+            Ok(()) => {
+                // An answer can arrive days later, with a newly picked folder.
+                // Weigh the actual clone and destination before doing the work.
+                let check = async {
+                    let engine = self.list.engine();
+                    let id = ask["session"].as_str();
+                    let header = match id {
+                        Some(id) => engine.work_engine().session_data(id).await.unwrap_or(Value::Null),
+                        None => Value::Null,
+                    };
+                    let access = kuvo_services::tool_access::ToolAccess::new(&self.home, engine, &header, id, &Default::default()).await?.confirmed();
+                    if let Some(address) = ask["given"]["clone"].as_str() { access.website(address).await?; }
+                    let root = self.settings.projects_folder().map_err(|(_, why)| why)?;
+                    if let Some(place) = ask["given"]["folder"].as_str().map(std::path::PathBuf::from)
+                        .or_else(|| super::asks::project_place(project, root.as_deref()))
+                    {
+                        access.folder(&place).await?;
+                        access.files("edit", &[place]).await?;
+                    }
+                    Ok::<_, String>(())
+                }.await;
+                if let Err(why) = check { return Came::no(why, "Not made."); }
+                self.do_work(ask).await
+            }
             Err(error) => (format!("Couldn't do it: {error}"), true).into(),
         }
     }

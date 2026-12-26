@@ -332,6 +332,7 @@ impl SkillLibrary {
     /// A repository at the commit the start of `at` names (a branch, tag or commit; the default
     /// branch with none), that name, and the folder `at` goes on with.
     pub(super) async fn pin(&self, owner: &str, name: &str, at: &[String]) -> Result<(SkillRepository, Option<String>, Vec<String>), SkillFailure> {
+        super::look::check_link(&format!("https://github.com/{owner}/{name}")).await?;
         let first = at.first().map(String::as_str);
         if let Some(commit) = first.filter(|c| is_commit_id(c)) { return Ok((SkillRepository::pinned(owner, name, commit), Some(commit.into()), at[1..].to_vec())); }
         if let Some(refs) = git_refs::read(&self.client, &self.git, &format!("{owner}/{name}"), first.filter(|f| *f != "HEAD")).await
@@ -478,14 +479,13 @@ async fn github_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response, li
 }
 
 pub(crate) async fn limited_bytes(resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, SkillFailure> {
-    if resp.content_length().is_some_and(|n| n as usize > limit) { return Err(SkillFailure::new(422, "Response exceeded size limit.")); }
-    let (mut out, mut stream) = (Vec::new(), resp.bytes_stream());
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| SkillFailure::new(502, e.to_string()))?;
-        if out.len().saturating_add(chunk.len()) > limit { return Err(SkillFailure::new(422, "Response exceeded size limit.")); }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
+    kuvo_agents::http_body::limited_bytes(resp, limit).await.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::FileTooLarge {
+            SkillFailure::new(422, "Response exceeded size limit.")
+        } else {
+            SkillFailure::new(502, error.to_string())
+        }
+    })
 }
 
 pub fn register(routes: &mut Registry, store: Arc<SkillStore>, library: Arc<SkillLibrary>) {

@@ -121,7 +121,7 @@ impl MarketplacePeers for PeerBridge {
             if memory_read::marketplace_sign_in_item(&act.item) {
                 // The callback code exists only in the peer connection's encrypted memory lane.
                 if act.method != "POST" || !view.advertises(&key, "marketplace.remote-sign-in") {
-                    return (409, json!({"message":format!("{} can be signed in from here once its Kuvo Code updates.", peer.name)}));
+                    return (409, json!({"message":format!("You can sign in from here once Kuvo updates on {}.", peer.name)}));
                 }
                 return match self.memory.request(key, Read {
                     area: Some("marketplace".into()), item: act.item, kind: Kind::MarketplaceSignIn,

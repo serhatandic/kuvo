@@ -5,7 +5,7 @@
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
 
-use super::{damaged::Damaged, every_account::Standing, everywhere::{NotTold, Telling, and, line, not_told, saved_for}, in_words, titled, untitled};
+use super::{damaged::{Damaged, Over}, every_account::Standing, everywhere::{NotTold, Telling, and, line, not_told, saved_for}, in_words, titled, untitled};
 use crate::approval::{Asks, FIRST, OFFERED, offered};
 
 pub const SECTION: &str = "permissions";
@@ -20,6 +20,8 @@ pub const DIFFERENT: &str = "different";
 pub const ADD: &str = "add";
 /// Which rule counts where several are for the same thing (`kuvo_store::agent_rules`).
 const ORDER: &str = "Never allow counts before Always ask, and Always ask before Never ask, unless what never asks is only a part of what’s always asked.";
+/// The row of those that can't be read.
+pub const UNREADABLE: &str = "rules-unreadable";
 /// A rule's value that takes it away.
 pub const REMOVE: &str = "remove";
 /// Of what's asked most (`asked-*`): your own rule lets agents go on, or is taken back.
@@ -141,9 +143,16 @@ fn everything(resource: &str) -> bool {
     !resource.is_empty() && resource.bytes().all(|each| each == b'*')
 }
 
-/// Whether `rule` is one of this page's: a skill turned off is told on the page of skills.
+/// Whether `rule` is one of this page's: a skill turned off is told on the page of skills, and one
+/// that can't be read in a row of its own (`unreadable`).
 fn is_shown(rule: &Value) -> bool {
-    rule["effect"].is_string() && matches!((rule["action"].as_str(), rule["resource"].as_str()), (Some(action), Some(resource)) if action != "skill" || everything(resource))
+    is_readable(rule) && (rule["action"] != "skill" || rule["resource"].as_str().is_some_and(everything))
+}
+
+/// Whether a rule, as it's kept, says what it's for and what it does. A newer Kuvo, or an old
+/// settings file, can leave one that doesn't.
+pub fn is_readable(rule: &Value) -> bool {
+    ["action", "resource", "effect"].iter().all(|name| rule[*name].as_str().is_some_and(|said| !said.is_empty()))
 }
 
 /// A rule's row, from what it's for.
@@ -274,8 +283,9 @@ fn modes(whose: &str, there: &str) -> Vec<Value> {
 
 /// The approvals' card, where they can't be read on the computer called `computer` in a sentence.
 /// (Sessions start in the first mode then, and Full Access isn't allowed.)
-pub fn damaged<'a>(computer: &str, file: &'a str, opens: Option<String>) -> Damaged<'a> {
-    Damaged { id: "start-unread", title: format!("How new sessions start on {computer} can’t be read"), until: "They start in Ask First until the file is put right.", file, opens }
+pub fn damaged<'a>(computer: &str, file: &'a str, opens: Option<String>, over: Option<Over>) -> Damaged<'a> {
+    let until = if over.is_some() { "They start in Ask First until you start over." } else { "They start in Ask First until the file is put right." };
+    Damaged { id: "start-unread", title: format!("How new sessions start on {computer} can’t be read"), until, file, opens, over: over.map(|over| over.button(computer)) }
 }
 
 /// How sessions start on every computer (`mode`), and on those that are different.
@@ -426,12 +436,30 @@ fn add() -> Value {
         "actions": [{ "id": ADD, "title": "Add…", "form": { "title": "Always the same, in every session", "submit": "Add", "fields": fields } }] })
 }
 
-fn rules(rules: Rules, agents: Option<&[Agent]>) -> Value {
+/// Says that `count` of your rules can't be read; `none`: not one can. (What tells a newer Kuvo's from
+/// a broken one isn't kept.) `alone`: there are no other computers.
+fn unreadable(count: usize, none: bool, alone: bool) -> Value {
+    let one = count == 1;
+    let (title, it, holds) = if one { ("One of your rules can’t be read".to_owned(), "it", "it holds") } else { (format!("{count} of your rules can’t be read"), "them", "they hold") };
+    let until = match (none, one) {
+        (true, _) => "Open sessions keep the rules they have, and new ones ask.",
+        (_, true) => "You’re asked about what it may be for.",
+        _ => "You’re asked about what they may be for.",
+    };
+    let everywhere = if alone { String::new() } else { format!("This removes {it} from all your computers. ") };
+    let confirm = json!({ "title": if one { "Remove the rule that can’t be read?" } else { "Remove the rules that can’t be read?" },
+        "body": format!("{everywhere}If a newer Kuvo made {it}, update this computer instead, and {holds} here too."), "button": "Remove" });
+    json!({ "id": UNREADABLE, "title": title, "line": format!("{until} If a newer Kuvo made {it}, update this computer."), "kind": "actions", "tone": "warning",
+        "actions": [{ "id": REMOVE, "title": "Remove…", "confirm": confirm }] })
+}
+
+fn rules(rules: Rules, agents: Option<&[Agent]>, alone: bool) -> Value {
     let mut note = None;
     let rows = match rules {
         Rules::Unread(why) => vec![json!({ "id": "rules-unread", "title": "What’s always the same couldn’t be read", "line": why, "kind": "status", "tone": "warning" })],
         Rules::Are(all) => {
-            let mut rows: Vec<Value> = Vec::new();
+            let odd = all.iter().filter(|rule| !is_readable(rule)).count();
+            let mut rows: Vec<Value> = (odd > 0).then(|| unreadable(odd, odd == all.len(), alone)).into_iter().collect();
             for each in all.iter().filter(|rule| is_shown(rule)) {
                 let (action, resource) = (each["action"].as_str().unwrap_or_default(), each["resource"].as_str().unwrap_or_default());
                 if !rows.iter().any(|row| row["id"] == rule_id(action, resource).as_str()) && let Some(effect) = effect(all, action, resource) {
@@ -458,7 +486,7 @@ pub fn page(computers: &[Computer], mode: Result<&str, Value>, own: Rules, agent
     if matches!(own, Rules::Are(_)) {
         groups.extend(asked(week));
     }
-    groups.push(rules(own, agents));
+    groups.push(rules(own, agents, computers.len() < 2));
     super::page(SECTION, TITLE, groups)
 }
 
@@ -480,6 +508,7 @@ pub const MARKS: &[super::marks::Marked] = &[
     super::marks::asks("asked-*", Some(STOP)),
     super::marks::asks("asked-*", Some(UNDO)),
     super::marks::asks("rule-*", None),
+    super::marks::asks(UNREADABLE, Some(REMOVE)),
     super::marks::asks(ADD, Some(ADD)),
 ];
 
@@ -504,7 +533,7 @@ mod tests {
         let page = page(&[], Ok("askFirst"), Rules::Are(all), Some(agents), &Week::default());
         let mut rows = rows(&page, 2);
         assert_eq!(rows.pop().unwrap()["id"], ADD);
-        rows.iter().map(|row| (row["title"].as_str().unwrap().to_owned(), row["line"].as_str().unwrap().to_owned())).collect()
+        rows.iter().filter(|row| row["id"] != UNREADABLE).map(|row| (row["title"].as_str().unwrap().to_owned(), row["line"].as_str().unwrap().to_owned())).collect()
     }
 
     fn says(title: &str, line: &str) -> (String, String) {
@@ -578,6 +607,23 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_that_cant_be_read_is_said_above_the_others_which_are_listed_and_changed_as_ever() {
+        let rules = [of("shell", "make *", "allow"), of("shell", "rm *", ""), json!({ "action": "read", "effect": "deny" })];
+        assert_eq!(lines(&rules, &[]), [says("make", "When an agent runs it")]);
+        assert_eq!(with(&rules, "shell", "make *", None), rules[1..], "it's kept as it is");
+        let two = ["This Mac", "devbox"].map(|name| Computer { id: name, name, ..Computer::default() });
+        let said = |computers: &[Computer], all: &[Value]| rows(&page(computers, Ok("askFirst"), Rules::Are(all), Some(&[]), &Week::default()), 2);
+        let all = said(&two, &rules);
+        assert_eq!((&all[0]["title"], &all[0]["tone"], all.len()), (&json!("2 of your rules can’t be read"), &json!("warning"), 3));
+        assert_eq!(all[0]["line"], "You’re asked about what they may be for. If a newer Kuvo made them, update this computer.");
+        assert_eq!(all[0]["actions"][0]["confirm"]["body"], "This removes them from all your computers. If a newer Kuvo made them, update this computer instead, and they hold here too.");
+        let one = said(&[], &rules[1..2]);
+        assert_eq!((&one[0]["title"], &one[0]["line"]), (&json!("One of your rules can’t be read"), &json!("Open sessions keep the rules they have, and new ones ask. If a newer Kuvo made it, update this computer.")));
+        assert_eq!(one[0]["actions"][0]["confirm"]["body"], "If a newer Kuvo made it, update this computer instead, and it holds here too.");
+        assert!(said(&two, &rules[..1]).iter().all(|row| row["id"] != UNREADABLE));
+    }
+
+    #[test]
     fn a_row_names_its_rule_and_a_command_counts_with_whatever_follows_it() {
         for (action, resource) in [("shell", "git push *"), ("read", "~/My Keys/*.pem"), ("webfetch", "https://example.com/ä")] {
             assert_eq!(rule_of(&rule_id(action, resource)), Some((action.to_owned(), resource.to_owned())));
@@ -591,7 +637,7 @@ mod tests {
 
     #[test]
     fn what_couldnt_be_read_is_said_and_offers_nothing() {
-        let card = || super::super::damaged::card(&damaged("this Mac", "~/.kuvo-code/box/approval.json", None));
+        let card = || super::super::damaged::card(&damaged("this Mac", "~/.kuvo-code/box/approval.json", None, None));
         let unread = page(&[], Err(card()), Rules::Unread("It didn’t answer."), None, &Week::default());
         assert_eq!((rows(&unread, 0).len(), rows(&unread, 1).len()), (1, 1));
         assert!(!unread.to_string().contains(ADD_BUTTON) && !unread.to_string().contains("choices"));

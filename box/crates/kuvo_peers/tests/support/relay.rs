@@ -93,13 +93,14 @@ impl TestRelay {
     }
 
     pub(crate) async fn accept(listener: &TcpListener, secret: [u8; 32]) -> Self {
-        let mut test = Self(
-            accept_async(listener.accept().await.unwrap().0)
-                .await
-                .unwrap(),
-            VecDeque::new(),
-        );
-        assert_eq!(test.binary().await, frames::relay_hello(&secret));
+        // (A computer whose clock was moved gives up a connection it was just opening, and opens the next.)
+        let mut test = loop {
+            let Ok(mut connection) = accept_async(listener.accept().await.unwrap().0).await else { continue };
+            if let Some(Ok(hello)) = connection.next().await {
+                assert_eq!(hello.into_data().to_vec(), frames::relay_hello(&secret));
+                break Self(connection, VecDeque::new());
+            }
+        };
         let address = keys::address_of(&secret);
         test.send([&[1], &address[..]].concat()).await;
         test
@@ -139,23 +140,21 @@ impl TestRelay {
         }
     }
 
-    /// Move a paused clock without confusing a quiet computer with a dead
-    /// relay: it's heard before the next clock step.
-    pub(crate) async fn advance_alive(&mut self, mut elapsed: Duration) {
+    /// Keep the relay alive through each jump. Pause only for the jump itself so
+    /// Tokio can't run a timeout to completion while the real socket is busy.
+    pub(crate) async fn pass_alive(&mut self, mut elapsed: Duration) {
         while !elapsed.is_zero() {
-            // A real socket can leave the runtime idle. A paused clock would jump to
-            // the next timer while waiting for the pong, adding time to every step.
-            tokio::time::resume();
             self.heard().await;
-            tokio::time::pause();
             let step = elapsed.min(Duration::from_secs(45));
+            tokio::time::pause();
             tokio::time::advance(step).await;
+            tokio::time::resume();
             elapsed -= step;
         }
     }
 
     pub(crate) async fn frame(&mut self) -> (Kind, u32, Vec<u8>) {
-        let sent = self.binary().await;
+        let sent = self.said().await;
         assert_eq!(sent[0], 2);
         assert_eq!(sent[1..17], PEER_ADDRESS);
         let (kind, number, body) = frames::read_frame(&sent[17..]).unwrap();
@@ -179,9 +178,22 @@ impl TestRelay {
         self.mailed("move").await
     }
 
-    pub(crate) async fn mailed(&mut self, field: &str) -> serde_json::Value {
+    /// What it says next to somebody. A computer that heard nothing for a while asks whether the
+    /// relay is there, and leaves it without an answer: as the real one, this hands it its own
+    /// message back.
+    async fn said(&mut self) -> Vec<u8> {
         loop {
             let sent = self.binary().await;
+            if sent.first() != Some(&2) || sent.len() != 17 {
+                return sent;
+            }
+            self.send(sent).await;
+        }
+    }
+
+    pub(crate) async fn mailed(&mut self, field: &str) -> serde_json::Value {
+        loop {
+            let sent = self.said().await;
             if sent.get(1..17) != Some(PEER_ADDRESS.as_slice()) {
                 continue;
             }

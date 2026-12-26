@@ -430,7 +430,7 @@ impl RunManager {
         let id = identity(plan.source, &plan.identity, &bot.key);
         bot.existing = find(&self.bots, &id);
         if let Some(existing) = bot.existing.clone() {
-            mark_have(&self.bots, &mut bot, &existing, &id);
+            mark_have(&self.bots, &mut bot, &existing, &id)?;
         }
         Ok(bot)
     }
@@ -527,13 +527,14 @@ impl RunManager {
         let mut data = Map::new();
         data.insert("open".into(), json!("bot-import"));
         data.insert("run".into(), json!(record.id));
-        notices.tell(crate::notices::Notice {
+        let notice = crate::notices::Notice {
             title,
             body,
             category: "bot-import".into(),
             data,
             ..Default::default()
-        })
+        };
+        notices.apart(|notices| notices.tell(notice)).await == Some(true)
     }
 
     async fn mark_notified(&self, run_id: &str) {

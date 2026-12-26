@@ -119,6 +119,9 @@ pub struct Start {
     /// started again for it. From the first on, the agent may have it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handed: Vec<String>,
+    /// The agent showed that it has it, and it's about to leave the line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub heard: bool,
 }
 
 /// The local transcript can be staged before the adapter is asked to start.
@@ -152,6 +155,9 @@ pub struct Input {
     /// it: a start that was cut short begins again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starts: Option<Start>,
+    /// Kuvo sent it again by itself with nobody to say whether its agent had it. It does that once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sent_again: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -210,6 +216,7 @@ impl Input {
             send_now: false,
             start_state: None,
             starts: None,
+            sent_again: false,
             metadata: None,
             synthetic: None,
             card_answer: None,
@@ -243,6 +250,41 @@ impl Input {
     pub(crate) fn is_automatic_compaction(&self) -> bool {
         self.is_compaction()
             && self.other.get("compactAutomatic").and_then(Value::as_bool) == Some(true)
+    }
+
+    fn kuvo(&self) -> Option<&Value> {
+        self.metadata.as_ref()?.get("kuvo")
+    }
+
+    /// The wake-up, watch or ended command it tells of.
+    fn occurrence(&self) -> Option<&str> {
+        self.kuvo()?.pointer("/wake/occurrence")?.as_str()
+    }
+
+    /// Whether it stays in the line, marked, until its agent takes the turn it begins.
+    pub(crate) fn begins_from_line(&self) -> bool {
+        self.send_now || self.occurrence().is_some() || self.kuvo().is_some_and(|kuvo| kuvo["routineAt"].is_u64())
+    }
+
+    /// Whether it's Kuvo's own word, with nothing of the person's or another agent's in it: a
+    /// wake-up, what a watch saw, a command's end or news of its sessions.
+    pub(crate) fn is_kuvos_own(&self) -> bool {
+        (self.occurrence().is_some() || self.is_command_result() || self.is_session_news())
+            && self.kuvo().is_some_and(|kuvo| kuvo["person"] != true)
+    }
+
+    /// The repeating wake-up it's a round of (`kuvo_store::wakes::name`).
+    fn repeating(&self) -> Option<&str> {
+        let mut parts = self.occurrence()?.splitn(3, '-');
+        parts.next()?.parse::<i64>().ok()?;
+        let letters = parts.next()?;
+        parts.next().map(|_| letters)
+    }
+
+    /// Whether it's a later round of the wake-up `earlier` is of, which says nothing else.
+    pub(crate) fn follows(&self, earlier: &Input) -> bool {
+        self.repeating().is_some() && self.repeating() == earlier.repeating()
+            && earlier.is_kuvos_own() && earlier.routine_aliases().next().is_none()
     }
 
     /// The box's routine delivery deadline. A selected or explicitly sent message no longer waits.
@@ -330,6 +372,13 @@ impl Input {
         self.start_state == Some(StartState::Handing)
     }
 
+    /// Whether the turn it was to begin ended before its agent was even asked (its folder gone, its
+    /// account signed out of), and it stays here, where `turn` is the turn under way. (Not one the
+    /// person sent again, which goes after that.)
+    pub(crate) fn turned_away(&self, turn: Option<&str>) -> bool {
+        self.held && !self.send_now && self.start_state == Some(StartState::Preparing) && self.starts.is_none() && turn != Some(self.id.as_str())
+    }
+
     /// As the inbox lists it to clients.
     pub fn listed(&self, session: &str) -> Value {
         self.listed_in(session, None)
@@ -363,6 +412,9 @@ impl Input {
             || self.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed)
         {
             listed["unconfirmed"] = true.into();
+        }
+        if self.turned_away(turn) {
+            listed["turnedAway"] = true.into();
         }
         if self.steer_receipt.as_ref().is_some_and(|receipt| receipt.under_way) {
             listed["handedOver"] = true.into();
@@ -483,10 +535,12 @@ pub enum InboxEvent {
         revision: u32,
     },
     /// A turn started.
-    /// `turn`: the id of what began it.
+    /// `turn`: the id of what began it. `at`: when. `goes_on`: an earlier resident began it.
     Started {
         session: String,
         turn: String,
+        at: i64,
+        goes_on: bool,
     },
     /// A turn ended: as its agent said, unless you stopped it (`stopped`).
     Ended {
@@ -586,11 +640,13 @@ impl InboxEvent {
                 let (kind, data) = told.words(session);
                 (session, kind, data)
             }
-            Self::Started { session, turn } => (
-                session,
-                "session.execution.started",
-                json!({"sessionID": session, "turn": turn}),
-            ),
+            Self::Started { session, turn, at, goes_on } => {
+                let mut data = json!({"sessionID": session, "turn": turn, "at": at});
+                if *goes_on {
+                    data["goesOn"] = true.into();
+                }
+                (session, "session.execution.started", data)
+            }
             Self::Ended {
                 session,
                 outcome,
@@ -680,6 +736,12 @@ pub fn next_in_line(
 fn prompt_file(file: &Value) -> Option<PromptFile> {
     let uri = file.get("uri")?.as_str()?.to_owned();
     let name = file.get("name").and_then(Value::as_str).map(str::to_owned);
+    match kuvo_store::message_files::inline_bytes(file) {
+        Some(Ok((mime, data))) => return Some(PromptFile { mime: mime.to_owned(), data: Some(data), path: None, uri, name }),
+        // (Its agent is told where it was.)
+        Some(Err(error)) => eprintln!("A message's file can't be read ({error}): {uri}"),
+        None => {}
+    }
     let mime = file
         .get("mime")
         .and_then(Value::as_str)
@@ -887,5 +949,32 @@ mod tests {
         assert_eq!(prompt.files.len(), 1);
         assert_eq!(prompt.files[0].mime, "image/png");
         assert_eq!(prompt.files[0].data.as_deref(), Some("AAAA"));
+    }
+
+    // What's attached waits as a copy on disk. Its agent and its row get it as if its bytes had
+    // waited in the message.
+    #[test]
+    fn a_file_kept_aside_reaches_its_agent_as_one_carried_in_the_message() {
+        let folder = tempfile::tempdir().unwrap();
+        let kept = |name: &str, mime: &str, bytes: &[u8]| {
+            let path = folder.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            kuvo_store::message_files::inline_at(&path, mime, Some(name)).unwrap()
+        };
+        // (Longer than a text file named by its path may be to go in the words.)
+        let notes = "remember ".repeat(30_000);
+        let carried = |mime: &str, name: &str, bytes: &[u8]| serde_json::json!({"uri": format!("data:{mime};base64,{}", STANDARD.encode(bytes)), "name": name});
+        let mut inline = input("msg_files", Delivery::Steer);
+        inline.text = "look".into();
+        let mut aside = inline.clone();
+        inline.files = vec![carried("image/png", "shot.png", b"picture"), carried("text/plain", "notes.md", notes.as_bytes())];
+        aside.files = vec![kept("shot.png", "image/png", b"picture"), kept("notes.md", "text/plain", notes.as_bytes())];
+        let given = |input: &Input| {
+            let prompt = input.prompt();
+            (prompt.text, prompt.files.into_iter().map(|file| (file.name, file.mime, file.path, file.data)).collect::<Vec<_>>())
+        };
+        assert_eq!(given(&aside), given(&inline));
+        let row = |input: &Input| input.row()["files"].clone();
+        assert_eq!(row(&aside), row(&inline));
     }
 }

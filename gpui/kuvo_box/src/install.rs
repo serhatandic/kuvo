@@ -7,7 +7,7 @@
 //!
 //! One thing is the app's own, checked before the installer is ever started (the installer checks
 //! it again): which build may install at all. A build that isn't run from a bundle carrying a
-//! release (`cargo run`) only attaches to a box that's there; Kuvo Code itself (`run.kuvo.code`)
+//! release (`cargo run`) only attaches to a box that's there; Kuvo itself (`run.kuvo.code`)
 //! installs into `~/.kuvo-code` alone, and a copy only into a root of its own.
 
 use std::io::{BufRead, BufReader, Read};
@@ -16,15 +16,15 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-/// Kuvo Code's own bundle ID: the only one that installs into the real `~/.kuvo-code`.
+/// Kuvo's own bundle ID: the only one that installs into the real `~/.kuvo-code`.
 pub const REAL_APP: &str = "run.kuvo.code";
-/// The box's home in your home folder, for Kuvo Code itself.
+/// The box's home in your home folder, for Kuvo itself.
 pub const REAL_ROOT: &str = ".kuvo-code";
 
 /// What an app bundle carries for this Mac's box.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Carried {
-    /// The app's bundle (`…/Kuvo Code.app`), which the installer is told (`--app`): the box reads
+    /// The app's bundle (`…/Kuvo.app`), which the installer is told (`--app`): the box reads
     /// its ID from it, and finds `kuvo-keys` in it.
     pub bundle: PathBuf,
     /// Its bundle ID.
@@ -91,7 +91,7 @@ pub struct Names {
 }
 
 /// The names the build at `executable` keeps to, or none for one that has no folders of its own
-/// to use. Kuvo Code itself, and a build in no bundle at all (`cargo run`, which only ever
+/// to use. Kuvo itself, and a build in no bundle at all (`cargo run`, which only ever
 /// attaches), keep to the real ones. A copy of the app (a bundle with another ID) keeps to its
 /// own ID and the root it was given (`demo_root`); given none, or one that isn't its own, it has
 /// nothing: it never reads the real Kuvo's password, Keychain item or folders.
@@ -586,10 +586,10 @@ exit "$(cat "$f.exit" 2>/dev/null || echo 0)"
     }
 
     impl Bundle {
-        /// A bundle named `Kuvo Code.app` in `folder`, with bundle ID `id`, carrying a release
+        /// A bundle named `Kuvo.app` in `folder`, with bundle ID `id`, carrying a release
         /// whose installer is the stand-in, and a stand-in `kuvo-keys`.
         pub fn make(folder: &Path, id: &str) -> Bundle {
-            let path = folder.join("Kuvo Code.app");
+            let path = folder.join("Kuvo.app");
             let release = path.join("Contents/Resources/box-release");
             fs::create_dir_all(release.join("said")).unwrap();
             fs::create_dir_all(path.join("Contents/MacOS")).unwrap();

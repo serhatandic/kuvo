@@ -108,7 +108,7 @@ impl SessionStore {
                 id: session.clone(), fields: std::sync::Arc::new(header.clone()), listed_model: None,
             }, &mut agent)?;
             threads.clear();
-            for key in ["snapshots"].into_iter().chain(super::snapshot_notes::REVERT) {
+            for key in ["snapshots", super::own_changes::NOTES].into_iter().chain(super::snapshot_notes::REVERT) {
                 agent.remove(key);
             }
             if let Some(entries) = agent.get_mut("kuvoInstructions").and_then(Value::as_object_mut) {
@@ -582,7 +582,7 @@ impl SessionStore {
         .await?
     }
 
-    /// Kuvo Code's mark `key` on row `row` of `id`'s conversation (`metadata.kuvo.<key>`). The
+    /// Kuvo's mark `key` on row `row` of `id`'s conversation (`metadata.kuvo.<key>`). The
     /// conversation's folder (none where it has none) once marked; `None` where there's no such
     /// row.
     pub async fn mark_row(

@@ -1017,7 +1017,7 @@ impl GroupChat {
     }
 
     fn reference(&self) -> String {
-        serde_json::json!({"groupChat": self.group_chat}).to_string()
+        serde_json::json!({"group_chat": self.group_chat}).to_string()
     }
 
     /// Why a call from an older or missing turn does nothing, and what does.

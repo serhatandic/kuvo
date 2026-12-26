@@ -98,7 +98,9 @@ impl ClientFiles {
                 return Err(refused("That file needs a name."));
             }
             let path = folder.path().join(index.to_string());
-            files::write_new(&path, &bytes).map_err(internal)?;
+            // (<home>/run/work-queue)
+            let home = store.root.ancestors().nth(2).unwrap_or(&store.root);
+            kuvo_store::once::write(home, &path, &bytes, None).map_err(internal)?;
             staged.push(Entry {
                 name,
                 size: bytes.len(),
@@ -190,7 +192,9 @@ impl ClientFiles {
         for (index, given) in names.into_iter().enumerate() {
             let (name, bytes) = places.read_file(given)?;
             let path = folder.path().join(index.to_string());
-            files::write_new(&path, &bytes).map_err(internal)?;
+            // (<home>/run/work-queue)
+            let home = store.root.ancestors().nth(2).unwrap_or(&store.root);
+            kuvo_store::once::write(home, &path, &bytes, None).map_err(internal)?;
             entries.push(Entry {
                 digest: kuvo_wire::keys::encode(&Sha256::digest(&bytes)),
                 size: bytes.len(),
@@ -393,6 +397,7 @@ impl ClientFiles {
             .ok()
             .and_then(|value| value.to_file_path().ok())
             .ok_or_else(unreadable)?;
+        kuvo_os::given_path::check(&file, None).map_err(|e| refused(&e.to_string()))?;
         let handle = open(&file, false).map_err(|_| unreadable())?;
         let metadata = handle.metadata().map_err(|_| unreadable())?;
         if !metadata.is_file() || is_link(&metadata) {
@@ -523,6 +528,11 @@ impl AgentPlaces {
             .map_or_else(|| "That file".into(), |name| name.to_string_lossy().into_owned());
         if !path.is_absolute() {
             return Err(refused(&format!("Give {given} as a full path.")));
+        }
+        if kuvo_os::given_path::check(path, None).is_err()
+            && !self.roots.iter().any(|root| kuvo_os::given_path::check(path, Some(root)).is_ok())
+        {
+            return Err(refused(kuvo_os::given_path::REFUSAL));
         }
         let file = path
             .canonicalize()

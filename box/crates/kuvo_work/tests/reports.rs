@@ -26,7 +26,7 @@ use kuvo_server::{Caller, DispatchRequest, Dispatcher, LineTiming, LocalOrigin, 
 use kuvo_store::now_ms_u64;
 use kuvo_work::{
     bots::{Bots, Setting, setup::NoSetup},
-    wakes::Wakes,
+    wakes::{Taken, Wakes},
     work::{Work, WorkSettings},
 };
 use serde_json::{Map, Value, json};
@@ -263,7 +263,7 @@ async fn fixture(agent: Arc<Agent>, home: Arc<tempfile::TempDir>) -> Fixture {
     let roster = Roster { here: None, name: "Fixture".into(), main: None, members: vec![studio] };
     let peers = ResidentPeers::start(home.path(), roster, None, None, Arc::new(system_clock)).await.unwrap();
     let setting = Setting { home: home.path().to_owned(), account: home.path().to_owned(), name: "Fixture".into(), is_mac: false };
-    let wakes = Wakes::new(home.path(), engine.clone());
+    let wakes = Wakes::new(home.path(), engine.clone(), Taken::at_start(home.path()).await.unwrap());
     let bots = Bots::new(setting, wakes, peers.reader(), sessions.clone(), engine, Arc::new(NoSetup));
     let settings = WorkSettings::new(home.path(), home.path(), false);
     let work = Work::new(settings, home.path(), sessions, peers.reader(), Arc::new(NoSetup), bots);
@@ -1119,4 +1119,24 @@ async fn a_request_that_failed_twice_is_told_as_finished_only_once_its_done() {
     fixture.hears(before + 1).await;
     tokio::time::sleep(SETTLED).await;
     assert_eq!(fixture.told().join("\n").matches("word-done").count(), 1, "{:?}", fixture.told());
+}
+
+// A session whose own wake-ups can't be read may have one that goes on with its work: its starter
+// waits for that, but not for good.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_whose_wake_ups_cant_be_read_is_told_of_after_a_while() {
+    let home = Arc::new(tempfile::tempdir().unwrap());
+    write(home.path(), &format!("wakes/{WORK}/session"), WORK);
+    std::os::unix::fs::symlink("wakes", home.path().join("wakes").join(WORK).join("wakes")).unwrap();
+    let fixture = fixture(Agent::new(Vec::new(), None), home).await;
+    fixture.agent.begin(from_lead("Build it"), "word-one");
+    fixture.agent.end(None);
+    fixture.holds().await;
+    assert_eq!(fixture.told(), Vec::<String>::new());
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(31 * 60)).await;
+    tokio::time::resume();
+    fixture.hears(1).await;
+    assert!(fixture.told()[0].contains("word-one"), "{:?}", fixture.told());
 }

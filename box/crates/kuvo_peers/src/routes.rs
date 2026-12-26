@@ -56,6 +56,7 @@ pub const FEATURES: &[&str] = &[
     // Goes when all supported peers, clients and rollback releases use the replacement.
     crate::WORK_QUEUE_SNAPSHOTS,
     crate::WORK_QUEUE_MAIN,
+    crate::WORK_QUEUE_STEPS,
     crate::WORK_QUEUE_MOVE,
     "work-queue.forward",
     "work-queue.attachments",
@@ -102,6 +103,8 @@ pub fn register(
     + Send
     + Sync
     + 'static,
+    // The list is read, not followed: somebody opened it.
+    shown: impl Fn() + Send + Sync + 'static,
     limits: Option<ComputerLimits>,
     rentals: Option<RentalRead>,
     waiting: Option<WaitingRead>,
@@ -212,6 +215,7 @@ pub fn register(
     });
     let wake = follows.clone();
     read::<get_kuvo_computers::Spec>(registry, &peers, NOT_READY, move |view, now| {
+        shown();
         Some(computers(view, now, listing(), &ComputerLimits::listed(limits.as_ref()), read_rentals(rentals.as_ref()).as_deref(), &wake))
     });
     read::<get_kuvo_setup_waiting_counts::Spec>(registry, &peers, WAITING_NOT_READY, View::waiting_counts);
@@ -1338,7 +1342,7 @@ fn register_devices(registry: &mut Registry, devices: Devices) {
                 })
             ) {
                 return Ok(RouteReply::json::<403>(post_kuvo_devices_pair::Status403 {
-                    message: "Only Kuvo Code on this computer adds itself to your devices.".into(),
+                    message: "Only Kuvo on this computer can add it to your devices.".into(),
                 }));
             }
             let request = serde_json::from_slice(&call.request.body)

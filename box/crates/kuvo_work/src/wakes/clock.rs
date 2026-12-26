@@ -1,6 +1,5 @@
 //! When a repeating wake-up comes back: on your clock (the time zone its folder names), keeping its
-//! time of day and day of the week through daylight saving and a new time zone, as `kuvo-wake`
-//! works it out.
+//! time of day and day of the week through daylight saving and a new time zone.
 
 use std::path::Path;
 
@@ -86,7 +85,7 @@ pub fn repeats(repeat: &str) -> bool {
             return false;
         }
     }
-    super::folder::repeat_text(every).is_some()
+    super::listing::repeat_text(every).is_some()
 }
 
 fn hhmm(at: &str) -> bool {

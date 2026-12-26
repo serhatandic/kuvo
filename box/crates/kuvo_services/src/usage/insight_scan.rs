@@ -134,17 +134,21 @@ impl Service {
             let transcript_changes = tx.total_changes();
             let transcript_sequence = seq;
             let threads = native_index::threads(&tx, id, &agent)?;
-            let header = hash(&json!([
-                session["title"],
-                session["model"],
-                session["parentID"],
-                lineage,
-                bot,
-                bot_name,
-                line.own,
-                "skills-v1-buckets-v2",
-                threads
-            ]));
+            let named = |title: Option<&str>, bot_name: Option<&str>| {
+                hash(&json!([
+                    title,
+                    session["model"],
+                    session["parentID"],
+                    lineage,
+                    bot,
+                    bot_name,
+                    line.own,
+                    "skills-v1-buckets-v2",
+                    threads
+                ]))
+            };
+            let title = session["title"].as_str();
+            let header = named(title, bot_name);
             let known = |stamp: &str| before.is_some_and(|b| b.header == header && b.stamp == stamp);
             if known(&stamp) {
                 continue;
@@ -229,7 +233,7 @@ impl Service {
                         body[name] = json!(value);
                     }
                 };
-                put("title", session["title"].as_str());
+                put("title", title);
                 put("bot", bot);
                 put("botName", bot_name);
                 if lineage != id {
@@ -319,8 +323,12 @@ impl Service {
                         },
                     )?);
                 }
+                // (Another title or bot name alone reads nothing again.)
                 let from = before
-                    .filter(|b| b.header == header)
+                    .filter(|b| {
+                        b.header == header
+                            || b.header == named(b.title.as_deref(), b.bot_name.as_deref())
+                    })
                     .and_then(|b| b.cursor.as_ref())
                     .filter(|old| {
                         cursor.as_ref().is_some_and(|new| {
@@ -359,6 +367,11 @@ impl Service {
                     decoded += 1;
                 }
             }
+            if let Some(title) = title
+                && before.is_none_or(|before| before.header != header)
+            {
+                newest::rename(&tx, &mut seq, id, title)?;
+            }
             // A streamed fragment can advance the transcript's cursor without
             // adding usage. It's remembered in memory, and written with the next
             // pass that writes anyway, or looks at everything.
@@ -367,6 +380,8 @@ impl Service {
                 header,
                 cursor,
                 decoded,
+                title: title.map(str::to_owned),
+                bot_name: line.name.clone(),
             };
             if durable.as_ref().is_none_or(|old| old.header != next.header)
                 || tx.total_changes() != transcript_changes

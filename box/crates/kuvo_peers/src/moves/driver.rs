@@ -14,10 +14,7 @@ use super::agent_moves::{AgentMoves, Session};
 use http::StatusCode;
 use kuvo_engine::Engine;
 use kuvo_server::Refusal;
-use kuvo_store::{
-    files,
-    locks::{OnBusy, StaleLock},
-};
+use kuvo_store::{files, locks::try_file_lock};
 use kuvo_wire::{
     keys::{decode_exact, encode},
     mail::Envelope,
@@ -157,7 +154,6 @@ pub(crate) fn start(
         relay,
         engine,
         ownership: ownership.clone(),
-        forward_evidence: forward_evidence::Index::default(),
         copies: Receiving::default(),
         sending: HashMap::new(),
         relay_connected: None,
@@ -205,7 +201,6 @@ struct Driver {
     relay_connected: Option<bool>,
     engine: Engine,
     ownership: ownership::Handle,
-    forward_evidence: forward_evidence::Index,
     copies: Receiving,
     sending: HashMap<String, Sending>,
     retry: HashMap<String, RetryState>,
@@ -506,29 +501,32 @@ impl Driver {
         if !sides.is_empty() {
             row.extra.insert("sides".into(), serde_json::to_value(&sides).expect("side chats serialize"));
         }
-        self.reserve(&row)
-            .map_err(|_| Refusal::new(StatusCode::CONFLICT, MOVING))?;
+        let kept = self.reserve(&row).map_err(|error| {
+            eprintln!("Saving a new move: {error}");
+            Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "The move couldn’t be saved on this computer. Try again.")
+        })?;
+        if !kept {
+            return Err(Refusal::new(StatusCode::CONFLICT, MOVING));
+        }
         self.owned.insert(row.id.clone());
         Ok(row)
     }
 
-    fn reserve(&self, row: &Journal) -> io::Result<()> {
-        let lock = self.run_dir().join("moves/.admission.lock");
-        let _guard = StaleLock::acquire(
-            &lock,
-            Duration::from_secs(10),
-            Duration::from_secs(3),
-            OnBusy::Refuse,
-        )?;
+    /// Keeps a new move, unless another that covers its conversations goes on.
+    fn reserve(&self, row: &Journal) -> io::Result<bool> {
+        let moves = self.run_dir().join("moves");
+        files::create_private_dirs(&moves)?;
+        let _guard = try_file_lock(&moves.join(".admission-edit.lock"))?;
         let rows = journals(self.run_dir()).map_err(io::Error::other)?;
         if rows.iter().any(|other| {
             other.id == row.id
                 || other.live()
                     && (other.covers(&row.thing) || row.sessions.iter().any(|id| other.covers(id)))
         }) {
-            return Err(io::Error::other(MOVING));
+            return Ok(false);
         }
-        row.save(self.run_dir())
+        row.save(self.run_dir())?;
+        Ok(true)
     }
 
     async fn round(&mut self) -> io::Result<Option<Instant>> {
@@ -560,19 +558,6 @@ impl Driver {
         self.refresh_waiting(&rows);
         if let Some(at) = self.check_trash(&view, &rows).await? {
             earlier(&mut next, at);
-        }
-        let (mut index, run) = (std::mem::take(&mut self.forward_evidence), self.reader.run.clone());
-        let (index, warmed) = tokio::task::spawn_blocking(move || {
-            let warmed = index.warm(&run);
-            (index, warmed)
-        })
-        .await?;
-        self.forward_evidence = index;
-        if let Err(error) = warmed {
-            eprintln!("Indexing move receipt evidence: {error}");
-            earlier(&mut next, Instant::now() + Duration::from_secs(1));
-        } else if self.forward_evidence.is_warming() {
-            earlier(&mut next, Instant::now() + Duration::from_millis(200));
         }
         for mut row in rows {
             // (A group chat's move that an earlier Kuvo began: only that one can end it.)
@@ -642,7 +627,9 @@ impl Driver {
             .get(&row.id)
             .copied()
             .unwrap_or(self.looking_since);
-        if let Some(delay) = waiting_delay(
+        // (By what's shown, not by the time alone: it can come to wait between the look at what
+        // waits and this one, with the disk work in between.)
+        if !self.waiting.borrow().contains(&row.id) && let Some(delay) = waiting_delay(
             row,
             now,
             sending.map(|s| ticks.saturating_duration_since(s.since)),
@@ -1067,7 +1054,7 @@ impl Driver {
                             view,
                             key,
                             &mut row,
-                            "The computer it’s moving to needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."
+                            "The computer it’s moving to needs a newer version of Kuvo for this move. It updates by itself: try the move again once it has."
                                 .into(),
                             409,
                         )
@@ -1168,7 +1155,7 @@ impl Driver {
     }
 
     /// Why the computer `row` goes to can't take what `feature` says it can (none: it can): it's
-    /// still starting, or its Kuvo Code is too old.
+    /// still starting, or its Kuvo is too old.
     fn lacking(&self, view: &View, row: &Journal, feature: &str) -> Option<String> {
         if view
             .announced
@@ -1230,8 +1217,12 @@ impl Driver {
             tree(&exports, root_of(row))?
         };
         let discovered = ids.iter().any(|id| !row.sessions.contains(id));
-        row.sessions = ids;
-        row.save(self.run_dir())?;
+        // The reservation already fences the original family. Extend the
+        // fence before settling any conversations that have since joined it.
+        if row.sessions != ids {
+            row.sessions = ids;
+            row.save(self.run_dir())?;
+        }
         session
             .settle(&row.sessions)
             .await
@@ -1277,9 +1268,10 @@ impl Driver {
                     "Its conversations changed during the move.",
                 ));
             }
+            // These describe this particular bundle. Publish them with its
+            // generation and hash in stage_manifest, before the first offer.
             row.digest = Some(packed.digest);
             row.left_of = packed.left;
-            row.save(self.run_dir())?;
             Some(path)
         } else {
             None
@@ -1302,6 +1294,7 @@ impl Driver {
         } else {
             chats_dir(home)
         };
+        wake_folder::carry(self.run_dir(), row)?;
         let wake = wake_folder::original(self.run_dir(), row)?;
         let manifest = Manifest {
             kind: row.kind.unwrap_or(Kind::Chat),
@@ -1350,9 +1343,8 @@ impl Driver {
         let sessions = row.sessions.clone();
         let owners = row.sessions.clone();
         let run = self.reader.run.clone();
-        let mut evidence_index = std::mem::take(&mut self.forward_evidence);
-        let (index, packed) = tokio::task::spawn_blocking(move || {
-            let result = (|| {
+        let packed = tokio::task::spawn_blocking(move || {
+            (|| {
                 let stage = directory.join("sending-files");
                 let path = directory.join("bundle.tgz");
                 files::remove_tree_synced(&stage)?;
@@ -1369,8 +1361,8 @@ impl Driver {
                         &stage,
                         MAX_BUNDLE_BYTES,
                     )?;
-                    manifest.forward_evidence =
-                        evidence_index.pack(&run, setup.as_deref(), &owners)?;
+                    let evidence = forward_evidence::pack(&run, setup.as_deref(), &owners)?;
+                    manifest.forward_evidence = evidence.entries;
                     if manifest.forward_evidence.is_some() && let Some(why) = evidence_refused {
                         return Err(io::Error::other(why));
                     }
@@ -1385,19 +1377,18 @@ impl Driver {
                                 } else {io::Error::other(archive::Error::Archive(error))}
                             }
                             other => io::Error::other(other),
-                        })
+                        })?;
+                    Ok::<_, io::Error>(evidence.cut_off)
                 })();
                 let cleaned = files::remove_tree_synced(&stage);
-                packed?;
+                let cut_off = packed?;
                 cleaned?;
                 let (size, hash) = BundleSize::measure(&path)?;
-                Ok::<_, io::Error>((manifest, path, size, hash))
-            })();
-            (evidence_index, result)
+                Ok::<_, io::Error>((manifest, path, size, hash, cut_off))
+            })()
         })
         .await?;
-        self.forward_evidence = index;
-        let (manifest, path, size, hash) = packed.map_err(|error| {
+        let (manifest, path, size, hash, cut_off) = packed.map_err(|error| {
             if error.kind() == io::ErrorKind::FileTooLarge {
                 io::Error::new(error.kind(), too_large(row.display_name()))
             } else {
@@ -1428,6 +1419,11 @@ impl Driver {
             row.extra.insert("typedAttachmentPaths".into(), true.into());
         } else {
             row.extra.shift_remove("typedAttachmentPaths");
+        }
+        // (Packed again, it's said once.)
+        if cut_off && !row.note.as_deref().is_some_and(|note| note.contains(forward_evidence::CUT_OFF)) {
+            let words = row.note.take().filter(|note| !note.is_empty()).into_iter().chain([forward_evidence::CUT_OFF.to_owned()]);
+            row.note = Some(words.collect::<Vec<_>>().join(" "));
         }
         row.sent = Some(0);
         row.stage = Stage::Copying;
@@ -1509,11 +1505,12 @@ impl Driver {
             .scope(root_of(row), None)
             .map_err(io::Error::other)?
             .setup;
+        let (run, sessions) = (self.reader.run.clone(), row.sessions.clone());
+        let evidence = tokio::task::spawn_blocking(move || forward_evidence::pack(&run, setup.as_deref(), &sessions)).await??.entries;
         if changed_conversation
             || without_clocks(&queues)? != without_clocks(&before)?
             || session_notes::pack(self.run_dir(), &row.sessions)? != sending.manifest.session_notes
-            || self.forward_evidence.pack(&self.reader.run, setup.as_deref(), &row.sessions)?
-                != sending.manifest.forward_evidence
+            || evidence != sending.manifest.forward_evidence
         {
             if row.bundle.generation.unwrap_or_default() >= 3 {
                 return Err(io::Error::other(format!(
@@ -1641,9 +1638,11 @@ impl Driver {
         handoff::retire_source(self.run_dir(), row, self.reader.now())?;
         self.retire_memory(&row.id);
         let result = self.clean_source(row).await;
-        row.cleanup_pending = Some(result.is_err());
-        row.save(self.run_dir())?;
+        // On success the outcome records completion before journal removal.
+        // Until then a restart can repeat cleanup from the finishing journal.
         let note = if result.is_err() {
+            row.cleanup_pending = Some(true);
+            row.save(self.run_dir())?;
             Some(listing::CLEANUP)
         } else {
             row.note.as_deref()
@@ -1681,14 +1680,14 @@ impl Driver {
                     },
                 )?;
             }
-            row.extra.insert("kept".into(), true.into());
-            row.save(self.run_dir())?;
         }
+        left::mark_kept(self.run_dir(), row, &backup, self.reader.now())?;
         for id in row.sessions.iter().rev() {
             session.remove_retired(id).await.map_err(io::Error::other)?;
         }
         session_notes::discard(self.run_dir(), &row.sessions, None)?;
-        left::keep(self.run_dir(), row, &backup, self.reader.now())
+        left::keep(self.run_dir(), row, &backup, self.reader.now())?;
+        wake_folder::forget(self.run_dir(), row)
     }
 
     async fn check_trash(
@@ -1921,7 +1920,7 @@ impl Driver {
                 &self.relay,
                 view,
                 key,
-                refused("The computer it’s moving from needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."),
+                refused("The computer it’s moving from needs a newer version of Kuvo for this move. It updates by itself: try the move again once it has."),
             )
             .await;
             return Ok(());
@@ -1931,7 +1930,7 @@ impl Driver {
                 &self.relay,
                 view,
                 key,
-                refused("The computer it’s moving from needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."),
+                refused("The computer it’s moving from needs a newer version of Kuvo for this move. It updates by itself: try the move again once it has."),
             )
             .await;
             return Ok(());
@@ -2040,7 +2039,7 @@ impl Driver {
                     return Ok(());
                 }
             }
-            let exists = wake_folder::at(self.run_dir(), kind, thing)?.try_exists()?
+            let exists = kind == Kind::Bot && wake_folder::at(self.run_dir(), kind, thing)?.try_exists()?
                 || kind == Kind::Chat && engine.lookup(thing).await.map_err(io::Error::other)?.is_some();
             if exists {
                 send(
@@ -2068,8 +2067,13 @@ impl Driver {
         if given["twoComputers"] == true {
             row.extra.insert("twoComputers".into(), true.into());
         }
-        if let Err(error) = self.reserve(&row) {
-            send(&self.relay, view, key, refused(&error.to_string())).await;
+        let why = match self.reserve(&row) {
+            Ok(true) => None,
+            Ok(false) => Some(MOVING.to_owned()),
+            Err(error) => Some(error.to_string()),
+        };
+        if let Some(why) = why {
+            send(&self.relay, view, key, refused(&why)).await;
             return Ok(());
         }
         send(&self.relay, view, key, ready()).await;
@@ -2343,9 +2347,14 @@ impl Driver {
         if let Some(was) = manifest.was {
             row.extra.insert("was".into(), serde_json::to_value(was)?);
         }
-        row.save(self.run_dir())?;
-        if let Some(payloads) = row.payloads.as_ref() {
+        // Record what to undo before the first installation. With no
+        // attachments, wake_folder::place can make that same save before
+        // changing the wake database.
+        if let Some(payloads) = row.payloads.as_ref().filter(|p| !p.sessions.is_empty()) {
+            row.save(self.run_dir())?;
             session_files::install(home, &staged_files, &payloads.sessions)?;
+        } else if wake.is_none() {
+            row.save(self.run_dir())?;
         }
         if wake.is_some() {
             wake_folder::place(self.run_dir(), row, &staged_wake, &directory)?;
@@ -2390,8 +2399,10 @@ impl Driver {
             row.digest = Some(placed.digest);
             row.extra
                 .insert("createdSessions".into(), json!(row.sessions));
-            row.save(self.run_dir())?;
+            // Native undo uses placed-carry and the already recorded family.
+            // Save the digest with arrival, unless a bot has to be installed first.
             if !chat {
+                row.save(self.run_dir())?;
                 self.agents
                     .get()
                     .ok_or_else(|| io::Error::other("The coding agents aren't ready."))?
@@ -2431,14 +2442,14 @@ impl Driver {
         self.place_evidence(row, manifest.forward_evidence)
     }
 
-    /// A move from a computer on an older Kuvo Code, which sent its Work Queue items along: the
+    /// A move from a computer on an older Kuvo, which sent its Work Queue items along: the
     /// main computer keeps them now, so that computer updates first and keeps them till then.
     fn queue_carried(&self, peer: &str) -> io::Error {
         let name = decode_exact(peer)
             .and_then(|key| self.reader.view().roster.member(&key).map(|member| member.name.clone()))
             .unwrap_or_else(|| "the computer it came from".to_owned());
         io::Error::other(format!(
-            "{name} needs a newer Kuvo Code for this move, so its Work Queue items go to your main computer first. It updates by itself: move it again once it has."
+            "{name} needs a newer version of Kuvo for this move, so its Work Queue items go to your main computer first. It updates by itself: move it again once it has."
         ))
     }
 
@@ -3162,8 +3173,8 @@ fn waiting_on_peer(row: &Journal, now: Millis, sent: Option<Duration>, heard: Du
         )
 }
 
-/// Both the last heard and the sent/asked age must cross their boundary. Once
-/// the waiting row is shown, no further timer is needed until new mail arrives.
+/// Both the last heard and the sent/asked age must cross their boundary: nothing is left of it
+/// once they have. A row shown as waiting needs no timer until new mail arrives.
 fn waiting_delay(
     row: &Journal,
     now: Millis,
@@ -3171,9 +3182,6 @@ fn waiting_delay(
     heard: Duration,
 ) -> Option<Duration> {
     let (asked, delay) = waiting_basis(row)?;
-    if waiting_on_peer(row, now, sent, heard) {
-        return None;
-    }
     let due = delay + Duration::from_millis(1);
     let since_ask = sent.unwrap_or_else(|| {
         if asked > now {
@@ -3429,9 +3437,10 @@ mod tests {
             None,
             Duration::from_secs(91)
         ));
+        // Come to wait since the last look, before it's shown: it's looked at again at once.
         assert_eq!(
             waiting_delay(&row, 101_001, None, Duration::from_secs(91)),
-            None
+            Some(Duration::ZERO)
         );
     }
 
@@ -3598,9 +3607,9 @@ fn side_name(header: &Value) -> String {
     }
 }
 
-/// Why a conversation with side chats can't go to `place`, a computer whose Kuvo Code can't take them.
+/// Why a conversation with side chats can't go to `place`, a computer whose Kuvo can't take them.
 pub(super) fn sides_need_update(place: &str, what: &str) -> String {
-    format!("{place} needs a newer Kuvo Code to take side chats. It updates by itself: move {what} once it has.")
+    format!("{place} needs a newer version of Kuvo to take side chats. It updates by itself: move {what} once it has.")
 }
 
 async fn subject(

@@ -554,6 +554,7 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
             let mut added = Vec::new();
             let mut failed = Vec::new();
             let mut seen_ids = HashSet::new();
+            let mut ready = Vec::new();
 
             for source_id in call.body.ids {
                 if !seen_ids.insert(source_id.clone()) {
@@ -595,23 +596,32 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                         "values":{"password":password},"onlyHere":only_here}).as_object().unwrap().clone()
                 };
 
-                // Who may use it goes with the add itself, so it's never open to more bots than
-                // chosen, not even for a moment (never added for My Bots, then narrowed).
-                match resident.add_chosen(by.clone(), given, Some(chosen.clone())).await {
-                    Ok(reply) => {
-                        let Ok(item) = serde_json::from_value::<Item>(reply["item"].clone()) else {
-                            failed.push(FailedItem {
-                                source_id,
-                                name: login.name.clone(),
-                                reason: format!("{} couldn't be verified after saving.", login.name),
-                            });
-                            continue;
-                        };
-                        existing_names.insert(item.name.to_lowercase());
-                        let user_key = normalized_username(item.username.as_deref());
-                        for site in &item.sites {
-                            existing_keys.insert((canonical_site(site), user_key.clone()));
-                        }
+                existing_names.insert(given["name"].as_str().unwrap_or_default().to_lowercase());
+                let user_key = normalized_username(login.username.as_deref());
+                existing_keys.extend(login.sites.iter().map(|site| (canonical_site(site), user_key.clone())));
+                ready.push((source_id, given));
+            }
+
+            // Who may use it goes with the add itself, so it's never open to more bots than chosen,
+            // not even for a moment (never added for My Bots, then narrowed).
+            let mut results = Vec::with_capacity(ready.len());
+            let (sources, given): (Vec<_>, Vec<_>) = ready.into_iter().unzip();
+            let mut given = given.into_iter().peekable();
+            while given.peek().is_some() {
+                let (mut some, mut bytes) = (Vec::new(), 0);
+                while some.len() < super::copies::MOST_AT_ONCE
+                    && bytes < super::copies::BYTES_AT_ONCE
+                    && let Some(given) = given.next()
+                {
+                    bytes += 600 + given["values"].as_object().map_or(0, |values| values.values().filter_map(Value::as_str).map(str::len).sum::<usize>());
+                    some.push((given, Some(chosen.clone())));
+                }
+                results.extend(resident.add_many(by.clone(), some).await);
+            }
+            for (source_id, result) in sources.into_iter().zip(results) {
+                let Some(login) = staged.items.get(&source_id) else { continue };
+                match result {
+                    Ok(item) => {
                         let site = item
                             .sites
                             .first()
@@ -630,7 +640,10 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                         failed.push(FailedItem {
                             source_id,
                             name: login.name.clone(),
-                            reason: format!("{} couldn't be added: {error}", login.name),
+                            reason: match error.status {
+                                503 => format!("{} isn’t added yet: {error}", login.name),
+                                _ => format!("{} couldn't be added: {error}", login.name),
+                            },
                         });
                     }
                 }
@@ -702,18 +715,10 @@ fn current_items(
         .map(|fleet| fleet.catalogue())
         .transpose()?
         .flatten();
-    if catalogue.is_none() && resident.fleet.get().is_some_and(|fleet| fleet.managed()) {
-        return Err(Error::refused(
-            503,
-            "The shared Vault is not available yet.",
-        ));
-    }
-    let mut items = catalogue.map(|c| c.items).unwrap_or_default();
-    for item in local_items {
-        if !items.iter().any(|i| i.id == item.id) {
-            items.push(item);
-        }
-    }
+    // (None: the setup has no list yet. The first import starts it, and its main checks every name.)
+    let mut items = catalogue.map(|c| c.items.clone()).unwrap_or_default();
+    let listed: HashSet<String> = items.iter().map(|item| item.id.clone()).collect();
+    items.extend(local_items.into_iter().filter(|item| !listed.contains(&item.id)));
 
     Ok(items
         .into_iter()

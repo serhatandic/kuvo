@@ -160,7 +160,7 @@ async fn marketplace_library_survives_multipart_replication_and_a_new_main_check
     let signed = documents::sign(&main.own().unwrap().seed, bad.kind, bad.n, bad.body).unwrap();
     assert!(
         member
-            .take_replica(documents::verify(signed).unwrap())
+            .take_from_main(documents::verify(signed).unwrap())
             .await
             .is_err()
     );
@@ -362,7 +362,7 @@ async fn a_signed_head_wakes_the_member_but_a_missing_file_cannot_replace_its_co
         let doc = documents::verify(main.signed_replica(&host, sequence).unwrap()).unwrap();
         assert_eq!(doc.body["marketplaceHead"], 1);
         assert!(doc.body["replica"].get("marketplaceInstallations").is_none());
-        member.take_replica(doc).await.unwrap();
+        member.take_from_main(doc).await.unwrap();
     }
     assert!(member.handle.marketplace_setup().unwrap().behind);
     assert!(!main.link.marketplace_ready(main.link.marketplace_peer_sequence(
@@ -409,8 +409,8 @@ async fn takeover_waits_for_the_highest_announced_skill_revision_and_its_files()
     let signer = main.identity.as_ref().unwrap();
     main.link.put(signer, kind, next.clone(), Some(1), None).unwrap();
     let latest = main.signed_replica(&host, Some(0)).unwrap();
-    member.take_replica(documents::verify(latest).unwrap()).await.unwrap();
-    member.take_replica(documents::verify(first).unwrap()).await.unwrap();
+    member.take_from_main(documents::verify(latest).unwrap()).await.unwrap();
+    member.take_from_main(documents::verify(first).unwrap()).await.unwrap();
     let position = &main.link.setup().unwrap().position;
     let snapshot = |n, value: Value| json!(documents::sign(&signer.seed, Kind::SetupShared, n,
         object(json!({"id":position.id,"epoch":position.epoch,"marketplaceSnapshot":value}))).unwrap());
@@ -468,7 +468,7 @@ async fn a_main_leaving_mid_download_cannot_stop_takeover_past_two_minutes() {
         let (mut member, task) = member.owner(None).unwrap();
         let host = main.host(&member.own().unwrap().public).unwrap();
         let head = main.signed_replica(&host, Some(1)).unwrap();
-        member.take_replica(documents::verify(head).unwrap()).await.unwrap();
+        member.take_from_main(documents::verify(head).unwrap()).await.unwrap();
         assert!(member.handle.marketplace_setup().unwrap().behind);
 
         let address = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

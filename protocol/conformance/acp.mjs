@@ -513,13 +513,18 @@ export async function scriptedAcp({ names = ["agy"], agy = true, released = fals
   const acp = {
     binary, home, env, root: base.HOME,
     get listener() { return listener; },
-    async start() {
-      resident = startBox({ binary, home, env, relay });
+    async start(version = binary) {
+      resident = startBox({ binary: version, home, env, relay });
       listener = await resident.ready();
       return listener;
     },
     async stop() {
       await resident?.stop();
+      resident = undefined;
+    },
+    async crash() {
+      resident.child.kill("SIGKILL");
+      await resident.exited;
       resident = undefined;
     },
     async close() {

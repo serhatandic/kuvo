@@ -433,12 +433,7 @@ async fn run_in_background_asks_as_the_conversations_shell_commands_do() {
     // A denied Settings rule refuses the command before anything is asked or run.
     let kept = agent.approvals().len();
     std::fs::create_dir_all(home.path().join("box")).unwrap();
-    std::fs::write(
-        home.path().join("box/kuvo-settings-v1.json"),
-        json!({"policies":[{"action":"tool.use","resource":"shell:rm -rf *","effect":"deny"}]})
-            .to_string(),
-    )
-    .unwrap();
+    kuvo_store::settings::save(home.path(), json!({"policies":[{"action":"tool.use","resource":"shell:rm -rf *","effect":"deny"}]}).as_object().unwrap()).unwrap();
     let refused = commands
         .run_tool(
             &engine,
@@ -550,16 +545,11 @@ async fn a_folder_outside_the_conversations_goes_by_external_directory_rules() {
     // An external_directory Block refuses before anything is asked or run.
     let kept = agent.approvals().len();
     std::fs::create_dir_all(home.path().join("box")).unwrap();
-    std::fs::write(
-        home.path().join("box/kuvo-settings-v1.json"),
-        json!({"policies":[{
+    kuvo_store::settings::save(home.path(), json!({"policies":[{
             "action":"tool.use",
             "resource": format!("external_directory:{}", expected),
             "effect":"deny"
-        }]})
-        .to_string(),
-    )
-    .unwrap();
+        }]}).as_object().unwrap()).unwrap();
     let mut with_folder = args("echo second", "Denied outside");
     with_folder.insert("folder".into(), json!(other));
     let refused = commands

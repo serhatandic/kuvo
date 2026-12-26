@@ -1,4 +1,6 @@
 // Node's directory entry for `node --test protocol/conformance`.
+import { scenarioParts } from "./scenario-parts.mjs";
+
 const areas = new Map([
   ["app-routes", "./app-routes.test.mjs"],
   ["account-plans", "./account-plans.test.mjs"],
@@ -18,6 +20,7 @@ const areas = new Map([
   ["adding-work", "./adding-work.test.mjs"],
   ["joining-approved", "./joining-approved.test.mjs"],
   ["two-boxes", "./two-boxes.test.mjs"],
+  ["mail-numbers", "./mail-numbers.test.mjs"],
   ["long-lists", "./long-lists.test.mjs"],
   ["moves", "./moves.test.mjs"],
   ["moves-side-chats", "./moves-side-chats.test.mjs"],
@@ -106,8 +109,13 @@ const areas = new Map([
   ["marketplace-older-computer", "./marketplace-older-computer.test.mjs"],
   ["marketplace-oauth", "./marketplace-oauth.test.mjs"],
   ["usage", "./usage.test.mjs"],
+  ["usage-accounts", "./usage-accounts.test.mjs"],
+  ["usage-insights", "./usage-insights.test.mjs"],
   ["usage-antigravity-refresh", "./usage-antigravity-refresh.test.mjs"],
   ["updates", "./updates.test.mjs"],
+  ["updates-install", "./updates-install.test.mjs"],
+  ["updates-switch", "./updates-switch.test.mjs"],
+  ["updates-trial", "./updates-trial.test.mjs"],
   ["rental-updates", "./rental-updates.test.mjs"],
   ["switch", "./switch.test.mjs"],
   ["vault", "./vault.test.mjs"],
@@ -134,5 +142,6 @@ const area = process.env.KUVO_CONFORMANCE_AREA;
 if (!area) {
   for (const file of areas.values()) await import(file);
 }
-if (!areas.has(area)) await import("./routes.test.mjs");
-else await import(areas.get(area));
+if (areas.has(area)) {
+  for (const part of scenarioParts(area)) await import(areas.get(part));
+} else await import("./routes.test.mjs");

@@ -7,7 +7,7 @@ use std::{
     fs,
     io::{BufRead as _, BufReader, Write as _},
     net::TcpListener,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::mpsc,
     thread,
@@ -17,6 +17,15 @@ use std::{
 /// The path the keeper asks the stand-in for, running `version` where `betas` was chosen.
 fn feed_checked_by(version: &str, betas: Option<bool>) -> String {
     feeds_checked_by(version, betas, None).remove(0)
+}
+
+/// As the running Kuvo has it written.
+fn choose(home: &Path, betas: Option<bool>) {
+    let file = home.join(kuvo_store::kuvo_updates::FILE);
+    match betas {
+        Some(betas) => kuvo_store::files::write_atomic(&file, format!(r#"{{"betas":{betas},"chosen_elsewhere":true}}"#).as_bytes()).unwrap(),
+        None => kuvo_store::files::remove_file_synced(&file).unwrap(),
+    }
 }
 
 /// Those it asks for, the last once `then` is chosen while it runs.
@@ -29,7 +38,7 @@ fn feeds_checked_by(version: &str, betas: Option<bool>, then: Option<bool>) -> V
     fs::create_dir_all(home.join("bin")).unwrap();
     fs::write(home.join("bin/box-version"), format!("{version}\n")).unwrap();
 
-    kuvo_store::kuvo_updates::choose_betas(&home, betas).unwrap();
+    choose(&home, betas);
 
     // GitHub's releases, stood in: every request's path, answered "not found".
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -68,7 +77,7 @@ fn feeds_checked_by(version: &str, betas: Option<bool>, then: Option<bool>) -> V
     let mut checked = vec![paths.recv_timeout(Duration::from_secs(60))];
     if then.is_some() && checked[0].is_ok() {
         // (Its next look by the clock is five minutes away.)
-        kuvo_store::kuvo_updates::choose_betas(&home, then).unwrap();
+        choose(&home, then);
         checked.push(paths.recv_timeout(Duration::from_secs(60)));
     }
     // It stops when its home is turned off; else it's ended by its own PID.

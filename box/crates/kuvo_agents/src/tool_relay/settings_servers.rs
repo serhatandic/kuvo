@@ -1,7 +1,7 @@
 //! The computer's MCP servers for a conversation's folder (Settings › MCP
 //! Servers and Marketplace, a project's own), read from the same
 //! settings files OpenCode reads, in its order, with the box's own sign-ins
-//! (`mcp_oauth`): OpenCode isn't started to list them. Kuvo Code's own tools aren't
+//! (`mcp_oauth`): OpenCode isn't started to list them. Kuvo's own tools aren't
 //! among them (each agent is given those anyway), nor those turned off, nor a
 //! marketplace app the folder's scope leaves out.
 
@@ -32,7 +32,7 @@ pub trait EngineApi: Send + Sync + 'static {
 pub struct SettingsServers {
     home: PathBuf,
     engine: Arc<dyn EngineApi>,
-    read: Mutex<HashMap<PathBuf, (Instant, Option<(std::time::SystemTime, u64)>, ComputerServers)>>,
+    read: Mutex<HashMap<PathBuf, (Instant, u64, ComputerServers)>>,
     /// The servers each folder signs in to: their sign-ins' names and addresses, by server.
     signing: Mutex<HashMap<PathBuf, HashMap<String, (String, String)>>>,
     sign_ins: Arc<McpSignIns>,
@@ -99,8 +99,7 @@ impl SettingsServers {
 impl ServerHost for SettingsServers {
     fn servers<'a>(&'a self, directory: &'a Path, fresh: bool) -> BoxFuture<'a, ComputerServers> {
         async move {
-            let stamp = std::fs::metadata(self.home.join(kuvo_store::settings::FILE)).ok()
-                .and_then(|m| Some((m.modified().ok()?, m.len())));
+            let stamp = kuvo_store::settings_store::times_changed(&self.home, kuvo_store::settings_store::SETTINGS);
             let known = self.read.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(directory).cloned();
             if let Some((at, saved_stamp, servers)) = &known
                 && !fresh

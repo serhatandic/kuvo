@@ -1,6 +1,6 @@
 <p align="center"><img src="docs/images/icon.png" alt="" width="128" height="128"></p>
 
-<h1 align="center">Kuvo Code</h1>
+<h1 align="center">Kuvo</h1>
 
 <p align="center"><strong>Your bots. Your computers. Any model.</strong></p>
 
@@ -11,10 +11,10 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshot-dark.webp">
-  <img src="docs/images/screenshot-light.webp" alt="Kuvo Code with bots, a group chat, chats and a project in the sidebar, and a finished session beside the changes it made" width="100%">
+  <img src="docs/images/screenshot-light.webp" alt="Kuvo with bots, a group chat, chats and a project in the sidebar, and a finished session beside the changes it made" width="100%">
 </picture>
 
-Kuvo Code is a native harness for coding agents that works with any
+Kuvo is a native harness for coding agents that works with any
 model, on macOS, Linux and Windows. [opencode](https://github.com/anomalyco/opencode),
 unmodified, is one of its coding agents. The GPUI desktop app in `gpui/` brings together sessions by
 project, Git changes you can inspect, and a side
@@ -60,7 +60,7 @@ or start with free models that need no account.
 
 ## Getting started
 
-On a Mac, Kuvo Code needs Apple silicon and macOS 26 or later. Linux and Windows
+On a Mac, Kuvo needs Apple silicon and macOS 26 or later. Linux and Windows
 have their own installers ([Linux](docs/architecture/linux-app.md),
 [Windows](docs/architecture/windows-app.md)).
 
@@ -124,13 +124,13 @@ See [How Kuvo works](docs/architecture/how-kuvo-works.md) for the architecture.
 
 ## Contributing and security
 
-Kuvo Code does not accept outside pull requests or code contributions.
+Kuvo does not accept outside pull requests or code contributions.
 Bug reports and ideas are welcome as [GitHub issues](https://github.com/serhatandic/kuvo/issues).
 Report vulnerabilities privately as described in the [security policy](SECURITY.md).
 
 ## License
 
-Kuvo Code is source-available under the
+Kuvo is source-available under the
 [PolyForm Noncommercial License 1.0.0](LICENSE). You may use, study, modify,
 and redistribute it for permitted noncommercial purposes. Commercial use,
 including monetizing a fork or derivative, requires a separate written license
@@ -138,5 +138,5 @@ from the copyright holder: write to [info@kuvo.run](mailto:info@kuvo.run). See [
 notice and [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) for the
 licenses of included dependencies.
 
-Kuvo Code is an independent project. It isn't affiliated with opencode or with
+Kuvo is an independent project. It isn't affiliated with opencode or with
 the companies whose models and tools it works with.

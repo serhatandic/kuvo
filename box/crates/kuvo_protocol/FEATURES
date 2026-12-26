@@ -112,6 +112,7 @@ data.mutation-identity
 data.offline-edits
 data.ownership
 data.session-notes
+delivery.files
 devices.pair
 devices.remove.forward
 engine.restart
@@ -346,6 +347,7 @@ vault.grants-default
 vault.holder-changes
 vault.holder-conditional
 vault.import
+vault.list
 vault.pause-setup
 vault.request-key
 vault.request-save
@@ -373,12 +375,12 @@ work-queue.forward.agent
 work-queue.forward.memory
 work-queue.labels.restore
 work-queue.labels.restore.preview
-work-queue.lifecycle
 work-queue.main
 work-queue.move
 work-queue.notes.edit
 work-queue.pages
 work-queue.preferences
+work-queue.steps
 work.background.items
 work.background.output
 work.elsewhere

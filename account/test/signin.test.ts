@@ -67,7 +67,7 @@ describe("signing in by email code", () => {
     assert.equal(count("accounts"), 0);
   });
 
-  it("resend too soon is refused for 60 seconds, then a new code replaces the old one", async () => {
+  it("resending waits 60 seconds on the same network and leaves each challenge usable once", async () => {
     const first = await startSignIn("dee@example.com");
     const firstCode = mail.codeFor("dee@example.com");
     clock.advance(59_000);
@@ -81,7 +81,7 @@ describe("signing in by email code", () => {
     const second = await startSignIn("dee@example.com");
     assert.equal(second.status, 202);
     assert.equal(mail.to("dee@example.com").length, 2);
-    assert.equal((await verify(first.json.challengeId, firstCode)).json.error, "code_replaced");
+    assert.equal((await verify(first.json.challengeId, firstCode)).status, 200);
     assert.equal((await verify(second.json.challengeId, mail.codeFor("dee@example.com"))).status, 200);
   });
 
@@ -129,32 +129,89 @@ describe("signing in by email code", () => {
 });
 
 describe("rate limits", () => {
-  it("5 starts per email every 15 minutes", async () => {
+  it("5 ordinary starts per email every 15 minutes, then only a fresh network can send", async () => {
     for (let i = 0; i < 5; i++) {
       assert.equal((await startSignIn("gus@example.com", { ip: `192.0.2.${i + 1}` })).status, 202);
       clock.advance(MINUTE);
     }
-    const sixth = await startSignIn("gus@example.com", { ip: "192.0.2.99" });
+    const sixth = await startSignIn("gus@example.com", { ip: "192.0.2.1" });
     assert.equal(sixth.status, 429);
     assert.equal(sixth.json.error, "rate_limited");
     assert.ok(Number(sixth.headers.get("retry-after")) > 0);
-    clock.advance(15 * MINUTE);
     assert.equal((await startSignIn("gus@example.com", { ip: "192.0.2.99" })).status, 202);
+    clock.advance(15 * MINUTE);
+    assert.equal((await startSignIn("gus@example.com", { ip: "192.0.2.1" })).status, 202);
   });
 
-  it("one inbox gets at most 10 codes a day, from however many IPs", async () => {
-    // Someone with many addresses asks for a stranger's codes, keeping under the 15-minute limit.
+  it("another network can start at once and exhausting its own tries leaves the first code working", async () => {
+    const email = "first@example.com";
+    const first = await startSignIn(email);
+    const saved = mail.codeFor(email);
+    const other = await startSignIn(email, { ip: "2001:db8::1" });
+    assert.equal(other.status, 202);
+    for (let i = 0; i < 5; i++) assert.equal((await verify(other.json.challengeId, "00000000")).json.attemptsLeft, 4 - i);
+    assert.equal((await verify(other.json.challengeId, mail.codeFor(email))).json.error, "too_many_attempts");
+    clock.advance(10 * MINUTE - 1);
+    assert.equal((await verify(first.json.challengeId, saved)).status, 200);
+  });
+
+  it("after ten sends, one stays available to a new /48, up to 30 in a rolling day", async () => {
+    const email = "hoa@example.com";
+    const start = (ip: string) => startSignIn(email, { ip });
     for (let i = 0; i < 10; i++) {
-      assert.equal((await startSignIn("hoa@example.com", { ip: `192.0.2.${i + 1}` })).status, 202);
+      assert.equal((await start("192.0.2.1")).status, 202);
       clock.advance(4 * MINUTE);
     }
-    const eleventh = await startSignIn("hoa@example.com", { ip: "192.0.2.200" });
-    assert.equal(eleventh.status, 429);
-    assert.equal(eleventh.json.error, "rate_limited");
-    assert.equal(mail.to("hoa@example.com").length, 10);
-    // The next day, codes come again.
-    clock.advance(24 * 60 * MINUTE);
-    assert.equal((await startSignIn("hoa@example.com", { ip: "192.0.2.201" })).status, 202);
+    assert.equal((await start("192.0.2.1")).status, 429);
+    const own = await start("2001:db8:1:1::1");
+    assert.equal(own.status, 202);
+    const code = mail.codeFor(email);
+    clock.advance(MINUTE);
+    assert.equal((await start("2001:db8:1:2::2")).status, 429);
+    assert.equal((await verify(own.json.challengeId, code)).status, 200);
+    for (let i = 2; i <= 20; i++) assert.equal((await start(`2001:db8:${i}::1`)).status, 202);
+    clock.advance(16 * 60 * MINUTE);
+    assert.equal((await start("192.0.2.200")).status, 429);
+    assert.equal(mail.to(email).length, 30);
+    clock.advance(8 * 60 * MINUTE);
+    assert.equal((await start("192.0.2.200")).status, 202);
+  });
+
+  it("counts starts and checks across an IPv6 /64, independently of the next /64", async () => {
+    for (let i = 0; i < 20; i++) {
+      assert.equal((await startSignIn(`person${i}@example.com`, { ip: `2001:db8:0:1::${i}` })).status, 202);
+    }
+    assert.equal((await startSignIn("next@example.com", { ip: "2001:0db8:0:1::ffff" })).status, 429);
+    const next = await startSignIn("next@example.com", { ip: "2001:db8:0:2::1" });
+    assert.equal(next.status, 202);
+    for (let i = 0; i < 30; i++) {
+      assert.equal((await verify("unknown", "00000000", `2001:db8:0:1::${i}`)).json.error, "unknown_challenge");
+    }
+    const code = mail.codeFor("next@example.com");
+    assert.equal((await verify(next.json.challengeId, code, "2001:db8:0:1::99")).status, 429);
+    assert.equal((await verify(next.json.challengeId, code, "2001:db8:0:2::1")).status, 200);
+  });
+
+  it("a failed volume counter cannot strand a code already in the inbox", async t => {
+    db().run(`CREATE TEMP TRIGGER no_mail_count BEFORE INSERT ON rate_counters
+              WHEN NEW.rule = 'signin_mail' BEGIN SELECT RAISE(ABORT, 'count unavailable'); END`);
+    const warn = t.mock.method(console, "warn", () => {});
+    const email = "count@example.com";
+    const sent = await startSignIn(email);
+    assert.equal(sent.status, 202);
+    assert.equal((await verify(sent.json.challengeId, mail.codeFor(email))).status, 200);
+    assert.equal(warn.mock.callCount(), 1);
+  });
+
+  it("unusually high mail volume logs once without stopping sign-ins", async t => {
+    const warn = t.mock.method(console, "warn", () => {});
+    await startSignIn("one@example.com");
+    db().run("UPDATE rate_counters SET count = 999 WHERE rule = 'signin_mail'");
+    for (const email of ["two@example.com", "three@example.com"]) {
+      assert.equal((await startSignIn(email)).status, 202);
+    }
+    assert.equal(warn.mock.callCount(), 1);
+    assert.doesNotMatch(String(warn.mock.calls[0]!.arguments), /@/);
   });
 
   it("20 starts per IP every 15 minutes", async () => {

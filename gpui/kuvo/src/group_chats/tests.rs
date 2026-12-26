@@ -903,6 +903,35 @@ fn stopping_from_the_composer_keeps_a_draft(cx: &mut TestAppContext) {
     assert_eq!(host.writes("kuvo/group_chats/group_chat_search/send")[1]["text"], "Keep this for later");
 }
 
+/// As in its leader's own conversation (#6862): the queue asked is that conversation's.
+#[gpui::test]
+fn an_item_a_group_chat_names_opens_from_its_chip(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let text = "Please check #234 and #866666.";
+    host.base.work_item_fixture("wqi_234", json!({ "owner": "ses_mira" }), None);
+    host.base.work_queue_mention_fixture(text, json!([
+        { "start": 13, "end": 17, "number": 234 },
+        { "start": 22, "end": 29, "number": 866666 },
+    ]));
+    {
+        let mut state = host.state.lock().unwrap();
+        let d = &mut state.detail;
+        d["summary"]["state"] = "discussing".into();
+        d["members"][0]["person"]["conversation"] = "ses_mira".into();
+        d["page"] = json!({"after":0,"through":1,"more":false,"messages":[
+            {"sequence":1,"at":123,"timeWords":"Now","kind":"user","text":text}
+        ]});
+    }
+    let base = host.base.clone();
+    let (workspace, cx) = open(cx, host, Appearance::Light);
+    click(cx, "group-group_chat_search");
+    assert!(base.seen().iter().any(|seen| seen.path.starts_with("kuvo/work-queue?owner=ses_mira&")));
+    assert!(cx.debug_bounds("item-chip-866666").is_none());
+    click(cx, "item-chip-234");
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Queue);
+    assert!(cx.debug_bounds("item-page").is_some());
+}
+
 #[gpui::test]
 fn a_chat_that_goes_on_keeps_each_result_where_it_was_written(cx: &mut TestAppContext) {
     let host = Host::new();

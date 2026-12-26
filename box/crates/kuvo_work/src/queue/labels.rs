@@ -347,7 +347,7 @@ fn strip_in_turn(store: &Store, removed: &[String], actor: Option<&Value>) -> Re
             super::items::append_event(&mut row, json!({"at":now,"by":actor,"kind":"edited","fields":["labels"]}));
             row["updated"] = json!({"at":now,"by":actor});
         }
-        rows.push(Row { owner: item.owner.clone(), item: row });
+        rows.push(Row::new(item.owner.clone(), row));
     }
     store.save_items(Place::Own, rows, Vec::new())
 }
@@ -711,10 +711,8 @@ mod tests {
         let store = Store::new(home.path());
         let edit = |body: Value| local_save(&store, Edit::parse(&body).unwrap()).ok().unwrap();
         for name in ["Bug", "Kept"] { edit(json!({"add":name})); }
-        let rows = (1..=6).map(|number| Row {
-            owner: ["ses_one", "ses_two", "usr_you"][number % 3].into(),
-            item: json!({"id":format!("wqi_{number:020}"),"title":"Sow","status":"todo","labels":["lbl_bug","lbl_kept"]}),
-        }).collect();
+        let rows = (1..=6).map(|number| Row::new(["ses_one", "ses_two", "usr_you"][number % 3],
+            json!({"id":format!("wqi_{number:020}"),"title":"Sow","status":"todo","labels":["lbl_bug","lbl_kept"]}))).collect();
         store.save_items(Place::Own, rows, Vec::new()).unwrap();
 
         edit(json!({"remove":"Bug"}));

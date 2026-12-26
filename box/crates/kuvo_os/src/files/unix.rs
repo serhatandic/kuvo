@@ -123,6 +123,21 @@ pub fn private_file(file: &File) -> io::Result<()> {
     file.set_permissions(Permissions::from_mode(0o600))
 }
 
+/// Makes `file` one only this account can use: there, empty, where it wasn't.
+pub fn private_from_the_start(file: &Path) -> io::Result<()> {
+    match fs::metadata(file) {
+        Ok(found) if found.mode() & 0o077 == 0 => Ok(()),
+        Ok(_) => fs::set_permissions(file, Permissions::from_mode(0o600)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            match fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file) {
+                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+                _ => Ok(()),
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub fn restrict_folder(folder: &Path) -> io::Result<()> {
     let metadata = fs::metadata(folder)?;
     // SAFETY: geteuid takes no arguments and has no memory preconditions.
@@ -252,11 +267,16 @@ pub fn sync_file_system(path: &Path) -> io::Result<bool> {
 /// cache until `settle_disks`, which waits once for all of them: asking it to empty that cache
 /// for every file of a large tree takes many minutes. Elsewhere this is the whole flush.
 pub fn write_out(path: &Path, _folder: bool) -> io::Result<()> {
-    let file = File::open(path)?;
+    write_out_file(&File::open(path)?, || {})
+}
+
+/// Like `write_out`, retaining the writer's handle for delayed write errors.
+pub fn write_out_file(file: &File, flushed: impl FnOnce()) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    return Ok(rustix::fs::fsync(&file)?);
+    let result = rustix::fs::fsync(file).map_err(io::Error::from);
     #[cfg(not(target_os = "macos"))]
-    file.sync_all()
+    let result = file.sync_all();
+    result.map(|()| flushed())
 }
 
 /// After `write_out`s and `sync_dir`s: the disks holding `paths` keep everything they were handed,
@@ -324,47 +344,38 @@ pub fn clone_entry(from: &Path, to: &Path) -> io::Result<bool> {
     }
 }
 
+/// A private clone of the file `from`, made at `to`, sharing its blocks until either changes. An
+/// error where the disk can't.
+#[cfg(target_os = "macos")]
+pub fn clone_file(from: &Path, to: &Path) -> io::Result<File> {
+    use std::os::darwin::fs::MetadataExt as _;
+    // (A locked file's clone is locked too: it could be neither changed nor removed.)
+    const LOCKED: u32 = libc::UF_IMMUTABLE | libc::UF_APPEND | libc::SF_IMMUTABLE | libc::SF_APPEND;
+    if fs::symlink_metadata(from)?.st_flags() & LOCKED != 0 || !clone_entry(from, to)? {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let made = fs::set_permissions(to, Permissions::from_mode(0o600)).and_then(|()| {
+        let file = OpenOptions::new().read(true).write(true).open(to)?;
+        file.set_modified(std::time::SystemTime::now())?;
+        Ok(file)
+    });
+    made.inspect_err(|_| drop(fs::remove_file(to)))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn clone_file(from: &Path, to: &Path) -> io::Result<File> {
+    let from = no_follow_no_wait(OpenOptions::new().read(true)).open(from)?;
+    let file = private_on_create(OpenOptions::new().read(true).write(true).create_new(true)).open(to)?;
+    let cloned = rustix::fs::ioctl_ficlone(&file, &from).map_err(io::Error::from);
+    cloned.inspect_err(|_| drop(fs::remove_file(to))).map(|()| file)
+}
+
 pub fn directory_conflict(error: &io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EEXIST | libc::ENOTEMPTY))
 }
 
 pub fn open_for_sync(path: &Path) -> io::Result<File> {
     File::open(path)
-}
-
-pub fn directory_id_of(meta: &Metadata) -> Option<u64> {
-    Some(meta.ino())
-}
-
-/// Remove the empty folder at `path` if `wanted` says so of it, and only that very folder: never
-/// one made at the same path since. Says whether it went.
-///
-/// `rmdir` takes a path, not a folder, so whoever removes one this way holds a kernel lock on the
-/// folder itself from before it's checked to be the one at `path` until it's gone. The lock goes
-/// with its process, and the open folder keeps its inode from being given to another.
-pub fn remove_dir_if(path: &Path, wanted: impl FnOnce(&Metadata) -> bool) -> io::Result<bool> {
-    let folder = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(path)?;
-    let opened = folder.metadata()?;
-    // (Before the lock, so one that isn't to go is never locked against its own holder.)
-    if !wanted(&opened) {
-        return Ok(false);
-    }
-    match folder.try_lock() {
-        Ok(()) => {}
-        // Another is removing it.
-        Err(fs::TryLockError::WouldBlock) => return Ok(false),
-        // A mount without these locks: checked all the same, or a folder left there would stay.
-        Err(fs::TryLockError::Error(_)) => {}
-    }
-    let now = fs::symlink_metadata(path)?;
-    if (now.dev(), now.ino()) != (opened.dev(), opened.ino()) {
-        return Ok(false);
-    }
-    fs::remove_dir(path)?;
-    Ok(true)
 }
 
 pub fn file_stamp(path: &Path) -> io::Result<super::FileStamp> {
@@ -470,10 +481,13 @@ impl super::PinnedDirectory {
             if let Some(bits) = permissions {
                 set_mode(&file, u32::from(bits & 0o777))?;
             }
+            super::note_wait(&self.path);
             file.sync_all()?;
             self.check()?;
             check()?;
             let flags = if replace { RenameFlags::empty() } else { RenameFlags::NOREPLACE };
+            #[cfg(debug_assertions)]
+            super::said::writing(&self.path.join(name), bytes);
             renameat_with(dir, draft.as_str(), dir, name, flags)?;
             Ok(())
         })();
@@ -481,6 +495,7 @@ impl super::PinnedDirectory {
             let _ = unlinkat(dir, draft.as_str(), AtFlags::empty());
         }
         result?;
+        super::note_wait(&self.path);
         dir.sync_all()
     }
 }

@@ -12,7 +12,7 @@ use kuvo_peers::{
 };
 use kuvo_store::files;
 use kuvo_wire::{
-    documents::{self, Kind},
+    documents,
     frames,
     keys::{Address, Host, decode, decode_exact, encode},
     mail::Envelope,
@@ -96,14 +96,7 @@ impl Completion {
         ))
         .seal_removal(&own.key, &target.key)
         .map_err(|_| Error::Invalid("wipe completion mail"))?;
-        let proof = documents::sign(
-            &own.seed,
-            Kind::SetupShared,
-            1,
-            object(json!({
-                "removal": "completed", "setup": wipe.setup, "operation": wipe.operation, "source": own.public,
-            })),
-        )?;
+        let proof = crate::actor::removal::said(&own, &wipe.setup, &wipe.operation, None)?;
         Ok(Self {
             setup: wipe.setup.clone(),
             operation: wipe.operation.clone(),
@@ -170,10 +163,12 @@ impl Completion {
             Report::Installer => (1, Duration::from_secs(2)),
         };
         for attempt in 1..=attempts {
-            if tokio::time::timeout(within, self.report())
-                .await
-                .is_ok_and(|answer| answer == Some(true))
-            {
+            // (To its main where that's there, and to the relay where the removal was left with it.)
+            let (heard, kept) = tokio::join!(
+                tokio::time::timeout(within, self.report()),
+                tokio::time::timeout(within, crate::lease::say_removed(&self.relay, &self.proof)),
+            );
+            if heard.is_ok_and(|answer| answer == Some(true)) || matches!(kept, Ok(Ok(Some(true)))) {
                 files::remove_file_synced(&file)?;
                 files::remove_file_synced(&ack)?;
                 break;

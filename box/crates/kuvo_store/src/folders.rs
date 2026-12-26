@@ -16,6 +16,11 @@ use std::{
 pub trait Keeper: Send + Sync {
     /// The worktree `folder` is in is there again, where it was put away. Nothing for any other.
     fn bring_back<'a>(&'a self, folder: &'a Path) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>>;
+
+    /// Whether `folder` is in a worktree that `bring_back` would try, where it isn't there now.
+    fn could_bring_back(&self, _folder: &Path) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Default)]
@@ -109,6 +114,11 @@ impl Folders {
             keeper.bring_back(folder).await?;
         }
         Ok(inside)
+    }
+
+    /// Whether `folder`, which isn't there now, may be once someone enters it.
+    pub fn could_come_back(&self, folder: &Path) -> bool {
+        self.0.keeper.get().and_then(Weak::upgrade).is_some_and(|keeper| keeper.could_bring_back(folder))
     }
 
     async fn wait_inside(&self, folder: &Path) -> Inside {

@@ -83,7 +83,10 @@ impl Owner {
                         }
                         Box::pin(self.tick_with(Some(lease))).await?;
                     }
-                    None => self.next = Some(Instant::now()),
+                    None => {
+                        self.lease.ask_anew();
+                        self.next = Some(Instant::now());
+                    }
                 }
             }
             Some("device-save") => self.receive_device_change(from, value).await?,
@@ -535,7 +538,8 @@ impl Owner {
         };
         let setup = self.link.setup()?.clone();
         let same = setup.position.id == intent.setup;
-        if same && setup.position.epoch == intent.epoch {
+        // (Another main with that number isn't the one that asked for it.)
+        if same && setup.position.epoch == intent.epoch && setup.position.primary == intent.key {
             return Ok(());
         }
         if same && setup.position.epoch == intent.epoch + 1 && setup.role == Role::Primary {

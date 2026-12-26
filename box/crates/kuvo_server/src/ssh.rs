@@ -58,7 +58,7 @@ impl IdentityRefusal {
         match self {
             Self::Updating => Denied(
                 503,
-                "Wait for the Kuvo Code update to finish before connecting over SSH.",
+                "Wait for the Kuvo update to finish before connecting over SSH.",
             ),
             Self::Disabled => Denied(403, "“Let my devices connect” is off on this Mac."),
             Self::Unavailable => Denied(503, "Kuvo couldn’t verify this Mac’s identity."),
@@ -972,7 +972,7 @@ fn tool_call(bytes: Vec<u8>) -> (Vec<u8>, bool) {
         });
         return (bytes, safe);
     }
-    body.insert("operation".into(), json!(uuid::Uuid::new_v4()));
+    body.insert("operation".into(), json!(kuvo_store::age::operation()));
     (request.to_string().into_bytes(), true)
 }
 

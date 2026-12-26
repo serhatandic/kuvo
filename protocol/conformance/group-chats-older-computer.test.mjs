@@ -1,5 +1,5 @@
-// Group chats beside a computer on a released Kuvo (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) that speaks
-// their first version: neither takes the other's, and both say which computer needs its update. Once
+// Group chats beside a computer on 0.8.0-beta.102 (KUVO_CONFORMANCE_BETA102_BOX_BIN), the last that
+// speaks their first version: neither takes the other's, and both say which computer needs its update. Once
 // it has it, each lists the other's, and says when they were made to an app that asks. The relay is
 // a stand-in on this computer.
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ import { seedPeerSetup } from "./peer-fixture.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+const previous = process.env.KUVO_CONFORMANCE_BETA102_BOX_BIN;
 
 function bot({ home, agents }, id, name) {
   const folder = path.join(home, "bots", id), at = "2026-10-01T09:00:00Z", session = `ses_${name.toLowerCase()}`;
@@ -23,7 +23,7 @@ function bot({ home, agents }, id, name) {
 }
 
 test("a computer on an earlier Kuvo still lists its own group chats beside an updated one, and both list all once it updates", {
-  timeout: 300000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
+  timeout: 300000, skip: !previous && "Supply 0.8.0-beta.102's executable in KUVO_CONFORMANCE_BETA102_BOX_BIN.",
 }, async t => {
   const { computer, relay } = await bench(t, { agents: true });
   const [studio, lab] = [await computer("Studio"), await computer("Lab")];

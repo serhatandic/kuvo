@@ -175,6 +175,8 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false, stays 
       "The observing member did not receive the pending wipe.");
   }
   if (handover) {
+    // (Its main hears it directly.)
+    leases.loseDone();
     const next = (await observer("GET", "kuvo/setup")).json.you.key;
     const sent = await primary("POST", "kuvo/setup/handover", { primary: next, epoch: accepted.epoch }, fromMac, 30000);
     assert.equal(sent.status, 202, sent.text);
@@ -372,6 +374,44 @@ test("a member set aside by its main computer cannot pair a desktop", { timeout:
   assert.deepEqual([savedChanges(queue, "forward"), fs.existsSync(forwards) ? fs.readdirSync(forwards) : []], [[], []]);
 });
 
+// The relay says who holds the lease. Here it names a computer nobody in the setup ever let in, and
+// that one sends a removal of its own.
+for (const [who, own] of [["a member", 2], ["the main it had", 1]]) test(`a computer the relay names as main, unknown to the setup, neither leads ${who} nor erases it`, {
+  skip: process.platform === "win32", timeout: 120000,
+}, async t => {
+  const { computer, relay, leases } = await bench(t);
+  const lab = await computer("Lab", undefined, undefined, { canonical: true });
+  const stranger = await computer("Spare");
+  const { main, member } = seedPeerSetup(lab.home, relay.url, own, 2);
+  const target = own === 2 ? member : main;
+  const { spare, rows } = seedPeerSetup(stranger.home, relay.url, 3, 3);
+  const link = box => readJSON(path.join(box.home, "run", "link.json"));
+  const { id } = link(lab).setup;
+  leases.seed({ id, primary: spare.key, sign: spare.sign }, Object.fromEntries(rows.map(row => [row.key, row.sign])), 1);
+  fs.rmSync(path.join(lab.home, "run", "engine.json"), { force: true });
+  const work = path.join(lab.home, "bots", "bot_retained", "notes.md");
+  write(work, "keep this work");
+
+  const ask = stranger.connect(await stranger.start().ready());
+  await until(() => link(stranger).setup.primary === spare.key, "The stranger never led its own copy.", 60000);
+  const operation = Buffer.alloc(16, 79).toString("base64url");
+  const sent = await ask("POST", `kuvo/computers/${target.key}/unlink-and-wipe`, { operation }, fromMac);
+  assert.equal(sent.status, 200, sent.text);
+  const from = Buffer.from(spare.address, "base64url"), to = Buffer.from(target.address, "base64url");
+  await lab.start().ready();
+  // Directly, or left with the relay.
+  const read = () => leases.removals.get(id)?.[target.key] && leases.calls.filter(call => call.action === "removal" && call.computer === target.key).length >= 3;
+  const offers = () => relay.delivered.filter(mail => mail.from.equals(from) && mail.to.equals(to)
+    && mail.payload.subarray(5, 21).equals(Buffer.from("kuvo-removal-v1\0"))).length;
+  await until(() => offers() >= 4 || read() || !fs.existsSync(work), "The removals never reached Lab.", 60000, 250);
+  // (Time to follow it and be erased, which takes a few seconds.)
+  const ends = Date.now() + 25000;
+  while (fs.existsSync(work) && Date.now() < ends) await new Promise(resolve => setTimeout(resolve, 250));
+  assert.ok(fs.existsSync(work), "it was erased by a computer it never knew");
+  assert.deepEqual([link(lab).setup.primary, link(lab).setup.epoch], [main.key, 1], "it follows a computer it never knew");
+  assert.equal(link(lab).localWipe, undefined);
+});
+
 test("a live Unix member uninstalls after its main revokes the local desktop", {
   skip: process.platform === "win32", timeout: 60000,
 }, async t => {
@@ -423,7 +463,7 @@ test("a live Unix computer whose uninstall is refused can start again", {
   write(engine, JSON.stringify({ pid: process.pid, port: 1 }));
   const refused = await lab.command(["uninstall"]);
   assert.equal(refused.code, 1, refused.text + refused.log);
-  assert.equal(JSON.parse(refused.text).message, "Kuvo Code is still running. Stop it before uninstalling.");
+  assert.equal(JSON.parse(refused.text).message, "Kuvo is still running. Stop it before uninstalling.");
   assert.equal((await live.exited).code, 0, "it stopped the resident first");
   for (const mark of ["off", "uninstall-stop"]) assert.equal(fs.existsSync(path.join(lab.home, "run", mark)), false, `run/${mark} stayed`);
   fs.rmSync(engine, { force: true });
@@ -449,13 +489,13 @@ test("uninstalling a stopped machine clears its desktop identity and sign-ins bu
   write(path.join(home, "data", "retained.txt"), "saved work");
   write(path.join(home, "bots", "bot_test", "bot.json"), '{"kuvo":1,"id":"bot_test","name":"Test"}');
   write(path.join(home, "bots", "bot_test", "session"), "ses_bot");
-  write(path.join(home, "bots", "bot_test", "watches", "watch", "check"), "a check");
   write(path.join(home, "bots", "bot_old", "session"), "ses_old");
-  write(path.join(home, "wakes", "ses_local", "session"), "ses_local");
-  write(path.join(home, "wakes", "ses_local", "wakes", "1700000000.2-test"), "a wake");
+  for (const [part, value] of [["every", "1h"], ["check", "a check"], ["note", "a watch"], ["next", "4102444800"]]) write(path.join(home, "bots/bot_test/watches/Watch1", part), value);
+  for (const [session, wake] of [["ses_local", "a wake"], ["ses_away", "a moved wake"]]) {
+    write(path.join(home, "wakes", session, "session"), session);
+    write(path.join(home, "wakes", session, "wakes", "4102444800-Wake1"), wake);
+  }
   write(path.join(home, "wakes", "ses_local", "wakes", "unrecognized"), "ignore");
-  write(path.join(home, "wakes", "ses_away", "session"), "ses_away");
-  write(path.join(home, "wakes", "ses_away", "wakes", "1700000001-test"), "a moved wake");
   write(path.join(home, "run", "moves", "mov_test.json"),
     '{"formatVersion":1,"id":"mov_test","thing":"ses_away","peer":"peer","role":"from","stage":"switching","sessions":["ses_away"]}');
   const run = async (...argv) => {
@@ -509,7 +549,7 @@ test("uninstall reports the desktop identity failure first and can be retried", 
     assert.deepEqual(JSON.parse(result.text), {
       result: "unfinished", stopped: true, launchAgent: false, crontab: false,
       startsAgain: [], left: [local.home],
-      message: "Kuvo Code is stopped on this computer and won't start again. Its folder stays, with your sessions and settings. Kuvo Code couldn’t delete this desktop’s local identity.",
+      message: "Kuvo is stopped on this computer and won't start again. Its folder stays, with your sessions and settings. Kuvo couldn’t delete this desktop’s local identity.",
     });
     assert.equal(fs.readFileSync(identity, "utf8"), "local desktop identity");
     assert.equal(fs.existsSync(path.join(local.home, "run", "off")), true);

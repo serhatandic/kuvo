@@ -124,9 +124,7 @@ fn provider_name(id: &str) -> String {
 #[derive(Clone)]
 struct SessionRow {
     id: String,
-    title: Option<String>,
     bot: Option<String>,
-    name: Option<String>,
     root: Option<String>,
     own: bool,
     sums: Sums,
@@ -135,7 +133,6 @@ struct SessionRow {
 struct Top {
     title: Option<String>,
     bot: Option<String>,
-    name: Option<String>,
     own: bool,
     subagents: usize,
     sums: Sums,
@@ -555,16 +552,14 @@ impl Service {
         let records = &rollup::records(lined, None, rollups);
         let rows = {
             let records = rollup::records(true, None, rollups);
-            let mut query=db.prepare(&format!("SELECT session,MAX(title),MAX(bot),MAX(bot_name),MAX(root),COALESCE(MAX(bot_own),0),{SUMS} FROM {records} WHERE {wh} GROUP BY session"))?;
+            let mut query=db.prepare(&format!("SELECT session,MAX(bot),MAX(root),COALESCE(MAX(bot_own),0),{SUMS} FROM {records} WHERE {wh} GROUP BY session"))?;
             let rows = query.query_map(filter.args(), |r| {
                 Ok(SessionRow {
                     id: r.get(0)?,
-                    title: r.get(1)?,
-                    bot: r.get(2)?,
-                    name: r.get(3)?,
-                    root: r.get(4)?,
-                    own: r.get::<_, i64>(5)? != 0,
-                    sums: sums(r, 6)?,
+                    bot: r.get(1)?,
+                    root: r.get(2)?,
+                    own: r.get::<_, i64>(3)? != 0,
+                    sums: sums(r, 4)?,
                 })
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()?
@@ -577,42 +572,21 @@ impl Service {
             let top = tops.entry(id.clone()).or_default();
             top.sums.add(&row.sums);
             if id == &row.id {
-                if row.title.is_some() {
-                    top.title = row.title.clone();
-                }
                 top.own |= row.own;
                 if row.bot.is_some() {
                     top.bot = row.bot.clone();
-                    top.name = row.name.clone();
                 }
             } else {
                 top.subagents += 1;
             }
             if top.bot.is_none() {
                 top.bot = row.bot.clone();
-                top.name = row.name.clone();
             }
         }
-        let missing = tops
-            .iter()
-            .filter(|(_, top)| top.title.is_none())
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>();
-        if !missing.is_empty() {
-            let mut q=db.prepare(&format!("SELECT session,MAX(title) FROM {} WHERE session IN (SELECT value FROM json_each(?)) AND computer IN (SELECT value FROM json_each(?)) GROUP BY session", rollup::records(false, None, rollups)))?;
-            let titles = q.query_map(
-                params![
-                    serde_json::to_string(&missing)?,
-                    serde_json::to_string(&keys)?
-                ],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
-            )?;
-            for row in titles {
-                let (id, title) = row?;
-                if let Some(top) = tops.get_mut(&id) {
-                    top.title = title;
-                }
-            }
+        let named_here = tops.keys().chain(rows.iter().filter(|_| lined).map(|row| &row.id));
+        let titles = newest::titles(&db, named_here.map(String::as_str), &keys, rollups)?;
+        for (id, top) in &mut tops {
+            top.title = titles.get(id).cloned();
         }
         let overall = total.rate();
         let mut by_bot = BTreeMap::<String, Vec<(&String, &Top)>>::new();
@@ -631,11 +605,7 @@ impl Service {
                         item(
                             "session",
                             &row.id,
-                            title(
-                                row.title
-                                    .as_deref()
-                                    .or_else(|| tops.get(&row.id).and_then(|t| t.title.as_deref())),
-                            ),
+                            title(titles.get(&row.id).map(String::as_str)),
                             &row.sums,
                             overall,
                         )
@@ -670,12 +640,14 @@ impl Service {
                 }
                 let appearance = appearances.appearance(&id);
                 let peer = remote.get(&id);
-                let name = children
-                    .iter()
-                    .find_map(|(_, top)| top.name.as_deref())
-                    .or_else(|| appearance.map(|(name, _)| name))
-                    .or_else(|| peer.map(|bot| bot.name.as_str()))
-                    .unwrap_or("A bot");
+                let live = appearance
+                    .map(|(name, _)| name)
+                    .or_else(|| peer.map(|bot| bot.name.as_str()));
+                let kept = match live {
+                    Some(_) => None,
+                    None => newest::bot_name(&db, &id, rollups)?,
+                };
+                let name = live.or(kept.as_deref()).unwrap_or("A bot");
                 let mut row = item("bot", &id, name, &sums, overall);
                 let look = match appearance {
                     Some((_, look)) => look.cloned(),

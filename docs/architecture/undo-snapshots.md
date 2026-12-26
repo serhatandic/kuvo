@@ -46,10 +46,53 @@ after them goes back to the turn's start, without the person's part: Redo brings
 the byte, but an Edit has no Redo. And notes from before `after` was kept say nothing of what
 changed since, for the week they last.
 
+## What a bot changed about itself
+
+A request that changed a bot can be taken back like one that changed files. `OwnChanges` is the seam:
+`kuvo_agents` calls it from Undo, Redo and Edit, and `OwnUndo` (`kuvo_work/src/work/own_changes.rs`)
+answers it. Three kinds go with the messages:
+
+- What had an Undo of its own (`und_` records: job, name, personality, model, a setting, a skill),
+  the newest first. It goes by the same check as its button, so a later change by the person stays.
+  A job changed by a yes on a card keeps such a record too.
+- A bot's memory (`MEMORY.md`, `memory/`), noted around each turn as its repository is
+  (`memoryNotes`), with the same rule for whose each file is. A turn that changed nothing of it keeps
+  no note, as most don't: `since` says from when that's what a missing one means. Messages from before
+  that stay without: that memory stays as it is.
+- What it did there to its wake-ups and watches: set one, canceled one, or added a note to the one that
+  waits for the person. Which is read in the conversation: the tool's result names it (`set`, `canceled`,
+  `noted`), and a shell's `kuvo-wake` says it. What it canceled or added is kept whole in the wake-ups'
+  database (`undo`): Undo puts one back or takes the note out, and Redo does it again. One whose time came
+  meanwhile isn't sent late for that: it goes on at its next time, and one without another stays
+  canceled, which Undo and Redo say. One the person canceled is never put back, also where they did so
+  just before Undo reached it.
+
+All of it is written to `run/undone/<session>.json` before anything changes. Whether that is then to be
+undone, redone or let go is never kept beside it: the conversation says it (`SessionStore::stands`).
+How far each of it is, is (`How`): what was taken back once isn't again, because whatever it's later
+is the person's, and Redo puts back only what Undo took, never what someone had put back before.
+Its header has `revert`: taken back. The message is there: put back. It's gone: final. So a box killed at
+any point finishes the right one at its next start, before that conversation begins a turn. The rest of
+Kuvo doesn't wait for it, and what may need another computer, a service or the app
+(`ProposalKind::here`) isn't waited for either: it's done soon after, and tried again for a while.
+So is a wake-up while an update is on trial, when none can be changed: Redo keeps it until then.
+
+Undo, Redo, Edit and whatever finishes one cut short hold the conversation's own line
+(`SessionStore::rewinding`) from their first step to their last. To anyone else, one under way looks
+just like one that was stopped: its record is there and its messages are too, so it would be put back.
+
+Nothing in a bot's memory that is a link, or is behind one, is read, written or removed. Memory that
+can't be read, a wake-up being sent or a journal that can't be read (put aside as `.unread`) never keeps the
+messages from going back: what they'd have taken along stays, and is named.
+
 The store's `kuvo-snapshot-roots.json` records the latest time each distinct tree
 was captured, including before/after and Redo trees; a reused tree need only be
 kept once. Per-message time is checked separately, even when a newer message
-has the same tree. The resident starts maintenance after two minutes and
+has the same tree. A capture adds one line to `kuvo-snapshot-roots-changes.jsonl`
+beside it, with the revision it makes, and nothing when the same files were captured within the
+hour. The whole file takes the lines in at a compaction, or past 64 KB of them; lines at or before
+its revision are over. While an update is on trial every capture writes the whole file, which is all
+an earlier Kuvo reads. The file says `version` 1; captures and compaction stop at one they don't know. The resident starts maintenance after two minutes and
 repeats it six hours after each pass. Even without an expired tree, a full
 collection at least daily removes objects left by interrupted captures. Old worktree stores are joined first;
 the first compaction imports recent tree IDs and capture times from existing

@@ -26,6 +26,25 @@ models and sign-ins are read.
   conversation releases its hold after three minutes, then the server parks after the shared
   five-second release grace. Active turns and their operations keep their holds
   (`opencode/server.rs`, `session_runs.rs`).
+- **Its settings, however long** (`opencode/told.rs`). OpenCode takes settings that stand over a
+  person's own (`OPENCODE_CONFIG` too) and a project's in one environment variable,
+  `OPENCODE_CONFIG_CONTENT`, and in no other way. Linux allows 131,072 bytes for it, Windows 32,767
+  characters. So what grows without end isn't in it. OpenCode goes by the last rule that fits: what's
+  never allowed is told last, and what's allowed of the things it always asks about isn't told, as it
+  could let through what another rule never allows. Where the rest are still too many, those the box
+  answers by anyway are left to it. A subagent's instructions and description are files the settings
+  name (`{file:…}`), in `run/agents/opencode/texts`, for this account alone. OpenCode reads them again
+  for every folder it opens, so they go when its server has ended, or at the next look where a crash
+  left them.
+- **What never holds, and what a project may not allow** (`opencode/withheld.rs`). An agent's own
+  rules count after Kuvo's, and a project can give them (`agents.build.permissions`, a subagent of
+  its own). What was once always allowed is OpenCode's to remember for the whole project. So Kuvo's
+  plugin looks at each thing OpenCode is about to do. It refuses what the conversation never allows,
+  by its rules as they are now, for its subagents too. It has you asked about what a project let
+  through. Whatever else is allowed of a kind some of which is never allowed goes to the box alone,
+  which knows all a command runs: it refuses what's never allowed and lets the rest go on, and nothing
+  is shown of it. Only a command Kuvo can't read whole is asked of you. Where the plugin couldn't run,
+  the log says so, and OpenCode's own reading of the rules is all that holds.
 - **The folders it has open.** OpenCode opens a project for each folder it's asked something in: about
   13 MB, and a process for each tool server, Kuvo's own (`kuvo-box mcp`) too. Kuvo has it let go of
   one after five minutes in which nothing happens (`experimental.location_idle_timeout`, an hour by
@@ -47,7 +66,7 @@ What the adapter maps from the server:
 | Behaviour | On its server |
 |---|---|
 | Permission asks | `permission.asked`, answered `once`, `always` or `reject`; a subagent's asks are its parent's |
-| Your own rules | It asks before changes, commands and web pages anyway. With a rule on reading, searching the web, subagents or skills, its session is set to ask before those too, and the box answers by the rule |
+| Your own rules | It asks before changes, commands and web pages anyway. With a rule on reading, searching the web, subagents or skills, its session is set to ask before those too, and the box answers by the rule. OpenCode itself is told only what's never allowed and what else to ask about, never what's allowed (see below). What's never allowed is in the session's own rules too, which count after everyone's and which its subagents have as well |
 | Question asks | `form.created`, shown as the app's card; answered, or withdrawn with your words |
 | Child sessions | `session.created` with `parentID`; the subagent's step names it, and it's a conversation of its own |
 | `/compact` | `POST …/compact`; `session.compaction.*` |

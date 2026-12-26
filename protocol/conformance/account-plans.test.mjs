@@ -149,9 +149,11 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal((await call(ask, "GET", "me")).account.email, "test@example.invalid");
   await until(async () => (await other("GET", "kuvo/computers")).json?.computers.some(row => row.key === setup.you.key && row.reach === "connected"), "main reconnected");
   const license = await call(ask, "POST", "licence/checkout", { billing: "monthly" }, 201);
+  assert.equal(license.checkoutUrl, "https://checkout.creem.io/" + license.requestId);
   service.pay(license.requestId);
   assert.equal((await call(other, "GET", "licence")).via, "subscription");
   const hold = await call(other, "POST", "holds", { plan: "pro", billing: "monthly" }, 201);
+  assert.equal(hold.checkoutUrl, "https://checkout.creem.io/" + hold.id);
   assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "pending");
   service.pay(hold.id);
   assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "paid");
@@ -159,21 +161,30 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   const sandbox = async client => (await computers(client)).find(row => row.sandbox?.id === "sandbox-1");
   await until(async () => (await sandbox(ask))?.sandbox.state === "starting", "main sees getting ready");
   await until(async () => (await sandbox(other))?.sandbox.state === "starting", "member sees getting ready");
+  // B goes on to rent again and become main. Give the sandbox its own computer.
+  const guest = await computer("Guest", undefined, config);
+  const code = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+  assert.equal(code.status, 201, code.text);
+  assert.equal((await guest.join(code.json.code)).code, 0);
+  const rented = guest.connect(await guest.start().ready());
+  const guestKey = (await rented("GET", "kuvo/setup")).json.you.key;
   const events = await openLine(bRecord, "", "kuvo/computers/events", {}, 30000);
   const frames = events.frames();
   try {
     const first = (await frames.next()).value;
     assert.deepEqual(first.setupUpdate.behindReasons, {});
     assert.equal(first.computers.find(row => row.sandbox?.id === "sandbox-1").sandbox.state, "starting");
-    service.ready(bKey);
+    service.ready(guestKey);
     await until(async () => (await sandbox(other))?.sandbox.state === "ready", "member sees ready");
     let event;
     do { event = await frames.next(); assert.equal(event.done, false); }
     while (!event.value.computers.some(row => row.sandbox?.id === "sandbox-1" && row.sandbox.state === "ready"));
   } finally { events.close(); }
-  assert.equal((await sandbox(other)).key, bKey);
-  await until(async () => (await sandbox(ask))?.key === bKey && (await sandbox(ask)).reach === "connected", "main merges paired sandbox");
-  assert.equal((await computers(ask)).filter(row => row.key === bKey).length, 1);
+  assert.equal((await sandbox(other)).key, guestKey);
+  await until(async () => (await sandbox(ask))?.key === guestKey && (await sandbox(ask)).reach === "connected", "main merges paired sandbox");
+  assert.equal((await computers(ask)).filter(row => row.key === guestKey).length, 1);
+  const denied = await call(rented, "POST", "holds", { plan: "starter", billing: "monthly" }, 409);
+  assert.equal(denied.reason, "rent_elsewhere");
   assert.equal((await sandbox(ask)).systemType, process.platform === "darwin" ? "mac" : process.platform === "win32" ? "windows" : "linux");
   const overview = (await ask("GET", "kuvo/computers")).json;
   assert.equal(overview.mainComputer, setup.you.key);
@@ -261,7 +272,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal(service.waitlisted, true);
   await call(other, "DELETE", "waitlist", undefined, 204);
   service.pauseSales(false);
-  assert.equal((await call(ask, "POST", "billing/portal")).url, "https://billing.example.invalid");
+  assert.equal((await call(ask, "POST", "billing/portal")).url, "https://creem.io/my-orders/login/fixture");
   const current = (await ask("GET", "kuvo/setup")).json;
   await until(() => JSON.parse(fs.readFileSync(path.join(b.home,"run","link.json"))).leadership?.[current.epoch], "new main knows the leadership certificate");
   const moved = await ask("POST", "kuvo/setup/handover", { primary: bKey, epoch: current.epoch }, { "x-kuvo-from": "mac" }, 30000);

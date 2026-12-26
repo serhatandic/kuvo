@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    actor::{LINK, validate_disk},
+    actor::validate_disk,
     model::{self, Identity, Link, Role, SharedKind, Status},
     storage::Files,
     uninstall,
@@ -143,7 +143,7 @@ pub(crate) fn check(home: &Path) -> io::Result<()> {
         match fs::symlink_metadata(root.join(marker)) {
             Ok(_) => {
                 return Err(io::Error::other(
-                    "Kuvo Code couldn’t confirm its startup entries were removed.",
+                    "Kuvo couldn’t confirm its startup entries were removed.",
                 ));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
@@ -152,13 +152,13 @@ pub(crate) fn check(home: &Path) -> io::Result<()> {
     }
     if kuvo_keeper::rescue::startup_present(&folder)? {
         return Err(io::Error::other(
-            "Kuvo Code couldn’t confirm its startup entries were removed.",
+            "Kuvo couldn’t confirm its startup entries were removed.",
         ));
     }
     #[cfg(windows)]
     if kuvo_keeper::windows::StartupTask::for_home(&root)?.registered()? {
         return Err(io::Error::other(
-            "Kuvo Code couldn’t confirm its startup entries were removed.",
+            "Kuvo couldn’t confirm its startup entries were removed.",
         ));
     }
     if std::env::var_os("KUVO_KEYS_ON_HOST").is_some_and(|value| value == "1")
@@ -171,7 +171,7 @@ pub(crate) fn check(home: &Path) -> io::Result<()> {
     let running = uninstall::live_processes(&records).map_err(io::Error::other)?;
     if !running.is_empty() {
         return Err(io::Error::other(
-            "Kuvo Code is still running. Stop it before wiping this computer.",
+            "Kuvo is still running. Stop it before wiping this computer.",
         ));
     }
     Ok(())
@@ -433,7 +433,7 @@ pub fn headless_member_pending(home: &Path) -> io::Result<bool> {
         return Ok(false);
     };
     Ok(Files::new(root)
-        .read::<Link>(LINK)
+        .link::<Link>()
         .map_err(io::Error::other)?
         .as_ref()
         .and_then(member_approval)
@@ -455,7 +455,7 @@ pub async fn finish_headless_member(home: &Path) -> io::Result<bool> {
     let owner = OwnedLock::acquire(&kept.path("run/.client-owner"), Duration::ZERO)?;
     let link = OwnedLock::acquire(&kept.path("run/.link.lock"), Duration::ZERO)?;
     validate_disk(&kept).map_err(io::Error::other)?;
-    let Some(candidate) = kept.read::<Link>(LINK).map_err(io::Error::other)? else {
+    let Some(candidate) = kept.link::<Link>().map_err(io::Error::other)? else {
         return Ok(false);
     };
     let Some(wipe) = member_approval(&candidate) else {
@@ -629,7 +629,7 @@ fn valid_removal(setup: &str, operation: &str) -> bool {
 /// An older link may fence installation before an authenticated erase grant
 /// is available. The hint never authorizes deletion.
 fn pending_hint(records: &Files) -> bool {
-    let Ok(Some(raw)) = records.read::<Value>(LINK) else {
+    let Ok(Some(raw)) = records.link::<Value>() else {
         return false;
     };
     let matches_setup = |kept: &Value| {
@@ -716,7 +716,7 @@ pub fn pending(home: &Path) -> io::Result<bool> {
 }
 
 fn pending_link(records: &Files) -> io::Result<Option<LocalWipe>> {
-    let Ok(Some(raw)) = records.read::<Value>(LINK) else {
+    let Ok(Some(raw)) = records.link::<Value>() else {
         return Ok(None);
     };
     if !raw.get("localWipe").is_some_and(Value::is_object) {
@@ -764,7 +764,7 @@ pub fn finish(home: &Path) -> io::Result<bool> {
         let owner = OwnedLock::acquire(&records.path("run/.client-owner"), Duration::ZERO)?;
         let link = OwnedLock::acquire(&records.path("run/.link.lock"), Duration::ZERO)?;
         validate_disk(&records).map_err(io::Error::other)?;
-        let Some(candidate) = records.read::<Link>(LINK).map_err(io::Error::other)? else {
+        let Some(candidate) = records.link::<Link>().map_err(io::Error::other)? else {
             return Ok(false);
         };
         let Some(wipe) = LocalWipe::from(&candidate) else {

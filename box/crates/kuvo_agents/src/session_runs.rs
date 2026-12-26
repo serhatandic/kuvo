@@ -44,7 +44,7 @@ pub use line::Switched;
 
 /// What a message to a conversation still on the retired Grok agent is told.
 const RETIRED: &str =
-    "Kuvo Code no longer runs Grok’s command line. Choose another model to go on with this conversation.";
+    "Kuvo no longer runs Grok’s command line. Choose another model to go on with this conversation.";
 
 /// The owner supplies the same name directory as a normal send. Keep the
 /// derived data outside the edit receipt, which records the caller's input.
@@ -158,13 +158,25 @@ enum Command {
     },
     /// What follows a turn's end (`Service::after_end`), unless a later end's replaced it.
     AfterEnd { session: String, wait: u64 },
+    /// An ask that was still open on restart has closed.
+    AfterRestart { session: String },
     /// Uncertain handoffs are due to be looked at again (`Service::check_steers_soon`).
     CheckSteers { session: String },
     /// Uncertain handoffs looked at again.
     Reconciled {
         session: String,
-        retry: bool,
-        remaining: bool,
+        settled: line::Settled,
+    },
+    /// Its uncertain messages that wait for the person, while Kuvo asks its agent about any other.
+    /// None where it asks about none.
+    Unsettled {
+        session: String,
+        reply: Reply<Option<BTreeSet<String>>>,
+    },
+    /// Whether no turn can begin there now.
+    TurnsAway {
+        session: String,
+        reply: Reply<bool>,
     },
     HandOver {
         held: BTreeSet<String>,
@@ -225,8 +237,11 @@ impl Command {
             | Self::RetryAnswer { session, .. }
             | Self::StepBoundary { session, .. }
             | Self::AfterEnd { session, .. }
+            | Self::AfterRestart { session, .. }
             | Self::CheckSteers { session }
             | Self::Reconciled { session, .. }
+            | Self::Unsettled { session, .. }
+            | Self::TurnsAway { session, .. }
             | Self::Stopped { session }
             | Self::Revoked { session }
             | Self::Wake { session }
@@ -376,6 +391,9 @@ struct Conversation {
     routine_stopped: bool,
     /// Its line couldn't be read as this resident started (`Service::restored`).
     unrestored: bool,
+    /// A waiting line whose restart decision is deferred until we can
+    /// read it, hear from the agent or finish an outstanding question.
+    recovery: line::Recovery,
     routine_timer: Option<u64>,
     routine_ready: u64,
     routine_judging: Option<Vec<routine::Candidate>>,
@@ -394,17 +412,24 @@ struct Conversation {
     waiting_files: Vec<Command>,
     editing: bool,
     checking: bool,
+    /// Messages its agent was asked about and nobody could settle: they wait for the person.
+    left_to_person: BTreeSet<String>,
     /// A next-step delivery may be waiting; idle step notifications do not read disk.
     step_waiting: bool,
     step_seen_while_starting: bool,
     /// The turn an earlier resident left under way, being taken up here.
     recovered: Option<AdoptedTurn>,
+    /// The turn that gets ready is one an earlier resident began.
+    goes_on: bool,
     /// A turn its agent began on its own, taken: it starts before what waits in line.
     own: Option<line::OwnStart>,
     /// Explicit Stop also declines an agent's late autonomous continuation.
     decline_own: bool,
     /// The model its turn was put on while it got ready.
     switching: Option<crate::session::ModelRef>,
+    /// What the person sent now that stops the turn only once that has its own message, or their
+    /// answer.
+    now_waits: Vec<String>,
     /// A Stop went at once, and its place among what waits for the conversation hasn't come yet
     /// (`Command::Stopped`): nothing starts before it.
     stopped_ahead: bool,
@@ -431,6 +456,9 @@ const STOP_GRACE: Duration = Duration::from_secs(8);
 /// box says later whether it goes (`SessionRuns::go_on`). It answers at once, as this actor
 /// waits for it.
 pub type LineGate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
+
+/// The queue owner persists an age hold for this session and its steers.
+pub type HoldOldLine = Arc<dyn Fn(String, Vec<String>) -> futures_util::future::BoxFuture<'static, io::Result<()>> + Send + Sync>;
 
 /// What the line was about to go on with as it asked the box, for when it may.
 struct Asked {
@@ -483,7 +511,7 @@ impl SessionRuns {
         location: ConfigLocation,
         update: Update,
     ) -> Self {
-        Self::start_with_limits(
+        let (runs, start) = Self::prepare_with_limits(
             agents,
             store,
             home,
@@ -491,11 +519,15 @@ impl SessionRuns {
             update,
             Arc::new(crate::turn_projection::Unheard),
             String::new(),
-        )
+            None,
+        );
+        start(runs.notice_requests());
+        runs
     }
 
-    /// The resident's usage service receives the plan readings from every live turn.
-    pub fn start_with_limits(
+    /// Attach the resident's queue, usage gate and outstanding asks before
+    /// recovery can start a turn. The returned function starts the actor.
+    pub fn prepare_with_limits(
         agents: ResidentAgents,
         store: SessionStore,
         home: PathBuf,
@@ -503,7 +535,8 @@ impl SessionRuns {
         update: Update,
         limits: Arc<dyn crate::PlanLimits>,
         computer: String,
-    ) -> Self {
+        hold_old_line: Option<HoldOldLine>,
+    ) -> (Self, impl FnOnce(NoticeRequests)) {
         let (commands, requests) = mpsc::channel(32);
         // Turns agents begin on their own come here, as line requests.
         let (offers, mut offered) = mpsc::unbounded_channel::<crate::session::OwnTurn>();
@@ -595,6 +628,7 @@ impl SessionRuns {
         let service = Service {
             computer,
             limits,
+            hold_old_line,
             line_gate: line_gate.clone(),
             folders: folders.clone(),
             person: person.clone(),
@@ -614,8 +648,10 @@ impl SessionRuns {
             commands: commands.downgrade(),
             notices: line::notices(store.clone(), agents.feed().clone()),
         };
-        tokio::spawn(service.run(requests, update));
-        Self {
+        let start = move |asks| {
+            tokio::spawn(service.run(requests, update, asks));
+        };
+        let runs = Self {
             agents,
             stop_grace: STOP_GRACE,
             asks,
@@ -631,7 +667,8 @@ impl SessionRuns {
             line_gate,
             folders,
             person,
-        }
+        };
+        (runs, start)
     }
 
     /// The box's word on what a line may start by itself, attached once the box has its queues.
@@ -643,6 +680,12 @@ impl SessionRuns {
     /// worktree that was put away, and keeps it until it ends.
     pub fn use_folders(&self, folders: kuvo_store::folders::Folders) {
         let _ = self.folders.set(folders);
+    }
+
+    /// Who takes back what an agent changed outside its folder as its messages go, and puts it back
+    /// with them.
+    pub fn use_own_changes(&self, own: Arc<dyn crate::session_store::OwnChanges>) {
+        self.store.use_own_changes(own);
     }
 
     /// Whether the person is at one of their computers: said to an agent as a message comes to it
@@ -779,6 +822,16 @@ impl SessionRuns {
             cancel,
         )
         .await
+    }
+
+    /// Ask on the live turn so role rules, remembered answers and cancellation
+    /// work just as they do for the agent's own request.
+    pub async fn approve_resource(
+        &self, session: &str, caller: &str, action: &str, names: Vec<String>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> io::Result<bool> {
+        self.approve_action(session, caller, action.into(), names, None,
+            format!("tool-{}", uuid::Uuid::new_v4()), false, None, cancel).await
     }
 
     async fn approve_tool(
@@ -1251,7 +1304,7 @@ impl SessionRuns {
         loop {
             let Some(line) = self.store.line(session).await? else { return Ok(None) };
             let known = turn.as_ref().and_then(Option::as_deref);
-            if line.iter().any(|input| input.begins_unanswered() && known != Some(input.id.as_str())) {
+            if line.iter().any(|input| (input.begins_unanswered() || input.turned_away(None)) && known != Some(input.id.as_str())) {
                 // (Read again after: the turn could have ended, or the next begun, in between.)
                 let now = self.current_turn(session.to_owned()).await?;
                 if turn.as_ref() != Some(&now) {
@@ -1259,8 +1312,33 @@ impl SessionRuns {
                     continue;
                 }
             }
-            return Ok(Some(line.iter().map(|input| input.listed_in(session, known)).collect()));
+            let mut listed: Vec<_> = line.iter().map(|input| input.listed_in(session, known)).collect();
+            if listed.iter().any(|item| item["unconfirmed"] == true)
+                && let Some(left) = self.call(|reply| Command::Unsettled { session: session.to_owned(), reply }).await?
+            {
+                for item in listed.iter_mut().filter(|item| item["unconfirmed"] == true
+                    && !item["id"].as_str().is_some_and(|id| left.contains(id)))
+                {
+                    item["settling"] = true.into();
+                }
+            }
+            // (While that still holds, another would be turned away as well: it only stays.)
+            if listed.iter().any(|item| item["turnedAway"] == true)
+                && self.call(|reply| Command::TurnsAway { session: session.to_owned(), reply }).await?
+            {
+                for item in &mut listed {
+                    item.as_object_mut().and_then(|item| item.remove("turnedAway"));
+                }
+            }
+            return Ok(Some(listed));
         }
+    }
+
+    /// Whether an agent on `model` takes a message partway through its turn (`Agent::takes_steers`).
+    pub fn takes_steers(&self, model: &Value) -> bool {
+        model["providerID"].as_str().and_then(Provider::of_model)
+            .and_then(|provider| Some(self.agents.roster().find(&provider)?.agent.takes_steers()))
+            .unwrap_or(true)
     }
 
     /// Steer (it goes next, and now if nothing runs) or queue a waiting
@@ -1676,6 +1754,7 @@ impl SessionRuns {
 #[derive(Clone)]
 struct Service {
     computer: String,
+    hold_old_line: Option<HoldOldLine>,
     idle_close: Duration,
     limits: Arc<dyn crate::PlanLimits>,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
@@ -1713,6 +1792,7 @@ type KeptFiles = (String, FileOperation, io::Result<Value>, Reply<Value>);
 /// The actor's state: every conversation it knows of now, and the tasks it
 /// waits on.
 struct State {
+    requests: NoticeRequests,
     conversations: BTreeMap<String, Conversation>,
     /// Only conversations with open threads have deadlines; the first is the next wake.
     idle: BTreeSet<(Instant, String)>,
@@ -1769,15 +1849,16 @@ impl Service {
         })
     }
 
-    async fn run(self, commands: mpsc::Receiver<Command>, update: Update) {
+    async fn run(self, commands: mpsc::Receiver<Command>, update: Update, requests: NoticeRequests) {
         self.store.set_reads(Some(self.reads()));
         let store = self.store.clone();
-        self.run_until_closed(commands, update).await;
+        self.run_until_closed(commands, update, requests).await;
         store.set_reads(None);
     }
 
-    async fn run_until_closed(self, mut commands: mpsc::Receiver<Command>, update: Update) {
+    async fn run_until_closed(self, mut commands: mpsc::Receiver<Command>, update: Update, requests: NoticeRequests) {
         let mut state = State {
+            requests,
             conversations: BTreeMap::new(),
             idle: BTreeSet::new(),
             preparations: JoinSet::new(),
@@ -1805,10 +1886,11 @@ impl Service {
         // Repair transactions before any saved line can send its next message.
         if let Ok(headers) = self.store.headers().await {
             for header in headers {
-                let recovered = match self.store.recover_edit(header.id()).await {
+                let line = self.store.rewinding(header.id()).await;
+                let recovered = match self.store.recover_edit(&line).await {
                     Ok(()) => self
                         .store
-                        .recover_revert(header.id(), self.agents.roster())
+                        .recover_revert(&line, self.agents.roster())
                         .await
                         // (An agent record it can't read is refused, with its file named, by
                         // everything that would change the conversation: not hidden as gone.)
@@ -1905,11 +1987,11 @@ impl Service {
             command => command,
         };
         let Some((session, needs)) = command.conversation() else {
-            return self.run_command(state, command).await;
+            return Box::pin(self.run_command(state, command)).await;
         };
         let session = session.to_owned();
         if self.goes_now(state, &session, needs).await {
-            return self.run_command(state, command).await;
+            return Box::pin(self.run_command(state, command)).await;
         }
         match command {
             Command::Line(line::Request::Interrupt { session, resume: false, only, reply }) => {
@@ -1997,7 +2079,7 @@ impl Service {
             return false;
         };
         // (With what it passes on, as if from inside it.)
-        self.run_command(state, command).await;
+        Box::pin(self.run_command(state, command)).await;
         self.pass_on(state).await;
         if let Some(started) = state.parked.get_mut(session) {
             started.commands.extend(rest.commands);
@@ -2122,7 +2204,7 @@ impl Service {
     async fn run_command(&self, state: &mut State, command: Command) {
         debug_assert!(!state.running, "A command started inside another: pass it on (State::passed_on).");
         state.running = true;
-        self.execute(state, command).await;
+        Box::pin(self.execute(state, command)).await;
         state.running = false;
     }
 
@@ -2229,7 +2311,7 @@ impl Service {
                 if state.after_ends.contains_key(&session) {
                     self.follow_end(state, &session).await;
                 } else {
-                    self.advance(state, &session, None).await;
+                    Box::pin(self.advance(state, &session, None)).await;
                     if idle {
                         self.emit_idle(state, &session);
                     } else {
@@ -2609,7 +2691,7 @@ impl Service {
                     )
                 });
             }
-            Command::Line(request) => self.line_request(state, request).await,
+            Command::Line(request) => Box::pin(self.line_request(state, request)).await,
             Command::Steered(steered) => self.steered(state, *steered).await,
             Command::RetryAnswer { session, id, turn } => {
                 self.retry_answer(state, &session, &id, &turn).await;
@@ -2627,6 +2709,11 @@ impl Service {
                 self.step_boundary(state, &session, &turn).await
             }
             // (One whose end was since followed, or replaced by a later end's, is let go of.)
+            Command::AfterRestart { session } => {
+                if state.conversation(&session).recovery == line::Recovery::Question {
+                    Box::pin(self.after_restart(state, &session)).await;
+                }
+            }
             Command::AfterEnd { session, wait } => {
                 if state.after_ends.get(&session).is_some_and(|(_, pending)| *pending == wait) {
                     self.follow_end(state, &session).await;
@@ -2635,9 +2722,18 @@ impl Service {
             Command::CheckSteers { session } => self.check_steers(state, session).await,
             Command::Reconciled {
                 session,
-                retry,
-                remaining,
-            } => self.reconciled(state, &session, retry, remaining).await,
+                settled,
+            } => self.reconciled(state, &session, settled).await,
+            Command::TurnsAway { session, reply } => {
+                let service = self.clone();
+                tokio::spawn(async move {
+                    let _ = reply.send(service.turns_away(&session).await);
+                });
+            }
+            Command::Unsettled { session, reply } => {
+                let conversation = state.conversation(&session);
+                let _ = reply.send(Ok(conversation.checking.then(|| conversation.left_to_person.clone())));
+            }
         }
     }
 
@@ -2693,7 +2789,9 @@ impl Service {
             conversation.routine_stopped = false;
         }
         conversation.asked = None;
+        conversation.recovery = line::Recovery::None;
         conversation.switching = None;
+        conversation.goes_on = false;
         conversation.doing = Doing::Starting {
             stop: input.start_cancel.clone(),
             id: input.id.clone(),
@@ -2762,9 +2860,12 @@ impl Service {
             .turns
             .spawn(async move { (ended, turn.finished().await) });
         self.publish(state);
+        let goes_on = std::mem::take(&mut state.conversation(&session).goes_on);
         let _ = self.events.send(InboxEvent::Started {
             session: session.clone(),
             turn: id,
+            at: kuvo_store::now_ms(),
+            goes_on,
         });
         // (What was steered meanwhile waits for a busy conversation, before its steps.)
         Box::pin(self.handle(state, Command::Started { session })).await;
@@ -3027,7 +3128,7 @@ impl Service {
             if summarize && advance {
                 self.summarize_when_full(state, session).await;
             }
-            self.advance(state, session, Some(advance)).await;
+            Box::pin(self.advance(state, session, Some(advance))).await;
             self.emit_idle(state, session);
         }
     }
@@ -3255,6 +3356,21 @@ impl Service {
         })
     }
 
+    /// Whether no turn can begin in `session` now: its folder is gone (and no worktree
+    /// that it brings back), or its agent can't be used.
+    async fn turns_away(&self, session: &str) -> io::Result<bool> {
+        let header = self.store.read(session).await?.ok_or(ErrorKind::NotFound)?;
+        let folder = header.directory().map(PathBuf::from).ok_or(ErrorKind::NotFound)?;
+        let folders = self.folders.get().cloned();
+        let here = tokio::task::spawn_blocking(move || folder.is_dir() || folders.is_some_and(|folders| folders.could_come_back(&folder)));
+        // (A disk that doesn't answer isn't there.)
+        if !tokio::time::timeout(Duration::from_secs(5), here).await.is_ok_and(|here| here.unwrap_or(false)) {
+            return Ok(true);
+        }
+        let provider = header.shared_fields().get("model").and_then(|model| model["providerID"].as_str()).unwrap_or_default();
+        Ok(self.unusable(provider).await.is_some())
+    }
+
     /// Why no turn can run on `provider` now, if none can: its kind, and in words.
     async fn unusable(&self, provider: &str) -> Option<(&'static str, String)> {
         if Provider::retired(provider) {
@@ -3292,6 +3408,9 @@ impl Service {
             kind if matches!(kind, TurnKind::AgentStarted)
                 || matches!(kind, TurnKind::Prompt(prompt) if !prompt.synthetic) =>
             {
+                if let Err(error) = self.store.keep_memory(session, vec![input.id.clone()]).await {
+                    eprintln!("Kuvo could not note a bot's memory: {error}");
+                }
                 match self
                     .store
                     .snapshot_start(session, &input.id, &directory)
@@ -3329,6 +3448,7 @@ impl Service {
         let agent = if input.plan { "plan" } else { "build" };
         // (A retry an earlier resident left: its turn is under way in the conversation.)
         let retry = input.is_retry();
+        self.store.own_settled(session).await;
         let header = self.store.read(session).await?.ok_or(ErrorKind::NotFound)?;
         let directory = header
             .directory()
@@ -3570,9 +3690,13 @@ impl Service {
         };
         if immediate_start {
             let wanted = id.clone();
+            let starts = crate::inbox::Start { agent: attempt.input.model.provider.clone(), ..Default::default() };
+            let stopped = attempt.input.start_cancel.clone();
             let marked = self.store.edit_line(session, move |line| {
                 if let Some(waiting) = line.find_mut(&wanted) {
                     waiting.start_state = Some(crate::inbox::StartState::Handing);
+                    // (Stopped by now, no restart begins it again.)
+                    waiting.starts = (!stopped.is_cancelled()).then_some(starts);
                     (true, true)
                 } else {
                     (false, false)

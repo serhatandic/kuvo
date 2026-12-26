@@ -68,7 +68,7 @@ fn version(response: Response) -> Result<Response, Error> {
 }
 
 /// Move an old saved default relay in this Mac's link settings to the current default.
-fn migrate_saved_relay(files: &Files) -> Result<(), Error> {
+pub(crate) fn migrate_saved_relay(files: &Files) -> Result<(), Error> {
     let Some(mut config) = files.read::<serde_json::Value>("run/mac-link.json")? else {
         return Ok(());
     };
@@ -106,6 +106,24 @@ pub(crate) async fn read(
     relay: Option<String>,
 ) -> Result<Option<Overlay>, Error> {
     migrate_saved_relay(files)?;
+    identity(files, name, relay, "/link/identity").await
+}
+
+/// Ask the local Helper for the identity, without changing what's on disk.
+pub(crate) async fn inspect(
+    files: &Files,
+    name: &str,
+    relay: Option<String>,
+) -> Result<Option<Overlay>, Error> {
+    identity(files, name, relay, "/link/inspect").await
+}
+
+async fn identity(
+    files: &Files,
+    name: &str,
+    relay: Option<String>,
+    route: &str,
+) -> Result<Option<Overlay>, Error> {
     let Some(host) = Session::connect(files).await? else {
         return Ok(None);
     };
@@ -115,12 +133,12 @@ pub(crate) async fn read(
         .is_none_or(|configuration| configuration.phones);
     let configured = config.as_ref().filter(|configuration| !configuration.own);
     let relay = configured
-        .map(|configuration| configuration.relay.clone())
+        .map(|configuration| crate::migrate_relay(&configuration.relay).to_owned())
         .or(relay);
     let name = configured
         .and_then(|configuration| configuration.name.clone())
         .unwrap_or_else(|| name.into());
-    let keys: Keys = host.ask("/link/identity", json!({})).await?;
+    let keys: Keys = host.ask(route, json!({})).await?;
     Ok(Some(Overlay {
         keys,
         relay,

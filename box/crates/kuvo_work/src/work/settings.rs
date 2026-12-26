@@ -190,8 +190,14 @@ impl WorkSettings {
         Ok(shown)
     }
 
-    /// `PATCH kuvo/work/settings`: both checked before either is kept.
+    /// `PATCH kuvo/work/settings`.
     pub fn change(&self, given: &Value) -> Result<Value, (u16, String)> {
+        self.keep(given)?;
+        self.shown()
+    }
+
+    /// All of `given` is checked before any is kept. (What's shown asks disks, which may not answer.)
+    pub fn keep(&self, given: &Value) -> Result<(), (u16, String)> {
         let given = given.as_object().cloned().unwrap_or_default();
         let battery = self.keeps_mac_awake && given.contains_key("awakeOnBattery");
         let awake = self.keeps_mac_awake && given.contains_key("keepsAwake");
@@ -232,11 +238,10 @@ impl WorkSettings {
             change.insert("projectsFolder".into(), folder);
         }
         match given.get("was") {
-            None => self.write(change, None)?,
-            Some(Value::Object(was)) => self.write(change, Some(was))?,
-            Some(_) => return Err((400, "Send was as the fields you read.".into())),
+            None => self.write(change, None),
+            Some(Value::Object(was)) => self.write(change, Some(was)),
+            Some(_) => Err((400, "Send was as the fields you read.".into())),
         }
-        self.shown()
     }
 
     /// Whether the Mac is held awake for agents' work now, by whichever process holds it.
@@ -267,7 +272,7 @@ impl WorkSettings {
         Some(tokio::spawn(async move {
             let mut held: Option<tokio::process::Child> = None;
             let mut noted = String::new();
-            let mut chosen = settings_store::changes(&[WORK]);
+            let mut chosen = settings_store::changes(&settings.home, &[WORK]);
             loop {
                 if let Some(child) = held.as_mut()
                     && child.try_wait().ok().flatten().is_some()

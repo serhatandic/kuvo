@@ -13,6 +13,7 @@ use super::{
     projects::WORKTREE_RECORDS,
     safe::{self, Intent},
 };
+use futures_util::{StreamExt as _, stream};
 use http::StatusCode;
 use kuvo_engine::{Engine, WorktreeConversation};
 use kuvo_os::timer_fires::{self, Timer};
@@ -26,6 +27,9 @@ use std::{
     time::Duration,
 };
 use tokio::time::Instant;
+
+/// How many worktrees are looked at together: git reads every file of one nobody looked at yet.
+pub(crate) const AT_ONCE: usize = 8;
 
 #[derive(Clone, PartialEq, Deserialize, Serialize)]
 struct Tree {
@@ -278,19 +282,7 @@ fn read(home: &Path) -> Result<Records, Refusal> {
 }
 
 async fn change(home: &Path, f: impl FnOnce(&mut Records) + Send) -> Result<(), Refusal> {
-    let lock = home.join("box/worktrees.json.lock");
-    let _lock = tokio::task::spawn_blocking(move || {
-        kuvo_store::locks::StaleLock::acquire(
-            &lock,
-            Duration::from_secs(10),
-            Duration::from_secs(3),
-            kuvo_store::locks::OnBusy::Refuse,
-        )
-    })
-    .await
-    .map_err(storage)?
-    .map_err(storage)?
-    .ok_or_else(|| storage("Could not lock worktree records"))?;
+    let _lock = kuvo_store::locks::worktree_records(home).await.map_err(storage)?;
     let mut records = read(home)?;
     f(&mut records);
     let unread = std::mem::take(&mut records.unread);
@@ -679,18 +671,20 @@ impl Owner {
                 .await
                 .map_err(|error| inventory_unknown(&records.worktrees[0], error))?
         };
-        let mut worktrees = Vec::new();
-        for tree in records.worktrees {
+        let rows = &rows;
+        // (Measured one after another: each reads a whole folder, and has a minute for it.)
+        let at_once = if sized { 1 } else { AT_ONCE };
+        let worktrees: Vec<Value> = stream::iter(records.worktrees).map(|tree| async move {
             if raw {
-                worktrees.push(tree.as_told());
-                continue;
+                return tree.as_told();
             }
-            let mut view = tree.view(&rows);
+            let mut view = tree.view(rows);
             if tree.root.exists() {
-                if let Some(value) = dirty(&tree).await {
+                let (dirty, ahead) = tokio::join!(dirty(&tree), ahead(&tree));
+                if let Some(value) = dirty {
                     view["uncommitted"] = json!(value);
                 }
-                if let Some(value) = ahead(&tree).await {
+                if let Some(value) = ahead {
                     view["ahead"] = json!(value);
                 }
                 if sized && let Ok(Ok(sizes)) = tokio::time::timeout(
@@ -703,12 +697,9 @@ impl Owner {
                     view["size"] = json!(size);
                 }
             }
-            worktrees.push(view);
-        }
-        let mut restorable = Vec::new();
-        for saved in &records.restorable {
-            restorable.push(listed_saved(saved).await);
-        }
+            view
+        }).buffered(at_once).collect().await;
+        let restorable: Vec<Value> = stream::iter(&records.restorable).map(listed_saved).buffered(AT_ONCE).collect().await;
         Ok(json!({"worktrees":worktrees,"restorable":restorable}))
     }
 
@@ -1319,6 +1310,22 @@ mod sweep_tests {
                     .collect())
             })
         }
+    }
+
+    /// What a killed box left locked is changed at once; what another change holds is refused, not
+    /// changed beside it.
+    #[tokio::test]
+    async fn worktree_records_a_killed_box_left_locked_are_changed() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("box/worktrees.json.lock")).unwrap();
+        std::fs::write(home.path().join("box/.worktrees-edit.lock"), "").unwrap();
+        let note = |name: &'static str| change(home.path(), move |records| drop(records.removed.insert(name.into(), json!("/project"))));
+        assert!(note("/one").await.is_ok());
+        let held = kuvo_store::locks::worktree_records(home.path()).await.unwrap();
+        assert!(note("/two").await.is_err());
+        drop(held);
+        let Ok(records) = read(home.path()) else { panic!("records read") };
+        assert_eq!(records.removed.keys().collect::<Vec<_>>(), ["/one"]);
     }
 
     /// With thousands of conversations and worktrees, comparing each with each took a sweep

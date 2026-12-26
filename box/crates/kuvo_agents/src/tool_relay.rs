@@ -1,4 +1,4 @@
-//! The tools relay: Kuvo Code's tools for an agent that runs in the box's
+//! The tools relay: Kuvo's tools for an agent that runs in the box's
 //! sandbox, on 127.0.0.1 over MCP's HTTP, each conversation by a key of its
 //! own. On a computer the tools are a program run here, outside the sandbox,
 //! one per conversation; on the Mac they're the app's server. Each call is
@@ -64,7 +64,7 @@ use tokio::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// Kuvo Code's tools for a conversation: a program run here, outside the
+/// Kuvo's tools for a conversation: a program run here, outside the
 /// sandbox, one per conversation, which all of its agent's connections
 /// share. `key` names how it's set up: a change starts it again.
 #[derive(Clone, Debug)]
@@ -120,7 +120,7 @@ const ENGINE_SESSION: &str = "@engine";
 /// say. The key stays while any holds it.
 pub type Holder = u64;
 
-/// Kuvo Code's tools as an agent in the sandbox reaches them.
+/// Kuvo's tools as an agent in the sandbox reaches them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelayedTools {
     pub url: String,
@@ -140,7 +140,7 @@ pub struct EngineOffer {
     pub routes: String,
 }
 
-/// Kuvo Code's tools as an agent is given them.
+/// Kuvo's tools as an agent is given them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AgentTools {
     /// Over MCP's HTTP, with these headers.
@@ -288,6 +288,7 @@ impl ToolChanges {
 #[derive(Default)]
 struct State {
     keys: HashMap<String, String>,
+    keys_unsaved: bool,
     sessions: HashMap<String, String>,
     holders: HashMap<String, HashSet<Holder>>,
     programs: HashMap<String, Arc<Program>>,
@@ -298,6 +299,8 @@ struct State {
     forwarder: Option<PathBuf>,
     native: Option<Arc<dyn NativeTools>>,
     native_calls: HashMap<(String, String, String), CancellationToken>,
+    /// Where each conversation's agent is asked about a step before it's taken (`weigh`).
+    weighs: HashMap<String, (mpsc::Sender<Weigh>, crate::codex::Answering)>,
     integrations: integrations::IntegrationSessions,
 }
 
@@ -309,7 +312,17 @@ struct Record {
     keys: BTreeMap<String, String>,
 }
 
-const TOOLS: &str = "Kuvo Code's tools";
+/// A step an agent's program asks about before it's taken (`own_tools::WEIGH`): what it gave, and
+/// where it's told no (why) or nothing. Dropped by a box that's going: the next one is asked.
+pub(crate) struct Weigh {
+    pub params: Value,
+    pub answer: oneshot::Sender<Option<String>>,
+}
+
+/// How long a step waits for its conversation, which a box that just started takes up.
+const WEIGH_WAIT: Duration = Duration::from_secs(60);
+
+const TOOLS: &str = "Kuvo's tools";
 const BODY_LIMIT: usize = 32 << 20;
 
 type Body = BoxBody<Bytes, io::Error>;
@@ -321,7 +334,7 @@ impl ToolRelay {
         Self::with_host(record, source, Arc::new(servers::NoHost))
     }
 
-    /// A relay for Kuvo Code's tools and the computer's servers, which
+    /// A relay for Kuvo's tools and the computer's servers, which
     /// `host` reads, renews and runs.
     pub fn with_host(
         record: Option<PathBuf>,
@@ -515,7 +528,7 @@ impl ToolRelay {
         Some(EngineOffer { withheld, routes: native.routes(bot) })
     }
 
-    /// Kuvo Code's tools as `session`'s agent is given them, held by
+    /// Kuvo's tools as `session`'s agent is given them, held by
     /// `holder`: through the relay for one in the sandbox (`fenced`), and by
     /// the forwarder where the box keeps agents through its updates; as
     /// they are otherwise. None until the box knows where they are.
@@ -578,7 +591,7 @@ impl ToolRelay {
         }))
     }
 
-    /// Kuvo Code's tools for a conversation straight from the relay, over HTTP (an agent with
+    /// Kuvo's tools for a conversation straight from the relay, over HTTP (an agent with
     /// one process for every conversation, where a program per conversation would be many).
     pub async fn http_tools(
         &self,
@@ -604,23 +617,44 @@ impl ToolRelay {
         }))
     }
 
+    /// Keep the address a running agent already has. Its forwarder can
+    /// connect while the keeper decides, without starting a server, reading
+    /// a call or publishing new keys. Dropping the listener rejects the
+    /// connections exactly as during a resident restart.
+    pub async fn reserve(record: &std::path::Path) -> io::Result<Option<TcpListener>> {
+        let Some(port) = files::read_json::<Record>(record)?.and_then(|kept| kept.port) else {
+            return Ok(None);
+        };
+        match TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => Ok(Some(listener)),
+            // Try again when opening the relay, with its usual fallback.
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The relay's port, listening from then on: the one it had before when
     /// that's free, with the keys it gave then.
     pub async fn port(&self) -> io::Result<u16> {
+        self.listen(None).await
+    }
+
+    pub async fn listen(&self, reserved: Option<TcpListener>) -> io::Result<u16> {
         let (port, _) = self
             .0
             .listening
             .get_or_try_init(|| async {
                 let kept = self.read_record()?;
-                let listener = match kept.port {
-                    Some(port) => match TcpListener::bind(("127.0.0.1", port)).await {
+                let listener = match (reserved, kept.port) {
+                    (Some(listener), Some(port)) if listener.local_addr()?.port() == port => listener,
+                    (_, Some(port)) => match TcpListener::bind(("127.0.0.1", port)).await {
                         Ok(listener) => listener,
                         Err(_) => {
                             eprintln!("The tools relay's port {port} is taken: it listens on another.");
                             TcpListener::bind(("127.0.0.1", 0)).await?
                         }
                     },
-                    None => TcpListener::bind(("127.0.0.1", 0)).await?,
+                    (_, None) => TcpListener::bind(("127.0.0.1", 0)).await?,
                 };
                 let port = listener.local_addr()?.port();
                 {
@@ -632,7 +666,7 @@ impl ToolRelay {
                     state.sessions = state.keys.iter().map(|(session, key)| (key.clone(), session.clone())).collect();
                     // An unchanged address and its keys are already durable.
                     if kept.port != Some(port) {
-                        self.keep(port, &state)?;
+                        self.keep(port, &mut state)?;
                     }
                 }
                 let relay = Arc::downgrade(&self.0);
@@ -653,7 +687,7 @@ impl ToolRelay {
         } else {
             let key = fresh(24);
             state.keys.insert(session.to_owned(), key.clone());
-            if let Err(error) = self.keep(port, &state) {
+            if let Err(error) = self.keep(port, &mut state) {
                 state.keys.remove(session);
                 return Err(error);
             }
@@ -664,7 +698,7 @@ impl ToolRelay {
         Ok(key)
     }
 
-    /// Kuvo Code's tools as an agent in the sandbox reaches them for
+    /// Kuvo's tools as an agent in the sandbox reaches them for
     /// `session`, held by `holder` until it drops them; none until the box
     /// knows where they are.
     pub async fn relayed_tools(
@@ -693,6 +727,7 @@ impl ToolRelay {
     pub fn keep_keys(&self, sessions: &BTreeSet<String>) -> io::Result<()> {
         let mut state = self.state();
         let State { keys, sessions: by_key, holders, .. } = &mut *state;
+        let before = keys.len();
         keys.retain(|session, key| {
             let kept = sessions.contains(session) || holders.contains_key(session);
             if !kept {
@@ -700,8 +735,11 @@ impl ToolRelay {
             }
             kept
         });
-        if let Some((port, _)) = self.0.listening.get() {
-            self.keep(*port, &state)?;
+        // Retaining keys can only remove entries. Never skip an earlier failed save.
+        if (keys.len() != before || state.keys_unsaved)
+            && let Some((port, _)) = self.0.listening.get()
+        {
+            self.keep(*port, &mut state)?;
         }
         Ok(())
     }
@@ -725,7 +763,7 @@ impl ToolRelay {
             state.integrations.forget(session);
             let mut stopping = state.servers.forget(session);
             stopping.extend(state.programs.remove(session));
-            self.keep_changed(&state);
+            self.keep_changed(&mut state);
             stopping
         };
         stopping.iter().for_each(|program| program.stop());
@@ -779,13 +817,16 @@ impl ToolRelay {
     }
 
     /// Call with the state locked, so an older snapshot can never replace a newer one.
-    fn keep(&self, port: u16, state: &State) -> io::Result<()> {
+    fn keep(&self, port: u16, state: &mut State) -> io::Result<()> {
         let Some(path) = &self.0.record else { return Ok(()); };
+        state.keys_unsaved = true;
         let record = Record { port: Some(port), keys: state.keys.clone().into_iter().collect() };
-        files::write_secret(path, &serde_json::to_vec(&record)?)
+        files::write_secret(path, &serde_json::to_vec(&record)?)?;
+        state.keys_unsaved = false;
+        Ok(())
     }
 
-    fn keep_changed(&self, state: &State) {
+    fn keep_changed(&self, state: &mut State) {
         if let Some((port, _)) = self.0.listening.get()
             && let Err(error) = self.keep(*port, state)
         {
@@ -851,6 +892,39 @@ async fn sweep(relay: Weak<Inner>, stop: CancellationToken) {
 }
 
 impl ToolRelay {
+    /// `session`'s steps are asked about at `asked` from now on.
+    pub(crate) fn weighs(&self, session: &str, asked: mpsc::Sender<Weigh>, answering: crate::codex::Answering) {
+        let mut state = self.state();
+        state.weighs.retain(|_, (asked, _)| !asked.is_closed());
+        state.weighs.insert(session.to_owned(), (asked, answering));
+    }
+
+    /// What `session`'s agent does with a step: a hook's answer, in the words of its program.
+    async fn weigh(&self, session: &str, id: &Value, params: Value) -> Value {
+        let until = Instant::now() + WEIGH_WAIT;
+        let asked = loop {
+            if let Some(asked) = self.state().weighs.get(session).filter(|(asked, _)| !asked.is_closed()) {
+                break Some(asked.clone());
+            }
+            if Instant::now() >= until { break None; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let answer = async {
+            let (asked, answering) = asked?;
+            if answering.lets_go(&params).await {
+                return Some(None);
+            }
+            let (answer, said) = oneshot::channel();
+            asked.send(Weigh { params, answer }).await.ok()?;
+            said.await.ok()
+        };
+        match answer.await {
+            Some(why) => json!({"jsonrpc":"2.0","id":id,"result":{"content":[{"type":"text","text":crate::hooks::weighed(why.as_deref()).to_string()}]}}),
+            // (The forwarder asks again: the box is going, or its conversation was let go.)
+            None => json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Kuvo couldn't check this step against your settings.","data":{"kuvoRelayRestart":true}}}),
+        }
+    }
+
     async fn answer(&self, request: Request<Incoming>) -> Response<Body> {
         let key = request
             .headers()
@@ -875,7 +949,7 @@ impl ToolRelay {
                 None => {
                     return text(
                         StatusCode::SERVICE_UNAVAILABLE,
-                        "Kuvo Code's tools aren't here now.",
+                        "Kuvo's tools aren't here now.",
                     );
                 }
             },
@@ -907,7 +981,7 @@ impl ToolRelay {
                 let starting = !*self.0.started.borrow();
                 let wait = if starting && discovers(body.as_ref()) { DISCOVERY_WAIT } else { STARTING_WAIT };
                 if !self.until_started(wait).await {
-                    return text(StatusCode::SERVICE_UNAVAILABLE, "Kuvo Code's tools aren't ready yet.");
+                    return text(StatusCode::SERVICE_UNAVAILABLE, "Kuvo's tools aren't ready yet.");
                 }
                 self.answer_native(parts, body, &session, forwarded).await
             }
@@ -924,7 +998,7 @@ impl ToolRelay {
         let Some(native) = self.native() else {
             return text(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "Kuvo Code's tools aren't here now.",
+                "Kuvo's tools aren't here now.",
             );
         };
         let body = match body.map(|bytes| serde_json::from_slice::<Value>(&bytes)) {
@@ -977,7 +1051,11 @@ impl ToolRelay {
                     let tool = (message["method"] == "tools/call").then(|| {
                         kuvo_store::own_tools::runs(&message["params"]).unwrap_or_default().to_owned()
                     });
+                    let weighs = tool.is_some() && message["params"]["name"] == kuvo_store::own_tools::WEIGH;
                     let dispatch = async {
+                        if weighs {
+                            return relay.weigh(session, &id, message["params"].clone()).await;
+                        }
                         // A fresh integration catalog is independent of the
                         // native tool server's own definitions.
                         let integrated = relay.integration_request(session, caller.as_deref(), &message).await;
@@ -1011,10 +1089,10 @@ impl ToolRelay {
                             let _ = tokio::time::timeout(Duration::from_secs(5), &mut answer).await;
                             None
                         },
-                        () = tokio::time::sleep(NATIVE_TIMEOUT) => {
+                        () = tokio::time::sleep(NATIVE_TIMEOUT), if !weighs => {
                             cancel.cancel();
                             let _ = tokio::time::timeout(Duration::from_secs(5), &mut answer).await;
-                            Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Kuvo Code's tool timed out."}}))
+                            Some(json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Kuvo's tool timed out."}}))
                         },
                     }
                 }
@@ -1082,8 +1160,8 @@ impl ToolRelay {
                             program
                         }
                         Err(error) => {
-                            eprintln!("Kuvo Code's tools couldn't start: {error}");
-                            return text(StatusCode::BAD_GATEWAY, "Kuvo Code's tools didn't start.");
+                            eprintln!("Kuvo's tools couldn't start: {error}");
+                            return text(StatusCode::BAD_GATEWAY, "Kuvo's tools didn't start.");
                         }
                     }
                 }
@@ -1159,7 +1237,7 @@ impl Drop for NativeCall {
     }
 }
 
-/// What a request is for: one of the computer's servers, or Kuvo Code's tools.
+/// What a request is for: one of the computer's servers, or Kuvo's tools.
 enum Target {
     Server(String),
     Native,
@@ -1220,7 +1298,7 @@ fn own_session(body: Value, session: &str, forwarded: bool) -> Value {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b) || b == b'-')
         });
-        let operation = operation.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned);
+        let operation = operation.map_or_else(kuvo_store::age::operation, str::to_owned);
         if session != ENGINE_SESSION {
             meta["ai.opencode/sessionID"] = json!(session);
         }
@@ -1394,7 +1472,7 @@ impl Program {
         if message["method"].is_string() {
             if !message["id"].is_null() {
                 self.write(&json!({"jsonrpc":"2.0","id":message["id"],
-                    "error":{"code":-32601,"message":"Kuvo Code doesn't pass this on to the agent."}}));
+                    "error":{"code":-32601,"message":"Kuvo doesn't pass this on to the agent."}}));
             }
             return;
         }

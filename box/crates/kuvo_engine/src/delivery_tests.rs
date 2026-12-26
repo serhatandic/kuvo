@@ -1407,3 +1407,67 @@ async fn messages_kept_for_a_computer_are_counted_until_they_are_with_it() {
     }
     panic!("they went, and are still counted: {:?}", engine.waiting_messages().await);
 }
+
+/// A computer that can't bring a message's files gets them in the message, up to what it takes;
+/// more is refused before anything goes, and says what helps.
+#[tokio::test]
+async fn an_earlier_kuvo_gets_small_files_in_the_message_and_big_ones_say_it_needs_an_update() {
+    let other = Answering::new(&[Answers::Takes]);
+    let (home, dispatcher) = held_for(other.clone());
+    let path = format!("kuvo/sessions/{SESSION}/delivery?computer={}", other_key());
+    let send = async |id: &str, size: usize| {
+        let file = home.path().join("notes.txt");
+        std::fs::write(&file, vec![b'a'; size]).unwrap();
+        let uri = url::Url::from_file_path(&file).unwrap().to_string();
+        request(&dispatcher, Method::POST, &path, json!({ "id": id, "text": "Read this", "message": { "files": [{ "uri": uri, "name": "notes.txt" }] } })).await
+    };
+    let (status, refused) = send("msg_big", 6 * 1024 * 1024).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(refused["message"].as_str().unwrap().starts_with("mini-local needs a newer Kuvo"), "{refused}");
+    let (status, saved) = send("msg_small", 1024).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{saved}");
+    until_asked(&other, 1).await;
+    assert_eq!(other.asked(), ["msg_small"]);
+    assert!(!home.path().join("run/owned-data/outgoing").exists(), "nothing is kept for it to bring");
+}
+
+#[tokio::test]
+async fn files_saved_for_a_computer_that_turns_out_to_be_on_an_earlier_kuvo_go_in_the_message() {
+    let features = |features: &[&str]| {
+        let mut other = Answering::new(&[Answers::Takes]);
+        Arc::get_mut(&mut other).unwrap().features = features.iter().map(|feature| (*feature).to_owned()).collect();
+        other
+    };
+    let quiet = features(&[]);
+    let (home, dispatcher) = held_for(quiet.clone());
+    let path = format!("kuvo/sessions/{SESSION}/delivery?computer={}", other_key());
+    let outgoing = home.path().join("run/owned-data/outgoing");
+    let left = || std::fs::read_dir(&outgoing).map_or(0, Iterator::count);
+    let file = |name: &str, size: usize| {
+        let file = home.path().join(name);
+        std::fs::write(&file, vec![b'a'; size]).unwrap();
+        json!({ "uri": url::Url::from_file_path(&file).unwrap().to_string(), "name": name })
+    };
+    let send = |id: &str, files: Vec<Value>| request(&dispatcher, Method::POST, &path, json!({ "id": id, "text": "Read this", "message": { "files": files } }));
+    // One that's refused leaves nothing, also of the files before the one it's refused for.
+    let (status, refused) = send("msg_over", vec![file("small.txt", 1024), file("over.txt", 50 * 1024 * 1024 + 1)]).await;
+    assert_eq!((status, left()), (StatusCode::BAD_REQUEST, 0), "{refused}");
+    for (id, size) in [("msg_small", 1024), ("msg_big", 6 * 1024 * 1024)] {
+        let (status, saved) = send(id, vec![file("notes.txt", size)]).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{saved}");
+    }
+    assert_eq!((left(), quiet.asked().len()), (2, 0));
+    drop(dispatcher);
+
+    let earlier = features(&[crate::OWNER_REQUESTS]);
+    let dispatcher = box_at(home.path(), earlier.clone());
+    until_asked(&earlier, 1).await;
+    assert_eq!(earlier.asked(), ["msg_small"]);
+    let line = loop {
+        let (_, shown) = request(&dispatcher, Method::GET, &path, json!(null)).await;
+        if let [only] = shown["items"].as_array().unwrap().as_slice() { break only["deliveryLine"].clone(); }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+    assert_eq!(line, "Not sent yet · mini-local needs a newer Kuvo for files over 5 MB");
+    assert_eq!(left(), 1, "the big one's file waits with it");
+}

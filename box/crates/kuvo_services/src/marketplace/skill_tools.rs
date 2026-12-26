@@ -159,8 +159,17 @@ fn word<'a>(args: &'a serde_json::Map<String, Value>, field: &str) -> Option<&'a
 
 impl MarketplaceService {
     /// `skill_add`: what `from` leads to, on a card.
-    pub async fn add_skills(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
+    pub async fn add_skills(&self, args: &serde_json::Map<String, Value>, access: crate::tool_access::ToolAccess) -> Result<Came, String> {
+        crate::skills::look::SOURCE.scope(access, self.from_source(args)).await
+    }
+
+    async fn from_source(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
         let from = word(args, "from").filter(|from| from.len() <= TEXT).ok_or("Give from: a link, a repository like owner/name, a folder on this computer, or the name of one of Kuvo's own skills.")?;
+        // A pasted file or tree URL can become a repository lookup.
+        // Weigh the exact address first, before that conversion.
+        if let Ok(url) = url::Url::parse(from) && matches!(url.scheme(), "http" | "https") {
+            crate::skills::look::check_link(url.as_str()).await.map_err(|why| why.message)?;
+        }
         let chosen: Vec<&str> = args.get("skills").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).collect();
         self.refresh_installations().await.map_err(message)?;
         let why = word(args, "why").map(str::to_owned);
@@ -236,7 +245,11 @@ impl MarketplaceService {
     }
 
     /// `skill_change`: what gives agents more is asked on a card, and the rest is done at once.
-    pub async fn change_skill(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
+    pub async fn change_skill(&self, args: &serde_json::Map<String, Value>, access: crate::tool_access::ToolAccess) -> Result<Came, String> {
+        crate::skills::look::SOURCE.scope(access, self.change_skill_from_source(args)).await
+    }
+
+    async fn change_skill_from_source(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
         let named = word(args, "skill").ok_or("Give skill: its name, as skill_read lists it.")?;
         self.refresh_installations().await.map_err(message)?;
         let act = word(args, "do").unwrap_or_default();
@@ -331,6 +344,32 @@ impl MarketplaceService {
     /// Takes back what `change_skill` did at once.
     pub async fn undo_skill_change(&self, payload: &Value) -> Result<(), String> {
         self.undo_act(&Act::of(payload).unwrap_or_else(|| Err("There's nothing to undo.".into()))?).await.map(|_| ()).map_err(message)
+    }
+
+    /// `ProposalKind::with_message`. A deleted skill that's restored is left with its revision, so
+    /// it's deleted again only as it was.
+    pub(super) async fn act_with_message(&self, act: &Act, back: bool, left: Option<&Value>) -> Result<Option<Value>, (u16, Value)> {
+        let unread = |why: String| no(409, &why);
+        match act {
+            Act::TurnOff { skill } if self.skill_is_on(skill).map_err(unread)? == back => Ok(None),
+            Act::TurnOff { skill } => match self.skill_enabled(skill, back).await {
+                (200, _) => Ok(Some(Value::Null)),
+                failed => Err(failed),
+            },
+            Act::Delete { skill } if self.skill_is_there(skill).map_err(unread)? == back => Ok(None),
+            Act::Delete { skill } if back => {
+                self.bring_back(skill).await?;
+                Ok(Some(self.skill_get(skill).await.1["revision"].clone()))
+            }
+            Act::Delete { skill } => {
+                let now = self.skill_get(skill).await.1;
+                if left.is_none_or(|left| left.is_null() || now["revision"] != *left) {
+                    return Err(no(409, "It's been changed since, so it stays."));
+                }
+                self.delete_now(skill).await.map(|()| Some(Value::Null))
+            }
+            _ => Err(no(409, "This can't be undone any more.")),
+        }
     }
 
     pub(super) async fn undo_act(&self, act: &Act) -> Result<Done, (u16, Value)> {

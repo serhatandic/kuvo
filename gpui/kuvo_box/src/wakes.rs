@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     BoxClient, Follow,
     error::Result,
-    follow::{Followed, follow_lines},
+    follow::{Followed, follow_lines_saying_unready},
     paths,
     section_lines::{self, SectionLine},
     transport::Request,
@@ -80,7 +80,8 @@ impl BoxClient {
         session: &str,
     ) -> Follow<Followed<Schedule>> {
         let path = route(session);
-        follow_lines(self, format!("{path}/events"))
+        // (Also where its box can't read them yet: they aren't none.)
+        follow_lines_saying_unready(self, format!("{path}/events"))
     }
 
     pub fn cancel_wake(&self, session: &str, cancel: &Cancel) -> Result<()> {

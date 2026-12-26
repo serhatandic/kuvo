@@ -497,6 +497,11 @@ impl Handle {
         {
             return CustodyStatus::Refused;
         }
+        // (Its files are brought from here: it's woken for them, and takes the message itself.)
+        if request.names_files() {
+            self.wake_rental_after_refusal(peer).await;
+            return CustodyStatus::Refused;
+        }
         match self.custody.as_ref() {
             Some(custody) => {
                 let status = custody.hold(peer, request).await;
@@ -1119,14 +1124,26 @@ impl Handle {
                 return Ok(());
             }
         };
-        let packet = ReplyPacket {
-            nonce,
-            to: incoming.peer,
-            setup: incoming.request.setup.clone(),
-            operation: incoming.request.operation.clone(),
-            reply,
+        let view = self.reader.view();
+        let answered = crate::Answered {
+            status: reply.status,
+            value: reply.body,
+            changes: !matches!(incoming.request.action, Action::Outcome { .. }),
+            here: &view.roster.name,
         };
-        send(relay, host, "ownerReply", &packet, self.reader.now()).await
+        let mails = crate::answer_mails(answered, self.reader.now(), |status, body| {
+            json!({"ownerReply": ReplyPacket {
+                nonce: nonce.clone(),
+                to: incoming.peer,
+                setup: incoming.request.setup.clone(),
+                operation: incoming.request.operation.clone(),
+                reply: Reply { status, body },
+            }})
+        });
+        for mail in mails {
+            relay.sender.mail(host.clone(), mail).await?;
+        }
+        Ok(())
     }
 
     fn address(
@@ -1275,6 +1292,14 @@ fn resolved_replacements(view: &View, setup: &SetupState) -> BTreeMap<ComputerKe
 }
 
 impl Request {
+    /// Whether its message has files that this computer keeps for the other to bring.
+    fn names_files(&self) -> bool {
+        matches!(&self.action, Action::Deliver { message } if message
+            .pointer("/draft/message/files")
+            .and_then(Value::as_array)
+            .is_some_and(|files| files.iter().any(|file| file["kept"].is_object())))
+    }
+
     pub fn validate(&self) -> Result<(), Error> {
         let valid = self
             .setup
@@ -1355,20 +1380,6 @@ async fn next(events: &mut broadcast::Receiver<Arc<RelayEvent>>) -> Result<Arc<R
             Err(broadcast::error::RecvError::Closed) => return Err(Error::Offline),
         }
     }
-}
-
-async fn send(
-    relay: &RelayHandle,
-    host: kuvo_wire::keys::Host,
-    field: &str,
-    packet: &impl Serialize,
-    at: i64,
-) -> Result<(), Error> {
-    let mails = work_queue_mails(json!({(field): packet}), at).ok_or(Error::TooLarge)?;
-    for mail in mails {
-        relay.sender.mail(host.clone(), mail).await?;
-    }
-    Ok(())
 }
 
 fn decode<T: serde::de::DeserializeOwned>(envelope: &Envelope, field: &str) -> Option<T> {

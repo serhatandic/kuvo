@@ -1,6 +1,6 @@
 // Spikes, by the lead's rules of 11-28:
 // - Only real checkouts count (one created at Creem), never sign-ins.
-// - Many accounts checking out from one IP in a day flag that IP and those accounts: their holds
+// - Many accounts checking out from one network in a day flag that network and those accounts: their holds
 //   are refused for a day. Nobody else is affected.
 // - A rush overall (new accounts checking out, or checkouts an hour) only alerts the admin: a
 //   sandbox exists only after Creem confirms a payment, and capacity caps how many there can be.
@@ -122,7 +122,7 @@ function flag(deps: Deps, subjectKind: "ip" | "account", subject: string, reason
   );
 }
 
-/** After a checkout was created at Creem: the per-IP rule, then the overall rush. */
+/** After a checkout was created at Creem: the network limit, then the overall rush. */
 export async function afterCheckout(deps: Deps, ipHash: string): Promise<void> {
   const now = deps.clock.now();
   const { accountsPerIpPerDay, newAccountsPerHour, checkoutsPerHour } = deps.config.thresholds;
@@ -135,7 +135,7 @@ export async function afterCheckout(deps: Deps, ipHash: string): Promise<void> {
     )
     .map((r) => r.account_id);
   if (fromIp.length >= accountsPerIpPerDay) {
-    const reason = `${fromIp.length} accounts started checkouts from one IP in a day`;
+    const reason = `${fromIp.length} accounts started checkouts from one network in a day`;
     deps.db.transaction(() => {
       flag(deps, "ip", ipHash, reason);
       for (const account of fromIp) flag(deps, "account", account, reason);
@@ -166,7 +166,7 @@ export async function afterCheckout(deps: Deps, ipHash: string): Promise<void> {
     `${summary} (alert above ${checkoutsPerHour} checkouts or ${newAccountsPerHour} new accounts an hour).`,
     "Nothing was paused: use the admin pause if this looks wrong.",
     "",
-    "Top IPs (HMACs; addresses aren't kept):",
+    "Top networks (hashed)",
     ...topIps.map((r) => `  ${r.ip_hash.slice(0, 12)}  ${r.n} checkouts`),
     "",
     "Top accounts:",
@@ -210,7 +210,7 @@ export function endFlag(deps: Deps, flagId: string): void {
   throw new ApiError(deps.db.get("SELECT 1 FROM flags WHERE id = ?1", flagId) ? "flag_ended" : "not_found");
 }
 
-/** Flags past their day are deleted a day later; checkouts keep their IP's HMAC only for the per-IP rule's day. */
+/** Flags past their day are deleted a day later; checkouts keep a network digest for one day. */
 export function pruneSpikeData(deps: Deps): void {
   const dayAgo = deps.clock.now() - DAY;
   deps.db.run("DELETE FROM flags WHERE expires_at < ?1", dayAgo);

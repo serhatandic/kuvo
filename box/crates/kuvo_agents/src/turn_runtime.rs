@@ -251,6 +251,8 @@ pub struct RunningTurn {
     retries: Retries,
     /// This resident makes way for the next: its writer waits for no held database any more.
     making_way: CancellationToken,
+    /// Its Stop is for a message that goes next (`supersede`).
+    superseded: Arc<AtomicBool>,
     switch: Switch,
 }
 
@@ -275,8 +277,9 @@ impl RunningTurn {
         let waiting_start = Arc::new(AtomicBool::new(writer.awaiting_start()));
         let retries = Retries::new(watch::channel(RetryGate::default()).0);
         let making_way = CancellationToken::new();
+        let superseded = Arc::new(AtomicBool::new(false));
         let switch = Switch::new(attempt.input.model.clone());
-        let writer = writer.waiting(Waits { stop: stop.clone(), making_way: making_way.clone() });
+        let writer = writer.waiting(Waits { stop: stop.clone(), making_way: making_way.clone(), superseded: superseded.clone() });
         tokio::spawn(run(
             attempt,
             control,
@@ -291,7 +294,7 @@ impl RunningTurn {
             boundary,
             reopen,
         ));
-        Self { state, stop, waiting_start, retries, making_way, switch }
+        Self { state, stop, waiting_start, retries, making_way, superseded, switch }
     }
 
     /// The turn goes on on `model` once the step it's at is done. The last one asked for counts:
@@ -424,6 +427,12 @@ impl RunningTurn {
 
     pub async fn steer_receipt(&self, prompt: &Prompt, number: u64) -> Option<SteerReceipt> {
         self.active(number).await.ok()?.steer_receipt(prompt)
+    }
+
+    /// Whether the Stop it's being ended by is for the person's next message (Send Now), and not
+    /// for good: its end says so.
+    pub(crate) fn supersede(&self, next: bool) {
+        self.superseded.store(next, Ordering::SeqCst);
     }
 
     pub async fn interrupt(&self) -> io::Result<()> {
@@ -1011,6 +1020,7 @@ mod tests {
             waiting_start: Arc::default(),
             retries: Retries::new(watch::channel(gate).0),
             making_way: CancellationToken::new(),
+            superseded: Default::default(),
             switch: Switch::new(controls.model.clone()),
         };
         (turn, controls, publish)

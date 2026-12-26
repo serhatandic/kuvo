@@ -22,6 +22,8 @@ const IDLE: Duration = Duration::from_secs(300);
 
 pub enum Post {
     One(Value),
+    /// A reply already split to fit, in order with the changes it acknowledges.
+    Reply(Vec<Envelope>),
     /// A whole list, sent in pages; set once the last page has gone (or couldn't): `Offer::new`.
     Whole(Arc<dyn Whole>, Arc<OnceLock<Instant>>),
 }
@@ -138,6 +140,7 @@ impl Drop for Sent {
 async fn send(way: &Way, to: Host, post: Post) {
     match post {
         Post::One(value) => mail(way, &to, value).await,
+        Post::Reply(mails) => send_mails(way, &to, mails).await,
         Post::Whole(whole, sent) => {
             let _sent = Sent(sent);
             send_whole(way, &to, whole).await;
@@ -170,6 +173,10 @@ async fn mail(way: &Way, to: &Host, value: Value) {
     let Some(mails) = (way.mails)(value, kuvo_store::now_ms()) else {
         return;
     };
+    send_mails(way, to, mails).await;
+}
+
+async fn send_mails(way: &Way, to: &Host, mails: Vec<Envelope>) {
     for mail in mails {
         let _ = way.sender.mail(to.clone(), mail).await;
     }

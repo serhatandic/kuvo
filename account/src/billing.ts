@@ -6,6 +6,7 @@
 // applied (applySubscription). The minute job reads back any subscription whose period ended
 // without word, so a lost webhook only delays things.
 
+import { addressGroup } from "../../relay/src/address.ts";
 import { paidAudience, paidSalesOpen } from "./owner-settings.ts";
 import { HOUR } from "./clock.ts";
 import { productFor, productId } from "./config.ts";
@@ -39,7 +40,7 @@ type Effect =
 // Checkouts
 
 function ipHashOf(deps: Deps, ip: string): string {
-  return deps.hasher.hmac("ip", ip);
+  return deps.hasher.hmac("ip", addressGroup(ip));
 }
 
 function recordCheckout(

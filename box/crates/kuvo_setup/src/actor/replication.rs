@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::{Owner, installer_pending, new_setup};
+use super::{Owner, installer_pending, new_setup, put_back::{HandedBack, apart, forgets}};
 use crate::{
     Error, checkpoint, document,
     lease::{self, Action},
@@ -64,6 +64,52 @@ pub(super) enum AuthoritySendError {
     Relay(relay::Error),
 }
 
+/// Where an entry comes among those of its kind. The Vault's list has a number of its own, which goes
+/// on where its entry starts over: with a main that was away as it moved beside the setup.
+pub(super) fn place(kind: SharedKind, entry: &crate::model::Entry) -> (Option<(u64, u64)>, u64) {
+    let number = (kind == SharedKind::VaultList).then(|| Some((entry.value["at"][0].as_u64()?, entry.value["at"][1].as_u64()?))).flatten();
+    (number, entry.sequence)
+}
+
+/// What the main's signed values come as.
+#[derive(Deserialize)]
+pub(super) struct Replica {
+    pub id: String,
+    pub epoch: u64,
+    pub replica: Shared,
+    #[serde(default)]
+    pub outcomes: Outcomes,
+}
+
+/// How many of its last changes a signed copy names, and of each kind at least: many changes to one
+/// say nothing about the others.
+const OUTCOMES: usize = 256;
+const OF_EACH_KIND: usize = 8;
+
+fn last_outcomes(all: &Outcomes) -> Outcomes {
+    let mut sorted: Vec<_> = all.iter().collect();
+    sorted.sort_by_key(|(_, outcome)| std::cmp::Reverse(outcome.position()));
+    let mut of_kind: HashMap<String, usize> = HashMap::new();
+    let (first, rest): (Vec<_>, Vec<_>) = sorted.into_iter().partition(|(_, outcome)| {
+        let count = of_kind.entry(outcome.kind().to_string()).or_default();
+        *count += 1;
+        *count <= OF_EACH_KIND
+    });
+    first.into_iter().chain(rest).take(OUTCOMES).map(|(operation, outcome)| (operation.clone(), outcome.clone())).collect()
+}
+
+/// The latest turn known of a main this computer can't place, in `run/link.json`, and how long that counts.
+const LATER_MAIN: &str = "laterMain";
+const LATER_MAIN_COUNTS: u64 = 30 * 24 * 60 * 60_000;
+
+/// How long a computer that doesn't take the main's tip isn't sent it again, after so many times.
+fn tip_again(times: u32) -> Duration {
+    match times {
+        0..=3 => Duration::ZERO,
+        _ => Duration::from_secs(60 << (times - 3).min(9)),
+    }
+}
+
 fn needs_invite_lease(invite: &crate::installer::Invitation, now: u64, left: &[String]) -> bool {
     invite.live(now)
         && !invite
@@ -101,9 +147,9 @@ impl Owner {
     /// old main that must hear it's done.
     pub(super) fn stay_connected(&self) {
         let Some(network) = &self.network else { return };
-        let awaited = self.awaited();
+        let (told, awaited) = self.awaited();
         let stay = self.code_until().is_some()
-            || !awaited.is_empty()
+            || told
             || self.recorded_unheard()
             || installer_pending(&self.link)
             || ["localUnlink", "setupMerge"].iter().any(|field| {
@@ -127,6 +173,7 @@ impl Owner {
             && !installer_pending(&self.link)
             && !self.link.disabled(&roster, &own.public)
             && !self.provisional(&own.public)
+            && !self.lease.refused_for_good()
             && (setup.role == Role::Member
                 || roster.boxes.len() > 1
                 || self.relay_roster_dirty()
@@ -250,7 +297,15 @@ impl Owner {
         let by_word = vouched.is_some();
         let mut observation = match vouched {
             Some(lease) => Some((lease, 0)),
-            None => self.lease.request(&self.files, &self.link, own, action, term, None).await?,
+            None => match self.lease.request(&self.files, &self.link, own, action, term, None).await {
+                Err(error) if lease::refused(&error) => {
+                    // (It may have been removed while it was off.)
+                    self.next = self.lease.after_refusal().map(|wait| Instant::now() + wait);
+                    self.take_left_removal().await?;
+                    return Err(error);
+                }
+                asked => asked?,
+            },
         };
         if setup.role == Role::Primary {
             match observation.as_ref() {
@@ -275,6 +330,7 @@ impl Owner {
             && (setup.role == Role::Member || seen.holder == own.public)
             && self.link.value(SharedKind::SetupDeparture).is_none()
             && !self.link.extra.contains_key("setupMerge")
+            && !(setup.role == Role::Member && self.went_on_without_us())
         {
             // Prefer a member with the complete library, but the missing
             // files may be on the very computer whose lease just expired.
@@ -306,8 +362,10 @@ impl Owner {
         // (Still main here, but another took the lease while this one was away and its lease has
         // lapsed: this one can't claim it, as only that one has what it wrote as main.)
         let own_key = self.identity.as_ref().map(|own| own.public.as_str());
-        let lapsed = observation
-            .as_ref()
+        // (Told on only for a computer the setup itself names.)
+        let named = observation.as_ref()
+            .filter(|(seen, _)| checkpoint::vouched(&self.link, &seen.holder, &seen.sign, &[]).unwrap_or(false));
+        let lapsed = named
             .filter(|(seen, _)| {
                 setup.role == Role::Primary
                     && Some(seen.holder.as_str()) != own_key
@@ -316,7 +374,7 @@ impl Owner {
             .and_then(|(seen, _)| decode_exact::<32>(&seen.holder));
         *self.handle.main_lapsed_elsewhere.lock().unwrap() = lapsed;
         *self.handle.lease_holder.lock().unwrap() =
-            observation.as_ref().map(|(seen, _)| self.lease.reading(seen));
+            named.map(|(seen, _)| self.lease.reading(seen));
         let in_charge = setup.role == Role::Primary && self.lease.holds(&self.link);
         let changed = self
             .lease
@@ -379,7 +437,9 @@ impl Owner {
             {
                 self.send_authority(
                     &lease.holder,
-                    json!({"kind": "relay-leadership", "term": lease.term}),
+                    // (Its tip, asked for: it may lead by the very number the one here has, and
+                    // takes this computer to have it then.)
+                    json!({"kind": "relay-leadership", "term": lease.term, "wantsTip": true}),
                 )
                 .await;
             }
@@ -405,6 +465,23 @@ impl Owner {
     }
 
     async fn promote(&mut self) -> Result<(), Error> {
+        let next = self.link.setup()?.position.epoch + 1;
+        self.lead_as(next).await
+    }
+
+    /// Whether another main led by a higher number in an earlier turn, while this one didn't hear of
+    /// it: whoever followed it takes this one only by a number above that. (Each turn raises the
+    /// number by one at most, so one above its turn's isn't followed. Only a setup brought over from
+    /// before the relay counted turns can have one.)
+    fn outnumbered(&self, cert: &checkpoint::Certificate) -> Result<bool, Error> {
+        let position = &self.link.setup()?.position;
+        Ok(self.can_write().is_ok()
+            && cert.setup.primary != position.primary
+            && cert.setup.epoch > position.epoch
+            && self.lease.seen.as_ref().is_some_and(|lease| cert.relay_term < lease.term && cert.setup.epoch < lease.term))
+    }
+
+    async fn lead_as(&mut self, epoch: u64) -> Result<(), Error> {
         // A granted lease already excludes other candidates. Even after
         // a restart or transfer we must honour it and continue renewal.
         let old = &self.link.setup()?.position;
@@ -412,7 +489,7 @@ impl Owner {
         let term = self.lease.seen.as_ref().ok_or(Error::Conflict)?.term;
         let position = Position {
             id: old.id.clone(),
-            epoch: old.epoch + 1,
+            epoch,
             primary: own.public.clone(),
         };
         let doc = checkpoint::build(
@@ -425,6 +502,51 @@ impl Owner {
         )?;
         self.take_tip(doc).await?;
         self.publish(true).await
+    }
+
+    /// Whether the setup itself vouches for the main this certificate names (`checkpoint::vouched`),
+    /// by the list here or by what its checkpoint carries on.
+    fn vouched_tip(&self, doc: &Document, cert: &checkpoint::Certificate) -> Result<bool, Error> {
+        let sign = encode(&doc.origin);
+        if checkpoint::vouched(&self.link, &cert.setup.primary, &sign, &[])? {
+            return Ok(true);
+        }
+        let manifest = match self.manifests.iter().find(|(hash, _)| hash == &cert.checkpoint) {
+            Some((_, manifest)) => checkpoint::manifest(manifest)?,
+            None => checkpoint::manifest(&checkpoint::read(&self.files, &cert.checkpoint)?)?,
+        };
+        checkpoint::vouched(&self.link, &cert.setup.primary, &sign, &manifest.introduced)
+    }
+
+    /// Whether a computer of this setup told of a later main that the lists here don't lead to. What's
+    /// here is older then, so this one doesn't take over: the others would take its older values for
+    /// the newest. (Not for good: they may never come back.)
+    fn went_on_without_us(&self) -> bool {
+        let Some(later) = self.link.extra.get(LATER_MAIN) else { return false };
+        self.link.setup().is_ok_and(|setup| later["setup"] == setup.position.id.as_str())
+            && later["term"].as_u64().is_some_and(|term| term > self.followed_term())
+            && later["at"].as_u64().is_some_and(|at| lease::wall().saturating_sub(at) < LATER_MAIN_COUNTS)
+    }
+
+    /// Whose turn the main followed here has, as the relay counts them.
+    pub(super) fn followed_term(&self) -> u64 {
+        self.link.setup().ok().and_then(|setup| self.link.leadership.get(&setup.position.epoch))
+            .and_then(|tip| checkpoint::certificate(&documents::verify(tip.clone()).ok()?).ok())
+            .map_or(0, |cert| cert.relay_term)
+    }
+
+    /// Keeps that there's a later main this one can't place, over a restart too.
+    async fn note_later_main(&mut self, from: &str, doc: &Document, cert: &checkpoint::Certificate) -> Result<(), Error> {
+        if cert.relay_term <= self.followed_term()
+            || !self.roster()?.boxes.iter().any(|peer| peer.key == from)
+            || matches!(self.vouched_tip(doc, cert), Ok(true))
+            || self.went_on_without_us() && self.link.extra[LATER_MAIN]["term"].as_u64() >= Some(cert.relay_term)
+        {
+            return Ok(());
+        }
+        let mut next = self.link.clone();
+        next.extra.insert(LATER_MAIN.into(), json!({"setup": cert.setup.id, "term": cert.relay_term, "at": lease::wall()}));
+        self.commit(next).await
     }
 
     fn authorized_tip(
@@ -441,15 +563,30 @@ impl Owner {
                 && setup.extra.get("leadershipHash").and_then(Value::as_str)
                     == Some(doc.digest().as_str()));
         }
-        // (Its main still holds the lease, under a later term once it had to claim it again after
-        // its own lapsed, as a sandbox does that was stopped as main and woken: a computer that
-        // missed its tip takes it then too. One that no longer holds the lease is refused.)
-        Ok(cert.setup.epoch > setup.position.epoch
+        // (Its main leads by a later number, or by the same in a later turn. It still holds the
+        // lease, under a later term once it had to claim it again after its own lapsed, as a
+        // sandbox does that was stopped as main and woken: a computer that missed its tip takes it
+        // then too. One that no longer holds the lease is refused. The relay says who holds it, and
+        // no more: that it's a computer of this setup is for the setup's own lists to say.)
+        Ok((cert.setup.epoch > setup.position.epoch || self.later_turn(cert)?)
             && self.lease.seen.as_ref().is_some_and(|lease| {
                 lease.term >= cert.relay_term
                     && lease.holder == cert.setup.primary
                     && lease.sign == encode(&doc.origin)
-            }))
+            })
+            && self.vouched_tip(doc, cert)?)
+    }
+
+    /// Whether this is another main with the number of the one here, whose turn came later: it took
+    /// over without having heard of the one here. The relay counts each turn, so its number tells.
+    fn later_turn(&self, cert: &checkpoint::Certificate) -> Result<bool, Error> {
+        let position = &self.link.setup()?.position;
+        if cert.setup.epoch != position.epoch || cert.setup.primary == position.primary {
+            return Ok(false);
+        }
+        let Some(ours) = self.link.leadership.get(&position.epoch) else { return Ok(false) };
+        let ours = checkpoint::certificate(&documents::verify(ours.clone())?)?;
+        Ok(ours.setup == *position && cert.relay_term > ours.relay_term)
     }
 
     async fn take_tip(&mut self, doc: Document) -> Result<(), Error> {
@@ -507,7 +644,14 @@ impl Owner {
             {
                 shared.insert(SharedKind::MarketplaceInstallations, ours.clone());
             }
+            // (One that was away as the Vault's list moved beside the setup leads without it.)
+            if !shared.contains_key(&SharedKind::VaultList)
+                && let Some(ours) = self.link.shared.get(&SharedKind::VaultList)
+            {
+                shared.insert(SharedKind::VaultList, ours.clone());
+            }
             next.shared = shared;
+            next.shared.one_vault_list();
             if let Some(kept) = kept {
                 next.note_kept_skills(kept);
             }
@@ -520,7 +664,7 @@ impl Owner {
             {
                 claim.insert("adopted".into(), json!(true));
             }
-            for field in ["leadershipPending", "peerNames", "pairing", "appPairing"] {
+            for field in ["leadershipPending", "peerNames", "pairing", "appPairing", "marketplaceHead", super::vault_catalog::LATER] {
                 next.extra.shift_remove(field);
             }
         } else {
@@ -529,6 +673,9 @@ impl Owner {
             next.shared.merge_unknown(shared.unknown);
         }
         next.shared_outcomes.extend(outcomes);
+        if next.extra.get(LATER_MAIN).is_some_and(|later| later["term"].as_u64() <= Some(cert.relay_term)) {
+            next.extra.shift_remove(LATER_MAIN);
+        }
         next.leadership.insert(doc.n, doc.envelope);
         self.commit(next).await
     }
@@ -568,6 +715,7 @@ impl Owner {
                 }
                 self.next = Some(Instant::now());
                 self.next_edits = Some(Instant::now());
+                self.lease.ask_anew();
                 if self.pending_unlinks() || self.link.extra.contains_key("localUnlink") {
                     self.tell_unlinks_now();
                     self.tell_unlinks().await;
@@ -742,14 +890,22 @@ impl Owner {
                 .filter(|doc| doc.kind == Kind::SetupShared);
             if let Some(doc) = doc {
                 self.told_usage_in(from, &doc);
-                self.take_replica(doc).await?;
+                self.take_replica(from, doc).await?;
             } else if let Some(peer) = self.host(from) {
                 let have = document::header(&self.link, &self.exports);
                 self.send(&peer, json!({"docs":{"have":have},"at":lease::wall()})).await;
             }
         }
+        // (The main started again, or connected again: it may be put back, or newer, only now.)
+        if (given.ask || given.have.is_some() && !given.reply) && self.link.setup()?.position.primary == from {
+            self.handed_back = None;
+        }
         if let Some(mut have) = given.have {
             have.truncate(512);
+            // (It started again, connected again or has something else now, where it says so only then.)
+            if !given.reply && self.knows_feature(&key, "line.activity-revisions") {
+                self.tips_told.remove(&key);
+            }
             self.receive_digest(from, &have, given.reply).await?;
             if !given.reply {
                 let members = self.roster()?;
@@ -818,6 +974,14 @@ impl Owner {
             || (!self.link.leadership.contains_key(&setup.position.epoch)
                 && remote.is_some_and(|entry| entry.2 == setup.position.epoch));
         if behind && let Some(envelope) = self.link.leadership.get(&setup.position.epoch) {
+            // (It may not take it, so it isn't sent again and again.)
+            let members = self.roster()?;
+            self.tips_told.retain(|key, told| told.0 == envelope.s && members.boxes.iter().any(|each| each.key == encode(key)));
+            let (_, last, times) = self.tips_told.entry(peer.key).or_insert_with(|| (envelope.s.clone(), Instant::now(), 0));
+            if *times > 0 && last.elapsed() < tip_again(*times) {
+                return Ok(());
+            }
+            (*last, *times) = (Instant::now(), *times + 1);
             for doc in checkpoint::packet(&self.files, envelope)? {
                 self.send_doc(&peer, doc).await;
             }
@@ -859,7 +1023,7 @@ impl Owner {
                 self.send_doc(&peer, doc.envelope).await;
             }
         }
-        let has_later_tip = remote.is_some_and(|entry| entry.2 > setup.position.epoch);
+        let has_later_tip = remote.is_some_and(|entry| entry.2 > setup.position.epoch) && !self.went_on_without_us();
         let ours = document::header(&self.link, &self.exports);
         let has_newer_export = given.iter().any(|entry| {
             entry.0 == setup.sign
@@ -887,7 +1051,7 @@ impl Owner {
         match doc.kind {
             Kind::SetupShared => {
                 self.told_usage_in(from, &doc);
-                self.take_replica(doc).await
+                self.take_replica(from, doc).await
             }
             Kind::SetupCheckpoint => {
                 let setup = self.link.setup()?;
@@ -904,12 +1068,21 @@ impl Owner {
                         checkpoint::preserve(&self.files, &doc)?;
                     }
                 } else if self.lease.seen.as_ref().is_some_and(|lease| {
-                    lease.sign == encode(&doc.origin) && doc.n > setup.position.epoch
+                    // (As many as the one here: `later_turn` tells once its tip is here.)
+                    lease.sign == encode(&doc.origin)
+                        && (doc.n > setup.position.epoch || doc.n == setup.position.epoch && lease.sign != setup.sign)
                 }) || (doc.n == setup.position.epoch
                     && setup.extra.contains_key("leadershipHash")
                     && encode(&doc.origin) == setup.sign)
                 {
-                    checkpoint::manifest(&doc)?;
+                    let manifest = checkpoint::manifest(&doc)?;
+                    // (Nothing is kept for a main that nobody here vouches for.)
+                    if encode(&doc.origin) != setup.sign
+                        && let Some(lease) = &self.lease.seen
+                        && !checkpoint::vouched(&self.link, &lease.holder, &lease.sign, &manifest.introduced)?
+                    {
+                        return Ok(());
+                    }
                     if !self.manifests.iter().any(|(ref_hash, _)| ref_hash == &hash) {
                         if self.manifests.len() == 8 {
                             self.manifests.pop_front();
@@ -924,13 +1097,18 @@ impl Owner {
                 let cert = checkpoint::certificate(&doc)?;
                 if cert.setup.id != self.link.setup()?.position.id
                     || cert.setup.epoch < self.link.setup()?.position.epoch
-                    || self.link.leadership.contains_key(&cert.setup.epoch)
+                    || self.link.leadership.contains_key(&cert.setup.epoch) && !self.later_turn(&cert)?
                 {
                     return Ok(());
                 }
-                if self.take_tip(doc.clone()).await.is_err()
-                    && !self.pending_tips.iter().any(|old| old.hash == doc.hash)
-                {
+                if self.outnumbered(&cert)? {
+                    return self.lead_as(cert.setup.epoch + 1).await;
+                }
+                if self.take_tip(doc.clone()).await.is_ok() {
+                    return Ok(());
+                }
+                self.note_later_main(from, &doc, &cert).await?;
+                if !self.pending_tips.iter().any(|old| old.hash == doc.hash) {
                     if self.pending_tips.len() == 8 {
                         self.pending_tips.pop_front();
                     }
@@ -963,21 +1141,13 @@ impl Owner {
         }
     }
 
-    async fn take_replica(&mut self, doc: Document) -> Result<(), Error> {
-        #[derive(Deserialize)]
-        struct Replica {
-            id: String,
-            epoch: u64,
-            replica: Shared,
-            #[serde(default)]
-            outcomes: Outcomes,
-        }
+    async fn take_replica(&mut self, from: &str, doc: Document) -> Result<(), Error> {
         let setup = self.link.setup()?;
-        if setup.role != Role::Member
-            || setup.sign != encode(&doc.origin)
-            || setup.position.epoch != doc.n
-        {
+        if setup.sign != encode(&doc.origin) || setup.position.epoch != doc.n {
             return Ok(());
+        }
+        if setup.role != Role::Member {
+            return self.take_back(doc).await;
         }
         let head = doc.body.get("marketplaceHead").and_then(Value::as_u64);
         let large_skills = document::carries_large_skills(&doc);
@@ -999,17 +1169,26 @@ impl Owner {
         }
         // Settled apart: an older main's list can be behind or disagree for as long as it leads.
         let kept = self.link.take_marketplace(&mut replica.replica, false);
-        if replica.replica.known.keys().any(|kind| !kind.published())
-            || replica.replica.known.iter().any(|(kind, entry)| {
-                *kind != SharedKind::MarketplaceInstallations
-                    && self.link.shared.get(kind).is_some_and(|old| {
-                        old.sequence > entry.sequence
-                            || (old.sequence == entry.sequence && old.value != entry.value)
-                    })
-            })
-        {
+        if replica.replica.known.keys().any(|kind| !kind.published()) {
             return Ok(());
         }
+        let known = || replica.replica.known.iter().filter(|(kind, _)| **kind != SharedKind::MarketplaceInstallations)
+            .filter_map(|(kind, entry)| Some((*kind, self.link.shared.get(kind)?, entry)));
+        if known().any(|(kind, old, entry)| {
+            place(kind, old) > place(kind, entry) || (place(kind, old) == place(kind, entry) && old.value != entry.value)
+                || kind == SharedKind::MembershipAndAccess && forgets(&old.value, &entry.value) && !self.handed_back.as_ref().is_some_and(HandedBack::in_vain)
+        }) {
+            return self.hand_back(from).await;
+        }
+        // (It went on from before the last change here, and further since. A main that doesn't take
+        // that back is on an older version, and followed as before.)
+        if document::cached(&self.link, Kind::SetupShared).is_some()
+            && known().any(|(kind, old, entry)| old.sequence < entry.sequence && apart(&self.link.shared_outcomes, &replica.outcomes, kind, doc.n, old.sequence))
+            && !self.handed_back.as_ref().is_some_and(HandedBack::in_vain)
+        {
+            return self.hand_back(from).await;
+        }
+        self.handed_back = None;
         let mut next = self.link.clone();
         let mut changed = false;
         if let Some(n) = head.filter(|n| *n > self.link.marketplace_reported().max(self.link.marketplace_head())) {
@@ -1032,10 +1211,11 @@ impl Owner {
                 self.link
                     .shared
                     .get(kind)
-                    .is_none_or(|old| old.sequence < entry.sequence)
+                    .is_none_or(|old| place(*kind, old) < place(*kind, entry))
             })
         {
             next.shared.known.extend(replica.replica.known);
+            next.shared.one_vault_list();
             changed = true;
         }
         if let Some(kept) = kept {
@@ -1181,6 +1361,11 @@ impl Owner {
             if self.directory_expected && self.handle.heard.get().is_none() {
                 return Ok(());
             }
+            // (Its Vault list is to be signed above one the others have: until then they'd take the list
+            // here for what came after theirs, and nothing of theirs would be told again.)
+            if super::vault_catalog::later(&self.link).is_some() {
+                return Ok(());
+            }
             let doc = self.signed_replica(&peer, marketplace_sequence)?;
             let large = self.link.marketplace_copy_is_large(marketplace_sequence);
             let deltas = !large && self.knows_feature(&peer.key, copy_delta::FEATURE);
@@ -1215,7 +1400,7 @@ impl Owner {
     pub(super) async fn publish_inline(&self, peer: &Host, message: &Value) -> Result<(), Error> {
         let Some(n) = message["marketplaceSequence"].as_u64() else { return Ok(()) };
         let Some(entry) = self.link.shared.get(&SharedKind::MarketplaceInstallations) else { return Ok(()) };
-        if n >= entry.sequence || !crate::marketplace_data::blobs::separate(&entry.value) { return Ok(()); }
+        if n >= entry.sequence || !crate::marketplace_data::blobs::separate(&entry.value) || super::vault_catalog::later(&self.link).is_some() { return Ok(()); }
         let mut copy = entry.clone();
         copy.value = crate::marketplace_data::blobs::inline(self.files.root(), &entry.value, message["largeSkills"] == true)
             .map_err(|_| Error::Invalid("Marketplace files"))?;
@@ -1251,6 +1436,7 @@ impl Owner {
         use kuvo_peers::setup_lists::{SETUP_CHOICES, SETUP_PRIMARY_BOT, SETUP_USAGE_NOTICES};
         let feature = match kind {
             SharedKind::VaultCatalog => "vault.copies",
+            SharedKind::VaultList => crate::VAULT_LIST_FEATURE,
             SharedKind::SetupAnalytics => crate::ANALYTICS_FEATURE,
             SharedKind::SetupInstructions => super::instructions::FEATURE,
             SharedKind::SetupQueueUse => super::queue_use::FEATURE,
@@ -1280,14 +1466,7 @@ impl Owner {
             .chain(library)
             .collect();
         let replica = Shared { known, unknown: self.link.shared.unknown.clone() };
-        let mut outcomes: Vec<_> = self.link.shared_outcomes.iter().collect();
-        outcomes.sort_by_key(|(_, outcome)| outcome.position());
-        let outcomes: Outcomes = outcomes
-            .into_iter()
-            .rev()
-            .take(256)
-            .map(|(operation, outcome)| (operation.clone(), outcome.clone()))
-            .collect();
+        let outcomes = last_outcomes(&self.link.shared_outcomes);
         let mut body = json!({
             "id": setup.position.id, "epoch": setup.position.epoch,
             "relayTerm": self.lease.seen.as_ref().map(|lease| lease.term), "replica": replica, "outcomes": outcomes,
@@ -1305,17 +1484,17 @@ impl Owner {
         ).map_err(Into::into)
     }
 
-    async fn send_doc(&self, peer: &Host, doc: documents::Envelope) {
+    /// Answers whether all of it went out.
+    pub(super) async fn send_doc(&self, peer: &Host, doc: documents::Envelope) -> bool {
         if doc.d.len() + doc.s.len() + 16 > 48_000 {
-            if let Ok(parts) = documents::split(&doc) {
-                for part in parts {
-                    self.send(peer, json!({"docs": {"part": part}, "at": lease::wall()}))
-                        .await;
-                }
+            let Ok(parts) = documents::split(&doc) else { return false };
+            let mut sent = true;
+            for part in parts {
+                sent &= self.send(peer, json!({"docs": {"part": part}, "at": lease::wall()})).await;
             }
+            sent
         } else {
-            self.send(peer, json!({"docs": {"give": [doc]}, "at": lease::wall()}))
-                .await;
+            self.send(peer, json!({"docs": {"give": [doc]}, "at": lease::wall()})).await
         }
     }
 
@@ -1402,6 +1581,39 @@ pub(super) fn provisional_in(link: &crate::model::Link, key: &str) -> bool {
             .and_then(|rows| rows.get(key))
             .is_some()
     })
+}
+
+#[test]
+fn a_computer_that_doesnt_take_the_mains_tip_is_told_of_it_less_and_less() {
+    // It says every minute what it has.
+    let (mut sent, mut last) = (0, 0);
+    for minute in 0..24 * 60 {
+        if sent == 0 || Duration::from_secs(60 * (minute - last)) >= tip_again(sent) {
+            (sent, last) = (sent + 1, minute);
+        }
+    }
+    assert_eq!(sent, 13);
+}
+
+#[cfg(test)]
+impl Owner {
+    async fn take_from_main(&mut self, doc: Document) -> Result<(), Error> {
+        let main = self.link.setup()?.position.primary.clone();
+        self.take_replica(&main, doc).await
+    }
+}
+
+#[test]
+fn a_signed_copy_names_the_last_changes_of_every_kind() {
+    let outcome = |kind: &str, sequence: u64| {
+        let made = json!({"kind": kind, "epoch": 1, "sequence": sequence, "baseRevision": sequence - 1, "proposal": "p", "status": "committed", "offlineEdit": null});
+        (format!("{kind:-<24}{sequence:04}"), serde_json::from_value(made).unwrap())
+    };
+    let all: Outcomes = (1..=600).map(|n| outcome("vaultList", n)).chain((1..=12).map(|n| outcome("setupInstructions", n))).collect();
+    let named = last_outcomes(&all);
+    let of = |kind: &str| named.keys().filter(|operation| operation.starts_with(kind)).count();
+    assert_eq!((named.len(), of("setupInstructions"), of("vaultList")), (256, 8, 248));
+    assert!(named.keys().any(|operation| operation.ends_with("0600")) && named.keys().any(|operation| operation.starts_with("setupInstructions") && operation.ends_with("0012")));
 }
 
 #[cfg(test)]

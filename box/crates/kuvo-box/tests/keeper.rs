@@ -157,7 +157,7 @@ impl Computer {
 
     fn ready(&self, after: Option<&ProcessIdentity>) -> ProcessIdentity {
         until(
-            Duration::from_secs(30),
+            kuvo_keeper::fleet::keeper_trial_limit(),
             "resident answers authenticated kuvo/info",
             || {
                 let pid = fs::read_to_string(self.home.join("run/link.pid")).ok()?;
@@ -826,9 +826,10 @@ fn a_hung_box_is_killed_with_its_workers_at_the_switch_and_its_holder_lives_on()
     };
     let worker = identity("hung-worker");
     let holder = identity("hung-holder");
-    let record: Value =
-        serde_json::from_slice(&fs::read(computer.home.join("run/keeper-resident.json")).unwrap())
-            .unwrap();
+    // (The keeper notes the box it started once that runs: its workers can be there first.)
+    let record = until(Duration::from_secs(20), "the keeper's note of its box", || {
+        serde_json::from_slice::<Value>(&fs::read(computer.home.join("run/keeper-resident.json")).ok()?).ok()
+    });
     let resident: ProcessIdentity = serde_json::from_value(record["identity"].clone()).unwrap();
     let _leftovers = Leftovers(vec![resident.clone(), worker.clone(), holder.clone()]);
 
@@ -1062,7 +1063,11 @@ fn a_silent_box_the_shell_keeper_runs_is_ended_for_the_next_too() {
     let start = || {
         let mut resident = Command::new(&program);
         resident.env_clear().env("KUVO_HOME", &computer.home).env("KUVO_TEST_SILENT_BOX", "").arg("serve").stdin(Stdio::null()).stdout(Stdio::null());
-        ChildGuard(resident.spawn().unwrap())
+        // (Another test's program, started while this one was copied, has it open for writing until it runs.)
+        ChildGuard(until(Duration::from_secs(20), "the stand-in can be run", || match resident.spawn() {
+            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy => None,
+            started => Some(started.unwrap()),
+        }))
     };
     // (Gone also for this test, which is its parent.)
     let ends = |time: &mut MadeUpTime, resident: &mut ChildGuard, minutes: u32| (0..minutes * 2).any(|_| {
@@ -1500,6 +1505,7 @@ fn a_keeper_never_takes_another_homes_resident_for_its_own() {
         );
 
         drop(serving);
+        // The keeper's pause after being turned away counts against the same trial.
         let own = computer.ready(None);
         assert_ne!(own, foreign, "{case}");
         until(
@@ -1556,6 +1562,7 @@ fn a_damaged_or_old_discovery_record_never_prevents_a_start() {
         computer.control(&["select", INITIAL]);
         let run = computer.home.join("run");
         fs::write(run.join("serve.json"), record).unwrap();
+        fs::write(run.join("link.pid"), "").unwrap();
         let lock = run.join(".client-owner");
         fs::create_dir(&lock).unwrap();
         fs::write(

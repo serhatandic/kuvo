@@ -8,7 +8,7 @@ use std::{io, path::{Path, PathBuf}};
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::{Map, Value, json};
 
-use super::{AGENT_UPDATES, APPROVAL, WORK, replace, rows};
+use super::{AGENT_UPDATES, APPROVAL, BROWSER, WORK, replace, rows};
 use crate::{new_sessions, sqlite};
 
 /// What each area's file said when it was brought in, by the area's name.
@@ -18,10 +18,11 @@ type Fields = Map<String, Value>;
 type Read = fn(&[u8]) -> io::Result<Fields>;
 
 /// Each area's file, and what it says.
-const FILES: [(&str, &str, Read); 3] = [
+const FILES: [(&str, &str, Read); 4] = [
     (APPROVAL, "box/approval.json", |bytes| new_sessions::checked_approvals(serde_json::from_slice(bytes)?)),
     (WORK, "box/work.json", |bytes| Ok(serde_json::from_slice(bytes)?)),
     (AGENT_UPDATES, "box/agents-update-themselves.json", |bytes| Ok(Map::from_iter([("themselves".to_owned(), json!(serde_json::from_slice::<bool>(bytes)?))]))),
+    (BROWSER, "browser/settings.json", |bytes| Ok(serde_json::from_slice(bytes)?)),
 ];
 
 /// What a home's file says of an area. One that can't be read is an error, never nothing chosen.
@@ -64,8 +65,7 @@ fn keep(db: &Connection, area: &str, said: &Fields) -> Result<(), sqlite::Error>
 /// Brings in every area that wasn't yet. While an update is tried, also one whose file says
 /// something else since: an earlier try went back to the bridge, and it was chosen there. (The
 /// betas kept a digest there instead: what they brought in holds.)
-pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
-    let on_trial = crate::kuvo_updates::on_trial(home);
+pub(super) fn bring_all(db: &Connection, home: &Path, on_trial: bool) -> Result<(), sqlite::Error> {
     for (area, ..) in FILES {
         let before = brought(db, area)?;
         if before.as_ref().is_some_and(|before| !on_trial || !before.is_object()) {
@@ -76,6 +76,15 @@ pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Erro
             Ok(said) => keep(db, area, &said)?,
             Err(error) => eprintln!("Kuvo could not read what was chosen here: {error}"),
         }
+    }
+    Ok(())
+}
+
+/// Notes every area as brought in, with nothing taken from its file as it is now.
+pub(super) fn pass_over(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
+    for (area, ..) in FILES {
+        let said = read(home, area).unwrap_or_default();
+        db.execute("INSERT OR REPLACE INTO setting (area, name, json) VALUES (?1, ?2, ?3)", [BROUGHT, area, &Value::Object(said).to_string()])?;
     }
     Ok(())
 }

@@ -9,7 +9,7 @@ const args = process.argv.slice(2);
 const [box, verb] = args;
 if (box !== "box" || !["adopt", "read", "change", "key", "route", "personalities"].includes(verb) ||
     args.length !== (verb === "key" ? 3 : 2) || !path.isAbsolute(process.env.KUVO_HOME ?? "")) {
-  console.error("Update Kuvo Code on this Mac to use this computer.");
+  console.error("Update Kuvo on this Mac to use this computer.");
   process.exit(2);
 }
 const executable = path.join(process.env.KUVO_HOME, "bin", process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box");

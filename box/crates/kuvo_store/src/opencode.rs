@@ -158,7 +158,6 @@ pub fn private_environment(home: &Path, mut env: Environment) -> io::Result<Envi
         ("BUN_INSTALL", "cache/bun"),
         ("KUVO_INTEGRATIONS", "integrations"),
         ("KUVO_BOTS", "bots"),
-        ("KUVO_WAKES", "wakes"),
     ] {
         let destination = home.join(sub);
         fs::create_dir_all(&destination)?;

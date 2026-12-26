@@ -8,6 +8,7 @@ import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { askFirst, stopFixtureHolders } from "./claude.mjs";
 import { saveItems } from "./queue-store.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const words = text => ({ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } } });
@@ -32,7 +33,9 @@ async function asking(t, name, conversations) {
     here.agents.seed(id, { directory: here.home, permissions: askFirst, ...options });
     if (steps) here.agents.script(`go ${id}`, steps);
   }
-  const record = await here.start().ready();
+  // (Its threads have three quarters of the usual stack: what a conversation does in one go, like
+  // sending the message, starting its turn and settling the last one, leaves room to spare.)
+  const record = await here.start(undefined, { RUST_MIN_STACK: String(1536 * 1024) }).ready();
   const go = async id => {
     const sent = await request(record, "POST", `kuvo/sessions/${id}/send`, { id: `msg_go${id.slice(4)}`, words: `go ${id}`, delivery: "steer" }, headers);
     assert.equal(sent.status, 200, sent.text);
@@ -127,8 +130,7 @@ test("an answer on its card honors a Block saved after the ask arrived", { timeo
   here.agents.script(`go ${id}`, [...editing("t1", path.join(here.home, "testing", "private.txt")), words("Edited.")]);
   await go(id);
   const ask = await card(id, each => each.kind === "permission", "No card for the edit.");
-  const settings = path.join(here.home, "box/kuvo-settings-v1.json");
-  const rules = permissions => write(settings, JSON.stringify({ permissions }));
+  const rules = permissions => saveSettings(here.home, { permissions });
   // (An agent's edit is matched by the file's whole path.)
   rules([{ action: "edit", resource: path.join(here.home, "testing", "private.*"), effect: "deny" }]);
   const refused = await answer(id, ask.id, { answer: "once" });

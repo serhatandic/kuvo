@@ -13,7 +13,7 @@ use kuvo_agents::{
     resident::ResidentAgents,
     roster::Factory,
     runtime::Runtime,
-    session::Answer,
+    session::{Answer, CardAnswer},
     session_runs::{SessionRuns, Update},
     session_store::{MessageOrder, SessionStore},
     turn_told::{Block, Told},
@@ -385,6 +385,8 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
             .answer_message()
             .unwrap();
             let mut input = Input::new(message.clone(), WORDS.into(), vec![], Delivery::Steer);
+            // As in reply_question, a submitted answer goes into the asking turn. An ordinary Send Now stops it.
+            input.card_answer = Some(CardAnswer::Submitted);
             input.send_now = true;
             // A rollback reader of the old ReceiptFields shape drops the
             // nested holder field, but keeps the inbox's flattened fields.

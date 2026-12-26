@@ -58,7 +58,7 @@ test("saved agent transcript pages honor order and cursor without reopening the 
       ]) {
         const answer = await request(listener, "GET", `${route}?${query}`, undefined, { "x-kuvo-from": "app" });
         assert.equal(answer.status, 200, answer.text);
-        assert.deepEqual(answer.json, { data: data.map(shown), cursor: next ? { next } : {} });
+        assert.deepEqual(answer.json, { data: data.map(shown), cursor: next ? { more: true, next } : {} });
         log.push({ status: answer.status, data: answer.json.data, cursor: answer.json.cursor });
       }
       const file = readFileSync(path.join(folderOf(home), "messages-v1.sqlite"));
@@ -115,7 +115,8 @@ test("a saved agent conversation's menu, rename, pin, archive and delete",
         { title: "Delete “Golden conversation”?", message: "This can’t be undone.", label: "Delete" });
       assert.equal(log[1].json.info.title, "Renamed");
       assert.equal(log[1].json.info.summarize, undefined);
-      assert.equal(log[2].json.info.summarize.value, "400000");
+      // (No limit to pick for an agent that can't summarize when asked, as the stand-in can't.)
+      assert.equal(log[2].json.info.summarize, undefined);
       assert.deepEqual(log[5].json.actions.map(action => action.id), ["unarchive", "delete"]);
       // The bridge's own notes survive every metadata replacement.
       assert.deepEqual(kept.metadata, { kuvoAgent: "codex", kuvo: { messages: "kept", approval: "askFirst" },
@@ -215,7 +216,7 @@ test("starting a coding agent's conversation saves it with the agent's notes and
       assert.equal(header.metadata.kuvoAgent, "codex");
       assert.deepEqual(header.metadata.kuvo, { approval: "askFirst", applied: "askFirst" });
       assert.equal(info.id, session);
-      assert.equal(info.summarize.value, "400000");
+      assert.equal(info.summarize, undefined);
 
       const tasked = await start({ folder, model, task: "Say hi", approval: "askFirst" });
       assert.equal(tasked.status, 200, tasked.text);
@@ -227,7 +228,7 @@ test("starting a coding agent's conversation saves it with the agent's notes and
         return Boolean(user);
       }, "the task never reached the conversation");
       assert.equal(user.text, "Say hi");
-      assert.deepEqual(user.metadata, { kuvo: { parts: { words: "Say hi" } } });
+      assert.deepEqual(user.metadata, { kuvo: { parts: { words: "Say hi" }, person: true } });
       const log = {
         made: { ...made.json, session: "<id>", folder: "<folder>",
           info: { ...info, id: "<id>", time: "<time>", location: "<home>", projectID: "<project>" } },
@@ -239,49 +240,86 @@ test("starting a coding agent's conversation saves it with the agent's notes and
     });
   });
 
-test("the current beta's coding-agent conversation, its waiting message and account open the same",
+// Only the copy for this run changes. The beta dated its transcript in integer milliseconds.
+function dateConversation(folder) {
+  const now = Date.now();
+  const file = path.join(folder, "session.json");
+  const header = JSON.parse(readFileSync(file, "utf8"));
+  header.time = { created: now, updated: now, activity: now };
+  write(file, JSON.stringify(header));
+  const db = new DatabaseSync(path.join(folder, "messages-v1.sqlite"));
+  try {
+    db.prepare("UPDATE message SET body = json_set(body, '$.time.created', CAST(? AS INTEGER)) WHERE id = 'msg_golden'").run(now);
+  } finally {
+    db.close();
+  }
+}
+
+for (const [name, recent] of [
+  ["the current beta's coding-agent conversation, its waiting message and account open the same", false],
+  ["the current beta's coding-agent conversation continues a recent waiting message after restart", true],
+]) test(name,
   { timeout: 90000 }, async t => {
     const golden = scratch();
     t.after(() => rmSync(golden, { recursive: true, force: true }));
     const source = generateCurrent(path.join(golden, "current")).home;
-    const trace = process.env.KUVO_CONFORMANCE_AGENT_GOLDEN;
+    const trace = !recent && process.env.KUVO_CONFORMANCE_AGENT_GOLDEN;
     const id = "ses_golden";
     const app = { "x-kuvo-from": "app" };
     return withAgentFixture(t, home => {
       for (const part of ["sessions/ses_golden", "accounts.json", "codex"]) {
         cpSync(path.join(source, "agents", part), path.join(home, "agents", part), { recursive: true });
       }
+      if (recent) dateConversation(path.join(home, "agents", "sessions", id));
     }, async (listener, home) => {
       const get = async route => {
         const answer = await request(listener, "GET", route, undefined, app);
         assert.equal(answer.status, 200, route + ": " + answer.text);
         return answer.json;
       };
-      // Its turn was left open: the resident closes it as one a restart cut short.
+      // The resident closes the interrupted turn before deciding whether to send what waited.
+      const route = `kuvo/sessions/${id}/queue`;
+      const line = await until(async () => {
+        const answer = await get(route + "?items=1");
+        return (recent ? answer.items?.length === 0 : answer.paused && answer.items?.length) && answer;
+      }, "The waiting message did not settle after restart.");
       const messages = await until(async () => {
         const rows = (await get(`kuvo/agents/api/session/${id}/message?order=asc`)).data;
-        return rows.at(-1)?.type === "idle" && rows;
+        return rows.at(-1)?.type === "idle" && (!recent || rows.length > 2) && rows;
       }, "The golden conversation's open turn was not closed.");
-      assert.deepEqual(messages.map(row => [row.type, row.id === "msg_golden" ? row.id : "new"]),
-        [["user", "msg_golden"], ["idle", "new"]]);
+      assert.equal(messages[0].type, "user");
+      assert.equal(messages[0].id, "msg_golden");
       assert.equal(messages[0].text, "Keep this conversation.");
+      assert.equal(messages[1].type, "idle");
+      assert.notEqual(messages[1].id, messages[0].id);
       assert.equal(messages[1].outcome, "interrupted");
       assert.equal(messages[1].reason, "restart");
-      const queue = await get(`kuvo/sessions/${id}/queue`);
-      assert.deepEqual(queue, { paused: false, held: [] });
+      assert.equal(messages[1].time.created, messages[0].time.created);
+      const queue = await get(route);
+      assert.deepEqual(queue, { paused: !recent, held: [] });
       // The account index is kept as the TypeScript box wrote it.
       const accounts = readFileSync(path.join(home, "agents", "accounts.json"), "utf8");
       assert.equal(accounts, readFileSync(path.join(source, "agents", "accounts.json"), "utf8"));
       const folder = path.join(home, "agents", "sessions", id);
       const agent = JSON.parse(readFileSync(path.join(folder, "agent.json"), "utf8"));
-      assert.equal(agent.threads["codex-cli"].state.codexThread, "thr_golden");
-      assert.deepEqual(savedLine(home, id).map(input => input.id), ["msg_goldeninbox"]);
+      const waiting = "Keep this waiting message.";
+      if (recent) {
+        assert.deepEqual(messages.filter(row => row.type === "user").map(row => row.id), ["msg_golden", "msg_goldeninbox"]);
+        assert.equal(messages.at(-2).content[0].text, "Fixture received " + waiting);
+        assert.equal(messages.at(-1).outcome, "succeeded");
+        assert.deepEqual(savedLine(home, id), []);
+      } else {
+        assert.equal(messages.length, 2);
+        assert.equal(line.bar.idle.go.id, "resume");
+        assert.deepEqual(line.items.map(row => [row.id, row.words]), [["msg_goldeninbox", waiting]]);
+        assert.equal(agent.threads["codex-cli"].state.codexThread, "thr_golden");
+        assert.deepEqual(savedLine(home, id).map(input => input.id), ["msg_goldeninbox"]);
+      }
       // (The header follows the end's row.)
       const header = await until(() => {
         const saved = JSON.parse(readFileSync(path.join(folder, "session.json"), "utf8"));
-        return saved.outcome && saved;
+        return saved.outcome === messages.at(-1).outcome && saved;
       }, "The golden conversation's header did not say how its turn ended.");
-      assert.equal(header.outcome, "interrupted");
       if (trace) {
         // (Generated per run: the account's ID and the scratch folder. The
         // bridge also adds an empty Undo record as it closes the turn; Undo is 4.6.)

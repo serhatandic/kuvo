@@ -793,7 +793,10 @@ async fn it_waits_where_it_cant_come_back_and_says_why() {
     let moved = here.project.with_file_name("moved");
     std::fs::rename(&here.project, &moved).unwrap();
     assert!(here.go_on(&here.root).await.unwrap_err().contains("project’s folder is gone"));
+    let could = |folder: &Path| here.owner.engine.folders().could_come_back(folder);
+    assert!(!could(&here.root));
     std::fs::rename(&moved, &here.project).unwrap();
+    assert_eq!([could(&here.root), could(&here.root.join("web")), could(&moved)], [true, true, false]);
     here.go_on(&here.root).await.unwrap();
     assert_eq!(whole(&here.root), before);
     here.assert_settled();

@@ -1,14 +1,14 @@
 #!/bin/sh
-# Builds build/KuvoCode.dmg from build/Kuvo.app (scripts/build-desktop-app.sh),
+# Builds build/Kuvo.dmg from build/Kuvo.app (scripts/build-desktop-app.sh),
 # with the app next to a link to Applications for drag-to-install.
 #   APP             another desktop app bundle to put in the image
-#   DMG             where it goes (default build/KuvoCode.dmg)
+#   DMG             where it goes (default build/Kuvo.dmg)
 #   SIGN_IDENTITY   if set to a real identity, the disk image is signed too
 set -eu
 cd "$(dirname "$0")/.."
 
 APP="${APP:-build/Kuvo.app}"
-DMG="${DMG:-build/KuvoCode.dmg}"
+DMG="${DMG:-build/Kuvo.dmg}"
 if [ ! -d "$APP" ]; then
     echo "Build the app first: scripts/build-desktop-app.sh" >&2
     exit 1
@@ -23,7 +23,7 @@ if [ ! -x "$VENV/bin/dmgbuild" ]; then
 fi
 
 rm -f "$DMG"
-"$VENV/bin/dmgbuild" -s scripts/dmg-settings.py -D app="$APP" "Kuvo Code" "$DMG"
+"$VENV/bin/dmgbuild" -s scripts/dmg-settings.py -D app="$APP" "Kuvo" "$DMG"
 
 if [ -n "${SIGN_IDENTITY:-}" ] && [ "$SIGN_IDENTITY" != "-" ]; then
     codesign --force --sign "$SIGN_IDENTITY" --timestamp "$DMG"

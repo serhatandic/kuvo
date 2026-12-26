@@ -87,7 +87,7 @@ impl Resident {
         };
         let wanted = self.on_lane(move |resident| {
             // (An item another computer keeps is in the setup's list, not this vault.)
-            let listed = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().map(|catalogue| catalogue.items).unwrap_or_default();
+            let listed = resident.fleet.get().map(|fleet| fleet.catalogue()).transpose()?.flatten().unwrap_or_default();
             resident.with(|local| {
                 let mut seen = HashSet::new();
                 named.iter().map(|(variable, value, as_file)| {
@@ -106,7 +106,7 @@ impl Resident {
                         (None, None)
                     };
                     let Some(item) = item.filter(Item::for_agents) else {
-                        return Err(missing_here(resident, &listed, name));
+                        return Err(missing_here(resident, &listed.items, name));
                     };
                     if item.only_for_signing_in() {
                         return Err(Error::refused(403, format!("“{}” is only for signing in, in the browser: use browser_sign_in. It's never handed to a command.", item.name)));
@@ -291,10 +291,10 @@ impl Resident {
     async fn command_standing(&self, caller: &Identity, items: &[Item], place: &Where, command: &str) -> Result<std::result::Result<bool, String>> {
         use kuvo_agents::permissions::{ConfigLocation, Standing, command_standing};
         // (A subagent works under its conversation's mode and rules.)
-        let (applied, rules) = self.broker.reader.conduct(&caller.root).await.unwrap_or_default();
+        let (applied, session) = self.broker.reader.conduct(&caller.root).await.unwrap_or_default();
         let location = if self.broker.desktop { ConfigLocation::Desktop } else { ConfigLocation::Machine };
         let folder = caller.folder.as_ref().filter(|folder| folder.is_dir()).unwrap_or(&self.broker.account);
-        let standing = command_standing(&self.broker.home, location, folder, &rules, command).await;
+        let standing = command_standing(&self.broker.home, location, folder, &session, command).await;
         let refused = match standing {
             Ok(Standing::Refused) => "Settings › Permissions don't let this command run.",
             Err(_) => "Kuvo couldn’t check this computer’s permissions for this command, so it didn’t run.",
