@@ -93,13 +93,14 @@ impl TestRelay {
     }
 
     pub(crate) async fn accept(listener: &TcpListener, secret: [u8; 32]) -> Self {
-        let mut test = Self(
-            accept_async(listener.accept().await.unwrap().0)
-                .await
-                .unwrap(),
-            VecDeque::new(),
-        );
-        assert_eq!(test.binary().await, frames::relay_hello(&secret));
+        // (A computer whose clock was moved gives up a connection it was just opening, and opens the next.)
+        let mut test = loop {
+            let Ok(mut connection) = accept_async(listener.accept().await.unwrap().0).await else { continue };
+            if let Some(Ok(hello)) = connection.next().await {
+                assert_eq!(hello.into_data().to_vec(), frames::relay_hello(&secret));
+                break Self(connection, VecDeque::new());
+            }
+        };
         let address = keys::address_of(&secret);
         test.send([&[1], &address[..]].concat()).await;
         test
