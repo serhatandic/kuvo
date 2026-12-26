@@ -937,8 +937,12 @@ every client, and with no client connected.
   states, `running` and `idle`. A client draws the state its conversation is in, as the box says
   whether it runs. A state is `{line?, go?, menu?}`: a line of words, the main action and the
   rest, each action `{id, title, tooltip?, stop?}`. Only Stop and Send Now carries `stop`.
-  Return it unchanged as `?stop=` on that conversation's `now` request. Only the listed command IDs
-  still holding this conversation can be stopped. Plain Send Now and retries stop no background
+  Clients that can echo the offer request `stops=1` on queue reads, events, reorder and delivery
+  events. A follow on another computer passes the same option to the conversation's owner.
+  Other clients get the reason and ordinary menu without a command action. Return the opaque
+  offer unchanged as `?stop=` on that conversation's `now` request. It names this wait and the
+  commands offered. Once the wait ends the message stays in order, even if another turn has
+  started. Plain Send Now and retries stop no background
   commands. The `id` names the route, on the list the message came
   from (its conversation's `queue`, or this box's `delivery`): `steer`, `now` and `edit` on the
   message, `remove` its `DELETE`, `resume` the queue's. What sessions, wake-ups and others tell a bot

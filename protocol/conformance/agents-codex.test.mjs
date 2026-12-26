@@ -2500,7 +2500,7 @@ for (const idle of [false, "Stop", "Send Now", "natural exit"]) test(idle ? `the
           const sent = await sendMessage("msg_whileBusy", "continue");
           assert.equal(sent.status, 200, sent.text);
           const queue = `kuvo/sessions/${session}/queue`;
-          const waiting = async () => (await request(second, "GET", queue + "?items=1", undefined, headers)).json.items;
+          const waiting = async () => (await request(second, "GET", queue + "?items=1&stops=1", undefined, headers)).json.items;
           await until(async () => {
             const [row] = await waiting() ?? [];
             return row?.actions.idle.line?.includes("npm run dev") && row;
@@ -2517,8 +2517,8 @@ for (const idle of [false, "Stop", "Send Now", "natural exit"]) test(idle ? `the
             for (const offer of Object.values(item.actions)) {
               assert.equal(offer.go.id, "now");
               assert.match(offer.go.title, /stop.*send now/i);
-              assert.equal(offer.go.stop, command.id);
-              assert.equal(offer.menu.find(action => action.id === "now").stop, command.id);
+              assert.ok(offer.go.stop.endsWith(":" + command.id));
+              assert.equal(offer.menu.find(action => action.id === "now").stop, offer.go.stop);
               assert.match(offer.menu.find(action => action.id === "now").title, /stop.*send now/i);
             }
           }

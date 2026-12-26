@@ -746,7 +746,7 @@ impl Actor {
                 route.server = server;
                 // The wait belonged to the old server even when the new
                 // one happens to list the same work.
-                route.background.send_modify(|_| {});
+                route.background.send_replace(None);
             }
         }
         drop(routes);
@@ -1283,6 +1283,9 @@ impl Actor {
             prompt
         });
         self.active = Some(active);
+        // Retire the previous turn's stop offer even if this turn has
+        // no terminal events and leaves the same processes running.
+        self.set_busy();
         self.native_turn(message.map(|prompt| (prompt.text, prompt.files, Some(prompt.id))), Vec::new(), false)
             .await
     }
@@ -1605,6 +1608,7 @@ impl Actor {
             took_prompt: true,
             told: None,
         });
+        self.set_busy();
         self.emit_all(events).await?;
         server.ready(&native);
         Ok(())
@@ -3559,10 +3563,13 @@ impl Actor {
         let working = self.active.is_some()
             || open && (self.terminals.keeps_working() || !self.children.is_empty());
         self.shared.set_busy(&self.busy, working);
-        let wait = (working && self.active.is_none())
+        let mut wait = (working && self.active.is_none())
             .then(|| self.terminals.turn_wait(!self.children.is_empty()));
         if let Some(route) = self.shared.routes().get(&self.session) {
             route.background.send_if_modified(|previous| {
+                if let (Some(old), Some(next)) = (previous.as_ref(), wait.as_mut()) {
+                    next.turn.clone_from(&old.turn);
+                }
                 if *previous == wait {
                     return false;
                 }

@@ -96,6 +96,9 @@ impl Drop for UsageOpen {
 /// Only these commands may be stopped for an explicit Send Now.
 #[derive(Clone, PartialEq)]
 pub struct TurnWait {
+    /// One uninterrupted wait for the previous turn. Relisting its commands
+    /// keeps this ID, starting another turn or changing servers ends it.
+    pub turn: String,
     pub line: String,
     pub commands: Vec<String>,
 }

@@ -274,12 +274,12 @@ impl BoxClient {
     /// The queue with every message waiting (`?items=1`: a client that doesn't draw them isn't
     /// slowed by the engine's being asked).
     pub fn queue(&self, session: &str) -> Result<Queue> {
-        self.get(&format!("{}?items=1", route(session)))
+        self.get(&format!("{}?items=1&stops=1", route(session)))
     }
 
     /// Follows `session`'s queue: now, and again as it changes.
     pub fn follow_queue(&self, session: &str) -> Follow<Followed<Queue>> {
-        follow_lines(self, format!("{}/events", route(session)))
+        follow_lines(self, format!("{}/events?stops=1", route(session)))
     }
 
     /// Steer: `item` to the agent at its next step, the run going on (`queue.steer`; its box says
@@ -302,7 +302,7 @@ impl BoxClient {
     }
 
     pub fn reorder_queue(&self, session: &str, item: &str, anchor: &str, before: bool) -> Result<Queue> {
-        self.value(&Request::post(format!("{}/reorder", route(session)), serde_json::json!({ "item": item, "anchor": anchor, "before": before })))
+        self.value(&Request::post(format!("{}/reorder?stops=1", route(session)), serde_json::json!({ "item": item, "anchor": anchor, "before": before })))
     }
 
     /// Takes `item` out of the queue (wherever it waits), with what it was. Asked once: a removal
@@ -437,7 +437,7 @@ impl DeliveryBox {
     }
 
     pub fn follow_queue(&self, session: &str) -> Follow<Followed<Queue>> {
-        follow_lines(&self.client, self.path(session, "/events"))
+        follow_lines(&self.client, self.path(session, "/events") + "&stops=1")
     }
 
     /// Follows the next prompt `session`'s own computer suggests.

@@ -66,9 +66,28 @@ pub(crate) fn item(row: &mut Value, steers: bool) {
     row["shownIn"] = json!(if !queued && !held { "conversation" } else { "composer" });
 }
 
+/// The shared view includes command actions. Strip them only from the
+/// reply to a client that can't echo the offer (including beta.104).
+pub(crate) fn for_client(mut queue: Value, stops: bool) -> Value {
+    if !stops && let Some(items) = queue.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            let Some(actions) = item.get_mut("actions").and_then(Value::as_object_mut) else { continue };
+            for offer in actions.values_mut() {
+                if offer["go"]["stop"].is_string() {
+                    offer.as_object_mut().unwrap().remove("go");
+                    if let Some(menu) = offer["menu"].as_array_mut() {
+                        menu.retain(|action| !action["stop"].is_string());
+                    }
+                }
+            }
+        }
+    }
+    queue
+}
+
 /// A previous turn still owns the conversation. There is no running turn
 /// to steer into. Only offer to stop work the agent can already identify.
-pub(super) fn waiting(row: &mut Value, line: &str, commands: &[String]) {
+pub(super) fn waiting(row: &mut Value, line: &str, turn: &str, commands: &[String]) {
     let stop = match commands.len() {
         0 => None,
         1 => Some(("Stop and Send Now", "Stop this command and send your message")),
@@ -80,7 +99,7 @@ pub(super) fn waiting(row: &mut Value, line: &str, commands: &[String]) {
         offer["go"] = action("now", title, Some(tip));
         // The two controls carry the same snapshot of public command IDs.
         // An old client or an ordinary retry sends no permission to stop.
-        let ids = commands.join(",");
+        let ids = format!("{turn}:{}", commands.join(","));
         offer["go"]["stop"] = json!(ids);
         for action in offer["menu"].as_array_mut().unwrap() {
             if action["id"] == "now" {
@@ -155,16 +174,16 @@ mod tests {
     #[test]
     fn a_stop_is_offered_only_when_the_agent_knows_which_commands_are_running() {
         let mut row = json!({ "from": null });
-        super::waiting(&mut row, "Checking", &[]);
+        super::waiting(&mut row, "Checking", "turn", &[]);
         for state in ["idle", "running"] {
             let offer = &row["actions"][state];
             assert_eq!(ids(offer), ["edit", "remove"]);
             assert!(offer.get("go").is_none());
         }
-        super::waiting(&mut row, "Waiting for 2 commands", &["a".into(), "b".into()]);
+        super::waiting(&mut row, "Waiting for 2 commands", "turn", &["a".into(), "b".into()]);
         let offer = &row["actions"]["idle"];
-        assert_eq!(offer["go"]["stop"], "a,b");
-        assert_eq!(offer["menu"][0]["stop"], "a,b");
+        assert_eq!(offer["go"]["stop"], "turn:a,b");
+        assert_eq!(offer["menu"][0]["stop"], "turn:a,b");
         assert!(offer["menu"][1].get("stop").is_none());
         assert_eq!(ids(offer), ["now", "edit", "remove"]);
         assert_eq!(offer["go"]["title"], "Stop Commands and Send Now");

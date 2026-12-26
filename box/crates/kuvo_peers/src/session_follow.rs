@@ -272,8 +272,17 @@ pub(crate) async fn own_conversation(
             }
             Reply::json(StatusCode::OK, place)
         },
-        Resource::Queue => read(format!("kuvo/sessions/{session}/queue?items=1")).await,
-        Resource::QueueEvents | Resource::Asks | Resource::AsksEvents | Resource::SuggestionEvents => {
+        Resource::Queue | Resource::QueueEvents => {
+            let mut path = format!("kuvo/sessions/{session}/{}", resource.path());
+            if resource == Resource::Queue {
+                path.push_str("?items=1");
+            }
+            if query_value(query, "stops").as_deref() == Some("1") {
+                path.push_str(if resource == Resource::Queue { "&stops=1" } else { "?stops=1" });
+            }
+            read(path).await
+        }
+        Resource::Asks | Resource::AsksEvents | Resource::SuggestionEvents => {
             read(format!("kuvo/sessions/{session}/{}", resource.path())).await
         }
         Resource::Session | Resource::Messages | Resource::Events => {

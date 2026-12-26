@@ -1044,12 +1044,16 @@ impl AgentSessionSource for Inventory {
         })
     }
 
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool, stop: &'a [String]) -> AgentCall<'a, bool> {
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.runs()?
-                .advance_with_stops(id.to_owned(), item.to_owned(), now, retry, stop)
+                .advance_line_retry(id.to_owned(), item.to_owned(), now, retry)
                 .await
         })
+    }
+
+    fn stop_and_send<'a>(&'a self, id: &'a str, item: &'a str, offer: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async move { self.runs()?.stop_and_send(id.to_owned(), item.to_owned(), offer.to_owned()).await })
     }
 
     fn take_back<'a>(&'a self, id: &'a str, item: &'a str) -> AgentCall<'a, AgentTakeBack> {

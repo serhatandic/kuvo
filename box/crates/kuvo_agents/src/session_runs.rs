@@ -1335,7 +1335,7 @@ impl SessionRuns {
                 && let Some((wait, _)) = line::before_turn(&self.agents, &self.store, session).await
             {
                 for item in &mut listed {
-                    item["turnWait"] = serde_json::json!({ "line": wait.line, "commands": wait.commands });
+                    item["turnWait"] = serde_json::json!({ "turn": wait.turn, "line": wait.line, "commands": wait.commands });
                 }
             }
             return Ok(Some(listed));
@@ -1378,14 +1378,8 @@ impl SessionRuns {
     }
 
     pub async fn advance_line_retry(&self, session: String, id: String, now: bool, retry: bool) -> io::Result<bool> {
-        self.advance_with_stops(session, id, now, retry, &[]).await
-    }
-
-    /// Persist the request first. Only the Stop offer carries command IDs.
-    /// The actor is free while Codex answers, and each stop runs independently.
-    pub async fn advance_with_stops(&self, session: String, id: String, now: bool, retry: bool, stop: &[String]) -> io::Result<bool> {
-        let begins = self.line(|reply| line::Request::SetDelivery {
-            session: session.clone(),
+        self.line(|reply| line::Request::SetDelivery {
+            session,
             id,
             delivery: Delivery::Steer,
             into: true,
@@ -1393,16 +1387,18 @@ impl SessionRuns {
             retry,
             reply,
         })
-        .await?;
-        if begins && now && retry && !stop.is_empty()
-            && let Some((wait, _)) = line::before_turn(&self.agents, &self.store, &session).await
-        {
-            let background = self.store.background();
-            futures_util::future::join_all(wait.commands.iter()
-                .filter(|id| stop.contains(id))
-                .map(|id| background.stop(id))).await;
-        }
-        Ok(begins)
+        .await
+    }
+
+    /// A command offer can only release its own wait. A late press leaves
+    /// ordinary queue delivery in charge, even when another turn is live.
+    pub async fn stop_and_send(&self, session: String, id: String, offer: String) -> io::Result<bool> {
+        let stop = self.line(|reply| line::Request::StopAndSend {
+            session, id, offer, reply,
+        }).await?;
+        let background = self.store.background();
+        futures_util::future::join_all(stop.iter().map(|id| background.stop(id))).await;
+        Ok(!stop.is_empty())
     }
 
     /// Take a waiting message back. `defer`: one being handed to the agent

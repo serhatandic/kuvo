@@ -125,7 +125,11 @@ impl Terminals {
             }
             _ => format!("Waiting for {} Codex commands to finish", jobs.len()),
         };
-        crate::roster::TurnWait { line, commands: jobs.into_iter().map(|job| job.id).collect() }
+        crate::roster::TurnWait {
+            turn: uuid::Uuid::new_v4().simple().to_string(),
+            line,
+            commands: jobs.into_iter().map(|job| job.id).collect(),
+        }
     }
 
     pub fn snapshot(&self) -> Option<Value> {

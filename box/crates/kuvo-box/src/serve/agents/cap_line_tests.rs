@@ -325,8 +325,11 @@ impl AgentSessionSource for Slow {
     fn set_delivery<'a>(&'a self, id: &'a str, item: &'a str, queue: bool) -> AgentCall<'a, ()> {
         self.inner.set_delivery(id, item, queue)
     }
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool, stop: &'a [String]) -> AgentCall<'a, bool> {
-        self.inner.advance_line(id, item, now, retry, stop)
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, retry: bool) -> AgentCall<'a, bool> {
+        self.inner.advance_line(id, item, now, retry)
+    }
+    fn stop_and_send<'a>(&'a self, id: &'a str, item: &'a str, offer: &'a str) -> AgentCall<'a, bool> {
+        self.inner.stop_and_send(id, item, offer)
     }
     fn use_line_gate(&self, gate: LineGate) {
         self.inner.use_line_gate(gate);

@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Using Stop and Send Now on another computer after the command ends leaves the new turn alone. Older apps show why the message is waiting without offering a stop they can’t send.
+- A message waiting for a Codex command still goes through after you change models and restart Kuvo twice.
 - Insights keeps the new title when usage arrives after you move and rename a conversation. Rechecking the conversation leaves earlier prompts with the provider that handled them.
 - If Kuvo stops again while restoring a conversation, it keeps finished tool results and later steps, even those it hasn’t replayed yet.
 - Changing models after a turn ends no longer hides its outcome if Kuvo stopped before saving it in the conversation list.

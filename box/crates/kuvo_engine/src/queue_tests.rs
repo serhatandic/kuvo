@@ -377,7 +377,7 @@ impl AgentSessionSource for Ran {
         })
     }
 
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, _: bool, _: bool, _: &'a [String]) -> AgentCall<'a, bool> {
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, _: bool, _: bool) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.set_delivery(id, item, false).await?;
             Ok(!self.busy || self.stopping.load(std::sync::atomic::Ordering::SeqCst))
@@ -1137,6 +1137,30 @@ async fn configured_plan_cap_holds_the_automatic_continuation_after_a_provider_r
     assert_eq!(shown["limit"]["cap"]["percent"], 80);
     assert_eq!(shown["waiting"].as_array().unwrap().len(), 1);
     assert!(agents.0.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn only_a_client_that_can_name_the_commands_is_offered_stop_and_send() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Ran::default());
+    agents.waiting.lock().unwrap().push(json!({
+        "id":"msg_person","delivery":"queue","payload":{"text":"Go"},
+        "turnWait":{"line":"Waiting for Codex","turn":"turn_a","commands":["shl_job"]}
+    }));
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents);
+    engine.queues.views.refresh(&engine, SESSION).await.complete().await.unwrap();
+    let dispatcher = routes(&engine);
+    for capable in [false, true, false] {
+        let path = format!("kuvo/sessions/{SESSION}/queue?items=1{}", if capable { "&stops=1" } else { "" });
+        let (status, queue) = call(&dispatcher, Method::GET, &path, json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{queue}");
+        for state in ["idle", "running"] {
+            let offer = &queue["items"][0]["actions"][state];
+            assert_eq!(offer["line"], "Waiting for Codex", "{queue}");
+            assert_eq!(offer["go"].is_object(), capable, "{offer}");
+            assert_eq!(offer["menu"].as_array().unwrap().iter().any(|a| a["id"] == "now"), capable);
+        }
+    }
 }
 
 #[tokio::test]

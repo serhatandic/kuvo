@@ -33,6 +33,7 @@ async fn waiting(
     commands: Vec<String>,
 ) -> (String, watch::Sender<Option<TurnWait>>) {
     let (wait, _) = watch::channel(Some(TurnWait {
+        turn: "turn_a".into(),
         line: "Waiting for Codex".into(),
         commands,
     }));
@@ -92,6 +93,47 @@ async fn moving_out_releases_the_wait_without_starting_a_turn() {
 }
 
 #[tokio::test]
+async fn a_second_restart_after_switching_models_keeps_the_selected_message() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_wait");
+    let (msg, _old) = waiting(&mut case, vec!["shl_cmd".into()]).await;
+    case.store.select_model(&session, json!({"providerID":"codex-cli","id":"two"}), None, true).await.unwrap().unwrap();
+    case.restart().await;
+    // Wait for the actor to make its first restart decision before the second restart.
+    assert_eq!(case.runs.current_turn(session.clone()).await.unwrap(), None);
+    let line = case.inbox(&session).await;
+    assert_eq!(line[0].id, msg);
+    assert!(line[0].held, "the selection is still waiting for its agent");
+    assert_eq!(case.rows(&session).await.last().unwrap()["type"], "model-switched");
+    case.with(|script| script.waiting = None);
+    case.restart().await;
+    until("the selected message resumed", || case.runs().len() == 1).await;
+    case.settled(&session, 1).await;
+    assert!(case.inbox(&session).await.is_empty());
+    assert_eq!(case.with(|s| s.turns[0].1.clone()), "two");
+}
+
+#[tokio::test]
+async fn a_late_stop_offer_cannot_interrupt_a_turn_that_started_meanwhile() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_wait");
+    case.with(|script| script.mode = Mode::Works);
+    let offered = vec!["shl_server".to_owned()];
+    let (_, wait) = waiting(&mut case, offered.clone()).await;
+    let second = case.send(&session, "Second", Delivery::Queue).await;
+    wait.send_replace(None);
+    until("first turn is running", || case.with(|s| s.spoke) == 1).await;
+    assert!(!case.runs.stop_and_send(session.clone(), second.clone(), format!("turn_a:{}", offered.join(","))).await.unwrap());
+    let line = case.inbox(&session).await;
+    assert!(line.iter().any(|input| input.id == second && !input.send_now), "a stale offer stays in order");
+    assert_eq!(case.with(|s| s.stops), 0);
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&session, 2).await;
+    assert_eq!(case.runs(), ["Go", "Second"]);
+}
+
+#[tokio::test]
 async fn a_plain_retry_never_stops_a_command() {
     let mut case = Case::new().await;
     let session = case.create("ses_wait");
@@ -143,8 +185,11 @@ async fn only_offered_commands_stop_together_outside_the_shared_loop() {
     let (msg, wait) = waiting(&mut case, offered.clone()).await;
     wait.send_modify(|wait| wait.as_mut().unwrap().commands.push(add("later")));
     let runs = case.runs.clone();
+    let expired = runs.stop_and_send(session.clone(), msg.clone(), format!("turn_old:{}", offered.join(",")));
+    assert!(!tokio::time::timeout(Duration::from_secs(3), expired).await.unwrap().unwrap());
+    assert!(stopped.try_recv().is_err());
     let send = tokio::spawn(async move {
-        runs.advance_with_stops(session, msg, true, true, &offered)
+        runs.stop_and_send(session, msg, format!("turn_a:{}", offered.join(",")))
             .await
     });
     let checking = tokio::time::timeout(Duration::from_secs(3), async {
