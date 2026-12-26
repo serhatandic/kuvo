@@ -31,6 +31,9 @@
 #       whose folder holds the gh it's run with.)
 #   scripts/release.sh check <version> [--from <address>]
 #       the published release, from its links, as a computer sees it.
+#   scripts/release.sh image <version>
+#       the image rented computers start from, made again from that published release (scripts/release-image.sh).
+#       Ship and publish end with it; where it can't be made, the release is as published as ever.
 #   scripts/release.sh status <version>
 #
 # A test release: the same steps with --test <folder> (after the version), whose keys stand in for every
@@ -105,6 +108,7 @@ release_of() {
 }
 
 source "$here/release-preflight.sh"
+source "$here/release-image.sh"
 
 # --- Keys ---------------------------------------------------------------------------------------
 
@@ -954,6 +958,7 @@ verify_publication() {
         die "all of $VERSION is published, but its links, read as a computer reads them, didn't check (above). The same command only reads them again."
     date -u +%FT%TZ > "$R/done/publish"
     say "Kuvo $VERSION is published: $GITHUB/tag/v$VERSION"
+    image_after_release
 }
 
 ship() {
@@ -1308,6 +1313,7 @@ status_of() {
         [[ "$name" != latest-appcast || "$LANE" == before ]] || continue
         if [[ -e "$R/done/$name" ]]; then say "  ✓ $name  $(cat "$R/done/$name")"; else say "  · $name"; fi
     done
+    image_status
     [[ ! -d "$R/release" ]] || say "  staged: $R/release ($(du -sh "$R/release" | cut -f1))"
 }
 status() { release_of "$@"; status_of; }
@@ -1350,6 +1356,7 @@ case "${1:-}" in
     publish) shift; [[ $# -ge 1 ]] || usage; publication "$@" ;;
     check) shift; [[ $# -ge 1 ]] || usage; check "$@" ;;
     status) shift; [[ $# -ge 1 ]] || usage; status "$@" ;;
+    image) shift; [[ $# -ge 1 ]] || usage; image "$@" ;;
     test-keys) shift; test_keys "$@" ;;
     site) shift; [[ $# -ge 1 ]] || usage; site "$@" ;;
     *) usage ;;

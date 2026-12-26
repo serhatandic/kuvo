@@ -38,7 +38,7 @@ export interface Release { version: string; pack: Pack; envelope: Buffer }
  */
 export function manifestPack(manifest: Buffer, target: string): { version: string; pack: Pack } {
   const body = JSON.parse(manifest.toString("utf8"));
-  if (body.kuvo !== "box/1" || body.launch !== "rust" || typeof body.version !== "string" || !/^[0-9A-Za-z.+-]{1,64}$/.test(body.version)) throw new Error("the release feed isn't a Rust box release");
+  if (!["box/1", "box/2"].includes(body.kuvo) || body.launch !== "rust" || typeof body.version !== "string" || !/^[0-9A-Za-z.+-]{1,64}$/.test(body.version)) throw new Error("the release feed isn't a Rust box release");
   const pack = body.packs?.[target];
   // Everything that goes into the shell script is plain: no quotes, spaces or $ can come from the feed.
   if (!pack || typeof pack.url !== "string" || !URL.canParse(pack.url) || !/^[a-f0-9]{64}$/.test(pack.sha256) || !Number.isSafeInteger(pack.size) || pack.size <= 0 || pack.size > 1_000_000_000) throw new Error(`the release has no ${target} pack`);
@@ -185,5 +185,26 @@ test ! -e /home/user/.kuvo-code
 test ! -e /var/lib/kuvo-rental
 sudo rm -f /tmp/kuvo-rental.env
 echo "kuvo rental template ready: ${version}"
+`;
+}
+
+/**
+ * What a sandbox started from a new image runs before that image is used: the service and its rules
+ * are on, and Kuvo installs from the image with the command a rental's first start gives (`run`).
+ * It joins nothing: the sandbox is deleted after it.
+ */
+export function checkScript({ version }: Pick<Release, "version">): string {
+  if (!/^[0-9A-Za-z.+-]{1,64}$/.test(version)) throw new Error("the release isn't plain");
+  return `#!/bin/bash
+set -euo pipefail
+cd /
+M=/opt/kuvo-rental/media
+as_kuvo() { sudo -H -u kuvo env -i HOME=/home/kuvo USER=kuvo LOGNAME=kuvo SHELL=/bin/bash PATH=/usr/local/bin:/usr/bin:/bin timeout 300 "$@"; }
+sudo systemctl is-enabled --quiet kuvo-rental.service
+sudo systemctl is-active --quiet kuvo-firewall.service
+sudo test ! -e /home/kuvo/.kuvo-code
+as_kuvo "$M/kuvo-install-bin" install-linux hold "$M" .kuvo-code
+case "$(sudo readlink /home/kuvo/.kuvo-code/bin)" in "versions/${version}-"*) ;; *) echo "another version was installed" >&2; exit 1 ;; esac
+as_kuvo /home/kuvo/.kuvo-code/bin/kuvo-box selftest
 `;
 }

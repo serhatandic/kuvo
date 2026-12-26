@@ -53,7 +53,11 @@ export class FakeBoat {
   slowResumes = false;
   finishResumes() { for (const machine of this.machines.values()) if (machine.state === "resuming") machine.state = "ready"; }
   /** How a template build's setup script ends. */
-  setupResult: "done" | "failed" = "done";
+  setupResult: "done" | "failed" | "running" = "done";
+  /** How the check on a sandbox started from the new image ends. */
+  checkResult: "done" | "failed" | "running" = "done";
+  /** Images whose next save fails: the name keeps the image it had. */
+  readonly failSaves = new Set<string>();
   private made = 0;
   private createGate: { arrived: () => void; release: Promise<void> } | null = null;
   pauseNextCreate() {
@@ -134,7 +138,15 @@ export class FakeBoat {
       const id = `bx_${++this.made}`;
       if (body.labels?.["kuvo-template-build"] !== undefined) {
         // A template build: an ordinary sandbox whose setup script runs once after it's ready.
-        const machine = { id, state: "ready", ...body, setupStatus: this.setupResult, ...(this.setupResult === "failed" ? { setupError: "exit 1" } : {}) };
+        if (body.from !== undefined && !this.saved.get(body.from)?.starts) return fail(404, "snapshot_not_found");
+        const result = body.from === undefined ? this.setupResult : this.checkResult;
+        const machine = { id, state: "ready", ...body, setupStatus: result, ...(result === "failed" ? { setupError: "exit 1" } : {}) };
+        if (this.loseCreate) {
+          // It's made all the same, a little after the connection went.
+          this.loseCreate = false;
+          setTimeout(() => this.machines.set(id, machine), 40);
+          return void req.socket.destroy();
+        }
         this.machines.set(id, machine);
         return reply(202, { ...sample("create-sandbox.202"), ttlSeconds: body.ttlSeconds, sandbox: shown(machine) });
       }
@@ -168,15 +180,26 @@ export class FakeBoat {
       const source = this.machines.get(body.sandboxId);
       if (!source) return fail(404, "not_found");
       assert.match(body.name, /^[a-z0-9][a-z0-9-]{0,62}$/);
-      const saved = { ...sample("saved-snapshot"), name: body.name, sourceSandboxId: source.id, type: source.type, status: "saving", script: source.setupScript };
+      const saved = { ...sample("saved-snapshot"), name: body.name, sourceSandboxId: source.id, type: source.type, status: "saving", script: source.setupScript, starts: this.saved.get(body.name)?.starts };
       this.saved.set(body.name, saved);
       return reply(202, { ok: true, type: "snapshot.saved.saving", status: "saving", snapshot: saved });
     }
     const [, resource, id, action] = url.pathname.split("/");
+    if (resource === "saved-snapshots" && method === "DELETE") {
+      if (!this.saved.has(id!)) return fail(404, "snapshot_not_found");
+      if (this.saved.get(id!).status === "saving") { this.saved.get(id!).status = "ready"; return fail(409, "save_in_progress"); }
+      this.saved.delete(id!);
+      return reply(200, { ok: true, type: "snapshot.saved.deleted" });
+    }
     if (resource === "saved-snapshots" && method === "GET") {
       const saved = this.saved.get(id!);
       if (!saved) return fail(404, "snapshot_not_found");
-      const shownSaved = { ...saved }; saved.status = "ready";
+      // `starts` is the builder whose disk a sandbox made from this name gets: a new save's only once it's ready.
+      const shownSaved = { ...saved };
+      if (saved.status === "saving") {
+        saved.status = this.failSaves.delete(id!) ? "failed" : "ready";
+        if (saved.status === "ready") saved.starts = saved.sourceSandboxId;
+      }
       return reply(200, { ok: true, type: "snapshot.saved.info", snapshot: shownSaved });
     }
     if (resource === "snapshots" && action === "download") {

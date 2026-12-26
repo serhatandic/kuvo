@@ -296,7 +296,7 @@ find "$HOME/cache" -type f | sort | head -n 1 | while read -r one; do rm "$one";
         self.addCleanup(server.server_close)
         threading.Thread(target=server.serve_forever, daemon=True).start()
         self.addCleanup(server.shutdown)
-        address = "http://127.0.0.1:" + str(server.server_port)
+        address = self.address = "http://127.0.0.1:" + str(server.server_port)
         self.fixture(address)
 
     def test_ship(self):
@@ -541,6 +541,49 @@ find "$HOME/cache" -type f | sort | head -n 1 | while read -r one; do rm "$one";
         self.ok(*publish)
         self.assertEqual(self.made(), self.whole_publication())
         self.assertTrue((self.stage/"done/publish").exists())
+
+    def test_the_rental_image_never_changes_how_the_release_ended(self):
+        """Its own failures are account/test/template.test.ts's. Here the release ends the same with each."""
+        publish, home, repo = self.staged(), self.home, self.repo
+        done, key = self.stage/"done/image", "boat_stand_in_key_0123456789"
+        # Boat's part, which ends as told. It says what it was given, never the key.
+        (repo/"account/boat-template").mkdir(parents=True)
+        (repo/"account/boat-template/build.mjs").write_text("""
+import fs from "node:fs";
+const how = process.env.IMAGE, home = process.env.HOME;
+if (process.env.BOAT_BUILD_KEY !== "%s") process.exit(3);
+fs.appendFileSync(home + "/images", process.argv.slice(2).join(" ") + "\\n");
+if (!fs.existsSync(home + "/test-releases/%s/done/publish")) process.exit(4);
+if (how === "stopped") {
+  process.on("SIGTERM", () => { console.error("it was stopped"); process.exit(1); });
+  setInterval(() => {}, 1000);
+  process.kill(process.ppid, "SIGTERM");
+} else if (how !== "good") { console.error("build.mjs: " + how); process.exit(1); }
+""" % (key, VERSION))
+        security = (home/"bin/security").read_text()
+        def keychain(answer):
+            executable(home/"bin/security", 'if [[ "$*" == *"Kuvo rental image key"* ]]; then %s; fi\n' % answer + security)
+        keychain("echo "+key+"; exit 0")
+        made = "The rental image is ready: new rentals start with Kuvo "+VERSION+"."
+        kept = "No new rental image (above). Rentals start from the last good one."
+        for how, last in [("the check failed", kept), ("boat couldn't be reached", kept), ("stopped", kept), ("no key", "No new rental image: the login Keychain has no"), ("good", made)]:
+            if how == "no key":
+                keychain("exit 44")
+            elif how == "good":
+                keychain("echo "+key+"; exit 0")
+            (self.stage/"done/publish").unlink(missing_ok=True)
+            said = self.ok(*publish, BOAT_API_BASE="http://127.0.0.1:1", IMAGE=how)
+            self.assertTrue((self.stage/"done/publish").exists(), how)
+            self.assertLess(said.index(f"Kuvo {VERSION} is published"), said.index("→ image"))
+            self.assertTrue(said.strip().splitlines()[-1].startswith(last), said)
+            self.assertNotIn(key, said)
+            self.assertNotIn("Stopped at", said)
+            self.assertEqual(done.exists(), how == "good")
+            self.assertEqual(list(self.home.rglob("*.lock")), [], how)
+        self.published()
+        self.assertEqual(self.made(), self.whole_publication())
+        self.assertEqual(set((home/"images").read_text().splitlines()),
+                         {f"--release {VERSION} --minutes 45 --feed {self.address}/download/v{VERSION}/boxes.json"})
 
     def test_a_cache_that_is_behind(self):
         publish, home = self.staged(), self.home
