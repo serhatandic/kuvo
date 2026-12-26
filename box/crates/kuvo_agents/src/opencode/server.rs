@@ -34,7 +34,7 @@ use super::OpenCodeProgram;
 /// tool may take.
 async fn engine_forwarder(relay: &crate::tool_relay::ToolRelay) -> Option<([(&'static str, String); 3], Duration)> {
     let tools = relay.engine_tools().await.ok().flatten()?;
-    match relay.forwarder_env(&tools) {
+    match relay.forwarder_env(&tools.authorization, tools.timeout) {
         Ok(env) => env.map(|env| (env, tools.timeout)),
         Err(error) => {
             eprintln!("Kuvo's tools couldn't be given to OpenCode: {error}");
@@ -1362,11 +1362,17 @@ impl Inner {
         // The servers the box signs in to, through the relay with the box's sign-ins: OpenCode
         // doesn't sign in to them itself.
         for server in signing {
-            config["mcp"]["servers"][&server.name] = serde_json::json!({
-                "type": "remote", "url": server.url, "oauth": false,
-                "headers": {"Authorization": server.authorization},
-                "timeout": {"execution": server.timeout.as_millis()},
-            });
+            config["mcp"]["servers"][&server.name] = match server.program {
+                Some(program) => serde_json::json!({
+                    "type": "local", "command": [vec![program.command.to_string_lossy().into_owned()], program.args].concat(),
+                    "environment": program.env, "timeout": {"execution": program.timeout.as_millis()},
+                }),
+                None => serde_json::json!({
+                    "type": "remote", "url": server.url, "oauth": false,
+                    "headers": {"Authorization": server.authorization},
+                    "timeout": {"execution": server.timeout.as_millis()},
+                }),
+            };
         }
         Ok(config)
     }

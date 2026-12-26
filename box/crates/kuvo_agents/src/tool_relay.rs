@@ -23,7 +23,7 @@ mod wiring;
 pub use places::ToolPlaces;
 pub use wiring::{Wired, Wiring, args_text, env_text};
 pub(crate) use places::TOOL_SERVER_NAME;
-pub use servers::{answers_saying, ComputerServer, ComputerServers, Launch, RelayedServer, ServerHost, ServerKind};
+pub use servers::{answers_saying, ComputerServer, ComputerServers, Launch, RelayedServer, ServerHost, ServerKind, ServerProgram};
 pub use settings_servers::{EngineApi, SettingsServers, refers};
 pub(crate) use integrations::permission_action as integration_action;
 
@@ -572,7 +572,7 @@ impl ToolRelay {
         let Some(relayed) = self.relayed_tools(session, holder).await? else {
             return Ok(None);
         };
-        let (Some(command), Some(env)) = (forwarder, self.forwarder_env(&relayed)?) else {
+        let (Some(command), Some(env)) = (forwarder, self.forwarder_env(&relayed.authorization, relayed.timeout)?) else {
             return Ok(Some(AgentTools::Http {
                 key,
                 url: relayed.url,
@@ -592,16 +592,17 @@ impl ToolRelay {
         }))
     }
 
-    /// What the program that forwards `tools` (`kuvo-box mcp`) is given: where to reach the relay
-    /// and the key. None where the relay keeps nothing on disk, and so has no socket.
-    pub fn forwarder_env(&self, tools: &RelayedTools) -> io::Result<Option<[(&'static str, String); 3]>> {
+    /// What the program that forwards to the relay (`kuvo-box mcp`) is given: where to reach it, the
+    /// key and the longest a tool may take. None where the relay keeps nothing on disk, and so has
+    /// no socket.
+    pub fn forwarder_env(&self, authorization: &str, timeout: Duration) -> io::Result<Option<[(&'static str, String); 3]>> {
         let Some(door) = &self.0.door else { return Ok(None) };
         let path = door.endpoint()?.path().to_owned().into_os_string().into_string()
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "The tools' socket has a name that isn't text."))?;
         Ok(Some([
             (crate::tool_forwarder::SOCKET, path),
-            (crate::tool_forwarder::KEY, tools.authorization.clone()),
-            (crate::tool_forwarder::TIMEOUT, tools.timeout.as_millis().to_string()),
+            (crate::tool_forwarder::KEY, authorization.to_owned()),
+            (crate::tool_forwarder::TIMEOUT, timeout.as_millis().to_string()),
         ]))
     }
 

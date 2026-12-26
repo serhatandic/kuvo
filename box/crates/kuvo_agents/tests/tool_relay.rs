@@ -293,6 +293,108 @@ async fn a_call_during_a_restart_waits_for_kuvo_and_is_never_said_to_whoever_has
     }
 }
 
+/// What a resident reads of a conversation whose agent was at work when it started.
+struct AtWork(PathBuf, ComputerServers);
+
+impl ServerHost for AtWork {
+    fn servers<'a>(&'a self, _: &'a Path, _: bool) -> BoxFuture<'a, ComputerServers> {
+        async { self.1.clone() }.boxed()
+    }
+
+    fn integration_directory<'a>(&'a self, _: &'a str, _: bool) -> BoxFuture<'a, Option<PathBuf>> {
+        async { Some(self.0.clone()) }.boxed()
+    }
+}
+
+/// The computer's own servers come by the same socket. An agent at work through a restart goes on
+/// with each: a command's server is started again as the agent had it, a URL's keeps its
+/// connection, and whoever has Kuvo's old port hears nothing.
+#[tokio::test]
+async fn an_agents_servers_go_on_after_a_restart_and_nobody_else_hears_of_them() {
+    use kuvo_agents::tool_forwarder::{KEY, Relay, SERVER, SOCKET, TIMEOUT, forward};
+    let scratch = tempfile::tempdir().unwrap();
+    let record = run_folder(scratch.path());
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let heads = heard.clone();
+    let port = http_server(move |head, body| {
+        heads.lock().unwrap().push((head.to_ascii_lowercase(), body["method"].clone()));
+        (200, json!({"jsonrpc":"2.0","id":body["id"],"result":match body["method"].as_str() {
+            Some("initialize") => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+            _ => json!({"content":[{"type":"text","text":"noted"}]}),
+        }}))
+    })
+    .await;
+    let mut env = kuvo_os::platform::Environment::new();
+    env.insert("RELAY_PROBE".into(), "server".into());
+    env.insert("SERVER_KEY".into(), "k1".into());
+    let found = ComputerServers { servers: vec![command_server("my files", env), remote("notes", port, "t")], key: "my files notes".into() };
+    let start = || {
+        let relay = ToolRelay::with_host(Some(record.clone()), program("said", None), Arc::new(AtWork(scratch.path().to_owned(), found.clone()))).unwrap();
+        relay.set_forwarder(Some("kuvo-box".into()));
+        relay
+    };
+    let first = start();
+    let servers = first.relayed_servers("ses_one", 1, scratch.path(), &found, false).await.unwrap();
+    let old_port = first.port().await.unwrap();
+    let mut agents = Vec::new();
+    for server in &servers {
+        let program = server.program.as_ref().expect("a program for an agent to start");
+        assert_eq!((program.command.as_path(), program.args.as_slice()), (Path::new("kuvo-box"), &["mcp".to_owned()][..]));
+        assert_eq!(program.env.keys().collect::<Vec<_>>(), [KEY, SERVER, SOCKET, TIMEOUT], "no address, and no key of the server's");
+        let relay = Relay::socket(Path::new(&program.env[SOCKET]), program.env[KEY].clone(), server.timeout).unwrap().for_server(program.env[SERVER].clone());
+        let (send, input) = tokio::io::duplex(1 << 16);
+        let (output, replies) = tokio::io::duplex(1 << 16);
+        tokio::spawn(forward(relay, BufReader::new(input), output));
+        agents.push((send, BufReader::new(replies).lines()));
+    }
+    async fn ask(agent: &mut (tokio::io::DuplexStream, tokio::io::Lines<BufReader<tokio::io::DuplexStream>>), message: Value) {
+        agent.0.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+    }
+    async fn answer(agent: &mut (tokio::io::DuplexStream, tokio::io::Lines<BufReader<tokio::io::DuplexStream>>)) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(20), agent.1.next_line()).await.expect("no answer").unwrap().unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+    let mut before = Vec::new();
+    for agent in &mut agents {
+        // (As agents do: it says it started, and calls, without waiting between.)
+        ask(agent, initialize()).await;
+        assert_eq!(answer(agent).await["result"]["protocolVersion"], "2025-06-18");
+        ask(agent, json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+        ask(agent, tool_call(1)).await;
+        before.push(said(&answer(agent).await).to_owned());
+    }
+    assert!(before[0].starts_with("ses_one k1 "), "{before:?}");
+    assert_eq!(before[1], "noted");
+
+    first.shutdown().await;
+    drop(first);
+    let stranger = TcpListener::bind(("127.0.0.1", old_port)).await.unwrap();
+    for agent in &mut agents {
+        ask(agent, tool_call(2)).await;
+    }
+    assert!(tokio::time::timeout(Duration::from_secs(1), stranger.accept()).await.is_err(), "somebody else was called");
+    let next = start();
+    next.port().await.unwrap();
+    for (agent, before) in agents.iter_mut().zip(&before) {
+        let back = answer(agent).await;
+        assert_eq!(back["id"], 2, "{back}");
+        assert_eq!(said(&back).split(' ').take(2).collect::<Vec<_>>(), before.split(' ').take(2).collect::<Vec<_>>());
+    }
+    let heard = heard.lock().unwrap().clone();
+    assert_eq!(heard.iter().filter(|(_, method)| method == "initialize").count(), 1, "its connection went on");
+    assert_eq!(heard.iter().filter(|(_, method)| method == "tools/call").count(), 2);
+    assert!(heard.iter().skip(1).all(|(head, _)| head.contains("mcp-protocol-version: 2025-06-18")), "{heard:?}");
+    // The agent closes its end: its command's server stops.
+    drop(agents);
+    for _ in 0..500 {
+        if next.running_command_servers().is_empty() { break; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(next.running_command_servers().is_empty());
+    assert!(stranger.accept().now_or_never().is_none());
+    next.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_failed_key_removal_is_still_a_change_on_the_next_save() {
     let scratch = tempfile::tempdir().unwrap();
@@ -999,6 +1101,7 @@ impl Agent {
     }
     async fn ask(&self, method: &str, params: Value) -> Value {
         let server = RelayedServer {
+            program: None,
             name: "kuvo".into(),
             url: self.tools.url.clone(),
             authorization: self.tools.authorization.clone(),
@@ -1163,6 +1266,7 @@ async fn starting_box() -> (ToolRelay, Arc<Queue>, RelayedServer) {
     relay.starting();
     let tools = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
     let server = RelayedServer {
+        program: None,
         name: "kuvo".into(),
         url: tools.url,
         authorization: tools.authorization,

@@ -13,7 +13,7 @@ pub struct Wiring {
     /// agent with one process for every conversation, where a program per conversation would be
     /// many).
     pub http_only: bool,
-    /// Whether it takes the computer's servers (over HTTP, through the relay).
+    /// Whether it takes the computer's servers (through the relay).
     pub servers: bool,
     /// It gives up its whole session when one of the computer's servers doesn't start, so their
     /// starts are brief.

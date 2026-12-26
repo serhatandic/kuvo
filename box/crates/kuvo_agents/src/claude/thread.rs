@@ -4365,13 +4365,17 @@ async fn tool_servers(
         servers.insert(crate::tool_relay::TOOL_SERVER_NAME.into(), entry);
     }
     for server in wired.servers {
-        servers.insert(
-            server.name,
-            json!({
+        let entry = match server.program {
+            Some(program) => json!({
+                "type":"stdio", "command":program.command, "args":program.args, "env":program.env,
+                "timeout":millis(program.timeout),
+            }),
+            None => json!({
                 "type":"http", "url":server.url, "headers":{ "Authorization":server.authorization },
                 "timeout":millis(server.timeout),
             }),
-        );
+        };
+        servers.insert(server.name, entry);
     }
     Ok((Value::Object(servers), key))
 }

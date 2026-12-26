@@ -8,6 +8,10 @@
 //! While the relay restarts (a box update), a call waits for it and is sent
 //! again with the same `kuvo.operation`, so the tool does it once. A browser
 //! call is not sent again: it may have acted already.
+//!
+//! With `KUVO_TOOL_SERVER` it's one of the computer's own MCP servers (`server`).
+
+mod server;
 
 use http::{Request, Response, Uri, header};
 use http_body_util::{BodyExt, Full};
@@ -37,6 +41,8 @@ const NOTIFY_WAIT: Duration = Duration::from_secs(5);
 pub const SOCKET: &str = "KUVO_TOOL_SOCKET";
 pub const KEY: &str = "KUVO_TOOL_RELAY_KEY";
 pub const TIMEOUT: &str = "KUVO_TOOL_TIMEOUT";
+/// Which of the computer's servers it is: the end of its path at the relay. None: Kuvo's tools.
+pub const SERVER: &str = "KUVO_TOOL_SERVER";
 
 /// Where the relay is, and this session's key.
 #[derive(Clone)]
@@ -45,6 +51,7 @@ pub struct Relay {
     key: String,
     /// The longest one tool may take.
     timeout: Duration,
+    server: Option<String>,
 }
 
 #[derive(Clone)]
@@ -57,14 +64,19 @@ enum At {
 
 impl Relay {
     pub fn socket(path: &Path, key: String, timeout: Duration) -> io::Result<Self> {
-        Ok(Self { at: At::Socket(Endpoint::told(path, Channel::Tools)?), key, timeout })
+        Ok(Self { at: At::Socket(Endpoint::told(path, Channel::Tools)?), key, timeout, server: None })
     }
 
     pub fn address(url: &str, key: String, timeout: Duration) -> io::Result<Self> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "KUVO_TOOL_RELAY isn't an address.");
         let url: Uri = url.parse().map_err(|_| invalid())?;
         let host = url.authority().ok_or_else(invalid)?.to_string();
-        Ok(Self { at: At::Address { host, path: url.path().to_owned() }, key, timeout })
+        Ok(Self { at: At::Address { host, path: url.path().to_owned() }, key, timeout, server: None })
+    }
+
+    /// One of the computer's servers there, by the end of its path.
+    pub fn for_server(self, server: String) -> Self {
+        Self { server: Some(server), ..self }
     }
 
     /// The relay as the agent's environment gives it.
@@ -77,10 +89,14 @@ impl Relay {
         // As the bridge's forwarder reads it: a missing or bad value
         // leaves only the restart allowance.
         let timeout = Duration::from_millis(read(TIMEOUT).ok().and_then(|value| value.trim().parse().ok()).unwrap_or(0));
-        match std::env::var_os(SOCKET) {
+        let relay = match std::env::var_os(SOCKET) {
             Some(path) => Self::socket(Path::new(&path), read(KEY)?, timeout),
             None => Self::address(&read("KUVO_TOOL_RELAY")?, read(KEY)?, timeout),
-        }
+        }?;
+        Ok(match std::env::var(SERVER) {
+            Ok(server) => relay.for_server(server),
+            Err(_) => relay,
+        })
     }
 
     async fn connect(&self) -> io::Result<LocalStream> {
@@ -94,6 +110,10 @@ impl Relay {
         let (host, path) = match &self.at {
             At::Socket(_) => ("kuvo", "/mcp"),
             At::Address { host, path } => (host.as_str(), path.as_str()),
+        };
+        let path = match &self.server {
+            Some(server) => format!("{path}/{server}"),
+            None => path.to_owned(),
         };
         let request = Request::builder().method(method).uri(path)
             .header(header::HOST, host)
@@ -164,6 +184,11 @@ pub async fn forward(
             }
         }
     });
+    if relay.server.is_some() {
+        let result = server::forward(relay, input, answers).await;
+        writer.abort();
+        return result;
+    }
     let (listen, listening) = watch::channel(false);
     let shared = Arc::new(Shared {
         relay,
