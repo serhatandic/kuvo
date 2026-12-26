@@ -7,7 +7,9 @@
 //! - A computer that keeps a copy asks once on each connection (`ask`, with the check of its copy),
 //!   and where a change isn't of the queue it has: it missed one. It gets those it lacks, or the
 //!   whole queue in pages (`queue`) where the main doesn't know what it lacks. Where it lacks nothing
-//!   it's told the check alone (`check`), as each minute with the activity that goes anyway.
+//!   it's told the check alone (`check`), as each minute with the activity that goes anyway. What it
+//!   has of a later time than the whole queue goes to the main (`copyMerge`): the main may have been
+//!   put back to an earlier day.
 //! - A write made on the main answers once one other computer holds it, waiting up to two seconds
 //!   (`confirm`): one is asked to say so (`hold`, `held`), another only where that one doesn't. One
 //!   another computer asked for is held by that one: its answer brings the change along (`reply`).
@@ -91,6 +93,8 @@ struct WholeQueue {
     items: Items,
     /// What other computers asked for in them, by item.
     made: HashMap<String, Vec<String>>,
+    /// The check it was asked from, which the main doesn't know.
+    from: String,
 }
 
 impl Whole for WholeQueue {
@@ -99,7 +103,7 @@ impl Whole for WholeQueue {
     }
 
     fn page(&self, rows: std::ops::Range<usize>, page: usize, of: usize) -> Value {
-        json!({"queue":{"at":self.at,"check":self.check,"page":page,"of":of,"rows":files::made_rows(&self.items[rows], &self.made)}})
+        json!({"queue":{"at":self.at,"check":self.check,"from":self.from,"page":page,"of":of,"rows":files::made_rows(&self.items[rows], &self.made)}})
     }
 }
 
@@ -225,6 +229,8 @@ struct Inner {
     member: tokio::sync::Mutex<MemberSide>,
     /// The computers whose acts are being made here, and how many of each.
     answering: Mutex<HashMap<ComputerKey, usize>>,
+    /// What others asked for lately, for computers on the release before.
+    asked: Mutex<older::Asked>,
     /// A computer said it holds the queue as it was at a check.
     held: broadcast::Sender<String>,
     /// This computer's copy moved on.
@@ -232,8 +238,7 @@ struct Inner {
 }
 
 fn rows_of(value: &Value) -> Result<Vec<Row>, Error> {
-    let rows: Vec<Row> = serde_json::from_value(value.clone()).map_err(io::Error::other)?;
-    Ok(rows.into_iter().map(older::read).collect())
+    serde_json::from_value(value.clone()).map_err(|error| io::Error::other(error).into())
 }
 
 fn diffs_of(value: &Value) -> Result<Vec<Diff>, Error> {
@@ -267,6 +272,7 @@ impl Copies {
             main: Default::default(),
             member: Default::default(),
             answering: Default::default(),
+            asked: Default::default(),
             held: broadcast::channel(64).0,
             moved: Default::default(),
         }))
@@ -602,13 +608,14 @@ impl Copies {
             .filter(|(key, _)| main.sent.get(key) == Some(&check) && !main.offers.get(key).is_some_and(Offer::sending))
             .collect();
         others.sort_by_key(|(key, _)| Some(*key) != main.holder);
-        if others.is_empty() {
+        // (One on the release before says by itself what it holds.)
+        if others.is_empty() && !main.older.were_sent(&check) {
             return Ok(());
         }
         let hold = json!({"check":check,"hold":true});
-        if main.asked != check {
+        if main.asked != check && let Some((_, host)) = others.first() {
             main.asked = check.clone();
-            self.send(others[0].1.clone(), hold.clone());
+            self.send(host.clone(), hold.clone());
         }
         drop(main);
         let mut holding = async || loop {
@@ -639,6 +646,9 @@ impl Copies {
         let mut main = self.0.main.lock().await;
         drop(act);
         let mut value = json!({"acted":acted});
+        if self.is_older(&to) && let Role::Main { setup, term } = self.role() {
+            let _ = self.publish(&mut main, &setup, term, None).await;
+        }
         if let Role::Main { setup, term } = self.role()
             && self.0.peers.view().advertises(&to, STEPS)
             && let Ok(check) = self.publish(&mut main, &setup, term, Some(to)).await
@@ -713,10 +723,11 @@ impl Copies {
         }
         // (With no one asked yet, it waits the while anyway where it held the queue under another
         // main, and there are others in the setup: they may not be heard yet. One that never held
-        // it under another main (the main before the update, or alone) has no one to wait for.)
+        // it under another main (the main before the update, or alone) has no one to wait for. Where
+        // an earlier version's list is here in its files, not moved: the others have what it held.)
         let view = self.0.peers.view();
         let others = view.roster.members.iter().any(|member| Some(member.key) != view.roster.here);
-        let held_before = self.blocking(|store| Ok(files::read_main(store).is_some() || files::read_mark(store).is_some())).await?;
+        let held_before = self.blocking(|store| Ok(files::read_main(store).is_some() || files::read_mark(store).is_some() || store.has_older_files())).await?;
         let answered = (!others || !held_before || !catching.asked.is_empty())
             && catching.asked.iter().all(|key| catching.answers.contains_key(key));
         if !answered && catching.started.elapsed() < ASKING {
@@ -832,6 +843,9 @@ impl Copies {
                 && let Some(at) = position(&has["has"])
             {
                 catching.answers.insert(from, Holds { at, check: has["check"].as_str().unwrap_or_default().into() });
+            } else if let Role::Main { term, .. } = role && let Some(at) = position(&has["has"]) {
+                drop(main);
+                self.older_ahead(&setup, term, from, at).await?;
             }
         } else if let Some(merge) = field("copyMerge") {
             // (A computer that held the queue under an earlier main gives what it changed later.)
@@ -885,20 +899,28 @@ impl Copies {
             // A page in transit changes no local file. Only the completed
             // queue needs the writer lock.
             let Some(rows) = member.pages.add(at, number as usize, of as usize, rows_of(&page["rows"])?) else { return Ok(()) };
-            Some((Mark { setup: setup.into(), main: kuvo_wire::keys::encode(&main), term: at.0, seq: at.1, check: check.into() }, rows))
+            let from = page["from"].as_str().unwrap_or_default().to_owned();
+            Some((Mark { setup: setup.into(), main: kuvo_wire::keys::encode(&main), term: at.0, seq: at.1, check: check.into() }, rows, from))
         };
-        let diffs = if said["steps"].is_null() { Vec::new() } else { diffs_of(&said["steps"])? };
-        let check = said["check"].as_str().map(str::to_owned);
+        let what = if let Some((.., from)) = &whole {
+            files::Said::Whole(from.clone())
+        } else if !said["steps"].is_null() {
+            files::Said::Changes(diffs_of(&said["steps"])?)
+        } else if said["hold"] == true {
+            files::Said::Hold
+        } else {
+            files::Said::At
+        };
         let answers = whole.is_some() || said["from"].is_string();
         let last = last_check(said);
         let (held, sender) = (setup.to_owned(), kuvo_wire::keys::encode(&main));
         // (What changes nothing here, as most of a minute's mail, never takes the queue's turn.)
-        let (diffs, still) = {
-            let (setup, sender, whole) = (held.clone(), sender.clone(), whole.is_some());
-            let last = whole.then(|| page["check"].as_str().unwrap_or_default().to_owned()).or_else(|| last.clone()).unwrap_or_default();
+        let check = whole.as_ref().map(|(mark, ..)| mark.check.clone()).or_else(|| last.clone()).unwrap_or_default();
+        let (what, still) = {
+            let (setup, sender, check) = (held.clone(), sender.clone(), check.clone());
             self.blocking(move |store| {
-                let still = files::as_it_is(store, &setup, &sender, &last, &diffs, whole)?;
-                Ok((diffs, still))
+                let still = files::as_it_is(store, &setup, &sender, &check, &what)?;
+                Ok((what, still))
             }).await?
         };
         let took = if still.is_some() { still } else { self.in_turn(move |copies| {
@@ -909,17 +931,21 @@ impl Copies {
             if let Some(was) = files::checked_main(store)?.filter(|was| was.setup == held) {
                 copies.step_down(held.clone(), &main, &was)?;
             }
-            if let Some((mark, rows)) = whole {
-                // (Where the copy went on from it since, it was an answer that came twice.)
-                if !files::stands(store, &held, &sender, &mark.check)? {
+            if let Some((mark, rows, from)) = whole {
+                if files::replaces(store, &held, &mark.check, &from)? {
                     files::replace_marked(store, mark, rows)?;
+                } else {
+                    files::stands(store, &held, &sender, &mark.check)?;
                 }
                 return Ok(Some(Took::In));
             }
-            if let Some(check) = check {
-                return Ok(Some(if files::stands(store, &held, &sender, &check)? { Took::In } else { Took::Not(files::copy_check(store, &held)?) }));
+            if let files::Said::Changes(diffs) = &what {
+                return files::take_steps(store, &held, &sender, diffs).map(Some);
             }
-            files::take_steps(store, &held, &sender, &diffs).map(Some)
+            if matches!(what, files::Said::At) && let Some(ahead) = files::ahead_of(store, &held, &check)? {
+                return Ok(Some(Took::Not(ahead)));
+            }
+            Ok(Some(if files::stands(store, &held, &sender, &check)? { Took::In } else { Took::Not(files::copy_check(store, &held)?) }))
         }).await? };
         match took {
             None => return Ok(()),
@@ -1004,7 +1030,7 @@ impl Copies {
         };
         main.sent.insert(from, now.clone());
         let (offer, sent) = Offer::new(at);
-        self.0.outbox.post(to, Post::Whole(Arc::new(WholeQueue { at: mark.position(), check: now, items, made }), sent));
+        self.0.outbox.post(to, Post::Whole(Arc::new(WholeQueue { at: mark.position(), check: now, items, made, from: at.into() }), sent));
         main.offers.insert(from, offer);
         Ok(())
     }
@@ -1039,7 +1065,8 @@ impl Copies {
         let Some(catching) = main.catching.as_mut().filter(|catching| {
             catching.setup == setup && given["term"] == catching.term && catching.giver.is_some_and(|(giver, _)| giver == from)
         }) else {
-            return Ok(());
+            drop(main);
+            return self.given_by_older(setup, from, given).await;
         };
         let term = catching.term;
         let (held, sender) = (setup.to_owned(), kuvo_wire::keys::encode(&from));

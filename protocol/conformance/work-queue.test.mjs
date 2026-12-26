@@ -315,6 +315,56 @@ test("an agent's call Kuvo stopped in the middle of saving is made once when it'
   }
 });
 
+test("an agent's import Kuvo stopped in the middle of saving is made once when it's sent again, also after an item of it was renamed", { timeout: 240000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const studio = await computer("Studio");
+  const session = "ses_Importer", queue = queueRoot(studio), app = { "x-kuvo-from": "app" };
+  seedSessions(studio, { id: session, title: "Importer" });
+  let number = 500;
+  for (const point of ["before-commit", "after-commit"]) {
+    let stops = 0;
+    for (let saves = 0; ; saves++) {
+      const label = `${point} ${saves}`;
+      number += 10;
+      // (Two entries ask for the same number: both are imported.)
+      const args = { items: [{ number, title: "One " + label }, { number, title: "Two " + label }] };
+      const call = async ask => {
+        await studio.agents.holdTurn(session, { name: "queue_import", args });
+        const answer = await ask("POST", "kuvo/work-queue/tools", { name: "queue_import", arguments: args, session, operation: `import-${point}-${saves}` });
+        await studio.agents.finishTurn(session);
+        return answer;
+      };
+      const rows = () => savedRows(queue).map(row => row.json).filter(item => item.title.endsWith(label));
+      const stopping = studio.start(undefined, { KUVO_TEST_DATABASE_STOP: `queue.db:${point}:${saves}` });
+      let made = false;
+      try {
+        made = (await call(await connectQueue(studio, await stopping.ready()))).status === 200;
+      } catch (error) {
+        await Promise.race([stopping.exited, new Promise((_, fail) => setTimeout(() => fail(error), 15000))]);
+      }
+      if (made) { await stopping.stop(); break; }
+      await stopping.exited;
+      stops++;
+      const before = rows();
+      assert.ok([0, 2].includes(before.length), `${before.length} of the two were saved`);
+      const running = studio.start();
+      const ask = await connectQueue(studio, await running.ready());
+      for (const row of before) {
+        const renamed = await ask("PATCH", "kuvo/work-queue/items/" + row.id, { title: "Renamed " + label }, app);
+        assert.equal(renamed.status, 200, renamed.text);
+      }
+      const answer = await call(ask);
+      assert.equal(answer.status, 200, answer.text);
+      assert.equal(answer.json.isError, false, answer.text);
+      assert.match(answer.json.text, /^Imported 2 items/);
+      assert.deepEqual((await call(ask)).json, answer.json);
+      await running.stop();
+      assert.equal(rows().length, 2, JSON.stringify(rows().map(row => [row.title, row.number])));
+    }
+    assert.ok(stops > 0, `no save was stopped at ${point}`);
+  }
+});
+
 test("existing item details, history, saved mentions and links reopen together", { timeout: 30000 }, () =>
   withQueue(async (queue, start) => {
     const target = "wqi_abcdefghijklmnopqrst";
@@ -1017,6 +1067,39 @@ test("explicit unlink restores automatic progress while a manual choice and work
   assert.deepEqual(rows.map(row => row.sessions), [[], [], []]);
   assert.deepEqual(rows.map(row => row.status), ["waiting", "in-progress", "in-progress"]);
   await lab.agents.finishTurn(editor);
+  await lab.agents.finishTurn(worker);
+});
+
+test("only the session at work on an item leaves it in progress as it stops, and the history says so", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const worker = "ses_StopsWorker", other = "ses_StopsOther";
+  for (const id of [worker, other]) lab.agents.seed(id, { title: id, directory: lab.home });
+  const stamp = { at: 1, by: { user: true } }, id = "wqi_" + "s".repeat(20);
+  saveItems(queueRoot(lab), "usr_you", [{
+    id, owner: "usr_you", title: "Shared", number: 1, status: "todo", order: 0, created: stamp, updated: stamp,
+    events: [], notes: [], sessions: [{ session: worker, since: 1, onIt: true }, { session: other, since: 1, onIt: false }],
+  }]);
+  const ask = await connectQueue(lab, await lab.start().ready());
+  const read = async () => (await ask("GET", "kuvo/work-queue/items/" + id)).json.item;
+  const args = { item: id, working: false };
+  const stops = async session => {
+    await lab.agents.holdTurn(session, { name: "queue_update", args });
+    await until(async () => (await read()).status === "in-progress", "The item doesn't show the worker's turn");
+    const reply = await ask("POST", "kuvo/work-queue/tools", { name: "queue_update", session, arguments: args });
+    assert.equal(reply.json.isError, false, reply.text);
+  };
+  await lab.agents.holdTurn(worker, { name: "queue_update", args });
+  // One that isn't on it says that it stopped: that's no word on the item.
+  await stops(other);
+  assert.equal(savedItem(queueRoot(lab), id).status, "todo");
+  assert.ok(!(await read()).events.some(event => event.kind === "moved"));
+  await lab.agents.finishTurn(other);
+  // The one at work on it stops: what it did leaves the item in progress, as it showed.
+  const reply = await ask("POST", "kuvo/work-queue/tools", { name: "queue_update", session: worker, arguments: args });
+  assert.equal(reply.json.isError, false, reply.text);
+  assert.equal(savedItem(queueRoot(lab), id).status, "in-progress");
+  assert.deepEqual((await read()).events.filter(event => event.kind === "moved").map(({ from, to, by }) => [from, to, by.session]), [["todo", "in-progress", worker]]);
   await lab.agents.finishTurn(worker);
 });
 
@@ -1853,6 +1936,51 @@ test("a member further on in the main's count than the main gets the whole queue
     "Lab's change did not come back to its copy.", 30000, 100);
   assert.equal(ownRows(studio).find(row => row.id === next.json.item.id)?.priority, "high");
 });
+
+// A main put back to an earlier day (a backup, a machine's snapshot) lacks what was changed since:
+// a member that has it gives it back, whether the main went on by itself first or not.
+for (const wentOn of [false, true]) {
+  test(`a main put back to an earlier day gets what changed since from a member${wentOn ? ", also when it went on first" : ""}`, { timeout: 240000 }, async t => {
+    const { studio, lab, main, primary, labProcess } = await mainAndMember(t);
+    const app = { "x-kuvo-from": "app" }, items = "kuvo/work-queue/items", queue = queueRoot(studio);
+    const add = async (ask, title) => {
+      const added = await ask("POST", items, { operation: "restored-" + title.replaceAll(" ", "-"), title }, app);
+      assert.equal(added.status, 200, added.text);
+      return added.json.item.id;
+    };
+    const old = await add(main, "Old"), same = await add(main, "Same");
+    await until(() => copyRows(lab).length === 2, "Lab did not take the items.", 15000, 100);
+    await primary.stop();
+    const files = () => readdirSync(queue).filter(name => name.startsWith("queue.db"));
+    const earlier = files().map(name => [name, readFileSync(path.join(queue, name))]);
+    const later = studio.start();
+    const ask = await connectQueue(studio, await later.ready());
+    const edited = await ask("PATCH", items + "/" + old, { title: "Changed since" }, app);
+    assert.equal(edited.status, 200, edited.text);
+    const since = await add(ask, "Made since");
+    await until(() => copyRows(lab).some(row => row.id === since) && copyRows(lab).some(row => row.title === "Changed since"), "Lab did not take what changed.", 60000, 100);
+    await later.stop();
+    if (wentOn) await labProcess.stop();
+    for (const name of files()) rmSync(path.join(queue, name));
+    for (const [name, bytes] of earlier) write(path.join(queue, name), bytes);
+    const back = studio.start();
+    const again = await connectQueue(studio, await back.ready());
+    const expected = ["Changed since", "Made since", "Same"];
+    if (wentOn) {
+      await add(again, "By itself");
+      const renamed = await again("PATCH", items + "/" + same, { title: "Same, renamed" }, app);
+      assert.equal(renamed.status, 200, renamed.text);
+      expected.splice(0, 3, "By itself", "Changed since", "Made since", "Same, renamed");
+      await connectQueue(lab, await lab.start().ready());
+    }
+    const titles = rows => rows.map(row => row.title).sort();
+    await until(() => [ownRows(studio), copyRows(lab)].every(rows => JSON.stringify(titles(rows)) === JSON.stringify(expected)),
+      () => `Not everything is there: ${JSON.stringify([titles(ownRows(studio)), titles(copyRows(lab))])}\n${back.log().slice(-3000)}`, 90000, 100);
+    await until(() => ownRows(studio).every(row => row.number), "An item never got its number.", 20000, 100);
+    const given = ownRows(studio).map(row => row.number);
+    assert.equal(new Set(given).size, expected.length, "Each has a number of its own: " + given);
+  });
+}
 
 test("a main that isn't ready takes each deferred Work Queue write once even if its answer is lost", {
   timeout: 150000,

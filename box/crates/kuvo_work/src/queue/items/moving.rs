@@ -560,7 +560,7 @@ impl Writer {
         let placed = place_files(&self.store, &folder, &arrival.files);
         let _ = fs::remove_dir_all(&folder);
         let taken = placed.and_then(|()| self.store.change(|| {
-            copy_files::merge_own(&self.store, rows.into_iter().map(crate::queue::copies::older::read).collect())?;
+            copy_files::merge_own(&self.store, rows)?;
             take(&self.store, sender, &id)?;
             // (Its items are here now: what it last told of them goes.)
             told::forget(&self.store, &from)

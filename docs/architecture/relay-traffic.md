@@ -120,7 +120,9 @@ An app open here or there changes none of this, nor does an agent at work that n
   says nothing. Each change ends in a check of eight bytes made of the one before it: two computers
   with the same check have the same queue, so that check is all that's compared, in `activity` and
   after a reconnect. A computer that was away gets what it lacks out of the last 2,000 changes (4 MB)
-  kept, and only behind those the whole queue in pages. `work-queue-traffic.test.mjs` holds these rules.
+  kept, and only behind those the whole queue in pages. `work-queue-traffic.test.mjs` holds these
+  rules, and counts the whole queues sent: none for any change, turn, lost answer, restart or short
+  absence.
 - **A turn changes no item.** What shows as In progress or Needs you because a session works or asks is
   worked out on every computer from the session lists (`queue/turns.rs`). For that a list's row has to
   keep saying that its session is at work, and `waiting` what it asks since when: a turn's start or end

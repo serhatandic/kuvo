@@ -5,7 +5,7 @@
 //! that made it, and the main's count of it go to disk together, and only then into the view.
 
 use super::{
-    copies::{files::{MainMark, Mark, Row}, steps::{self, Diff}, waiting::{self, Waiting}},
+    copies::{older, files::{MainMark, Mark, Row}, steps::{self, Diff}, waiting::{self, Waiting}},
     store::{self, Error, Item, Items, Store},
 };
 use kuvo_store::{
@@ -174,6 +174,27 @@ impl View {
 fn items_of(tables: &Tables<'_>, place: &Place) -> Result<Items, Error> {
     let rows = tables.items(&place.name())?;
     Ok(Arc::new(rows.iter().filter_map(|row| Some(Arc::new(shown_at(place, Item::read(&row.owner, &row.json)?)))).collect()))
+}
+
+/// What saves these items in a place that has `kept`: what others asked for in them, and those that
+/// aren't there as they are already. Every item goes through here, so none is kept with what an
+/// earlier version kept in it.
+fn items_steps(kept: &Items, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<Vec<Step>, Error> {
+    let put: Vec<_> = put.into_iter().map(older::read).collect();
+    let now = kuvo_store::now_ms();
+    let mut steps: Vec<_> = put.iter().flat_map(|row| {
+        row.made.iter().map(|id| Step::Made { id: id.clone(), made: Made { item: row.id().unwrap_or_default().into(), answer: None, at: now } })
+    }).collect();
+    let same = |row: &Row| kept.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, row.id().unwrap_or_default())))
+        .is_ok_and(|at| row.item.as_object() == Some(&*kept[at].saved));
+    let put = put.into_iter().filter(|row| !same(row)).map(|row| {
+        Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|item| Arc::new(shown_at(&place, item)))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid saved Work Queue row"))
+    }).collect::<Result<Vec<_>, _>>()?;
+    if !put.is_empty() || !gone.is_empty() {
+        steps.push(Step::Items { place, put, gone });
+    }
+    Ok(steps)
 }
 
 fn shown_at(place: &Place, mut item: Item) -> Item {
@@ -481,7 +502,13 @@ impl Store {
     /// Reads the queue for the first time.
     pub(super) fn open(&self) -> Result<(), Error> {
         let left = self.left_in_files();
-        self.saved.view()?;
+        let view = self.saved.view()?;
+        let places = [Place::Own, Place::Copy].into_iter().chain(view.merges.keys().map(|setup| Place::Merge(setup.clone())));
+        for place in places {
+            let kept: Vec<_> = view.items(&place).iter().filter(|item| older::kept_more(&item.saved))
+                .map(|item| Row::new(item.owner.clone(), Value::Object((*item.saved).clone()))).collect();
+            if !kept.is_empty() { self.saved.commit(items_steps(&view.items(&place), place, kept, Vec::new())?)?; }
+        }
         if left {
             eprintln!("Work Queue: the list an earlier version kept in files here was never moved into queue.db, so this computer starts with an empty one. The files in {} are as they were.", self.root.display());
         }
@@ -490,32 +517,22 @@ impl Store {
 
     /// Whether an earlier version's list is here in its files, and no database yet: nothing reads them.
     fn left_in_files(&self) -> bool {
-        !self.root.join("queue.db").exists() && ["queues", "copy"].iter().any(|folder| self.root.join(folder).is_dir())
+        !self.root.join("queue.db").exists() && self.has_older_files()
+    }
+
+    /// Whether an earlier version kept a list here, in files.
+    pub(super) fn has_older_files(&self) -> bool {
+        ["queues", "copy"].iter().any(|folder| self.root.join(folder).is_dir())
     }
 
     /// Items put in a place, each instead of any of its ID there, and IDs taken out of it. (One that's
     /// there as it is already isn't saved again.) With each, what other computers asked for in it.
     pub(super) fn save_items(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
-        let kept = self.view()?.items(&place);
-        let now = kuvo_store::now_ms();
-        let made: Vec<_> = put.iter().flat_map(|row| {
-            row.made.iter().map(|id| (id.clone(), Made { item: row.id().unwrap_or_default().into(), answer: None, at: now }))
-        }).collect();
-        let same = |row: &Row| kept.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, row.id().unwrap_or_default())))
-            .is_ok_and(|at| row.item.as_object() == Some(&*kept[at].saved));
-        let put = put.into_iter().filter(|row| !same(row)).map(|row| {
-            Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|item| Arc::new(shown_at(&place, item)))
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid saved Work Queue row"))
-        }).collect::<Result<Vec<_>, _>>()?;
-        self.change(|| {
-            for (id, made) in made {
-                self.put_made(&id, made)?;
-            }
-            if put.is_empty() && gone.is_empty() {
-                return Ok(());
-            }
-            self.step(Step::Items { place, put, gone })
-        })
+        let steps = items_steps(&self.view()?.items(&place), place, put, gone)?;
+        self.change(|| steps.into_iter().try_for_each(|step| match step {
+            Step::Made { id, made } => self.put_made(&id, made),
+            step => self.step(step),
+        }))
     }
 
     pub(super) fn state<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
@@ -686,6 +703,54 @@ mod tests {
         store.open().unwrap();
         assert!(!store.left_in_files());
         assert!(titles(&store).is_empty());
+    }
+
+    /// What an earlier version kept in an item is never in one here, whoever it comes from and also
+    /// where it was saved with it: a change of it is as small as any, and others get there by it.
+    #[test]
+    fn no_item_is_kept_with_what_an_earlier_version_kept_in_it() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let old = |id: &str| {
+            let mut row = row(id);
+            row.item["status"] = "in-progress".into();
+            row.item["sessions"] = json!([{"session":"ses_one","since":1,"activeTurn":{"running":true},"firstTurn":true}]);
+            row.item["automaticProgress"] = json!({"from":"todo","to":"in-progress","session":"ses_one","at":5});
+            row.item["needsYouAutomatically"] = json!(["ses_one"]);
+            row.item["creationReceipt"] = json!({"operation":"op"});
+            row.item["toolReplies"] = json!({(format!("op-{id}")):{"text":"Done."}});
+            row.item["routeWrites"] = json!({"sender":[format!("wqa_{id}")]});
+            row
+        };
+        let one = old("one");
+        store.saved.database.write(|tables| tables.put_item(OWN, &one.owner, one.item.as_object().unwrap())).unwrap();
+        let mark = MainMark { setup: "lab".into(), term: 3, seq: 7, ready: true, check: String::new() };
+        store.saved.database.write(|tables| tables.put_state(state::MAIN, &serde_json::to_value(&mark).unwrap())).unwrap();
+        store.open().unwrap();
+        store.save_items(Place::Own, vec![old("two")], Vec::new()).unwrap();
+        store.save_items(Place::Copy, vec![old("copied")], Vec::new()).unwrap();
+        drop(store);
+        let store = Store::new(home.path());
+        for place in [OWN, COPY] {
+            for item in store.saved.database.read(|tables| tables.items(place)).unwrap() {
+                let mut plain = row(item.json["title"].as_str().unwrap());
+                plain.item["sessions"] = json!([{"session":"ses_one","since":1}]);
+                assert_eq!(item.json, plain.item);
+            }
+        }
+        for made in ["op-one", "wqa_one", "op-two", "wqa_two", "op-copied"] {
+            assert!(store.made(&waiting::made_id(made)).unwrap().is_some(), "{made} would be made again");
+        }
+        let was = store.view().unwrap();
+        let mut edited = Value::Object((*was.items(&Place::Own)[0].saved).clone());
+        edited["title"] = "Reaped".into();
+        store.save_items(Place::Own, vec![Row::new("usr_you", edited)], Vec::new()).unwrap();
+        let before = was.state::<MainMark>(state::MAIN).unwrap().unwrap();
+        let steps = store.steps_since(&before.check).unwrap().unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["items"][0][1], json!({"title":"Reaped"}));
+        let diff = serde_json::from_value(steps[0].clone()).unwrap();
+        assert!(steps::Applying::new(&was.items(&Place::Own), before.position(), before.check).take(&diff));
     }
 
     #[test]

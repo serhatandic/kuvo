@@ -149,6 +149,8 @@ export function holdQueue(root) {
 export const forgetActs = root => open(root, db => db.exec("DELETE FROM receipt WHERE kind = 'act'"));
 /** The changes kept for computers that lack them, in order. */
 export const savedSteps = root => read(root, db => db.prepare("SELECT json FROM step ORDER BY n").all().map(row => JSON.parse(row.json)), []);
+/** As if so many changes came after them that they're no longer kept. */
+export const forgetSteps = root => open(root, db => db.exec("DELETE FROM step"));
 export const savedFence = (root, kind, id) => read(root, db => {
   const row = db.prepare("SELECT json FROM fence WHERE kind = ? AND id = ?").get(kind, id);
   return row && JSON.parse(row.json);

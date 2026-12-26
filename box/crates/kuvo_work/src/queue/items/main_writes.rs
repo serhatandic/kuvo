@@ -565,6 +565,7 @@ impl Writer {
         }
         match act.item.as_str() {
             "route" => {
+                self.copies.asked_by_app(sender, &act.id);
                 let mut reply = self.member_route(body, tools::Once::Sent(act.id)).await;
                 let gets_changes = kuvo_wire::keys::decode_exact(sender)
                     .is_some_and(|key| self.peers.view().advertises(&key, copies::STEPS));
@@ -647,7 +648,9 @@ impl Writer {
             group: agent["group"].as_str().map(str::to_owned),
             directory: None,
         };
-        let operation = tools::Once::Sent(body["operation"].as_str().map_or(fallback_operation, str::to_owned));
+        let operation = body["operation"].as_str().map_or(fallback_operation, str::to_owned);
+        self.copies.asked_by_tool(&operation);
+        let operation = tools::Once::Sent(operation);
         let args = body["args"].clone();
         if !carried(&args["files"]) {
             return Reply { status: 200, value: tools::refused("Files from another computer come with the call itself.") };
