@@ -10,6 +10,7 @@ import { bench } from "./bench.mjs";
 import { boxBinary, readJSON, relayAddress, until } from "./adapter.mjs";
 import { hasWire, loadWire } from "./paired.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
+import { vaultRows } from "./vault-rows.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const VAULT = "kuvo/vault";
@@ -202,8 +203,7 @@ test("a beta's list moves out of the setup document as it is, also where the box
   const before = await grants(all[0]);
   for (const each of all) await each.process.stop();
   // As the betas had it.
-  const kept = file => readJSON(path.join(all[0].computer.home, "box/vault", file)).data;
-  const list = { items: kept("items.json").map(({ localOriginal, ...item }) => item), grants: kept("grants.json"), pausedItems: { [stopped.id]: "Paused by you." }, pauseVersions: { [`item:${stopped.id}`]: "p1" } };
+  const list = { items: vaultRows(all[0].computer.home, "items").map(({ localOriginal, ...item }) => item), grants: vaultRows(all[0].computer.home, "grants"), pausedItems: { [stopped.id]: "Paused by you." }, pauseVersions: { [`item:${stopped.id}`]: "p1" } };
   for (const each of all) {
     const link = readJSON(linkFile(each));
     delete link.shared.vaultList; delete link.setupReplica;

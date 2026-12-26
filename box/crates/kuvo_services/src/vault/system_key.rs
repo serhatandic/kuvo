@@ -874,7 +874,7 @@ mod tests {
         let id = make_with_item(&mut vault);
         drop(vault);
         let folder = home.path().join("box/vault");
-        let before: Vec<_> = ["key.json", "items.json"].iter().map(|f| std::fs::read(folder.join(f)).unwrap()).collect();
+        let before: Vec<_> = ["key.json", "items.json", "vault.db"].iter().map(|f| std::fs::read(folder.join(f)).unwrap()).collect();
 
         for missing in [Mode::Locked, Mode::Unavailable] {
             fake.set(missing);
@@ -889,7 +889,7 @@ mod tests {
             assert_eq!(locked.make().err().unwrap().status, 409, "a made vault is never made again");
             assert!(!folder.join(KEY_FILE).exists(), "no new key while the old one can't be read");
         }
-        let after: Vec<_> = ["key.json", "items.json"].iter().map(|f| std::fs::read(folder.join(f)).unwrap()).collect();
+        let after: Vec<_> = ["key.json", "items.json", "vault.db"].iter().map(|f| std::fs::read(folder.join(f)).unwrap()).collect();
         assert_eq!(before, after);
 
         fake.set(Mode::Available);
@@ -974,7 +974,7 @@ mod tests {
         let file = folder.join(KEY_FILE);
         use std::os::unix::fs::MetadataExt;
         assert_eq!(std::fs::metadata(&file).unwrap().nlink(), 1, "Kuvo's own save leaves one name");
-        let before: Vec<_> = ["key.json", "items.json", KEY_FILE].iter().map(|f| std::fs::read(folder.join(f)).unwrap()).collect();
+        let before: Vec<_> = ["key.json", "items.json", "vault.db", KEY_FILE].iter().map(|f| std::fs::read(folder.join(f)).unwrap()).collect();
 
         // Linked from somewhere a process running as the account could read (a project).
         let elsewhere = home.path().join("project");
@@ -986,7 +986,7 @@ mod tests {
         assert_eq!(locked.locked_why(), Some(LINKED));
         assert_eq!(locked.values(&id).err().unwrap().status, 423);
         drop(locked);
-        let after: Vec<_> = ["key.json", "items.json", KEY_FILE].iter().map(|f| std::fs::read(folder.join(f)).unwrap()).collect();
+        let after: Vec<_> = ["key.json", "items.json", "vault.db", KEY_FILE].iter().map(|f| std::fs::read(folder.join(f)).unwrap()).collect();
         assert_eq!(before, after, "the vault stays as it was");
         assert!(link.exists(), "Kuvo leaves another link where it is");
 

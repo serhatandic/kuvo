@@ -390,7 +390,7 @@ impl Vault {
             activity: pending.activity.clone(),
             ..Default::default()
         };
-        self.start_transaction(&transaction)?;
+        self.start_transaction(transaction)?;
         files::remove_file_synced(&self.home.join(GRANT_PENDING).join(revision))
             .map_err(|error| Error::disk("Couldn't retire the permission change.", error))
     }
@@ -450,7 +450,7 @@ impl Vault {
             grants: Some(self.plan(File::Grants, local)?),
             ..Default::default()
         };
-        self.start_transaction(&transaction)
+        self.start_transaction(transaction)
     }
 
     pub(in crate::vault) fn prepare_fleet_edit(
@@ -674,7 +674,7 @@ impl Vault {
             }
         }
         let transaction = Transaction { items: Some(self.plan(File::Items, items)?), ..Default::default() };
-        self.start_transaction(&transaction)
+        self.start_transaction(transaction)
     }
 
     /// Many new items on their way to the list, in one file: their only copy until they're kept.
@@ -845,7 +845,7 @@ impl Vault {
             values: Some(ValueChange::PutMany(puts)),
             activity,
         };
-        self.start_transaction(&transaction)
+        self.start_transaction(transaction)
     }
 
     /// Keeps a new item the main can't take, for the person to decide about.
@@ -1037,7 +1037,7 @@ impl Vault {
             activity: activity.into_iter().collect(),
             ..Default::default()
         };
-        self.start_transaction(&transaction)
+        self.start_transaction(transaction)
     }
 }
 

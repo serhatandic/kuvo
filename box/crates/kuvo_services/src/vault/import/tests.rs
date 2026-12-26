@@ -842,7 +842,7 @@ async fn relay_and_ssh_callers_are_refused_and_locked_and_paused_vaults_behave_p
     )
     .await;
     assert_eq!(s_fresh, 200);
-    assert!(!dir.path().join("box/vault/items.json").exists());
+    assert!(!dir.path().join("box/vault/items.json").exists() && !dir.path().join(kuvo_store::vault_rows::FILE).exists());
     let (s_forget, _, _) = call_checked(
         &dispatcher,
         app_request(Method::POST, "kuvo/vault/import/forget", json!({ "token": r_fresh["token"] })),
