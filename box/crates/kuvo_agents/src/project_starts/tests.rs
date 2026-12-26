@@ -511,3 +511,45 @@ mod opencode {
         assert_eq!(parts["skills"].as_array().unwrap().len(), 1);
     }
 }
+
+mod codex {
+    use super::{super::codex_start::codex_start, *};
+
+    #[test]
+    fn a_held_project_is_untrusted_and_its_instructions_and_agents_are_handed_over() {
+        let room = Room::new();
+        room.put(".codex/config.toml", "[mcp_servers.notes]\ncommand = \"notes\"\n");
+        room.put(".codex/agents/tester.toml", "name = \"tester\"\ndescription = \"Tests it\"\ndeveloper_instructions = \"Test.\"\nmodel = \"one\"\n[mcp_servers.more]\ncommand = \"more\"\n");
+        room.put(".codex/agents/odd.toml", "name = \"a.b\"\ndescription = \"Another key\"\n");
+        room.put("AGENTS.md", "At the top.");
+        room.put("app/AGENTS.md", "Not this one.");
+        room.put("app/AGENTS.override.md", "In the app.");
+        let app = room.project().join("app");
+        let found = room.view_at(&app, NOW).found;
+        let start = codex_start(&room.home(), &app, &found, false).unwrap();
+        assert_eq!(start.trusted, Some(false));
+        for folder in [room.project(), app.clone()] {
+            assert_eq!(start.config["projects"][folder.to_string_lossy().as_ref()]["trust_level"], "untrusted");
+        }
+        let at = |text: &str| start.instructions.find(text);
+        assert!(at("At the top.").is_some() && at("At the top.") < at("In the app."), "{}", start.instructions);
+        assert_eq!(at("Not this one."), None);
+        assert_eq!(start.config["agents.tester.description"], "Tests it");
+        let tamed = std::fs::read_to_string(start.config["agents.tester.config_file"].as_str().unwrap()).unwrap();
+        assert_eq!(tamed, "developer_instructions = \"Test.\"\nmodel = \"one\"\n");
+        assert_eq!(start.config.len(), 3, "{:?}", start.config);
+
+        let start = codex_start(&room.home(), &app, &found, true).unwrap();
+        assert_eq!(start.config["projects"][room.project().to_string_lossy().as_ref()]["trust_level"], "trusted");
+        assert_eq!((start.config.len(), start.instructions.as_str()), (1, ""));
+    }
+
+    #[tokio::test]
+    async fn a_project_with_nothing_for_codex_starts_as_always() {
+        let room = Room::new();
+        room.put("AGENTS.md", "Be brief.");
+        room.put(".claude/settings.json", json!({"apiKeyHelper": "./key"}));
+        let start = super::super::codex_start::at_turn(&Home::new(room.home()).unwrap(), &room.project()).await.unwrap();
+        assert_eq!(start, Default::default());
+    }
+}

@@ -27,6 +27,7 @@ mod claude;
 pub(crate) mod claude_start;
 pub(crate) mod opencode_start;
 mod codex;
+pub(crate) mod codex_start;
 mod cursor;
 mod markdown;
 mod opencode;
@@ -601,7 +602,14 @@ fn instructions(files: &[PathBuf]) -> String {
         }
         (!said.trim().is_empty()).then(|| format!("Contents of {} (the user's instructions for this folder):\n\n{}", file.display(), said.trim()))
     });
-    said.collect::<Vec<_>>().join("\n\n")
+    marked(&said.collect::<Vec<_>>().join("\n\n"))
+}
+
+/// Marked as the project's, so a yes doesn't have the conversation told that they no longer hold
+/// (`told::still`).
+fn marked(said: &str) -> String {
+    let [from, to] = crate::told::PROJECT;
+    if said.is_empty() { String::new() } else { format!("{from}\n{said}\n{to}") }
 }
 
 /// The `wanted` files in a folder; none where it can't be read whole.

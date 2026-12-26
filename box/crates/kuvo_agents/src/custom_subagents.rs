@@ -449,7 +449,7 @@ fn named(agents: &[Definition], separator: char) -> Vec<(&Definition, String)> {
         .collect()
 }
 
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     json!(text).to_string().replace('\u{7f}', "\\u007f")
 }
 
@@ -473,7 +473,7 @@ fn owned_name(name: &str) -> bool {
     })
 }
 
-fn set_folder(
+pub(crate) fn set_folder(
     home: &Path,
     kind: &str,
     files: BTreeMap<PathBuf, String>,

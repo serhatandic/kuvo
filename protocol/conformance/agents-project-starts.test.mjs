@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { request, write } from "./adapter.mjs";
 import { result, scriptedClaude, streams } from "./claude.mjs";
+import { scriptedCodex } from "./codex.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 
@@ -148,4 +149,83 @@ test("Claude Code starts as always in a project with nothing of its own", { time
   const first = await turn();
   for (const name of ["--setting-sources", "--add-dir", "--settings"]) assert.deepEqual(flag(first, name), [], name);
   assert.ok(!(told(h, first).agents));
+}));
+
+async function codexIn(files, run) {
+  const h = await scriptedCodex();
+  try {
+    const folder = project(h, "shop", files);
+    const id = "ses_projectStarts";
+    let turns = 0;
+    /** One turn: what the thread was started or resumed with for it, if it was, and the turn's words. */
+    const turn = async () => {
+      const before = h.heard().length;
+      await h.prompt(id, `Turn ${++turns}`);
+      await h.idles(id, turns);
+      const sent = h.heard().slice(before).map(line => line.message).filter(Boolean);
+      return {
+        opened: sent.findLast(message => ["thread/start", "thread/resume"].includes(message.method)),
+        words: sent.find(message => message.method === "turn/start").params.input.map(part => part.text ?? "").join("\n"),
+      };
+    };
+    h.seed(id, { directory: folder });
+    await h.start();
+    await run({ h, folder, turn });
+  } finally { await h.close(); }
+}
+const trust = (opened, folder) => opened.params.config.projects?.[process.platform === "win32" ? folder.toLowerCase() : folder]?.trust_level;
+
+test("Codex has a project's own settings only once the person says yes, whatever the folder's trust", { timeout: 120000 }, () => codexIn({
+  "tools/serve.sh": "echo one",
+  "AGENTS.md": "Be brief.",
+  ".codex/config.toml": '[mcp_servers.notes]\ncommand = "./tools/serve.sh"\n',
+  ".codex/agents/tester.toml": 'name = "tester"\ndescription = "Tests it"\ndeveloper_instructions = "Test it."\n[mcp_servers.more]\ncommand = "date"\n',
+}, async ({ h, folder, turn }) => {
+  // The terminal's answer about the folder isn't the person's yes here.
+  const settings = path.join(h.root, ".codex/config.toml");
+  const own = `[projects.${JSON.stringify(folder)}]\ntrust_level = "trusted"\n`;
+  write(settings, own);
+
+  const first = (await turn()).opened;
+  assert.equal(first.method, "thread/start");
+  assert.ok((await standing(h, folder)).held);
+  assert.equal(trust(first, folder), "untrusted");
+  assert.equal(first.params.sandbox, "read-only");
+  assert.ok(first.params.developerInstructions.includes("Be brief."), first.params.developerInstructions);
+  assert.equal(first.params.config["agents.tester.description"], "Tests it");
+  assert.equal(fs.readFileSync(first.params.config["agents.tester.config_file"], "utf8"), 'developer_instructions = "Test it."\n');
+
+  // Nothing changed, and a no: the thread goes on as it is.
+  assert.equal((await turn()).opened, undefined);
+  await say(h, folder, "no");
+  assert.equal((await turn()).opened, undefined);
+
+  // A yes: the same thread, from the next turn, with the project's own. It isn't told that the
+  // project's instructions are gone.
+  assert.equal((await say(h, folder, "yes")).held, false);
+  const allowed = await turn();
+  assert.equal(allowed.opened.method, "thread/resume");
+  assert.equal(trust(allowed.opened, folder), "trusted");
+  assert.ok(!allowed.opened.params.developerInstructions.includes("Be brief."));
+  assert.equal(allowed.opened.params.config["agents.tester.config_file"], undefined);
+  assert.ok(!allowed.words.includes("no longer hold"), allowed.words);
+
+  // The script its server runs changes: without it again.
+  put(folder, "tools/serve.sh", "echo two");
+  const changed = (await turn()).opened;
+  assert.equal(changed.method, "thread/resume");
+  assert.equal(changed.params.threadId, allowed.opened.params.threadId);
+  assert.equal(trust(changed, folder), "untrusted");
+
+  assert.equal(fs.readFileSync(settings, "utf8"), own, "Codex's own settings were written to");
+}));
+
+test("Codex starts as always in a project with nothing of its own for it", { timeout: 60000 }, () => codexIn({
+  "AGENTS.md": "Be brief.",
+  ".claude/settings.json": { hooks: hooks("date") },
+}, async ({ turn }) => {
+  const { params } = (await turn()).opened;
+  assert.equal(params.config.projects, undefined);
+  assert.equal(params.sandbox, undefined);
+  assert.ok(!params.developerInstructions.includes("Be brief."));
 }));

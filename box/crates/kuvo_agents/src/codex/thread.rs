@@ -24,6 +24,7 @@ use tokio::{
 
 use crate::{
     hold::TurnNote,
+    project_starts::codex_start::{self, CodexStart},
     rpc::{Asked, Failure, Rpc, RpcError},
     runtime::AdapterCall,
     session::{
@@ -376,6 +377,8 @@ struct Loaded {
     bot: bool,
     /// What has its steps weighed by the box, where you said something about them.
     weighs: Option<Value>,
+    /// What its project's own files may start, and what's handed over instead.
+    project: CodexStart,
 }
 
 /// A turn under way: one of yours, and the native turns it takes (your answers to its questions
@@ -919,7 +922,10 @@ impl Actor {
             self.terminals.reset();
         }
         self.route();
-        let instructions = [instructions, ASKING_WORDS]
+        // What the project would start by itself waits for the person's yes, asked about anew each
+        // turn: a yes or a change counts from the next one.
+        let project = codex_start::at_turn(&self.shared.program.home, &self.directory).await?;
+        let instructions = [instructions, ASKING_WORDS, &project.instructions]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
@@ -935,7 +941,9 @@ impl Actor {
         let (plugin, disabled_skills) = skill_set.codex_plugin(&self.shared.program.home).await?;
         let skills = plugin.map(|folder| folder.join("skills"));
         server.use_skills(skills.clone()).await?;
-        let mut config = subagents.clone();
+        // (An agent of Kuvo's counts before the project's of that name.)
+        let mut config = project.config.clone();
+        config.extend(subagents.clone());
         // Codex caps this at 90% of the model window. Without it, Codex chooses its limit.
         if let Compaction::At(tokens) = compaction {
             config.insert("model_auto_compact_token_limit".into(), json!(tokens));
@@ -1024,6 +1032,7 @@ impl Actor {
             disabled_skills,
             bot,
             weighs,
+            project,
         };
         if self.native.is_some()
             && self.loaded
@@ -1035,7 +1044,7 @@ impl Actor {
         // An already-loaded thread can keep its previous native configuration on resume.
         // Reload this thread alone, not its account's server or its other conversations.
         if (self.loaded || self.loaded_with.is_some())
-            && self.loaded_with.as_ref().is_none_or(|old| old.compaction != loaded.compaction || old.weighs != loaded.weighs)
+            && self.loaded_with.as_ref().is_none_or(|old| old.compaction != loaded.compaction || old.weighs != loaded.weighs || old.project != loaded.project)
             && let Some(native) = self.native.as_ref()
         {
             // Like a changed server setting, a thread with background work stays alive
@@ -1119,9 +1128,15 @@ impl Actor {
                     .await;
             }
         }
+        let mut start = common;
+        if loaded.project.trusted.is_some() {
+            // (For a thread that may write, Codex notes the folder as trusted by itself. Each turn
+            // says its own sandbox: `policy`.)
+            start["sandbox"] = json!("read-only");
+        }
         let started = server
             .rpc
-            .request("thread/start", Some(common), Some(LOAD))
+            .request("thread/start", Some(start), Some(LOAD))
             .await?;
         let id = started["thread"]["id"]
             .as_str()

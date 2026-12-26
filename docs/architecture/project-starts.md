@@ -107,3 +107,22 @@ conversation that needs it and ends, updates and is taken up by the next box as 
   the folder, and whatever would change something for it is refused (`kuvo_engine::ServerUse::opens`).
 - A Kuvo from before this doesn't know the second server. Gone back to while a turn runs there, it leaves
   that server running until a newer Kuvo takes it up.
+
+**Codex** (`codex_start.rs`) takes a project's settings, servers and rules where it holds the folder for
+trusted. By itself it notes that in the person's `config.toml` once a thread there may write. So Kuvo
+says it for each thread: `projects.<folder>.trust_level`, for every folder from the repository's top
+down, in the `config` of `thread/start` and `thread/resume`. What the terminal's Codex noted stays as it
+is and doesn't count here, and `thread/start` asks for a read-only sandbox so nothing is noted (each turn
+says its own).
+
+- A folder that isn't trusted loses its `AGENTS.md` and agents. The first goes with Kuvo's instructions.
+  The agents in `.codex/agents` are handed over with their instructions and model only. Those in the
+  project's `config.toml` aren't.
+- A project's `.rules` also hold what it forbids. While it's held those don't count either, and Kuvo asks
+  as usual.
+- When the answer changes, the thread is unloaded and resumed, as for changed limits. While a command it
+  left running is at work, it goes on as it is until that ends.
+
+What a held project's files say is between `<project-instructions>` marks. When a yes takes it out of
+Kuvo's instructions, the conversation isn't told that it no longer holds, as the agent reads the files
+itself then (`told::still`).
