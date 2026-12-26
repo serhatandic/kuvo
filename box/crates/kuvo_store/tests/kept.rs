@@ -174,6 +174,36 @@ fn what_the_code_names_has_an_entry() {
     assert!(missing.is_empty(), "no entry in places.rs for {missing:#?}");
 }
 
+/// COMPAT(0.8.1): what's kept in a database now, by the name it had, and all that still reads or
+/// removes the old file. Anything else would find it gone. Goes with `replaced.rs`.
+const REPLACED: &[(&str, &[&str])] = &[
+    ("worktrees.json", &["kuvo_store/src/work.rs"]),
+    ("work/told.json", &["kuvo_store/src/work.rs"]),
+    ("work/background.json", &["kuvo_store/src/replaced.rs", "kuvo_setup/src/installer/queue_work.rs"]),
+    ("insights-kept-rust.json", &["kuvo_store/src/replaced.rs"]),
+    ("lists/sessions.json", &["kuvo_store/src/replaced.rs", "kuvo_store/src/session_seed/old.rs"]),
+    ("sessions-v1.sqlite", &["kuvo_store/src/replaced.rs", "kuvo_store/src/session_seed/old.rs"]),
+    ("library-v1.json", &["kuvo_store/src/peer_copies.rs"]),
+    ("archives-v1.json", &["kuvo_store/src/peer_copies.rs", "kuvo_peers/src/setup_lists/archives.rs"]),
+    ("archives-changes-v1", &["kuvo_store/src/peer_copies.rs"]),
+];
+
+#[test]
+fn only_what_takes_an_old_file_in_names_it() {
+    let sources = sources();
+    let mut others = Vec::new();
+    for (old, theirs) in REPLACED {
+        for source in *theirs {
+            assert!(sources[*source].contains(old), "{source} names {old} no more: take it off the list");
+        }
+        // (The move makes a home as 0.7.2 kept it, taken in as that opens.)
+        others.extend(sources.iter().filter(|(source, text)| {
+            text.contains(old) && !theirs.contains(&source.as_str()) && !source.starts_with("kuvo_move/") && !source.contains("/declarations/")
+        }).map(|(source, _)| format!("{source}: {old}")));
+    }
+    assert!(others.is_empty(), "it's kept elsewhere now, as docs/architecture/kept-files.md says: {others:#?}");
+}
+
 /// Everything is written by `kuvo_store::files` and `kuvo_store::sqlite`, which know the list.
 /// These write by themselves (a program unpacked, a project's files, a log another program holds)
 /// and may only become fewer: a scenario still finds what they leave.
