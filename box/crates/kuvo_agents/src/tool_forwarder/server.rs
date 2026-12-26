@@ -204,12 +204,18 @@ impl Server {
             drop(self.connecting.lock().await);
             let connection = self.connection();
             match self.exchange(&connection, message).await {
-                Ok(Answered { answer: Some(answer), .. }) => return Ok(answer),
-                Ok(Answered { status: 404, .. }) if connection.session.is_some() && gone < CONNECTIONS => {
+                // (404 says that its session is over and nothing was done, whatever else the answer
+                // says. A refusal the new session gives as well is its answer.)
+                Ok(Answered { status: 404, answer, .. })
+                    if connection.session.is_some()
+                        && answer.as_ref().is_none_or(|answer| answer.get("result").is_none())
+                        && gone < if answer.is_some() { 1 } else { CONNECTIONS } =>
+                {
                     gone += 1;
                     self.connect_again(&connection).await?;
                     continue;
                 }
+                Ok(Answered { answer: Some(answer), .. }) => return Ok(answer),
                 Ok(Answered { status: 503, .. }) | Err(Failed::Unreached) => {}
                 Ok(Answered { status, .. }) => return Err(format!("This server didn't answer (HTTP {status}).")),
                 Err(Failed::Sent) if call => {
@@ -261,6 +267,8 @@ impl Server {
         let session = text_of(response.headers(), "mcp-session-id");
         let id = message.get("id").filter(|id| !id.is_null() && message["method"].is_string());
         let answer = match id {
+            // (Nothing else a 404 says is the agent's, and cut off or left open it's still one.)
+            Some(id) if status == 404 => tokio::time::timeout(NOTIFY_WAIT, refusal(response, id)).await.unwrap_or_default(),
             Some(id) if streams(&response) => self.follow(connection, response, id).await?,
             Some(id) => {
                 let said = response.into_body().collect().await.map_err(|_| Failed::Sent)?.to_bytes();
@@ -358,6 +366,21 @@ impl Server {
             let _ = tokio::time::timeout(LEAVE, self.relay.ask(self.request_on(Method::DELETE, &connection), String::new())).await;
         }
     }
+}
+
+/// What a refused request's answer says to `id` itself, if anything.
+async fn refusal(response: Response<Incoming>, id: &Value) -> Option<Value> {
+    let answer = |said: Vec<Value>| said.into_iter().find(|message| answers(message, id));
+    if !streams(&response) {
+        return answer(all_of(serde_json::from_slice(&response.into_body().collect().await.ok()?.to_bytes()).ok()?));
+    }
+    let (mut events, mut body) = (Events::default(), response.into_body());
+    while let Ok(Some(chunk)) = piece(&mut body).await {
+        if let Some(answer) = answer(events.take(&chunk)) {
+            return Some(answer);
+        }
+    }
+    None
 }
 
 fn text_of(headers: &HeaderMap, name: &str) -> Option<String> {
