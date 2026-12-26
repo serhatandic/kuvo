@@ -3,7 +3,7 @@
 //! Plans with nothing picked, signing in only then, the wait while checkout is open, a declined
 //! card, Settings › Account, and a sandbox's page with its plan. Clicks go through the window.
 
-use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, KeyUpEvent, Keystroke, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::computers::{ComputersView, Shown};
 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
@@ -972,21 +972,72 @@ fn the_offer_at_the_sidebars_foot_is_closed_for_good(cx: &mut TestAppContext) {
     assert!(!shown(cx, "promo-card"));
 }
 
-/// The ⋯ menu's Computers from Kuvo opens Plans.
+/// The column's Computers from Kuvo, beside the rings, opens Plans, by click and by keyboard. It's
+/// not in the ⋯ menu too.
 #[gpui::test]
-fn the_more_menu_opens_plans(cx: &mut TestAppContext) {
+fn the_cloud_beside_the_rings_opens_plans(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_out());
-    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    let (workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "column-more");
-    click(cx, "menu-item-Computers from Kuvo");
+    assert!(shown(cx, "menu-item-Help") && !shown(cx, "menu-item-Computers from Kuvo"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    click(cx, "column-cloud");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
+
+    // Shift-Tab from ⋯ is on it, and Return opens it.
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("add", window, cx));
+    click(cx, "leave-settings");
+    click(cx, "column-more");
+    cx.simulate_keystrokes("escape shift-tab enter");
+    // (What has the keyboard is pressed as the key comes up.)
+    cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
 }
 
-/// The ⋯ menu stays the way into Plans while sales are paused: Plans says what's coming
+/// The cloud stays in reach in every width of the column: right after the rings, which give way to
+/// it, apart from them as the other buttons are, and with no plan at all.
+#[gpui::test]
+fn the_cloud_stays_beside_the_rings_at_every_width(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (workspace, _page, cx) = open(cx, stand_in.clone());
+    let widths = [420., 280., 216.];
+    for width in widths {
+        cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SidebarWidth(width), cx));
+        workspace.update_in(cx, |_, _, cx| cx.notify());
+        cx.run_until_parked();
+        let foot = ["more-rings", "column-cloud", "column-more", "column-settings"].map(|name| bounds(cx, name).unwrap_or_else(|| panic!("{name} at {width}")));
+        assert!(foot.windows(2).all(|pair| pair[0].right() < pair[1].left()), "at {width}: {foot:?}");
+        assert!((foot[1].left() - foot[0].right() - (foot[3].left() - foot[2].right())).abs() <= px(1.), "as far from the rings as ⋯ is from Settings, at {width}: {foot:?}");
+        assert_eq!(foot[1].size, foot[2].size);
+        assert!(shown(cx, "ring-0") && foot[3].right() <= px(width));
+    }
+    // Down to a strip of faces: under the ring, over ⋯.
+    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SidebarWidth(kuvo::sidebar::COMPACT_WIDTH), cx));
+    workspace.update_in(cx, |_, _, cx| cx.notify());
+    cx.run_until_parked();
+    let foot = ["ring-0", "column-cloud", "column-more", "column-settings"].map(|name| bounds(cx, name).unwrap_or_else(|| panic!("{name} in the strip")));
+    assert!(foot.windows(2).all(|pair| pair[0].bottom() < pair[1].top()), "{foot:?}");
+}
+
+/// With no plan connected the cloud is after the empty ring that signs in.
+#[gpui::test]
+fn the_cloud_is_there_with_no_plan_connected(cx: &mut TestAppContext) {
+    let stand_in = StandIn::empty(Replies::Never);
+    stand_in.cloud(Cloud::signed_out());
+    let (_workspace, page, cx) = open(cx, stand_in);
+    assert!(bounds(cx, "no-accounts").unwrap().right() < bounds(cx, "column-cloud").unwrap().left());
+    click(cx, "column-cloud");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
+}
+
+/// The cloud stays the way into Plans while sales are paused: Plans says what's coming
 /// and lets you join the waitlist. The sidebar's offer card still waits for sales to open.
 #[gpui::test]
-fn the_more_menu_opens_plans_while_sales_are_paused(cx: &mut TestAppContext) {
+fn the_cloud_opens_plans_while_sales_are_paused(cx: &mut TestAppContext) {
     let paused = StandIn::at(Replies::Never, NOW);
     let mut cloud = Cloud::signed_out();
     cloud.paused = true;
@@ -994,8 +1045,7 @@ fn the_more_menu_opens_plans_while_sales_are_paused(cx: &mut TestAppContext) {
     let (_workspace, page, cx) = open(cx, paused);
     cx.dispatch_action(kuvo::area::ShowBots);
     assert!(!shown(cx, "promo-card"), "the sidebar's offer card waits for sales");
-    click(cx, "column-more");
-    click(cx, "menu-item-Computers from Kuvo");
+    click(cx, "column-cloud");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
     assert!(shown(cx, "plans-page") && shown(cx, "plans-not-on-sale"));
 }

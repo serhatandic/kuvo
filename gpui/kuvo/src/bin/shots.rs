@@ -1601,6 +1601,12 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "p1b-sign-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-waiting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-declined", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
+    // Computers from Kuvo beside the rings: a wide column, the usual one, the narrowest, the strip, no plan connected.
+    Screen { slug: "p1-cloud-wide", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-many", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-narrow", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-strip", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-no-plan", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: None },
     // The two switches: neither, only the work licence, only sandboxes, and both on sale.
     Screen { slug: "p1-sold-neither-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-sold-neither-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
@@ -7187,13 +7193,13 @@ fn main() -> anyhow::Result<()> {
                 use kuvo::yours::{Change, change};
                 change(Change::TextSize(text_size), cx);
                 let width = match screen.slug {
-                    "sidebar-wide" => 420.,
-                    "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
+                    "sidebar-wide" | "p1-cloud-wide" => 420.,
+                    "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)
                     "insights-large-narrowest" => 440.,
                     slug if slug.starts_with("column-title-") && slug.contains("-smallest") => 440.,
-                    "sidebar-narrow-bots" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "p1-cloud-strip" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);
