@@ -90,6 +90,19 @@ async fn call_checked(dispatcher: &Dispatcher, request: DispatchRequest) -> (u16
 // ============================================================================
 
 #[test]
+fn thousands_of_one_name_are_numbered_on_from_the_last() {
+    let mut names = std::collections::HashSet::from(["shop".to_owned(), "shop (3)".to_owned()]);
+    let mut next = 2;
+    for wanted in (2..20_000).filter(|n| *n != 3) {
+        let name = super::numbered_name("Shop", None, &names, &mut next);
+        assert_eq!(name, format!("Shop ({wanted})"));
+        names.insert(name.to_lowercase());
+    }
+    assert_eq!(super::unique_name("Shop", Some("sam"), &names), "Shop (sam)");
+    assert_eq!(super::unique_name("Shop", None, &names), "Shop (20000)");
+}
+
+#[test]
 fn csv_handles_bom_crlf_quotes_embedded_newlines_and_exact_password_whitespace() {
     let input = "\u{FEFF}a,b,c\r\n\"hello, \"\"world\"\"\",\"line1\r\nline2\",  lead-and-trail  \r\nplain,quote\"inside,\"\"\r\n";
     let rows = csv::parse(input).unwrap();
@@ -735,6 +748,14 @@ async fn routes_handle_partial_failures_duplicates_grants_concurrent_reads_and_n
     assert_eq!(s_old, 410);
     assert_eq!(old_body["code"], "token_expired");
 
+    // A bot no computer has gets nothing, and what was read stays to pick again.
+    let gone = json!({ "token": r1["token"], "ids": ["i_2"], "who": [{ "bot": "bot_alpha" }] });
+    let (status, refused, _) = call_checked(&dispatcher, app_request(Method::POST, "kuvo/vault/import/add", gone)).await;
+    assert_eq!((status, &refused["code"]), (400, &json!("bot_gone")));
+    std::fs::create_dir_all(dir.path().join("bots/bot_alpha")).unwrap();
+    std::fs::write(dir.path().join("bots/bot_alpha/bot.json"), r#"{"kuvo":1,"id":"bot_alpha","name":"Alpha"}"#).unwrap();
+    std::fs::write(dir.path().join("bots/bot_alpha/session"), "ses_alpha").unwrap();
+
     // Add a mix of valid, invalid, duplicate, and colliding-name items with scoped ask-first grant.
     let (sa, add_body, add_text) = call_checked(
         &dispatcher,
@@ -867,7 +888,7 @@ async fn relay_and_ssh_callers_are_refused_and_locked_and_paused_vaults_behave_p
     )
     .await;
     assert_eq!(s_fresh, 200);
-    assert!(!dir.path().join("box/vault/items.json").exists());
+    assert!(!dir.path().join("box/vault/items.json").exists() && !dir.path().join(kuvo_store::vault_rows::FILE).exists());
     let (s_forget, _, _) = call_checked(
         &dispatcher,
         app_request(Method::POST, "kuvo/vault/import/forget", json!({ "token": r_fresh["token"] })),

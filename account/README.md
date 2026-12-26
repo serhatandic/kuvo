@@ -10,12 +10,12 @@ VPS beside the relay. It does:
 - **payments through Creem**: checkouts, webhooks (signature checked, repeats ignored, the state
   always read back from Creem's API), renewals, failed payments, cancelling, plan changes,
   chargebacks and the billing portal;
-- **the work licence**: $12 a month or $120 a year per person, included with every sandbox plan;
+- **the work licence**: $12 a month or $120 a year per person, included with Medium and Large (`includesLicence` in `src/plans.ts`; a Small bought while it included one keeps it until its plan changes);
 - **the waitlist**: sign-ups from the website or the app, mailed in order when room opens;
-- **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
-  release is out, with a one-click unsubscribe;
+- **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when Kuvo is
+  out, which the owner sends from the panel, with a one-click unsubscribe;
 - **anonymous analytics ingest**: a catalog-checked, rate-limited route to our self-hosted OpenPanel;
-- **[the owner panel](owner-panel.md)** at `/admin` for counts, rentals and service health. New paid rentals default to off, even with a configured provider. Grants still start.
+- **[the owner panel](owner-panel.md)** at `/admin` for counts, sales, rentals and service health. New paid rentals and the work licence each have a switch, both off by default. Grants, and checkouts opened before, still start.
 - **an admin API**: capacity, pauses, flags, alerts, grants and the numbers;
 - **rented computers on boat.dev**: making, joining, sleeping, waking and deleting them (below).
 
@@ -60,7 +60,7 @@ it; nothing reaches Creem. The backup test needs [age](https://age-encryption.or
 From the environment (`.env`; see `.env.example`). A missing or weak required value normally stops the service at
 start, with every problem listed. Missing or invalid rental settings (`RENTAL_*`, `BOAT_*`) turn rentals or the
 affected provider off ([below](#rented-computers-on-boatdev)). With an empty or placeholder Creem webhook secret,
-the service rejects all webhook events. The owner can still sign in to see why paid rentals are off.
+the service rejects all webhook events. The owner can still sign in to see why nothing can be sold.
 
 | Name | What |
 |---|---|
@@ -80,6 +80,8 @@ the service rejects all webhook events. The owner can still sign in to see why p
 | `SPIKE_NEW_ACCOUNTS_PER_HOUR`, `SPIKE_CHECKOUTS_PER_HOUR` | Alert lines (20, 10) |
 | `SPIKE_ACCOUNTS_PER_IP_PER_DAY` | Flags an IP and its accounts (3) |
 | `DISPUTES_PAUSE_PER_DAY` | Pauses sales (3) |
+| `RELEASE_MAIL_PER_MINUTE` | How fast the [release email](#the-release-email) goes (60, at most 300: half of Resend's 10 requests a second) |
+| `RELEASE_MAIL_PER_DAY`, `RELEASE_MAIL_PER_MONTH` | It waits once this many emails went out since midnight UTC (50) or in 31 days (1500), by Resend's count of the whole account too. The defaults are half of Resend's free plan |
 | `TRUST_PROXY` | `1` behind nginx: the client's address is in `X-Real-IP` |
 | `PORT`, `HOST`, `DATA_DIR` | `8791`, `0.0.0.0`, `./data` |
 | `BACKUP_AGE_RECIPIENT`, `BACKUP_DIR`, `BACKUP_KEEP` | For the backup command: the age public key, where backups go (`./backups`), how many to keep (14) |
@@ -88,10 +90,10 @@ the service rejects all webhook events. The owner can still sign in to see why p
 yearly) and set the webhook URL to `https://api.kuvo.run/v1/webhooks/creem`.
 
 At startup the service makes one authenticated [product list request](https://docs.creem.io/skills/creem-api/REFERENCE)
-with a three-second timeout. A 401 or 403 closes paid rentals, as do a key for the wrong mode,
-placeholder keys or product IDs, and a missing or placeholder webhook secret. Other request failures
-are logged and leave the switch unchanged. After correcting the settings, restart the service and
-turn paid rentals back on in the owner panel.
+with a three-second timeout. A 401 or 403 closes paid rentals and the licence, as do a key for the wrong
+mode, a placeholder key, and a missing or placeholder webhook secret. A placeholder product ID closes
+only what it's for. Other request failures are logged and leave the switches unchanged. After correcting
+the settings, restart the service and turn each back on in the owner panel.
 
 ## Routes
 
@@ -104,7 +106,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 
 | Route | Who | What |
 |---|---|---|
-| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now (`licence.available`). Signed in, an account's granted plans show as on sale even while sales are paused, each with `most` (how many one rent takes on its grant). A plan off sale only because sales are paused says `paused` (not sold out) |
+| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sandbox sales are paused (`sales`), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now, whatever `sales` says (`licence.onSale`; `licence.available` is for apps up to 0.8.0-beta.104, whose button works only while sandboxes are on sale). Signed in, an account's granted plans show as on sale even while sales are paused, each with `most` (how many one rent takes on its grant). A plan off sale only because sales are paused says `paused` (not sold out) |
 | `POST /feedback` | anyone | `{message, replyEmail?, environment?: {version, os}}` with `Idempotency-Key` and `Kuvo-Feedback-Install` (a random 32-digit lowercase hex token specific to feedback). 202 once accepted, including mail queued for retry. |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?, setupId?, holder?}` returns a session token, making the account if new. A setup supplies both setupId and holder. An active setup cannot be replaced here. |
@@ -112,20 +114,19 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `POST /signin/recover` | email code | `{challengeId, code, label?, setupId, holder, token}` replaces the active setup session for the verified account atomically. The computer first saves the new random 256-bit token. No account is created. |
 | `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. A website join to a release list also answers with an `answerToken` (for any address, new or not). Signed in: `{plan}` or `{list}`. The website's pages call it and the next route (CORS for `WEBSITE_ORIGINS`) |
 | `POST /waitlist/answers` | a join's `answerToken` | `{answerToken, system?, sandboxes?}`: the two optional questions the website asks after a launch-list join, `system` one of `mac`, `windows`, `linux` (or `null` to take it back) and `sandboxes` true or false. Only the token of a join that added the address saves, for a day; any other gets the same `{saved: true}` |
-| `GET /waitlist/confirm` | a link mailed before single opt-in | A page saying the person is on the list (migration 0005 counted them) |
-| `GET /unsubscribe?token=` | the link in a release list's mail | Takes that address off that list and redirects to `WEBSITE_URL/unsubscribed/` |
+| `GET /unsubscribe?token=` | the link in the release email | Takes that address off the release lists and redirects to `WEBSITE_URL/unsubscribed/` |
 | `POST /unsubscribe?token=` | the mail app | The same, as RFC 8058's one-click unsubscribe (`List-Unsubscribe-Post`) |
 | `GET /sandbox/paid` | anyone | The page Creem sends the buyer's browser to after paying (`CHECKOUT_SUCCESS_URL`'s default): says the sandbox is getting ready in Kuvo. Plain HTML, no scripts, `noindex`; it reads nothing from the request |
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
 | `GET /me` | signed in | The account. An optional `Kuvo-Account-Holder: <setupId> <holder>` registers an older session or refreshes its hint after handover. |
 | `GET /sessions`, `DELETE /sessions/:id` | signed in | The account's sessions; ending one (the current one signs out) |
-| `POST /holds` | signed in | `{plan, billing, setupId?, resubscribe?, count?}`: holds the plan's units for 60 minutes and opens its Creem checkout (`checkoutUrl`). `count` (1–10, default 1) buys that many of the plan in one checkout: the hold takes count × the plan's units (refused with `sandbox_limit` past ten live, `sold_out` past capacity), Creem bills one subscription with `units: count`, and paying it makes that many sandboxes; a grant with that many left covers them whole. With a grant for the plan: the sandbox is made at once, `state: "paid"`, and `checkoutUrl` is `CHECKOUT_SUCCESS_URL`. `resubscribe` names the account's ended sandbox: once paid (or on its own grant, if that still stands) that same sandbox comes back, with its machine, data and computer, instead of a new one. Refused with `not_resumable` once its machine is gone (past the export window, erased or charged back), while it's live, or while its old subscription isn't cancelled (an unpaid or paused one can still be collected and bring it back itself), and with `plan_change_unsupported` for another plan where the provider can't resize |
-| `GET /holds/:id` | signed in | `{id, state}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` |
-| `DELETE /holds/:id` | signed in | Releases a hold |
+| `POST /holds` | signed in | `{plan, billing, setupId?, resubscribe?, count?}`: opens the plan's Creem checkout (`checkoutUrl`) and reserves its units for 5 minutes, until `expiresAt` (`reservation`, as below; after two that ran out unpaid it reserves none and `expiresAt` is now). A new one gives up the reservation the account had open. Over 10 in 15 minutes: `too_many_holds`. `count` (1–10, default 1) buys that many of the plan in one checkout: the hold takes count × the plan's units (refused with `sandbox_limit` past ten live, `sold_out` past capacity), Creem bills one subscription with `units: count`, and paying it makes that many sandboxes; a grant with that many left covers them whole. With a grant for the plan: the sandbox is made at once, `state: "paid"`, and `checkoutUrl` is `CHECKOUT_SUCCESS_URL`. `resubscribe` names the account's ended sandbox: once paid (or on its own grant, if that still stands) that same sandbox comes back, with its machine, data and computer, instead of a new one. Refused with `not_resumable` once its machine is gone (past the export window, erased or charged back), while it's live, or while its old subscription isn't cancelled (an unpaid or paused one can still be collected and bring it back itself), and with `plan_change_unsupported` for another plan where the provider can't resize |
+| `GET /holds/:id` | signed in | `{id, state, reservation?}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` (unpaid for an hour). One that was charged always reads `paid`. A pending sandbox checkout's `reservation` is `{state, secondsLeft?, room}`: `held` with the seconds left by this server's clock, `ended`, or `none` (it never had one), and whether what it's for still fits. Without a reservation it stays `pending` and can be paid |
+| `DELETE /holds/:id` | signed in | Cancels: its reservation ends at once |
 | `DELETE /waitlist` | signed in | Leaves it |
 | `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes: `sandboxes` lists every one a subscription bills (several when one checkout bought several); `sandbox` is the first, as before. A sandbox's `state` is `starting`, `ready`, `failed` (it couldn't be made; boxes since the route's start know it) or `ended`, and one starting for longer than it should has `slow: true` |
 | `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period (a granted plan's too) |
-| `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal |
+| `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal. A bigger plan without room: `sold_out`; while sales are paused: `sales_paused` |
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
 | `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
@@ -161,10 +162,17 @@ Installed boxes read these answers and drop fields they don't know, so add field
   have separate allowances and timers, with a hard maximum of 30 codes per inbox across both
   in a rolling 24 hours. At 1,000 sends in a UTC day the service logs one warning and keeps sending.
 - **Holds** (`src/sales.ts`): one SQL statement takes a hold only if used + new units ≤ capacity,
-  no pause is open, and neither the account nor its IP is blocked or flagged. Per account: one
-  open hold, three an hour, ten live sandboxes. The decision and the insert are one statement in a
+  no pause is open and the account isn't blocked. Per account: one reservation at a time (the newest
+  checkout's), ten checkouts in 15 minutes, ten live sandboxes. The decision and the insert are one statement in a
   transaction, and SQLite runs one at a time, so two buyers can't both take the last units (the
   parallel-holds test checks it).
+- **Reservations** (`RESERVATION` in `src/sales.ts`): an unpaid checkout keeps its units for 5 minutes.
+  Once two of an account's or a network's ran out unpaid within a day (counted as reserved time, so
+  cancelling just before the end counts too, and a spot still open counts whole), neither gets another that day: checkouts open with
+  nothing reserved. A network can be an office or a mobile carrier, so this never stops anyone from
+  buying: a checkout can be paid with its reservation over or without one, and paid it always gets its
+  sandboxes, over capacity if need be, and also with the rentals switch turned off since its link was
+  given out (`holds.offered_in`; the owner is mailed).
 - **Payments** (`src/billing.ts`, `src/creem.ts`): the hold's id is the checkout's `request_id`
   and in its metadata. A webhook is checked and then only names what to read back from Creem; a
   repeat (same event id) is ignored. Read-backs of one subscription run one at a time, so events
@@ -175,7 +183,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
   `canceled`) the sandbox stops and is mailed about, and paying within the window brings it back.
   Cancelling runs to the end of the period. Upgrades run at once and Creem charges the prorated
   difference; downgrades and monthly↔yearly switch Creem's product with no proration and take
-  effect on the sandbox at the next renewal, so there's never a refund. The minute job reads back
+  effect on the sandbox at the next renewal, so there's never a refund. A bigger plan takes only the
+  units it adds (times the sandboxes it bills), by a hold's own check and before Creem is asked: with no
+  room it's refused with `sold_out`, while sales are paused with `sales_paused`, and nothing is
+  charged. One that waits for the renewal takes them at once and keeps them till then. A smaller plan or
+  another billing period always goes through. The minute job reads back
   any subscription whose period ended an hour ago without word. Payments arriving while the
   owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
   to cancel and refund if sales will stay closed. On reopening, the minute job checks the
@@ -189,9 +201,14 @@ Installed boxes read these answers and drop fields they don't know, so add field
 - **Refunds** follow Creem's state, like everything else: a full refund ends the subscription
   there, and so the sandbox; a partial (goodwill) one leaves both running. The service makes one
   refund itself: a paid sandbox that can't be made (below, `src/refunds.ts`).
+- **Two switches** (`src/owner-settings.ts`): the owner sells rentals and the work licence apart, and
+  each refuses to open while its own setup is incomplete. Both need Creem's key for the mode, the
+  webhook secret and their own products; rentals also need a provider. In Creem's test mode either is
+  sold only to the owner. A full quota, a provider's trouble and a run of failed rentals never stop
+  the licence; a pause of all sales (disputes, the admin's) stops both.
 - **Spikes and pauses** (`src/spikes.ts`, `src/pauses.ts`): only checkouts created at Creem count.
-  3 accounts checking out from one network in a day flag that network and those accounts for a day (their
-  holds and licence checkouts are refused; nobody else is). Over 10 checkouts, or over 20 new
+  3 accounts reserving from one network in a day without paying flag that network and those accounts for
+  a day: their checkouts reserve nothing, and all of them can still buy. Over 10 checkouts, or over 20 new
   accounts checking out, in an hour only alert the admin (mail at most once an hour, and on the
   overview). 3 disputes in 24 hours pause all new sales, and so does the admin's switch. A
   provider's alarms (boat: refused starts, funds under a week of compute, starts near its limits)
@@ -242,35 +259,67 @@ Installed boxes read these answers and drop fields they don't know, so add field
   code. One only the admin ends is mailed each time it opens. A self-ending pause is
   mailed at most hourly per cause on opening, with a daily reminder while it lasts.
   After a restart, an uncertain create is looked up by label until it appears or the
-  claim and its one-hour recovery window expire. The service never resends the old key
-  with changed settings. An unregistered machine whose claim expired or was superseded
+  claim (30 minutes) and its one-hour recovery window expire. The service never resends the
+  old key with changed settings. An unregistered machine whose claim expired or was superseded
   counts as a failed start. A registered guest waiting for its owner keeps its disk.
   Passing refusals (rate limits, capacity, funds, outages, timeouts) keep their backoff. One
-  getting ready for longer than its claim's 30 minutes is listed with `slow: true`, and its owner's
-  app says it's taking longer than expected.
+  getting ready for longer than five minutes is listed with `slow: true`, and its owner's app says
+  it's taking longer than expected (a start from the image should take two or three).
 - **Waitlist** (`src/waitlist.ts`): single opt-in. Website joins pass Turnstile (when
   `TURNSTILE_SECRET` is set) and count at once. A website join only adds an address that isn't on
   the list (even one already mailed stays as it is: only the signed-in app changes a plan or joins
-  again) and mails nothing, so every address gets the same answer as fast; it hears of room the
-  next time some opens. When room opens, entries are mailed in order, counting each one's plan
-  against the free units; a signed-in join while there's room is mailed at once.
+  again) and mails nothing, so every address gets the same answer as fast; it hears of room
+  within the minute. When there's room, entries are mailed in order, counting each one's plan
+  against the free units for an hour (`HEAD_START`), so a spot that short reservations take and give
+  back again and again is mailed about once, and to the next in line an hour later; a signed-in join while there's room is mailed at once.
 - **Answers** (`src/release-lists.ts`, `waitlist_answers`): after a launch-list join the website
   asks which system the person uses and whether sandboxes interest them too, both optional. The
   join's answer token says whose answers they are, so they need no second human check; only a join
   that added the address keeps the token's hash (for a day), so joining with someone else's address
-  can't change their answers, and every join gets a token alike. Unsubscribing from the launch list
-  deletes them.
+  can't change their answers, and every join gets a token alike. Unsubscribing deletes them.
 - **Release lists** (`src/release-lists.ts`): the same checks and limits as the waitlist's website
-  joins, one entry per address and list, never mailed when room opens. Each list gets one mail when
-  its release is out (`releaseOutMail` in `src/mail.ts` renders it; sending it to a list is not
-  built yet), with an unsubscribe link and `List-Unsubscribe` headers. The link's token is the
-  address (base64url, so readable) and list signed with `SIGNIN_SECRET` (nothing stored; changing
-  that secret ends old links; nginx keeps no log of it), and opening it takes the address off at once: each list gets one mail, so a mail scanner
-  opening it after delivery takes off nothing still to come.
+  joins, one entry per address and list, never mailed when room opens. Each person gets one mail
+  when Kuvo is out ([the release email](#the-release-email)), with an unsubscribe link and
+  `List-Unsubscribe` headers. The link's token is the address (base64url, so readable) and list
+  signed with `SIGNIN_SECRET` (nothing stored; changing that secret ends old links; nginx keeps no
+  log of it), and opening it takes the address off every release list at once: they share one mail,
+  so a mail scanner opening it after delivery takes off nothing still to come.
 - **The minute job** (`everyMinute` in `src/app.ts`, on a timer in `src/server.ts`): holds that
-  ran out, subscriptions to read back, boat's alarms, and old rows.
+  ran out, the waitlist, subscriptions to read back, boat's alarms, and old rows.
 - **Storage** (`src/db.ts`): one SQLite file (`DATA_DIR/account.sqlite`) through Node's
   `node:sqlite`, WAL mode, `migrations/` applied in order at start.
+
+## The release email
+
+`src/release-mail.ts` sends "Kuvo is out", and only when the owner presses for it: **Release email**
+in [the owner panel](owner-panel.md). Nothing else starts it.
+
+- **One press means everyone who hasn't had it**, one email each. Someone on one list gets that
+  list's (Kuvo, Kuvo for Windows, Kuvo for Linux, each with its own download page); someone on two or
+  three gets Kuvo's, whose page has every system. The launch list's answers aren't used for it.
+- **A test comes first**: all three emails, to `OWNER_EMAIL` alone. If a deploy or a setting
+  changes the email, it needs a new test, also halfway: sending pauses until then. The confirm step says how many people get it, and a press reaches nobody who
+  signed up after that number was counted. They stay on the list, the panel counts them, and the
+  same steps send it to them alone.
+- **Never twice.** `release_mail` notes an address, on the disk, before Resend is asked. Each
+  address has one idempotency key, which Resend remembers for
+  [24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys), so after a crash or a lost
+  answer it's asked again with the same key and nothing new is sent. With no clear answer for 23
+  hours it's never asked again, and the panel counts it as never confirmed.
+- **Failures.** An address Resend refuses is given up; the owner can have those tried
+  again. Three in a row pause everything, and so does a refused key, domain or account (401, 403).
+  No answer, a 5xx or a rate limit waits 1, 5, 15, then 30 minutes. A used-up quota waits for
+  midnight UTC.
+- **Limits.** Resend allows
+  [10 requests a second per team, and on the free plan 100 emails a day (UTC) and 3,000 a month](https://resend.com/docs/knowledge-base/account-quotas-and-limits),
+  received ones included; paid plans have no daily limit. `RELEASE_MAIL_*` keep it to half of that
+  by default, so sign-in codes keep the rest. On a paid plan, raise the day and the month, never to
+  the plan's full quota, and restart: it goes on where it stopped.
+- **Sent means Resend took it.** Bounces show only in Resend's dashboard. Resend may pause an account
+  above 4% bounces or 0.08% spam reports, and sign-in codes with it: watch its Metrics page and press
+  **Pause** if they climb.
+- **Restoring a backup.** It doesn't know who got the email since. One taken while it ran comes back
+  paused, and the panel warns in any case: sending from there reaches those people again.
 
 ## Deploy it beside the relay
 
@@ -333,8 +382,9 @@ docker compose build account && docker compose up -d --no-deps --force-recreate 
 
 ### Marketplace list
 
-Every Kuvo can read `https://api.kuvo.run/v1/marketplace` without an account. nginx serves
-the file `/root/projects/edge-proxy/nginx/marketplace/index.json` on the VPS directly (the
+Every Kuvo can read `https://api.kuvo.run/v1/marketplace/signed` without an account, and takes the
+list only with a good signature by the Marketplace key (or the offline update key). nginx serves
+the file `/root/projects/edge-proxy/nginx/marketplace/signed.json` on the VPS directly (the
 edge mounts the directory read-only at `/opt/edge/nginx/marketplace`). It uses ETags, a
 five-minute cache, noindex and no request address logging. A missing file answers 404.
 Install `nginx/kuvo-account.conf` and the `$kuvoaccount_log_limited` map from
@@ -342,21 +392,60 @@ Install `nginx/kuvo-account.conf` and the `$kuvoaccount_log_limited` map from
 the access log. Validate the edge configuration and reload as usual. Publishing the list
 needs no reload or account service rebuild.
 
-From the repository checkout on the VPS, install the publish command and make the catalog
-available:
+**The key.** Its owner makes it once, in Terminal on the Mac they sit at, with one command that needs
+no checkout (`<commit>` is a reviewed one on main):
 
 ```sh
-git sparse-checkout add catalog
-install -m 755 account/scripts/kuvo-marketplace /usr/local/sbin/kuvo-marketplace
-kuvo-marketplace check catalog/index.json     # validate without publishing
-kuvo-marketplace publish catalog/index.json   # save the current file and publish the new one
-kuvo-marketplace status                       # current and previous files, HTTP status and ETag
-kuvo-marketplace rollback                     # restore the previous file (again to swap back)
-kuvo-marketplace unpublish                    # return 404, keeping the removed file for rollback
+bash <(curl -fsSL https://raw.githubusercontent.com/serhatandic/kuvo/<commit>/scripts/make-marketplace-key.sh)
 ```
 
+The private half goes from the clipboard into the owner's Vault, as the API key `KUVO_MARKETPLACE_KEY`;
+the command prints the public half, which is pinned as `MARKETPLACE_KEY` in
+`box/crates/kuvo_keeper/src/marketplace_key.rs`. The pin counts only once
+`node scripts/marketplace-list.mjs check-key` passed through `vault_run`: that shows the Vault holds
+the other half. While a test key is pinned, or the pinned key hasn't signed the list in
+`~/.kuvo-code-build/marketplace/signed.json`, no release can be built, signed or published. Once the
+public half is handed over, the command isn't run again and the Vault's item isn't deleted.
+
+**Signing.** Only from reviewed main: what's signed is offered on every computer. On a computer that
+has the Vault item, from a clean checkout of main as it was reviewed, run
+through Kuvo's `vault_run` with `variables: { KUVO_MARKETPLACE_KEY: "KUVO_MARKETPLACE_KEY" }`:
+
+```sh
+node scripts/marketplace-list.mjs sign   # catalog/index.json, into ~/.kuvo-code-build/marketplace/signed.json
+```
+
+It refuses a key that isn't pinned, changes that aren't committed, a snapshot `catalog/build.ts`
+wouldn't make, an ID listed twice, and a revision that isn't above the published one or is more than
+100 above it. The published list says its revision only with a good signature by a pinned key (while
+the test key is pinned: the offline key); a 404 means none is published yet, and counts as 0. After
+replacing the Marketplace key, publish a list signed with the offline key first, then pin the new
+one. It adds the day
+it was signed to the list (`signed`): no Kuvo judges it yet, but one can later. The key is never on
+the VPS: copy `signed.json` there. On another computer that makes a release, put the published file
+in that same place.
+
+**Publishing.** From the repository checkout on the VPS, install the publish command, then:
+
+```sh
+install -m 755 account/scripts/kuvo-marketplace /usr/local/sbin/kuvo-marketplace
+kuvo-marketplace check signed.json     # validate without publishing
+kuvo-marketplace publish signed.json   # save the current file and publish the new one
+kuvo-marketplace status                # current and previous files, HTTP status and ETag
+kuvo-marketplace rollback              # restore the previous file (again to swap back)
+kuvo-marketplace unpublish             # return 404, keeping the removed file for rollback
+```
+
+A Kuvo never goes back to a lower revision: to take back an entry, sign and publish a list
+with a higher one.
+
+COMPAT(2027-03-11): Kuvo up to 0.8.0-beta.104 reads the list without its signature at
+`https://api.kuvo.run/v1/marketplace`. The publish command writes that file (`index.json`) from
+the signed one each time. It goes with the other code for those betas: `plain` in the command, its
+nginx location and log line, and the file.
+
 On the VPS the command uses Python 3, `flock`, standard Linux file utilities and `curl`.
-It checks JSON up to 2 MiB, format 1, a positive 64-bit revision and the three arrays
+It checks a list of up to 2 MiB, format 1, a positive 64-bit revision and the three arrays
 (`apps`, `agents` and `skills`). Each can hold up to 100 entries with distinct IDs.
 Any one can be empty, but the catalog must contain at least one entry. Check the
 [contents and revision order](../catalog/CONTRIBUTING.md) before publishing.
@@ -458,7 +547,9 @@ rm account.sqlite
 Emails; account ids; hashed sessions; Creem customer and subscription ids, products and states;
 plan and sandbox states; HMACs of networks (rate counters, checkouts and flags for a day, plus a
 recipient-specific digest kept with each sign-in challenge for a day); waitlist emails until they buy or leave; release list emails, and the launch list's answers (a system, sandboxes or not), until they
-unsubscribe or 12 months after launch (that clean-up is not built yet: it's done by hand). No card
+unsubscribe or 365 days after the release email was first sent, when the minute job deletes them
+(`eraseReleaseLists`); only the counts of emails sent stay. To take someone off by hand, delete their
+address from `release_lists`, `waitlist_answers` and `release_mail`. No card
 data (Creem holds it), no conversations or files.
 
 
@@ -494,7 +585,8 @@ or `limit_reached` and `503 no_ready_machine` also pause new sales, until the ad
 (grants go on regardless). A create boat refuses outright (a wrong template, no funds) makes
 nothing, so the next try starts over with a fresh claim; so does one whose answer was lost and
 that hasn't appeared an hour after its claim ran out. A machine in `error` before it joined is
-deleted and made again; one that had joined is never silently replaced (the log says so).
+deleted and made again, at most three in a row (`FAILED_MAKES` in `src/rentals.ts`): then the
+rental couldn't be made, its owner sees so and the admin is mailed. One that had joined is never silently replaced (the log says so).
 
 Worth knowing about boat:
 
@@ -542,11 +634,7 @@ one `Rentals are off: …` line (or, with another provider still on, `Some renta
 | `BOAT_API_BASE` | `https://boat.dev/api/v1` |
 | `BOAT_API_KEY` | A boat key (`boat_…`) for this service's sandbox calls only, scoped to `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete`, `snapshot.read` and `network.write` (a create asks for inbound only from boat unless `BOAT_INBOUND=open`; without it boat refuses every create, `403 api_key_action_forbidden`): no `account.*`, `exec`, `file.*`, `ssh` or `agent.prompt`. It's never used for the account's reads, and boat refusing it there is expected. Rotate it through this file |
 | `BOAT_ACCOUNT_KEY` | A boat key that can read the account (`account.read`): `GET /limits` (the funds, start and capacity checks each minute), `GET /me`, and at start `GET /api-keys` (whether `BOAT_API_KEY` has `network.write`). Only ever read calls, and never a sandbox call. On the server it's the Vault item `BOAT_SUPER_KEY`. Unset: those checks are off, nothing is paused for it, and the admin gets one alert, `boat account key not set: limits unchecked` |
-| `BOAT_TEMPLATE` | The saved snapshot rentals start from (`kuvo-rental`, made by `boat-template/build.mjs`). The production path: when it's set, the `BOAT_SETUP_*` below are ignored |
-| `BOAT_SETUP_PACK_URL` | **Interim, testing only**, read only while `BOAT_TEMPLATE` is unset ([below](#interim-rentals-without-a-template-testing-only)): the published Linux pack's https address, `https://sandbox-broker.kuvo.run/v1/rental-pack/<its name>`, named as in the release |
-| `BOAT_SETUP_PACK_SHA256` | Interim, with the one above: the pack's SHA-256 (hex), as the release names it |
-| `BOAT_SETUP_PACK_SIZE` | Interim, with the one above: the pack's size in bytes, as the release names it |
-| `BOAT_SETUP_RELEASE` | Interim, with the one above: the signed release the pack comes from (its `boxes.json`), base64 on one line. Its Linux pack must be the one the three above name, or boat stays off and the log says why |
+| `BOAT_TEMPLATE` | The saved image every rental starts from (`kuvo-rental`, made by `boat-template/build.mjs`). Without it rentals are off, and the log says so |
 | `BOAT_INBOUND` | Optional. Unset or `boat-only`: creates ask boat to take inbound connections only from boat itself (`network: {mode: "open", inbound: "boat-only"}`), outbound open. `open`: no network field, boat's default (open both ways); set it only if `GET /limits?include=features` shows our plan has no host limits. The old `BOAT_NETWORK_ALLOW` is no longer read |
 | `BOAT_EXPORT_HOSTS` | Comma-separated exact host names or shard patterns for boat's HTTPS snapshot downloads. If unset, the service refuses exports and logs the first refused host |
 
@@ -581,7 +669,7 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
   (`granted_plan`). Cancelling it in the app stops the renewals: it ends at its period's end as a
   revoke would, and the grant stays, so Resubscribe inside the export window brings the same
   sandbox back on it. After confirmed deletion the place becomes available on a standing grant again.
-  A granted sandbox includes the work licence, as a paid one does.
+  A granted Medium or Large includes the work licence, as a paid one does.
 - `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
   the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted
 (up to 7 days later if it's still the owner's main computer). `{"erase": true}` (also after a
@@ -590,47 +678,69 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
 
 ### The template
 
-`boat-template/build.mjs` makes it, once, and again whenever new rentals should start on a newer
-release (running ones update themselves):
+The release script makes it as its last step, once a release is published
+(`scripts/release-image.sh`): for every beta until 0.8.0, then for full releases only. The release
+is out by then, and nothing in this step changes that. It has 45 minutes for everything: up to 35 to
+make the image, the rest to see the last save through and clear up. Its last line says whether new
+rentals start from the new image or still from the last good one, or that this isn't certain. By itself, or again:
 
 ```sh
-BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs            # --name kuvo-rental by default
-node account/boat-template/build.mjs --print-script                    # only check the feed and print the script
-BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs --feed http://127.0.0.1:8790/boxes.json   # a beta from this Mac's private feed
+scripts/release.sh image <version>
+scripts/release.sh image <version> --clear   # makes none, only deletes what an earlier one left at boat
 ```
 
-`--feed` takes an https address, a file, or a server on this machine's loopback. A feed the
-builder can't reach (`scripts/private-feed.sh`'s is on loopback and the tailnet only) is read
-here: its pack from beside `boxes.json`, checked against the signed SHA-256 and size, then sent
-to the builder through boat's file API (`PUT /sandboxes/{id}/files`, base64, in parts under its
-5 MiB limit); the setup script waits for the parts and checks the SHA-256 and size again. A file
-feed does this with `--upload`; without it the builder downloads the pack from its https address.
-The build key then needs `file.write` too. Nothing in the rental reaches a feed at its first start:
-it installs from the template's release; its keeper only checks for updates later.
+`boat-template/build.mjs` does the work:
 
-It reads Kuvo's public release feed and checks it against the update keys pinned in the box, then
-makes a builder sandbox (no account secrets) whose one-time setup script installs the baseline
-packages, makes the `kuvo` user (no general sudo; boat's `user` home closed to it), downloads the Linux
-pack, checks its SHA-256 and size, installs the outbound rules (`firewall.nft`, checked with
-`nft -c`, and `kuvo-firewall.service`) and `kuvo-rental.service` with its `prepare` and `run`
-helpers, all enabled. The builder starts the rules and checks rootless Docker and Compose.
-The script stops the builder, saves its disk under the name and deletes the builder.
-`BOAT_BUILD_KEY` is a separate, short-lived key (a day) with sandbox create, read,
-stop and delete and snapshot read and write (and `file.write` for a feed on this machine); it
-never goes in the template or the service.
+1. It reads the release's own signed record from its tag, and checks it against the update keys
+   pinned in the box.
+2. It makes a builder sandbox (no account secrets) whose one-time setup script installs the baseline
+   packages, makes the `kuvo` user (no general sudo; boat's `user` home closed to it), downloads the
+   Linux pack, checks its SHA-256 and size, installs the outbound rules (`firewall.nft`, checked with
+   `nft -c`, and `kuvo-firewall.service`) and `kuvo-rental.service` with its `prepare` and `run`
+   helpers, all enabled. The builder starts the rules and checks rootless Docker and Compose.
+3. It saves the builder's disk as `kuvo-rental-next`, starts a sandbox from that and installs Kuvo
+   there with the command a rental's first start gives (`checkScript`). boat starts the image's services a few
+   seconds late, so the check waits up to a minute for the outbound rules. If it fails, the reason names the step.
+4. Only then does it save the disk as `kuvo-rental`. boat keeps the image that was there until the
+   new one is ready, so the service needs no change, and a failed build leaves the last good one.
 
-**Baseline packages** (`BASELINE_PACKAGES` at the top of `setup-script.ts`, the script `build.mjs` runs; proposed, the owner
-confirms): `ca-certificates curl git unzip xz-utils build-essential pkg-config libssl-dev`, plus
-`nftables` for the rules. Use `kuvo-install <package> ...` for extra Ubuntu build packages.
-rustup and Node install into kuvo's home without root.
+However it ends, also with Ctrl-C, it deletes the sandboxes and `kuvo-rental-next`. The builder is the
+exception while boat may still be saving it as `kuvo-rental`: it waits up to five minutes to know,
+and otherwise leaves it and says so. Where anything is left, the last line gives the `--clear` command. What a build that was
+killed left, the next one clears: sandboxes with the label `kuvo-template-build=kuvo-rental`, and that
+image. So make one image at a time. Nothing in a rental reaches a feed at its first start: it
+installs from the image's release, and its keeper checks for updates later.
 
-**Coding agents.** Both the template builder and the interim setup remove Boat's copies of
-`claude`, `codex`, `opencode` and `agy` under `/opt` and `/usr/local/bin`. The setup runs
-the stable vendor installers as `kuvo`, except for OpenCode, which Kuvo installs and checks
-after the rental joins. A failed vendor install leaves Install available in Accounts.
+**The key.** The step reads its own boat key from the login Keychain of the Mac that ships, as
+`Kuvo rental image key`, account `boat`. Without it the step says so and the release is as good as
+ever. The key needs these actions and no others: `sandbox.create`, `sandbox.read`, `sandbox.stop`,
+`sandbox.delete-own`, `snapshot.read` and `snapshot.write`. It never goes in the image or the service.
+A test release (`--test`) uses the made-up `boat-key` in its test folder and never opens the Keychain.
+To put it there (it asks for the key, so it's in no command line):
+
+```sh
+security add-generic-password -U -s "Kuvo rental image key" -a boat -w
+```
+
+By hand, with a key in `BOAT_BUILD_KEY`:
+
+```sh
+node account/boat-template/build.mjs --release <version>                  # --name kuvo-rental by default
+node account/boat-template/build.mjs --release <version> --print-script   # only check the record and print the script
+```
+
+`--keep-builder` leaves the builder to look at after a failure, until the next build.
+
+**Baseline packages** are `BASELINE_PACKAGES` at the top of `setup-script.ts` (the script
+`build.mjs` runs), beside the ones the rules and Docker need (`REQUIRED_PACKAGES`). Use
+`kuvo-install <package> ...` for extra Ubuntu build packages. rustup and Node install
+into kuvo's home without root.
+
+**Coding agents.** The template's setup removes Boat's copies of `claude`, `codex`, `opencode`
+and `agy` under `/opt` and `/usr/local/bin`. It runs the stable vendor installers as
+`kuvo`, except for OpenCode, which Kuvo installs and checks after the rental joins. A failed vendor install leaves Install available in Accounts.
 Kuvo puts these directories first even when Boat restores tools on resume. Grok Build uses
 Kuvo's pinned SDK, so the setup leaves both Cursor commands alone.
-
 
 The template holds the verified release and the service, and nothing of any computer: no Kuvo
 home, identity, sign-in, key or user data. At a rental's first start, `prepare` (root) keeps the
@@ -646,75 +756,10 @@ See [sandbox security](../docs/architecture/sandboxes-boat.md) for the network a
 Cron is masked on rented computers: its rescue jobs would start a second keeper outside the
 service.
 
-### Interim: rentals without a template (testing only)
-
-**Not for production.** boat won't save a template while its plan is in its trial (`403
-trial_saved_snapshots_not_allowed`), so for testing a rental can start without one: leave
-`BOAT_TEMPLATE` unset and set the four `BOAT_SETUP_*`. Each create then starts from boat's default
-image with a setup script instead of `from` (boat: at most 64 KB; it runs in the background
-after the machine is made). It's the template's own script (`boat-template/setup-script.ts`,
-shared with `build.mjs`): the baseline packages, the `kuvo` user, the outbound rules, Kuvo's
-service with `prepare` and `run`, and the signed release from `BOAT_SETUP_RELEASE`. It downloads
-the pack from `BOAT_SETUP_PACK_URL` as `kuvo` (User-Agent `Kuvo`), checks its SHA-256 and size
-before installing anything from it, and then starts Kuvo's service, which claims the rental as
-usual. The claim still goes only in boat's file; the script holds nothing of one rental.
-
-boat keeps a machine whose script failed and calls it ready (`setupStatus: "failed"`, with
-`setupError`), but it will never claim. So the service deletes it and makes another with a fresh
-claim, as it does for a machine in error before joining, at most three in a row for a rental
-(`FAILED_MAKES` in `src/rentals.ts`); after that it makes none until the service restarts: the
-rental is `failed`, its owner sees it couldn't be made, and the admin is mailed. Both apt lines wait up to ten minutes for apt's lock (Ubuntu's own updates at
-first boot) and retry a mirror's file.
-
-The pack is published by the edge proxy itself: `nginx/kuvo-sandbox-broker.conf` serves
-`GET /v1/rental-pack/box-<version>-x86_64-unknown-linux-musl.tar.gz` from `/opt/edge/nginx/rental-pack/` (GET and HEAD only, no
-access log, cached for good, at most 20 open connections per address). The service never sees
-those requests. A name is never reused for other bytes: a new release is a new file.
-
-What it costs, and why production goes back to the template: every rental spends several minutes
-on `apt` and the download before it claims (its claim lasts 30 minutes, the owner's main computer
-renews the invitation until it joins, so nothing gives up sooner); each one depends on the pack's
-host and Ubuntu's mirrors at its first start; and it starts on whatever release the settings name,
-not on one a builder has already installed once. To go back: build the template, set
-`BOAT_TEMPLATE`, remove the four `BOAT_SETUP_*`, and remove the `rental-pack` location and its
-`kuvobroker_pack_net` zone.
-
-**Acceptance, the VPS Manager** (instead of the template's name in step 2 below):
-
-1. Fetch the release from the Mac mini's private feed (`scripts/private-feed.sh`, over Tailscale):
-   its `boxes.json` and its Linux pack, `packs["x86_64-unknown-linux-musl"]` in the manifest
-   (`box-<version>-x86_64-unknown-linux-musl.tar.gz`). **It must be a release built with the
-   rental's own fixes** (its idle check, the updater off on a rental, the User-Agent): an older
-   one runs on the rental and never sleeps, its keeper's own waiting counting as work, so every
-   heartbeat renews boat's lease. 0.8.0-beta.66 and earlier are too old. Check the pack's size and
-   `sha256sum` against the manifest.
-2. Put the pack, under the same name, in the edge proxy's `/opt/edge/nginx/rental-pack/`, readable
-   by nginx. Install the updated `nginx/kuvo-sandbox-broker.conf` and
-   `relay/nginx/01-kuvo-common.conf`; `nginx -t`; reload.
-3. From outside: `curl -sI https://sandbox-broker.kuvo.run/v1/rental-pack/<name>` answers 200 with
-   the pack's `content-length`, `content-type: application/gzip` and `cache-control: public,
-   max-age=31536000, immutable`; a download's `sha256sum` matches; `curl -X POST` on it answers
-   403; another name answers 404, and so do `/v1/rental-pack/` and `/v1/admin/overview`.
-4. In `account/.env`: no `BOAT_TEMPLATE`, and
-   ```sh
-   BOAT_SETUP_PACK_URL=https://sandbox-broker.kuvo.run/v1/rental-pack/box-<version>-x86_64-unknown-linux-musl.tar.gz
-   BOAT_SETUP_PACK_SHA256=<the manifest's sha256 for that pack>
-   BOAT_SETUP_PACK_SIZE=<the manifest's size for that pack, in bytes>
-   BOAT_SETUP_RELEASE=<base64 -w0 of that same boxes.json>
-   ```
-   Recreate the container: the log says `rental providers configured (boat)` and no `Rentals are off` line (a
-   mismatch between the four names what's wrong).
-5. In the owner's acceptance below, "Getting ready…" lasts longer: allow about fifteen minutes
-   for it to join. If it doesn't, boat's sandbox shows the script's outcome (`setupStatus`,
-   `setupError`), and the account log names each machine made again; after three in a row the
-   rental shows "Couldn’t be made", and it's refunded (a grant waits for the cause to be fixed and
-   the service to restart).
-
 ### The broker host and the relay's wake
 
 - `nginx/kuvo-sandbox-broker.conf`: `sandbox-broker.kuvo.run` passes `POST /v1/rentals/sbx_…/claim`
-  and `…/heartbeat` to the service and answers 404 to everything else (but, for the interim
-  rentals without a template, the published packs it serves itself: above). The service applies the
+  and `…/heartbeat` to the service and answers 404 to everything else. The service applies the
   same rule to requests with that Host. `nginx/kuvo-account.conf` refuses those two routes on
   `api.kuvo.run`, and `POST /v1/rentals/wake-from-relay` everywhere.
 - The relay wakes a sleeping rental when it holds a message for it, over the internal Docker
@@ -776,9 +821,9 @@ unless it says root):
 
 **The owner:**
 
-1. On boat: the $20 plan, wallet auto top-up, EU location. Make the service key (scopes above,
-   a year) and a build key (a day).
-2. Build the template: `BOAT_BUILD_KEY=… node account/boat-template/build.mjs`. Give the VPS
+1. On boat: a paid plan (its trial saves no image), wallet auto top-up, EU location. Make the service key (scopes above,
+   a year) and the image's key ("The template").
+2. Make the image: `scripts/release.sh image <version>`. Give the VPS
    Manager the service key, the account key (the Vault item `BOAT_SUPER_KEY`) and the template's name.
 
 **The VPS Manager:**
@@ -804,8 +849,12 @@ unless it says root):
 
 9. Plans shows Small on sale (the rest not on sale). Renting it opens the after-payment page
    and the sheet moves on; Computers shows the new computer "Getting ready…".
-10. **It joins**: within about five minutes it's a computer in the setup, Ready (`GET
-    /v1/admin/grants` shows its phase `ready`; `boat ls` one sandbox labelled `kuvo-rental`).
+10. **It joins**: within two or three minutes it's a computer in the setup, Ready (`GET
+    /v1/admin/grants` shows its phase `ready`; `boat ls` one sandbox labelled `kuvo-rental`). Time
+    it from Rent to Ready, here and for two more made after step 14's erase: each has to be under
+    three minutes, and "Taking longer than expected…" must never show. If one takes longer, find
+    out what it waited for before changing `SLOW_AFTER` (`src/rentals.ts`, five minutes). On it,
+    `/opt/kuvo-rental/media` holds the release the build named.
     Run the isolation checks above from a terminal on it (`sudo -iu kuvo` from boat's shell).
 11. **Idle-stop**: close its terminals and conversations. An hour (and up to two minutes more) later
     boat shows it `archived`; Computers still lists it, not Offline.
@@ -816,9 +865,22 @@ unless it says root):
     and the owner gets the "has ended" mail; `GET /v1/admin/grants` shows phase `export`. Computers
     lists it "Ended · 3 days to export" ("Deletes in 1 day" on its last day); its page's Export Data saves it to a file and says
     "✓ Saved (…, verified)". Also check the export by `boat` (`GET /sandboxes/<id>/snapshots/latest`
-    is `completed` and every download host matches `BOAT_EXPORT_HOSTS`). Then revoke
+    is `completed` and every download host matches `BOAT_EXPORT_HOSTS`; a refused host is named in
+    the account log). Then revoke
     again with `{"erase": true}`: within a minute boat no longer lists it, the phase is `deleted`,
     and the computer leaves the setup.
+
+**The image with each release** (only real boat can show these):
+
+15. Make the image twice (by hand with a key in `BOAT_BUILD_KEY`, or with the Keychain's): the second replaces `kuvo-rental` though the first's
+    builder is deleted, and boat then lists one saved image and no sandbox with the label
+    `kuvo-template-build`. A rental started from the image doesn't have that label either.
+16. While the second is at "Saving it as kuvo-rental…", rent one: it starts, from the earlier image
+    (`/opt/kuvo-rental/media/boxes.json`).
+17. Stop a build with Ctrl-C at "Starting a sandbox from it…", and one at "Saving it as
+    kuvo-rental…": boat lists no sandbox and no `kuvo-rental-next` afterwards, and a rental still starts.
+    The second waits for that save first, and what it says last is the image a rental then starts from.
+18. Read how long each step took. Making it has to fit in 35 minutes, and all of it in 45, with room to spare.
 
 Every scenario runs here without boat:
 
@@ -846,9 +908,8 @@ window) gives the files the owner's box downloads, whatever provider holds the d
 bytes in order, every chunk checked by its size and lowercase SHA-256, `url` a signed, time-limited
 https link. The service checks every provider's manifest whole before passing it on
 (`src/export-manifest.ts`: plain unique names, never `README.txt`, sizes that add up, at most 8192
-files, 8192 chunks and 1 TiB) and never fetches the bytes. Without `format` it answers in the shape
-boxes released before chunks-v1 read (interim, for them only). A box that asks for chunks-v1 refuses
-any other answer, so this service is deployed before such a box is released.
+files, 8192 chunks and 1 TiB) and never fetches the bytes. The format is always named: without it, or with
+another, the answer is 400 `invalid_request`.
 
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is

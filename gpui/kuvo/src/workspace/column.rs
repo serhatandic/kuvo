@@ -14,8 +14,10 @@ use super::*;
 use crate::areas::{InColumn, Marked};
 use crate::rings::Shape;
 
-/// The rings' room in the foot's row: what its two buttons and the gaps leave them.
+/// The rings' room in the foot's row: what its two buttons and the gaps leave them, and what the
+/// way to computers from Kuvo takes of it, where that's offered.
 const BESIDE_RINGS: Pixels = px(92.);
+const BESIDE_RINGS_CLOUD: Pixels = px(34.);
 
 impl Workspace {
     /// The column, `width` wide, under the title bar.
@@ -185,7 +187,9 @@ impl Workspace {
 
     fn column_foot(&mut self, width: Pixels, narrow: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let shape = if narrow { Shape::Strip } else { Shape::Row(width - BESIDE_RINGS) };
+        let cloud = self.from_kuvo(cx);
+        let beside = if cloud.is_some() { BESIDE_RINGS + BESIDE_RINGS_CLOUD } else { BESIDE_RINGS };
+        let shape = if narrow { Shape::Strip } else { Shape::Row(width - beside) };
         self.rings.update(cx, |rings, cx| rings.set_shape(shape, cx));
         let rings = div().id("column-rings").child(self.rings.clone()).on_hover(cx.listener(|this, on: &bool, _, cx| {
             this.rings.update(cx, |rings, cx| rings.pointed_at(*on, cx));
@@ -199,7 +203,7 @@ impl Workspace {
             return div()
                 .debug_selector(|| "column-foot".into())
                 .flex_none().flex().flex_col().items_center().gap(space::S1).pt(space::S1_5).pb(space::S2)
-                .child(self.queue_button(cx)).child(rings).child(more).child(settings)
+                .child(self.queue_button(cx)).child(rings).children(cloud).child(more).child(settings)
                 .into_any_element();
         }
         div()
@@ -213,11 +217,24 @@ impl Workspace {
             .child(self.queue_row(cx))
             .child(
                 div().flex().items_center().gap(space::S1_5).h(px(40.)).pt(space::S1).pl(space::S1)
-                    .child(rings.flex_1().min_w_0())
-                    .child(more)
+                    .child(rings.flex_none())
+                    .children(cloud)
+                    .child(more.ml_auto())
                     .child(settings),
             )
             .into_any_element()
+    }
+
+    /// Computers from Kuvo, right after the rings: the way to Plans, wherever they're rented out (also
+    /// while sales are paused: Plans says what's coming).
+    fn from_kuvo(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !crate::plans::promo::rents(self.account.read(cx), &self.computers) {
+            return None;
+        }
+        let button = Button::icon_only("column-cloud", IconName::Cloud, "Computers from Kuvo").ghost().size(ButtonSize::Row).icon_size(IconSize::Medium)
+            .tooltip("Computers from Kuvo")
+            .on_click(cx.listener(|this, _, window, cx| this.show_in_computers("plans", window, cx)));
+        Some(crate::shot_points::capture("column-cloud".into(), div().debug_selector(|| "column-cloud".into()).child(button)).into_any_element())
     }
 
     /// How many items of the Work Queue need you, in words.
@@ -249,7 +266,7 @@ impl Workspace {
             .icon(Area::Queue.icon())
             .trailing(trailing)
             .selected(open)
-            .on_click(cx.listener(|this, _, window, cx| this.open_place_of_column(Area::Queue, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_by_name(Area::Queue, window, cx)));
         crate::shot_points::capture("column-queue".into(), div().debug_selector(|| "column-queue".into()).child(row)).into_any_element()
     }
 
@@ -264,12 +281,12 @@ impl Workspace {
             .selected(self.area == Area::Queue)
             .tooltip(said)
             .when(self.queue_badge() > 0, |button| button.dot(cx.theme().colors.warning))
-            .on_click(cx.listener(|this, _, window, cx| this.open_place_of_column(Area::Queue, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_by_name(Area::Queue, window, cx)));
         div().debug_selector(|| "column-queue".into()).child(button).into_any_element()
     }
 
     /// ⋯: the places opened less often, and Help.
-    fn more_places(&self, narrow: bool, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn more_places(&self, narrow: bool, _: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
         let gate = self.client.drawn_gate();
         let (library, market) = (gate.has("library"), gate.has("marketplace"));
         let here = [Area::Library, Area::Marketplace, Area::Insights, Area::WhatsNew].contains(&self.area);
@@ -280,15 +297,10 @@ impl Workspace {
             let open = |area: Area| {
                 let workspace = workspace.clone();
                 MenuEntry::new(area.name()).icon(area.icon()).shortcut(area.keys()).on_select(move |window, cx| {
-                    workspace.update(cx, |workspace, cx| workspace.open_place_of_column(area, window, cx)).ok();
+                    workspace.update(cx, |workspace, cx| workspace.open_by_name(area, window, cx)).ok();
                 })
             };
-            let (help, computers) = workspace.upgrade().map_or_else(Default::default, |this| {
-                let this = this.read(cx);
-                let offered = crate::plans::promo::rents(this.account.read(cx), &this.computers);
-                (crate::help::items(this.help.as_ref(), workspace.clone()), offered)
-            });
-            let plans = workspace.clone();
+            let help = workspace.upgrade().map_or_else(Default::default, |this| crate::help::items(this.read(cx).help.as_ref(), workspace.clone()));
             cx.new(|cx| {
                 let mut menu = Menu::new(cx).width(px(212.));
                 if library {
@@ -298,17 +310,12 @@ impl Workspace {
                     menu = menu.entry(open(Area::Marketplace));
                 }
                 menu = menu.entry(open(Area::Insights)).separator();
-                if computers {
-                    menu = menu.entry(MenuEntry::new("Computers from Kuvo").icon(IconName::Cloud).on_select(move |window, cx| {
-                        plans.update(cx, |workspace, cx| workspace.show_in_computers("plans", window, cx)).ok();
-                    }));
-                }
                 menu.entry(MenuEntry::new("Help").icon(IconName::Question).submenu(help))
             })
         })
         .above()
         .with_handle(self.more_menu.clone());
         let menu = if narrow { menu } else { menu.align_right() };
-        crate::shot_points::capture("column-more".into(), div().debug_selector(|| "column-more".into()).child(menu)).into_any_element()
+        div().child(crate::shot_points::capture("column-more".into(), div().debug_selector(|| "column-more".into()).child(menu)))
     }
 }

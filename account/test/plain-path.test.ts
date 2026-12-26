@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { createHttpServer } from "../src/http.ts";
 
 const plain = ["/", "/admin/", "/.well-known/acme-challenge/a-1", "/v1/rentals/sbx_1/claim",
-  "/v1/rental-pack/box-1.2.tar.gz", "/v1/me?next=//a/../b&text=%23%20"];
+  "/v1/files/box-1.2.tar.gz", "/v1/me?next=//a/../b&text=%23%20"];
 const other = ["//a/a/b", "/a/x/..\\b", "/a//b", "/a/.", "/a/../b", "/a/%2E/b", "/a%2fb", "/a#b", "http://example.org/a"];
 
 test("only plain paths reach the account service, with the query unchanged", async (t) => {
@@ -17,7 +17,7 @@ test("only plain paths reach the account service, with the query unchanged", asy
       seen.push(request.url);
       return new Response(null, { status: 204 });
     },
-    async everyMinute() {}, async pendingRentalWakes() {}, async checkAccess() {},
+    async everyMinute() {}, async pendingRentalWakes() {}, async releaseMail() {}, async checkAccess() {},
   }, { trustProxy: false });
   server.listen(0, "127.0.0.1");
   t.after(() => { server.close(); });

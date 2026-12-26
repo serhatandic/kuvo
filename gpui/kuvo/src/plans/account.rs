@@ -137,9 +137,10 @@ impl AccountView {
         ListRow::new(SharedString::from(key.clone()), title).selector(key).description(line).in_card(first, last)
     }
 
-    /// See Plans, while anything is on sale.
+    /// See Plans, while anything there can be bought.
     fn see_plans(&self, key: &'static str, style: fn(Button) -> Button, cx: &mut Context<Self>) -> Option<Button> {
-        self.account.read(cx).on_sale().then(|| style(Button::new(key, "See Plans").size(ButtonSize::Row)).on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
+        let account = self.account.read(cx);
+        (account.on_sale() || account.licence_on_sale()).then(|| style(Button::new(key, "See Plans").size(ButtonSize::Row)).on_click(cx.listener(|_, _, _, cx| cx.emit(AccountEvent::SeePlans))))
     }
 
     fn page(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -148,8 +149,10 @@ impl AccountView {
         let page = div().flex().flex_col();
         let Some(email) = self.account.read(cx).email().map(str::to_owned) else {
             let plans = self.see_plans("account-see-plans", Button::outlined, cx);
-            let words = if plans.is_some() {
+            let words = if self.account.read(cx).on_sale() {
                 "Kuvo is free for personal use. An account is for a work licence or a rented computer."
+            } else if plans.is_some() {
+                "Kuvo is free for personal use. An account is for a work licence."
             } else {
                 "Kuvo is free for personal use. An account holds what you pay for."
             };

@@ -133,9 +133,13 @@ An app open here or there changes none of this, nor does an agent at work that n
   says nothing. Each change ends in a check of eight bytes made of the one before it: two computers
   with the same check have the same queue, so that check is all that's compared, in `activity` and
   after a reconnect. A computer that was away gets what it lacks out of the last 2,000 changes (4 MB)
-  kept, and only behind those the whole queue in pages. `work-queue-traffic.test.mjs` holds these
-  rules, and counts the whole queues sent: none for any change, turn, lost answer, restart or short
+  kept, and only behind those the whole queue in pages of 2.5 MB, however many. A page is never less
+  than an item, so one of an item with 200 notes at their longest is up to 45 MB: that goes only to a
+  computer with `line.long-lists`, and only where the item goes whole: in a whole
+  queue, or as it's added or merged. `work-queue-traffic.test.mjs` holds these rules, and counts the whole queues sent: none for any change, turn, lost answer, restart or short
   absence.
+- **An app's access names its computer** in 51 bytes a row, at most 64 rows, in the list of computers
+  and in the list of apps. Both go only when one of them changes (`devices_tests.rs`).
 - **A turn changes no item.** What shows as In progress or Needs you because a session works or asks is
   worked out on every computer from the session lists (`queue/turns.rs`). For that a list's row has to
   keep saying that its session is at work, and `waiting` what it asks since when: a turn's start or end
@@ -152,6 +156,9 @@ An app open here or there changes none of this, nor does an agent at work that n
   between numbered and unnumbered mail schedule a save. After that, no writes at rest or while a quiet
   conversation is followed, and at most one in ten seconds while mail changes something. Two computers with an agent
   at work in a followed conversation wrote four times in 30 seconds together (December 26).
+- Following a conversation's queue adds eight bytes (`?stops=1`) once when the app can return a
+  command offer. Only a message waiting for commands gets a stop value. The wait ID adds 33
+  bytes including the separator to each such action, independent of the transcript length.
 - **A rented computer asks for held messages when told**, and once a minute. One on an earlier
   version anywhere in the setup keeps it at every five seconds.
 - **Reconnects are spread** over a few seconds, so a restarted relay isn't met by all at once.
@@ -277,7 +284,9 @@ step. The changed check did not trigger another copy during the receipt exchange
 
 A restored main on beta 104 can't be told of a deletion. Its member holds the item as the main
 has it, so its check matches and the whole queue comes once. Before, the member left the item
-out, and the whole queue came again every 30 to 40 seconds and with each change. The member
+out, and the whole queue came again every 30 to 40 seconds and with each change. A main counts as
+able to compare deletions once it did on this connection: what it announced before can be of a
+newer release it went back from, and going by that cost a second whole queue. The member
 asks once more with its deletion check as soon as that main can compare them, also where the
 update was so quick that the connection never seemed to end. A deletion made in another setup
 counts for nothing here, so it can't cause a difference either.
@@ -303,6 +312,12 @@ A checkpoint carries the signed lists that named an added computer: about 1 KB f
 0.3 KB more for each further one, 32 KB at most, and only as part of a checkpoint that's sent anyway. A
 computer that can't place a later main isn't sent that checkpoint with each of its heartbeats: 13 times
 on the first day, 3 a day after that, and again when it starts or connects again (`tip_again` in `kuvo_setup/src/actor/replication.rs`, held by its test).
+
+What the new main never heard of, because it took over from an older copy, it's asked for by each computer that
+knows it: about 0.3 KB for a removed computer, 0.2 KB for a removed phone and 0.1 KB for each further one
+(`removal/untold.rs`, held by its test), once as a rule and less and less often where it isn't taken. Any
+other setting goes as a change of it made there now: its field, or for labels and subagents their list, as those are always
+sent. Where it knows everything, which is always so but for that, nothing goes.
 
 ## A computer removed while it's off
 

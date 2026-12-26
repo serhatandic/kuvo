@@ -2,7 +2,7 @@
 
 How boxes and clients talk. Every computer runs a box (`box/crates`). Kuvo's desktop app
 (`gpui/kuvo_box`) reaches its own computer's box over loopback HTTP, and your other computers' boxes
-through the paired relay. SSH is used for setup and recovery, not app requests. Boxes talk to each
+through the paired relay. A computer is added with a code and an approval, never over SSH. Boxes talk to each
 other as peers, by end-to-end encrypted mail through the relay. Read [How Kuvo works](../docs/architecture/how-kuvo-works.md) first.
 
 **What's where.** The route schema and descriptions live in `box/crates/kuvo_protocol`: each route names its
@@ -513,6 +513,27 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   it after 30 seconds, 1, 2 minutes and so on up to 2 hours, and follows it as before once it has told it
   three times over two minutes and that main's numbers have passed its own. The Marketplace's list isn't
   in it.
+- **What a main changed alone.** A main can save under its lease while its members are off and then go
+  away, so that another takes over from an older copy. A computer that has those changes, that main or a
+  member that had heard, compares its own values with the new main's checkpoint before it takes it, and
+  keeps what the other doesn't know in the same write.
+  - Removals always win. Where its own list has a computer or a paired device as removed and the new main's
+    list still has it, it gives that one nothing, takes nothing from it, and doesn't follow it as a main. It
+    asks the main to remove it again: a `computers` act with `DELETE` and the same `operation` and `wipe`, and
+    a `device-save` with `revoke`. At once, after 5, 10, 20 seconds and so on up to an hour, until the
+    main's list says so; from the third time under another operation, the same from whoever asks, as the
+    main may know the first one from the list it was in. If it becomes the main itself, it does that itself. An
+    erase is asked for as long as it would have held, a year. A key that was removed never comes back.
+  - Any other setting is asked for again, as a change made there now, where the main's value is still the
+    one it was changed from: field by field for names, choices, labels, starred models, subagents and
+    usage settings. That goes once the main's own `setup-shared` is there, ten times since the last one it
+    took, and none after 30 days. Where both changed the same one, the main's stays.
+  - Where the new main's checkpoint has changes of its own in it already (it signed a new one, or a third
+    computer took over from it), nothing says what they were made from. For each kind that both changed,
+    all of the main's stays then, also what only the other changed. Labels added on the other are kept all
+    the same, unless the main removed them or has one of that name.
+  - Until such a computer is back, the new main can't know. A computer added by that main alone has to be
+    added again, and so does a personality.
 - **Who can lead.** The relay says who holds the lease and nothing more: that it's a computer of this
   setup is for the setup's own lists to say. A computer takes a certificate, and with it a new main,
   only where its own list names that computer with the signing key that signed it. One that was off
@@ -603,7 +624,7 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   Older computers may still advertise them; new clients should not offer them. Existing files
   and the safety copies before format changes and moves remain untouched.
 - **Reaching a computer.** The app uses the local connection on its own computer and the paired
-  relay for every other computer. SSH is for setup and recovery of computers, not app requests.
+  relay for every other computer. SSH only brings a released 0.7.2 or beta.1 computer its update.
   So `kuvo/computers` rows no longer say `via`; a client treats a missing one as nothing to show.
   Older clients' `route-to` remains compatible: Noise IK (prologue `kuvo-ssh v1`), paired devices only.
 - An older authority model (standby, ranks) is still read (`box/crates/kuvo_setup/src/actor/predecessor.rs`) until a setup
@@ -936,7 +957,14 @@ every client, and with no client connected.
   `conversation`) and `actions`, and the queue says `bar`, each for both of the conversation's
   states, `running` and `idle`. A client draws the state its conversation is in, as the box says
   whether it runs. A state is `{line?, go?, menu?}`: a line of words, the main action and the
-  rest, each action `{id, title, tooltip?}`. The `id` names the route, on the list the message came
+  rest, each action `{id, title, tooltip?, stop?}`. Only Stop and Send Now carries `stop`.
+  Clients that can echo the offer request `stops=1` on queue reads, events, reorder and delivery
+  events. A follow on another computer passes the same option to the conversation's owner.
+  Other clients get the reason and ordinary menu without a command action. Return the opaque
+  offer unchanged as `?stop=` on that conversation's `now` request. It names this wait and the
+  commands offered. Once the wait ends the message stays in order, even if another turn has
+  started. Plain Send Now and retries stop no background
+  commands. The `id` names the route, on the list the message came
   from (its conversation's `queue`, or this box's `delivery`): `steer`, `now` and `edit` on the
   message, `remove` its `DELETE`, `resume` the queue's. What sessions, wake-ups and others tell a bot
   waits as the rest does and isn't in its `items`, unless its delivery isn't confirmed. Held with
@@ -1407,7 +1435,7 @@ request alongside it still counts immediately.
 
 ### What a turn is doing
 
-A running conversation says what its turn does now as one `activity: {line, steps?, order, phase,
+A running conversation says what its turn does now as one `activity: {line, steps?, unasked?, order, phase,
 mark, title, elapsed?}`: on `kuvo/sessions/:session/open`, `kuvo/peer-session/.../location` and
 each of `kuvo/agents/api/session/active`, and as `session.activity.updated` (`data.activity`, null
 when it isn't known any more) in `kuvo/agents/api/event`, told only as it changes.
@@ -1443,6 +1471,12 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
   adds no wait of its own.
 - `steps` are those the turn has finished; none where the box didn't hear its start. A bot's chat
   shows none.
+- `unasked` is there (true) while a bot is at work by itself: something other than the person
+  started its turn, and they haven't written or answered a card in it. A client then draws no line in
+  the chat, as nothing there is on its way to them. In a bot's conversation `session.execution.started`
+  and `session.inbox.delivered` say it too (`unasked`, true or false), so it's known before anything
+  of the turn is drawn. A turn that became the person's stays theirs. Without it (a session, an older
+  box), the line is drawn.
 - The higher `order` is the newer: a read never puts back what an event replaced.
 - `title`, `mark` (`think`, `look`, `make`, `other`, `you`, `none`), `phase` and `elapsed` say the same
   as one sentence, for an app from before `line`. A box from before it sends only these: the client
@@ -1740,7 +1774,8 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   `apps` in the manifest is optional, and a reader passes over an entry it can't read. The app
   writes that it's open in its own folder; one from before that posts its version and process to
   `kuvo/box/app`, which writes it there. `update.waiting` in that route's answer is the version that
-  opens once the app restarts, and `update.back` says once that a version didn't open. `appCheck` on this computer's own row changes when the
+  opens once the app restarts, `update.held` why it still waits though the app restarted for it (a Mac's),
+  and `update.back` says once that a version didn't open. `appCheck` on this computer's own row changes when the
   app should ask again.
 
 ### OpenCode program updates
@@ -1870,7 +1905,12 @@ and removals to it by peer mail, and the main checks the asker again before it s
   are its own, never given to a box; it learns each computer's `key`, `address` and `relay` from
   `kuvo/computers`. The same key gets the same pairing; a revoked key needs a new invitation.
 - The routes keep the wire name `phones`; a grant's `kind` is `desktop` (or `phone`). A removal
-  names its pairing, so an older pairing id can't revoke a newer one. A committed removal closes the
+  names its pairing, so an older pairing id can't revoke a newer one. A grant's `by` is the key of the
+  computer that let the app in. Every computer refuses a grant whose `by` names no computer of the
+  setup. Removing a computer takes its grants out in the same save, and the main takes out any other
+  such grant once, and any without `by`. None of these are put in `removed`: the app pairs again with its
+  own computer. Another computer goes on taking a grant without `by`, as its main is of a release from
+  before it: once that has it, it ends them. A committed removal closes the
   device's sessions, and reaches away members with the setup's membership.
 - `kuvo-box uninstall` first has the main revoke this computer's desktop key, and reports the
   uninstall unfinished until that revocation and the cleanup are confirmed.
@@ -1919,10 +1959,15 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
 - A box that an earlier Kuvo Code installed in the app's folder moves itself into `~/.kuvo-code`
   (`box.rehome`, `kuvo-box rehome`). The box decides and does each step, journalled so the move
   can be cut short and resumed. The app only shows it.
-- `kuvo-install status|new|move|update|restart`, which a release carries, is how the app learns what a
+- `kuvo-install status|new|move|fresh|update|restart`, which a release carries, is how the app learns what a
   computer holds and puts a box there. It decides nothing itself. `status` says `"switching": true`
   while a release is put in place or tried: a box that's down then comes back by itself. It
   says `"moving": true` while the box that runs brings data over to its version and may not answer.
+  Where moving an earlier Kuvo Code's data failed on a Mac, the answer that says so, and `status`, carry
+  `startFresh: {title, says, confirm}`: what to ask, a paragraph each, before running `fresh`. That makes
+  a new box without the data, which stays where it is. Show it only on a move that stopped, beside
+  trying again. Once `fresh` has begun it's gone from the answers: `status` then names `new`, which goes on
+  with it. `fresh` is refused where no move was tried, or where the moved box was in use. A step of a move with `waits` (words to show) waits for the person, as for macOS's password.
   On Linux and Windows `status` names `new` for a box that's set up and doesn't run (quit, or stopped
   by anything else), unless something is bringing it back. `new` then starts it as it starts with the
   computer, with what it has: `failed` with a `message` to show, or `waits` while another starts it.
@@ -1981,6 +2026,11 @@ What a client must know that the routes don't say.
   `value.layout` is `add` is itself the button of its one action. A form's choice with `look: "menu"`
   is picked from a menu, and `deletes` names the row's action that its Delete button runs. A client
   that knows none of these draws the row as any other.
+  The Vault's page has every bot once, in `bots` (`elsewhere`: on another computer). A form with
+  `rest` has a field `bot-<id>` only for the bots that may use its item: a client adds one for each
+  other bot, with `rest`'s `value`, `choices` and `can` (with `here`, only for those not `elsewhere`).
+  A choice field whose `many` has `all` offers all of them, those in its `value` first. A form without
+  `rest` is an older computer's, and has them all.
   A page whose settings file can't be read has one row, `settings-unread`, which names the file and
   has what helps as its actions.
   Accounts' actions specify placement (button or menu); sign-in sheet actions carry
@@ -2039,7 +2089,16 @@ What a client must know that the routes don't say.
   ones start is picked in Settings, for every computer or for one, and Full Access picked there is
   confirmed on those. A new bot starts in Full Access, and making it confirms that there, unless it was
   turned off there. It fails closed: Full Access works as Ask
-  First while it isn't confirmed. Auto isn't offered in this version; a conversation saved in Auto
+  First while it isn't confirmed. Each turn and each ask goes by the lower of the session's mode and what
+  the computer it runs on allows then, and `effective` says that one. A session that moves is settled as it
+  arrives, before anything of it runs: one that was never set to a mode starts as a new one there does.
+  One made on a computer before that had modes goes on there as it ran, by its own rules, until its mode is
+  picked: it reads as Full Access, asks first once Full Access is turned off there or can't be read, and
+  asks before each Vault command. Nothing is written into it, so a branch or a copy of it is a new session.
+  What runs by itself, like a watch's check, goes by the same mode each
+  time: where that asks first, it waits, its conversation is told, and the list of its watches says so
+  (`waits`), unless the person was asked as it was set there or allowed it since
+  (`POST kuvo/wakes/<session>/allow`, from their app alone, with the check they were shown). Auto isn't offered in this version; a conversation saved in Auto
   keeps it and works as Ask First. It stays set to what you picked, and comes back to that once it
   can. A client draws the modes its box offers.
 - **Working outside the project** is Ask by default on every box. Your settings' rules still win.
@@ -2078,8 +2137,8 @@ What a client must know that the routes don't say.
   there: it's away, or (`updates`) it has to update first. `PUT kuvo/pins/<id>` pins one or moves it
   (`{before}`), `DELETE kuvo/pins/<id>` unpins it. Chief is pinned for as long as nobody pinned or
   unpinned anything. `order` lists every bot of `bots` and `elsewhere` by id, in the order to draw them on
-  every computer: Chief, then by computer and by when each was made (by id, until a computer that just
-  joined has that one's lists). It never changes because a bot works.
+  every computer: Chief, then by when each was made, wherever it lives (those of an earlier Kuvo, which
+  doesn't say when, last). It never changes because a bot works or moves.
 - **Chief** (`bots.primary`). `GET kuvo/bots` and its events can name `primaryBot`
   (a bot ID from `bots` or `elsewhere`). Follow its ordinary conversation; no separate greeting
   call. Absence is not a request to create one, including on a joined computer.
@@ -2113,8 +2172,8 @@ What a client must know that the routes don't say.
 - **Artifacts and the Library.** Each box keeps its agents' outputs and
   what was handed to you. The box passes those routes on as they are.
 - **Kuvo Account plans.** `kuvo/account/availability` decides what is on sale: with `sales: paused`
-  nothing can be bought (the licence too) and the waitlist stays; a plan or licence with
-  `launchPrice: true` is shown as a launch price, kept while its subscriber stays subscribed.
+  sandboxes can't be bought and the waitlist stays. A plan's `includesLicence` says whether the work
+  licence comes with it (Medium and Large).
   A plan's `pitch`, `points`, `note` and `recommended` are its words on Plans, drawn as sent; a
   plan without them (an older box or service) shows its name, price and size alone, none raised.
   `licence.available` says whether the licence alone can be picked; without it, while sales are open.
@@ -2278,6 +2337,10 @@ What a client must know that the routes don't say.
   reviewed skill bytes, and publishes them in signed setup state, so an offline computer shows the
   last accepted copy and catches up later. Credentials stay in each computer's vault. A refresh never
   changes what you installed. Retries of an agent's add carry the same `request`.
+  Kuvo's list is taken only signed ([its key](../docs/architecture/security.md#the-marketplace-lists-key)).
+  Its integrations, bots and New Bot's templates carry `digest`, and an add names the one shown: 409
+  when the list has another by now, with an integration's card as it is in `app`. A skill's add names
+  its `version` and `revision` the same way. `page.catalogLate` says that the list couldn't be checked.
   With `marketplace.sign-in-all`, use the coordinator's current computer to open each sign-in
   and send the browser return directly to that computer, never to the coordinator or shared state.
   With `marketplace.skills.add-to-kuvo`, POST `kuvo/marketplace/skills/add-to-kuvo` with

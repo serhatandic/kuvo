@@ -8,7 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::Engine as _;
@@ -27,7 +27,7 @@ use crate::{
         SessionContext, Steer, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
-    tool_relay::{AgentTools, Holder, TOOL_SERVER_NAME, ToolRelay, Wiring},
+    tool_relay::{AgentTools, Holder, RelayedServer, TOOL_SERVER_NAME, ToolRelay, Wiring, args_text, env_text},
 };
 
 use super::{
@@ -42,13 +42,13 @@ pub(crate) const ASKS_KUVO: Asks = Asks::NOTHING;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How Cursor's agent takes the relay: one process serves every conversation, so Kuvo's
-/// tools come over HTTP too.
-const WIRING: Wiring = Wiring { http_only: true, servers: true, brief: false };
+/// How soon the programs it starts have reached the relay, where they may.
+const REACHES: Duration = Duration::from_secs(10);
 
-/// The servers Cursor's agent is given (Kuvo's tools and the computer's servers, over HTTP
-/// through the relay), and what tells one set of them from another: the relay's key, and each
-/// one's address.
+const WIRING: Wiring = Wiring { servers: true, brief: false };
+
+/// The servers Cursor's agent is given (Kuvo's tools and the computer's servers, each a program it
+/// starts), and what tells one set of them from another.
 async fn mcp_servers(
     relay: &ToolRelay,
     session: &str,
@@ -57,29 +57,16 @@ async fn mcp_servers(
 ) -> io::Result<(Map<String, Value>, String)> {
     let wired = relay.wire(session, holder, directory, WIRING).await?;
     let key = wired.key();
-    let (mut mcp, mut entries) = (Map::new(), Vec::new());
-    for s in wired.servers {
-        entries.push((s.name.clone(), s.url.clone()));
-        mcp.insert(s.name, json!({ "type": "http", "url": s.url, "headers": { "Authorization": s.authorization } }));
+    let mut mcp = Map::new();
+    for RelayedServer { name, program } in wired.servers {
+        mcp.insert(name, json!({ "command": program.command, "args": program.args, "env": program.env }));
     }
-    if let Some(AgentTools::Http { url, headers, .. }) = wired.tools {
-        entries.push((TOOL_SERVER_NAME.into(), url.clone()));
-        let h: Map<String, Value> = headers
-            .into_iter()
-            .map(|(k, v)| (k, Value::String(v)))
-            .collect();
-        mcp.insert(
-            TOOL_SERVER_NAME.into(),
-            json!({ "type": "http", "url": url, "headers": h }),
-        );
+    if let Some(AgentTools { command, args, env, .. }) = wired.tools {
+        let env: Map<String, Value> = env_text(env).into_iter().map(|(name, value)| (name, json!(value))).collect();
+        mcp.insert(TOOL_SERVER_NAME.into(), json!({ "command": command, "args": args_text(&args), "env": env }));
     }
-    entries.sort();
-    Ok((
-        mcp,
-        hex::encode(Sha256::digest(
-            serde_json::to_vec(&(key, entries)).unwrap_or_default(),
-        )),
-    ))
+    let hash = hex::encode(Sha256::digest(serde_json::to_vec(&(key, "program", mcp.keys().collect::<Vec<_>>())).unwrap_or_default()));
+    Ok((mcp, hash))
 }
 
 pub struct Recovery {
@@ -215,6 +202,10 @@ struct Worker {
     agent_id: Option<String>,
     approving: Option<bool>,
     tools_hash: Option<String>,
+    /// What it reaches through the relay: when its first message was sent, with which its programs
+    /// start, and how often its conversation had asked for something there before it. None once it's
+    /// known whether it does.
+    asked_before: Option<(Option<Instant>, u64)>,
     credential: Option<String>,
     outdated: bool,
     replay_through: u64,
@@ -397,6 +388,7 @@ impl Actor {
                 .map(str::to_owned),
             approving: s.and_then(|v| v["approving"].as_bool()),
             tools_hash: s.and_then(|v| v["tools"].as_str()).map(str::to_owned),
+            asked_before: None,
             credential: s.and_then(|v| v["credential"].as_str()).map(str::to_owned),
             outdated: r.outdated,
             replay_through,
@@ -593,6 +585,9 @@ impl Actor {
                 )
                 .await?,
             );
+            if let (Some(worker), Some(relay), false) = (self.worker.as_mut(), &self.shared.relay, mcp.is_empty()) {
+                worker.asked_before = Some((None, relay.asked(&self.session_id)));
+            }
         }
         drop(resolved_bun);
         if cancel.is_cancelled() {
@@ -665,6 +660,7 @@ impl Actor {
         if cancel.is_cancelled() {
             return Err(stopped());
         }
+        sink.sending().await?;
 
         let w = self.worker.as_mut().expect("worker");
         let (run, from_seq, projection) = (w.next_run, w.rpc.seen(), Projection::default());
@@ -678,6 +674,9 @@ impl Actor {
         let rpc = w.rpc.clone();
         match rpc.request("send", Some(params), Some(RPC_TIMEOUT)).await {
             Ok(_) => {
+                if let Some((sent, _)) = self.worker.as_mut().and_then(|worker| worker.asked_before.as_mut()) {
+                    sent.get_or_insert_with(Instant::now);
+                }
                 self.live = Some(LiveTurn {
                     run,
                     request_id: None,
@@ -693,6 +692,9 @@ impl Actor {
                 emit_batch(&sink, started, None, Delivery::Live).await;
             }
             Err(failure) => {
+                if matches!(failure, Failure::Refused(_)) {
+                    sink.refused();
+                }
                 self.clear_holder_turns().await;
                 let (mut err_val, closed) = failure_to_value(&failure);
                 let exited = closed && rpc.confirmed_gone_after_loss().await;
@@ -783,6 +785,7 @@ impl Actor {
             agent_id: None,
             approving: Some(approving),
             tools_hash: Some(tools_hash),
+            asked_before: None,
             credential: Some(credential),
             outdated: false,
             replay_through: 0,
@@ -1166,6 +1169,9 @@ impl Actor {
                         };
                         live.finish_children().await;
                         self.commit_instructions(&mut live, took, &mut events).await;
+                        if let Some(words) = self.reached_nothing(&live, &events).await {
+                            events.insert(0, TurnEvent::Notice(words));
+                        }
                         emit_batch(&live.sink, events, Some(sequence), delivery).await;
                         self.after_turn_ended().await;
                     }
@@ -1273,6 +1279,35 @@ impl Actor {
                 }
             }
         }
+    }
+
+    /// What to say, once, of a turn it answered without its programs having reached Kuvo. They start
+    /// with its first one: one that's over at once says nothing about them yet.
+    async fn reached_nothing(&mut self, live: &LiveTurn, events: &[TurnEvent]) -> Option<String> {
+        if !events.iter().any(|event| matches!(event, TurnEvent::Finished(result) if matches!(result.outcome, Outcome::Succeeded))) {
+            return None;
+        }
+        let relay = self.shared.relay.as_ref()?;
+        let worker = self.worker.as_mut()?;
+        let (sent, before) = worker.asked_before?;
+        let reached = relay.asked(&self.session_id) != before;
+        if !reached && sent.is_none_or(|sent| sent.elapsed() < REACHES) {
+            return None;
+        }
+        worker.asked_before = None;
+        if reached || self.state.get("cursorToolsNoted") == Some(&Value::Bool(true)) {
+            return None;
+        }
+        let words = match relay.problem() {
+            Some(why) => format!("Grok Build couldn't reach Kuvo's tools or your MCP servers: Kuvo's private connection for them isn't open on this computer ({why})."),
+            None => "Grok Build couldn't reach Kuvo's tools or your MCP servers, so it worked without them. Your team's Cursor settings may not let programs it starts connect to Kuvo.".into(),
+        };
+        let mut state = self.state.clone();
+        state.insert("cursorToolsNoted".into(), json!(true));
+        if live.sink.save_state(state.clone()).await.is_ok() {
+            self.state = state;
+        }
+        Some(words)
     }
 
     async fn after_turn_ended(&mut self) {
@@ -1417,12 +1452,16 @@ mod tests {
     #[tokio::test]
     async fn cursor_is_given_its_servers_again_when_the_relay_tells_them_apart() {
         let host = Arc::new(Host(Mutex::new(found("notes first"))));
-        let relay = ToolRelay::with_host(None, Arc::new(NoTools), host.clone()).unwrap();
         let folder = tempfile::tempdir().unwrap();
+        let record = folder.path().join("run/agents/relay.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(folder.path().join("run/socket.key"), "ab".repeat(32)).unwrap();
+        let relay = ToolRelay::with_host(record, Arc::new(NoTools), host.clone()).unwrap();
+        relay.set_forwarder(Some("kuvo-box".into()));
         let (_, before) = mcp_servers(&relay, "ses_one", 1, folder.path()).await.unwrap();
         *host.0.lock().unwrap() = found("notes second");
         let (servers, after) = mcp_servers(&relay, "ses_one", 1, folder.path()).await.unwrap();
-        assert!(servers.contains_key("notes"));
+        assert_eq!((&servers["notes"]["command"], &servers["notes"]["args"]), (&json!("kuvo-box"), &json!(["mcp"])));
         assert_ne!(before, after, "the servers' key changed, so Grok Build's agent starts with them again");
         relay.shutdown().await;
     }

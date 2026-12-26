@@ -1,9 +1,9 @@
-//! The session list's restart seed. The legacy whole JSON file remains readable
-//! on rollback; v1 keeps the changes since that file in one transactional index.
-//! A newer legacy writer (e.g. after rollback) invalidates the overlay.
-//! COMPAT(2027-03-11): refresh the legacy file on planned shutdown until supported rollback
-//! readers no longer need it. An abrupt downgrade reads the last complete
-//! legacy baseline; normal restarts of this version read all committed deltas.
+//! The session list's restart seed: the whole list as one JSON file, and in v1 the rows that
+//! changed since that was written, in one transactional index. A start goes on with both.
+//! A newer writer of the file alone (a version before 0.8.0-beta.103, after a rollback)
+//! invalidates the index.
+//! COMPAT(2027-03-11): while an update is on trial the file is also kept whole for the version
+//! it may go back to, which reads nothing else.
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path, time::Duration};
@@ -11,6 +11,8 @@ use std::{collections::BTreeMap, path::Path, time::Duration};
 const LEGACY: &str = "lists/sessions.json";
 const OVERLAY: &str = "lists/sessions-v1.sqlite";
 const BUSY: Duration = Duration::from_secs(3);
+/// Once this many rows more than the list has changed (most of them gone), it's written whole again.
+const APART: usize = 1_000;
 
 fn scheme(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch("
@@ -141,7 +143,11 @@ fn overlay(run: &Path, legacy: &Value) -> Result<Option<Overlay>, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     }
-    let mut db = crate::sqlite::open_index(&path, BUSY)?;
+    changes(&mut crate::sqlite::open_index(&path, BUSY)?, legacy)
+}
+
+/// What changed since the file was written. None: the index is of another one.
+fn changes(db: &mut Connection, legacy: &Value) -> Result<Option<Overlay>, Error> {
     let tx = db.transaction()?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != 1 {
@@ -204,8 +210,44 @@ fn quarantine(path: &Path) -> std::io::Result<()> {
 pub struct Writer {
     db: Connection,
     path: std::path::PathBuf,
-    // Set only after the whole list and an empty overlay were both committed.
-    legacy: Option<crate::files::FileStamp>,
+    /// The file the rows in the index are changes of.
+    base: Option<crate::files::FileStamp>,
+    /// Whether that file alone is the whole list.
+    whole: bool,
+}
+
+#[test]
+fn a_cut_display_index_leaves_the_rollback_list_readable() {
+    let base = serde_json::json!({"epoch":1,"sessions":{"ses_a":{"title":"before"}}});
+    for damage in [None, Some(""), Some("SQLite format 3")] {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path();
+        let mut writer = Writer::open(run).unwrap();
+        writer.reset(run, &base, &base).unwrap();
+        drop(writer);
+        let file = run.join(OVERLAY);
+        match damage {
+            None => std::fs::remove_file(&file).unwrap(),
+            Some(bytes) => std::fs::write(&file, bytes).unwrap(),
+        }
+        assert_eq!(read_authoritative(run, Some).unwrap().as_ref(), Some(&base));
+        let mut writer = Writer::open(run).unwrap();
+        writer.reset(run, &base, &base).unwrap();
+        assert!(writer.legacy_is_current(run));
+        writer.update(&base, [("ses_a".into(), Some(r#"{"title":"after"}"#.into()))], false).unwrap();
+        assert!(!writer.legacy_is_current(run));
+        assert_eq!(read_authoritative(run, Some).unwrap().unwrap()["sessions"]["ses_a"]["title"], "after");
+        let sync: i64 = writer.db.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+        assert_eq!(sync, 1, "only a display row changed");
+        writer.reset(run, &base, &base).unwrap();
+        assert!(writer.legacy_is_current(run));
+        let sync: i64 = writer.db.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+        assert_eq!(sync, 2, "a new rollback baseline after a display save");
+        writer.update(&base, [("ses_a".into(), None)], true).unwrap();
+        assert!(!writer.legacy_is_current(run));
+        let sync: i64 = writer.db.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+        assert_eq!(sync, 2, "changed a retained stop");
+    }
 }
 
 impl Writer {
@@ -221,13 +263,41 @@ impl Writer {
             }
             other => other?,
         };
-        Ok(Self { db, path, legacy: None })
+        Ok(Self { db, path, base: None, whole: false })
+    }
+
+    /// Goes on with what's there: every row as it's kept, for only those that differ to be
+    /// written. None: there's no list to go on with, or too much of it changed since.
+    pub fn resume(&mut self, run: &Path) -> Result<Option<BTreeMap<String, Value>>, Error> {
+        let path = run.join(LEGACY);
+        let stamp = crate::files::file_stamp(&path)?;
+        let Some(mut legacy) = crate::files::read_state::<Value>(&path)? else { return Ok(None) };
+        let Some(changed) = changes(&mut self.db, &legacy)? else { return Ok(None) };
+        let Some(sessions) = legacy.get_mut("sessions").and_then(Value::as_object_mut) else { return Ok(None) };
+        let mut sessions: BTreeMap<_, _> = std::mem::take(sessions).into_iter().collect();
+        let count = changed.rows.len();
+        for (id, facts) in changed.rows {
+            match facts {
+                Some(facts) => sessions.insert(id, facts),
+                None => sessions.remove(&id),
+            };
+        }
+        if count > sessions.len() + APART {
+            return Ok(None);
+        }
+        (self.base, self.whole) = (stamp, false);
+        Ok(Some(sessions))
+    }
+
+    /// Whether the file is still the one the index has the changes of.
+    pub fn has_base(&self, run: &Path) -> bool {
+        self.base.as_ref().is_some_and(|saved| {
+            crate::files::file_stamp(&run.join(LEGACY)).ok().flatten().as_ref() == Some(saved)
+        })
     }
 
     pub fn legacy_is_current(&self, run: &Path) -> bool {
-        self.legacy.as_ref().is_some_and(|saved| {
-            crate::files::file_stamp(&run.join(LEGACY)).ok().flatten().as_ref() == Some(saved)
-        })
+        self.whole && self.has_base(run)
     }
 
     /// The caller falls back to a whole seed when a transaction fails. A
@@ -242,18 +312,18 @@ impl Writer {
         }
     }
 
-    /// COMPAT(2027-03-11): Set a new legacy baseline. If stopped between the two files, the
-    /// legacy snapshot alone is complete and its identity rejects old deltas.
-    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
+    /// Writes the whole list anew. If stopped between the two files, the file alone is complete
+    /// and its identity rejects the changes of the one before.
     pub fn reset(
         &mut self,
         run: &Path,
         snapshot: &impl serde::Serialize,
         facts: &Value,
     ) -> Result<(), Error> {
-        self.legacy = None;
+        (self.base, self.whole) = (None, false);
         let path = run.join(LEGACY);
         crate::files::write_atomic(&path, &serde_json::to_vec(snapshot)?)?;
+        self.db.pragma_update(None, "synchronous", "FULL")?;
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM rows", [])?;
         tx.execute(
@@ -261,7 +331,7 @@ impl Writer {
             params![identity(facts), facts.to_string()],
         )?;
         tx.commit()?;
-        self.legacy = crate::files::file_stamp(&path).ok().flatten();
+        (self.base, self.whole) = (crate::files::file_stamp(&path).ok().flatten(), true);
         Ok(())
     }
 
@@ -271,8 +341,12 @@ impl Writer {
         &mut self,
         facts: &Value,
         rows: impl IntoIterator<Item = (String, Option<String>)>,
+        stops_changed: bool,
     ) -> Result<(), Error> {
-        self.legacy = None;
+        self.whole = false;
+        // A display row can be discovered again. Losing even the removal of an error
+        // stop would change what runs on restart, so seal either change with its rows.
+        self.db.pragma_update(None, "synchronous", if stops_changed { "FULL" } else { "NORMAL" })?;
         let tx = self.db.transaction()?;
         tx.execute("UPDATE seed SET facts=?1 WHERE id=1", [facts.to_string()])?;
         {

@@ -691,6 +691,40 @@ impl MarketplaceView {
         window.focus(&self.home.focus, cx);
     }
 
+    /// Opened by its name, from elsewhere: its front page as it was left, never the page last read
+    /// there, unless something on that page is half done.
+    pub fn open_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.half_done(cx) {
+            return;
+        }
+        self.dismiss_import(cx);
+        // (What's typed to add is on the front page itself, under its field.)
+        if self.sheet.is_some() && !matches!(self.sheet, Some(Sheet::Add(_))) {
+            self.close_sheet(cx);
+            self.resume_add(window, cx);
+        }
+    }
+
+    /// Whether the open page has something of the person's that leaving it would lose: skills ticked,
+    /// a sign-in or a change under way, words not sent.
+    fn half_done(&self, cx: &App) -> bool {
+        if let Some(import) = &self.import {
+            return import.half_done();
+        }
+        self.working
+            || match &self.sheet {
+                Some(Sheet::App(sheet)) => {
+                    let typed = |field: &Entity<TextField>| !field.read(cx).text().is_empty();
+                    sheet.sign_in.is_some()
+                        || typed(&sheet.callback)
+                        || sheet.fields.iter().any(|(of, field)| field.read(cx).text() != of.value.as_deref().unwrap_or_default())
+                        || sheet.checklist.half_done(cx)
+                }
+                Some(Sheet::Skill(sheet)) => sheet.checking,
+                _ => false,
+            }
+    }
+
     fn focus_sheet(&self, field: Option<Entity<TextField>>, window: &mut Window, cx: &mut Context<Self>) {
         match field {
             Some(field) => window.focus(&field.read(cx).focus_handle(cx), cx),
@@ -1149,15 +1183,15 @@ impl MarketplaceView {
         let Reading::Ready(details) = &sheet.details else { return };
         let id = sheet.id.clone();
         let token = sheet.fields.iter().find(|(field, _)| field.id == "token").map(|(_, field)| field.read(cx).text().trim().to_owned());
-        let (installed, title) = (details.item.installed, details.item.title.clone());
+        let (installed, title, digest) = (details.item.installed, details.item.title.clone(), details.item.digest.clone());
         let auth = details.auth.clone().unwrap_or_default();
-        let was = window.focused(cx);
+        let (was, again) = (window.focused(cx), id.clone());
         match action {
             "add" | "connect" => self.run(
                 move |client| {
                     // (Added already, where this sheet was read before it arrived: opened again as it
                     // is, never signed in a second time.)
-                    if !installed && client.add_marketplace_app(&id)?["alreadyAdded"] == true {
+                    if !installed && client.add_marketplace_app(&id, digest.as_deref())?["alreadyAdded"] == true {
                         return Ok(Connected::Done { connection: None });
                     }
                     if auth == "open" {
@@ -1176,7 +1210,13 @@ impl MarketplaceView {
                         this.connected(cx);
                     }
                     Ok(Connected::Done { .. }) => this.reread_app(cx),
-                    Err(error) => this.sheet_problem = Some(kuvo_box::accounts::said(&error)),
+                    Err(error) => {
+                        // (Not as it's shown here any more: read again, under the line that says so.)
+                        if matches!(&error, kuvo_box::Error::Refused(reply) if reply.status == 409) {
+                            this.reopen_app(&again, window, cx);
+                        }
+                        this.sheet_problem = Some(kuvo_box::accounts::said(&error));
+                    }
                 },
                 window,
                 cx,

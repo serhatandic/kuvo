@@ -1,4 +1,5 @@
 // Usage preferences through the resident's real service routes, with only isolated accounts.
+import { readSetup } from "./setup-store.mjs";
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1881,7 +1882,7 @@ test('valid future preference parts survive an older client edit without making 
   assert.equal(changed.status,200,changed.text);const wanted={...notifications,underTenPercent:false};
   assert.deepEqual(changed.json.data.settings,{notifications:wanted});
   // Accepted setup-wide state or the independent preferences file owns the units.
-  const link=JSON.parse(fs.readFileSync(path.join(box.home,'run','link.json'),'utf8'));
+  const link=readSetup(path.join(box.home,'run','link.json'));
   const kept=link.shared?.setupUsageDisplay?.value??JSON.parse(fs.readFileSync(file,'utf8'));
   assert.deepEqual(kept.units.theme,{value:future,stamp});
   assert.equal(kept.units.totalSpend,undefined);assert.equal(kept.units.providers,undefined);
@@ -1896,7 +1897,7 @@ test('valid future preference parts survive an older client edit without making 
   await until(async()=>{
     const result=await peerCall('GET',route);return result.status===200&&result.json.data.settings.notifications?.dailyDigest===true;
   },'The returning computer did not receive accepted preferences',30000,250);
-  const received=JSON.parse(fs.readFileSync(path.join(peer.home,'run','link.json'),'utf8')).shared.setupUsageDisplay.value;
+  const received=readSetup(path.join(peer.home,'run','link.json')).shared.setupUsageDisplay.value;
   assert.deepEqual(received.units.theme,{value:future,stamp});
   assert.deepEqual(received.units.notifications.value,wanted);
   assert.equal(received.units.totalSpend,undefined);assert.equal(received.units.providers,undefined);

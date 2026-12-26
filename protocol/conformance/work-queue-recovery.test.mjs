@@ -23,7 +23,7 @@ test("a restore on beta 104 survives fifty unrelated edits and an older deleted 
     created: { ...stamp, at: stamp.at - 1000 }, updated: stamp, removed: stamp,
     events: [{ ...stamp, kind: "deleted" }], notes: [], sessions: [],
   };
-  saveItems(path(studio), old.owner, [old]);
+  saveItems(path(studio), old.owner, [old], "own", 1);
   const main = studio.start(boxBinary(beta)), member = lab.start();
   const ask = studio.connect(await main.ready());
   await member.ready();

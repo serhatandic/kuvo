@@ -442,6 +442,9 @@ pub struct Handover {
     pub history: Option<String>,
     pub has_prompt: bool,
     pub(crate) process_recovery: bool,
+    pub(crate) carries: bool,
+    pub(crate) files: Vec<PromptFile>,
+    pub(crate) native: Option<String>,
 }
 impl Handover {
     pub fn apply(self, prompt: &mut Prompt) {
@@ -453,6 +456,7 @@ impl Handover {
             }.into();
             prompt.files.clear();
         }
+        prompt.files.extend(self.files);
         if let Some(history) = self.history {
             prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
         }
@@ -641,6 +645,15 @@ pub enum Outcome {
     AgentExited(Option<TurnError>),
 }
 
+/// How this attempt started. A send can still be awaiting a native receipt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptDelivery {
+    AgentStarted,
+    Unsent,
+    Sent,
+    Unconfirmed,
+}
+
 #[derive(Clone, Debug)]
 pub struct TurnResult {
     pub outcome: Outcome,
@@ -765,6 +778,8 @@ pub enum MessageRead {
     /// It took it and doesn't say when it reads it: that's once the step under way has ended,
     /// with its tools.
     AfterStep,
+    /// It took it, and names it once it reads it: one it hasn't named as its turn ends, it missed.
+    Later,
     /// It keeps it past the end of this turn, and reads it as its next one starts.
     NextTurn,
 }
@@ -817,6 +832,14 @@ pub enum TurnEvent {
     /// What the turn cost besides its steps' own costs, in dollars: an agent
     /// that says what it spent once per turn.
     Cost(f64),
+    /// A running total for one native conversation. The counter advances
+    /// only when the corresponding charge is committed.
+    CumulativeCost {
+        counter: String,
+        previous: f64,
+        total: f64,
+        bill: bool,
+    },
     /// Where the plan's limits stand, as the agent heard in this turn: for
     /// the account the turn runs on (the plan limits' ring, 5.4).
     PlanLimit(PlanLimitReading),
@@ -1142,6 +1165,16 @@ pub trait TurnSink: AskSink {
     fn handover<'a>(&'a self, _prompt: &'a str, _fresh: bool) -> AdapterCall<'a, Handover> {
         Box::pin(async { Ok(Handover::default()) })
     }
+
+    /// Commit the first prompt of this attempt, after preparation and just before
+    /// recording the native turn and sending it. No cancellation after this point.
+    fn sending(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// The native endpoint explicitly declined that prompt. Losing the reply
+    /// alone is not a refusal: the agent might already have the message.
+    fn refused(&self) {}
 
     fn custom_subagents(&self) -> AdapterCall<'_, crate::custom_subagents::Subagents> {
         Box::pin(async { Ok(Default::default()) })

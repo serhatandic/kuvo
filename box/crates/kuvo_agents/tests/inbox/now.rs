@@ -84,6 +84,11 @@ async fn stopped_during_startup(stop_first: bool) {
     case.with(|script| script.starting = Some(starting.clone()));
     case.send(&id, "The first message", Delivery::Steer).await;
     tokio::time::timeout(Duration::from_secs(5), starting.notified()).await.unwrap();
+    // Reading a model limit while startup is stuck must neither advance the
+    // delivery cursor nor require its own save. The interrupted outcome keeps it.
+    let header = case.store.read(&id).await.unwrap().unwrap().into_fields();
+    case.store.remember_listed_window(&id, &header, 8192);
+    assert!(case.store.read(&id).await.unwrap().unwrap().shared_fields().get("contextWindow").is_none());
     if stop_first {
         assert!(case.runs.interrupt(id.clone()).await.unwrap());
         case.settled(&id, 2).await;
@@ -91,6 +96,7 @@ async fn stopped_during_startup(stop_first: bool) {
     case.sent_now(&id, "The second message").await;
     case.settled(&id, 3).await;
     assert_eq!(case.ends(&id).await[1].0, "interrupted");
+    assert_eq!(case.store.read(&id).await.unwrap().unwrap().shared_fields()["contextWindow"], 8192);
     case.send(&id, "Carry on", Delivery::Steer).await;
     case.settled(&id, 4).await;
     let prompts = case.runs();
@@ -100,6 +106,28 @@ async fn stopped_during_startup(stop_first: bool) {
     assert!(prompts[1].ends_with("User message:\nThe second message"), "{prompts:?}");
     assert_eq!(prompts[2], "Carry on");
     assert!(case.inbox(&id).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_start_refused_after_stop_leaves_the_whole_user_message_for_the_next_turn() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_refused");
+    case.with(|script| script.continuity = true);
+    case.send(&id, "A turn already heard", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let sent = Arc::new(Notify::new());
+    case.with(|script| script.refuse_after_stop = Some(sent.clone()));
+    let paste = "A long paste. ".repeat(1600);
+    case.send(&id, &paste, Delivery::Steer).await;
+    tokio::time::timeout(Duration::from_secs(5), sent.notified()).await.unwrap();
+    assert!(case.runs.interrupt(id.clone()).await.unwrap());
+    case.settled(&id, 2).await;
+    case.send(&id, "Then this", Delivery::Steer).await;
+    case.settled(&id, 3).await;
+    let prompts = case.runs();
+    assert_eq!(prompts[1].matches(&paste).count(), 1);
+    assert!(prompts[1].ends_with("User message:\nThen this"));
+    assert!(!prompts[1].contains("A turn already heard"));
 }
 
 // "now" is what another agent's message is by default: it cuts nothing.

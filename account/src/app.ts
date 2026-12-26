@@ -28,8 +28,10 @@ import { checkProviderAccess, checkProviderAlarms, endPause, openPause, openProv
 import { parseBilling, parsePlanId, type Billing, type PlanId } from "./plans.ts";
 import { acceptFeedback, retryFeedback } from "./feedback.ts";
 import { pruneRateCounters, spend } from "./rate-limits.ts";
+import { sendNext } from "./release-mail.ts";
 import {
   answerToken,
+  eraseReleaseLists,
   joinReleaseList,
   parseAnswerSystem,
   parseReleaseList,
@@ -43,7 +45,7 @@ import { availability, expireHolds, overview, releaseHold, setCapacity } from ".
 import { authenticate, listSessions, revokeSession, WEB_LIFETIME, type Signedin } from "./sessions.ts";
 import { checkIdempotencyKey, normalizeEmail, pruneSignIn, startSignIn, verifySignIn } from "./signin.ts";
 import { endFlag, pruneSpikeData } from "./spikes.ts";
-import { joinWaitlist, leaveWaitlist } from "./waitlist.ts";
+import { joinWaitlist, leaveWaitlist, notifyWaitlist } from "./waitlist.ts";
 import { createGrant, grantedPlans, listGrants, renewGrants, revokeGrant } from "./grants.ts";
 
 type Body = Record<string, unknown>;
@@ -180,6 +182,8 @@ export interface Service {
   /** The minute job: holds that ran out, subscriptions to read back, providers' alarms, old rows. */
   everyMinute(): Promise<void>;
   pendingRentalWakes(): Promise<void>;
+  /** The release email's next one, if the owner has started it and its limits allow (release-mail.ts). */
+  releaseMail(): Promise<void>;
   /** At start, with rentals on: what each provider's key may not read that the service uses. */
   checkAccess(): Promise<void>;
 }
@@ -319,10 +323,6 @@ export async function createService(deps: Deps): Promise<Service> {
     return json({ saved: true }, 202);
   });
 
-  // Confirmation links mailed before single opt-in: their entries count already (migration 0005).
-  // Remove after 12-15: the last ones were mailed by 12-01 and were good for a week.
-  route("GET", "/v1/waitlist/confirm", () => html("<p>You're on the list. There's nothing more to confirm.</p>"));
-
   // The unsubscribe link in a release list's mail. Opening it unsubscribes at once and lands on the
   // website's page saying so; posting to it is the mail app's own button (RFC 8058: List-Unsubscribe-Post,
   // body `List-Unsubscribe=One-Click`). The token in the link is all it needs.
@@ -418,7 +418,7 @@ export async function createService(deps: Deps): Promise<Service> {
     return json(await startLicenceCheckout(deps, who, billing(input.billing), c.ip()), 201);
   });
 
-  // `?format=chunks-v1`: the provider-neutral shape (export-manifest.ts); without it, as released boxes read it.
+  // `?format=chunks-v1` (export-manifest.ts): the only format, and always asked for by name.
   route("GET", "/v1/rentals/:id/export", async c => json(await requireRentals().exportManifest(c.signedIn(), c.param("id"), c.url.searchParams.get("format"))));
   route("GET", "/v1/rentals/:id", c => json(requireRentals().view(c.signedIn(), c.param("id"))));
   route("POST", "/v1/rentals/:id/bind", async c => json(requireRentals().bind(c.signedIn(), c.param("id"), await c.body())));
@@ -575,12 +575,15 @@ export async function createService(deps: Deps): Promise<Service> {
 
     async pendingRentalWakes() { await rentals?.tickDemand(); },
 
+    releaseMail: () => sendNext(deps),
+
     async checkAccess() {
       if (rentals) await checkProviderAccess(deps);
     },
     async everyMinute() {
       analytics?.prune();
-      await expireHolds(deps);
+      expireHolds(deps);
+      await notifyWaitlist(deps);
       await renewGrants(deps);
       await reconcileSubscriptions(deps);
       await rentals?.tick();
@@ -588,6 +591,7 @@ export async function createService(deps: Deps): Promise<Service> {
       await checkProviderAlarms(deps);
       pruneRateCounters(deps);
       pruneAnswerTokens(deps);
+      eraseReleaseLists(deps);
       pruneSignIn(deps);
       deps.db.run("UPDATE sessions SET revoked_at = ? WHERE token_hash GLOB 'web:*' AND created_at <= ? AND revoked_at IS NULL",
         deps.clock.now(), deps.clock.now() - WEB_LIFETIME);

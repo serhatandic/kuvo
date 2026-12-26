@@ -13,9 +13,12 @@ import { boxBinary, until } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
-import { forgetActs, forgetSteps, forgetDeletion, rememberDeletion, savedFence, savedChanges, savedRows, savedState, savedSteps, saveState, saveItems, saveOlderItems } from "./queue-store.mjs";
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
+import { asBeta104, forgetActs, forgetSteps, forgetDeletion, rememberDeletion, savedFence, savedChanges, savedRows, savedState, savedSteps, saveState, saveItems, saveOlderItems } from "./queue-store.mjs";
 
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+/** The last release that keeps the queue in files. */
+const inFiles = process.env.KUVO_CONFORMANCE_BETA103_BOX_BIN;
 const root = box => path.join(box.home, "run", "work-queue");
 const stamp = { at: 1, by: { user: true } }, session = "ses_LabWorker";
 const item = (n, more = {}) => ({ id: "wqi_" + String(n).padStart(20, "0"), owner: "usr_you", title: "Made up " + n, number: n, order: n, status: "todo",
@@ -36,7 +39,8 @@ async function setUp(t, items, { others = [], away = [], main, member, spare } =
   const who = address => names.find(name => address.equals(addresses[name])), addresses = address;
   for (const to of names) relay.intercept(null, address[to], packet => { sent.push({ from: who(packet.from), to, bytes: packet.payload.length }); return false; });
   boxes.Lab.agents.seed(session, { title: "Worker" });
-  (main ? saveOlderItems : saveItems)(root(boxes.Studio), "usr_you", items);
+  if (main) saveOlderItems(root(boxes.Studio), "usr_you", items, main);
+  else saveItems(root(boxes.Studio), "usr_you", items);
   const versions = { Studio: main, Lab: member, Spare: spare };
   const runs = Object.fromEntries(names.filter(name => !away.includes(name)).map(name =>
     [name, boxes[name].start(versions[name] && boxBinary(versions[name]), { KUVO_TEST_RELAY_TRAFFIC: "1" })]));
@@ -278,8 +282,8 @@ test("the whole queue goes only to a computer that has none, or was away longer 
 });
 
 for (const [name, versions] of [["another computer", {}], ["a computer on the release before", { member: previous }]]) {
-  test(`a main that's updated without its list gets it back from ${name}`, { timeout: 240000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN." }, async t => {
-    const { boxes, runs, start, ask, level, logs } = await setUp(t, [item(1, { sessions: [] }), item(2, { sessions: [] })], { main: previous, ...versions });
+  test(`a main that's updated without its list gets it back from ${name}`, { timeout: 240000, skip: !(previous && inFiles) && "Supply released executables in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN and KUVO_CONFORMANCE_BETA103_BOX_BIN." }, async t => {
+    const { boxes, runs, start, ask, level, logs } = await setUp(t, [item(1, { sessions: [] }), item(2, { sessions: [] })], { main: inFiles, ...versions });
     const app = { "x-kuvo-from": "app" };
     const edit = await ask.Studio("PATCH", "kuvo/work-queue/items/1", { operation: "op-before", title: "Changed before" }, app);
     assert.ok(edit.status < 300, edit.text);
@@ -401,6 +405,12 @@ for (const lost of [false, true]) {
 }
 
 const beta104 = process.env.KUVO_QUEUE_104;
+/** Has what a computer keeps as beta 104 does: that reads neither its setup nor its queue where this version keeps them. */
+const goBack = box => {
+  const link = path.join(box.home, "run/link.json");
+  seedEarlierSetup(link, readSetup(link));
+  asBeta104(root(box));
+};
 test("a beta 104 edit on a stamped item survives a restore, merge and rollback", {
   timeout: 180000, skip: !beta104 && "Supply the beta 104 executable in KUVO_QUEUE_104.",
 }, async t => {
@@ -418,6 +428,7 @@ test("a beta 104 edit on a stamped item survives a restore, merge and rollback",
   assert.deepEqual(Object.keys(backup[0].revisions), ["title"]);
   assert.ok(backup.slice(1).every(row => !row.revisions));
   await runs.Studio.stop();
+  goBack(boxes.Studio);
   await start("Studio", beta104);
   await edit("op-on-104", { title: "From 104" });
   await level();
@@ -437,6 +448,7 @@ test("a beta 104 edit on a stamped item survives a restore, merge and rollback",
   assert.ok(patches[0].bytes < 520, JSON.stringify(patches));
   assert.ok(queueSaid.filter(row => row.kind === "ask" || row.kind === "copyState").every(row => row.bytes < 250));
   await runs.Studio.stop();
+  goBack(boxes.Studio);
   await start("Studio", beta104);
   const answer = await ask.Studio("GET", "kuvo/work-queue/items/1");
   assert.equal(answer.json.item.title, "From 104");
@@ -477,6 +489,7 @@ test("a beta 104 member keeps permanent removals when it opens on the next versi
   const expired = [item(2, { removed: stamp }), item(3, { removed: stamp })];
   const { boxes, ask, runs, level, start, logs } = await setUp(t, [item(1), ...expired]);
   await runs.Lab.stop();
+  goBack(boxes.Lab);
   await start("Lab", beta104);
   const copy = root(boxes.Lab);
   await until(async () => (await ask.Lab("GET", "kuvo/computers")).json.computers.some(row =>
@@ -537,11 +550,12 @@ test("a lost deletion answer is requested again after the whole copy arrives", {
 
 // A restored main on beta 104 can't be told of the permanent deletion Lab knows. What it has is the
 // queue: Lab holds it as it is, and doesn't ask for all of it again and again.
-test("the whole queue comes once from a beta 104 main that has an item permanently deleted elsewhere", {
+// (Also where Lab still goes by what Studio announced before it went back.)
+for (const late of [false, true]) test("the whole queue comes once from a beta 104 main that has an item permanently deleted elsewhere" + (late ? ", before it says which version it's on" : ""), {
   timeout: 300000, skip: !beta104 && "Supply the beta 104 executable in KUVO_QUEUE_104.",
 }, async t => {
   const old = item(2, { sessions: [], removed: stamp });
-  const { boxes, ask, start, runs, rows, level, logs } = await setUp(t, [item(1, { sessions: [] }), old, item(3, { sessions: [] })]);
+  const { boxes, ask, start, runs, rows, level, logs, relay, address } = await setUp(t, [item(1, { sessions: [] }), old, item(3, { sessions: [] })]);
   const main = root(boxes.Studio), copy = root(boxes.Lab), app = { "x-kuvo-from": "app" };
   const again = () => `The whole queue came again: ${queueSaid.map(row => `${row.from} ${row.kind} ${row.bytes}`).join(", ")}\n${logs()}`;
   const edit = async fields => {
@@ -557,8 +571,14 @@ test("the whole queue comes once from a beta 104 main that has an item permanent
   const { removed, ...live } = old;
   saveItems(main, "usr_you", [...rows(), live]);
   wholes.length = queueSaid.length = 0;
+  goBack(boxes.Studio);
   await start("Studio", beta104);
+  const hears = late && relay.pause(address.Studio, address.Lab);
   await start("Lab");
+  if (late) {
+    await until(() => queueSaid.some(row => row.from === "Lab" && row.kind === "ask"), logs, 30000, 5);
+    hears();
+  }
   await level();
   for (let n = 0; n < 6; n++) {
     await edit({ title: "Changed " + n });

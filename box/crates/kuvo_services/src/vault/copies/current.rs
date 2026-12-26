@@ -79,7 +79,7 @@ impl Fleet {
     pub(super) fn current(&self) -> Option<Current> {
         let setup = self.setup.vault_setup()?;
         let here = match (&setup.list, &setup.value) {
-            (Some((_, signed)), _) => self.follow(signed),
+            (Some((_, signed)), before) => self.follow(signed, before.as_deref()),
             (None, Some(value)) => self.inside(&setup, value),
             (None, None) => Ok(None),
         };
@@ -88,6 +88,10 @@ impl Fleet {
 
     /// The catalogue in the document, read once for each it says.
     fn inside(&self, setup: &VaultSetup, value: &Value) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
+        in_place(|| self.read_inside(setup, value))
+    }
+
+    fn read_inside(&self, setup: &VaultSetup, value: &Value) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
         let mut inside = self.inside.lock().map_err(|_| ())?;
         if let Some((id, sequence, list)) = &*inside
             && (id, *sequence) == (&setup.id, setup.sequence)
@@ -99,13 +103,13 @@ impl Fleet {
         Ok(Some(list))
     }
 
-    fn follow(&self, signed: &Value) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
+    fn follow(&self, signed: &Value, before: Option<&Value>) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
         let signed = Signed::read(signed).ok_or(())?;
-        let old = self.inside.lock().map_err(|_| ())?.take().map(|(_, _, old)| old);
         self.beside(|list| {
             let mut changed = !list.follows(&signed) && list.follow(signed)?;
-            if let Some(old) = old {
+            if list.wants_the_documents() && let Some(old) = before.and_then(|before| Catalogue::deserialize(before).ok()) {
                 changed |= list.from_document(&old)?;
+                *self.inside.lock().map_err(|_| offline())? = None;
             }
             Ok((list.catalogue()?, changed))
         }).map_err(|_| ())
@@ -399,7 +403,17 @@ impl Fleet {
                         && item.revision != now.revision
                         && self.older_than(&id, at, time).await?
                     {
-                        match self.changes_again(resident, setup, item, at, now).await {
+                        let again = match self.again_from_here(resident, setup, item, now).await {
+                            Ok(Some(proposal)) => taken(self.put_forward(resident, setup, Proposal { changed: Some(at), ..proposal }).await),
+                            Ok(None) => Ok(false),
+                            // (Its password can't be read now, which holds up no other.)
+                            Err(error) => {
+                                later = Some(error);
+                                kept.insert(id.clone());
+                                Ok(false)
+                            }
+                        };
+                        match again {
                             Ok(true) => return Ok(true),
                             Ok(false) => {}
                             // (No answer: not to be waited for once more for each.)
@@ -432,7 +446,11 @@ impl Fleet {
         }
         let more = !lost.is_empty();
         if more {
-            settled.extend(self.returns(resident, setup, lost).await?);
+            match self.returns(resident, setup, lost).await {
+                Ok(decided) => settled.extend(decided),
+                // (What was told besides isn't told once more for it.)
+                Err(error) => later = Some(error),
+            }
         }
         if !settled.is_empty() {
             self.on_list(move |list| list.told(&settled).map(|()| ((), false))).await?;
@@ -495,12 +513,12 @@ impl Fleet {
         self.on_list(move |list| Ok((list.older_than(&id, at, Some(time))?, false))).await
     }
 
-    async fn changes_again(&self, resident: &Arc<Resident>, setup: &Current, mut item: Item, at: At, now: &Item) -> Result<bool> {
+    /// The item as it is here, over the one in the list. None: this computer hasn't that one's password.
+    async fn again_from_here(&self, resident: &Arc<Resident>, setup: &Current, mut item: Item, now: &Item) -> Result<Option<Proposal>> {
         // (Whose it was first is as the list says: another computer may have brought it back.)
         item.origin.clone_from(&now.origin);
         let (id, here, before) = (setup.id.clone(), self.here()?, now.revision.clone());
-        let Some(proposal) = blocking(resident, move |vault| vault.prepare_fleet_return(&id, &here, item, None, before)).await? else { return Ok(false) };
-        taken(self.put_forward(resident, setup, Proposal { changed: Some(at), ..proposal }).await)
+        blocking(resident, move |vault| vault.prepare_fleet_return(&id, &here, item, None, before)).await
     }
 
     /// The person removes an item that only this computer still keeps (`unlisted`).
@@ -625,18 +643,20 @@ impl Fleet {
     }
 }
 
+/// Off the async workers wherever it's called from: a large list takes a while, and so may whoever has it.
 fn beside<T>(list: &Mutex<Option<(String, List)>>, setup: &str, home: &std::path::Path, moved: &tokio::sync::watch::Sender<u64>, work: impl FnOnce(&mut List) -> Result<(T, bool)>) -> Result<T> {
-    let mut list = list.lock().map_err(|_| offline())?;
-    if list.as_ref().is_none_or(|(of, _)| of != setup) {
-        *list = Some((setup.into(), List::open(home, setup)?));
-    }
-    let done = work(&mut list.as_mut().expect("opened above").1);
-    if done.as_ref().is_err_and(super::list::is_broken) {
-        // (Opened again, that finds what's wrong with it.)
-        *list = None;
-    }
-    let (made, changed) = done?;
-    drop(list);
+    let (made, changed) = in_place(|| {
+        let mut list = list.lock().map_err(|_| offline())?;
+        if list.as_ref().is_none_or(|(of, _)| of != setup) {
+            *list = Some((setup.into(), List::open(home, setup)?));
+        }
+        let done = work(&mut list.as_mut().expect("opened above").1);
+        if done.as_ref().is_err_and(super::list::is_broken) {
+            // (Opened again, that finds what's wrong with it.)
+            *list = None;
+        }
+        done
+    })?;
     if changed {
         moved.send_modify(|n| *n += 1);
     }
@@ -676,6 +696,31 @@ fn today() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_thats_busy_holds_up_nothing_else() {
+        let runtime = kuvo_os::threads::runtime().unwrap();
+        runtime.block_on(async {
+            let home = Arc::new(tempfile::tempdir().unwrap());
+            let (list, moved) = (Arc::new(Mutex::new(None)), tokio::sync::watch::channel(0).0);
+            let busy = list.lock().unwrap();
+            // As many as the box has async workers.
+            let asks: Vec<_> = (0..2).map(|_| {
+                let (list, home, moved) = (list.clone(), home.clone(), moved.clone());
+                tokio::spawn(async move { beside(&list, "set_1", home.path(), &moved, |list| Ok((list.at()?, false))) })
+            }).collect();
+            // (Both are at it by then: nothing else is there to do.)
+            std::thread::sleep(Duration::from_millis(100));
+            let (told, other) = std::sync::mpsc::channel();
+            drop(tokio::spawn(async move { told.send(()) }));
+            let went_on = other.recv_timeout(Duration::from_secs(10));
+            drop(busy);
+            went_on.expect("another task never had its turn");
+            for ask in asks {
+                assert_eq!(ask.await.unwrap().unwrap(), None);
+            }
+        });
+    }
 
     #[test]
     fn only_an_answer_for_good_lets_go_of_what_the_main_never_got() {

@@ -206,7 +206,10 @@ async fn the_main_renews_on_its_connection_and_signs_a_request_when_what_it_says
     third["address"] = json!(encode(&[5; 16]));
     third["name"] = json!("Third");
     main.owner.link.shared.get_mut(&roster).unwrap().value["boxes"].as_array_mut().unwrap().push(third);
-    main.owner.files.write(kuvo_store::link::PATH, &main.owner.link).unwrap();
+    {
+        let _lock = main.owner.files.lock_link().unwrap();
+        kuvo_store::link::write(&main.owner.files.path(kuvo_store::link::PATH), &main.owner.link).unwrap();
+    }
     assert_eq!(main.renew().await, (1, 0));
     assert_eq!(main.said.lock().unwrap().requests.last().unwrap()["roster"].as_object().unwrap().len(), 3);
     assert_eq!(main.renew().await, (0, 1));
@@ -289,7 +292,8 @@ async fn asleep_for_three_minutes_the_main_does_nothing_until_the_relay_confirms
     let mut main = Main::start(Some([0; 16])).await;
     main.renew().await;
     assert!(main.owner.can_write().is_ok());
-    let file = || std::fs::read(main.owner.files.path(kuvo_store::link::PATH)).unwrap();
+    let files = main.owner.files.clone();
+    let file = || files.link::<Value>().unwrap().unwrap();
     let change = |main: &Main, name: &str| {
         let mut next = main.owner.link.clone();
         next.put(main.owner.own().unwrap(), SharedKind::SetupNames, json!({"note": name}), None, None).unwrap();
@@ -301,7 +305,7 @@ async fn asleep_for_three_minutes_the_main_does_nothing_until_the_relay_confirms
     main.slept(180_000);
     assert!(!main.holds() && main.owner.can_write().is_err());
     assert!(matches!(main.owner.commit(begun.clone()).await, Err(Error::Fenced)));
-    assert_eq!(std::fs::read(main.owner.files.path(kuvo_store::link::PATH)).unwrap(), before);
+    assert_eq!(file(), before);
 
     // Awake: confirmed by the relay, it goes on, and the same change can be made.
     main.owner.tick().await.unwrap();
@@ -310,8 +314,8 @@ async fn asleep_for_three_minutes_the_main_does_nothing_until_the_relay_confirms
     let own = main.owner.lease.seen.clone().unwrap();
     main.owner.lease.seen.as_mut().unwrap().holder = encode(&[9; 32]);
     assert!(matches!(main.owner.commit(begun.clone()).await, Err(Error::Fenced)));
-    assert_eq!(std::fs::read(main.owner.files.path(kuvo_store::link::PATH)).unwrap(), before);
+    assert_eq!(file(), before);
     main.owner.lease.seen = Some(own);
     main.owner.commit(begun).await.unwrap();
-    assert_ne!(std::fs::read(main.owner.files.path(kuvo_store::link::PATH)).unwrap(), before);
+    assert_ne!(file(), before);
 }

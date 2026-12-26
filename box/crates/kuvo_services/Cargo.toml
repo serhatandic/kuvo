@@ -37,6 +37,7 @@ md-5 = "0.10"
 memchr = "2"
 kuvo_agents = { path = "../kuvo_agents" }
 kuvo_engine = { path = "../kuvo_engine" }
+kuvo_keeper = { path = "../kuvo_keeper" }
 kuvo_os = { path = "../kuvo_os" }
 kuvo_peers = { path = "../kuvo_peers" }
 kuvo_protocol = { path = "../kuvo_protocol" }
@@ -71,6 +72,9 @@ p256 = { version = "0.14", features = ["pem"] }
 p384 = { version = "0.14", features = ["pem"] }
 p521 = { version = "0.14", features = ["pem"] }
 sha1 = { version = "0.11", features = ["oid"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+kuvo_move = { path = "../kuvo_move" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

@@ -111,6 +111,7 @@ pub async fn ask(home: &Path, words: &[String], session: Option<&str>, wait: Dur
         Err(Unanswered::NotLet) if watches => (1, format!("This shell isn't allowed to reach Kuvo{unchanged}. Run this again outside the sandbox, with the user's approval, or use the watch_for_change tool.")),
         Err(Unanswered::NotLet) => (1, format!("This shell isn't allowed to reach Kuvo{unchanged}. Use the schedule_wake_up, watch_for_change, list_wake_ups and cancel_wake_up tools instead.")),
         Err(Unanswered::Unheard) if reads => (1, "Kuvo didn't answer. Try again in a moment.".into()),
+        Err(Unanswered::Unheard) if watches => (1, "There's no answer yet. Where the user is asked about this check, the watch is set once they allow it. See kuvo-wake list before you try again.".into()),
         Err(Unanswered::Unheard) => (1, "Kuvo didn't answer, so it isn't known whether this went through. See kuvo-wake list before you try again.".into()),
     }
 }

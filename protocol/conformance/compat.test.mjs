@@ -13,11 +13,13 @@ import { currentChecks } from "./compat/current-checks.mjs";
 import { standInEngine } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { generateCurrent, generateRelease } from "./compat/generate.mjs";
-import { fixed, runSync, tags, withTag } from "./compat/tagged.mjs";
+import { fixed, runSync, tags, withTag, taggedCommand } from "./compat/tagged.mjs";
 import { announcedAgents, publicKey } from "./peer-fixture.mjs";
 import { saveItems, savedItems } from "./queue-store.mjs";
 import { wakesOf } from "./wakes.mjs";
 import { savedQueue } from "./line.mjs";
+import { bench } from "./bench.mjs";
+import { readSetup } from "./setup-store.mjs";
 
 function command(binary, home, env, args, input) {
   return runSync(binary.file, args, { ...env, KUVO_HOME: home }, home, input);
@@ -484,6 +486,11 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     const list = new DatabaseSync(path.join(vaultLists, listName));
     list.exec(readFileSync(new URL("../../box/crates/kuvo_store/src/vault_list.rs", import.meta.url), "utf8").match(/CREATE TABLE row \([^]+?WITHOUT ROWID;"/)[0].slice(0, -1) + " PRAGMA user_version = 1;");
     list.close();
+    // So did the Vault's records: as they are where the older files couldn't be taken in yet.
+    const vaultRecords = path.join(home, "box/vault/vault.db");
+    const records = new DatabaseSync(vaultRecords);
+    records.exec(readFileSync(new URL("../../box/crates/kuvo_store/src/vault_rows.rs", import.meta.url), "utf8").match(/CREATE TABLE row \([^]+?sealed TEXT NOT NULL\);"/)[0].slice(0, -1) + " PRAGMA user_version = 1;");
+    records.close();
     // The capture's wake-up, on a conversation that still has it and at a time to come.
     const wakeFolder = path.join(home, "wakes/ses_golden"), wakeFile = "4102444800-3e5c1f7281e20bca-1w";
     write(path.join(wakeFolder, "session"), "ses_golden");
@@ -594,8 +601,10 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     const transcript = new DatabaseSync(path.join(home, "agents/sessions/ses_golden/messages-v1.sqlite"), { readOnly: true });
     const insights = new DatabaseSync(path.join(home, "agents/usage/insights.sqlite"), { readOnly: true });
     const keptList = new DatabaseSync(path.join(vaultLists, listName), { readOnly: true });
+    const keptRecords = new DatabaseSync(vaultRecords, { readOnly: true });
     try {
       assert.equal(keptList.prepare("PRAGMA user_version").get().user_version, 1);
+      assert.equal(keptRecords.prepare("PRAGMA user_version").get().user_version, 1);
       const messages = transcript.prepare("SELECT body FROM message ORDER BY position").all().map(row => JSON.parse(row.body));
       assert.equal(messages.length, 2);
       assert.deepEqual(messages[0], originalMessage);
@@ -611,10 +620,51 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       transcript.close();
       insights.close();
       keptList.close();
+      keptRecords.close();
     }
   } finally {
     await proc?.stop();
     await relay.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("the setup survives a trial and a change on 0.7.2, and ignores its writes after confirmation", { timeout: 90000 }, async t => {
+  const { computer, relay } = await bench(t);
+  const lab = await computer("Lab");
+  const file = path.join(lab.home, "run/link.json"), trial = path.join(lab.home, "run/test-storage-trial");
+  rmSync(file);
+  await withTag("v0.7.2", async ({ script }) => {
+    const change = (name, phone = 7) => taggedCommand(script, lab.home, lab.env, ["setup"], JSON.stringify({
+      name, relay: relay.url, phones: [{ key: fixed(phone).toString("base64url"), name: "Phone" }],
+    }));
+    async function open() {
+      const run = lab.start(), ask = lab.connect(await run.ready());
+      try { return (await ask("GET", "kuvo/setup")).json.setup; }
+      finally { await run.stop(); }
+    }
+    change("First");
+    const initial = readJSON(file);
+    write(trial, "earlier");
+    const id = await open();
+    const full = readJSON(file);
+    assert.equal(full.formatVersion, 1);
+    assert.equal(full.key, initial.key);
+    assert.ok(full.leadership["1"].d && full.shared.membershipAndAccess);
+    rmSync(trial);
+    change("While back");
+    assert.equal(readJSON(file).name, "While back");
+    assert.equal(await open(), id);
+    const before = readSetup(file), small = readFileSync(file);
+    assert.equal(before.name, "While back");
+    assert.equal(JSON.parse(small).formatVersion, 2);
+    change("Written after confirmation", 8);
+    assert.ok(readJSON(file).phones.some(p => p.key === fixed(8).toString("base64url")));
+    assert.equal(readJSON(file).name, "Written after confirmation");
+    assert.equal(await open(), id);
+    assert.deepEqual(readFileSync(file), small);
+    assert.deepEqual(readSetup(file).phones, before.phones);
+    assert.deepEqual(readSetup(file).shared.membershipAndAccess, before.shared.membershipAndAccess);
+    assert.deepEqual(readSetup(file).setup, before.setup);
+  });
 });

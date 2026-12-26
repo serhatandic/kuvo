@@ -30,12 +30,16 @@ pub enum Stands {
 }
 
 impl JobView {
+    #[cfg(feature = "stand-in")]
+    pub fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
     pub fn new(change: JobChange, conversation: WeakEntity<ConversationView>, bots: Option<Entity<AreaView>>, cx: &mut Context<Self>) -> JobView {
         let mut watches: Vec<Subscription> = bots.iter().map(|bots| cx.observe(bots, |this: &mut JobView, _, cx| this.read(cx))).collect();
         watches.extend(conversation.upgrade().map(|conversation| cx.observe(&conversation, |this: &mut JobView, _, cx| this.read(cx))));
         let mut view = JobView { change, conversation, bots, job: None, at: 0, scroll: ScrollHandle::new(), _watches: watches };
         view.job = view.job_now(cx);
-        view.go_to(0, cx);
         view
     }
 
@@ -146,10 +150,13 @@ impl Render for JobView {
                     Mark::Same => {}
                 }
             }
-            div().min_h(space::S3).child(StyledText::new(text).with_highlights(marks))
+            // Only blank lines take the minimum. The column scrolls past the full wrapped text.
+            div().flex_none().min_h(space::S3).child(StyledText::new(text).with_highlights(marks))
         }).collect::<Vec<_>>();
         let nothing = paragraphs.is_empty().then(|| div().text_color(c.text_muted).child(if self.job.is_some() { "It has no job." } else { "The job as it is now shows once its computer answers." }));
-        let (at, stops) = (self.at, self.stops().len());
+        let stops = self.stops();
+        let first = stops.first().copied().filter(|_| marked && self.scroll.bounds().size.height == px(0.));
+        let (at, stops) = (self.at, stops.len());
         let step = |id: &'static str, icon, tip: &'static str, to: Option<usize>, cx: &mut Context<Self>| {
             div().debug_selector(move || id.into()).child(Button::icon_only(id, icon, tip).ghost().quiet().size(ButtonSize::Small).disabled(to.is_none())
                 .on_click(cx.listener(move |this, _, _, cx| if let Some(to) = to { this.go_to(to, cx) })))
@@ -164,7 +171,20 @@ impl Render for JobView {
                     this.conversation.update(cx, |conversation, cx| conversation.undo_job_change(&id, cx)).ok();
                 })))));
         let failed = self.change.failed.clone().map(|why| div().flex_none().px(space::S4).py(space::S2).text_ui(TypeSize::Small).text_color(c.danger).child(SharedString::from(why)));
-        div().size_full().flex().flex_col().child(bar).children(failed).child(
+        // GPUI scrolls relative to the previous viewport. On opening, its top isn't known
+        // until the paragraphs and their panel have both been laid out.
+        div().size_full().flex().flex_col().when_some(first, |d, line| {
+            let scroll = self.scroll.clone();
+            d.on_children_prepainted(move |_, window, _| {
+                if let Some(row) = scroll.bounds_for_item(line) {
+                    let y = (scroll.bounds().top() - row.top()).max(-scroll.max_offset().y);
+                    if y != scroll.offset().y {
+                        scroll.set_offset(gpui::point(px(0.), y));
+                        window.refresh();
+                    }
+                }
+            })
+        }).child(bar).children(failed).child(
             div().id("job-text").debug_selector(|| "job-text".into()).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.scroll).px(space::S4).py(space::S4).flex().flex_col().gap(space::S1)
                 .text_ui(TypeSize::Body).line_height(px(22.)).text_color(c.text).children(nothing).children(paragraphs))
     }

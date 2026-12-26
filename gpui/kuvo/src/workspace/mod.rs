@@ -91,6 +91,15 @@ pub enum Nav {
     BotChat { bot: String },
 }
 
+/// Where a page leads up to ([`Workspace::up`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Up {
+    pub area: Area,
+    pub name: SharedString,
+    /// The area's front page, which its keys open too.
+    pub front: bool,
+}
+
 /// A place in the window's history, as it was when it was left: Back and Forward bring back both.
 #[derive(Clone, Debug)]
 struct Step {
@@ -127,6 +136,13 @@ struct BotChat {
     session: String,
     computer: Option<String>,
     view: Entity<ConversationView>,
+}
+
+/// The conversation of a bot that just moved, read from its new computer: what was on screen stays
+/// until this has something to show.
+struct MovedChat {
+    chat: BotChat,
+    _came: Subscription,
 }
 
 /// How the session lists stand.
@@ -451,6 +467,7 @@ pub struct Workspace {
     /// The bot's conversation last opened in Bots (kept while its page shows), and whether it's
     /// what Bots shows now.
     bot_chat: Option<BotChat>,
+    moved_chat: Option<MovedChat>,
     in_bot_chat: bool,
     /// Chiefs whose checklist × put away here: gone at once, the box told once.
     chief_dismissed: HashSet<String>,
@@ -641,8 +658,12 @@ impl Workspace {
                 }
                 Go::BotMade { made, open } => this.bot_made(made, *open, window, cx),
                 Go::BotRehomed => {
-                    if this.area == Area::Bots {
+                    if this.bot_chat().is_some() {
                         this.area_picked(&view, window, cx);
+                    } else if this.area == Area::Bots {
+                        // (Its page stays the one open.)
+                        this.record(Nav::Area(Area::Bots, view.read(cx).selected().map(str::to_owned)), cx);
+                        cx.notify();
                     } else {
                         this.in_bot_chat = false;
                         this.keep_place(cx);
@@ -821,6 +842,7 @@ impl Workspace {
             feedback: None,
             shortcuts: None,
             bot_chat: None,
+            moved_chat: None,
             in_bot_chat: false,
             chief_dismissed: HashSet::new(),
             chief_after_first_run: false,

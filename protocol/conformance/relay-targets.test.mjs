@@ -67,6 +67,7 @@ test("two computers stay within what they may say at rest and while one follows 
   assert.equal(writes, resting, "computers at rest write nothing of the mail between them");
 
   const topics = Object.fromEntries(["events", "asks/events", "queue/events", "suggestion/events"].map(what => [what, `kuvo/peer-session/${key}/ses_far/${what}`]));
+  topics["queue/events"] += "?stops=1";
   const line = await openLine(main.record, "?watch=" + Buffer.from(JSON.stringify(topics)).toString("base64url"), "kuvo/line", app, 400000);
   assert.equal(line.status, 200);
   let heard = "";

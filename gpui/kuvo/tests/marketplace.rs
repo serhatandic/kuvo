@@ -263,6 +263,28 @@ fn connecting_an_app_sends_its_token_and_the_app_shows_connected(cx: &mut TestAp
     assert!(shown(cx, "market-status-github"));
 }
 
+/// Its entry in Kuvo's list changed while its page was open: nothing is added, the page says so and
+/// shows what it is now, and Connect then adds that.
+#[gpui::test]
+fn an_integration_that_changed_since_it_was_shown_is_looked_at_again_first(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::Fresh);
+    cx.dispatch_action(kuvo::area::ShowMarketplace);
+    click(cx, "market-add-github");
+    click(cx, "market-field-token");
+    cx.simulate_input("ghp_marketplace_token");
+    stand_in.marketplace_app_changes("github", "url", json!("https://elsewhere.example/mcp"));
+    click(cx, "market-page-connect");
+    assert!(shown(cx, "market-page-problem") && shown(cx, "market-page-connect"));
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/apps/github/connect").is_empty(), "the token stays here");
+    click(cx, "market-field-token");
+    cx.simulate_input("ghp_marketplace_token");
+    click(cx, "market-page-connect");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/github/add");
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0]["digest"].is_string() && sent[0]["digest"] != sent[1]["digest"], "{sent:?}");
+    assert!(shown(cx, "market-page-just-added") && !shown(cx, "market-page-problem"));
+}
+
 #[gpui::test]
 fn removing_an_app_from_every_computer_asks_first_in_the_boxs_words(cx: &mut TestAppContext) {
     let (stand_in, _, cx) = open(cx, Sample::InUse);
@@ -1528,6 +1550,17 @@ fn a_main_that_doesnt_answer_is_said_with_try_again_where_it_is_said(cx: &mut Te
     assert!(!shown(cx, "market-line-late"));
 }
 
+/// Kuvo's own list couldn't be checked: said there too, over the last good one, which stays offered.
+#[gpui::test]
+fn a_list_from_kuvo_that_couldnt_be_checked_is_said_over_the_last_good_one(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_listed(cx, Some("catalog"));
+    assert_eq!(late(&workspace, cx).as_deref(), Some("The catalog couldn’t be refreshed. Showing the last available copy."));
+    assert!(shown(cx, "market-status-notion") && !shown(cx, "market-line-retry"));
+    browse(cx);
+    assert!(shown(cx, "market-add-atlassian"));
+    drop(stand_in);
+}
+
 /// A computer whose Kuvo doesn't say the page yet has the same page, from what it does say; its
 /// field only searches, and Add has the ways in it knows.
 #[gpui::test]
@@ -2016,4 +2049,137 @@ fn hold_read(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> impl 
         drop(held);
         cx.run_until_parked();
     }
+}
+
+// MARK: Its front page, and the way up to it from the pages over it.
+
+/// Opens it by its place in ⋯, as a person does.
+fn from_more(cx: &mut Cx) {
+    click(cx, "column-more");
+    click(cx, "menu-item-Marketplace");
+}
+
+fn area(workspace: &Entity<Workspace>, cx: &mut Cx) -> kuvo::area::Area {
+    workspace.read_with(cx, |workspace, _| workspace.area())
+}
+
+/// A skill's page, then Sessions; its half and how far down it was read come back with its front page.
+#[gpui::test]
+fn opened_again_from_elsewhere_its_front_page_shows_and_back_is_where_you_were(cx: &mut TestAppContext) {
+    let (_stand_in, workspace, cx) = open(cx, Sample::InUse);
+    from_more(cx);
+    browse(cx);
+    cx.simulate_resize(size(px(1320.), px(520.)));
+    let middle = bounds(cx, "market-scroll").unwrap().center();
+    cx.simulate_event(gpui::ScrollWheelEvent { position: middle, delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-120.))), ..Default::default() });
+    cx.run_until_parked();
+    let read = bounds(cx, "market-title").expect("its title").top();
+    workspace.update_in(cx, |workspace, window, cx| workspace.marketplace().update(cx, |view, cx| view.open_skill_page("release", window, cx)));
+    cx.run_until_parked();
+    assert!(shown(cx, "market-skill-page"));
+    let elsewhere = |cx: &mut Cx| {
+        cx.dispatch_action(kuvo::area::ShowSessions);
+        cx.run_until_parked();
+        assert_eq!(area(&workspace, cx), kuvo::area::Area::Sessions);
+    };
+    for opens in ["⋯", "its keys", "the View menu"] {
+        elsewhere(cx);
+        match opens {
+            "⋯" => from_more(cx),
+            "its keys" => cx.simulate_keystrokes("ctrl-8"),
+            _ => cx.dispatch_action(kuvo::area::ShowMarketplace),
+        }
+        cx.run_until_parked();
+        assert!(shown(cx, "market-tabs") && !shown(cx, "market-skill-page"), "{opens} opens its front page");
+        assert_eq!(half(&workspace, cx), Half::Browse, "{opens}: at the half it was left at");
+        assert_eq!(bounds(cx, "market-title").unwrap().top(), read, "{opens}: read as far down as it was");
+        cx.simulate_keystrokes("cmd-[");
+        cx.run_until_parked();
+        assert_eq!(area(&workspace, cx), kuvo::area::Area::Sessions, "{opens}: Back is where you were");
+        // (The page is there again for the next way in.)
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.marketplace().update(cx, |view, cx| view.open_skill_page("release", window, cx));
+            workspace.show_area(kuvo::area::Area::Marketplace, window, cx);
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, "market-skill-page"), "a link to one page opens that page");
+    }
+}
+
+/// What's half done there is as it was left: a sign-in under way, a token not sent, skills ticked.
+#[gpui::test]
+fn opened_again_whats_half_done_there_is_as_it_was_left(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_fleet(cx, Layout::One);
+    let away_and_back = |cx: &mut Cx| {
+        click(cx, "column-queue");
+        assert_eq!(area(&workspace, cx), kuvo::area::Area::Queue);
+        from_more(cx);
+    };
+    open_integration(cx, "linear");
+    click(cx, "market-page-sign-in");
+    away_and_back(cx);
+    assert!(shown(cx, "market-app-page"), "a sign-in under way");
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/apps/linear/cancel").is_empty());
+    leave(cx);
+
+    open_integration(cx, "github");
+    click(cx, "market-page-sign-in");
+    away_and_back(cx);
+    assert!(shown(cx, "market-tabs"), "a field with nothing in it is nothing half done");
+    open_integration(cx, "github");
+    click(cx, "market-page-sign-in");
+    click(cx, "market-signin-token-field");
+    cx.simulate_input("ghp_half");
+    away_and_back(cx);
+    assert!(shown(cx, "market-signin-token-field"), "a token not sent yet");
+    click(cx, "window-up");
+
+    open_import(cx);
+    away_and_back(cx);
+    assert!(shown(cx, "market-tabs"), "nothing ticked");
+    open_import(cx);
+    click(cx, "market-import-claude-accessibility-audit");
+    away_and_back(cx);
+    assert!(shown(cx, "market-import-page"), "a skill ticked");
+}
+
+/// The page's place in the title bar leads up to its front page, by pointer and by keyboard; Back is
+/// still the page you came from.
+#[gpui::test]
+fn a_page_says_where_it_belongs_and_that_leads_up(cx: &mut TestAppContext) {
+    let (_stand_in, workspace, cx) = open(cx, Sample::InUse);
+    from_more(cx);
+    assert!(!shown(cx, "window-up"), "the front page has nowhere to lead");
+    let page = |cx: &mut Cx| {
+        cx.dispatch_action(kuvo::area::ShowSessions);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.marketplace().update(cx, |view, cx| view.open_skill_page("release", window, cx));
+            workspace.show_area(kuvo::area::Area::Marketplace, window, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(title(&workspace, cx).1.as_deref(), Some("Marketplace"));
+    };
+    page(cx);
+    let (up, here) = (bounds(cx, "window-up").expect("the way up"), bounds(cx, "window-title").expect("its title"));
+    assert!(up.right() <= here.left() && !shown(cx, "window-context"), "said once, before the title: {up:?} {here:?}");
+    click(cx, "window-up");
+    assert!(shown(cx, "market-tabs") && !shown(cx, "window-up"));
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert!(shown(cx, "market-skill-page"), "Back is the page it was pressed on");
+
+    page(cx);
+    // (Let go of beside it, it has the keyboard and wasn't pressed.)
+    let up = bounds(cx, "window-up").unwrap().center();
+    cx.simulate_mouse_down(up, gpui::MouseButton::Left, Modifiers::default());
+    cx.simulate_mouse_up(up + gpui::point(px(0.), px(300.)), gpui::MouseButton::Left, Modifiers::default());
+    cx.run_until_parked();
+    assert!(shown(cx, "market-skill-page"));
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(gpui::KeyUpEvent { keystroke: gpui::Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
+    assert!(shown(cx, "market-tabs"));
+    cx.simulate_keystrokes("ctrl-1");
+    cx.run_until_parked();
+    assert_ne!(area(&workspace, cx), kuvo::area::Area::Marketplace, "the keyboard is still in the window");
 }

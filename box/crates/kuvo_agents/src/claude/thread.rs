@@ -1789,6 +1789,9 @@ impl Actor {
             .filter(|own| !own.turned_away)
             .map(|own| notification_ids(&own.notifications))
             .unwrap_or_default();
+        if !explicit_compaction {
+            sink.sending().await?;
+        }
         for id in &completion_ids {
             self.tasks.mark_handling(id);
         }
@@ -1828,10 +1831,11 @@ impl Actor {
         if !completion_ids.is_empty() || pending_own {
             meta.extend(pipe.task_meta(self.tasks.snapshot(), None));
         }
-        pipe.input
-            .note(meta)
-            .await
-            .map_err(|error| pipe.classify_loss(error))?;
+        if let Err(error) = pipe.input.note(meta).await {
+            // We didn't get as far as the user's frame.
+            sink.refused();
+            return Err(pipe.classify_loss(error));
+        }
         // One it began on its own that nobody took: what it asked is asked in this turn, and its
         // end, if it's still to come, isn't this turn's.
         let mut notification = Vec::new();
@@ -3902,9 +3906,21 @@ impl Actor {
         self.cancel_all().await?;
         self.deadline = None;
         self.notification = None;
-        let Some(turn) = self.running.take() else {
+        let Some(mut turn) = self.running.take() else {
             return Ok(());
         };
+        // This actor also answers has_message. Look up the UUID before
+        // waiting for the resident to acknowledge the exit event.
+        if !turn.took_prompt && matches!(outcome, Outcome::AgentExited(_))
+            && let Some(message) = turn.prompt.clone()
+        {
+            let receipt = SteerReceipt { thread: self.session.clone(), turn: String::new(), message, holder: None };
+            match self.resolve(receipt).await {
+                Ok(Some(true)) => turn.took_prompt = true,
+                Ok(Some(false)) => turn.sink.refused(),
+                _ => {}
+            }
+        }
         self.native_turn_ended(position.map(|position| position.sequence));
         self.last_rules = turn.sink.after_turn();
         let ended: Vec<_> = self
@@ -4347,31 +4363,20 @@ async fn tool_servers(
     directory: &Path,
 ) -> io::Result<(Value, String)> {
     let millis = |timeout: Duration| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-    let wiring = Wiring { http_only: false, servers: true, brief: false };
+    let wiring = Wiring { servers: true, brief: false };
     let wired = relay.wire(session, holder, directory, wiring).await?;
     let key = wired.key();
     let mut servers = serde_json::Map::new();
-    if let Some(tools) = wired.tools {
-        let entry = match tools {
-            AgentTools::Http { url, headers, timeout, .. } => {
-                let headers: BTreeMap<String, String> = headers.into_iter().collect();
-                json!({ "type":"http", "url":url, "headers":headers, "timeout":millis(timeout) })
-            }
-            AgentTools::Stdio { command, args, env, timeout, .. } => {
-                let env: BTreeMap<String, String> = env_text(env).into_iter().collect();
-                json!({ "type":"stdio", "command":command, "args":args_text(&args), "env":env, "timeout":millis(timeout) })
-            }
-        };
-        servers.insert(crate::tool_relay::TOOL_SERVER_NAME.into(), entry);
+    if let Some(AgentTools { command, args, env, timeout, .. }) = wired.tools {
+        let env: BTreeMap<String, String> = env_text(env).into_iter().collect();
+        servers.insert(crate::tool_relay::TOOL_SERVER_NAME.into(),
+            json!({ "type":"stdio", "command":command, "args":args_text(&args), "env":env, "timeout":millis(timeout) }));
     }
-    for server in wired.servers {
-        servers.insert(
-            server.name,
-            json!({
-                "type":"http", "url":server.url, "headers":{ "Authorization":server.authorization },
-                "timeout":millis(server.timeout),
-            }),
-        );
+    for crate::tool_relay::RelayedServer { name, program } in wired.servers {
+        servers.insert(name, json!({
+            "type":"stdio", "command":program.command, "args":program.args, "env":program.env,
+            "timeout":millis(program.timeout),
+        }));
     }
     Ok((Value::Object(servers), key))
 }

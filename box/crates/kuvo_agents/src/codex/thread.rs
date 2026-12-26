@@ -158,6 +158,7 @@ impl Conversation {
                 native: native.clone(),
                 server: None,
                 busy: busy.clone(),
+                background: tokio::sync::watch::Sender::new(None),
                 events: events_in,
             },
         );
@@ -740,7 +741,13 @@ impl Actor {
         let mut routes = self.shared.routes();
         if let Some(route) = routes.get_mut(&self.session) {
             route.native = self.native.clone();
-            route.server = self.server.as_ref().map(|server| server.id);
+            let server = self.server.as_ref().map(|server| server.id);
+            if route.server != server {
+                route.server = server;
+                // The wait belonged to the old server even when the new
+                // one happens to list the same work.
+                route.background.send_replace(None);
+            }
         }
         drop(routes);
         if let (Some(server), Some(parent), Some(known)) = (
@@ -906,22 +913,29 @@ impl Actor {
         let _used = self.shared.using();
         // A failed replacement startup must not borrow death proof from the
         // previous process. Keep only the server actually used by this attempt.
-        if self.server.as_ref().is_some_and(|old| old.closed()) {
+        if let Some(old) = self.server.as_ref().filter(|old| old.closed()) {
+            // Retiring stops the holder asynchronously. Its rollout must
+            // actually be free before a replacement resumes it.
+            if !old.rpc.is_closed() && !old.rpc.ended(STOP).await {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "Codex is still stopping."));
+            }
             self.server = None;
             self.loaded = false;
             self.terminals.reset();
             self.route();
         }
         let server = self.shared.server_cancellable(cancel).await?;
-        if self.server.as_ref().is_some_and(|old| old.id != server.id && !old.closed())
-            && (self.terminals.keeps_working() || !self.children.is_empty())
-        {
-            // Moving this route would release the old server with work still
-            // on it. The old server can't take new turns under the new rules.
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Codex needs to restart. Let the background work in this conversation finish or stop it, then try again.",
-            ));
+        if let Some(old) = self.server.as_ref().filter(|old| old.id != server.id && !old.closed()) {
+            // The line waits before starting a turn. If credentials changed
+            // during the start itself, never detach a newly busy thread.
+            if self.terminals.keeps_working() || !self.children.is_empty() {
+                return Err(stopped());
+            }
+            // Other threads can keep the old process alive.
+            if self.loaded && let Some(native) = &self.native {
+                old.rpc.request("thread/unsubscribe", Some(json!({"threadId": native})), Some(STOP)).await?;
+                self.loaded = false;
+            }
         }
         if self.server.as_ref().is_none_or(|old| old.id != server.id) {
             self.server = Some(server.clone());
@@ -983,36 +997,25 @@ impl Actor {
         let mut tools_key = None;
         let mut servers_key = String::new();
         if let Some(relay) = &self.relay {
-            let wiring = Wiring { http_only: false, servers: true, brief: false };
+            let wiring = Wiring { servers: true, brief: false };
             let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
             tools_key = wired.tools_key().map(str::to_owned);
             servers_key = wired.servers_key;
             // Kuvo's own tools, as the engine's models have them (for this thread alone).
-            if let Some(tools) = wired.tools {
-                let entry = match tools {
-                    AgentTools::Http { url, headers, timeout, .. } => {
-                        json!({ "url": url, "http_headers": headers.into_iter().map(|(name, value)| (name, json!(value))).collect::<Map<_, _>>(), "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 })
-                    }
-                    AgentTools::Stdio { command, args, env, timeout, .. } => {
-                        let env: Map<String, Value> =
-                            env_text(env).into_iter().map(|(name, value)| (name, json!(value))).collect();
-                        json!({ "command": command, "args": args_text(&args), "env": env, "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 })
-                    }
-                };
+            if let Some(AgentTools { command, args, env, timeout, .. }) = wired.tools {
+                let env: Map<String, Value> =
+                    env_text(env).into_iter().map(|(name, value)| (name, json!(value))).collect();
                 config.insert(
                     format!("mcp_servers.{}", super::projection::TOOLS_SERVER),
-                    entry,
+                    json!({ "command": command, "args": args_text(&args), "env": env, "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 }),
                 );
             }
             // The computer's MCP servers, through the relay, which keeps their keys.
-            for server in wired.servers {
-                config.insert(
-                    format!("mcp_servers.{}", server.name),
-                    json!({
-                        "url": server.url, "http_headers": {"Authorization": server.authorization},
-                        "tool_timeout_sec": server.timeout.as_secs_f64().ceil() as u64, "startup_timeout_sec": 120,
-                    }),
-                );
+            for crate::tool_relay::RelayedServer { name, program } in wired.servers {
+                config.insert(format!("mcp_servers.{name}"), json!({
+                    "command": program.command, "args": program.args, "env": program.env,
+                    "tool_timeout_sec": program.timeout.as_secs_f64().ceil() as u64, "startup_timeout_sec": 120,
+                }));
             }
         }
         // (With no tools of Kuvo's there's no one its hook could ask.)
@@ -1269,6 +1272,9 @@ impl Actor {
             prompt
         });
         self.active = Some(active);
+        // Retire the previous turn's stop offer even if this turn has
+        // no terminal events and leaves the same processes running.
+        self.set_busy();
         self.native_turn(message.map(|prompt| (prompt.text, prompt.files, Some(prompt.id))), Vec::new(), false)
             .await
     }
@@ -1339,6 +1345,13 @@ impl Actor {
             .map(|active| active.lane.take())
             .unwrap_or_default();
         self.emit_all(events).await?;
+        if !compact && let Some(active) = self.active.as_ref().filter(|a| !a.took_prompt)
+            && let Err(error) = active.sink.sending().await
+        {
+            self.answering.none();
+            self.active = None;
+            return Err(error);
+        }
         // Under its holder: where this turn's lines begin, for a resident taking it up.
         let from = server.rpc.seen();
         let mut turn_note = self.active.as_ref().filter(|_|!compact).map(|active|json!({
@@ -1452,7 +1465,12 @@ impl Actor {
                     .as_ref()
                     .is_some_and(|active| !active.took_prompt);
                 if first {
-                    self.active = None;
+                    if let Some(active) = self.active.take()
+                        && matches!(error, Failure::Refused(_))
+                    {
+                        active.sink.refused();
+                    }
+                    self.answering.none();
                     return Err(error.into());
                 }
                 self.finish(Outcome::Failed(failure(error.to_string())))
@@ -1591,6 +1609,7 @@ impl Actor {
             took_prompt: true,
             told: None,
         });
+        self.set_busy();
         self.emit_all(events).await?;
         server.ready(&native);
         Ok(())
@@ -1661,6 +1680,7 @@ impl Actor {
                 for (_, child) in self.children.drain() {
                     child.handle.finish(Outcome::Interrupted).await?;
                 }
+                self.set_busy();
                 self.route();
                 if self.active.as_ref().is_some_and(|active| active.stopping) {
                     return self.finish(Outcome::Interrupted).await;
@@ -2264,10 +2284,8 @@ impl Actor {
     /// Codex took a message into the turn under way. It says when it reads one by the ID it went
     /// with, unless it's from before it kept those.
     async fn took(&mut self, message: &str) -> io::Result<()> {
-        if self.names_messages {
-            return Ok(());
-        }
-        self.emit_all(vec![TurnEvent::Message { id: message.to_owned(), read: MessageRead::AfterStep }]).await
+        let read = if self.names_messages { MessageRead::Later } else { MessageRead::AfterStep };
+        self.emit_all(vec![TurnEvent::Message { id: message.to_owned(), read }]).await
     }
 
     /// Between native turns with questions open: once they're settled, an answer no turn took
@@ -2579,8 +2597,10 @@ impl Actor {
         {
             match server.rpc.request("turn/steer",Some(json!({"threadId":native,"expectedTurnId":turn,"input":items,"clientUserMessageId":mark.client})),Some(STEER)).await {
                 Ok(_)=>{
-                    if (!self.names_messages || mark.client != prompt.id) && let Some(child) = self.children.get(native) {
-                        child.handle.event(TurnEvent::Message { id: prompt.id.clone(), read: MessageRead::AfterStep }).await?;
+                    if let Some(child) = self.children.get(native) {
+                        let named = self.names_messages && mark.client == prompt.id;
+                        let read = if named { MessageRead::Later } else { MessageRead::AfterStep };
+                        child.handle.event(TurnEvent::Message { id: prompt.id.clone(), read }).await?;
                     }
                     return Ok(ChildTook::Later);
                 }
@@ -3285,6 +3305,8 @@ impl Actor {
                 return Ok(Steer::Declined);
             }
             self.close_cards().await;
+            // (Only noted here, for the next native turn: with none, Codex never has it.)
+            self.emit_all(vec![TurnEvent::Message { id: prompt.id.clone(), read: MessageRead::Later }]).await?;
             self.answers.push(Said {
                 text: prompt.text,
                 files: prompt.files,
@@ -3544,6 +3566,20 @@ impl Actor {
         let working = self.active.is_some()
             || open && (self.terminals.keeps_working() || !self.children.is_empty());
         self.shared.set_busy(&self.busy, working);
+        let mut wait = (working && self.active.is_none())
+            .then(|| self.terminals.turn_wait(!self.children.is_empty()));
+        if let Some(route) = self.shared.routes().get(&self.session) {
+            route.background.send_if_modified(|previous| {
+                if let (Some(old), Some(next)) = (previous.as_ref(), wait.as_mut()) {
+                    next.turn.clone_from(&old.turn);
+                }
+                if *previous == wait {
+                    return false;
+                }
+                *previous = wait;
+                true
+            });
+        }
     }
 
     /// Lists what it left running again (after a turn, `initial`: never during one otherwise); while

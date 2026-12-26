@@ -1,10 +1,9 @@
 # Re-enrollment after unlink
 
-An OS account can use ordinary SSH Add or an approved setup code request when its Box is
-unused, or when a completed unlink retained an unchanged local inventory. The
-SSH discovery card reports the same work check used by the Box under the link
-lock. The card is a cached hint. The locked check decides admission even if the
-account started, changed, or entered another enrollment after discovery.
+A computer joins a setup one way: with a setup code, approved in that setup. Its Box can
+ask when it is unused, or when a completed unlink retained an unchanged local
+inventory. The work check runs under the link lock and decides admission even if
+the account started, changed, or entered another enrollment since.
 
 - Leaving a setup keeps device denials by issuing setup and exact pairing ID.
   Legacy documents with an identifiable enroller can use that issuer as a
@@ -17,18 +16,21 @@ account started, changed, or entered another enrollment after discovery.
   the former setup remain effective when a member rejoins it. Relay closes an
   open session when its pairing ID is replaced. The old computer
   roster entry and retired key pair remain revoked at the primary.
-- A legacy detach may run with a continuing SSH reservation, with a later
-  reservation, or with no reservation. A restart between unlink and add can
-  bootstrap a standalone setup. None of those transitions turns foreign
-  revocation history into independent work. SSH may retain keys for live
-  membership refreshes. A new setup code request on a machine-layout Box
+- An app's access is held by the computer that let it in (`by` in its row) and ends with it. A
+  removal takes both out in one save (`Membership::end_unvouched`), and `Link::grants` refuses a row
+  whose computer left wherever it's still listed, as after a removal by an older main. The app isn't
+  denied: with its computer back in a setup, it pairs again.
+- A row without `by` is from a main of a release before the record. Only an updated main ends it: an
+  app asks to be paired again once each time it's turned away, and an older main would answer with the
+  same row. So a member keeps taking it, whichever computer updates first.
+- A restart between unlink and join can bootstrap a standalone setup. That never
+  turns foreign revocation history into independent work. A new setup code request on a machine-layout Box
   persists fresh credentials for that code, including when an older detach
   left no evidence on disk. Only a computer with work of its own that was never
   in a setup keeps its key, the one that's approved. Retrying the same claim reuses those keys.
 - Active device grants, pending saves and deliveries, and allocated number
   ranges require separate handling. An independent setup with local work uses
-  Merge Setups. SSH still requires explicit confirmation before discarding
-  unmatched local pairings when refreshing the same membership. A retained
+  Merge Setups. A retained
   session, bot, note, or library edit after unlink requires a merge. Unreadable
   authoritative stores fail closed. Older release records without a baseline
   require a merge if local work exists.
@@ -49,7 +51,7 @@ The desktop keeps a standalone computer's identity unless the current key
 matches `departedKey`. For that computer, a request with a valid checksum
 prepares fresh relay, signing and static keys and a standalone checkpoint.
 Checking status, dismissing the form and typing an invalid code change nothing.
-The setup owner writes the link under its usual lock. The atomic replacement
+The setup owner writes the link under its usual lock. The setup commit
 selects the keys, their public `keyNow` and the checkpoint together. The
 resident reconnects its relay, replaces the credentials it uses for custody
 and only then makes the short-code request. Denial or expiry leaves this
@@ -62,7 +64,9 @@ refuses it without changing the active keys. A read of `/link/identity`
 selects the staged value only when the saved link names its public key.
 It then replaces the active item and removes the staged copy. A restart
 before the link write keeps the old identity, and one after it completes
-the switch. No private Mac key goes in the link.
+the switch. During a trial, `/link/inspect` can select the pending value by
+the committed public key without promoting it or repairing the file.
+No private Mac key goes in the link.
 
 A Mac with a rotation-capable helper journals each new installer key
 rotation before asking the authenticated host. The host publishes an entire new

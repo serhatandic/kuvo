@@ -77,7 +77,7 @@ An update needs no setup: the PC's updater makes the app's new version ready, sw
 - `DisplayVersion` in Installed apps says the version that opens now, also after going back.
 - `Kuvo.exe` is replaced only once the new version has proved itself, and only if its `launcher.exe` is different.
 - A version's folder can't go while something in it is open, so the old one goes once the old app has closed. Then one version is left, or two while the next is ready.
-- What restarts the app is the old version's own program (`kuvo.exe --bring-back <process>`). It waits until the app is gone and runs `Kuvo.exe`.
+- What restarts the app is the old version's own program (`kuvo.exe --bring-back <process>`). It waits until the app is gone and runs `Kuvo.exe`. It goes by the versions' programs that run, never the launcher's own process, and opens the app again (five times at most, itself at last) until one runs or the person closed it. Where a setup or a removal holds the app for more than three seconds it goes, as its program is in their way, with the launcher waiting for them.
 
 Kuvo takes `App::lock` while it changes which version opens, so a setup or a removal never runs at the same time. A setup run over a prepared update wins: what it installed is what opens, and only a newer release replaces that.
 

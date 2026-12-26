@@ -29,6 +29,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 #[path = "inbox/now.rs"]
 mod now;
+#[path = "inbox/outstanding.rs"]
+mod outstanding;
 #[path = "inbox/queue.rs"]
 mod queue;
 #[path = "inbox/reads.rs"]
@@ -37,6 +39,8 @@ mod reads;
 mod restart;
 #[path = "inbox/switch.rs"]
 mod switch;
+#[path = "inbox/waiting.rs"]
+mod waiting;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -74,6 +78,7 @@ struct Script {
     opening: Option<Arc<Notify>>,
     /// The next turn waits for cancellation before it can send its prompt.
     starting: Option<Arc<Notify>>,
+    refuse_after_stop: Option<Arc<Notify>>,
     /// Its turns say their first words only once this says so, and say so back once they're
     /// answered (saved, or kept to be).
     words: Option<Arc<Notify>>,
@@ -106,6 +111,7 @@ struct Script {
     leave: Leave,
     /// Another coding agent connected beside the first.
     also: Option<AgentKind>,
+    waiting: Option<waiting::Wait>,
     /// Its resident's agents, as its sessions run on them.
     agents: Option<ResidentAgents>,
     /// The accounts a turn was done with, as their plans' limits heard it.
@@ -126,6 +132,7 @@ fn script() -> Shared {
         gate: None,
         opening: None,
         starting: None,
+        refuse_after_stop: None,
         words: None,
         spoke: 0,
         resolve: None,
@@ -148,6 +155,7 @@ fn script() -> Shared {
         stops: 0,
         leave: Leave::Now,
         also: None,
+        waiting: None,
         agents: None,
         finished: Vec::new(),
         release: Vec::new(),
@@ -181,6 +189,14 @@ impl Adoption for StandAgent {
 }
 
 impl Agent for StandAgent {
+    fn waiting_before_turn<'a>(&'a self, session: &'a str) -> futures_util::future::BoxFuture<'a, Option<kuvo_agents::roster::TurnReadiness>> {
+        Box::pin(async move {
+            let script = self.0.lock().unwrap();
+            let (id, wait) = script.waiting.as_ref()?;
+            (session == id && self.1 == AgentKind::Codex).then(|| wait.subscribe())
+        })
+    }
+
     fn probe_account(
         &self,
     ) -> futures_util::future::BoxFuture<'_, Result<AccountStatus, CheckFailure>> {
@@ -279,9 +295,13 @@ impl Thread for StandThread {
         Box::pin(async move {
             let starting = script.lock().unwrap().starting.take();
             if let Some(starting) = starting {
+                let (release, released) = oneshot::channel();
+                script.lock().unwrap().release.push(release);
                 starting.notify_one();
-                input.start_cancel.cancelled().await;
-                return Err(std::io::ErrorKind::Interrupted.into());
+                tokio::select! {
+                    _ = input.start_cancel.cancelled() => return Err(std::io::ErrorKind::Interrupted.into()),
+                    _ = released => return Err(std::io::Error::other("Lost the connection before the write")),
+                }
             }
             let continuity = script.lock().unwrap().continuity;
             let text = match &input.kind {
@@ -291,6 +311,14 @@ impl Thread for StandThread {
                         sink.save_fresh_state(json!({"nativeID":"replacement"}).as_object().unwrap().clone()).await?;
                     }
                     sink.handover(&prompt.id, self.1).await?.apply(&mut prompt);
+                    sink.sending().await?;
+                    let refusal = script.lock().unwrap().refuse_after_stop.take();
+                    if let Some(sent) = refusal {
+                        sent.notify_one();
+                        input.start_cancel.cancelled().await;
+                        sink.refused();
+                        return Err(std::io::Error::other("The agent declined the request"));
+                    }
                     prompt.text
                 }
                 TurnKind::Prompt(prompt) => prompt.text.clone(),
@@ -317,6 +345,13 @@ impl Thread for StandThread {
         self.0.lock().unwrap().steering != Steering::Never
     }
 
+    fn has_message<'a>(&'a self, _: &'a str) -> AdapterCall<'a, Option<bool>> {
+        // Only one reply is available, even for a write carrying several requests.
+        let mut script = self.0.lock().unwrap();
+        let answer = if script.receipts { script.resolve.take() } else { None };
+        Box::pin(async move { Ok(answer) })
+    }
+
     fn resolve_steer(&self, _: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
         let answer = self.0.lock().unwrap().resolve;
         Box::pin(async move { Ok(answer) })
@@ -339,9 +374,12 @@ async fn run(
     };
     if mode == Mode::NeverStarts {
         // The adapter can take controls, but it never reports a native start.
-        let _ = stopped.recv().await;
+        let outcome = tokio::select! {
+            _ = stopped.recv() => Outcome::Interrupted,
+            outcome = released => outcome.unwrap_or(Outcome::Interrupted),
+        };
         let _ = sink.event(say(TurnEvent::Finished(TurnResult {
-            outcome: Outcome::Interrupted,
+            outcome,
             took_prompt: false,
             missed: Vec::new(),
         }))).await;
@@ -443,7 +481,7 @@ impl ActiveTurn for StandTurn {
                 }
                 Steering::InDoubt => Steer::InDoubt(SteerReceipt {
                     thread: "native".into(),
-                    turn: "turn".into(),
+                    turn: if script.receipts { "turn".into() } else { String::new() },
                     message: prompt.id,
                     holder: None,
                 }),
@@ -3292,6 +3330,49 @@ async fn late_native_offer_after_stop_is_declined_until_next_user_message() {
     case.settled(&id, 3).await;
 }
 
+// A turn its agent began was handed nothing to have a receipt for: it goes on all the same when its
+// process goes.
+#[tokio::test]
+async fn a_turn_its_agent_began_goes_on_after_its_process_is_lost() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_ownexits");
+    case.with(|script| script.continuity = true);
+    case.send(&id, "first", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let own = case.with(|script| {
+        script.mode = Mode::Works;
+        script.own_turns.clone().unwrap()
+    });
+    assert!(own.offer(&id, "codex-cli").await);
+    until("its own turn", || case.with(|script| script.spoke) == 2).await;
+    let turn = case.with(|script| script.turns[1].0.clone());
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::AgentExited(None));
+    case.settled(&id, 2).await;
+    assert_eq!(case.idles(&id).await[1]["outcome"], "succeeded");
+    assert_eq!(case.with(|script| script.turns[2].0.clone()), turn);
+    assert_eq!(case.runs().len(), 3);
+}
+
+// Beta 104 kept no receipts: the turn it left to be tried again goes on here.
+#[tokio::test]
+async fn a_turn_an_earlier_kuvo_left_to_be_tried_again_goes_on_without_receipts() {
+    let mut case = Case::new().await;
+    case.with(|script| script.continuity = true);
+    let id = case.create("ses_earlierretry");
+    let turn = case.waits_to_retry(&id).await;
+    let handover = case.hands_over().await;
+    let file = case.root.join("agents/sessions").join(&id).join("agent.json");
+    let mut agent: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    agent.as_object_mut().unwrap().remove("promptReceipts");
+    std::fs::write(&file, agent.to_string()).unwrap();
+    case.with(|script| script.mode = Mode::Replies);
+    let _before = case.next(handover).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.idles(&id).await[0]["outcome"], "succeeded");
+    assert_eq!(case.with(|script| script.turns[3].0.clone()), turn);
+}
+
 #[tokio::test]
 async fn an_idle_thread_opened_before_the_resident_can_offer_its_next_turn() {
     let scratch = tempfile::tempdir().unwrap();
@@ -4622,6 +4703,10 @@ impl kuvo_agents::suggestions::Plans for StandPlans {
         !turn.filter_map(|row| row["text"].as_str()).any(|text| text.contains("[note]") || text.starts_with("[Group chat"))
     }
 
+    fn job(&self, header: &Value) -> Option<String> {
+        (header["metadata"]["kuvo"]["bot"] == "bot_ada").then(|| "Keeps the build green.".into())
+    }
+
     fn held(&self, _: &str, _: &str, session: Option<&str>) -> Option<kuvo_agents::suggestions::Held> {
         self.1.lock().unwrap().extend(session.map(str::to_owned));
         self.0.lock().unwrap().clone()
@@ -4733,6 +4818,43 @@ async fn an_answered_message_gets_one_suggestion_until_the_next_one() {
     turn_idle(&mut on.case.events, &id).await;
     on.case.with(|script| script.mode = Mode::Replies);
     on.nothing_for(&mut shown).await;
+}
+
+// Beside what was said last, it's made from what they wrote before that, whole and in order, and
+// from what the conversation is for.
+#[tokio::test]
+async fn a_suggestion_knows_how_they_write_and_what_the_conversation_is_for() {
+    let mut on = Suggesting::new("Run the tests again").await;
+    let long = format!("{} end", "word ".repeat(400));
+    for (id, about) in [("ses_titled", Some("The login page")), ("ses_ada", Some("Keeps the build green.")), ("ses_new", None)] {
+        let id = on.case.create(id);
+        let file = on.case.root.join("agents/sessions").join(&id).join("session.json");
+        let mut header: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        match id.as_str() {
+            "ses_titled" => header["title"] = json!("The login page"),
+            "ses_ada" => header["metadata"] = json!({"kuvo": {"bot": "bot_ada"}}),
+            // (One with no job yet.)
+            _ => header["metadata"] = json!({"kuvo": {"bot": "bot_new"}}),
+        }
+        std::fs::write(&file, header.to_string()).unwrap();
+        for n in 0..20 {
+            // (Each turn over before the next message: what's waited for below is the suggestion alone.)
+            on.case.send(&id, &if n == 10 { long.clone() } else { format!("Ask {n}.") }, Delivery::Steer).await;
+            turn_idle(&mut on.case.events, &id).await;
+            on.case.hears(&id, "[Message from Mira] [note] Still building.", Delivery::Steer).await;
+            turn_idle(&mut on.case.events, &id).await;
+        }
+        let asked = on.asked();
+        let mut shown = on.suggestions.watch(&id);
+        suggested(&mut shown).await;
+        let prompt = on.case.with(|script| script.judged[asked].0.clone());
+        assert_eq!(prompt.split("<about>").nth(2).map(|rest| rest.split("</about>").next().unwrap()), about);
+        let (earlier, last) = prompt.split_once("<earlier>\n").unwrap().1.split_once("</earlier>").unwrap();
+        let theirs = |part: &str| part.split("<person>\n").skip(1).map(|text| text.split("\n</person>").next().unwrap().to_owned()).collect::<Vec<_>>();
+        let wanted: Vec<String> = (2..17).map(|n| if n == 10 { long.trim().to_owned() } else { format!("Ask {n}.") }).collect();
+        assert_eq!((theirs(earlier), theirs(last)), (wanted, vec!["Ask 17.".into(), "Ask 18.".into(), "Ask 19.".into()]));
+        assert!(!prompt.contains("Still building"));
+    }
 }
 
 // Left to Kuvo, it's a small model of the agent the conversation is on, at its least effort.
@@ -4874,6 +4996,16 @@ async fn nothing_is_suggested_where_it_should_not_be() {
     on.case.send(&child, "Fix the login", Delivery::Steer).await;
     turn_idle(&mut on.case.events, &child).await;
     on.nothing_for(&mut childs).await;
+    // They took its last messages back, and haven't written since.
+    let undone = on.case.create("ses_undone");
+    on.case.send(&undone, "Fix the login", Delivery::Steer).await;
+    on.case.settled(&undone, 1).await;
+    let file = on.case.root.join("agents/sessions").join(&undone).join("session.json");
+    let mut header: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    header["revert"] = json!({"messageID": "msg_1"});
+    std::fs::write(file, header.to_string()).unwrap();
+    let mut undones = on.suggestions.watch(&undone);
+    on.nothing_for(&mut undones).await;
     // An answer that isn't a message.
     on.case.with(|script| script.judgment = Some("NONE".into()));
     let asked = on.asked();

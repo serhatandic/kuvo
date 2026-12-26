@@ -18,6 +18,7 @@ use kuvo_ui::{Appearance, Theme};
 use serde_json::{Value, json};
 
 const NOW: f64 = 1_794_650_000_000.0;
+const BOT: &str = "ses_mira";
 const SESSION: &str = "ses_dark";
 
 struct Chat {
@@ -28,6 +29,10 @@ struct Chat {
 
 /// A conversation whose turn has just begun: your message, and the agent's first words.
 fn open(cx: &mut TestAppContext) -> (Chat, &mut VisualTestContext) {
+    open_in(SESSION, cx)
+}
+
+fn open_in<'a>(session: &str, cx: &'a mut TestAppContext) -> (Chat, &'a mut VisualTestContext) {
     cx.update(|cx| {
         Theme::init(Appearance::Light, cx);
         kuvo::bind_keys(cx);
@@ -40,13 +45,20 @@ fn open(cx: &mut TestAppContext) -> (Chat, &mut VisualTestContext) {
     workspace.update_in(cx, |workspace, window, cx| {
         workspace.set_now(NOW, cx);
         workspace.read_at_once(cx);
-        workspace.open_read_at_once(SESSION, window, cx);
+        if session == BOT {
+            workspace.show_area(kuvo::area::Area::Bots, window, cx);
+            workspace.open_bot_chat("bot_mira", session, None, window, cx);
+        } else {
+            workspace.open_read_at_once(session, window, cx);
+        }
         // (The conversation alone: the faces in the column move by themselves.)
         workspace.toggle_sidebar(window, cx);
     });
     cx.run_until_parked();
-    let view = workspace.read_with(cx, |workspace, _| workspace.conversation().unwrap().clone());
-    let mut conversation = Conversation::new(SESSION, Where::Engine);
+    let view = workspace.read_with(cx, |workspace, _| {
+        if session == BOT { workspace.bot_chat().unwrap().1.clone() } else { workspace.conversation().unwrap().clone() }
+    });
+    let mut conversation = Conversation::new(session, Where::Engine);
     conversation.working_title = Some("Working…".into());
     let newest_first: Vec<Message> = serde_json::from_value(json!([
         { "type": "assistant", "id": "a", "time": { "created": NOW - 1_000.0 }, "content": [{ "type": "text", "text": "I'll look at the settings first." }] },
@@ -67,7 +79,7 @@ impl Chat {
     }
 
     fn hear(&mut self, kind: &str, data: Value, cx: &mut VisualTestContext) {
-        let mut all = json!({ "sessionID": SESSION, "assistantMessageID": "a" });
+        let mut all = json!({ "sessionID": self.conversation.session, "assistantMessageID": "a" });
         all.as_object_mut().unwrap().extend(data.as_object().unwrap().clone());
         self.conversation.apply(&json!({ "type": kind, "data": all }));
         self.show(cx);
@@ -186,22 +198,85 @@ fn commands_come_and_go_and_nothing_moves(cx: &mut TestAppContext) {
     assert_eq!(drawn(cx, "entry-a"), still.0);
 }
 
-#[gpui::test]
-fn a_turn_that_took_no_step_gives_its_room_back_smoothly(cx: &mut TestAppContext) {
-    let (mut chat, cx) = open(cx);
+fn next_frame(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(Duration::from_millis(16));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+fn finish(chat: &mut Chat, cx: &mut VisualTestContext, leaves_count: bool) {
+    let start = drawn(cx, "entry-a").top();
     chat.hear("session.execution.succeeded", json!({}), cx);
-    assert_eq!(chat.keys(cx), ["u", "a"]);
-    // (Its room closes over a few frames, then nothing asks for more.)
-    let mut tops = vec![drawn(cx, "entry-a").top()];
-    for _ in 0..30 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        tops.push(drawn(cx, "entry-a").top());
+    assert!(bounds(cx, "working-row").is_none());
+    let mut last = start;
+    for frame in 0..=20 {
+        if frame != 0 {
+            next_frame(cx);
+        }
+        let top = drawn(cx, "entry-a").top();
+        if leaves_count || frame == 0 {
+            assert_eq!(top, start, "frame {frame}");
+        } else {
+            assert!(top >= last && top - last < px(10.), "frame {frame}: {last:?} to {top:?}");
+            if frame >= 15 {
+                assert_eq!(top - start, px(44.), "frame {frame}");
+            }
+        }
+        // A second reading while the line is going away neither ends nor restarts it.
+        if frame == 3 || frame == 7 {
+            chat.show(cx);
+            assert_eq!(drawn(cx, "entry-a").top(), top, "another reading at frame {frame}");
+        }
+        last = top;
     }
-    let most = tops.windows(2).map(|pair| (pair[1] - pair[0]).abs()).max_by(|a, b| a.partial_cmp(b).unwrap()).unwrap();
-    assert!(most < px(18.), "a jump of {most:?}: {tops:?}");
-    assert_eq!(tops[tops.len() - 1], tops[tops.len() - 5], "still again");
+}
+
+fn watch_steps(session: &str, cx: &mut TestAppContext) {
+    let (mut chat, cx) = open_in(session, cx);
+    let still = places(cx);
+    let check = |cx: &mut VisualTestContext, event: &str| {
+        for frame in 0..=8 {
+            if frame != 0 {
+                next_frame(cx);
+            }
+            assert_eq!(places(cx), still, "{event}, frame {frame}");
+        }
+    };
+    for n in 0..3 {
+        let id = format!("c{n}");
+        chat.hear("session.tool.input.started", json!({ "id": id, "name": "shell" }), cx);
+        check(cx, "starting");
+        chat.hear("session.tool.called", json!({ "id": id, "input": { "command": "npm test" } }), cx);
+        check(cx, "called");
+        chat.line(&id, "Running", "several commands", true, n, cx);
+        check(cx, "running");
+        chat.ends(&id, false, cx);
+        check(cx, "finished");
+        chat.line(&id, "Ran", "several commands", false, n + 1, cx);
+        check(cx, "ran");
+        assert_eq!(chat.says(cx).1, "Ran several commands");
+        chat.view.read_with(cx, |view, _| {
+            assert!(view.entries().iter().any(|e| matches!(e, Entry::Steps { items, .. } if items.len() == n as usize + 1)));
+        });
+    }
+    finish(&mut chat, cx, session == SESSION);
+}
+
+#[gpui::test]
+fn every_frame_of_a_bots_steps(cx: &mut TestAppContext) {
+    watch_steps(BOT, cx);
+}
+
+#[gpui::test]
+fn every_frame_of_a_sessions_steps(cx: &mut TestAppContext) {
+    watch_steps(SESSION, cx);
+}
+
+#[gpui::test]
+fn every_frame_of_a_session_ending_without_steps(cx: &mut TestAppContext) {
+    let (mut chat, cx) = open(cx);
+    finish(&mut chat, cx, false);
+    assert_eq!(chat.keys(cx), ["u", "a"]);
 }
 
 #[gpui::test]

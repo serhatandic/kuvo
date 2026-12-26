@@ -378,7 +378,7 @@ impl Membership {
             .filter_map(|peer| Host::from_text(&peer.key, &peer.address))
     }
 
-    fn removed_grant(&self, key: &str, pairing: &str) -> bool {
+    pub(crate) fn removed_grant(&self, key: &str, pairing: &str) -> bool {
         let devices = self.extra.get("devices");
         let removed = devices
             .and_then(|devices| devices.get("removed"))
@@ -393,6 +393,32 @@ impl Membership {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
+    }
+
+    /// Whether the computer an app was let in by has left the setup: every computer refuses it.
+    /// COMPAT(2027-03-11): One nobody is recorded for has its access: the main computer is of a release from before
+    /// the record, and once it has its own, it ends those (`end_unvouched`) and each asks anew.
+    /// Goes when no supported main computer saves an app without its computer.
+    pub fn left_with_its_computer(&self, device: &Value) -> bool {
+        device.get("by").is_some_and(|by| !by.is_null()) && !self.vouched(device)
+    }
+
+    /// Whether the computer an app was let in by (`by`) is recorded, and still in the setup: what a
+    /// main computer keeps.
+    pub fn vouched(&self, device: &Value) -> bool {
+        device.get("by").and_then(Value::as_str).is_some_and(|by| self.boxes.iter().any(|peer| peer.key == by))
+    }
+
+    /// Ends the access of every app whose computer isn't in the setup. (Not among `removed`: it
+    /// may come in by a computer that is.)
+    pub fn end_unvouched(&mut self) -> bool {
+        let gone: Vec<_> = self.devices().filter(|device| !self.vouched(device)).cloned().collect();
+        if !gone.is_empty()
+            && let Some(Value::Array(phones)) = self.extra.get_mut("devices").and_then(|devices| devices.get_mut("phones"))
+        {
+            phones.retain(|device| !gone.contains(device));
+        }
+        !gone.is_empty()
     }
 }
 
@@ -660,9 +686,11 @@ impl Link {
                     .get("pairing")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                if (!pairing.is_empty() && !safe_token(pairing, 1, 32))
+                if roster.left_with_its_computer(device)
+                    || (!pairing.is_empty() && !safe_token(pairing, 1, 32))
                     || roster.boxes.iter().any(|peer| peer.key == key)
                     || roster.removed_grant(key, pairing)
+                    || crate::actor::removed_untold(self, &setup.position.id, key, pairing)
                     || [
                         Some(setup.position.id.as_str()),
                         (setup.role == Role::Member).then_some(setup.sign.as_str()),

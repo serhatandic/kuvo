@@ -1,4 +1,5 @@
 // Account purchase scenarios: a private service, never a real payment or account.
+import { readSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -8,6 +9,7 @@ import { describe, test } from "node:test";
 import { useService, serviceBase, clock, MINUTE, mail, call as serviceCall } from "../../account/test/http.ts";
 import { bench } from "./bench.mjs";
 import { boxBinary, openLine, until } from "./adapter.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { accountStandIn } from "./account-stand-in.mjs";
 
 test("rental exports renew expired links without restarting or mixing snapshots", { timeout: 60000 }, async t => {
@@ -136,8 +138,8 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal(prices.plans[0].monthlyCents, 1900);
   assert.equal(prices.plans[0].cpus, 2);
   assert.equal(prices.sales, "open");
-  assert.equal(prices.plans[0].launchPrice, true);
-  assert.equal(prices.licence.launchPrice, true);
+  // (A service from before launch prices went still marks them: they go no further.)
+  assert.ok(!JSON.stringify(prices).includes("launchPrice"));
   const challenge = await call(other, "POST", "signin/start", { email: "test@example.invalid" }, 202);
   assert.equal((await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "WRONG123" }, 400)).attemptsLeft, 2);
   await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "ABCD1234" });
@@ -154,7 +156,14 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal((await call(other, "GET", "licence")).via, "subscription");
   const hold = await call(other, "POST", "holds", { plan: "pro", billing: "monthly" }, 201);
   assert.equal(hold.checkoutUrl, "https://checkout.creem.io/" + hold.id);
-  assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "pending");
+  // While it waits to be paid, asking after it reads nothing else from the service.
+  await sleep(1500);
+  const before = service.reads;
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "pending");
+    await sleep(1100);
+  }
+  assert.equal(service.reads, before);
   service.pay(hold.id);
   assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "paid");
   const computers = async client => (await client("GET", "kuvo/computers")).json.computers;
@@ -262,7 +271,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   service.pauseSales(true);
   const paused = await call(other, "GET", "availability");
   assert.equal(paused.sales, "paused");
-  assert.ok(paused.plans.every(plan => !plan.available && plan.launchPrice));
+  assert.ok(paused.plans.every(plan => !plan.available));
   for (const [route, body] of [["licence/checkout", { billing: "monthly" }], ["holds", { plan: "starter", billing: "monthly" }]]) {
     const refused = await call(other, "POST", route, body, 409);
     assert.equal(refused.reason, "sales_paused");
@@ -274,7 +283,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   service.pauseSales(false);
   assert.equal((await call(ask, "POST", "billing/portal")).url, "https://creem.io/my-orders/login/fixture");
   const current = (await ask("GET", "kuvo/setup")).json;
-  await until(() => JSON.parse(fs.readFileSync(path.join(b.home,"run","link.json"))).leadership?.[current.epoch], "new main knows the leadership certificate");
+  await until(() => readSetup(path.join(b.home,"run","link.json")).leadership?.[current.epoch], "new main knows the leadership certificate");
   const moved = await ask("POST", "kuvo/setup/handover", { primary: bKey, epoch: current.epoch }, { "x-kuvo-from": "mac" }, 30000);
   assert.equal(moved.status, 202, moved.text);
   for (const client of [ask, other]) await until(async () => (await client("GET", "kuvo/setup")).json?.primary?.key === bKey, "main changed");
@@ -460,7 +469,7 @@ describe("account holder recovery", () => {
 
 describe("private feedback through the local app", () => {
   useService({ MAILER: "resend", RESEND_API_KEY: "test", FEEDBACK_TO: "feedback@example.test" }, false, false);
-  test("a draft survives restart and only selected details reach the inbox", async t => {
+  test("a draft survives restarts and updates, and goes with the version that runs as it's sent", async t => {
     const { computer } = await bench(t);
     const a = await computer("Feedback", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: serviceBase() }));
     const first = a.start();
@@ -474,7 +483,8 @@ describe("private feedback through the local app", () => {
     assert.equal((await request({ send: true, draft: { message: "too short" } })).state, "invalid");
     assert.equal((await request({ send: false, draft })).state, "saved");
     await first.stop();
-    ask = a.connect(await a.start().ready());
+    const second = a.start();
+    ask = a.connect(await second.ready());
     const saved = await request();
     assert.deepEqual(saved.draft, draft);
     assert.equal(mail.sent.length, 0);
@@ -485,15 +495,29 @@ describe("private feedback through the local app", () => {
     assert.equal(mail.sent[0].text, draft.message);
     assert.equal(mail.sent[0].replyTo, undefined);
     assert.deepEqual((await request()).draft, { message: "" });
-    const old = { ...draft, environment: { os: saved.os, version: "old" } };
-    assert.equal((await request({ send: true, draft: old })).state, "detailsChanged");
-    assert.deepEqual((await request()).draft, draft);
-    assert.equal(mail.sent.length, 1);
+    // The version that runs as it's sent goes along, not the one it was written with.
     const environment = { os: saved.os, version: saved.version };
+    const old = { ...draft, environment: { os: saved.os, version: "0.7.9" } };
+    assert.equal((await request({ send: false, draft: old })).state, "saved");
+    assert.deepEqual((await request()).draft, { ...draft, environment });
+    assert.equal(mail.sent.length, 1);
+    assert.equal((await request({ send: true, draft: old })).state, "sent");
+    assert.equal(mail.sent[1].text, `${draft.message}\n\nKuvo ${saved.version} · ${saved.os}`);
+    // A draft an earlier Kuvo kept, tried once without a clear answer: the same message once more.
+    await second.stop();
+    const file = path.join(a.home, "run/feedback/local.json"), kept = { ...draft, message: "Kept by an earlier Kuvo" };
+    const key = "5".repeat(32), local = { ...JSON.parse(fs.readFileSync(file)), key };
+    fs.writeFileSync(file, JSON.stringify({ ...local, draft: { ...kept, environment: old.environment } }));
+    ask = a.connect(await a.start().ready());
+    assert.equal((await request()).draft.message, kept.message);
+    assert.equal((await request({ send: false, draft: { ...kept, environment } })).state, "saved");
+    assert.equal(JSON.parse(fs.readFileSync(file)).key, key);
+    assert.equal((await request({ send: true, draft: { ...kept, environment } })).state, "sent");
+    assert.equal(mail.sent.length, 3);
     const replyEmail = "sam@example.test";
     assert.equal((await request({ send: true, draft: { ...draft, replyEmail, environment } })).state, "sent");
-    assert.equal(mail.sent.length, 2);
-    assert.equal(mail.sent[1].replyTo, replyEmail);
-    assert.ok(mail.sent[1].text.includes(saved.version) && mail.sent[1].text.includes(saved.os));
+    assert.equal(mail.sent.length, 4);
+    assert.equal(mail.sent[3].replyTo, replyEmail);
+    assert.ok(mail.sent[3].text.includes(saved.version) && mail.sent[3].text.includes(saved.os));
   });
 });

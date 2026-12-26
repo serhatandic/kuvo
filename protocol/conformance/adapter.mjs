@@ -69,12 +69,17 @@ export function privateHome(home) {
 
 export function holderAddress(folder, id) {
   if (process.platform !== "win32") return path.join(folder, id + ".sock");
-  const homeKey = Buffer.from(fs.readFileSync(path.join(folder, "../../socket.key"), "utf8").trim(), "hex");
+  return pipeAddress(path.join(folder, "../../.."), `holder:${id}`);
+}
+
+/** The pipe a computer (its home) has for `channel` on Windows. */
+export function pipeAddress(home, channel) {
+  const homeKey = Buffer.from(fs.readFileSync(path.join(home, "run/socket.key"), "utf8").trim(), "hex");
   const whoami = path.join(process.env.SystemRoot, "System32", "whoami.exe");
   const user = execFileSync(whoami, ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" });
   const sid = user.match(/"((?:S-1-)(?:\d+-)*\d+)"/)[1];
   return "\\\\.\\pipe\\kuvo-" + createHmac("sha256", homeKey)
-    .update(`kuvo-local-ipc-v1\0${sid}\0holder:${id}`).digest("hex");
+    .update(`kuvo-local-ipc-v1\0${sid}\0${channel}`).digest("hex");
 }
 
 export function write(file, data, options) {
@@ -160,6 +165,8 @@ export function isolatedEnv(root) {
     ...(process.platform === "win32" ? { APPDATA: appdata, LOCALAPPDATA: localappdata } : {}),
     GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
     KUVO_TEST_NO_POWER_ASSERTIONS: "1", KUVO_TEST_VAULT_STORE: "1",
+    // (The Marketplace lists made up here are signed with a key of their own: marketplace-fixture.mjs.)
+    KUVO_TEST_MARKETPLACE_KEY: "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",
     // (Storage names what's worth clearing: here, a few bytes are.)
     KUVO_TEST_WORTH_A_ROW: "1",
     // The resident's inbox tests use its real 45-second window with a virtual clock.

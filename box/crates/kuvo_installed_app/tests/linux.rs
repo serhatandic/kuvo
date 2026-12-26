@@ -8,7 +8,7 @@ use std::{
     os::unix::fs::PermissionsExt as _,
     path::{Path, PathBuf},
     process::Command as Run,
-    sync::atomic::AtomicBool,
+    sync::{Mutex, MutexGuard, atomic::AtomicBool},
 };
 
 use kuvo_installed_app::{
@@ -19,18 +19,24 @@ use kuvo_installed_app::{
 /// No one stops it.
 static GO_ON: AtomicBool = AtomicBool::new(false);
 
+/// One test at a time: a program one test starts has open, until it runs, whatever another is writing
+/// then, and Linux runs no file that's open for writing.
+static TURN: Mutex<()> = Mutex::new(());
+
 struct Account {
+    _turn: MutexGuard<'static, ()>,
     _root: tempfile::TempDir,
     home: PathBuf,
 }
 
 impl Account {
     fn new() -> Self {
+        let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let root = tempfile::tempdir().unwrap();
         // (A name a menu entry has to quote.)
         let home = root.path().canonicalize().unwrap().join("sam li");
         fs::create_dir(&home).unwrap();
-        Self { _root: root, home }
+        Self { _turn: turn, _root: root, home }
     }
 
     fn app(&self) -> App {
@@ -207,6 +213,8 @@ fn an_install_that_was_cut_short_is_finished_by_the_next_one() {
     assert_eq!(account.versions(), ["v_0.8.1"]);
     assert!(!app.folder().join("current.new").exists());
 
+    // (Its turn, which each account below takes.)
+    drop(account);
     // The first install, at each step of making its folder.
     for left in [&[][..], &[".kuvo-desktop-install.new"], &[".kuvo-desktop-install"], &[".kuvo-desktop-install", "versions/v_0.8.0.new/kuvo"]] {
         let fresh = Account::new();

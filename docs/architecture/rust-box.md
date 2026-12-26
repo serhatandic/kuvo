@@ -317,6 +317,9 @@ and idle I/O where allowed on Linux, below-normal jobs on Windows. The resident,
 user-opened terminals stay ordinary. New background work waits for critical memory pressure to clear. No
 live promotion (undoing nice needs privilege and gives new children the wrong class). Processes start
 through `kuvo_os::process::Spawn`: the caller knows foreground from background, the seam sets priority.
+Kuvo started or restarted from an agent's shell doesn't stay low: `kuvo-start keep` raises itself as root,
+else has the updater (Linux) or launchd (Mac) start the keeper; the resident and the native keeper raise
+themselves where the system lets them, on Windows also from Task Scheduler's below-normal class.
 Codex's Keychain and sign-in helpers are direct platform commands outside it.
 
 **Side-by-side agent updates.** Updating a coding agent stages the new version beside a running older one

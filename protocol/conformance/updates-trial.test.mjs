@@ -13,8 +13,9 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { boxBinary, boxCommand, launch, queueReady, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { headers, keptListener, stopPids, twoReleases } from "./claude.mjs";
+import { freePort, headers, keptListener, stopPids, twoReleases } from "./claude.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
+import { toolDoor } from "./tool-door.mjs";
 import { setWakes, wakesOf } from "./wakes.mjs";
 
 const session = "ses_trial", clock = "ses_alarm", composer = "ses_composer";
@@ -325,7 +326,9 @@ test("an SSH change still reading its input when the trial starts cannot write",
   assert.ok(!fs.existsSync(path.join(home, "box/keys/KUVO_KEY_EXAMPLE")));
 });
 
-for (const matches of [true, false]) test(matches
+for (const matches of [true, false, "committed"]) test(matches === "committed"
+  ? "Helper inspection follows the committed key before its selection file is repaired"
+  : matches
   ? "a delayed Helper can confirm locally without changing its identity"
   : "an unrelated Helper identity cannot pass the local probe", { timeout: 30000 }, async t => {
   const { computer, relay } = await bench(t);
@@ -333,6 +336,18 @@ for (const matches of [true, false]) test(matches
   const { home, env } = here;
   seedPeerSetup(home, relay.url);
   const { old, next } = twoReleases(boxBinary(), home, env, relay, null);
+  const file = path.join(home, "run/link.json");
+  let committed, stale;
+  if (matches === "committed") {
+    const run = here.start();
+    const opened = await here.connect(await run.ready())("GET", "kuvo/setup");
+    assert.equal(opened.status, 200, opened.text);
+    await run.stop();
+    committed = readJSON(file);
+    assert.ok(committed.keyNow && committed.formatVersion === 2);
+    stale = JSON.stringify({ ...committed, keyNow: Buffer.alloc(32, 8).toString("base64url") });
+    write(file, stale);
+  }
   const password = "helper-fixture";
   const requests = [];
   let release;
@@ -350,7 +365,8 @@ for (const matches of [true, false]) test(matches
     if (req.url === "/keys/names") return send({ names: [] });
     const bytesOf = n => Buffer.alloc(32, n).toString("base64url");
     await hold;
-    const n = matches ? 1 : 7;
+    const selected = !committed || (input.keyNow ?? readJSON(file).keyNow) === committed.keyNow;
+    const n = matches && selected ? 1 : 7;
     send({ key: bytesOf(n), sign: bytesOf(n), secret: bytesOf(n + 50) });
   });
   host.listen(0, "127.0.0.1");
@@ -368,6 +384,7 @@ for (const matches of [true, false]) test(matches
   if (matches) {
     await health(here, trial);
     assert.deepEqual(requests, ["/link/inspect"]);
+    if (committed) assert.equal(fs.readFileSync(file, "utf8"), stale);
     fs.unlinkSync(path.join(home, "run/previous"));
     assert.equal((await request(record, "GET", "kuvo/info", undefined, headers)).status, 200);
     // Other services can now use the Helper. Reuse the identity it inspected.
@@ -379,19 +396,28 @@ for (const matches of [true, false]) test(matches
   }
 });
 
-for (const rollback of [false, true]) test("a held forwarder keeps its tool connection through " +
-  (rollback ? "rollback" : "confirmation"), { timeout: 120000 }, async t => {
+// Through the tools' own socket, and by the address an agent was given before there was one.
+for (const door of ["socket", "address"]) for (const rollback of [false, true]) test("a held forwarder keeps its tool connection through " +
+  (rollback ? "rollback" : "confirmation") + (door === "address" ? ", at the address of an earlier release" : ""), {
+  timeout: 120000,
+}, async t => {
   const { computer, relay } = await bench(t);
   const here = await computer("Forwarder");
   const { home, env } = here;
   const { old, next } = twoReleases(boxBinary(), home, env, relay, null);
+  // (What the earlier release left: the port and key it told, and its OpenCode's server at work.)
+  const port = door === "address" && await freePort();
+  if (port) {
+    write(path.join(home, "run/agents/relay.json"), JSON.stringify({ port, keys: { "@engine": "earlier-key" } }));
+    write(path.join(home, "run/agents/opencode/server.json"), JSON.stringify({ pid: 999999999, port: 1, password: "p", version: "earlier", startIdentity: "earlier" }));
+  }
   const first = here.start();
   assert.equal((await request(await first.ready(), "GET", "kuvo/info", undefined, headers)).status, 200);
-  const tools = readJSON(path.join(home, "run/agents/relay.json"));
-  assert.ok(tools.keys["@engine"]);
-  const client = launch(boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN || boxBinary().file).file, ["mcp"], {
-    ...env, KUVO_HOME: home, KUVO_TOOL_RELAY: `http://127.0.0.1:${tools.port}/mcp`,
-    KUVO_TOOL_RELAY_KEY: `Bearer ${tools.keys["@engine"]}`, KUVO_TOOL_TIMEOUT: "960000",
+  assert.equal(readJSON(path.join(home, "run/agents/relay.json")).port, port || undefined, "nobody new is told of a port");
+  const told = port ? { KUVO_TOOL_RELAY: `http://127.0.0.1:${port}/mcp`, KUVO_TOOL_RELAY_KEY: "Bearer earlier-key" } : toolDoor(home, "@engine");
+  const program = door === "address" && process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN || boxBinary().file;
+  const client = launch(boxBinary(program).file, ["mcp"], {
+    ...env, KUVO_HOME: home, ...told, KUVO_TOOL_TIMEOUT: "960000",
   }, home, "pipe");
   t.after(() => client.stop());
   const lines = createInterface({ input: client.child.stdout })[Symbol.asyncIterator]();
@@ -415,8 +441,8 @@ for (const rollback of [false, true]) test("a held forwarder keeps its tool conn
   const trial = here.start(boxBinary(path.join(home, next, process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box")));
   await health(here, trial);
   // A refused connection starts the released forwarder's 80 second retry
-  // timer. The old address must already accept connections with no dispatch.
-  const socket = createConnection(tools.port, "127.0.0.1");
+  // timer. The old place must already accept connections with no dispatch.
+  const socket = port ? createConnection(port, "127.0.0.1") : createConnection(told.KUVO_TOOL_SOCKET);
   try { await once(socket, "connect"); } finally { socket.destroy(); }
   let answered = false;
   const call = ask(2, "tools/call", { name: "find_tools", arguments: { query: "schedule_wake_up" } })

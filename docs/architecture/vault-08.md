@@ -107,6 +107,12 @@ computer. The app does so whether or not the other box says `local`, so older bo
 aren't asked either; an older app reading a newer box gets the refusal. A value Show read is never sent
 back with Save (it goes as unchanged).
 
+### This computer's own records
+
+The items this computer has and who may use them are rows in `box/vault/vault.db`, signed with the Vault's
+key ([stored formats](stored-formats.md#the-vaults-records)); the values stay in the Keychain or in
+`box/vault/values/`. A change writes its rows and its value, never the lists.
+
 ### The setup's list
 
 The list of a setup's items, with who may use each, isn't in the setup document: every computer has it in
@@ -177,6 +183,19 @@ goes from the open sheet, a read still under way is dropped, and a sheet that on
 permission or copy state itself. The box names the reason an action is unavailable when the item lives
 elsewhere.
 
+- Who may use an item is picked from every bot of the setup, on any computer: this one's and what the
+  others last told it of theirs (`elsewhere` in `kuvo/bots`; nothing more is asked or sent). A bot's row
+  says its computer where that isn't this one, or another bot has its name; in a list, every row does
+  once they're on several computers. A permission is the bot's id:
+  it holds while its computer is away and after a move, and one of a bot no computer lists can only be
+  taken away. An item kept only here isn't offered to another computer's bots. A computer that hasn't
+  said its bots yet is named under the list. What a bot gets is still decided where it asks.
+- The page says each bot once (`bots`), however many items it lists. An item's form has a field for each
+  that may use it, and `rest`, what it offers the others; an add sheet's picks are `many.all`. The app
+  puts them together when a sheet opens. `vault-any-bot.test.mjs` holds the bytes: twice the items is
+  never twice the bots.
+- Every permission is listed, also a deleted bot's on a computer alone: what can't be seen can't be taken
+  away. Who Can Use It and an import check for themselves that a bot is there and can reach the item.
 - One A–Z list of every kind. A bot's `vault_ask` may name the `kind` and `name` it wants; its Give… is
   that kind's add sheet with the name filled in and only that bot chosen. Give… on a conversation's ask,
   or for a bot the page doesn't list, gives it once to the one that asked and chooses nobody more.

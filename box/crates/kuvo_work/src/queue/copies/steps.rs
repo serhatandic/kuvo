@@ -5,6 +5,11 @@
 //!
 //! The main saves each with the change it's of (`saved`), and so does a computer that takes it in:
 //! whichever is the main later knows what another one lacks (`Tables::steps_since`).
+//!
+//! A change of an item with an offline client's history says all of what the item says now: its
+//! newest version there. That isn't saved again with each change (`Diff::kept`): it has instead what
+//! the version before it said differently, and is put together from the item as it is now, the last
+//! change first (`told`).
 
 use super::files::Row;
 use crate::queue::items::offline::next_versions;
@@ -33,10 +38,13 @@ pub struct Diff {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Part>,
     pub check: String,
-    // The saved patch stays readable on beta 104. This optional index says
+    // A computer on beta 104 is sent the whole patch. This optional index says
     // which parts newer readers can reproduce from the changed fields.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) derive: BTreeMap<usize, Derived>,
+    /// What the newest versions of the items it changed were before it. Only kept here, never sent.
+    #[serde(skip)]
+    pub was: BTreeMap<String, Before>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -116,6 +124,118 @@ pub(super) fn expand(was: &Value, change: &Value) -> Option<Value> {
         super::reconcile::record(was, &mut now, change[2][1].as_str()?, change[2][0].as_i64()?);
     }
     Some(now)
+}
+
+/// An item's newest version (`offlineEdits`) before a change, by the one after it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Before {
+    /// Which it was and which it became, by their revisions. Null: it had none.
+    from: Value,
+    to: Value,
+    /// Each field it says differently: what it was, or nothing where it wasn't there.
+    /// (Of an item that's gone, only where a change kept before this one needs them: `forget`.)
+    fields: BTreeMap<String, Vec<Value>>,
+    /// Whether the change says the version it became.
+    said: bool,
+}
+
+fn newest(item: &Value) -> Option<&Value> {
+    item["offlineEdits"]["versions"].as_array()?.last().filter(|version| version["fields"].is_object())
+}
+
+/// The last version a change of an item (`patch`) says.
+fn said(change: &mut Value) -> Option<&mut Value> {
+    fn whole(patch: &mut Value) -> &mut Value {
+        if patch[0] == "=" { &mut patch[1] } else { patch }
+    }
+    let versions = whole(whole(change).get_mut("offlineEdits")?).get_mut("versions")?;
+    let versions = if versions[0] == "+" { versions.get_mut(4)? } else { whole(versions) };
+    versions.as_array_mut()?.last_mut().filter(|version| version["fields"].is_object())
+}
+
+impl Before {
+    fn of(was: Option<&Value>, now: Option<&Value>, change: &mut Value) -> Option<Self> {
+        let (was, now) = (was.and_then(newest), now.and_then(newest));
+        if was == now { return None; }
+        let fields = |version: Option<&Value>| version.and_then(|version| version["fields"].as_object().cloned()).unwrap_or_default();
+        let revision = |version: Option<&Value>| version.map(|version| version["revision"].clone()).unwrap_or_default();
+        let (before, after) = (fields(was), fields(now));
+        let changed = before.iter().filter(|(name, value)| after.get(*name) != Some(*value)).map(|(name, value)| (name.clone(), vec![value.clone()]));
+        let new = after.keys().filter(|name| !before.contains_key(*name)).map(|name| (name.clone(), Vec::new()));
+        Some(Self {
+            from: revision(was), to: revision(now),
+            // (Nothing is to be put together from before its first.)
+            fields: if was.is_some() { changed.chain(new).collect() } else { BTreeMap::new() },
+            said: now.is_some() && said(change).as_deref() == now,
+        })
+    }
+}
+
+impl Diff {
+    /// The items that are gone with it, with what they said.
+    pub fn gone(&self) -> impl Iterator<Item = &str> {
+        self.was.iter().filter(|(_, was)| was.to.is_null() && !was.fields.is_empty()).map(|(id, _)| id.as_str())
+    }
+
+    /// Lets go of what an item that's gone said.
+    pub fn forget(&mut self, id: &str) {
+        if let Some(was) = self.was.get_mut(id) { was.fields.clear(); }
+    }
+
+    /// As it's saved.
+    pub fn kept(&self) -> Result<Value, Error> {
+        let mut kept = serde_json::to_value(self).map_err(io::Error::other)?;
+        if self.was.is_empty() { return Ok(kept); }
+        for part in kept["items"].as_array_mut().into_iter().flatten() {
+            if part[0].as_str().and_then(|id| self.was.get(id)).is_some_and(|was| was.said)
+                && let Some(version) = said(&mut part[1])
+            {
+                version["fields"] = json!({});
+            }
+        }
+        kept["was"] = serde_json::to_value(&self.was).map_err(io::Error::other)?;
+        Ok(kept)
+    }
+}
+
+/// The most that changes say once they're put together, in characters: as much as is kept of them.
+const MOST: usize = 4_000_000;
+
+/// Changes as they were made, from how they're saved: `now` has the items as they are after the last
+/// of them. None: they lead somewhere else, or are too much.
+pub fn told(mut steps: Vec<Value>, now: &[&Items]) -> Result<Option<Vec<Value>>, Error> {
+    let mut versions = HashMap::<String, (Value, Fields)>::new();
+    let mut length = 0;
+    for step in steps.iter_mut().rev() {
+        let Some(was) = step.as_object_mut().and_then(|step| step.shift_remove("was")) else { continue };
+        let was: BTreeMap<String, Before> = serde_json::from_value(was).map_err(io::Error::other)?;
+        for (id, was) in was {
+            let version = versions.remove(&id).or_else(|| now.iter().find_map(|items| {
+                let item = items.iter().find(|item| item.id == id)?;
+                let version = item.saved.get("offlineEdits")?["versions"].as_array()?.last()?;
+                (version["revision"] == was.to).then(|| Some((was.to.clone(), version["fields"].as_object()?.clone())))?
+            }));
+            let (revision, mut fields) = version.unwrap_or_default();
+            if revision != was.to { return Ok(None); }
+            if was.said {
+                let part = step["items"].as_array_mut().into_iter().flatten().find(|part| part[0] == *id);
+                let Some(version) = part.and_then(|part| said(&mut part[1])) else { return Ok(None) };
+                version["fields"] = fields.clone().into();
+                length += version.to_string().chars().count();
+                if length > MOST { return Ok(None); }
+            }
+            for (name, mut value) in was.fields {
+                match value.pop() {
+                    Some(value) => _ = fields.insert(name, value),
+                    None => _ = fields.shift_remove(&name),
+                }
+            }
+            // (Before it had a version it said nothing: one that went may have come back with other texts.)
+            if was.from.is_null() { fields.clear(); }
+            versions.insert(id, (was.from, fields));
+        }
+    }
+    Ok(Some(steps))
 }
 
 /// What changed in an item: its ID; the patch of its fields, or null where it's gone; and the IDs of
@@ -210,24 +330,22 @@ pub fn between(was: &Items, now: &Items, made: &BTreeMap<String, Vec<String>>, b
     let (was, now) = (changed(was, now), changed(now, was));
     let ids: BTreeSet<&String> = was.keys().chain(now.keys()).chain(made.keys()).collect();
     let next = (from.0, from.1 + 1);
-    let mut parts = Vec::new();
-    let mut derive = BTreeMap::new();
+    let (mut parts, mut before_it, mut derive) = (Vec::new(), BTreeMap::new(), BTreeMap::new());
     for id in ids {
         let made = made.get(id).cloned().unwrap_or_default();
         let item = now.get(id);
-        let patch = match (was.get(id), item) {
+        let of = |item: Option<&Arc<Item>>| item.map(|item| document(&item.owner, &item.saved));
+        let (was, now) = (of(was.get(id)), of(item));
+        let mut patch = match (&was, &now) {
             (Some(was), Some(now)) => {
-                let was = document(&was.owner, &was.saved);
-                let now = document(&now.owner, &now.saved);
-                if let Some(how) = Derived::of(&was, &now) {
-                    derive.insert(parts.len(), how);
-                }
-                patch::between(&was, &now)
+                if let Some(how) = Derived::of(was, now) { derive.insert(parts.len(), how); }
+                patch::between(was, now)
             }
-            (None, Some(now)) => Some(patch::whole(&document(&now.owner, &now.saved))),
+            (None, Some(now)) => Some(patch::whole(now)),
             (Some(_), None) => Some(Value::Null),
             (None, None) => None,
         };
+        if let Some(before) = patch.as_mut().and_then(|patch| Before::of(was.as_ref(), now.as_ref(), patch)) { before_it.insert(id.clone(), before); }
         if patch.is_none() && made.is_empty() {
             continue;
         }
@@ -239,7 +357,7 @@ pub fn between(was: &Items, now: &Items, made: &BTreeMap<String, Vec<String>>, b
         return None;
     }
     let check = next_check(before, at, parts.iter().map(|(part, digest)| (part, *digest)));
-    Some(Diff { at: (at != next).then_some(at), items: parts.into_iter().map(|(part, _)| part).collect(), check, derive })
+    Some(Diff { at: (at != next).then_some(at), items: parts.into_iter().map(|(part, _)| part).collect(), check, derive, was: before_it })
 }
 
 /// A queue being brought on by the main's changes, all of them or none.
@@ -248,6 +366,8 @@ pub struct Applying {
     changed: BTreeMap<String, Option<Row>>,
     pub at: Position,
     pub check: String,
+    /// Of the last change it took in (`Diff::was`).
+    pub was: BTreeMap<String, Before>,
 }
 
 /// What the changes leave of the items they changed.
@@ -260,7 +380,7 @@ pub struct Applied {
 
 impl Applying {
     pub fn new(items: &Items, at: Position, check: String) -> Self {
-        Self { items: items.clone(), changed: BTreeMap::new(), at, check }
+        Self { items: items.clone(), changed: BTreeMap::new(), at, check, was: BTreeMap::new() }
     }
 
     /// Takes in a change. False: it's not one of this queue as it is here.
@@ -273,13 +393,16 @@ impl Applying {
         // (Each item once, in order, as the main says them: what a change makes is never more than what
         // was here and the change together.)
         if !diff.items.is_sorted_by(|one, next| one.id < next.id) { return false; }
+        self.was.clear();
         let mut digests = Vec::new();
         for (n, part) in diff.items.iter_mut().enumerate() {
             let was = match self.changed.get(&part.id) {
                 Some(changed) => changed.as_ref().map(|row| row.item.clone()),
                 None => self.items.iter().find(|item| item.id == part.id).map(|item| document(&item.owner, &item.saved)),
             };
+            let mut before = |now: Option<&Value>, patch: &Value| if let Some(before) = Before::of(was.as_ref(), now, &mut patch.clone()) { self.was.insert(part.id.clone(), before); };
             if part.patch.is_null() {
+                before(None, &part.patch);
                 self.changed.insert(part.id.clone(), None);
                 digests.push(None);
                 continue;
@@ -292,7 +415,7 @@ impl Applying {
                 let Some(was) = was.as_ref() else { return false };
                 let Some(item) = expand(was, &part.patch) else { return false };
                 // Keep the ordinary patch so this member can take over and
-                // answer a beta 104 computer, even after a downgrade.
+                // answer a beta 104 computer.
                 let Some(full) = patch::between(was, &item) else { return false };
                 part.patch = full;
                 if let Some(how) = Derived::of(was, &item) { diff.derive.insert(n, how); }
@@ -303,6 +426,7 @@ impl Applying {
             };
             let Some(owner) = item["owner"].as_str().map(str::to_owned) else { return false };
             digests.push(Some(kuvo_wire::json::digest(&item)));
+            before(Some(&item), &part.patch);
             self.changed.insert(part.id.clone(), Some(Row::new(owner, item)));
         }
         if next_check(&self.check, at, diff.items.iter().zip(digests)) != diff.check {
@@ -352,7 +476,7 @@ mod tests {
         let before = check_of(&was, (3, 7));
         let diff = between(&was, &now, made, &before, (3, 7), (3, 8)).unwrap();
         let sent: Diff = serde_json::from_str(&serde_json::to_string(&diff).unwrap()).unwrap();
-        assert_eq!(sent, diff);
+        assert_eq!(sent, Diff { was: BTreeMap::new(), ..diff.clone() });
         let mut copy = Applying::new(&was, (3, 7), before.clone());
         assert!(copy.take(&sent));
         assert_eq!((copy.at, copy.check.as_str()), ((3, 8), diff.check.as_str()));
@@ -415,6 +539,7 @@ mod tests {
         let mut copy = Applying::new(&was, (3, 7), check_of(&was, (3, 7)));
         let mut received: Diff = serde_json::from_str(&wire).unwrap();
         assert!(copy.take_and_keep(&mut received));
+        received.was = std::mem::take(&mut copy.was);
         assert_eq!(received, diff, "a new main can serve the same change");
         let old = for_peer(vec![json!(received)], false);
         assert!(old[0].get("derive").is_none());
@@ -491,9 +616,74 @@ mod tests {
         }
         let check = |many: usize| next_check(&before, (3, 8), parts.iter().zip(digests.iter().copied()).take(many));
         for (many, taken) in [(1, true), (2, false)] {
-            let diff = Diff { at: None, items: parts[..many].to_vec(), check: check(many), ..Default::default() };
+            let diff = Diff { items: parts[..many].to_vec(), check: check(many), ..Diff::default() };
             assert_eq!(Applying::new(&queue, (3, 7), before.clone()).take(&diff), taken);
         }
+    }
+
+    /// What an item says now goes with each change of one with an offline client's history, and is saved
+    /// with none: a change is read as it was sent, here and where it was taken in.
+    #[test]
+    fn a_change_is_saved_without_what_the_item_says_and_read_with_it() {
+        let versioned = |n: usize| {
+            let mut now = item("a", 60);
+            let mut fields = json!({"title":format!("Title {n}"),"body":now["body"]});
+            for note in 0..60 { fields[format!("note:{note}")] = format!("A note of some words, {note}.").into(); }
+            if n > 3 { fields.as_object_mut().unwrap().shift_remove("note:7"); }
+            if n > 5 { fields["note:60"] = "One more.".into(); }
+            now["title"] = fields["title"].clone();
+            json!([now, {"revision":format!("r{n}"),"fields":fields,"deleted":false}])
+        };
+        // The oldest versions go, and what isn't an offline client's comes in between.
+        let mut states: Vec<Vec<Value>> = vec![vec![item("a", 60), item("b", 1)]];
+        let mut versions = Vec::new();
+        for n in 0..12 {
+            let mut row = versioned(n);
+            versions.push(row[1].take());
+            if versions.len() > 4 { versions.remove(0); }
+            row[0]["offlineEdits"] = json!({"versions":versions,"choices":[],"receipts":[],"additions":{}});
+            states.push(vec![row[0].clone(), item("b", 1)]);
+            row[0]["due"] = n.into();
+            states.push(vec![row[0].take(), item("b", 1)]);
+        }
+        let last = states.last().unwrap()[0].clone();
+        // It goes, and comes back with a note it didn't have.
+        let mut back = last.clone();
+        let newest = back["offlineEdits"]["versions"].as_array_mut().unwrap().last_mut().unwrap();
+        newest["fields"]["note:back"] = "Only since it's back.".into();
+        states.extend([vec![item("b", 1)], vec![back.clone(), item("b", 1)]]);
+        states.push(vec![back]);
+
+        let (mut at, mut check) = ((3, 7), check_of(&items(&states[0]), (3, 7)));
+        let mut copy = Applying::new(&items(&states[0]), at, check.clone());
+        let (mut sent, mut kept) = (Vec::new(), Vec::new());
+        for pair in states.windows(2) {
+            let next = (at.0, at.1 + 1);
+            let diff = between(&items(&pair[0]), &items(&pair[1]), &BTreeMap::new(), &check, at, next).unwrap();
+            assert!(copy.take(&diff));
+            assert_eq!(copy.was, diff.was);
+            sent.push(serde_json::to_value(&diff).unwrap());
+            kept.push(serde_json::to_value(diff.kept().unwrap()).unwrap());
+            (at, check) = (next, diff.check);
+        }
+        let now = items(states.last().unwrap());
+        for from in 0..=sent.len() {
+            assert_eq!(told(kept[from..].to_vec(), &[&now]).unwrap().unwrap(), sent[from..], "{from}");
+        }
+        // One that's gone is kept without what it said, where the changes before it don't need that.
+        let id = last["id"].as_str().unwrap();
+        let gone = kept.iter().position(|step| step["items"] == json!([[id, null]])).unwrap();
+        let needing = kept[..gone].iter().rposition(|step| step["was"][id]["said"] == true).unwrap();
+        assert_ne!(kept[gone]["was"][id]["fields"], json!({}));
+        kept[gone]["was"][id]["fields"] = json!({});
+        for from in needing + 1..=sent.len() {
+            assert_eq!(told(kept[from..].to_vec(), &[&now]).unwrap().unwrap(), sent[from..], "{from}");
+        }
+        let (long, short) = (sent[10].to_string().len(), kept[10].to_string().len());
+        assert!(short < 700 && long > 5 * short, "{long} sent, {short} saved");
+        // It's of another list than the one that's here: nothing is made up.
+        assert_eq!(told(kept[..9].to_vec(), &[&now]).unwrap(), None);
+        assert_eq!(told(kept.clone(), &[&items(&[])]).unwrap(), None);
     }
 
     /// A number is the same however it's written, and is never a hair off after its way there.

@@ -258,6 +258,19 @@ fn the_page_has_no_header_or_tabs_and_the_title_names_the_label_once(cx: &mut Te
     click(cx, "filter-chip-label-remove");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Work Queue"));
     assert!(shown(cx, "queue-chip-todo-on"), "the status picked stays");
+    // An item's page leads up to the label's list it was opened from, said once, and that to the
+    // whole queue.
+    by_label(cx, "Design");
+    click(cx, "item-wqi_233");
+    assert!(shown(cx, "item-bar") && !shown(cx, "item-back"));
+    let up = |cx: &mut VisualTestContext| workspace.read_with(cx, |workspace, cx| workspace.up(cx).map(|up| up.name.to_string()));
+    assert_eq!(up(cx).as_deref(), Some("Design"));
+    click(cx, "window-up");
+    assert_eq!((title(&workspace, cx).as_deref(), up(cx).as_deref()), (Some("Design"), Some("Work Queue")));
+    assert!(shown(cx, "filter-label") && shown(cx, "queue-chip-todo-on"), "narrowed as it was");
+    click(cx, "window-up");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Work Queue"));
+    assert!(!shown(cx, "item-bar") && !shown(cx, "window-up"));
 }
 
 /// Statuses are chips over the list that combine with the label you're in: picking one never
@@ -667,7 +680,7 @@ fn an_items_page_shows_what_the_box_says_of_it(cx: &mut TestAppContext) {
     assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), Area::Queue);
     assert!(shown(cx, "item-page") && shown(cx, "item-head"));
     // Its way back goes to the list it was opened from.
-    click(cx, "item-back");
+    click(cx, "window-up");
     assert_eq!(page.read_with(cx, |page, _| (page.shown().clone(), page.statuses().to_vec())), (Shown::List(Scope::All), vec!["in-progress".to_owned()]));
 
     // One with nothing written says so, and shows no empty sections.
@@ -700,7 +713,7 @@ fn an_item_on_a_computer_thats_away_says_so_and_offers_nothing(cx: &mut TestAppC
     assert!(stand_in.seen_at("PATCH", "kuvo/work-queue/items/wqi_242").is_empty());
 
     // One on a computer that answers is read there, whole, and changed there: nothing says where.
-    click(cx, "item-back");
+    click(cx, "window-up");
     click(cx, "item-wqi_236");
     assert!(!shown(cx, "item-elsewhere") && !shown(cx, "item-why") && shown(cx, "item-no-body") && shown(cx, "item-finish") && !shown(cx, "chip-status-fact"));
     // Who it's for is said, and isn't changed from here (`can.assign`): this box's view lists its own
@@ -715,7 +728,7 @@ fn an_item_on_a_computer_thats_away_says_so_and_offers_nothing(cx: &mut TestAppC
     // One on a computer that runs an older Kuvo, and one on a machine shared outside your
     // setup: read there, and neither takes a change from here. Each says why, as the box does.
     for (item, why) in [("wqi_228", "old-mini needs a newer version of Kuvo to change this from here. It updates by itself: try again once it has."), ("wqi_229", "shared-box needs a newer version of Kuvo to change this from here. It updates by itself: try again once it has.")] {
-        click(cx, "item-back");
+        click(cx, "window-up");
         assert!(shown(cx, &format!("item-{item}-why")) && !shown(cx, &format!("item-{item}-more")));
         click(cx, &format!("item-{item}-why-retry"));
         assert!(!shown(cx, "item-page"));
@@ -814,7 +827,7 @@ fn each_chip_on_an_items_page_changes_it_through_the_box(cx: &mut TestAppContext
     click(cx, "menu-item-Mark Canceled");
     assert_eq!(item_said(&stand_in, "wqi_234")["status"], "canceled");
     // Back in the queue it's under Canceled, listed once that chip is picked.
-    click(cx, "item-back");
+    click(cx, "window-up");
     assert!(!shown(cx, "item-wqi_234"));
     click(cx, "queue-chip-canceled");
     assert!(shown(cx, "item-wqi_234-status-canceled") && shown(cx, "item-wqi_234-priority-urgent") && shown(cx, "item-wqi_234-label-lbl_design"));
@@ -1029,7 +1042,7 @@ fn only_what_the_box_says_may_be_done_is_offered(cx: &mut TestAppContext) {
     keys(cx, "escape");
 
     // One GitHub closed: where it stands is GitHub's too. Only a delete is offered.
-    click(cx, "item-back");
+    click(cx, "window-up");
     click(cx, "queue-chip-done");
     click(cx, "item-wqi_250");
     assert_eq!(page.read_with(cx, |page, _| page.page_line("item-why")).as_deref(), Some("It's closed on GitHub: it's back where it stood once it's reopened there."));
@@ -1044,7 +1057,7 @@ fn only_what_the_box_says_may_be_done_is_offered(cx: &mut TestAppContext) {
     assert!(stand_in.seen_at("PATCH", "kuvo/work-queue/items/wqi_250").is_empty());
 
     // One on its way to another computer: only its delete, and why is said where that's said.
-    click(cx, "item-back");
+    click(cx, "window-up");
     click(cx, "queue-chip-open");
     click(cx, "item-wqi_241-more");
     assert!(shown(cx, "menu-item-Delete") && !shown(cx, "menu-item-Mark Done") && !shown(cx, "menu-item-Todo"));
@@ -1055,7 +1068,7 @@ fn only_what_the_box_says_may_be_done_is_offered(cx: &mut TestAppContext) {
     click(cx, "chip-status");
     assert_eq!(menu(&page, cx), None);
     // An item of your own has nothing to explain.
-    click(cx, "item-back");
+    click(cx, "window-up");
     click(cx, "item-wqi_234");
     assert!(!shown(cx, "item-why"));
 }
@@ -1384,7 +1397,7 @@ fn assigning_your_own_item_to_a_bot_moves_it_to_that_bots_queue(cx: &mut TestApp
     assert!(page.read_with(cx, |page, _| page.activity()).iter().any(|entry| matches!(entry, kuvo::queue::Entry::Happened { words, .. } if words == "You assigned it to Mira")));
 
     // Your own list is an owner the box names ("Your own"): one to filter by, as any other.
-    click(cx, "item-back");
+    click(cx, "window-up");
     click(cx, "queue-new");
     cx.simulate_input("Mine still");
     keys(cx, "cmd-enter");
@@ -1412,7 +1425,7 @@ fn a_label_is_made_from_the_menu_on_an_items_page(cx: &mut TestAppContext) {
     cx.simulate_input("infra");
     assert!(!shown(cx, "pick-make"), "one of that name is there already");
     keys(cx, "escape");
-    click(cx, "item-back");
+    click(cx, "window-up");
     assert!(shown(cx, "item-wqi_234-label-lbl_n1"));
 }
 
@@ -1432,7 +1445,7 @@ fn a_status_this_app_has_never_heard_of_is_listed_as_the_box_says(cx: &mut TestA
     click(cx, "pick-blocked");
     assert_eq!(bodies(&stand_in, "PATCH", "kuvo/work-queue/items/wqi_234"), vec![json!({ "status": "blocked" })]);
     assert_eq!(menu(&page, cx), None);
-    click(cx, "item-back");
+    click(cx, "window-up");
     assert!(shown(cx, "item-wqi_234-status-blocked"));
     // Its group holds both now, under the box's name for it, with the box's count; its chip too.
     assert!(shown(cx, "queue-chip-blocked-count-2") && top(cx, "item-wqi_227") > top(cx, "group-blocked") && top(cx, "item-wqi_234") < top(cx, "group-todo"));
@@ -1472,7 +1485,7 @@ fn which_statuses_close_an_item_and_a_labels_colours_are_the_boxs(cx: &mut TestA
     click(cx, "item-more");
     assert!(shown(cx, "menu-item-Mark Canceled") && !shown(cx, "menu-item-Mark Shelved"));
     keys(cx, "escape");
-    click(cx, "item-back");
+    click(cx, "window-up");
 
     // A label in the box's colours, teal among them.
     new_label(cx);
@@ -1522,7 +1535,7 @@ fn every_day_is_counted_from_the_boxs_today_never_this_computers(cx: &mut TestAp
     assert_eq!(sent(&stand_in), Some(json!({ "due": "2026-11-23" })));
     assert!(shown(cx, "chip-due:Nov 23"));
     // A new item's too.
-    click(cx, "item-back");
+    click(cx, "window-up");
     click(cx, "queue-new");
     click(cx, "chip-due");
     keys(cx, "2");
@@ -3543,7 +3556,7 @@ fn sub_items_are_added_and_counted_as_theyre_done(cx: &mut TestAppContext) {
     // It's done: counted as done.
     BoxClient::new(stand_in.clone()).change_work_item("wqi_243", &ItemChange { status: Some("done".into()), ..ItemChange::default() }).unwrap();
     click(cx, "sub-item-wqi_243");
-    click(cx, "item-back");
+    click(cx, "window-up");
     click(cx, "item-wqi_234");
     assert!(shown(cx, "sub-items-1-of-1"));
     // The sub-item names its parent among its related items.
@@ -3560,7 +3573,7 @@ fn the_description_has_its_place_while_its_still_being_read(cx: &mut TestAppCont
     assert!(shown(cx, "item-state") && shown(cx, "item-body") && !shown(cx, "item-body-loading"));
     // One whose computer answers but whose read didn't bring the rest (a busy computer): a quiet
     // placeholder where it goes, never nothing, and no card about where it is.
-    click(cx, "item-back");
+    click(cx, "window-up");
     stand_in.work_item_fixture("wqi_236", json!({ "partial": true, "body": "Build them every night." }), None);
     click(cx, "item-wqi_236");
     assert!(shown(cx, "item-body-loading") && shown(cx, "item-activity-loading") && !shown(cx, "item-no-body") && !shown(cx, "item-elsewhere"));
@@ -3588,7 +3601,7 @@ fn a_status_change_moves_its_lane_in_the_same_update_as_its_page(cx: &mut TestAp
         _ => None,
     });
     assert_eq!(listed.as_deref(), Some("in-review"));
-    click(cx, "item-back");
+    click(cx, "window-up");
     assert!(shown(cx, "item-wqi_234-status-in-review") && top(cx, "item-wqi_234") < top(cx, "group-in-progress"));
 }
 
@@ -3755,6 +3768,41 @@ fn scrolled_to_the_end_of_a_long_lane_the_rest_of_it_is_asked_for_a_page_at_a_ti
     let asked: Vec<String> = stand_in.seen_at("GET", "kuvo/work-queue").into_iter().map(|seen| seen.path).filter(|path| path.contains("more=")).collect();
     assert!(asked.iter().any(|path| path.ends_with("&more=done:200")) && asked.iter().any(|path| path.ends_with("&more=done:300")), "{asked:?}");
     assert!(!shown(cx, "queue-more-done"), "nothing more to ask for");
+
+    // An item looked at from down there, and another by its arrows: back, the list is where it was,
+    // with all it had read.
+    let list = bounds(cx, "queue-list").unwrap();
+    let within = |cx: &mut VisualTestContext| -> Vec<(String, Pixels)> {
+        (0..250).map(|ix| format!("item-wqi_d{ix}")).filter_map(|row| bounds(cx, &row).filter(|at| at.top() >= list.top() && at.bottom() <= list.bottom()).map(|at| (row, at.top()))).collect()
+    };
+    let before = within(cx);
+    assert!(before.len() > 4 && !before.iter().any(|(row, _)| row == "item-wqi_d0"), "far down: {before:?}");
+    click(cx, &before[2].0);
+    assert!(shown(cx, "item-page"));
+    click(cx, "item-previous");
+    click(cx, "window-up");
+    assert_eq!((listed(cx), within(cx)), (250, before));
+}
+
+/// In the tightest window an item's way up is a mark alone: hovered, it says which list it leads to.
+#[gpui::test]
+fn the_way_up_says_where_it_leads_also_as_a_mark(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.work_item_fixture("wqi_233", json!({ "title": "Keep what was typed when the sign-up email is taken, and say which field to change" }), None);
+    let (_, _, cx) = queue(cx, &stand_in);
+    by_label(cx, "Design");
+    click(cx, "item-wqi_233");
+    assert!(bounds(cx, "window-up").unwrap().size.width > px(40.), "by its name");
+    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SidebarWidth(440.), cx));
+    cx.simulate_resize(size(px(720.), px(900.)));
+    cx.run_until_parked();
+    let mark = bounds(cx, "window-up").expect("still there");
+    assert!(mark.size.width < px(40.), "as a mark: {mark:?}");
+    cx.simulate_mouse_move(mark.center(), None, Modifiers::default());
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(shown(cx, "tooltip-Go to Design"));
 }
 
 /// A row's marks say what they mean on hover, in the box's words: its priority, where it stands,

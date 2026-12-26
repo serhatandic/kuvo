@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Engine, api,
-    conversation::{Blocked, Moments},
+    conversation::{Blocked, Moments, Stopped},
     sessions::{Session, typed},
 };
 use kuvo_store::background::AtWork;
@@ -281,6 +281,11 @@ impl<'a> ListedRow<'a> {
     /// `archived`, `away`, `project`, `line`, `parent`, `thinking`, `blocked`, ...).
     pub fn fact(&self, name: &str) -> Option<&'a Value> {
         self.0.facts.extra.get(name)
+    }
+
+    /// Whether its last turn failed: it finished nothing, whatever still blocks it.
+    pub fn failed(&self) -> bool {
+        self.0.facts.stopped.is_some()
     }
 
     /// This ask is for the bot that started the session.
@@ -695,7 +700,7 @@ impl LocalSessions {
                     },
                     flush = flushes.recv() => {
                         // (Stopping: what's kept is the list as it is now.)
-                        checkpoint.flush_legacy(&engine.home).await;
+                        checkpoint.flush_stopping(&engine.home).await;
                         match flush {
                             Some(done) => { let _ = done.send(()); continue; }
                             None => break,
@@ -1000,28 +1005,29 @@ impl Checkpoint {
         self.keep(home, false).await;
     }
 
-    async fn flush_legacy(&mut self, home: &Path) {
-        // A planned release switch can go back to a reader of the old record.
+    async fn flush_stopping(&mut self, home: &Path) {
         self.keep(home, true).await;
     }
 
-    async fn keep(&mut self, home: &Path, legacy: bool) {
-        let stopping_without_changes = legacy && self.pending.is_none();
+    async fn keep(&mut self, home: &Path, stopping: bool) {
+        let unchanged = self.pending.is_none();
         let snapshot = self.pending.take().or_else(|| {
-            if legacy { self.kept.clone() } else { None }
+            if stopping { self.kept.clone() } else { None }
         });
         let Some(snapshot) = snapshot else { return };
-        let run = home.join("run");
+        let (home, run) = (home.to_owned(), home.join("run"));
         let writing = snapshot.clone();
         let old = self.kept.clone();
         let writer = self.writer.take();
-        // COMPAT(2027-03-11): The legacy reader gets the initial complete inventory, not another
-        // full write whenever a later inventory is temporarily pending.
-        // Goes when all supported peers, clients and rollback releases use the replacement.
-        let reset = legacy || (!self.baseline_complete && writing.pending.is_empty());
+        let first_complete = !self.baseline_complete && writing.pending.is_empty();
+        let stops_changed = self.stopped != writing.kept_stops();
         let result = tokio::task::spawn_blocking(move || {
             let mut writer = writer;
-            if stopping_without_changes && writer.as_ref().is_some_and(|w| w.legacy_is_current(&run)) {
+            // COMPAT(2027-03-11): The version an update on trial may go back to reads only the whole
+            // list: it gets the first complete one, and the last as Kuvo stops.
+            // Goes when no supported update comes from a version before 0.8.0-beta.103.
+            let for_older = kuvo_store::kuvo_updates::on_trial(&home);
+            if unchanged && writer.as_ref().is_some_and(|w| if for_older { w.legacy_is_current(&run) } else { w.has_base(&run) }) {
                 return (writer, true);
             }
             let result = (|| -> Result<(), kuvo_store::session_seed::Error> {
@@ -1029,22 +1035,38 @@ impl Checkpoint {
                 let mut metadata = writing.as_ref().clone();
                 metadata.sessions.clear();
                 let facts = serde_json::to_value(metadata)?;
-                let fresh = writer.is_none();
-                if fresh {
-                    writer = Some(kuvo_store::session_seed::Writer::open(&run)?);
-                }
+                let resumed = match writer {
+                    Some(_) => None,
+                    None => writer.insert(kuvo_store::session_seed::Writer::open(&run)?).resume(&run)?,
+                };
                 let writer = writer.as_mut().expect("opened the writer");
-                if reset || fresh || old.is_none() {
-                    writer.reset(&run, writing.as_ref(), &facts)?;
+                if !writer.has_base(&run) || for_older && (stopping || first_complete) {
+                    return writer.reset(&run, writing.as_ref(), &facts);
+                }
+                let mut rows = Vec::new();
+                if let Some(mut before) = resumed {
+                    for (id, row) in writing.sessions.iter() {
+                        let row = serde_json::to_value(row)?;
+                        if before.remove(id).as_ref() != Some(&row) {
+                            rows.push((id.clone(), Some(row.to_string())));
+                        }
+                    }
+                    rows.extend(before.into_keys().map(|id| (id, None)));
                 } else if let Some(old) = old {
-                    let mut rows = Vec::new();
                     let (changed, gone) = writing.sessions.rows.changed_since(&old.sessions.rows, Arc::ptr_eq);
                     for (id, row) in changed {
-                        rows.push((id.clone(), Some(serde_json::to_string(row)?)));
+                        let text = serde_json::to_string(row)?;
+                        // (One changed only in what isn't saved stays as it is.)
+                        if match old.sessions.get(id) {
+                            Some(old) => serde_json::to_string(old)? != text,
+                            None => true,
+                        } {
+                            rows.push((id.clone(), Some(text)));
+                        }
                     }
                     rows.extend(gone.into_iter().map(|id| (id.clone(), None)));
-                    writer.update(&facts, rows)?;
                 }
+                writer.update(&facts, rows, stops_changed)?;
                 Ok(())
             })();
             match result {
@@ -1077,35 +1099,88 @@ impl Checkpoint {
 mod checkpoint_tests {
     use super::*;
 
+    fn chat(title: &str) -> Arc<Listed> {
+        Arc::new(serde_json::from_value(json!({
+            "seq":1,"place":"bridge","facts":{"kind":"chat","directory":"/scratch","created":1,"updated":2,"title":title}
+        })).unwrap())
+    }
+
+    /// Kuvo starts, finds one conversation renamed, one new and one gone, and stops: the next start
+    /// has all of it, and the list was never saved whole again.
+    #[tokio::test(start_paused = true)]
+    async fn a_start_and_a_stop_save_the_rows_that_changed_and_not_the_list() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("run/lists/sessions.json");
+        let mut list = Snapshot::new();
+        list.sessions = (0..300).map(|n| (format!("ses_{n:04}"), chat(&format!("Conversation {n}")))).collect();
+        Checkpoint::new(&list).offer(home.path(), Arc::new(list.clone())).await;
+        let first = kuvo_store::files::file_stamp(&file).unwrap();
+        for round in 0..3 {
+            let mut list = load(home.path()).await.unwrap();
+            list.started = Some(format!("run {round}"));
+            let mut checkpoint = Checkpoint::new(&list);
+            // (What's there is looked up again: the first list isn't complete yet.)
+            list.pending = vec!["engine".into()];
+            checkpoint.offer(home.path(), Arc::new(list.clone())).await;
+            list.pending.clear();
+            list.seq += 1;
+            list.sessions.insert("ses_0007".into(), chat(&format!("Renamed {round}")));
+            list.sessions.insert(format!("ses_new{round}"), chat("New"));
+            list.sessions.remove(&format!("ses_010{round}"));
+            checkpoint.offer(home.path(), Arc::new(list.clone())).await;
+            checkpoint.flush(home.path()).await;
+            checkpoint.flush_stopping(home.path()).await;
+            drop(checkpoint);
+            assert_eq!(kuvo_store::files::file_stamp(&file).unwrap(), first, "start {round} saved the whole list");
+            assert_eq!(serde_json::to_value(load(home.path()).await.unwrap()).unwrap(), serde_json::to_value(&list).unwrap());
+            let rows: u32 = rusqlite::Connection::open(home.path().join("run/lists/sessions-v1.sqlite")).unwrap()
+                .query_row("SELECT count(*) FROM rows", [], |row| row.get(0)).unwrap();
+            assert_eq!(rows, 1 + 2 * (round + 1), "only what differs from the list");
+        }
+        // While an update is on trial, the version it may go back to finds the list as it is.
+        std::fs::create_dir_all(home.path().join("run/previous")).unwrap();
+        let mut list = load(home.path()).await.unwrap();
+        let mut checkpoint = Checkpoint::new(&list);
+        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
+        let whole = || serde_json::from_slice::<Snapshot>(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(whole().sessions["ses_0007"].facts.extra["title"], "Renamed 2");
+        list.sessions.insert("ses_0007".into(), chat("On trial"));
+        list.seq += 1;
+        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
+        checkpoint.flush_stopping(home.path()).await;
+        assert_eq!(whole().sessions["ses_0007"].facts.extra["title"], "On trial");
+    }
+
     #[tokio::test]
     async fn stopping_only_replaces_the_legacy_list_if_it_is_behind_or_missing() {
         let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(home.path().join("run/previous")).unwrap();
         let file = home.path().join("run/lists/sessions.json");
         let mut list = Snapshot::new();
         let mut checkpoint = Checkpoint::new(&list);
         checkpoint.offer(home.path(), Arc::new(list.clone())).await;
         let stamp = || kuvo_store::files::file_stamp(&file).unwrap().unwrap();
         let first = stamp();
-        checkpoint.flush_legacy(home.path()).await;
+        checkpoint.flush_stopping(home.path()).await;
         assert_eq!(stamp(), first);
 
         list.seq += 1;
         checkpoint.offer(home.path(), Arc::new(list.clone())).await;
         checkpoint.flush(home.path()).await;
         assert_eq!(stamp(), first);
-        checkpoint.flush_legacy(home.path()).await;
+        checkpoint.flush_stopping(home.path()).await;
         let latest = stamp();
         assert_ne!(latest, first);
-        checkpoint.flush_legacy(home.path()).await;
+        checkpoint.flush_stopping(home.path()).await;
         assert_eq!(stamp(), latest);
 
         std::fs::write(&file, b"{}").unwrap();
-        checkpoint.flush_legacy(home.path()).await;
+        checkpoint.flush_stopping(home.path()).await;
         let repaired: Snapshot = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert_eq!(repaired.seq, list.seq);
 
         std::fs::remove_file(&file).unwrap();
-        checkpoint.flush_legacy(home.path()).await;
+        checkpoint.flush_stopping(home.path()).await;
         let restored: Snapshot = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         assert_eq!(restored.seq, list.seq);
     }
@@ -1316,12 +1391,13 @@ mod checkpoint_tests {
         crate::disk::write(&run.join("lists/sessions.json"), &list).unwrap();
         assert!(load(home.path()).await.unwrap().sessions.iter().next().is_none());
 
-        // A planned shutdown also keeps the old-format reader current.
+        // On trial, a planned shutdown also keeps the old-format reader current.
+        std::fs::create_dir_all(run.join("previous")).unwrap();
         let mut checkpoint = Checkpoint::new(&list);
         checkpoint.offer(home.path(), Arc::new(list.clone())).await;
         list.seq += 1;
         checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-        checkpoint.flush_legacy(home.path()).await;
+        checkpoint.flush_stopping(home.path()).await;
         let rollback: Snapshot = serde_json::from_slice(&std::fs::read(run.join("lists/sessions.json")).unwrap()).unwrap();
         assert_eq!(rollback.seq, list.seq);
     }
@@ -1443,6 +1519,9 @@ struct Listed {
     /// Kuvo kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<bool>,
+    /// How its last turn stopped, where it failed (`Facts::stopped`), beside its facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stopped: Option<Stopped>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "hasRun")]
     has_run: bool,
     /// The provider and time first observed at work, beside public list facts.
@@ -1655,11 +1734,16 @@ struct Facts {
     /// so the kept list has it.)
     #[serde(skip)]
     turn: bool,
+    /// How its last turn stopped, where it failed (`Listed::stopped`): from the header that says
+    /// it ended, so the row never says one without the other.
+    #[serde(skip)]
+    stopped: Option<Stopped>,
     #[serde(skip)]
     has_run: bool,
     #[serde(skip)]
     work_provider: Option<String>,
-    /// A bot's own conversation's model, for what keeps it with the bot.
+    /// A bot's own conversation's model, for what keeps it with the bot. It isn't saved, so it's
+    /// none after a start until it's read again.
     #[serde(skip)]
     model: Option<Value>,
     #[serde(skip)]
@@ -1712,14 +1796,17 @@ impl Facts {
         // (A command it left running isn't a turn: a turn that stopped is stopped beside it.)
         let running = self.at_work();
         let retry = moments.retrying.get(id).filter(|_| running);
-        let stop = moments.stopped.get(id).filter(|_| !running && self.extra.contains_key("unread"));
+        let stop = match self.stopped {
+            Some(stopped) => stopped.blocks(id, moments),
+            None => moments.stopped.get(id).copied(),
+        }.filter(|_| !running && self.extra.contains_key("unread"));
         MomentFields {
             flags: [
                 ("thinking", running && moments.thinking.contains(id)),
                 ("wakeTurn", running && self.kind == Kind::Bot && moments.waking.contains(id)),
                 ("retrying", retry.is_some()),
             ],
-            blocked: retry.or(stop).map(|by| by.word()),
+            blocked: retry.copied().or(stop).map(|by| by.word()),
         }
     }
 
@@ -1984,6 +2071,12 @@ impl Snapshot {
                 }
             }
             let place = "bridge";
+            // (A bot's model is no part of its row, neither shown nor saved: whoever follows it hears
+            // of another, and the row keeps its number.)
+            if self.sessions.get(&id).is_some_and(|row| row.facts.model != facts.model) {
+                self.sessions.update(&id, |row| row.facts.model.clone_from(&facts.model));
+                changed = true;
+            }
             if let Some(row) = self.sessions.get(&id) {
                 if row.facts == facts && row.place.as_deref() == Some(place) {
                     continue;
@@ -2003,6 +2096,7 @@ impl Snapshot {
                     work: facts.work.clone(),
                     provider: facts.provider.clone(),
                     turn: Some(facts.turn),
+                    stopped: facts.stopped,
                     has_run: facts.has_run,
                     work_provider: facts.work_provider.clone(),
                     work_since,
@@ -2271,6 +2365,9 @@ async fn load(home: &Path) -> Option<Snapshot> {
             row.facts.work.clone_from(&row.work);
             row.facts.provider.clone_from(&row.provider);
             row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
+            row.facts.stopped = row.stopped;
+            row.facts.has_run = row.has_run;
+            row.facts.work_provider.clone_from(&row.work_provider);
             row.facts.ask_for_bot = row.ask_for_bot;
             row.facts.asking_message.clone_from(&row.asking_message);
             row.facts.waiting_for_ask_news = row.waiting_for_ask_news;
@@ -2637,6 +2734,16 @@ fn news_at(session: &Session, kind: Kind) -> Option<u64> {
     if another_agents(session, kind) { session.time.replied } else { session.time.news.or(session.time.idle) }
 }
 
+/// How its last turn stopped, where it failed. (None where an earlier Kuvo ended it without saying.)
+fn stopped(session: &Session) -> Option<Stopped> {
+    let said = |key: &str| session.extra.get(key).and_then(Value::as_str);
+    let on = match said("stoppedOn").filter(|_| said("outcome") == Some("failed"))? {
+        "limit" => Blocked::Limit,
+        _ => Blocked::Error,
+    };
+    Some(Stopped { on, at: session.time.idle? })
+}
+
 /// `turn`: its own turn runs; `left_running`: what it left running that goes on (it's at work).
 fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_running: Option<AtWork>) -> Facts {
     let directory = session.directory();
@@ -2697,6 +2804,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         work,
         provider,
         turn,
+        stopped: stopped(session),
         has_run: matches!(kind, Kind::Chat | Kind::Project) && (turn || session.time.idle.is_some_and(|at| at > 0)),
         work_provider: session.extra.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),
         model: session.extra.get("model").filter(|_| kind == Kind::Bot).cloned(),

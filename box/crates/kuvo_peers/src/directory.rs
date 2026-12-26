@@ -225,7 +225,7 @@ impl Look {
     }
 
     /// A look as it was told: each part one of the words, else the plain one.
-    pub(crate) fn of(given: &serde_json::Value) -> Option<Self> {
+    pub fn of(given: &serde_json::Value) -> Option<Self> {
         let given = given.as_object()?;
         let part = |name: &str, words: &[&str], plain: &str| {
             given

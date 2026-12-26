@@ -22,9 +22,11 @@ pub use descriptors::{OPEN_FILES_WANTED, raise_open_files, raised_open_files};
 mod there;
 pub use there::working_in;
 mod priority;
+#[cfg(unix)]
+pub use priority::{lowered, runs_lowered};
 pub use priority::{
-    background_command, load, lower_this_thread, quiet_this_thread, wait_for_background_memory,
-    wait_for_background_memory_or_cancel,
+    background_command, load, lower_this_thread, quiet_this_thread, run_at_ordinary_priority,
+    wait_for_background_memory, wait_for_background_memory_or_cancel,
 };
 
 /// Milliseconds of awake time since boot, comparable across processes. Unlike
@@ -853,6 +855,23 @@ impl AdoptedProcess {
     pub fn terminate(&self) -> io::Result<()> {
         self.0.terminate()
     }
+}
+
+/// What a process has done so far: bytes read, written and handed to files, and processor time, as one
+/// number that only grows while it gets anywhere. None once it's gone.
+#[cfg(target_os = "macos")]
+pub fn work_done(pid: u32) -> Option<u64> {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage_info_v4>::zeroed();
+    // SAFETY: the buffer has the type RUSAGE_INFO_V4 fills.
+    let read = unsafe { libc::proc_pid_rusage(i32::try_from(pid).ok()?, libc::RUSAGE_INFO_V4, usage.as_mut_ptr().cast()) };
+    if read != 0 {
+        return None;
+    }
+    // SAFETY: zeroed, then filled by the successful call above.
+    let usage = unsafe { usage.assume_init() };
+    Some([usage.ri_diskio_bytesread, usage.ri_diskio_byteswritten, usage.ri_logical_writes, usage.ri_user_time, usage.ri_system_time]
+        .into_iter()
+        .fold(0, u64::wrapping_add))
 }
 
 /// This process's memory in use (bytes) and the processor time it has had, where the platform

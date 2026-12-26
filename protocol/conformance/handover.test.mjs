@@ -1,5 +1,6 @@
 // Changing the main computer (`kuvo/setup/handover`): what the handover sheet reads when it can't.
 // Real residents on the in-memory relay; one member stays stopped so a handover to it waits.
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -29,7 +30,7 @@ test("the handover sheet reads plain words, never a raw error, when the main com
     const joined = await member.join(offer.json.code);
     assert.equal(joined.code, 0, joined.log);
   }
-  const boxes = readJSON(path.join(studio.home, "run", "link.json")).shared.membershipAndAccess.value.boxes;
+  const boxes = readSetup(path.join(studio.home, "run", "link.json")).shared.membershipAndAccess.value.boxes;
   const key = name => boxes.find(peer => peer.name === name).key;
   const other = workshop.connect(await workshop.start().ready());
   const { epoch } = (await primary("GET", "kuvo/setup")).json;
@@ -133,7 +134,7 @@ test("an unfamiliar setup operation survives catching up, restarting and becomin
   const studio = await computer("Studio"), lab = await computer("Lab");
   seedPeerSetup(studio.home, relay.url);
   const { main, member, save, signHere } = seedPeerSetup(lab.home, relay.url, 2);
-  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const link = box => readSetup(path.join(box.home, "run/link.json"));
   const future = link(lab);
   const id = future.setup.id;
   const setup = { id, epoch: 2, primary: member.key };
@@ -230,7 +231,7 @@ test("a member forwards an unfamiliar setup value with Chief and notices while t
   const { signHere } = seedPeerSetup(studio.home, relay.url, 1, 3);
   const { main, save } = seedPeerSetup(lab.home, relay.url, 2, 3);
   seedPeerSetup(desk.home, relay.url, 3, 3);
-  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const link = box => readSetup(path.join(box.home, "run/link.json"));
   const cached = link(lab);
   Object.assign(cached.shared, {
     setupPrimaryBotReports: { sequence: 1, value: { [main.key]: { welcomed: false } } },
@@ -254,7 +255,7 @@ test("a computer that was off follows a main added since, by what the mains it k
 }, async t => {
   const { computer, leases } = await bench(t, { handover: true });
   const [studio, lab, attic, spare] = [await computer("Studio"), await computer("Lab"), await computer("Attic"), await computer("Spare")];
-  const setup = box => readJSON(path.join(box.home, "run/link.json")).setup;
+  const setup = box => readSetup(path.join(box.home, "run/link.json")).setup;
   const running = { studio: studio.start() };
   let main = studio.connect(await running.studio.ready());
   const id = (await main("GET", "kuvo/setup")).json.setup;
@@ -295,7 +296,7 @@ test("a computer follows no main it can't place, doesn't take over with its olde
 }, async t => {
   const { computer, relay, leases } = await bench(t);
   const [studio, lab, spare] = [await computer("Studio"), await computer("Lab"), await computer("Spare")];
-  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const link = box => readSetup(path.join(box.home, "run/link.json"));
   const { main, spare: later, rows, save } = seedPeerSetup(studio.home, relay.url, 1, 3);
   const { signHere } = seedPeerSetup(spare.home, relay.url, 3, 3);
   const { member } = seedPeerSetup(lab.home, relay.url, 2, 2);
@@ -345,7 +346,7 @@ async function usedInTurn(t, { canonical = false, names = ["Studio", "Lab", "Spa
     if (canonical) fs.rmSync(path.join(all[n].home, "run/engine.json"), { force: true });
     seeded ??= row;
   }
-  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const link = box => readSetup(path.join(box.home, "run/link.json"));
   const { id } = link(all[0]).setup;
   leases.seed({ id, primary: seeded.main.key, sign: seeded.main.sign },
     Object.fromEntries(seeded.rows.map(row => [row.key, row.sign])), 1);
@@ -453,6 +454,121 @@ test("a computer that led alone follows the one that took over by the same numbe
   assert.ok(attic.follows(attic, 2) && holder() === attic.key);
 });
 
+test("a third computer that takes over keeps what two added to the Work Queue that led by the same number", {
+  timeout: 420_000,
+}, async t => {
+  const { lab, spare, attic, leases } = await usedInTurn(t);
+  await lab.leads(2);
+  await spare.start();
+  await until(() => spare.follows(lab, 2), "Spare never followed Lab", 60_000, 250);
+  await lab.adds("Lab's, alone");
+  await spare.lists("Lab's, alone");
+  await spare.process.stop();
+  await lab.process.stop();
+  // Attic was off all along, and counts further than Lab did. Lab never comes back.
+  await attic.leads(2);
+  for (const title of ["Attic's", "Attic's second", "Attic's third"]) await attic.adds(title);
+  await attic.process.stop();
+
+  // Spare takes over with Attic there, whose copy it asks for.
+  leases.disconnect(attic.key);
+  leases.advance(400_000);
+  await attic.start();
+  await spare.start();
+  await until(() => spare.link().setup.primary === spare.key, "Spare never led", 120_000, 250);
+  await spare.lists("Lab's, alone", "Attic's", "Attic's second", "Attic's third");
+});
+
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous), on: ", which is on an earlier Kuvo" }]) {
+  test(`what a main computer removed alone stays removed under the one that took over without hearing of it${on}`, {
+    timeout: 420_000, skip: on !== "" && !kuvo && "Supply the last release's executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
+  }, async t => {
+    const { studio, lab, spare, attic, relay } = await usedInTurn(t);
+    const grant = { key: Buffer.alloc(32, 67).toString("base64url") };
+    const list = each => each.link().shared.membershipAndAccess.value;
+    const inIt = each => [list(each).boxes.some(box => box.key === studio.key), list(each).devices.phones.some(phone => phone.key === grant.key)];
+    await lab.leads(2);
+    for (const each of [spare, attic]) await each.start(each === attic ? kuvo : undefined);
+    for (const each of [spare, attic]) await until(() => each.follows(lab, 2), "it never followed Lab", 60_000, 250);
+    const paired = await lab.ask("POST", "kuvo/devices/pair", { key: grant.key, kind: "desktop", name: "Lost laptop" }, { "x-kuvo-from": "app" });
+    assert.equal(paired.status, 200, paired.text);
+    grant.pairing = paired.json.pairing;
+    for (const each of [spare, attic]) await until(() => inIt(each)[1], "it never heard of the paired laptop", 60_000, 250);
+    await attic.process.stop();
+    // Attic is off as Lab removes both. Spare hears it.
+    const revoked = await lab.ask("POST", "kuvo/phones/remove", { phones: [grant] }, fromMac);
+    assert.equal(revoked.status, 200, revoked.text);
+    await lab.removes(studio, true);
+    const { operation } = list(lab).removals[studio.key];
+    for (const each of [lab, spare]) await until(() => !inIt(each).includes(true), "it never heard of the removals", 60_000, 250);
+    await lab.process.stop();
+    await spare.process.stop();
+
+    await attic.leads(3, kuvo);
+    assert.deepEqual(inIt(attic), [true, true]);
+    // One that heard is there first, and the one that removed them comes later.
+    const from = relay.delivered.length;
+    await spare.start();
+    await until(() => !inIt(attic).includes(true), () => `Attic still lets them in: ${inIt(attic)}`, 60_000, 250);
+    const removal = list(attic).removals[studio.key];
+    assert.deepEqual([removal.operation, removal.wipe], [operation, true], "it isn't the same removal");
+    assert.ok(list(attic).devices.removed.some(row => row.key === grant.key && row.pairing === grant.pairing));
+    await until(() => spare.follows(attic, 3) && !inIt(spare).includes(true) && !spare.link().removalsUntold, "Spare has them back", 60_000, 250);
+    const asked = relay.delivered.slice(from).filter(mail => mail.from.equals(spare.address) && mail.to.equals(attic.address));
+    t.diagnostic(`Spare to Attic: ${asked.length} messages, ${asked.reduce((all, mail) => all + mail.payload.length, 0)} bytes`);
+    await lab.start();
+    await until(() => lab.follows(attic, 3) && !inIt(lab).includes(true) && !lab.link().removalsUntold, "Lab has them back", 60_000, 250);
+    assert.deepEqual(inIt(attic), [false, false]);
+  });
+
+  test(`the one that took over takes what was changed alone where it didn't change the same${on}`, {
+    timeout: 420_000, skip: on !== "" && !kuvo && "Supply the last release's executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
+  }, async t => {
+    const { studio, lab, spare, attic, relay } = await usedInTurn(t);
+    const app = { "x-kuvo-from": "app" };
+    const asks = async (each, method, route, body) => {
+      const answer = await each.ask(method, route, body, app);
+      assert.equal(answer.status, 200, `${route}: ${answer.text}`);
+      return answer.json;
+    };
+    const has = each => {
+      const shared = each.link().shared;
+      const names = shared.setupNames?.value ?? {};
+      return {
+        studio: names[studio.key], spare: names[spare.key], text: shared.setupInstructions?.value.text,
+        labels: (shared.queueLabels?.value.labels ?? []).map(label => `${label.name} ${label.color}`).sort(),
+        stars: (shared.setupStarredModels?.value.starred ?? []).map(star => star.id).sort(),
+      };
+    };
+    await lab.leads(2);
+    const { label } = await asks(lab, "POST", "kuvo/work-queue/labels", { add: "Both", color: "sky" });
+    await attic.start(kuvo);
+    await until(() => attic.follows(lab, 2) && has(attic).labels.length, "Attic never followed Lab", 60_000, 250);
+    await attic.process.stop();
+    await lab.writes("From Lab, alone.");
+    await asks(lab, "PATCH", `kuvo/computers/${studio.key}`, { name: "Lab's Studio" });
+    await asks(lab, "PATCH", `kuvo/computers/${spare.key}`, { name: "Lab's Spare" });
+    await asks(lab, "POST", "kuvo/work-queue/labels", { add: "Lab's", color: "mint" });
+    await asks(lab, "POST", "kuvo/work-queue/labels", { change: label.id, color: "coral" });
+    await asks(lab, "POST", "kuvo/models/starred", { providerID: "openai", id: "lab-one", starred: true });
+    await lab.process.stop();
+
+    await attic.leads(3, kuvo);
+    await asks(attic, "PATCH", `kuvo/computers/${spare.key}`, { name: "Attic's Spare" });
+    await asks(attic, "POST", "kuvo/work-queue/labels", { add: "Attic's", color: "pink" });
+    const from = relay.delivered.length;
+    await lab.start();
+    const all = { studio: "Lab's Studio", spare: "Attic's Spare", text: "From Lab, alone.", labels: ["Attic's pink", "Both coral", "Lab's mint"], stars: ["lab-one"] };
+    for (const each of [attic, lab]) {
+      await until(() => JSON.stringify(has(each)) === JSON.stringify(all), () => `it has ${JSON.stringify(has(each))}`, 60_000, 250);
+    }
+    await until(() => !lab.link().changesUntold, "Lab goes on telling it", 60_000, 250);
+    const told = relay.delivered.slice(from).filter(mail => mail.from.equals(lab.address) && mail.to.equals(attic.address));
+    t.diagnostic(`Lab to Attic: ${told.length} messages, ${told.reduce((all, mail) => all + mail.payload.length, 0)} bytes`);
+  });
+}
+
 // One more turn, and the last to lead has the lower number: it leads on above the ones it missed.
 test("the last to take over is followed by one that led by a higher number, and by one that led before it", {
   timeout: 420_000,
@@ -546,7 +662,7 @@ test("the main that comes after one hears what a removed computer said to that o
   const primary = spare.link().shared.membershipAndAccess.value.boxes.find(row => row.key === spare.key);
   const again = async until => {
     await lab.process.stop();
-    write(path.join(lab.box.home, "run/link.json"), JSON.stringify({ ...lab.link(), localUnlink: { setup: id, operation: "o".repeat(22), primary, completed: true, until } }));
+    seedEarlierSetup(path.join(lab.box.home, "run/link.json"), { ...lab.link(), localUnlink: { setup: id, operation: "o".repeat(22), primary, completed: true, until } });
     await lab.start();
   };
   await again();
@@ -653,7 +769,6 @@ test("a computer the relay refuses asks it less and less, and is neither removed
   assert.ok(lab.follows(lab, 2) && lab.link().localWipe === undefined && attic.knowsGone(lab) === false);
 });
 
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 test("computers on an earlier Kuvo are removed and remove others as before, and one that was off hears it once it's updated", {
   skip: !previous && "Supply the last release's executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.", timeout: 600_000,
 }, async t => {

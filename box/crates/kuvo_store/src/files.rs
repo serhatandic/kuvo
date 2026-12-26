@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 #[cfg(test)]
-mod power;
+pub(crate) mod power;
 
 pub(crate) const DRAFT_PREFIX: &str = ".kuvo-write-";
 
@@ -62,19 +62,25 @@ pub fn read_record<T>(
     path: &Path,
     decode: impl FnOnce(&[u8]) -> io::Result<T>,
 ) -> io::Result<Option<T>> {
-    let Some(bytes) = read(path)? else {
-        return match path.symlink_metadata() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(at("reading", path, error)),
-            Ok(_) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{} exists but cannot be read", path.display()),
-            )),
-        };
-    };
-    decode(&bytes)
-        .map(Some)
-        .map_err(|error| at("reading", path, error))
+    // (One that's saved for the first time just after the read is there by the look at its name:
+    // it's read again. The end is for a name that never reads, not for one that's written often.)
+    for _ in 0..100 {
+        if let Some(bytes) = read(path)? {
+            return decode(&bytes)
+                .map(Some)
+                .map_err(|error| at("reading", path, error));
+        }
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(at("reading", path, error)),
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => break,
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{} exists but cannot be read", path.display()),
+    ))
 }
 
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
@@ -155,6 +161,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, bytes, None, platform::replace).map_err(|error| at("replacing", path, error))
 }
 
+/// `write_atomic`, unless the file says this already.
+pub fn write_atomic_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_changed(path, bytes, |_| Ok(()))
+}
+
+/// For a repeat that may follow a failed directory sync. The previous atomic
+/// writer flushed the bytes before renaming, but the name may still need it.
+pub fn write_atomic_confirmed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_changed(path, bytes, sync_parent)
+}
+
+fn replace_changed(path: &Path, bytes: &[u8], same: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|kept| kept == bytes) {
+        same(path)
+    } else {
+        write_atomic(path, bytes)
+    }
+}
+
 /// Check for outside edits after the draft is flushed, just before replacing the file.
 /// This narrows the race with an external writer, which can still write between check and rename.
 pub fn write_atomic_checked(
@@ -186,6 +211,19 @@ pub fn write_atomic_unflushed_if_changed(path: &Path, bytes: &[u8]) -> io::Resul
 /// `write_atomic` without flushing to the disk, for what matters only while the computer stays
 /// up: a restart of the box keeps it, a power cut may not.
 pub fn write_atomic_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    publish_unflushed(path, bytes, platform::replace)
+}
+
+/// An empty log or a private draft. Never truncate an existing writer's output.
+pub fn create_empty_unflushed(path: &Path) -> io::Result<()> {
+    publish_unflushed(path, &[], platform::publish_new)
+}
+
+fn publish_unflushed(
+    path: &Path,
+    bytes: &[u8],
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let _change = crate::attachment_changes::publishing(path, bytes);
     let replaced = (|| {
         crate::fence::check()?;
@@ -196,7 +234,7 @@ pub fn write_atomic_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .tempfile_in(folder)?;
         platform::private_file(temp.as_file())?;
         temp.write_all(bytes)?;
-        platform::replace(&temp.into_temp_path(), path)
+        publish(&temp.into_temp_path(), path)
     })();
     replaced.map_err(|error| at("replacing", path, error))
 }
@@ -517,6 +555,8 @@ fn publish_draft(
     // draft if publishing fails, or unlinks the source of a new hard link.
     let temp = temp.into_temp_path();
     cut("rename", path)?;
+    #[cfg(debug_assertions)]
+    crate::sqlite::stop_for_test(&folder.to_string_lossy(), "draft");
     operation(&temp, path)?;
     renamed(&temp, path);
     drop(temp);
@@ -1041,18 +1081,22 @@ pub fn opened_file_stamp(file: &fs::File) -> io::Result<FileStamp> {
 /// The source is left in place. The caller owns the unpublished staging tree.
 /// Goes when all supported peers, clients and rollback releases use the replacement.
 #[cfg(target_os = "macos")]
-pub fn clone_mac_entry(from: &Path, to: &Path, allow_copy: bool) -> io::Result<()> {
+pub fn clone_mac_entry(
+    from: &Path,
+    to: &Path,
+    allow_copy: bool,
+    run: impl Fn(&mut std::process::Command) -> io::Result<std::process::Output>,
+) -> io::Result<()> {
     use std::process::{Command, Stdio};
 
     create_private_dirs(parent(to)?)?;
     let copy = |options| {
-        Command::new("/bin/cp")
+        run(Command::new("/bin/cp")
             .env_clear()
             .arg(options)
             .arg(from)
             .arg(to)
-            .stdin(Stdio::null())
-            .output()
+            .stdin(Stdio::null()))
     };
     let mut output = copy("-cRPp")?;
     if !output.status.success() && allow_copy {
@@ -1256,7 +1300,12 @@ fn cut(_: &str, _: &Path) -> io::Result<()> {
 #[cfg(test)]
 thread_local! {
     pub(crate) static DIRECTORY_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static CUT: std::cell::RefCell<Option<(&'static str, PathBuf)>> = const { std::cell::RefCell::new(None) };
+    static CUT: std::cell::RefCell<Option<(&'static str, PathBuf, io::ErrorKind)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next(step: &'static str, path: &Path, kind: io::ErrorKind) {
+    CUT.with(|fault| *fault.borrow_mut() = Some((step, path.to_owned(), kind)));
 }
 
 #[cfg(test)]
@@ -1266,12 +1315,8 @@ fn cut(step: &str, path: &Path) -> io::Result<()> {
     }
     CUT.with(|fault| {
         let mut fault = fault.borrow_mut();
-        if fault
-            .as_ref()
-            .is_some_and(|(at, file)| *at == step && file == path)
-        {
-            fault.take();
-            Err(io::Error::other("injected storage failure"))
+        if let Some((_, _, kind)) = fault.take_if(|(at, file, _)| *at == step && file == path) {
+            Err(io::Error::new(kind, "injected storage failure"))
         } else {
             Ok(())
         }
@@ -1283,7 +1328,29 @@ mod durability_scenarios {
     use super::*;
 
     fn fail(step: &'static str, path: &Path) {
-        CUT.with(|fault| *fault.borrow_mut() = Some((step, path.to_owned())));
+        fail_next(step, path, io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn one_open_transcript_keeps_its_seal_when_a_sibling_is_published() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("ses_live");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("messages.sqlite");
+        let batch = crate::sqlite::WalBatch::default();
+        let open = || crate::sqlite::open_wal_in_batch(
+            &path, std::time::Duration::ZERO, "transcript",
+            &[|db| db.execute_batch("CREATE TABLE messages(id INTEGER PRIMARY KEY)")],
+            Some(&batch),
+        ).unwrap();
+        let db = open();
+        db.execute("INSERT INTO messages VALUES (1)", []).unwrap();
+        batch.keep_progress(&path, db);
+        write_atomic(&folder.join("agent.json"), b"{}").unwrap();
+        DIRECTORY_SYNCS.set(0);
+        let db = open();
+        assert_eq!(db.total_changes(), 1, "the conversation still owns the open file");
+        assert_eq!(DIRECTORY_SYNCS.get(), 0);
     }
 
     #[test]

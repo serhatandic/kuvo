@@ -42,6 +42,7 @@ pub mod marketplace;
 mod mentions;
 mod pages;
 pub mod panel;
+pub mod readme;
 pub mod queue;
 mod search;
 pub mod settings;
@@ -189,6 +190,7 @@ struct State {
     feedback_draft: Option<Value>,
     feedback_offline: bool,
     feedback_unread: bool,
+    feedback_versionless: bool,
     /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
     agent_sessions: BTreeSet<String>,
     /// It's from before Find looked through a conversation on its computer.
@@ -1599,6 +1601,11 @@ impl StandIn {
         self.state().marketplace.import_fail_on = skill.map(str::to_owned);
     }
 
+    /// An integration's entry in Kuvo's list changes, while someone may be looking at it.
+    pub fn marketplace_app_changes(&self, id: &str, field: &str, value: Value) {
+        self.state().marketplace.app_changes(id, field, value);
+    }
+
     pub fn catalog_bots(&self, bots: Vec<Value>) {
         self.state().marketplace.catalog["agents"] = Value::Array(bots);
     }
@@ -2722,6 +2729,16 @@ impl StandIn {
 
     pub fn feedback_offline(&self, offline: bool) {
         self.state().feedback_offline = offline;
+    }
+
+    /// It has a feedback draft, kept without the version and system.
+    pub fn feedback_kept(&self, message: &str) {
+        self.state().feedback_draft = Some(json!({"message": message}));
+    }
+
+    /// Its own version can't be read.
+    pub fn feedback_versionless(&self, versionless: bool) {
+        self.state().feedback_versionless = versionless;
     }
 
     /// Its feedback draft can't be read.
@@ -5355,11 +5372,24 @@ impl StandIn {
                 state.told(session, Followed::Wakes);
                 answer(200, json!({}))
             }
+            ("POST", ["kuvo", "wakes", session, "allow"]) => {
+                let watches = state.wakes.get_mut(*session).and_then(|schedule| schedule["watches"].as_array_mut());
+                let Some(watch) = watches.into_iter().flatten().find(|watch| watch["letters"] == body["watch"]) else { return answer(404, json!({})); };
+                if watch["waits"]["allow"]["check"] != body["check"] { return answer(409, json!({ "message": "This check isn’t the one you were shown. Look at it again." })); }
+                watch.as_object_mut().expect("a watch").remove("waits");
+                watch["next"] = json!(now_ms() / 1000.);
+                state.told(session, Followed::Wakes);
+                answer(200, state.wake_schedule(session))
+            }
             ("GET", ["kuvo", "feedback"]) if state.feedback_unread => answer(500, json!({"message": "The draft couldn’t be read."})),
-            ("GET", ["kuvo", "feedback"]) => answer(200, json!({
-                "version": "0.8.0", "os": "macOS",
-                "draft": state.feedback_draft.clone().unwrap_or_else(|| json!({"message": ""})),
-            })),
+            ("GET", ["kuvo", "feedback"]) => {
+                let mut form = json!({"draft": state.feedback_draft.clone().unwrap_or_else(|| json!({"message": ""}))});
+                if !state.feedback_versionless {
+                    form["version"] = json!("0.8.0");
+                    form["os"] = json!("macOS");
+                }
+                answer(200, form)
+            }
             ("POST", ["kuvo", "feedback"]) => {
                 let body = request.body.as_ref().unwrap();
                 state.feedback_draft = Some(body["draft"].clone());
@@ -6557,6 +6587,7 @@ impl StandIn {
                 }
                 answer(200, json!({ "data": data }))
             }
+            ("GET", ["kuvo", "agents", "api", "session", _]) => answer(404, json!({ "message": "There’s no such session." })),
             ("GET", ["kuvo", "agents", "api", "session", session, "message"]) |
             ("GET", ["api", "session", session, "message"]) if state.sessions.contains_key(*session)
                 && (!route.starts_with("kuvo/agents/") || state.unread_before_import.contains(*session) || state.agent_sessions.contains(*session)) => {

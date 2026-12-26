@@ -2,6 +2,7 @@
 // create/claim/decide/take and the rate buckets in a TTL store. Restart fails closed.
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { isIP } from 'node:net';
+import { readBody } from './body.ts';
 import { PerHour } from './limits.ts';
 
 const lifetime = 900_000;
@@ -91,13 +92,9 @@ export class SetupCodes {
     if (this.active >= 64 || !this.requests.take(source)) { response.writeHead(429).end(); return; }
     this.active++;
     try {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const chunk of request) {
-        if ((size += chunk.length) > 8192) { response.writeHead(413).end(); return; }
-        chunks.push(chunk);
-      }
-      const body = JSON.parse(Buffer.concat(chunks).toString());
+      const sent = await readBody(request, 8192);
+      if (!sent) { response.writeHead(413).end(); return; }
+      const body = JSON.parse(sent.toString());
       const result = this.step(source, body);
       response.writeHead(200, {'content-type':'application/json','cache-control':'no-store'}).end(JSON.stringify(result));
     } catch {

@@ -57,6 +57,10 @@ mod live_line;
 #[path = "shots/group_rows.rs"]
 mod group_rows;
 
+/// The picture on the GitHub page (`readme`).
+#[path = "shots/readme.rs"]
+mod readme;
+
 /// A turn's steps opened above its line, in every state (`steps-*`).
 #[path = "shots/turn_steps.rs"]
 mod turn_steps;
@@ -1283,6 +1287,14 @@ const SCREENS: &[Screen] = &[
     // #5694: the open items without a label, a row of their own under Labels, and its list.
     Screen { slug: "queue-no-label-5694", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_no_label) },
     Screen { slug: "bot-move-moving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
+    // A bot in its place before, during and after its move, in the list and among the pins.
+    Screen { slug: "bot-move-place-before", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-moving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-there", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-pinned-before", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-pinned-moving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-pinned-there", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
     Screen { slug: "bot-move-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-move-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-quiet", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_quiet) },
@@ -1395,6 +1407,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-work-menu", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-cancel", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-cancelling", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-paused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-paused-ask", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-paused-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-paused-ask-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-partial", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-queue-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
@@ -1509,6 +1525,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_search) },
     Screen { slug: "queue-item", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item) },
     Screen { slug: "queue-item-long-title", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item) },
+    Screen { slug: "queue-item-long-title-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item) },
     Screen { slug: "queue-item-status", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item_status) },
     Screen { slug: "queue-item-labels", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item_labels) },
     Screen { slug: "queue-item-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item_elsewhere) },
@@ -1593,7 +1610,45 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "p1b-sign-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-waiting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-declined", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
-    // A checkout Kuvo Account refuses: one already open, and the hourly limit, each said in the bar.
+    // Computers from Kuvo beside the rings: a wide column, the usual one, the narrowest, the strip, no plan connected.
+    Screen { slug: "p1-cloud-wide", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-many", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-narrow", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-strip", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-no-plan", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: None },
+    // The two switches: neither, only the work licence, only sandboxes, and both on sale.
+    Screen { slug: "p1-sold-neither-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-neither-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-licence-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-licence-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-sandboxes-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-sandboxes-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-both-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-both-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-licence-plans-narrow", width: 760., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-licence-plans-signed-out", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-licence-account-signed-out", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    // A sandbox reserved while it's paid for: each way its spot can stand.
+    Screen { slug: "p1-spot-waiting", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-last-minute", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-ended", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-sold-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-offline", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
+    Screen { slug: "p1-spot-paid-late", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
+    Screen { slug: "p1-spot-waiting-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-expired", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
+    Screen { slug: "p1-spot-let-go", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_let_go) },
+    // Someone with a work licence of their own: before buying a plan that includes one, and as it's paid. Then a Medium's change, where Small has none.
+    Screen { slug: "p1-own-licence-plans", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-own-licence-plans-narrow", width: 760., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-own-licence-paying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-change-licence", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_change) },
+    // Add a Computer while computers from Kuvo are sold, and while they aren't.
+    Screen { slug: "p1-add-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
+    Screen { slug: "p1-add-computer-narrow", width: 640., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
+    Screen { slug: "p1-paused-add-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
+    // A checkout Kuvo Account refuses: one already open (a service before reservations), and too many in a short time, each said in the bar.
     Screen { slug: "p1b-hold-open", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-too-many-holds", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-change", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_change) },
@@ -1947,6 +2002,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "vault6-13-import-encrypted", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-14-export", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-15-export-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    // Who may use an item, with bots on three computers (#7087): a few, or 32.
+    Screen { slug: "vault6-p-few", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-few-only-here", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-few-missing", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-many", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-many-found", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-item", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-item-add", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-two-hundred", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-narrow", width: 760.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-long-names", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
@@ -2054,6 +2117,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-page-collections", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-collections-narrow", width: 820., height: 1900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-skill", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-up-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-up-pressed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-skill-offer", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-skill-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-skill-checking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2215,6 +2280,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "sign-in-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(sign_in_failed) },
     Screen { slug: "feedback", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(feedback) },
     Screen { slug: "feedback-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(feedback_unread) },
+    Screen { slug: "feedback-no-version", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(feedback) },
     // The session menu (Draft B: row hover buttons, right-click & title-bar menus, popovers,
     // pinned ordering, archived filter, and held sessions).
     Screen { slug: "session-menu-row-hover", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_row_hover) },
@@ -2313,6 +2379,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "subagents-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(subagents_older_end) },
     Screen { slug: "activity-list-commands", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_commands) },
     Screen { slug: "activity-list-wake-ups", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_wake_ups) },
+    Screen { slug: "paused-checks", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-ask", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-long", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-several", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-line", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-ask-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-long-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
     Screen { slug: "activity-list-when-back", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_when_back) },
     Screen { slug: "activity-list-files", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_files) },
     Screen { slug: "activity-list-pictures", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_pictures) },
@@ -2677,6 +2751,11 @@ fn bots(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
     pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
 }
 
+fn bot_move_place(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_area(Area::Bots, window, cx);
+    workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
+}
+
 fn bot_move_menu(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bots(workspace, window, cx);
     kuvo::moves::MovesView::open_settings_menu(workspace.moves(), MoveTarget::new(MoveKind::Bot, "bot_mira"), workspace.box_name().to_string(), window, cx);
@@ -2714,6 +2793,7 @@ fn presses(slug: &str) -> &'static [&'static str] {
     match slug {
         "bots-add-menu" | "column-new" => &["new-menu"],
         "column-more" => &["column-more"],
+        "market-page-skill-up-pressed" => &["window-up"],
         "queue-filter-menu" => &["queue-filter"],
         "suggest-settings-places" => &["row-suggestion-model-menu"],
         "column-help" | "help-menu" => &["column-more", "key:up", "key:enter"],
@@ -2937,6 +3017,41 @@ fn activity_list_wake_ups(workspace: &mut Workspace, window: &mut Window, cx: &m
         card.ask_to_cancel(kuvo_box::wakes::Cancel::Wake("case1".into()), cx);
         card.point_at("watch-c1", cx);
     });
+}
+
+/// Checks that wait until you allow them: their list, one of them asked about, or their line.
+fn paused_checks(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let slug = SHOT.with(|shot| shot.get()).trim_end_matches("-narrow");
+    bot_activity_with(workspace, window, cx, |card, window, cx| {
+        if slug.ends_with("line") { return; }
+        card.show_list(Section::WakeUps, window, cx);
+        if slug.ends_with("ask") || slug.ends_with("long") { card.ask_to_allow("build", cx); }
+    });
+}
+
+/// The wake-ups of a bot whose checks wait: one, or several with one its permissions rule out.
+fn paused_wakes(stand_in: &StandIn, slug: &str) {
+    use serde_json::json;
+    let slug = slug.trim_end_matches("-narrow");
+    let check = if slug.ends_with("long") {
+        "cd /Users/sam/Projects/shop && git fetch --quiet origin && for branch in $(git for-each-ref --format='%(refname:short)' refs/remotes/origin/release); do gh run list --branch \"${branch#origin/}\" --limit 1 --json conclusion,headBranch,url --jq '.[] | select(.conclusion == \"failure\") | \"\\(.headBranch): \\(.url)\"'; done && curl --silent --fail https://status.example.com/api/v2/components/0b7c1f3e5d9a48c2b6f0e4d8a1c3b5f7e9d2a4c6b8f0e1d3c5a7b9f1e3d5c7a9/summary.json"
+    } else {
+        "git fetch -q && gh run list -L1 --json conclusion"
+    };
+    let paused = |letters: &str, summary: &str, every: &str, often: &str, check: &str| json!({ "letters": letters, "every": every, "summary": summary, "check": check, "waits": {
+        "words": "Paused until you allow it",
+        "allow": { "question": format!("Let this check run {often}?"), "about": format!("{summary}. This bot asks before it runs commands."), "check": check },
+    } });
+    let mut watches = vec![
+        paused("build", "Tell when the build breaks", "1h", "every hour", check),
+        json!({ "letters": "reviews", "next": NOW / 1000. + 2400., "every": "2h", "summary": "New reviews on the listing" }),
+    ];
+    if slug.ends_with("several") {
+        watches.push(paused("disk", "Watch free disk space on mini", "10m", "every 10 minutes", "df -h /"));
+        watches.push(paused("mirror", "Tell when the mirror in Oslo falls behind the one in Berlin", "1h", "every hour", "curl -s https://oslo.example.com/lag"));
+        watches.push(json!({ "letters": "keys", "every": "1d", "summary": "Watch the certificate of the shop", "waits": { "words": "Your permissions don’t let it run" } }));
+    }
+    stand_in.set_bot_wakes("bot_mira", vec![json!({ "id": "morning", "due": NOW / 1000. + 14. * 3600., "every": "1d", "summary": "Send the morning summary", "cancelKey": "morning" })], watches);
 }
 
 /// One that waits until you're back at a computer, after those with a time.
@@ -3505,6 +3620,9 @@ fn bot_work_setup(stand_in: &StandIn, slug: &str) {
         vec![serde_json::json!({ "id": "morning", "due": (NOW + 14. * 3_600_000.) / 1000., "every": "1d", "summary": summary, "cancelKey": "morning" })],
         vec![serde_json::json!({ "letters": "w1", "next": (NOW + 600_000.) / 1000., "every": "10m", "summary": "New reviews in the shop" })],
     );
+    if state.starts_with("paused") {
+        paused_wakes(stand_in, slug);
+    }
     let mut queue = serde_json::json!({ "items": (0..3).map(|at| serde_json::json!({ "id": format!("i{at}"), "title": "An item", "status": "todo" })).collect::<Vec<_>>(), "statuses": [{ "id": "todo", "name": "Todo", "closed": false }] });
     if state == "partial" {
         queue["pendingComputers"] = serde_json::json!([{ "id": "key_devbox", "name": "devbox" }]);
@@ -3525,6 +3643,7 @@ fn bot_work_states(page: &gpui::Entity<BotsView>, slug: &str, cx: &mut gpui::App
         page.show_tab(if settings { "settings" } else { "work" }, cx);
         match state {
             "cancelling" => std::mem::forget(page.hold_read("bot_mira/stop")),
+            "paused-ask" => page.ask_to_allow(Some("build".into()), cx),
             _ => {}
         }
         if matches!(state, "all" | "all-foot" | "older-failed") {
@@ -4037,6 +4156,17 @@ fn p1b_declined(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     if let Some(plans) = plans_view(workspace, cx) {
         plans.update(cx, |plans, cx| plans.check_now(cx));
     }
+}
+/// A checkout cancelled here, its page still open in the browser.
+fn p1b_let_go(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_buy(workspace, window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| plans.close(cx));
+    }
+}
+fn p1_add_computer(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_in_computers("add", window, cx);
 }
 /// Change Plan from ci-runner's page: Large picked.
 fn p1b_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -4813,6 +4943,36 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
                         form.toggle_many("bots", "bot_captain", cx);
                     }
                 });
+            }
+            false
+        }
+        ("p", 1) if shot.starts_with("p-item") => {
+            let Some(row) = w.client().settings_page("vault").ok().and_then(|page| page.row("items")?.items.iter().find(|item| item.title == "GitHub").map(|item| item.id.clone())) else { return false };
+            if let Some(form) = vault6_form(w, &row, "who", window, cx) && shot == "p-item-add" {
+                form.update(cx, |form, cx| form.open_picker(window, cx));
+            }
+            false
+        }
+        ("p", 1) => {
+            if let Some(form) = vault6_form(w, "items", "add-key", window, cx) {
+                form.update(cx, |form, cx| {
+                    form.set_text("name", "KUVO_MARKETPLACE_KEY", cx);
+                    form.set_text("value", "made-up-0000000000004xK9", cx);
+                    form.pick("who", serde_json::json!("some"), cx);
+                    for bot in if shot.starts_with("p-many") { &["bot_11", "bot_26"][..] } else if shot == "p-few-missing" { &[][..] } else { &["bot_1"][..] } {
+                        form.toggle_many("bots", bot, cx);
+                    }
+                    if shot == "p-few-only-here" {
+                        form.pick("onlyHere", serde_json::json!(true), cx);
+                    }
+                });
+            }
+            shot == "p-many-found"
+        }
+        ("p", 2) => {
+            let view = settings(w, "vault", window, cx);
+            if let Some(form) = view.read(cx).form().cloned() {
+                form.update(cx, |form, cx| form.search_picks("help", cx));
             }
             false
         }
@@ -7153,13 +7313,13 @@ fn main() -> anyhow::Result<()> {
                 use kuvo::yours::{Change, change};
                 change(Change::TextSize(text_size), cx);
                 let width = match screen.slug {
-                    "sidebar-wide" => 420.,
-                    "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
+                    "sidebar-wide" | "p1-cloud-wide" => 420.,
+                    "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)
-                    "insights-large-narrowest" => 440.,
+                    "insights-large-narrowest" | "queue-item-long-title-narrow" => 440.,
                     slug if slug.starts_with("column-title-") && slug.contains("-smallest") => 440.,
-                    "sidebar-narrow-bots" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "p1-cloud-strip" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);
@@ -7201,7 +7361,7 @@ fn main() -> anyhow::Result<()> {
             _ if screen.slug.starts_with("bot-memory") => bot_memory_setup(&stand_in, memory_state(screen.slug)),
             "tooltip-bot-mark" => stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. })),
             _ if screen.slug.starts_with("queue-sub-items-") => stand_in.work_item_fixture("wqi_231", serde_json::json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None),
-            "queue-item-long-title" => stand_in.work_item_fixture("wqi_231", serde_json::json!({ "title": "Keep what was typed when the sign-up email is taken, and say which field to change, without clearing the password or the plan that was picked" }), None),
+            "queue-item-long-title" | "queue-item-long-title-narrow" => stand_in.work_item_fixture("wqi_231", serde_json::json!({ "title": "Keep what was typed when the sign-up email is taken, and say which field to change, without clearing the password or the plan that was picked" }), None),
             _ if screen.slug.starts_with("queue-note-faces") => stand_in.work_item_notes_by_everyone(),
             "queue-item-related" => {
                 stand_in.work_item_fixture("wqi_244", serde_json::json!({ "title": "Switching to Rust stops a computer for a whole-home copy, and the Mini was down for sixteen minutes" }), None);
@@ -7666,6 +7826,10 @@ fn main() -> anyhow::Result<()> {
                     vault.drawn(which);
                     match shot {
                         "x-two-hundred" => vault.with_items(197),
+                        _ if shot.starts_with("p-") => {
+                            vault.access_list(2, false);
+                            vault.bots_on_three(if shot.starts_with("p-few") { 6 } else { 32 }, shot == "p-few-missing");
+                        }
                         "x-long-names" | "x-narrow" => vault.with_items(3),
                         _ => {}
                     }
@@ -7767,6 +7931,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
             },
             "feedback-unread" => stand_in.feedback_unread(true),
+            "feedback-no-version" => stand_in.feedback_versionless(true),
             "asking-project" | "asking-project-folder" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::project_ask(screen.slug == "asking-project-folder")]),
             _ if screen.slug.starts_with("bot-suggested") => {
                 stand_in.suggested_bot("ses_dark", NOW);
@@ -8102,20 +8267,41 @@ fn main() -> anyhow::Result<()> {
                     "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-foot-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1-paused-plans-granted" => Cloud { granted: Some("starter"), ..Cloud::signed_in(Vec::new(), Licence::None) },
-                    "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
+                    "p1b-plans-yearly" | "p1-account-licence" | "p1-own-licence-plans" | "p1-own-licence-plans-narrow" | "p1-own-licence-paying" => Cloud::signed_in(Vec::new(), Licence::Own),
                     "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" | "p1b-hold-open" | "p1b-too-many-holds" => Cloud::signed_in(Vec::new(), Licence::None),
                     _ => Cloud::signed_in(three(), Licence::Included),
                 };
+                if let Some(spot) = screen.slug.strip_prefix("p1-spot-") {
+                    cloud = Cloud::signed_in(Vec::new(), Licence::None);
+                    cloud.reservation = Some(match spot {
+                        "last-minute" => ("held", Some(48), true),
+                        "ended" => ("ended", None, true),
+                        "none" => ("none", None, true),
+                        "sold-out" => ("ended", None, false),
+                        _ => ("held", Some(252), true),
+                    });
+                    cloud.refuse_state = spot == "offline";
+                    match spot {
+                        "paid-late" => cloud.checkout = "paid",
+                        "expired" => cloud.checkout = "expired",
+                        _ => {}
+                    }
+                }
                 if screen.slug == "p1b-declined" {
                     cloud.checkout = "declined";
                 }
                 // (The box's words for these refusals, as `account_message` in the box says them.)
                 cloud.refuse_hold = match screen.slug {
                     "p1b-hold-open" => Some((409, "hold_open", "You already have a checkout open. Finish it in your browser, or try again in an hour.")),
-                    "p1b-too-many-holds" => Some((429, "too_many_holds", "You’ve started too many checkouts in the last hour. Try again later.")),
+                    "p1b-too-many-holds" => Some((429, "too_many_holds", "You’ve started too many checkouts in a short time. Try again later.")),
                     _ => None,
                 };
-                cloud.paused = screen.slug.starts_with("p1-paused") || (screen.slug.starts_with("c4-buy-") && screen.slug.ends_with("-paused"));
+                let sold = screen.slug.strip_prefix("p1-sold-").and_then(|slug| slug.split('-').next());
+                if let Some(sold) = sold {
+                    cloud = if screen.slug.ends_with("-signed-out") { Cloud::signed_out() } else { Cloud::signed_in(Vec::new(), Licence::None) };
+                    cloud.licence_sold = Some(matches!(sold, "licence" | "both"));
+                }
+                cloud.paused = matches!(sold, Some("neither" | "licence")) || screen.slug.starts_with("p1-paused") || (screen.slug.starts_with("c4-buy-") && screen.slug.ends_with("-paused"));
                 stand_in.cloud(cloud);
                 if screen.slug.starts_with("c2a-behind") {
                     stand_in.fleet_phase(0);
@@ -8194,12 +8380,20 @@ fn main() -> anyhow::Result<()> {
             "settings-a-unreached" => stand_in.forget_peers(),
             _ if screen.slug.starts_with("bot-move-") => {
                 stand_in.set_move_scenario(match screen.slug {
-                    "bot-move-moving" => MoveScenario::Copying,
+                    "bot-move-moving" | "bot-move-place-moving" | "bot-move-place-pinned-moving" => MoveScenario::Copying,
                     "bot-move-menu-busy" => MoveScenario::Busy,
                     "bot-move-failed" | "bot-move-failed-notifications" => MoveScenario::Failed,
                     "bot-move-sides-confirm-5645" | "bot-move-sides-menu-5645" => MoveScenario::SideChats,
                     _ => MoveScenario::Ready,
                 });
+                if screen.slug.starts_with("bot-move-place-pinned") {
+                    stand_in.change_bots(|bots| bots.pins = Some(vec!["bot_mira".into(), "bot_docs".into()]));
+                }
+                if matches!(screen.slug, "bot-move-place-there" | "bot-move-place-pinned-there") {
+                    let owner = stand_in.peer_box("key_devbox").expect("devbox");
+                    owner.add_bot("bot_mira", "Mira", serde_json::json!({ "color": "sky", "shape": "round", "face": "calm" }));
+                    stand_in.move_bot("bot_mira", "devbox");
+                }
             },
             _ if screen.slug.starts_with("bot-page-there-") => {
                 use serde_json::json;
@@ -8538,6 +8732,11 @@ fn main() -> anyhow::Result<()> {
                 kuvo::stand_in::activity_cases::set(&stand_in, "thousands", NOW);
                 stand_in.older_rows_fail(screen.slug.ends_with("failed"));
                 if screen.slug.ends_with("behind") { stand_in.set_lacks(&[kuvo_box::background::PAGES]); }
+            },
+            _ if screen.slug.starts_with("paused-checks") => {
+                SHOT.with(|shot| shot.set(screen.slug));
+                kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW);
+                paused_wakes(&stand_in, screen.slug);
             },
             _ if screen.slug.starts_with("activity-list-") || screen.slug.starts_with("activity-point-") => kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW),
             "activity-list-when-back" => kuvo::stand_in::activity_cases::set(&stand_in, "when-back", NOW),
@@ -9491,10 +9690,11 @@ fn main() -> anyhow::Result<()> {
             }
             // The pointer resting on a row or mark, where the batch's screens say.
             // The pointer on a mark, where the shots kept where it's drawn (batch 2's tooltips).
-            if matches!(screen.slug, "tooltip-bot-mark" | "tooltip-computer-dot" | "projects-menu-read-all" | "projects-header-hover" | "project-menu-read" | "project-menu-elsewhere" | "project-plus-elsewhere") {
+            if matches!(screen.slug, "tooltip-bot-mark" | "tooltip-computer-dot" | "projects-menu-read-all" | "projects-header-hover" | "project-menu-read" | "project-menu-elsewhere" | "project-plus-elsewhere" | "market-page-skill-up-hover") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
                 let name = match screen.slug {
                     "tooltip-bot-mark" => "bot-bot_mira-mark",
+                    "market-page-skill-up-hover" => "window-up",
                     "tooltip-computer-dot" => "computer-dot-key_studio",
                     "projects-menu-read-all" | "projects-header-hover" => "header-projects",
                     "project-menu-read" => "project-Website",
@@ -9936,6 +10136,7 @@ fn main() -> anyhow::Result<()> {
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     group_rows::shots(&mut cx, &only, &out)?;
+    readme::shots(&mut cx, &only, &out)?;
     live_line::shots(&mut cx, &only, &out)?;
     bot_chat::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;
@@ -10088,6 +10289,19 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     Ok(())
 }
 
+/// What a Mac's box asks before starting fresh, as it words it.
+fn fresh_offer() -> kuvo_box::install::StartFresh {
+    kuvo_box::install::StartFresh {
+        title: "Start fresh on this Mac?".into(),
+        says: vec![
+            "Kuvo opens empty, without your sessions, bots, group chats, projects and settings.".into(),
+            "Nothing is deleted: it all stays on this Mac, in ~/Library/Application Support/run.kuvo.code.".into(),
+            "Kuvo won’t bring them over later by itself. The computers you added join again on their own.".into(),
+        ],
+        confirm: "Start Fresh".into(),
+    }
+}
+
 /// The app opening on a computer (`launch-*`: this Mac's row in the Welcome card as it's set up,
 /// once it's ready, and where it stopped; the quiet middle for one that isn't running; after a move,
 /// what macOS allows Kuvo Helper, `launch-moved-allow`).
@@ -10113,13 +10327,13 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
     // A move's steps, as the box lists them (`kuvo/box/rehome`'s `steps`).
     let steps: Vec<(String, gpui::SharedString)> = [
         ("plan", "Checking this Mac"),
-        ("install", "Getting ready"),
-        ("keys", "Handing over your keys"),
         ("clone", "Copying your sessions and settings"),
         ("upgrade", "Bringing your settings along"),
         ("database", "Bringing your sessions up to date"),
         ("rewrite", "Pointing everything at its new place"),
         ("check", "Checking nothing is missing"),
+        ("install", "Getting ready"),
+        ("keys", "Handing over your keys"),
         ("place", "Putting everything in place"),
         ("fix", "Reconnecting your worktrees"),
         ("clear", "Finishing up"),
@@ -10132,7 +10346,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
     let dropped = "Your browsing history moves to Kuvo. You’ll need to sign in to websites again.";
     for slug in [
         "launch-reinstall", "launch-setting-up", "launch-setting-up-step", "launch-starting", "launch-done", "launch-failed", "launch-failed-narrow", "launch-not-running",
-        "launch-moving", "launch-move-getting-ready", "launch-move-starting", "launch-move-refused", "launch-move-refused-narrow", "launch-move-refused-download", "launch-move-stuck", "launch-move-waiting-long", "launch-moved", "launch-moved-dropped", "launch-two", "launch-moved-allow",
+        "launch-moving", "launch-move-getting-ready", "launch-move-starting", "launch-move-refused", "launch-move-refused-narrow", "launch-move-refused-download", "launch-move-stuck", "launch-move-waiting-long", "launch-move-asks", "launch-move-failed", "launch-move-failed-narrow", "launch-fresh-asked", "launch-fresh-asked-narrow", "launch-fresh-failed", "launch-fresh-failed-narrow", "launch-fresh-opened", "launch-fresh-opened-narrow", "launch-moved", "launch-moved-dropped", "launch-two", "launch-moved-allow",
     ] {
         if !wanted(slug, "launch") {
             continue;
@@ -10140,7 +10354,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
         for appearance in [Appearance::Light, Appearance::Dark] {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
             // (No installer is run for a picture: each stage is shown as it stands.)
-            let box_here = (slug == "launch-done").then(|| StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
+            let box_here = (slug == "launch-done" || slug.starts_with("launch-fresh-opened")).then(|| StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
             let attach: Arc<dyn Fn() -> kuvo::launch::Attached + Send + Sync> = Arc::new(move || match box_here.clone() {
                 Some(stand_in) => {
                     let boxes = kuvo::home::stand_in_boxes(stand_in);
@@ -10161,7 +10375,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
                     "launch-reinstall" => launch.show(Stage::ReinstallOffered, false, cx),
                     "launch-setting-up" => launch.show(Stage::SettingUp { verb: Verb::New, title: None, at: None }, true, cx),
                     "launch-setting-up-step" => launch.show(Stage::SettingUp { verb: Verb::New, title: Some("Downloading the engine".into()), at: None }, true, cx),
-                    "launch-moving" => launch.show_move(Stage::SettingUp { verb: Verb::Move, title: Some("Copying your sessions and settings".into()), at: Some((4, 11)) }, Moving { steps, at: Some(4), of: Some(11), ..Moving::default() }, None, cx),
+                    "launch-moving" => launch.show_move(Stage::SettingUp { verb: Verb::Move, title: Some("Copying your sessions and settings".into()), at: Some((2, 11)) }, Moving { steps, at: Some(2), of: Some(11), ..Moving::default() }, None, cx),
                     "launch-move-getting-ready" => launch.show_move(Stage::SettingUp { verb: Verb::Move, title: None, at: None }, Moving { steps, title: Some("Downloading the engine".into()), ..Moving::default() }, None, cx),
                     "launch-move-starting" => launch.show_move(Stage::Starting, Moving { steps, at: Some(11), of: Some(11), title: Some("Starting Kuvo on this Mac".into()), finishing: true, ..Moving::default() }, None, cx),
                     "launch-move-refused" | "launch-move-refused-narrow" => launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: not_yet.into(), note: None, download: None }, Moving { steps, at: Some(1), of: Some(11), stopped_at: Some(1), ..Moving::default() }, None, cx),
@@ -10171,6 +10385,13 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
                     }
                     "launch-move-stuck" => launch.show_move(Stage::Stopped { line: "Couldn’t finish moving".into(), message: stuck.into(), note: None, download: None }, Moving { steps, at: Some(11), of: Some(11), stopped_at: Some(11), ..Moving::default() }, None, cx),
                     "launch-move-waiting-long" => launch.show_move(Stage::Stopped { line: "Still moving your sessions".into(), message: "It’s taking longer than expected on this Mac. It goes on by itself. Try Again shows where it is.".into(), note: None, download: None }, Moving { steps, at: Some(6), of: Some(11), ..Moving::default() }, None, cx),
+                    "launch-move-asks" => launch.show_move(Stage::SettingUp { verb: Verb::Move, title: Some("Handing over your keys".into()), at: Some((8, 11)) }, Moving { steps, at: Some(8), of: Some(11), waits: Some("Kuvo is waiting for you: macOS asks whether it may use this Mac’s keys. Enter your Mac’s password and click Always Allow.".into()), ..Moving::default() }, None, cx),
+                    "launch-move-failed" | "launch-move-failed-narrow" | "launch-fresh-asked" | "launch-fresh-asked-narrow" => {
+                        launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: "Kuvo couldn't move your sessions this time, and left everything as it was. Try again.".into(), note: None, download: None }, Moving { steps, at: Some(4), of: Some(11), stopped_at: Some(4), ..Moving::default() }, None, cx);
+                        launch.show_fresh(fresh_offer(), slug.starts_with("launch-fresh"), cx);
+                    }
+                    // (Begun, it isn't offered again: trying again goes on with it.)
+                    "launch-fresh-failed" | "launch-fresh-failed-narrow" => launch.show(Stage::Stopped { line: "Couldn’t start fresh".into(), message: "This computer’s disk is full, so Kuvo couldn’t be set up. Free up some space, then try again.".into(), note: None, download: None }, true, cx),
                     "launch-moved" | "launch-moved-dropped" | "launch-two" => {
                         let boxes = kuvo::home::stand_in_boxes(StandIn::at(Replies::Never, NOW));
                         let first = boxes.nearest().expect("the stand-in is the nearest box");
@@ -10187,7 +10408,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
                     }
                     "launch-starting" => launch.show(Stage::Starting, true, cx),
                     "launch-failed" | "launch-failed-narrow" => launch.show(Stage::Stopped { line: "Couldn’t set up Kuvo".into(), message: offline.into(), note: None, download: None }, true, cx),
-                    "launch-done" => {
+                    "launch-done" | "launch-fresh-opened" | "launch-fresh-opened-narrow" => {
                         let home = launch.home().cloned().expect("the app, open");
                         home.update(cx, |home, cx| {
                             home.set_now(NOW, cx);
@@ -10214,7 +10435,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // (And #772's: a computer that can't be used, older or out of reach, as the window shows it.)
     for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-older", "update-own-waiting", "update-own-running", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
         "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep", "state-long-name", "state-settings-behind", "state-settings-updating", "state-settings-prepared", "state-settings-older", "state-settings-page",
-        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
+        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "restart-held", "restart-held-full", "fleet-phase-5-app-older", "fleet-phase-5-app-ready", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -10238,11 +10459,18 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             }
             // The setup updating to beta.38 (#848's notifier and Computers' update states).
             if let Some(phase) = slug.strip_prefix("fleet-phase-") {
+                // (An app a version behind computers whose release retired a name it still looks for.)
+                let (phase, app) = phase.split_once('-').map_or((phase, None), |(phase, app)| (phase, Some(app)));
                 // (2026-11-23, option A: each of an update's phases, its card open.)
                 stand_in.fleet_release(phase.parse::<usize>().unwrap_or(1) - 1, "0.8.0-beta.65", "0.8.0-beta.64");
-                let current = if matches!(phase,"4"|"5"|"6"|"7") { "0.8.0-beta.65" } else { "0.8.0-beta.64" };
+                let current = if app.is_none() && matches!(phase,"4"|"5"|"6"|"7") { "0.8.0-beta.65" } else { "0.8.0-beta.64" };
                 let updater = kuvo::updates::stand_in::StandIn::installed(current, Some(NOW));
-                if phase == "3" {
+                if app.is_some() {
+                    for computer in [Some(stand_in.clone()), stand_in.peer_box("key_devbox"), stand_in.peer_box("key_studio"), stand_in.peer_box("key_old")].into_iter().flatten() {
+                        computer.set_lacks(&["bots.state"]);
+                    }
+                }
+                if phase == "3" || app == Some("app-ready") {
                     updater.facts.borrow_mut().ready = Some("0.8.0-beta.65".into());
                 }
                 cx.update(|cx| {
@@ -10335,7 +10563,13 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 if slug.starts_with("went-back") {
                     updater.facts.borrow_mut().back = Some(("0.8.0-beta.63".into(), "Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62.".into()));
                 } else {
-                    updater.facts.borrow_mut().ready = Some("0.8.0-beta.63".into());
+                    let mut facts = updater.facts.borrow_mut();
+                    facts.ready = Some("0.8.0-beta.63".into());
+                    facts.held = match slug {
+                        "restart-held" => Some("Another copy of Kuvo was still open, so the update couldn’t go in. Quit every open Kuvo, then open it again.".into()),
+                        "restart-held-full" => Some("This Mac’s disk is full, so the update couldn’t go in. Free up some space, then choose Restart to Update.".into()),
+                        _ => None,
+                    };
                 }
                 cx.update(|cx| {
                     kuvo::updates::Updates::install(std::rc::Rc::new(updater), None, cx);

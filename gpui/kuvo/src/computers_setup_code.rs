@@ -456,7 +456,10 @@ impl ComputersView {
                     .into_any_element()
             }
         };
-        let others = self.other_ways(cx);
+        // (Not over what's under way: someone asking to join, or joining.)
+        let quiet = !matches!(self.setup_code.stage, Stage::Request(_) | Stage::Joining { .. });
+        let cloud = quiet.then(|| self.cloud_card(cx)).flatten();
+        let join = quiet.then(|| self.join_card(cx)).flatten();
         let head = div()
             .debug_selector(|| "add-title".into())
             .pt(space::S8)
@@ -472,7 +475,7 @@ impl ComputersView {
             .overflow_y_scroll()
             .child(
                 div().w_full().flex().justify_center().px(space::S8).pb(space::S10).child(
-                    div().w_full().max_w(px(PAGE_WIDTH)).flex().flex_col().child(head).child(body).children(others),
+                    div().w_full().max_w(px(PAGE_WIDTH)).flex().flex_col().child(head).child(body).children(cloud.map(|card| div().pt(space::S3).child(card))).children(join.map(|card| div().pt(space::S6).child(card))),
                 ),
             )
             .into_any_element()
@@ -521,30 +524,56 @@ impl ComputersView {
         Card::new().selector("add-ways").child(div().flex().flex_wrap().gap(space::S8).child(screen).child(server)).into_any_element()
     }
 
-    /// No second computer (one rented, while they're sold), or others this one could join.
-    fn other_ways(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let rents = self.account.as_ref().map(|account| account.read(cx)).filter(|account| account.supported && account.on_sale()).map(|account| account.from_price());
-        // (Not over what's under way: someone asking to join, or joining.)
-        let quiet = !matches!(self.setup_code.stage, Stage::Request(_) | Stage::Joining { .. });
-        let joins = self.join.as_ref().filter(|join| join.read(cx).offered()).cloned();
-        if !quiet || rents.is_none() && joins.is_none() {
-            return None;
-        }
-        let both = rents.is_some() && joins.is_some();
-        let rent = rents.map(|from| {
-            let line = match from {
-                Some(from) => format!("Rent one in the cloud that never sleeps, from {from}."),
-                None => "Rent one in the cloud that never sleeps.".into(),
-            };
-            ListRow::new("add-rent", "No second computer?").selector("add-rent").wrap_title().description(line).in_card(true, !both).end_slot(
-                Button::new("add-rent-go", "See Plans").outlined().size(ButtonSize::Row).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Select(Some("plans".into()))))),
+    /// The third way, under the two free ones: a computer rented from Kuvo, while they're sold.
+    fn cloud_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let from = self.account.as_ref().map(|account| account.read(cx)).filter(|account| account.supported && account.on_sale()).map(|account| account.from_price())?;
+        let c = cx.theme().colors.clone();
+        let half = || div().flex_1().min_w(px(260.)).flex().flex_col();
+        let offer = half()
+            .gap(space::S3)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::S1)
+                    .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("In the cloud"))
+                    .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child("No second computer? Rent one from Kuvo.")),
             )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(space::S3)
+                    .child(Button::new("add-rent-go", "See Plans").outlined().size(ButtonSize::Row).on_click(cx.listener(|_, _, _, cx| cx.emit(ComputersEvent::Select(Some("plans".into()))))))
+                    .children(from.map(|from| div().debug_selector(|| "add-rent-from".into()).text_ui(TypeSize::Body).text_color(c.text).child(format!("From {from}")))),
+            );
+        let facts = ["Ready in minutes, with nothing to set up", "Keeps working when this computer is off", "Always on, so bots keep their schedule"].map(|words| {
+            div()
+                .flex()
+                .items_start()
+                .gap(space::S2)
+                .text_ui(TypeSize::Body)
+                .text_color(c.text_muted)
+                .child(div().h(TypeSize::Body.line_height()).flex().items_center().child(Icon::new(IconName::Check).size(IconSize::XSmall).color(c.success)))
+                .child(div().flex_1().min_w_0().child(words))
         });
-        let join = joins.map(|join| {
-            ListRow::new("add-join", "Already use Kuvo on another computer?").selector("add-join").wrap_title().description(format!("Join {} to it with a code from there.", self.this_box)).in_card(!both, true).end_slot(
-                Button::new("add-join-go", "Join Your Computers…").outlined().size(ButtonSize::Row).on_click(move |_, _, cx| join.update(cx, |join, cx| join.begin(cx))),
-            )
-        });
-        Some(div().pt(space::S6).flex().flex_col().children(rent).children(join).into_any_element())
+        Some(Card::new().selector("add-rent").child(div().flex().flex_wrap().gap(space::S8).child(offer).child(half().gap(space::S1).children(facts))).into_any_element())
+    }
+
+    /// Others this computer could join instead. Its button goes under the words where there's no room beside them.
+    fn join_card(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let join = self.join.as_ref().filter(|join| join.read(cx).offered()).cloned()?;
+        let c = cx.theme().colors.clone();
+        let words = div()
+            .debug_selector(|| "add-join-words".into())
+            .flex_1()
+            .min_w(px(220.))
+            .flex()
+            .flex_col()
+            .gap(space::S1)
+            .child(div().text_ui(TypeSize::Body).medium().text_color(c.text).child("Already use Kuvo on another computer?"))
+            .child(div().text_ui(TypeSize::Body).text_color(c.text_muted).child(format!("Join {} to it with a code from there.", self.this_box)));
+        let button = Button::new("add-join-go", "Join Your Computers…").outlined().size(ButtonSize::Row).on_click(move |_, _, cx| join.update(cx, |join, cx| join.begin(cx)));
+        Some(Card::new().selector("add-join").child(div().flex().flex_wrap().items_center().gap(space::S3).child(words).child(button)).into_any_element())
     }
 }

@@ -129,6 +129,20 @@ pub(crate) struct Save {
     library: QueueLabelLibrary,
 }
 
+impl Save {
+    /// This computer's own, of the list as it is in `link`.
+    pub(super) fn of(link: &Link, library: Value) -> Result<Self, Error> {
+        let position = &link.setup()?.position;
+        Ok(Self {
+            setup: position.id.clone(),
+            epoch: position.epoch,
+            revision: link.shared.get(&LABELS).map_or(0, |entry| entry.sequence),
+            by: Submitter::Computer,
+            library: serde_json::from_value(library).map_err(|_| Error::Invalid("Work Queue label library"))?,
+        })
+    }
+}
+
 pub(super) struct Pending {
     main: String,
     epoch: u64,

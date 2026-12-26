@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     Disk, Error, entries, json_at, metadata,
-    status::{UNREADABLE_JOURNAL, progress, status},
+    status::{ASKS, UNREADABLE_JOURNAL, progress, status},
 };
 use kuvo_store::{files, format, home::Home, layout, locks::OwnedLock};
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,8 @@ use std::{
 mod credentials;
 pub(super) mod destination;
 mod git;
-mod keychain;
+pub(super) mod given_back;
+pub(super) mod keychain;
 mod legacy;
 mod release;
 mod security;
@@ -31,7 +32,7 @@ pub use credentials::{GenericPassword, KeychainItems};
 pub use security::ClaudeKeychain;
 pub use sign_ins::{owns_sign_ins_home, set_sign_ins_dismissed, sign_ins, sign_ins_with, sign_ins_waiting};
 
-const PENDING: &str = "updates/rehome/publication.json";
+pub(super) const PENDING: &str = "updates/rehome/publication.json";
 const JOURNAL: &str = "updates/rehome/journal.json";
 const ACTS: &str = "updates/rehome/journal.acts";
 const STATE: &str = "updates/rehome/state.json";
@@ -55,6 +56,8 @@ pub enum CutoverStep {
     Staging(AppStep),
     Prepared,
     FirstDisplacement,
+    /// macOS asks the person about this Mac's keys, or was answered.
+    Asked(bool),
     KeyCopies,
     Keys,
     FirstPlacement,
@@ -459,7 +462,7 @@ pub fn settle_started(home: &Home, account: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn is_account_home(home: &Home, account: &Path) -> io::Result<bool> {
+pub(super) fn is_account_home(home: &Home, account: &Path) -> io::Result<bool> {
     let target = home.root().canonicalize()?;
     Ok(account
         .join(".kuvo-code")
@@ -605,7 +608,7 @@ impl Run<'_> {
                 if publication.phase == Phase::Settle {
                     progress.show("settle");
                 }
-                publication.finish(self, &disk, real, items, complete)
+                publication.finish(self, &disk, real, items, &progress, complete)
             } else {
                 progress.show("plan");
                 self.attempt(&disk, &app, real, &progress, items, complete)
@@ -691,6 +694,7 @@ impl Run<'_> {
                 files::remove_tree_synced(&disk.path(super::STAGE)?)?;
                 let message = match error {
                     Error::AppPreferences(_) => error.to_string(),
+                    _ if error.timed_out() => error.said(),
                     _ => {
                         eprintln!("The move stopped at {at}: {error}");
                         FAILED.into()
@@ -709,7 +713,7 @@ impl Run<'_> {
         prepared.history.validate(self.account)?;
         prepared.write(disk)?;
         complete(CutoverStep::Prepared);
-        prepared.finish(self, disk, real, items, complete)
+        prepared.finish(self, disk, real, items, progress, complete)
     }
 }
 
@@ -768,7 +772,7 @@ impl Plan {
             .is_some_and(|meta| meta.is_file())
             .then_some(keys);
         let mut source_kind = Source::App07;
-        for name in [kuvo_store::link::NAME, "serve.json", "keeper.json", "setup-card.json"] {
+        for name in kuvo_store::link::HOME_MARKERS {
             if metadata(&source_box.join("run").join(name))?.is_some() {
                 source_kind = Source::AppBox;
                 break;
@@ -942,6 +946,7 @@ impl Publication {
         disk: &Disk,
         real: bool,
         items: Option<&dyn KeychainItems>,
+        progress: &Progress,
         complete: &mut impl FnMut(CutoverStep),
     ) -> Result<Outcome, Error> {
         if items.is_none() && !self.credentials.is_empty() {
@@ -949,8 +954,10 @@ impl Publication {
         }
         if self.phase == Phase::Install {
             self.plan.write_journal(disk, "install")?;
-            if let Err(error) = self.destination.take(disk, self.plan.began, || {
-                complete(CutoverStep::FirstDisplacement)
+            if let Err(error) = self.destination.take(disk, self.plan.began, |index| {
+                if index == 0 {
+                    complete(CutoverStep::FirstDisplacement);
+                }
             }) {
                 self.advance(Phase::Abort, disk)?;
                 self.rollback(disk, run.account, items)?;
@@ -965,7 +972,12 @@ impl Publication {
                 .source_is_unchanged(ChangePoint::Keys)
                 .and_then(|_| processes::no_open_writers(&self.plan.from));
             if let Err(error) = checked.and_then(|_| {
-                keychain::copy(&self.plan, run.account, || complete(CutoverStep::KeyCopies))
+                keychain::copy(&self.plan, run.account, &mut |step| {
+                    if let CutoverStep::Asked(asks) = step {
+                        progress.show(if asks { ASKS } else { "keys" });
+                    }
+                    complete(step);
+                })
             }) {
                 self.advance(Phase::Abort, disk)?;
                 self.rollback(disk, run.account, items)?;
@@ -1041,6 +1053,7 @@ impl Publication {
             self.moved_at.get_or_insert_with(now);
             self.write(disk)?;
             self.write_actions(disk)?;
+            super::fresh::note_never_up(disk)?;
             self.write_state(disk, true, self.plan.keys.is_some())?;
             if layout::inspect(run.home)? != layout::Layout::Current {
                 let marker = disk.path(Path::new(STAGING).join("work").join(layout::FILE))?;
@@ -1194,7 +1207,7 @@ impl Publication {
     }
 }
 
-fn clean_key_tool_lock(disk: &Disk) -> Result<(), Error> {
+pub(super) fn clean_key_tool_lock(disk: &Disk) -> Result<(), Error> {
     let run = disk.path("run")?;
     if metadata(&run)?.is_some_and(|meta| meta.is_dir()) {
         let entries = entries(&run)?;

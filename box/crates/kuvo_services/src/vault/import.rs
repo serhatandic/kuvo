@@ -515,22 +515,28 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                 .map(|who| Choice { who, how })
                 .collect();
             let only_here = call.body.only_here.unwrap_or(false);
+            let bots: Vec<String> = chosen.iter().filter_map(|choice| match &choice.who { Who::Bot { bot } => Some(bot.clone()), _ => None }).collect();
 
             let (request, verified) = (
                 call.request.clone(),
                 call.extension::<VerifiedVaultClient>().cloned(),
             );
-            let (by, existing) = resident
+            let (by, existing, refusal) = resident
                 .on_lane(move |resident| {
                     resident.with(|local| {
                         let by = local.client_as(&request, verified.as_ref())?;
                         local.require_unlocked()?;
                         let items = current_items(resident, local)?;
-                        Ok((by, items))
+                        let refusal = bots.iter().find_map(|bot| cant_be_given(resident, local, bot, only_here));
+                        Ok((by, items, refusal))
                     })
                 })
                 .await
                 .map_err(vault_refusal)?;
+            // (What was read stays, to pick again.)
+            if let Some(refusal) = refusal {
+                return Err(import_refusal(refusal));
+            }
 
             let now = Instant::now();
             let Some(mut staged) = resident
@@ -555,6 +561,7 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
             let mut failed = Vec::new();
             let mut seen_ids = HashSet::new();
             let mut ready = Vec::new();
+            let mut numbers: HashMap<&str, usize> = HashMap::new();
 
             for source_id in call.body.ids {
                 if !seen_ids.insert(source_id.clone()) {
@@ -590,7 +597,7 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                         failed.push(FailedItem {source_id,name:login.name.clone(),reason});
                         continue;
                     }
-                    let chosen_name = unique_name(&login.name, login.username.as_deref(), &existing_names);
+                    let chosen_name = numbered_name(&login.name, login.username.as_deref(), &existing_names, numbers.entry(&login.name).or_insert(2));
                     let password = login.password.as_ref().expect("validated non-empty password").expose();
                     json!({"kind":"login","name":chosen_name,"sites":login.sites,"username":login.username,
                         "values":{"password":password},"onlyHere":only_here}).as_object().unwrap().clone()
@@ -795,6 +802,11 @@ fn validate_for_add(
 }
 
 pub(super) fn unique_name(base: &str, username: Option<&str>, existing: &HashSet<String>) -> String {
+    numbered_name(base, username, existing, &mut 2)
+}
+
+/// The same for one of many: `next` is the number after the last one the same name got.
+fn numbered_name(base: &str, username: Option<&str>, existing: &HashSet<String>, next: &mut usize) -> String {
     let base = one_line(base, 120).trim().to_owned();
     let base = if base.is_empty() {
         "Untitled sign-in".to_owned()
@@ -812,10 +824,11 @@ pub(super) fn unique_name(base: &str, username: Option<&str>, existing: &HashSet
         }
     }
     // Distinct suffixes: one more candidate than there are taken names must fit.
-    for n in 2..=existing.len() + 2 {
+    for n in *next..=existing.len() + 2 {
         let suffix = format!(" ({n})");
         let candidate = append_within_limit(&base, &suffix, 120);
         if !existing.contains(&candidate.to_lowercase()) {
+            *next = n + 1;
             return candidate;
         }
     }
@@ -827,6 +840,26 @@ pub(super) fn append_within_limit(base: &str, suffix: &str, limit: usize) -> Str
     let max_base = limit.saturating_sub(suffix_len);
     let prefix: String = base.chars().take(max_base).collect();
     format!("{}{suffix}", prefix.trim_end())
+}
+
+/// Why bot `id` can't be given what's imported: no computer has it (or that can't be told now), or
+/// it lives on another one and the items stay only here.
+fn cant_be_given(resident: &Resident, local: &super::routes::Local, id: &str, only_here: bool) -> Option<ImportError> {
+    if local.bot_here(id) {
+        return None;
+    }
+    let view = resident.peers.get().map(|peers| (peers.view(), peers.now()));
+    let there = view.as_ref().and_then(|(view, now)| {
+        let told = view.bots_told(*now);
+        told.iter().find(|told| told.bots.iter().any(|bot| bot.id.as_deref() == Some(id))).map(|told| told.computer.name.clone())
+    });
+    match there {
+        Some(computer) if only_here => Some(ImportError::new(400, "bot_elsewhere", format!("That bot lives on {computer}, so it can’t use what’s kept only here."))),
+        Some(_) => None,
+        None if view.is_some_and(|(view, _)| !view.pending_bots().is_empty()) => Some(ImportError::new(503, "bots_unknown",
+            "Another computer hasn’t said yet which bots it has, so Kuvo can’t check the bot you picked. Try again in a moment.")),
+        None => Some(ImportError::new(400, "bot_gone", "The bot you picked isn’t there any more. Pick again, or choose Nobody for Now.")),
+    }
 }
 
 fn parse_grant_targets<T: Serialize>(list: Option<&[T]>) -> Result<Vec<Who>, ImportError> {

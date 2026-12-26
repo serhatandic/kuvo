@@ -16,6 +16,9 @@ import { allDone, doneRows } from "./done-store.mjs";
 import { sessionOf } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { saveSettings } from "./settings-store.mjs";
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
+import { copyRows, foldRows, vaultFile, vaultRows } from "./vault-rows.mjs";
+import { withBots } from "./vault-page.mjs";
 
 const run = promisify(execFile);
 const vault = "kuvo/vault";
@@ -212,19 +215,97 @@ test("a grant put back from an earlier generation and a deleted pause file count
   const { computer } = await bench(t);
   const box = await computer("Vault");
   const { ask, item } = await create(box, value());
-  const grantsFile = path.join(box.home, "box/vault/grants.json");
   // Isolate the permission generation being replayed from the new default.
   assert.equal((await ask("POST",vault+"/grants",{item:item.id,who:{bots:true},how:null},header)).status,200);
   const grant = { item: item.id, who: { everyone: true }, how: "own" };
   assert.equal((await ask("POST", vault + "/grants", grant, header)).json.grants.length, 1);
-  const older = fs.readFileSync(grantsFile);
+  const older = copyRows(box.home, "grants");
   assert.deepEqual((await ask("POST", vault + "/grants", { ...grant, how: null }, header)).json.grants, []);
-  fs.writeFileSync(grantsFile, older);
+  older.putBack();
   assert.equal((await ask("GET", vault, undefined, header)).json.state.tampered, true);
   assert.deepEqual((await ask("GET", vault + "/grants", undefined, header)).json.grants, []);
   assert.equal((await ask("POST", vault + "/pause", { paused: true }, header)).json.paused, true);
   fs.rmSync(path.join(box.home, "box/vault/paused.json"));
   assert.equal((await ask("GET", vault, undefined, header)).json.state.paused, true);
+});
+
+// (The debug box takes `run/test-storage-trial` for an update that may still go back.)
+test("a vault goes back and forth with the release before while an update is on trial, and never after", {
+  skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Supply the released kuvo-box in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.", timeout: 180_000,
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault");
+  const older = boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN);
+  const trial = path.join(box.home, "run/test-storage-trial"), folder = path.join(box.home, "box/vault");
+  const secrets = {};
+  /** Starts one of the two, does `act`, and checks it has every login, its password and who may use it. */
+  const during = async (implementation, act) => {
+    const proc = box.start(implementation);
+    const ask = box.connect(await proc.ready());
+    const listed = async () => (await ask("GET", vault, undefined, header)).json;
+    const check = async () => {
+      const { items, state } = await listed();
+      assert.ok(!state.tampered, JSON.stringify(state));
+      assert.deepEqual(items.map(item => item.name).sort(), Object.keys(secrets).sort());
+      const { grants } = (await ask("GET", vault + "/grants", undefined, header)).json;
+      for (const item of items) {
+        assert.deepEqual((await ask("POST", `${vault}/items/${item.id}/same`, { values: { password: secrets[item.name] } }, header)).json, { same: true }, item.name);
+        assert.ok(grants.some(grant => grant.item === item.id), item.name);
+      }
+    };
+    const add = async name => {
+      secrets[name] = value();
+      const added = await ask("POST", vault + "/items", { kind: "login", name, sites: ["example.test"], values: { password: secrets[name] } }, header);
+      assert.equal(added.status, 200, added.text);
+    };
+    const change = async (name, to) => {
+      secrets[to] = value();
+      delete secrets[name];
+      const { id } = (await listed()).items.find(item => item.name === name);
+      const changed = await ask("PATCH", `${vault}/items/${id}`, { name: to, values: { password: secrets[to] } }, header);
+      assert.equal(changed.status, 200, changed.text);
+    };
+    if (Object.keys(secrets).length) await check();
+    await act({ ask, add, change });
+    await check();
+    await proc.stop();
+  };
+  await during(older, async ({ add }) => { await add("First"); await add("Second"); });
+  write(trial, "");
+  await during(undefined, async ({ add, change }) => { await change("First", "First, on trial"); await add("On trial"); });
+  assert.ok(!fs.existsSync(vaultFile(box.home)), "the version it may go back to has all of it");
+  await during(older, async ({ add, change }) => { await change("On trial", "Gone back"); await add("Older"); });
+  await during(undefined, async ({ change }) => { await change("Second", "Second, on trial"); });
+  fs.rmSync(trial);
+  await during(undefined, async ({ add }) => { await add("Confirmed"); });
+  assert.deepEqual(vaultRows(box.home, "items").map(item => item.name), ["First, on trial", "Second, on trial", "Gone back", "Older", "Confirmed"]);
+
+  // Somebody puts the older one over it by hand: it doesn't start once the setup was saved the new way.
+  // Where it wasn't yet, or it has one of its own, it finds a vault it can't read. It touches nothing.
+  const files = ["items.json", "grants.json", "vault.db"].map(name => path.join(folder, name));
+  const before = files.map(file => fs.readFileSync(file)), values = fs.readdirSync(path.join(folder, "values")).sort();
+  const link = path.join(box.home, "run/link.json");
+  let proc = box.start(older);
+  if (JSON.parse(fs.readFileSync(link, "utf8")).formatVersion > 1) {
+    // (It can say it's ready a moment before it ends.)
+    await proc.ready().catch(() => {});
+    await proc.exited;
+    assert.match(proc.log(), /unsupported link state format/);
+    assert.deepEqual(files.map(file => fs.readFileSync(file)), before);
+    t.diagnostic("the release before doesn't start with this setup");
+    seedEarlierSetup(link, readSetup(link));
+    proc = box.start(older);
+  }
+  const ask = box.connect(await proc.ready());
+  t.diagnostic("the release before met a vault it can't read");
+  const shown = await ask("GET", vault, undefined, header);
+  assert.ok(shown.status === 503 || shown.json.state.tampered, shown.text);
+  const refused = await ask("POST", vault + "/items", { kind: "login", name: "Lost", sites: ["example.test"], values: { password: value() } }, header);
+  assert.ok(refused.status >= 400, refused.text);
+  await proc.stop();
+  assert.deepEqual(files.map(file => fs.readFileSync(file)), before);
+  assert.deepEqual(fs.readdirSync(path.join(folder, "values")).sort(), values);
+  await during(undefined, async ({ change }) => { await change("Confirmed", "Still here"); });
 });
 
 test("the other implementation opens and changes the resident's wrapped vault", {
@@ -444,6 +525,7 @@ test("asks wait for the user, a grant is used once, and command output is masked
   const { computer } = await bench(t);
   const box = await computer("Vault", boxBinary(), () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
   const secret = value();
+  confirmFullAccess(box);
   const { ask, proc, key, item } = await create(box, secret);
   const project = path.join(box.home, "project");
   fs.mkdirSync(project);
@@ -507,6 +589,7 @@ for (const step of ["vault-claimed", "vault-done"])
     const { computer } = await bench(t);
     const box = await computer("Vault", boxBinary(), () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
     const secret = value();
+    confirmFullAccess(box);
     const { ask, proc, key, item } = await create(box, secret);
     const session = fullAccess(sessionOf({ id: "ses_cut", title: "Release", directory: box.home }));
     box.engine.sessions.push(session);
@@ -532,10 +615,12 @@ for (const step of ["vault-claimed", "vault-done"])
     checkNoPlaintext(box.home, [secret, key]);
   });
 
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-test("an update that goes back knows each vault command that ran, and so does the next one", { timeout: 120000, skip: !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to a released kuvo-box from before the database." }, async t => {
+// (0.8.0-beta.103: the last that keeps what was done in files.)
+const previous = process.env.KUVO_CONFORMANCE_BETA103_BOX_BIN;
+test("an update that goes back knows each vault command that ran, and so does the next one", { timeout: 120000, skip: !previous && "Set KUVO_CONFORMANCE_BETA103_BOX_BIN to 0.8.0-beta.103's kuvo-box, from before the database." }, async t => {
   const older = boxBinary(previous), { computer } = await bench(t);
   const box = await computer("Vault", older, () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
+  confirmFullAccess(box);
   const secret = value(), { ask, proc, key, item } = await create(box, secret);
   const session = fullAccess(sessionOf({ id: "ses_back", title: "Release", directory: box.home }));
   box.engine.sessions.push(session);
@@ -841,17 +926,17 @@ test("the Mac resident keeps vault values and generations in Helper's disposable
     fs.writeFileSync(hostRecord, authentic);
     await new Promise(resolve => fake.close(resolve));
   }
-  const old = fs.readFileSync(path.join(home, "box/vault/items.json"));
+  const old = copyRows(home, "items");
   assert.equal((await ask("PATCH", itemPath, { name: "Changed credential" })).status, 200);
   await mac.stop();
-  const changed = fs.readFileSync(path.join(home, "box/vault/items.json"));
-  fs.writeFileSync(path.join(home, "box/vault/items.json"), old);
+  const changed = copyRows(home, "items");
+  old.putBack();
   ask = await start();
   const stale = await ask("GET", vault);
   assert.equal(stale.json.state.store, "keychain");
   assert.equal(stale.json.state.tampered, true);
   assert.deepEqual(stale.json.items, []);
-  fs.writeFileSync(path.join(home, "box/vault/items.json"), changed);
+  changed.putBack();
   assert.deepEqual((await ask("POST", itemPath + "/same", { values: { token: secret } })).json, { same: true });
   assert.equal((await ask("DELETE", itemPath)).status, 200);
   checkNoPlaintext(home, [secret]);
@@ -1021,15 +1106,23 @@ test("an unreadable vault item index refuses a new item without replacing the co
   const {computer} = await bench(t);
   const box = await computer("Vault unreadable index");
   const secret = value();
-  const {ask,item} = await create(box,secret);
-  const index = path.join(box.home,"box/vault/items.json");
+  let {proc,ask,item} = await create(box,secret);
+  await proc.stop();
+  foldRows(box.home);
+  const index = vaultFile(box.home);
   const original = fs.readFileSync(index);
   const invalid = Buffer.from("{unreadable");
   fs.writeFileSync(index,invalid);
+  proc = box.start();
+  ask = box.connect(await proc.ready());
+  assert.equal((await ask("GET",vault,undefined,header)).json.state.tampered,true,"it's never shown as an empty vault");
   const refused = await ask("POST",vault+"/items",{kind:"login",name:"Second login",sites:["second.test"],values:{password:value()}},header);
   assert.notEqual(refused.status,200,"an unreadable roster must not be replaced with a new one");
   assert.deepEqual(fs.readFileSync(index),invalid);
+  await proc.stop();
   fs.writeFileSync(index,original);
+  proc = box.start();
+  ask = box.connect(await proc.ready());
   assert.equal((await ask("POST",vault+"/items/"+item.id+"/same",{values:{password:secret}},header)).json.same,true);
   assert.deepEqual((await ask("GET",vault,undefined,header)).json.items.map(row=>row.id),[item.id]);
 });
@@ -1075,7 +1168,13 @@ function fullAccess(session) {
   return { ...session, metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } };
 }
 
+/** The person confirmed Full Access on this computer, before it first starts. */
+function confirmFullAccess(box) {
+  write(path.join(box.home, "box/approval.json"), JSON.stringify({ fullAccess: true, last: "askFirst", since: 10 }));
+}
+
 function runnerBox(box, mode = fullAccess) {
+  confirmFullAccess(box);
   const project = path.join(box.home, "work");
   fs.mkdirSync(project, { recursive: true });
   const [bot, id] = ["bot_runner", "ses_runner"];
@@ -1201,7 +1300,7 @@ test("the Vault page's Add… adds for only the bots picked, and Give… on a bo
   write(path.join(box.home, "bots", "bot_other", "session"), "ses_other");
   const { ask } = await create(box, value());
   const page = async () => (await ask("GET", "kuvo/settings/vault", undefined, header)).json;
-  const rows = async () => (await page()).groups.flatMap(group => group.rows.flatMap(row => [row, ...(row.items ?? [])]));
+  const rows = async () => withBots(await page()).groups.flatMap(group => group.rows.flatMap(row => [row, ...(row.items ?? [])]));
   const grants = async item => (await ask("GET", vault + "/grants", undefined, header)).json.grants.filter(grant => grant.item === item).map(grant => grant.who);
   const items = async () => (await ask("GET", vault, undefined, header)).json.items;
 
@@ -1363,24 +1462,45 @@ test("a command follows its conversation's mode: Ask First asks once on one card
   }
   session.metadata = { kuvo: { approval: "askFirst", applied: "askFirst" } };
 
-  // An Allow rule of the conversation's for that command: the mode doesn't ask.
-  session.permissions = [{ action: "shell", resource: "printf *", effect: "allow" }];
+  // An Allow of yours in Settings › Permissions for that command: the mode doesn't ask.
+  saveSettings(box.home, { permissions: [{ action: "shell", resource: "printf *", effect: "allow" }] });
   const allowed = (await run(key, "call_allowed")).json;
   assert.equal(allowed.isError, false, allowed.text);
-  session.permissions = [];
+  saveSettings(box.home, {});
+
+  // Set to Full Access where the person hasn't confirmed it: it asks as Ask First does.
+  session.metadata = { kuvo: { approval: "fullAccess", applied: "fullAccess" } };
+  const allowsFull = async on =>
+    assert.equal((await ask("PATCH", "kuvo/approval", { fullAccess: on }, { "x-kuvo-from": "app" })).status, 200);
+  await allowsFull(false);
+  const unconfirmed = run(key, "call_unconfirmed");
+  const unconfirmedCard = await until(async () => (await asks())[0], "a card while Full Access isn't confirmed here");
+  assert.deepEqual([unconfirmedCard.command, unconfirmedCard.always], [key.command, false]);
+  assert.equal((await answer(unconfirmedCard.id, { answer: "no" })).status, 200);
+  assert.equal((await unconfirmed).json.text, "The user didn't let this command run.");
+  await allowsFull(true);
 
   // Full Access: only the item's own rules decide.
-  session.metadata = { kuvo: { approval: "fullAccess", applied: "fullAccess" } };
   const full = (await run(key, "call_full")).json;
   assert.equal(full.isError, false, full.text);
 
-  // A rule of the conversation's that asks before that command asks, in Full Access too.
-  session.permissions = [{ action: "shell", resource: "printf *", effect: "ask" }];
+  // One from before there were modes goes on as it ran, and still asks about the Vault.
+  const { time } = session;
+  Object.assign(session, { time: { ...time, created: 1 }, metadata: {} });
+  const older = run(key, "call_older");
+  const olderCard = await until(async () => (await asks())[0], "a card in one from before the modes");
+  assert.deepEqual([olderCard.command, olderCard.always], [key.command, false]);
+  assert.equal((await answer(olderCard.id, { answer: "once" })).status, 200);
+  assert.equal((await older).json.isError, false);
+  Object.assign(session, { time, metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } });
+
+  // One that asks before that command asks, in Full Access too.
+  saveSettings(box.home, { permissions: [{ action: "shell", resource: "printf *", effect: "ask" }] });
   const ruled = run(key, "call_ruled");
   const ruleCard = await until(async () => (await asks())[0], "the rule's card");
   assert.equal((await answer(ruleCard.id, { answer: "once" })).status, 200);
   assert.equal((await ruled).json.isError, false);
-  session.permissions = [];
+  saveSettings(box.home, {});
 
   // A Block that comes while the card is open still refuses it; a command the card couldn't show
   // whole is refused before anyone is asked.

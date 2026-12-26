@@ -18,7 +18,7 @@ kuvo_os = { path = "../kuvo_os" }
 kuvo_protocol = { path = "../kuvo_protocol" }
 rusqlite = { version = "0.41", features = ["bundled", "fallible_uint", "functions"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+serde_json = { version = "1", features = ["float_roundtrip", "preserve_order", "raw_value"] }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "rt", "sync", "time"] }
@@ -35,6 +35,7 @@ windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 libc = "0.2"
 
 [dev-dependencies]
+rusqlite = { version = "0.41", features = ["hooks"] }
 flate2 = "1"
 tar = "0.4"
 sha2 = "0.10"

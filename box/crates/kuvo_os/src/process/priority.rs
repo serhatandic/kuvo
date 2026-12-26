@@ -5,12 +5,55 @@
 use std::io;
 use std::time::Duration;
 
+/// The nice value of agents and all they start.
+#[cfg(unix)]
+const LOWERED: i32 = if cfg!(target_os = "macos") { 20 } else { 15 };
+
+/// Whether this process runs at the low priority of an agent, or of something as low.
+#[cfg(unix)]
+pub fn lowered() -> bool {
+    runs_lowered(0)
+}
+
+/// The same of another process. (One that's gone doesn't.)
+#[cfg(unix)]
+pub fn runs_lowered(pid: u32) -> bool {
+    // SAFETY: it only reads; 0 is the calling thread.
+    unsafe { libc::getpriority(libc::PRIO_PROCESS, pid as _) >= LOWERED }
+}
+
+/// Kuvo's own processes run at the ordinary priority also where what started them doesn't: an agent's
+/// shell, or Windows' Task Scheduler, whose tasks are below normal. Call it before the first thread starts.
+/// Without root, Linux and macOS don't let a process raise itself: there `kuvo-start` has another start it.
+pub fn run_at_ordinary_priority() {
+    #[cfg(unix)]
+    if lowered() {
+        // SAFETY: both act on the calling thread alone, the only one so far.
+        unsafe {
+            libc::setpriority(libc::PRIO_PROCESS, 0, 0);
+            // (IOPRIO_WHO_PROCESS, and no class of its own: disk access follows the nice value again.)
+            #[cfg(target_os = "linux")]
+            libc::syscall(libc::SYS_ioprio_set, 1, 0, 0);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{
+            BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, IDLE_PRIORITY_CLASS,
+            NORMAL_PRIORITY_CLASS, SetPriorityClass,
+        };
+        // SAFETY: this process's own pseudo handle.
+        unsafe {
+            if [BELOW_NORMAL_PRIORITY_CLASS, IDLE_PRIORITY_CLASS].contains(&GetPriorityClass(GetCurrentProcess())) {
+                SetPriorityClass(GetCurrentProcess(), NORMAL_PRIORITY_CLASS);
+            }
+        }
+    }
+}
+
 #[cfg(unix)]
 pub(super) fn lower_child() -> io::Result<()> {
-    #[cfg(target_os = "macos")]
-    let target = 20;
-    #[cfg(target_os = "linux")]
-    let target = 15;
+    let target = LOWERED;
     // SAFETY: these calls act on the calling child only. Never attempt to undo
     // a lower priority inherited from its parent (which needs privilege).
     unsafe {

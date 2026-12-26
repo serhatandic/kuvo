@@ -56,6 +56,7 @@ pub(super) struct Chat {
     pub(super) list: ChatListState,
     pub(super) selection: SelectionState,
     pub(super) rows: Vec<Row>,
+    pub(super) working_room: crate::entries::WorkingRoom,
     /// The Work Queue items its messages name, as chips.
     pub(super) items: crate::queue::chat_references::ChatReferences,
     pub(super) transcript: FocusHandle,
@@ -159,6 +160,7 @@ impl Chat {
             last_status: None,
             last_result: None,
             rows: vec![],
+            working_room: Default::default(),
             items: Default::default(),
             selection: SelectionState::new(),
             list: ChatListState::new(0, cx),
@@ -759,7 +761,7 @@ impl Render for Chat {
                 .child(self.data.read(cx).status(&d, cx))
                 .into_any_element()
         } else {
-            self.transcript(cx)
+            self.transcript(window, cx)
         };
         self.beside.keep(&self.cards(), &self.composer, window, cx);
         let mut over = self.notices(&d, cx);

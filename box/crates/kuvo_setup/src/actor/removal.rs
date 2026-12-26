@@ -32,6 +32,7 @@ use crate::{
 };
 mod left;
 mod records;
+pub(super) mod untold;
 pub(crate) use left::{any as any_left, said};
 use left::Accepted;
 pub(crate) use records::*;
@@ -460,6 +461,7 @@ impl Owner {
             &peer,
             &setup.position.primary,
         )?;
+        roster.end_unvouched();
         let record = Removal {
             peer,
             operation: operation.clone(),

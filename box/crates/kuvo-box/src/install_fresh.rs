@@ -130,7 +130,8 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     for directory in [home.root(), updates.as_path(), &install] {
         regular(directory, true)?;
     }
-    if super::refused_install_attempt(&home) {
+    if let Some(answer) = super::refused_install_attempt(&home) {
+        println!("{answer}");
         return Ok(1);
     }
     let wipe = kuvo_setup::wipe::installer_wipe(home.root(), verb == InstallVerb::Status)?;
@@ -303,6 +304,11 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
         return Ok(answer("refused", Verdict::Fresh, &error.to_string(), 1));
     }
     let mut attempt = prepare(&home, &staged, &marker, &signed, source, &envelope, saved, &selected)?;
+    #[cfg(target_os = "linux")]
+    if verb == InstallVerb::Hold {
+        println!("{}", json!({"result":"held","verdict":"fresh"}));
+        return Ok(0);
+    }
     // (A try that joined before its keeper couldn't start goes on to the start.)
     if let Some(code) = code
         && !home.run().join("setup-card.json").exists()

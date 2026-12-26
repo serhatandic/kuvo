@@ -133,6 +133,8 @@ fn summary(cx: &App) -> impl IntoElement {
             .child(SummaryHeader::new("sum-list", "Wake-ups", "Back to Activity", |_, _, _| {}))
             .child(SummaryEntry::new("sum-hourly", "Look over the open issues, answer what’s been waiting since yesterday and say what’s left").listed().detail(Some("Every hour")).value(Some("in 7m"), Voice::Quiet))
             .child(SummaryQuestion::new("sum-ask", "Cancel this wake-up?", "Check the deploy", "Cancel It"))
+            .child(SummaryEntry::new("sum-waits", "Tell when the build breaks").listed().waits("Paused until you allow it").action(Some(Button::icon_only("sum-waits-stop", kuvo_ui::IconName::Close, "Stop this check").ghost().size(ButtonSize::Small))).offer(Some(Button::new("sum-waits-allow", "Allow…").size(ButtonSize::Small))))
+            .child(SummaryQuestion::allows("sum-allow", "Let this check run every hour?", "Tell when the build breaks. This session asks before it runs commands.", "git fetch -q && gh run list -L1 --json conclusion"))
             .child(SummaryEntry::new("sum-command", "Follow the merge log").listed().typed_detail(Some("tail -f merge.log")).value(Some("24m"), Voice::Quiet)))
 }
 
@@ -285,6 +287,7 @@ fn pinned(cx: &mut Context<Gallery>) -> gpui::Div {
         beside: beside.map(str::to_owned),
         selected,
         quiet,
+        progress: (at == 3).then_some(0.4),
         said: name.into(),
     }.draw(&focus[at], cx);
     let line = div().truncate().text_role(kuvo_ui::TextRole::RowDetail).text_color(c.text_muted).child("The nightly build passed.").into_any_element();
@@ -425,13 +428,13 @@ fn cards(cx: &App) -> impl IntoElement {
                 .grid()
                 .grid_cols(2)
                 .gap(space::S3)
-                .child(div().flex().flex_col().child(Card::new().fills().band("Launch price", None).child(div().text_display(kuvo_ui::Display::Price).text_color(c.text).child("$19")).child(words("Fills: as tall as its neighbour."))))
+                .child(div().flex().flex_col().child(Card::new().fills().band("New", None).child(div().text_display(kuvo_ui::Display::Price).text_color(c.text).child("$19")).child(words("Fills: as tall as its neighbour."))))
                 .child(
                     div().flex().flex_col().child(
                         Card::new()
                             .fills()
                             .featured(true)
-                            .band("Launch price", Some("Recommended".into()))
+                            .band("New", Some("Recommended".into()))
                             .child(div().text_display(kuvo_ui::Display::Price).text_color(c.text).child("$49"))
                             .child(words("Band: what holds for this card alone, solid when featured."))
                             .child(div().flex().flex_col().gap(space::S2).child(point("Points an offer makes", true, cx)).child(point("A check before each", true, cx))),

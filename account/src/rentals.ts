@@ -1,6 +1,6 @@
 // The lifecycle broker owns provider state, never conversation contents or account credentials on guests.
 import { createPrivateKey, createPublicKey, diffieHellman, randomBytes } from "node:crypto";
-import { paidSalesOpen, paidAudience } from "./owner-settings.ts";
+import { promisedMode, salesOpen, salesAudience } from "./owner-settings.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
@@ -8,11 +8,18 @@ import { adminAlertMail, mainComputerHeldMail, planEndedMail, rentalExportRemind
 import { checkFailureRun, pauseProvider } from "./pauses.ts";
 import { ApiError } from "./errors.ts";
 import { EXPORT_DAYS, type PlanId } from "./plans.ts";
-import { EXPORT_FORMAT, checkExportManifest, releasedBoxManifest } from "./export-manifest.ts";
+import { EXPORT_FORMAT, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
 import { ProviderError, type ProviderRegistry, type ReleaseReason, type SandboxProvider } from "./providers.ts";
 import type { Signedin } from "./sessions.ts";
 
-const CLAIM_LIFE = 30 * MINUTE;
+/**
+ * How long a create may be tried and its machine may claim the rental. A machine from the saved
+ * image claims within a minute or two; the rest is for the provider: while it's down or full, the
+ * same create is sent again under the same claim (waits of up to ten minutes), and once a claim runs
+ * out with a create unconfirmed, a new one waits GIVE_UP more. A shorter claim would turn a short
+ * outage into that hour.
+ */
+export const CLAIM_LIFE = 30 * MINUTE;
 /** How long after a lasting refusal a rental's other provider calls are tried again, in seconds. */
 const LASTING_RETRY = 600;
 const LEASE = 2 * HOUR;
@@ -36,18 +43,20 @@ export const MAIN_HOLD = 7 * DAY;
 export const HANDOVER_WAKE = 10 * MINUTE;
 export const HANDOVER_AGAIN = 30 * MINUTE;
 /**
- * How many machines in a row may fail before joining (an error, or a setup that failed) before no
+ * How many machines in a row may fail before joining (an error, or no claim in time) before no
  * more are made for that rental. Counted per run of the service: a restart, as after its settings
  * are fixed, tries again.
  */
 export const FAILED_MAKES = 3;
 /**
  * How long a rental may be getting ready, from its sale (or a restart's retry), before its owner is
- * told it's taking longer than expected: its claim's life. A machine that hasn't claimed its rental
- * by then can't (a new one gets a fresh claim), and the setup script's own waits (apt's lock, ten
- * minutes at most for each of its two steps, and the pack's download) fit well inside it.
+ * told it's taking longer than expected. From the saved image there's little to wait for: up to a
+ * minute for the minute's job to make the machine, its boot, Kuvo's install from the image (nothing
+ * is downloaded), then the claim, the invitation and the join, each looked for every five seconds.
+ * That's two or three minutes. Past five something is in the way (a machine made again, a provider
+ * that's full, a main computer that's away), and it's still being tried.
  */
-export const SLOW_AFTER = 30 * MINUTE;
+export const SLOW_AFTER = 5 * MINUTE;
 /** How long after its claim expires a create whose answer was lost could still show up. */
 const GIVE_UP = HOUR;
 const FRESH_CREATE = "create_started=0, create_body=NULL, claim_hash=NULL, claim_until=NULL";
@@ -56,7 +65,7 @@ const X25519_PUBLIC = Buffer.from("302a300506032b656e032100", "hex");
 
 type Row = {
   provider: string; id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
-  billing_end: number | null; period_end: number | null; sub_status: string | null; grant_id: string | null;
+  billing_end: number | null; period_end: number | null; sub_status: string | null; grant_id: string | null; offered_in: string | null;
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
   guest_key: string | null; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
   phase: string; stopped_at: number | null; demand: number; demand_revision: number; ready_to_stop: number; heart_at: number | null;
@@ -71,7 +80,7 @@ type Row = {
 type Failure = "refused" | "machine_failed";
 type Body = Record<string, unknown>;
 const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.ended_at AS billing_end,
-  sub.period_end, sub.status AS sub_status, sub.grant_id, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id
+  sub.period_end, sub.status AS sub_status, sub.grant_id, h.offered_in, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id JOIN holds h ON h.id=s.hold_id
   LEFT JOIN subscriptions sub ON sub.id=s.subscription_id`;
 
 function integer(value: unknown): number {
@@ -175,14 +184,15 @@ export class Rentals {
     return hmacHex(this.deps.config.rentals!.brokerSecret, `rental-claim-v1:${row.id}:${row.claim_until}${attempt ? `:${attempt}` : ""}`);
   }
   private canStart(row: Row): boolean {
-    return row.grant_id !== null || paidSalesOpen(this.deps, row.account_id);
+    // (With the switch off, only what was already being bought.)
+    return row.grant_id !== null || salesOpen(this.deps, "rentals", row.account_id) || (row.offered_in !== null && row.offered_in === promisedMode(this.deps));
   }
   private syncRows() {
-    const audience = paidAudience(this.deps);
+    const audience = salesAudience(this.deps, "rentals");
     this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id,provider,making_since) SELECT s.id,h.rental_setup,COALESCE(h.provider,?1),?2
       FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL
-        AND (h.grant_id IS NOT NULL OR ?3 = 'all' OR s.account_id = ?3)`,
-      this.providers.all()[0]!.id, this.deps.clock.now(), audience);
+        AND (h.grant_id IS NOT NULL OR ?3 = 'all' OR s.account_id = ?3 OR h.offered_in = ?4)`,
+      this.providers.all()[0]!.id, this.deps.clock.now(), audience, promisedMode(this.deps));
   }
   view(who: Signedin, id: string) {
     this.syncRows();
@@ -316,21 +326,19 @@ export class Rentals {
     return { paid, mayWork, paidUntil: paid ? row.period_end : null, endsAt, serverAt: now, idleSleepSeconds,
       demandRevision: generation, revision: Math.max(revision, row.deadline_revision), invitation: paid && row.setup_id && (row.invitation_until ?? 0) > now ? row.invitation : null, setupId: row.setup_id };
   }
-  /**
-   * The ended rental's export, checked whole: chunks-v1 (export-manifest.ts) for a box that asks for
-   * it, else as boxes released before it read it.
-   */
-  async exportManifest(who: Signedin, id: string, format: string | null): Promise<object> {
+  /** The ended rental's export, checked whole, in the one format there is (export-manifest.ts). */
+  async exportManifest(who: Signedin, id: string, format: string | null): Promise<ExportManifest> {
     const eligible = (row: Row) => !this.paid(row) && row.ended_at !== null &&
       this.deps.clock.now() < row.ended_at + EXPORT && row.ended_reason !== "chargeback" && !row.erase_requested && row.deleted_at === null;
     const row = this.own(who, id);
+    if (format !== EXPORT_FORMAT) throw new ApiError("invalid_request");
     if (!eligible(row) || row.machine_id === null) throw new ApiError("subscription_ended");
     const provider = this.provider(row);
     if (!provider.capabilities.export || !provider.exportManifest) throw new ApiError("subscription_ended");
     if ((await provider.inspect(row.machine_id)).state !== "stopped") throw new ApiError("rental_not_stopped");
     const manifest = checkExportManifest(await provider.exportManifest(row.machine_id));
     if (!eligible(this.own(who, id))) throw new ApiError("subscription_ended");
-    return format === EXPORT_FORMAT ? manifest : releasedBoxManifest(manifest);
+    return manifest;
   }
   /**
    * `handover`: asked by one of the owner's computers that can't take main back from this rental,
@@ -643,14 +651,13 @@ export class Rentals {
     const info = await provider.inspect(row.machine_id);
     row = this.row(id); // demand and payment may have changed while polling the provider
     if (!this.paid(row)) return;
-    // A machine whose setup failed never claims; once joined, its setup's outcome no longer matters.
     // Found by label before this claim was ever sent: the provider made it
     // despite refusing an older create. It cannot register with this claim.
     // An expired claim likewise cannot register. A registered guest can still
     // be waiting for its owner to join it and must keep its disk.
     const staleClaim = row.guest_key === null && row.joined_at === null && row.create_body !== null &&
       (!row.create_started || (row.claim_until !== null && row.claim_until <= now));
-    const failed = info.state === "error" || staleClaim || (info.setupFailed === true && row.joined_at === null);
+    const failed = info.state === "error" || staleClaim;
     if (failed || info.state === "gone") {
       if (row.joined_at === null) {
         // It never joined, so nothing of anyone's is on it: make it again with a fresh claim, a
@@ -659,7 +666,7 @@ export class Rentals {
         const inRow = failed ? (this.failedMakes.get(id) ?? 0) + 1 : 0;
         if (failed) this.failedMakes.set(id, inRow);
         this.update(id, `machine_id=NULL, guest_key=NULL, guest_nonce=0, invitation=NULL, invitation_until=NULL, phase='getting_ready', ${FRESH_CREATE}`);
-        const what = staleClaim ? "has an obsolete claim" : info.state === "error" ? "is error" : info.state === "gone" ? "is gone" : "failed its setup";
+        const what = staleClaim ? "has an obsolete claim" : info.state === "error" ? "is error" : "is gone";
         if (inRow >= FAILED_MAKES) await this.fail(this.row(id), provider, "machine_failed", `its machine ${what} before joining, ${inRow} in a row`);
         else console.error(`Rental ${id}: its machine ${what} before joining; making it again`);
       } else {

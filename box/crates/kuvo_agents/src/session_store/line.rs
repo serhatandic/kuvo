@@ -2,8 +2,8 @@
 
 pub(super) mod kept;
 
-use super::{SessionStore, read_header};
-use crate::inbox::{Delivery, Input, Left, Start, StartState};
+use super::{SessionStore, handover::receipts::{Proof, Resolution}, read_header};
+use crate::inbox::{Delivery, IfAbsent, Input, Left, Start, StartState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::io::{self, ErrorKind};
@@ -36,8 +36,9 @@ pub struct Line {
     /// Those that left it for the conversation, in this change.
     #[serde(skip)]
     sent: Vec<String>,
+    /// Changes to delivery facts written before this edit releases a message.
     #[serde(skip)]
-    seen: Vec<(String, String)>,
+    outcomes: Vec<(String, Resolution)>,
     #[serde(skip)]
     child: bool,
 }
@@ -61,14 +62,42 @@ impl Line {
         Some(self.inputs.remove(at))
     }
 
-    /// The turn `turn` starts with was stopped: no restart begins it again.
+    /// Stop may arrive on either side of staging the user row or
+    /// leaving the line. Keep the outcome in the very same edit.
     pub(crate) fn stop_start(&mut self, turn: &str) -> bool {
-        let starting = self.settle_start(turn);
-        let waiting = self.find_mut(turn).is_some_and(|input| {
-            input.held &= input.starts.is_none();
-            input.starts.take().is_some()
-        });
-        starting || waiting
+        let left = self.starting.as_ref().is_some_and(|input| input.id == turn);
+        let input = if left { self.starting.as_mut() } else { self.find_mut(turn) };
+        let Some(input) = input else { return false };
+        let Some(start) = input.starts.as_mut() else { return false };
+        if !start.handed.is_empty() {
+            let action = if left { IfAbsent::Carry } else { IfAbsent::Wait };
+            return std::mem::replace(&mut start.if_absent, action) != action;
+        }
+        input.starts = None;
+        input.held = false;
+        self.outcomes.push((turn.to_owned(), Resolution::NotSent(Proof::BeforeWrite)));
+        self.settle_start(turn);
+        true
+    }
+
+    /// A write the native agent has ruled out. Do not take a
+    /// replacement start if the person already chose to send it again.
+    pub(crate) fn declined_start(&mut self, id: &str, start: &Start) -> bool {
+        if self.find(id).is_some_and(|input| input.begins_unanswered() && input.starts.as_ref() == Some(start)) {
+            // One native answer covers the whole write. Don't ask again for
+            // each request it carried, as the agent may no longer be there.
+            self.inputs.retain(|input| {
+                if input.id == id || (start.carrier.is_some() && input.begins_unanswered() && input.starts.as_ref() == Some(start)) {
+                    self.sent.push(input.id.clone());
+                    return false;
+                }
+                true
+            });
+            let turn = start.carrier.as_deref().unwrap_or(id);
+            self.outcomes.push((turn.to_owned(), Resolution::NotSent(Proof::Refused)));
+            return true;
+        }
+        false
     }
 
     /// The message `turn` starts with, where it waits in the line for its agent to take it.
@@ -99,9 +128,14 @@ impl Line {
     /// Nothing in the line is to begin by itself any more.
     pub(crate) fn stop_starts(&mut self) -> bool {
         let turn = self.starting.as_ref().map(|starting| starting.id.clone());
-        let mut changed = turn.is_some_and(|turn| self.settle_start(&turn));
+        let mut changed = turn.is_some_and(|turn| self.stop_start(&turn));
         for input in &mut self.inputs {
-            changed |= input.starts.take().is_some();
+            if let Some(start) = input.starts.as_mut().filter(|start| !start.handed.is_empty()) {
+                changed |= std::mem::replace(&mut start.if_absent, IfAbsent::Wait) != IfAbsent::Wait;
+            } else if input.starts.take().is_some() {
+                self.outcomes.push((input.id.clone(), Resolution::NotSent(Proof::BeforeWrite)));
+                changed = true;
+            }
         }
         changed
     }
@@ -109,25 +143,33 @@ impl Line {
     /// The agent took this one partway through its turn (`seenSteers`), so
     /// a handover later doesn't give it the message again.
     pub(crate) fn note_seen_steer(&mut self, provider: &str, id: &str) {
-        self.seen.push((crate::accounts::Provider::slot(provider), id.to_owned()));
+        let provider = crate::accounts::Provider::slot(provider);
+        self.outcomes.push((id.to_owned(), Resolution::Received { provider, partial: false }));
     }
 
     /// `id` leaves the line, noted as it left. Whether it was still in it.
     pub(crate) fn leave(&mut self, id: &str, how: &Left) -> bool {
         let Some(input) = self.take(id) else { return false };
         match how {
-            Left::Read(agent) => {
+            Left::Accepted(agent) => {
                 self.note_seen_steer(agent, id);
                 self.sent.push(id.to_owned());
             }
             // (Any other conversation's agent is told what came after its last reply.)
-            Left::Unread if self.child => self.unread.push(input),
+            Left::Refused if self.child => self.unread.push(input),
             // (Unless its turn was stopped meanwhile.)
             Left::Starts(agent) if input.starts.is_some() => {
                 let starts = Some(Start { agent: agent.clone(), ..Start::default() });
                 self.starting = Some(Input { starts, ..input });
             }
-            Left::Starts(_) | Left::Unread | Left::Began => self.sent.push(id.to_owned()),
+            Left::Starts(_) | Left::Refused => {
+                // A stopped preparation or an explicitly unread steer
+                // cannot be dropped while waiting for the end-of-turn save.
+                let proof = if matches!(how, Left::Refused) { Proof::Refused } else { Proof::BeforeWrite };
+                self.outcomes.push((id.to_owned(), Resolution::NotSent(proof)));
+                self.sent.push(id.to_owned());
+            }
+            Left::Began => self.sent.push(id.to_owned()),
         }
         true
     }
@@ -222,19 +264,64 @@ impl SessionStore {
             .map(drop)
     }
 
-    /// The message `turn` starts with goes to its agent now, as `prompt`: a restart after this
-    /// can't tell without asking the agent.
-    pub(crate) async fn start_handing(&self, session: &str, turn: &str, prompt: &str) -> io::Result<()> {
-        let (turn, prompt) = (turn.to_owned(), prompt.to_owned());
-        self.edit_line(session, move |line| {
+    pub(crate) async fn native_thread(&self, session: &str, provider: &str) -> io::Result<Option<String>> {
+        let Some(provider) = crate::accounts::Provider::of_model(provider) else { return Ok(None) };
+        let Some(state) = self.saved_state(session, &provider.to_string()).await? else { return Ok(None) };
+        Ok(super::native_delete::identity(provider.kind, &state).map(str::to_owned))
+    }
+
+    /// Each retry can go to a different agent under a different native ID.
+    /// Replace the previous attempt only once its outcome was settled.
+    pub(crate) async fn start_handing(
+        &self, session: &str, turn: &str, attempt: Start, carries: bool,
+    ) -> io::Result<()> {
+        let continuation = attempt.handed.first().is_some_and(|id| id != turn);
+        let id = turn.to_owned();
+        let allowed = self.edit_line(session, move |line| {
+            let turn = id;
             let starting = if line.starting.as_ref().is_some_and(|starting| starting.id == turn) {
                 line.starting.as_mut()
             } else {
                 line.begins(&turn)
             };
-            let start = starting.and_then(|starting| starting.starts.as_mut())
-                .filter(|start| !start.handed.contains(&prompt));
-            ((), start.map(|start| start.handed.push(prompt)).is_some())
+            let mut attempt = attempt;
+            if let Some(start) = starting.and_then(|input| input.starts.as_mut()) {
+                if start.if_absent != IfAbsent::Retry {
+                    return (false, false);
+                }
+                *start = attempt.clone();
+            } else if continuation {
+                // A continuation can carry new requests even though the
+                // original start has been answered and left the line.
+                attempt.carrier = Some(turn.clone());
+                attempt.if_absent = IfAbsent::Wait;
+            } else {
+                return (false, false);
+            }
+            if carries || attempt.carrier.is_some() {
+                line.outcomes.push((turn, Resolution::Unknown(attempt)));
+            }
+            (true, true)
+        }).await?.ok_or(ErrorKind::NotFound)?;
+        if !allowed {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    }
+
+    /// The adapter ended without a receipt. Keep a visible Send Again
+    /// in the same line a restart would restore, before writing the idle row.
+    pub(crate) async fn unconfirmed_start(&self, session: &str, turn: &str) -> io::Result<()> {
+        let turn = turn.to_owned();
+        self.edit_line(session, move |line| {
+            if line.starting.as_ref().is_some_and(|input| input.id == turn) {
+                line.take_start_back();
+            }
+            let Some(start) = line.begins(&turn).and_then(|input| input.starts.as_mut()) else {
+                return ((), false);
+            };
+            start.if_absent = IfAbsent::Wait;
+            ((), true)
         }).await.map(drop)
     }
 
@@ -243,6 +330,15 @@ impl SessionStore {
         let turn = turn.to_owned();
         self.edit_line(session, move |line| {
             let settled = line.settle_start(&turn);
+            let before = line.inputs.len();
+            line.inputs.retain(|input| {
+                if input.starts.as_ref().and_then(|start| start.carrier.as_ref()) == Some(&turn) {
+                    line.sent.push(input.id.clone());
+                    return false;
+                }
+                true
+            });
+            let settled = settled || line.inputs.len() != before;
             // (In the line still, it leaves once what its agent said is saved. Where its turn ended
             // without its agent having it, nothing was cut off: it's the person's to send again.)
             let waiting = line.begins(&turn).filter(|input| input.starts.as_ref().is_some_and(|start| !start.heard));
@@ -304,6 +400,22 @@ impl SessionStore {
         }).await.map(drop)
     }
 
+    /// A turn ended with these still in its agent's hands: `missed` it never read, and it's `asked`
+    /// about the others.
+    pub(crate) async fn steers_ended(&self, session: &str, missed: Vec<String>, asked: Vec<String>) -> io::Result<()> {
+        self.edit_line(session, move |line| {
+            for input in &mut line.inputs {
+                let Some(receipt) = &mut input.steer_receipt else { continue };
+                if missed.contains(&input.id) {
+                    (receipt.taken, receipt.missed) = (true, true);
+                } else if asked.contains(&input.id) {
+                    (receipt.taken, receipt.under_way) = (true, false);
+                }
+            }
+            ((), true)
+        }).await.map(drop)
+    }
+
     /// The subagent read `ids`, now if not in the turn it was sent them in.
     pub(crate) async fn child_read(&self, child: &str, ids: &[String]) -> io::Result<()> {
         let ids = ids.to_vec();
@@ -315,7 +427,11 @@ impl SessionStore {
         }).await.map(drop)
     }
 
-    /// Each saved change to a conversation's line, as it's on disk.
+    pub(crate) fn line_changed(&self) {
+        self.lines.send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// Each saved change to a conversation's line or change to what it waits on.
     pub fn line_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.lines.subscribe()
     }
@@ -410,7 +526,7 @@ impl SessionStore {
         }).await?;
         Ok(edited.map(|(value, changed)| {
             if changed {
-                self.lines.send_modify(|count| *count = count.wrapping_add(1));
+                self.line_changed();
             }
             value
         }))

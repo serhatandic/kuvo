@@ -9,9 +9,14 @@
 #                      (docs/architecture/mac-permissions.md)
 #   SIGN_IDENTITY      codesigning identity (default "-": ad hoc, for local use); with one, a
 #                      secure timestamp too, as notarization requires. The hardened runtime always.
-#   APP_ID             Kuvo's bundle ID (default run.kuvo.code): kuvo-keys is signed with it,
-#                      and the helper's ID is it with .box after it. A test's own family
+#   APP_ID             the bundle ID (default run.kuvo.code.dev, a build's to try): kuvo-keys is
+#                      signed with it, and the helper's ID is it with .box after it. A test's own family
 #                      (run.kuvo.code.trial4) never meets a real one in the Keychain or launchd.
+#                      Kuvo's own, run.kuvo.code, is only for a release (RELEASE=1, or the private
+#                      feed's PRIVATE_FEED=1), and with an identity only for the one every release is
+#                      signed with (helper-requirement.sh): macOS keeps what's allowed Kuvo Helper by
+#                      its ID and signature, so another with that ID would take its place
+#                      (docs/architecture/mac-permissions.md).
 #   VERSION, BUILD     the helper's version and build number (default 0.0.0 and 0: a local build)
 #   ICON               an .icns for the helper (Kuvo's: what Login Items and macOS's
 #                      questions show); none, and it has macOS's plain one
@@ -41,10 +46,14 @@ mkdir -p "$1"
 FOLDER=$(cd "$1" && pwd -P)
 cd "$(dirname "$0")/.."
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
-APP_ID="${APP_ID:-run.kuvo.code}"
+APP_ID="${APP_ID:-run.kuvo.code.dev}"
 case "$APP_ID" in
     *[!A-Za-z0-9.-]* | "" | .* | *.box) echo "Not Kuvo's bundle ID: $APP_ID" >&2; exit 2 ;;
 esac
+if [ "$APP_ID" = run.kuvo.code ] && [ "${RELEASE:-}" != 1 ] && [ "${PRIVATE_FEED:-}" != 1 ]; then
+    echo "Only a release is built as Kuvo itself ($APP_ID): leave APP_ID out for a build to try." >&2
+    exit 2
+fi
 HELPER_ID="$APP_ID.box"
 VERSION="${VERSION:-0.0.0}"
 BUILD="${BUILD:-0}"
@@ -130,6 +139,8 @@ fi
 for bundle in "$NEW" "$NEW_IN_APP"; do
     codesign "$@" --identifier "$HELPER_ID" --entitlements "$PACKAGE/KuvoHelper.entitlements" "$bundle"
     codesign --verify --strict --deep "$bundle"
+    scripts/check-helper.sh "$bundle"
+    if [ "$APP_ID" = run.kuvo.code ] && [ "$SIGN_IDENTITY" != "-" ]; then scripts/helper-requirement.sh "$bundle"; fi
 done
 # kuvo-keys is Kuvo itself to the Keychain: its identifier, and no entitlements.
 codesign "$@" --identifier "$APP_ID" "$NEW_KEYS"

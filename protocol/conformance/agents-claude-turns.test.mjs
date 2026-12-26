@@ -14,6 +14,7 @@ import {
 } from "./claude.mjs";
 import { openLine, request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { saveSettings } from "./settings-store.mjs";
+import { askTools } from "./tool-door.mjs";
 
 
 for (const mode of ["edit", "undo", "crash"]) {
@@ -444,19 +445,13 @@ describe("Kuvo's tools for Claude Code", () => {
     const started = heard.find(line => line.pid === pid && line.argv);
     assert.ok(!started.argv.includes("--mcp-config"), started.argv.join(" "));
     // What Claude Code reaches with it: the relay, listing Kuvo's tools for that key.
-    const [url, key] = tools.type === "http"
-      ? [tools.url, tools.headers?.Authorization]
-      : [tools.env?.KUVO_TOOL_RELAY, tools.env?.KUVO_TOOL_RELAY_KEY];
-    assert.ok(url && key, JSON.stringify({ ...tools, env: Object.keys(tools.env ?? {}), headers: Object.keys(tools.headers ?? {}) }));
+    assert.ok(tools?.env?.KUVO_TOOL_SOCKET && tools.env.KUVO_TOOL_RELAY_KEY && !tools.env.KUVO_TOOL_RELAY,
+      `Not the relay's: ${JSON.stringify({ command: tools?.command, args: tools?.args, env: Object.keys(tools?.env ?? {}) })}`);
     const call = async (body, session) => {
-      const answer = await fetch(url, { method: "POST", body: JSON.stringify(body), headers: {
-        "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: key,
-        ...(session ? { "Mcp-Session-Id": session } : {}),
-      } });
-      const text = await answer.text();
-      assert.equal(answer.status, 200, text);
-      const json = JSON.parse(text.startsWith("{") ? text : text.split("\n").find(line => line.startsWith("data:")).slice(5));
-      return { json, session: answer.headers.get("mcp-session-id") ?? session };
+      const answer = await askTools(tools.env, body, session);
+      assert.equal(answer.status, 200, answer.text);
+      const json = JSON.parse(answer.text.startsWith("{") ? answer.text : answer.text.split("\n").find(line => line.startsWith("data:")).slice(5));
+      return { json, session: answer.session };
     };
     const opened = await call({ jsonrpc: "2.0", id: 1, method: "initialize",
       params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "conformance", version: "1" } } });
@@ -482,17 +477,13 @@ describe("Kuvo's tools for Claude Code, as a released box starts", () => {
     const told = box.claude.heard().filter(line => line.type === "control_request" && line.request?.subtype === "mcp_set_servers");
     assert.equal(told.length, 1, "Never told its servers.");
     const tools = told[0].request.servers["kuvo"];
-    assert.ok(tools?.env?.KUVO_TOOL_RELAY && tools.env.KUVO_TOOL_RELAY_KEY,
-      `Not the relay's: ${JSON.stringify({ command: tools?.command, args: tools?.args })}`);
+    assert.ok(tools?.env?.KUVO_TOOL_SOCKET && tools.env.KUVO_TOOL_RELAY_KEY && !tools.env.KUVO_TOOL_RELAY,
+      `Not the relay's: ${JSON.stringify({ command: tools?.command, args: tools?.args, env: Object.keys(tools?.env ?? {}) })}`);
     const call = async (body, session) => {
-      const answer = await fetch(tools.env.KUVO_TOOL_RELAY, { method: "POST", body: JSON.stringify(body), headers: {
-        "Content-Type": "application/json", Accept: "application/json, text/event-stream", Authorization: tools.env.KUVO_TOOL_RELAY_KEY,
-        ...(session ? { "Mcp-Session-Id": session } : {}),
-      } });
-      const text = await answer.text();
-      assert.equal(answer.status, 200, text);
-      const json = JSON.parse(text.startsWith("{") ? text : text.split("\n").find(line => line.startsWith("data:")).slice(5));
-      return { json, session: answer.headers.get("mcp-session-id") ?? session };
+      const answer = await askTools(tools.env, body, session);
+      assert.equal(answer.status, 200, answer.text);
+      const json = JSON.parse(answer.text.startsWith("{") ? answer.text : answer.text.split("\n").find(line => line.startsWith("data:")).slice(5));
+      return { json, session: answer.session };
     };
     const opened = await call({ jsonrpc: "2.0", id: 1, method: "initialize",
       params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "conformance", version: "1" } } });

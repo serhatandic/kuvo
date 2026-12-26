@@ -157,13 +157,24 @@ impl Account {
         }
     }
 
+    /// The licence bought on its own, while it renews: a plan that includes one stops that.
+    pub fn own_licence(&self) -> Option<&Subscription> {
+        let Held::Own(Some(id)) = self.licence_now() else { return None };
+        self.subscription(&id).filter(|own| own.status != "scheduled_cancel")
+    }
+
     pub fn includes_licence(&self, plan: &str) -> bool {
         matches!(&self.availability, Reading::Ready(availability) if availability.plan(plan).is_some_and(|offer| offer.includes_licence))
     }
 
-    /// Whether the box says sales are open (paused: nothing on sale yet).
+    /// Whether the box says sandboxes are on sale.
     pub fn on_sale(&self) -> bool {
         matches!(&self.availability, Reading::Ready(availability) if availability.open())
+    }
+
+    /// Whether the licence on its own can be bought now, by someone who doesn't have one.
+    pub fn licence_on_sale(&self) -> bool {
+        matches!(&self.availability, Reading::Ready(availability) if availability.licence_available()) && self.licence_now() == Held::None
     }
 
     /// The lowest price on sale, as the box says it: "$19 a month".

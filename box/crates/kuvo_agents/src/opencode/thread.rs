@@ -340,17 +340,6 @@ impl Inner {
             TurnKind::Prompt(prompt) => prompt.id.clone(),
             TurnKind::Recover { .. } | TurnKind::AgentStarted => unreachable!(),
         };
-        // (Carried to the next resident, should this one make way while it runs.)
-        self.carried.begun(&Under {
-            session: self.session.clone(),
-            turn: input.id.clone(),
-            native: native.clone(),
-            directory: self.directory.to_string_lossy().into_owned(),
-            first: first.clone(),
-            sent: vec![first.clone()],
-            compact: matches!(input.kind, TurnKind::Compact { .. }),
-            children: vec![],
-        });
         let sent = self
             .send_first(&input, &sink, &turn, &mut listener, &native, &first, fresh)
             .await;
@@ -378,9 +367,21 @@ impl Inner {
         first: &str,
         fresh: bool,
     ) -> io::Result<()> {
+        // (Carried to the next resident, should this one make way while it runs.)
+        let carry = || self.carried.begun(&Under {
+            session: self.session.clone(),
+            turn: input.id.clone(),
+            native: native.to_owned(),
+            directory: self.directory.to_string_lossy().into_owned(),
+            first: first.to_owned(),
+            sent: vec![first.to_owned()],
+            compact: matches!(input.kind, TurnKind::Compact { .. }),
+            children: vec![],
+        });
         match &input.kind {
             TurnKind::Compact { .. } => {
                 let id = first;
+                carry();
                 listener.note_sent(id);
                 sink.event(envelope(TurnEvent::CompactionStarted)).await?;
                 turn.caller
@@ -409,8 +410,23 @@ impl Inner {
                     sink.save_state(state.clone()).await?;
                 }
                 prompt.id = first.to_owned();
+                sink.sending().await?;
+                carry();
                 listener.note_sent(&prompt.id);
-                turn.send(&prompt).await.map_err(io::Error::from)?;
+                match turn.send(&prompt).await {
+                    Ok(true) => { listener.admitted.insert(prompt.id); }
+                    Ok(false) => {}
+                    Err(error) => {
+                        // Timeouts, conflicts and server failures can leave a
+                        // prompt in the native inbox even without a receipt.
+                        if error.status.is_some_and(|status|
+                            (400..500).contains(&status) && !matches!(status, 408 | 409))
+                        {
+                            sink.refused();
+                        }
+                        return Err(error.into());
+                    }
+                }
             }
             TurnKind::Recover { .. } | TurnKind::AgentStarted => {}
         }
@@ -590,6 +606,15 @@ impl Inner {
             commands: Some(self.commands.clone()),
             turn: turn.clone(),
         };
+        // A resident change can fall between admission and delivery. Only
+        // this recovery needs a lookup when the transcript didn't answer.
+        if listener.waiting_for_first() && listener.sent.contains(&listener.first)
+            && tokio::time::timeout(ASKS_ITS_INBOX, has(
+                &turn.caller, &turn.directory, &native, &listener.first,
+            )).await.is_ok_and(|has| has.unwrap_or(false))
+        {
+            listener.admitted.insert(listener.first.clone());
+        }
         self.carried.begun(&under);
         for child in &under.children {
             let input = rows.iter().flat_map(|row| row["content"].as_array().into_iter().flatten())
@@ -981,13 +1006,21 @@ impl Live {
             .await
     }
 
-    async fn send(&self, prompt: &Prompt) -> Result<(), server::Failure> {
+    fn admitted(&self, prompt: &Prompt, answer: &Value) -> bool {
+        answer["data"]["id"] == prompt.id
+            && answer["data"]["sessionID"] == self.native
+            && answer["data"]["type"] == "user"
+    }
+
+    async fn send(&self, prompt: &Prompt) -> Result<bool, server::Failure> {
         match self.submit(prompt).await {
-            Ok(_) => Ok(()),
-            // A conflict alone isn't evidence that this particular prompt
-            // was admitted. Never wait forever for a turn that was refused.
-            Err(failure) if failure.status == Some(409)
-                && confirmed(&self.caller, &self.directory, &self.receipt(prompt)).await => Ok(()),
+            Ok(answer) => Ok(self.admitted(prompt, &answer)),
+            // A lost response or a conflict can follow admission. Only an
+            // exact receipt lets this listener wait for the native turn.
+            Err(failure) if failure.status.is_none_or(|status| matches!(status, 408 | 409 | 500..))
+                && tokio::time::timeout(ASKS_ITS_INBOX, confirmed(
+                    &self.caller, &self.directory, &self.receipt(prompt),
+                )).await.unwrap_or(false) => Ok(true),
             Err(failure) => Err(failure),
         }
     }
@@ -1090,9 +1123,7 @@ impl ActiveTurn for Live {
             }
             let answer = self.submit(&prompt).await;
             // This POST's exact native input receipt is a durable admission.
-            let admitted = answer.is_ok_and(|answer| answer["data"]["id"] == prompt.id
-                && answer["data"]["sessionID"] == self.native
-                && answer["data"]["type"] == "user");
+            let admitted = answer.is_ok_and(|answer| self.admitted(&prompt, &answer));
             let _ = self.control.send(Control::Submitted(prompt.id.clone(), admitted));
             if admitted {
                 Ok(Steer::Accepted)
@@ -1754,6 +1785,10 @@ impl Listener {
                 &format!("api/session/{}/inbox/{}", self.native, server::encode(&self.first)),
                 None, Some(&self.turn.directory),
             ).await.map(drop).map_err(io::Error::from);
+            if taken.is_ok() {
+                self.admitted.remove(&self.first);
+                self.sink.refused();
+            }
         }
         self.stop_root().await.and(taken)
     }
@@ -2116,7 +2151,9 @@ impl Listener {
                 thread: self.native.clone(), turn: self.first.clone(),
                 message: id.clone(), holder: None,
             };
-            if confirmed(&self.turn.caller, &self.turn.directory, &receipt).await {
+            if tokio::time::timeout(ASKS_ITS_INBOX, confirmed(
+                &self.turn.caller, &self.turn.directory, &receipt,
+            )).await.unwrap_or(false) {
                 self.admitted.insert(id);
                 return true;
             }
@@ -2128,7 +2165,12 @@ impl Listener {
     /// there is any more work. Check the inbox before active runs because an
     /// admitted input can move from the former into the latter.
     async fn native_work_pending(&mut self) -> Option<bool> {
-        if self.sent.iter().any(|id| !self.delivered.contains(id)) {
+        // A steer without a POST answer was just checked by awaiting_delivery.
+        // An unavailable inbox must not keep an otherwise idle turn open
+        // forever. Its saved receipt can still be checked after this turn.
+        if self.sent.iter().any(|id| !self.delivered.contains(id)
+            && (id == &self.first || self.admitted.contains(id)))
+        {
             let inbox = self
                 .turn
                 .caller
@@ -2234,22 +2276,22 @@ impl Listener {
         }
         self.asks.abort_all();
         let _ = self.sink.cancel_asks().await;
-        // What it has and hasn't taken up waits in its own inbox, and begins its next run. Only it
-        // says so: one that was sent and isn't there may never have arrived, so Kuvo tells its next turn.
-        let mut missed = Vec::new();
+        // Only a positive receipt can retire a steer. With a lost POST
+        // response, even an empty inbox can't authorize another send.
         for id in self.sent.iter().filter(|id| **id != self.first && !self.delivered.contains(*id)) {
             let has = self.admitted.contains(id) || tokio::time::timeout(ASKS_ITS_INBOX, confirmed(
                 &self.turn.caller, &self.turn.directory,
                 &SteerReceipt { thread: self.native.clone(), turn: self.first.clone(), message: id.clone(), holder: None },
             )).await.unwrap_or(false);
             if !has {
-                missed.push(id.clone());
                 continue;
             }
             let keeps = TurnEvent::Message { id: id.clone(), read: MessageRead::NextTurn };
             let _ = self.sink.event(envelope(keeps)).await;
         }
-        let took_prompt = self.delivered.contains(&self.first);
+        // A receipt proves ownership even when the process died before
+        // the delivery event. The start deadline still needs actual work.
+        let took_prompt = self.delivered.contains(&self.first) || self.admitted.contains(&self.first);
         let ran = matches!(outcome, Outcome::Succeeded);
         self._used.release().await;
         let _ = self
@@ -2257,7 +2299,7 @@ impl Listener {
             .event(envelope(TurnEvent::Finished(TurnResult {
                 outcome,
                 took_prompt,
-                missed,
+                missed: Vec::new(),
             })))
             .await;
         // (Only now that its end is written: a box making way meanwhile leaves it for the next,
@@ -2631,7 +2673,7 @@ mod tests {
     #[tokio::test]
     async fn an_edited_message_opens_a_fresh_opencode_session_with_only_the_kept_history() {
         use crate::{
-            inbox::{Delivery as InboxDelivery, Input},
+            inbox::{Delivery as InboxDelivery, Input, Left, Start},
             permissions::{
                 ConfigLocation, Policy,
                 turn::{Settings, TurnRules},
@@ -2731,6 +2773,14 @@ mod tests {
                 .await
                 .unwrap()
         );
+        // As in the resident, move the replacement to starting before
+        // asking the native session to take it.
+        let edited = input.id.clone();
+        store.edit_line(id, move |line| {
+            line.find_mut(&edited).unwrap().starts = Some(Start::default());
+            let left = line.leave(&edited, &Left::Starts("opencode-agent".into()));
+            ((), left)
+        }).await.unwrap();
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -3015,7 +3065,7 @@ mod tests {
             home,
             super::super::OpenCodeProgram { executable: home.join("unused-opencode"), env: Default::default() },
         );
-        let relay = crate::tool_relay::ToolRelay::new(None, Arc::new(NoProgram)).unwrap();
+        let relay = crate::tool_relay::ToolRelay::new(home.join("run/agents/relay.json"), Arc::new(NoProgram)).unwrap();
         relay.set_native(Arc::new(Bots(&["ses_bot", "ses_newbot"])));
         server.tools_from(relay);
         let used = Use::test_http(server.clone(), port);
@@ -3517,10 +3567,9 @@ mod tests {
         assert_eq!(left, vec!["turn_msg_2".to_owned()], "the next turn stays left");
     }
 
-    // Sent as it works, and its turn ends: OpenCode keeps only what it says it has, in its answer
-    // or its inbox. One it never got, or can't be asked about, is told by Kuvo's next turn.
+    // A steer stays in the line when neither the POST nor the inbox proves delivery.
     #[tokio::test]
-    async fn only_what_opencode_says_it_has_is_kept_for_its_next_run() {
+    async fn outstanding_opencode_loss_is_neither_receipt_nor_refusal() {
         use http_body_util::Full;
         use hyper::{Request, Response, body::{Bytes, Incoming}, service::service_fn};
         use std::{convert::Infallible, sync::Mutex as Plain};
@@ -3562,11 +3611,11 @@ mod tests {
             }
             fn save_state(&self, _: VendorState) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
         }
-        for (outcome, port, kept, missed) in [
-            (Outcome::Succeeded, port, vec!["msg_answered", "msg_inbox"], vec!["msg_lost"]),
-            (Outcome::Interrupted, port, vec!["msg_answered", "msg_inbox"], vec!["msg_lost"]),
+        for (outcome, port, kept) in [
+            (Outcome::Succeeded, port, vec!["msg_answered", "msg_inbox"]),
+            (Outcome::Interrupted, port, vec!["msg_answered", "msg_inbox"]),
             // (Its server is gone.)
-            (Outcome::AgentExited(None), 1, vec!["msg_answered"], vec!["msg_inbox", "msg_lost"]),
+            (Outcome::AgentExited(None), 1, vec!["msg_answered"]),
         ] {
             let scratch = tempfile::tempdir().unwrap();
             let home = scratch.path();
@@ -3610,7 +3659,8 @@ mod tests {
             };
             reader.finish(outcome).await;
             let sorted = |ids: &Plain<Vec<String>>| { let mut ids = ids.lock().unwrap().clone(); ids.sort(); ids };
-            assert_eq!((sorted(&sink.kept), sorted(&sink.missed)), (kept.into_iter().map(str::to_owned).collect(), missed.into_iter().map(str::to_owned).collect()));
+            assert_eq!(sorted(&sink.kept), kept);
+            assert!(sorted(&sink.missed).is_empty());
         }
         http.abort();
     }

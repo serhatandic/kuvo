@@ -378,6 +378,59 @@ const AFTER: [JobLine; 5] = [
     ("Write to me ", "once a day", "when it matters", "."),
 ];
 
+#[gpui::test]
+fn a_long_job_scrolls_between_whole_paragraphs_and_both_changes(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let mut lines = Vec::new();
+    for i in 0..30 {
+        let (old, new) = if matches!(i, 4 | 20) { (" Do this every Friday.", " Do this every Monday.") } else { ("", "") };
+        lines.push(("Read the messages from everyone who looked at the latest build. Group reports of the same problem together and send the team a short list of the changes they need to check again.", old, new, ""));
+        lines.push(("", "", "", ""));
+    }
+    lines.pop();
+    stand_in.changed_job(CHAT, ("bot_mira", "Mira"), "prp_long", None, &lines, NOW - 30_000.);
+    let mut desk = desk(cx, &stand_in, 720.);
+    desk.click("changed-prp_long");
+    let scroll = desk.workspace.read_with(desk.cx, |workspace, cx| workspace.panel().read(cx).job().unwrap().read(cx).scroll().clone());
+    for width in [480., 320.] {
+        if width == 320. {
+            desk.workspace.update(desk.cx, |workspace, cx| {
+                workspace.start_resize(px(720.), cx);
+                workspace.resize_to(px(880.), px(1200.), cx);
+                workspace.end_resize(cx);
+            });
+            desk.cx.run_until_parked();
+        }
+        let panel = scroll.bounds();
+        assert!((panel.size.width - px(width)).abs() <= px(2.), "{panel:?}");
+        let row = |i| scroll.bounds_for_item(i).unwrap();
+        for i in (0..lines.len()).step_by(2) {
+            assert!(row(i).size.height >= px(66.), "wrapped paragraph {i} at {width}: {:?}", row(i));
+            if i > 0 {
+                assert!(row(i).top() >= row(i - 2).bottom() + px(12.), "space between paragraphs");
+            }
+        }
+        assert!(scroll.max_offset().y > panel.size.height * 3.);
+        if width == 480. {
+            let first = row(8).top() + scroll.offset().y;
+            assert!(first >= panel.top() && first <= panel.top() + px(16.), "first change at {first:?} in {panel:?}");
+        }
+        for (button, i) in [("job-next", 40), ("job-before", 8)] {
+            desk.click(button);
+            let y = row(i).top() + scroll.offset().y;
+            assert!(y >= panel.top() && y <= panel.top() + px(16.), "{button} at {width}: {y:?}, {panel:?}");
+        }
+        desk.cx.simulate_event(gpui::ScrollWheelEvent {
+            position: panel.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), -scroll.max_offset().y)),
+            ..Default::default()
+        });
+        desk.cx.run_until_parked();
+        let last = row(lines.len() - 1);
+        assert!(last.top() + scroll.offset().y >= panel.top() && last.bottom() + scroll.offset().y <= panel.bottom(), "last paragraph");
+    }
+}
+
 /// What a bot changed of its job opens beside the chat, marked while it's the job: taken back from
 /// there or from its line, it says so in both; the one before it can then be taken back too. A job
 /// written by hand meanwhile shows at once, with nothing left to undo.

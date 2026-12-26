@@ -110,6 +110,10 @@ pub enum InstallVerb {
     /// an update.
     #[cfg(target_os = "linux")]
     Again,
+    /// Laid out, nothing started: a rented computer joins its owner's setup next, and systemd starts
+    /// its keeper (`account/boat-template/run`).
+    #[cfg(target_os = "linux")]
+    Hold,
 }
 
 #[derive(Debug)]
@@ -162,7 +166,7 @@ pub enum Command<'a> {
         source: &'a OsString,
         root: &'a OsString,
         bundle: &'a OsString,
-        start: bool,
+        asked: crate::install_media::Asked,
     },
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     InstallReleased {
@@ -332,6 +336,8 @@ impl<'a> Command<'a> {
                     "join" => InstallVerb::Join,
                     #[cfg(target_os = "linux")]
                     "again" => InstallVerb::Again,
+                    #[cfg(target_os = "linux")]
+                    "hold" => InstallVerb::Hold,
                     _ => return Err(Refusal::Plain(USAGE.into())),
                 },
                 source: &args[2],
@@ -458,9 +464,11 @@ fn plain(error: impl std::fmt::Display) -> Refusal {
 
 #[cfg(target_os = "macos")]
 fn install_media(args: &[OsString]) -> Result<Command<'_>, Refusal> {
-    let (start, paths) = match args.split_last() {
-        Some((last, paths)) if last == "--start" => (true, paths),
-        _ => (false, args),
+    use crate::install_media::Asked;
+    let (asked, paths) = match args.split_last() {
+        Some((last, paths)) if last == "--start" => (Asked::New, paths),
+        Some((last, paths)) if last == "--fresh" => (Asked::Fresh, paths),
+        _ => (Asked::Move, args),
     };
     let [source, root, bundle] = paths else {
         return Err(Refusal::Plain(USAGE.into()));
@@ -469,7 +477,7 @@ fn install_media(args: &[OsString]) -> Result<Command<'_>, Refusal> {
         source,
         root,
         bundle,
-        start,
+        asked,
     })
 }
 

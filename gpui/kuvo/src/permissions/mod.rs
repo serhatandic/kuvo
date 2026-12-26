@@ -10,7 +10,7 @@
 //! "Not Now" kept so it isn't asked about again. This only draws them, and opens what only an app on
 //! that Mac can: System Settings, for the box on this computer alone.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div};
 use kuvo_box::BoxClient;
@@ -21,6 +21,10 @@ use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledT
 /// Recording changes), and after how many it's given up on (ten minutes).
 const ASKS_EVERY: Duration = Duration::from_secs(1);
 const GIVEN_UP_AFTER: u32 = 600;
+/// How long System Settings waits, once its button is pressed, for a box that doesn't answer: where
+/// this app is, and in all.
+const TOLD_WITHIN: Duration = Duration::from_secs(3);
+const OPENS_WITHIN: Duration = Duration::from_secs(45);
 
 pub struct HeadsUp {
     client: BoxClient,
@@ -143,7 +147,10 @@ impl HeadsUp {
 
     /// Has the program ask macOS for one permission, then opens System Settings on its list: macOS
     /// lists only a program that asked. It opens whatever becomes of the asking (a box from before it
-    /// could, one that starts again): the list is where you switch it on.
+    /// could, one that starts again): the list is where you switch it on. The box is told first where
+    /// this very app is: on a Mac the copy of Kuvo Helper in it asks too, for the list to have it
+    /// (docs/architecture/mac-permissions.md), and nothing else has said so by now while setting up.
+    /// A box that hangs keeps the list from opening for `OPENS_WITHIN` at most.
     pub fn open_settings(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(permission) = self.list().iter().find(|permission| permission.id == id).cloned() else { return };
         // (Only an address of System Settings' own is ever opened, whatever a box says.)
@@ -152,17 +159,25 @@ impl HeadsUp {
         }
         self.wait_for(&permission, cx);
         self.asked += 1;
-        let (asked, id) = (self.asked, permission.id.clone());
+        let (asked, id, this_app) = (self.asked, permission.id.clone(), crate::this_app::ThisApp::get(cx));
         self.run(
-            move |client| client.ask_permission(&id),
+            move |client| {
+                let since = Instant::now();
+                if let Some(app) = this_app {
+                    let client = client.clone();
+                    crate::live::within(TOLD_WITHIN, move || app.register(&client));
+                }
+                let client = client.clone();
+                crate::live::within(OPENS_WITHIN.saturating_sub(since.elapsed()), move || client.ask_permission(&id).ok()).flatten()
+            },
             move |this, facts, cx| {
-                let allowed = facts.as_ref().is_ok_and(|facts| facts.of(&permission.id).is_some_and(|now| now.allowed == Some(true)));
+                let allowed = facts.as_ref().is_some_and(|facts| facts.of(&permission.id).is_some_and(|now| now.allowed == Some(true)));
                 let waits = this.asking() == Some(permission.id.as_str());
                 if waits && !allowed {
                     kuvo_ui::links::open(&permission.settings, kuvo_ui::links::Place::Permissions, cx);
                 }
                 if asked == this.asked
-                    && let Ok(facts) = facts
+                    && let Some(facts) = facts
                 {
                     this.take(facts, cx);
                 }

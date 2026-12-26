@@ -303,6 +303,10 @@ fn save(run: &Path, given: Registration, now: i64) -> io::Result<()> {
             record.at = now;
         }
         Registration::Desktop { desktop, version } => {
+            // (It's said before each permission that's asked for: usually nothing new.)
+            if record.desktop.as_ref() == Some(&desktop) && record.desktop_version == version {
+                return Ok(());
+            }
             record.desktop = Some(desktop);
             record.desktop_version = version;
         }
@@ -404,4 +408,24 @@ pub async fn open_browser(home: &Path) -> Result<(), String> {
     }
     let _ = files::remove_file_synced(&note);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_desktop_app_said_again_writes_nothing() {
+        let run = tempfile::tempdir().unwrap();
+        let say = |desktop: &str, version: &str, now| assert!(register(run.path(), &serde_json::json!({ "desktop": desktop, "version": version }), LocalOrigin::App, now).is_ok());
+        let kept = || (fs::read(run.path().join("app.json")).unwrap(), fs::metadata(run.path().join("app.json")).unwrap().modified().unwrap());
+        say("/Applications/Kuvo.app", "0.8.0", 1);
+        let first = kept();
+        say("/Applications/Kuvo.app", "0.8.0", 2);
+        assert_eq!(kept(), first);
+        say("/Applications/Kuvo.app", "0.8.1", 3);
+        assert_eq!(read(run.path()).unwrap().desktop_version.as_deref(), Some("0.8.1"));
+        say("/Users/sam/Applications/Kuvo.app", "0.8.1", 4);
+        assert_eq!(read(run.path()).unwrap().desktop.as_deref(), Some("/Users/sam/Applications/Kuvo.app"));
+    }
 }

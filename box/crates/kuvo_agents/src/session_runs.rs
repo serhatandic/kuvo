@@ -380,6 +380,7 @@ impl Doing {
 #[derive(Default)]
 struct Conversation {
     doing: Doing,
+    waiting: Option<line::Waiting>,
     idle_at: Option<Instant>,
     /// A conversation that has used OpenCode, whose shared server should park sooner.
     opencode: bool,
@@ -412,6 +413,11 @@ struct Conversation {
     waiting_files: Vec<Command>,
     editing: bool,
     checking: bool,
+    /// Steers its agent said here that it took. (Only the turn's writer hears what it read.)
+    accepted: BTreeSet<String>,
+    /// The line was to go on while its agent was still asked what it read, and how the turn before
+    /// ended (`advance`).
+    behind_asked: Option<Option<bool>>,
     /// Messages its agent was asked about and nobody could settle: they wait for the person.
     left_to_person: BTreeSet<String>,
     /// A next-step delivery may be waiting; idle step notifications do not read disk.
@@ -1330,6 +1336,13 @@ impl SessionRuns {
                     item.as_object_mut().and_then(|item| item.remove("turnedAway"));
                 }
             }
+            if !listed.is_empty() && !self.turns.borrow().contains_key(session)
+                && let Some((wait, _)) = line::before_turn(&self.agents, &self.store, session).await
+            {
+                for item in &mut listed {
+                    item["turnWait"] = serde_json::json!({ "turn": wait.turn, "line": wait.line, "commands": wait.commands });
+                }
+            }
             return Ok(Some(listed));
         }
     }
@@ -1380,6 +1393,17 @@ impl SessionRuns {
             reply,
         })
         .await
+    }
+
+    /// A command offer can only release its own wait. A late press leaves
+    /// ordinary queue delivery in charge, even when another turn is live.
+    pub async fn stop_and_send(&self, session: String, id: String, offer: String) -> io::Result<bool> {
+        let stop = self.line(|reply| line::Request::StopAndSend {
+            session, id, offer, reply,
+        }).await?;
+        let background = self.store.background();
+        futures_util::future::join_all(stop.iter().map(|id| background.stop(id))).await;
+        Ok(!stop.is_empty())
     }
 
     /// Take a waiting message back. `defer`: one being handed to the agent
@@ -2450,6 +2474,7 @@ impl Service {
                 self.asks.forget_allowances(&session);
                 let conversation = state.conversation(&session);
                 conversation.retired = true;
+                conversation.waiting = None;
                 let _ = reply.send(Ok(conversation.doing.live().cloned()));
             }
             Command::RetireIdle { session, updated, sides, held, decided, reply } => {
@@ -2636,6 +2661,7 @@ impl Service {
                 conversation.doing = Doing::Files;
                 conversation.editing = true;
                 conversation.asked = None;
+                conversation.behind_asked = None;
                 let service = self.clone();
                 state.files.spawn(async move {
                     let result = async {
@@ -2789,6 +2815,7 @@ impl Service {
             conversation.routine_stopped = false;
         }
         conversation.asked = None;
+        conversation.behind_asked = None;
         conversation.recovery = line::Recovery::None;
         conversation.switching = None;
         conversation.goes_on = false;
@@ -2934,6 +2961,7 @@ impl Service {
         match operation {
             FileOperation::MovedProject => {
                 if let Ok(Value::Object(header)) = &result {
+                    self.store.selection_changed(&session);
                     self.asks.forget_allowances(&session);
                     self.agents.feed().emit_from("session.metadata.updated",
                         serde_json::json!({"sessionID":session}),
@@ -3562,6 +3590,7 @@ impl Service {
                     {
                         return Err(io::Error::new(ErrorKind::PermissionDenied, message));
                     }
+                    service.settle_between(&session).await;
                     service.make_attempt(&session, input, policy, remembered, why).await
                 })
             })
@@ -3613,9 +3642,16 @@ impl Service {
         .telling(self.tell(session));
         #[cfg(debug_assertions)]
         kuvo_store::test_stop::at("start-shown");
-        // The user row now durably confirms the handoff. Until that write,
-        // the selected input remains in the saved line. The agent hasn't
-        // received the prompt, so the repository capture is still before it.
+        #[cfg(debug_assertions)]
+        if std::env::var("KUVO_TEST_PAUSE_SNAPSHOT").as_deref() == Ok(input.id.as_str())
+            && std::env::var("KUVO_TEST_SEND_STOP").as_deref() == Ok("start-stopped")
+        {
+            // The crash test ends the process in Stop. Keep the snapshot
+            // blocked so leave_line cannot save the request for it.
+            eprintln!("Waiting for Stop during snapshot");
+            std::future::pending::<()>().await;
+        }
+        // The row is staged, but the agent hasn't received the prompt.
         // Settle the before mark before telling the user row's editability.
         let snapshots = self.capture_snapshot(session, input, &directory).await;
         let pending_start = if matches!(input.kind, TurnKind::Prompt(_) | TurnKind::Recover { .. }) {

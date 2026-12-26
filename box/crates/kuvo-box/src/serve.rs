@@ -76,6 +76,11 @@ pub async fn run(
             eprintln!("START {:>6.0} ms {name}", began.elapsed().as_secs_f64() * 1000.0);
         }
     };
+    // (An installer is starting this computer fresh: what's still here of the Kuvo before doesn't run again.)
+    #[cfg(target_os = "macos")]
+    if kuvo_move::mac::fresh::starting_fresh(&kuvo_store::home::Home::new(home.to_owned())?) {
+        return Err(kuvo_move::mac::fresh::GOING_ON.into());
+    }
     let Some(mut resident) =
         Resident::bind_with_password(home, vault_launch.take_password()).await?
     else {
@@ -468,7 +473,7 @@ pub async fn run(
     let mut agent_turns = None;
     let mut agent_reads = None;
     let mut carrying = None;
-    let plan_book = agents::suggestions::PlanBook::new(limits.clone());
+    let plan_book = agents::suggestions::PlanBook::new(limits.clone(), home.join("bots"));
     let mut suggestions = None;
     kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac);
     crate::box_app::register(
@@ -490,6 +495,10 @@ pub async fn run(
     let saved_sessions = sessions.clone();
     let unsettled = kuvo_work::work::unsettled(home);
     sessions.expect_settled(unsettled.clone());
+    // (Before one is made here: what's from before is told by it.)
+    if let Err(error) = kuvo_work::approval::Approvals::new(home, kind == ComputerKind::Mac).since() {
+        eprintln!("Kuvo could not keep the approvals start time: {error}");
+    }
     tokio::spawn(sessions.clone().settle_arrays());
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
@@ -1256,6 +1265,7 @@ pub async fn run(
             }
         })
     };
+    let bots_arriving = bots.follow_arrivals();
     let bots_settled = bots.settle_at_start();
     let primary_checklist = bots.follow_primary_checklist();
     let models_followed = bots.follow_models();
@@ -1776,19 +1786,50 @@ pub async fn run(
                 None
             }
         };
-    println!("{}", json!({"url": format!("http://127.0.0.1:{port}")}));
+    // (From now on this Kuvo is in use: starting fresh in its place isn't offered any more.)
     #[cfg(target_os = "macos")]
-    if authenticated_helper {
+    let came_up = match kuvo_store::home::Home::new(home.to_owned()).and_then(|home| kuvo_move::mac::fresh::came_up(&home)) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("kuvo-box: noting that a moved Kuvo came up: {error}");
+            false
+        }
+    };
+    println!("{}", json!({"url": format!("http://127.0.0.1:{port}")}));
+    // (What it leaves behind for good goes only once that's noted.)
+    #[cfg(target_os = "macos")]
+    if authenticated_helper && came_up {
         let home = home.to_owned();
         tokio::task::spawn_blocking(move || {
             let settlement = || -> Result<(), Box<dyn std::error::Error>> {
                 let account = kuvo_os::platform::Account::current()?.home;
                 let home = kuvo_store::home::Home::new(home)?;
                 kuvo_move::mac::settle_started(&home, &account)?;
+                match kuvo_move::mac::retire_old_helper(&home, &account)? {
+                    kuvo_move::mac::Old::None => {}
+                    kuvo_move::mac::Old::Gone => println!("kuvo-box: the Kuvo Helper an earlier beta left was taken away."),
+                    kuvo_move::mac::Old::Stays(why) => eprintln!("kuvo-box: the Kuvo Helper an earlier beta left stays: {why}."),
+                }
                 Ok(())
             };
             if let Err(error) = settlement() {
                 eprintln!("kuvo-box: settling the Mac app move: {error}");
+            }
+        });
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = home.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let rest = || -> Result<(), Box<dyn std::error::Error>> {
+                let account = kuvo_os::platform::Account::current()?;
+                let profile = account.home_folder(kuvo_os::platform::Platform::Mac, &std::env::vars_os().collect())?;
+                let home = kuvo_store::home::Home::new(home)?;
+                kuvo_move::mac::put_back_the_rest(&home, &profile.canonicalize()?, &account.home.canonicalize()?)?;
+                Ok(())
+            };
+            if let Err(error) = rest() {
+                eprintln!("kuvo-box: putting back what a move changed: {error}");
             }
         });
     }
@@ -1913,6 +1954,7 @@ pub async fn run(
     primary_bot_made.abort();
     primary_checklist.abort();
     models_followed.abort();
+    bots_arriving.abort();
     bots_retold.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);
     approvals_kept.abort();

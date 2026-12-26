@@ -381,7 +381,7 @@ impl Workspace {
                 current_sha256: u.current_sha256.as_deref(),
                 target_sha256: u.target_sha256.as_deref(),
             });
-            let status = read.status_with_build(name, &target, build, self.now());
+            let status = read.status_with_build(name, &target, &facts.version, build, self.now());
             if status.mark == Mark::Behind && !read.looking() {
                 can_check.push(key.to_owned());
             }
