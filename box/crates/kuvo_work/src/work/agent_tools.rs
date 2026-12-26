@@ -625,21 +625,20 @@ impl Work {
                 // (The caller's own conversation: a subagent's, where it isn't its root's.)
                 let own = match (&caller, session) {
                     (Some(caller), Some(session)) if caller.session == session => {
-                        Some((caller.data.clone(), caller.agents))
+                        Some(caller.data.clone())
                     }
                     (_, Some(session)) => finder
                         .session_data(session)
                         .await
                         .ok()
-                        .map(|data| (data, true))
-                        .filter(|(data, _)| data["id"] == session),
+                        .filter(|data| data["id"] == session),
                     _ => None,
                 };
                 self.wake_tool(
                     name,
                     args,
                     session,
-                    own.as_ref().map(|(data, agents)| (data, *agents)),
+                    own.as_ref(),
                     caller.as_ref(),
                 )
                 .await

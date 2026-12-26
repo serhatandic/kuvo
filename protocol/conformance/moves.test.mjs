@@ -328,7 +328,7 @@ test("a moving or moved conversation fences session actions and live ask replies
   const chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
   const moving = "ses_movingAction", gone = "ses_movedGone", stale = "ses_movedStale";
-  here.agents.seed(moving, { title: "Moving chat", directory: chats, window: 1000000 });
+  here.agents.seed(moving, { title: "Moving chat", directory: chats, window: 1000000, permissions: askFirst });
   here.agents.seed(stale, { title: "Stale copy", directory: chats, window: 1000000, permissions: askFirst });
   here.agents.script("Ask to edit", [
     { update: { sessionUpdate: "tool_call", toolCallId: "t_edit", kind: "edit",
@@ -1935,7 +1935,7 @@ test("incoming bundles keep independent conversations and import a repeated part
   const { main, member } = seedPeerSetup(here.home, relay.url);
   const ask = await moveMail(t, relay, main);
   const local = "ses_importIndependent", directory = path.join(here.home, "chats");
-  here.agents.seed(local, { title: "Original chat", directory, window: 1000000 });
+  here.agents.seed(local, { title: "Original chat", directory, window: 1000000, permissions: askFirst });
   const original = fs.readFileSync(path.join(agentFolder(here), local, "session.json"));
   const resident = await here.start().ready();
   await until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + local)).status === 200,
@@ -5199,7 +5199,7 @@ test("queue and wake-up changes reach the owner after a conversation moves", { t
   assert.deepEqual((await request(to, "GET", wakes)).json.wakes, []);
 });
 
-test("a session that moves goes by what its new computer allows, from its first turn there", { timeout: 180000 }, async t => {
+test("a session that moves goes by what its new computer allows, from its first turn there", { timeout: 300000 }, async t => {
   const { computer, relay } = await agentBench(t);
   const here = await computer("mode-source"), there = await computer("mode-destination");
   const { member } = seedPeerSetup(here.home, relay.url);
@@ -5248,15 +5248,53 @@ test("a session that moves goes by what its new computer allows, from its first 
     assert.deepEqual(await mode(a, id), ["fullAccess", "fullAccess", null]);
     assert.equal(await asked(here, a, id), false, "It runs on its own where it's allowed to");
   }
+  // A watch of the agent's own, set where it may run commands by itself.
+  const ran = path.join(here.root ?? path.dirname(here.home), "watch-ran");
+  const runs = () => fs.existsSync(ran) ? fs.readFileSync(ran, "utf8").split("\n").filter(line => line.trim()).length : 0;
+  const watch = (at, session) => request(at, "POST", "kuvo/agent-tools", { name: "watch_for_change", session,
+    arguments: { every: "1h", check: `echo ran >> "${ran}"; echo same`, note: "Say what changed." } }, agentHeaders, 45000);
+  const set = await watch(a, full);
+  assert.equal(set.json.isError ?? false, false, set.text);
+  const kept = box => wakesOf(box.home, full).watches[0];
+  // (A due wake-up starts the round, which looks at the watches too, without waiting for the minute.)
+  let rounds = 0;
+  const due = box => {
+    const { letters, every, checks, note, reading } = kept(box);
+    const wake = `${Math.floor(Date.now() / 1000) - 5}-Round${++rounds}`;
+    setWakes(box.home, full, { wakes: { [wake]: "Look now" }, watches: { [letters]: { every, check: checks, note, next: 0, reading } } });
+  };
+  due(here);
+  await until(() => runs() > 0 && kept(here).reading.last, () => "The watch didn't run.\n" + logs(), 75000);
+  const before = runs();
+  // (The wake-up is a message to the session: it moves once that's answered.)
+  await until(async () => {
+    const rows = await here.agents.rows(a, full), at = rows.findIndex(row => JSON.stringify(row).includes("Look now"));
+    return at >= 0 && rows.slice(at + 1).some(row => row.type === "idle");
+  }, () => "The wake-up wasn't answered.\n" + logs(), 45000);
+
   for (const id of [full, old]) {
     await readyToMove(a, id, member);
     const moved = await request(a, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
     assert.equal(moved.status, 202, moved.text);
     await moveRetired(here, moved.json.move.id, logs, 45000);
+    const outcome = readJSON(path.join(here.home, "run/moves", moved.json.move.id + ".outcome.json"));
+    assert.equal(outcome.ok, true, outcome.message);
   }
+  for (const id of [full, old]) await until(async () => (await request(b, "GET", `kuvo/sessions/${id}/approval`)).status === 200, logs, 20000);
   assert.deepEqual(await mode(b, full), ["fullAccess", "askFirst", "fullAccessOff"]);
   assert.deepEqual(await mode(b, old), ["askFirst", "askFirst", null]);
   for (const id of [full, old]) assert.equal(await asked(there, b, id), true, `${id} asks first on a computer that allows no more`);
+
+  // Its watch came along, and waits there: the session is told why. No new one is set either.
+  due(there);
+  await until(() => kept(there).reading.waits === "asks" && !kept(there).reading.alert, () => "The watch doesn't wait: " + JSON.stringify(kept(there)) + logs(), 75000);
+  await until(async () => (await there.agents.rows(b, full)).some(row => JSON.stringify(row).includes("is paused: this conversation asks before running commands on this computer")),
+    () => "The session wasn't told.\n" + logs(), 45000);
+  for (const id of [full, old]) {
+    const refused = await watch(b, id);
+    assert.equal(refused.json.isError, true, refused.text);
+  }
+  assert.equal(runs(), before, "A watch ran on a computer that doesn't allow it");
 
   // Full Access confirmed there: what was set to it has it, and the other stays as it is.
   const app = { "x-kuvo-from": "app" };
@@ -5266,6 +5304,8 @@ test("a session that moves goes by what its new computer allows, from its first 
   assert.equal(await asked(there, b, full), false);
   assert.deepEqual(await mode(b, old), ["askFirst", "askFirst", null]);
   assert.equal(await asked(there, b, old), true);
+  due(there);
+  await until(() => runs() > before && !kept(there).reading.waits, () => "The watch didn't go on: " + JSON.stringify(kept(there)) + logs(), 75000);
 
   // And off again: the next turn asks.
   const off = await request(b, "PATCH", "kuvo/approval", { fullAccess: false }, app);

@@ -1826,11 +1826,11 @@ and removals to it by peer mail, and the main checks the asker again before it s
   `kuvo/computers`. The same key gets the same pairing; a revoked key needs a new invitation.
 - The routes keep the wire name `phones`; a grant's `kind` is `desktop` (or `phone`). A removal
   names its pairing, so an older pairing id can't revoke a newer one. A grant's `by` is the key of the
-  computer that let the app in. Every computer refuses a grant whose `by` is missing or names no
-  computer of the setup. Removing a computer takes its grants out in the same save, and the main takes
-  out any other such grant once. None of these are put in `removed`: the app pairs again with its own
-  computer. A box whose older main keeps giving a grant without `by` answers the app 503, as while the
-  main is away. A committed removal closes the
+  computer that let the app in. Every computer refuses a grant whose `by` names no computer of the
+  setup. Removing a computer takes its grants out in the same save, and the main takes out any other
+  such grant once, and any without `by`. None of these are put in `removed`: the app pairs again with its
+  own computer. Another computer goes on taking a grant without `by`, as its main is of a release from
+  before it: once that has it, it ends them. A committed removal closes the
   device's sessions, and reaches away members with the setup's membership.
 - `kuvo-box uninstall` first has the main revoke this computer's desktop key, and reports the
   uninstall unfinished until that revocation and the cleanup are confirmed.
@@ -1999,7 +1999,11 @@ What a client must know that the routes don't say.
   turned off there. It fails closed: Full Access works as Ask
   First while it isn't confirmed. Each turn and each ask goes by the lower of the session's mode and what
   the computer it runs on allows then, and `effective` says that one. A session that moves is settled as it
-  arrives, before anything of it runs: one that was never set to a mode starts as a new one there does. Auto isn't offered in this version; a conversation saved in Auto
+  arrives, before anything of it runs: one that was never set to a mode starts as a new one there does.
+  One from before a computer had modes is written once as Full Access, as it ran, and goes on by its own
+  rules there until its mode is picked. What runs by itself, like a watch's check, goes by the same mode each
+  time: where that asks first, it waits and its conversation is told, unless the person was asked as it was
+  set there. Auto isn't offered in this version; a conversation saved in Auto
   keeps it and works as Ask First. It stays set to what you picked, and comes back to that once it
   can. A client draws the modes its box offers.
 - **Working outside the project** is Ask by default on every box. Your settings' rules still win.

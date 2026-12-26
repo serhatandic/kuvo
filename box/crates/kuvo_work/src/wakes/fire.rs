@@ -7,8 +7,9 @@
 
 use std::{collections::BTreeSet, fs, path::Path, time::SystemTime};
 
+use kuvo_agents::permissions::Standing;
 use kuvo_engine::{Unreachable, WakeDelivered, WakeEngine};
-use kuvo_store::wakes::{self as kept, Alert, Database, Observation, Place, Sent, Wake, Watch, from_files};
+use kuvo_store::wakes::{self as kept, Alert, Database, Observation, Place, Sent, Waits, Wake, Watch, from_files};
 use serde_json::Value;
 
 use super::{
@@ -394,27 +395,48 @@ impl<R: Reach> Round<'_, R> {
         }
     }
 
+    /// `watch` as it is now. False where it was cancelled meanwhile: it isn't brought back.
+    fn keep(&self, place: &Place, watch: &Watch) -> Kept<bool> {
+        self.places.database.write(|tables| {
+            let there = tables.watch(&place.id, &watch.letters)?.is_some();
+            if there { tables.put_watch(&place.id, watch)?; }
+            Ok(there)
+        })
+    }
+
     async fn watch(&self, place: &Place, session: &str, mut watch: Watch, env: &kuvo_os::platform::Environment) -> Kept<()> {
-        let database = &self.places.database;
         if watch.reading.alert.is_none() {
             let Some(period) = period(&watch.every).filter(|_| watch.reading.paused.is_none() && watch.next <= self.now) else { return Ok(()) };
+            let mut token = [0u8; 16];
+            getrandom::fill(&mut token).map_err(std::io::Error::other)?;
+            let token = hex::encode(token);
+            // Each time by the mode and rules its conversation goes by here now, as its agent's own
+            // commands. (One that can't be read, or checked, waits for the next round.)
+            let Ok(Some(found)) = self.reach.session(session).await else { return Ok(()) };
+            let waits = match check::standing(&self.places.home, &found, &watch.check).await? {
+                Standing::Allowed => None,
+                Standing::Asks if watch.reading.asked => None,
+                Standing::Asks => Some(Waits::Asks),
+                Standing::Refused => Some(Waits::Refused),
+            };
+            if let Some(why) = waits {
+                let told = watch.reading.waits == Some(why);
+                watch = waiting(watch, why, (!told).then_some(token), self.now);
+                if !self.keep(place, &watch)? || told {
+                    return Ok(());
+                }
+                return self.tell(place, session, &watch.letters).await;
+            }
+            watch.reading.waits = None;
             kuvo_os::process::wait_for_background_memory().await;
             let (check, run, env) = (watch.check.clone(), self.places.run.clone(), env.clone());
             let folder = self.places.folder(place);
             let directory = [place.directory.clone().into(), text(&folder.join("directory")).into(), folder, self.places.home.clone()]
                 .into_iter().find(|directory: &std::path::PathBuf| directory.is_absolute() && directory.is_dir()).unwrap_or_default();
             let printed = tokio::task::spawn_blocking(move || check::run(&check, &directory, &run, &env)).await;
-            let mut token = [0u8; 16];
-            getrandom::fill(&mut token).map_err(std::io::Error::other)?;
             let output = printed.ok().and_then(|reading| if let Reading::Printed(output) = reading { Some(output) } else { None });
-            watch = looked(watch, period, output, &hex::encode(token), self.now);
-            // (Cancelled as its check ran, it isn't brought back.)
-            let there = database.write(|tables| {
-                let there = tables.watch(&place.id, &watch.letters)?.is_some();
-                if there { tables.put_watch(&place.id, &watch)?; }
-                Ok::<_, kuvo_store::sqlite::Error>(there)
-            })?;
-            if !there || watch.reading.alert.is_none() {
+            watch = looked(watch, period, output, &token, self.now);
+            if !self.keep(place, &watch)? || watch.reading.alert.is_none() {
                 return Ok(());
             }
         }
@@ -476,6 +498,26 @@ pub(crate) fn period(every: &str) -> Option<i64> {
 /// How many runs in a row may each print something new before a watch is paused: its check
 /// prints what changes every time (a clock, an ad), so a real change can't be told apart.
 const UNSTEADY_RUNS: i64 = 3;
+
+/// How long until a watch whose check may not run is looked at again (s).
+const WAITS_FOR: i64 = 300;
+
+/// `watch`, whose check may not run now: it waits, and its conversation is told (`id`) once why.
+fn waiting(mut watch: Watch, why: Waits, id: Option<String>, now: i64) -> Watch {
+    let (letters, every, note) = (&watch.letters, &watch.every, &watch.note);
+    let check_line = watch.check.split('\n').next().unwrap_or_default();
+    let why_and_until = match why {
+        Waits::Asks => format!("this conversation asks before running commands on this computer, and the user hasn't approved its check, {check_line}. It goes on by itself once this conversation has Full Access here. To go on without that, cancel {letters} and set it again with the shell command kuvo-wake watch, which asks them"),
+        Waits::Refused => format!("Settings › Permissions on this computer don't let its check run, {check_line}. It goes on by itself once they do"),
+    };
+    let message = format!("Your watch ({letters}, every {every}) is paused: {why_and_until}. It was for: {note}\n");
+    watch.next = now + WAITS_FOR;
+    watch.reading.waits = Some(why);
+    // (What it last heard stays, for when it goes on.)
+    let sum = watch.reading.last.clone().unwrap_or_default();
+    watch.reading.alert = id.map(|id| Alert { id, sum, message, observation: None, sending: None });
+    watch
+}
 
 /// `watch` after its check ran at `now` and printed `output`, compared with what its conversation
 /// last heard (`last`). A run that's no reading (none) is never a change. A change counts when two

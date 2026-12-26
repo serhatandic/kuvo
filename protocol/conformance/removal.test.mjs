@@ -1249,7 +1249,7 @@ test("an app's access ends on every computer with the computer that let it in", 
   }
 });
 
-test("an app nobody here answers for is refused by every computer, and its own lets it in again", { timeout: 90000 }, async t => {
+test("an app whose computer left is refused by every computer, and one from before the record is let in again by its own", { timeout: 90000 }, async t => {
   const { computer, relay } = await bench(t);
   const [studio, lab] = [await computer("Studio"), await computer("Lab")];
   const keyed = (n, by) => ({ key: Buffer.alloc(32, n).toString("base64url"), name: `App ${n}`, pairing: `pairing${n}`, kind: "desktop", ...by && { by } });
@@ -1259,9 +1259,10 @@ test("an app nobody here answers for is refused by every computer, and its own l
   const listed = async ask => (await ask("GET", "kuvo/phones")).json.phones.map(each => each.name);
   const saved = box => readJSON(path.join(box.home, "run", "link.json")).shared.membershipAndAccess;
 
-  // Lab refuses them by itself, while the main is away.
+  // While the main is away, Lab refuses the one whose computer left by itself. The other keeps its access
+  // until the main ends it, as its main may be of a release that doesn't record an app's computer.
   const there = lab.connect(await lab.start().ready());
-  assert.deepEqual(await listed(there), ["App 31"]);
+  assert.deepEqual(await listed(there), ["App 31", "App 32"]);
   assert.equal(saved(lab).sequence, 1);
   const running = studio.start();
   let here = studio.connect(await running.ready());
@@ -1280,6 +1281,72 @@ test("an app nobody here answers for is refused by every computer, and its own l
   assert.deepEqual(await listed(here), ["App 31", "App 32"]);
   assert.equal(saved(studio).sequence, 3);
 });
+
+// An app asks its own computer once when a computer turns it away, and not again while it's told it's paired
+// (`Boxes::settle`): each turning away has to be one that asking once ends.
+for (const [first, words] of [["Lab", "a member"], ["Studio", "the main computer"]]) {
+  test(`apps keep their access through an update that ${words} has first`, {
+    timeout: 200000, skip: !process.env.KUVO_CONFORMANCE_BETA104_BOX_BIN && "Supply beta.104 in KUVO_CONFORMANCE_BETA104_BOX_BIN.",
+  }, async t => {
+    const old = boxBinary(process.env.KUVO_CONFORMANCE_BETA104_BOX_BIN);
+    const { computer, relay } = await bench(t);
+    const boxes = { Studio: await computer("Studio", old), Lab: await computer("Lab", old) };
+    const [asks, running] = [{}, {}];
+    for (const [index, box] of Object.values(boxes).entries()) seedPeerSetup(box.home, relay.url, index + 1, 2);
+    const saved = name => readJSON(path.join(boxes[name].home, "run", "link.json")).shared.membershipAndAccess;
+    const start = async (name, program) => {
+      await running[name]?.stop();
+      running[name] = boxes[name].start(program);
+      asks[name] = boxes[name].connect(await running[name].ready());
+    };
+    const takes = async (name, app) => (await asks[name]("GET", "kuvo/phones")).json.phones.some(each => each.key === app.key);
+    const pair = app => asks[app.on]("POST", "kuvo/devices/pair", { key: app.key, kind: "desktop", name: app.name }, { "x-kuvo-from": "app" });
+    const apps = Object.keys(boxes).map((on, index) => ({ on, name: `${on} app`, key: Buffer.alloc(32, 61 + index).toString("base64url"), again: 0 }));
+    // What each app does by itself: turned away anywhere, it asks its own computer, once.
+    const settled = async () => {
+      for (const app of apps) {
+        if (!await takes("Studio", app) || !await takes("Lab", app)) {
+          app.again += 1;
+          let answer;
+          await until(async () => (answer = await pair(app)).status !== 503, () => `${app.name} can't ask: ${answer?.text}`, 60000, 1000);
+          assert.equal(answer.status, 200, answer.text);
+        }
+      }
+      for (const app of apps) for (const name of Object.keys(boxes)) await until(() => takes(name, app), () => `${app.name} stays locked out of ${name}: ${JSON.stringify([saved("Studio"), saved("Lab")].map(each => [each.sequence, each.value.devices]))}\n${running[name].log()}`, 30000);
+      await until(() => saved("Lab").sequence === saved("Studio").sequence, "Lab did not hear of the last change.", 30000);
+    };
+    for (const name of Object.keys(boxes)) await start(name, old);
+    for (const app of apps) {
+      let answer;
+      await until(async () => (answer = await pair(app)).status === 200, () => `${app.name} was not paired: ${answer?.text}`, 60000, 1000);
+    }
+    await settled();
+    assert.ok(saved("Studio").value.devices.phones.every(each => !("by" in each)), "beta.104 doesn't record it");
+
+    for (const name of [first, ...Object.keys(boxes).filter(each => each !== first)]) {
+      const before = apps.map(app => app.again);
+      await start(name, boxBinary());
+      if (name === "Lab") {
+        // Nothing changes with a member: the same access, and an app that asks is told the same.
+        const list = saved("Studio");
+        for (const app of apps) assert.ok(await takes("Lab", app), `Lab turned ${app.name} away.`);
+        await until(async () => (await pair(apps[1])).status === 200, "Lab can't ask the main computer.", 60000, 1000);
+        await settled();
+        assert.deepEqual(apps.map(app => app.again), before);
+        assert.deepEqual(saved("Studio"), list);
+      } else {
+        // The main one ends those it has no computer for, once, and each is back after asking once.
+        await until(() => saved("Studio").value.devices.phones.length === 0, "The main computer kept them.", 60000);
+        for (const app of apps) for (const name of Object.keys(boxes)) await until(async () => !await takes(name, app), `${name} still takes ${app.name}.`, 30000);
+        await settled();
+        assert.deepEqual(apps.map((app, index) => app.again - before[index]), [1, 1]);
+      }
+    }
+    const { devices, boxes: members } = saved("Lab").value;
+    assert.deepEqual(devices.phones.map(each => each.by).sort(), members.map(each => each.key).sort());
+    assert.deepEqual(devices.removed, []);
+  });
+}
 
 test("a released computer enrolls again, keeping work done after unlink", {
   timeout: 120000,

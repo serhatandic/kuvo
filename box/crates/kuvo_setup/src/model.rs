@@ -395,8 +395,16 @@ impl Membership {
             .flatten()
     }
 
-    /// Whether the computer an app was let in by (`by`) is still in the setup. An app nobody is
-    /// recorded for, as releases before the record saved them, isn't.
+    /// Whether the computer an app was let in by has left the setup: every computer refuses it.
+    /// COMPAT(2027-03-11): One nobody is recorded for has its access: the main computer is of a release from before
+    /// the record, and once it has its own, it ends those (`end_unvouched`) and each asks anew.
+    /// Goes when no supported main computer saves an app without its computer.
+    pub fn left_with_its_computer(&self, device: &Value) -> bool {
+        device.get("by").is_some_and(|by| !by.is_null()) && !self.vouched(device)
+    }
+
+    /// Whether the computer an app was let in by (`by`) is recorded, and still in the setup: what a
+    /// main computer keeps.
     pub fn vouched(&self, device: &Value) -> bool {
         device.get("by").and_then(Value::as_str).is_some_and(|by| self.boxes.iter().any(|peer| peer.key == by))
     }
@@ -666,7 +674,7 @@ impl Link {
                     .get("pairing")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                if !roster.vouched(device)
+                if roster.left_with_its_computer(device)
                     || (!pairing.is_empty() && !safe_token(pairing, 1, 32))
                     || roster.boxes.iter().any(|peer| peer.key == key)
                     || roster.removed_grant(key, pairing)

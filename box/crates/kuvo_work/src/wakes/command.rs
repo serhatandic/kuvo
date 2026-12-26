@@ -54,7 +54,7 @@ pub fn parse(words: &[String]) -> Option<Asked> {
         }
         ("watch", [every, check, rest @ ..]) => {
             let ([summary], note) = options(["--summary"], rest);
-            Verb::Watch { every: every.clone(), check: check.clone(), summary, note }
+            Verb::Watch { every: every.clone(), check: check.clone(), asked: true, summary, note }
         }
         _ => return None,
     };
@@ -138,7 +138,7 @@ mod tests {
         );
         assert_eq!(
             typed(&["watch", "5m", "git log -1", "--summary", "Main", "Say what changed."]),
-            own(Verb::Watch { every: "5m".into(), check: "git log -1".into(), summary: some("Main"), note: "Say what changed.".into() })
+            own(Verb::Watch { every: "5m".into(), check: "git log -1".into(), asked: true, summary: some("Main"), note: "Say what changed.".into() })
         );
         assert_eq!(typed(&["bot_scout", "list"]), Some(Asked { whose: some("bot_scout"), verb: Verb::List }));
         assert_eq!(typed(&["ses_a", "cancel", "Abc123"]), Some(Asked { whose: some("ses_a"), verb: Verb::Cancel { id: "Abc123".into() } }));

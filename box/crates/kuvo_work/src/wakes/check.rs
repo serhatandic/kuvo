@@ -15,6 +15,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use kuvo_agents::permissions::{ConfigLocation, Standing, command_standing};
 use kuvo_os::process::{Spawn, Stdio};
 
 const LIMIT: Duration = Duration::from_secs(60);
@@ -36,6 +37,15 @@ gh() { command gh "$@"; kuvo_ran $? gh 8 8; }
 pub enum Reading {
     Printed(String),
     None(String),
+}
+
+/// Whether the agent of `session` (as it's kept) may run `check` on its own here now, by the check
+/// its own commands go through: a watch runs only so, or once the person was asked about it.
+pub(crate) async fn standing(home: &Path, session: &serde_json::Value, check: &str) -> std::io::Result<Standing> {
+    let location = if kuvo_os::mac_box::mac_home(home) { ConfigLocation::Desktop } else { ConfigLocation::Machine };
+    let folder = session["location"]["directory"].as_str().or(session["directory"].as_str()).map(Path::new);
+    let folder = folder.filter(|folder| folder.is_absolute() && folder.is_dir()).unwrap_or(home);
+    command_standing(home, location, folder, session, check).await
 }
 
 /// Runs a watch's check once in `directory`, with what it writes meanwhile in a folder of its own in

@@ -254,10 +254,8 @@ pub enum Standing {
     Refused,
     /// A rule asks before it, whatever the mode.
     Asks,
-    /// Rules allow every part of it: the mode doesn't ask.
+    /// Rules allow every part of it, or none says and the conversation is in Full Access.
     Allowed,
-    /// No rule says: the conversation's mode decides.
-    ByMode,
 }
 
 async fn loaded_policy(
@@ -324,6 +322,9 @@ pub async fn folder_standing(
     }
 }
 
+/// Whether `session`'s agent may run `command` in `folder` on its own here now: the one check of
+/// whoever runs a command for it (the Vault, a watch, the background). `session` is the
+/// conversation as it's kept; a subagent goes by the one that started it.
 pub async fn command_standing(
     home: &Path,
     location: ConfigLocation,
@@ -332,6 +333,7 @@ pub async fn command_standing(
     command: &str,
 ) -> std::io::Result<Standing> {
     let mut policy = loaded_policy(home, location, folder, session).await?;
+    let mode = settings::mode_now(home, location, session.clone()).await?;
     let ask = PermissionAsk {
         id: String::new(),
         tool_call_id: None,
@@ -354,8 +356,10 @@ pub async fn command_standing(
                 let parts: Vec<&str> = run.parts().iter().map(String::as_str).collect();
                 if !parts.is_empty() && run.known && parts.iter().all(|part| strictest(rules.clone(), "shell", &[part]) == Some(Effect::Allow)) {
                     Standing::Allowed
+                } else if mode == kuvo_store::session_rules::Approval::FullAccess {
+                    Standing::Allowed
                 } else {
-                    Standing::ByMode
+                    Standing::Asks
                 }
             }
         }

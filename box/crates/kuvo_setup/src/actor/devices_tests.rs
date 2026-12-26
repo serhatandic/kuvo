@@ -37,7 +37,9 @@ async fn an_app_no_computer_here_answers_for_is_refused_and_leaves_the_list_once
     assert_eq!(devices["phones"].as_array().unwrap().len(), 3);
     let roster = main.roster().unwrap();
     let own = main.own().unwrap().public.clone();
-    assert_eq!(main.link.grants(&roster, &own).into_keys().collect::<Vec<_>>(), [[31; 32]], "refused before anything is saved");
+    let mut let_in: Vec<_> = main.link.grants(&roster, &own).into_keys().collect();
+    let_in.sort();
+    assert_eq!(let_in, [[31; 32], [32; 32]], "the one whose computer left is refused before anything is saved");
 
     main.end_unvouched_devices().await.unwrap();
     let kept = json!({"phones": [app(31, Some(&roster.boxes[1].key))], "removed": []});

@@ -5,14 +5,15 @@
 
 use http::{HeaderMap, StatusCode};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
-use kuvo_store::{at_computer::Presence, session_rules};
+use kuvo_agents::permissions::Standing;
+use kuvo_store::at_computer::Presence;
 use serde_json::{Map, Value, json};
 
 use super::{Caller, Said, receipts::{Claimed, Operation}, refused, said, session_id};
 use crate::{
     bots::here::BotHere,
     wakes::{
-        command,
+        self, command,
         verbs::{Names, Verb},
     },
     work::Work,
@@ -45,30 +46,12 @@ const UNKNOWN: &str = "Kuvo Code doesn't know this conversation yet. Try again i
 /// commands: the same watch as a command, which asks the user with the check written out.
 const WATCH_AS_COMMAND: &str = "This conversation asks before running commands, and a watch runs its check by itself, so the user approves it first: start it with the shell command kuvo-wake watch <every> \"<check>\" \"<what to do when it changes>\" instead, which asks them.";
 
-/// Whether a conversation with these rules asks before commands, but nothing asked the user about
-/// a watch's check before its tool ran: its rules are from before watches asked, or the coding
-/// agents run it (`agents`), whose tools aren't checked against them.
-fn watch_went_unasked(rules: &Value, agents: bool) -> bool {
-    let rules: Vec<&Value> = rules.as_array().into_iter().flatten().collect();
-    let is = |rule: &&Value, action: &str, effect: &str| {
-        let (permission, pattern, effect_of) = (
-            rule["permission"].as_str().or(rule["action"].as_str()),
-            rule["pattern"].as_str().or(rule["resource"].as_str()),
-            rule["action"]
-                .as_str()
-                .filter(|_| rule["permission"].is_string())
-                .or(rule["effect"].as_str()),
-        );
-        permission == Some(action)
-            && (action != "shell" || pattern == Some("*"))
-            && effect_of == Some(effect)
-    };
-    rules.iter().any(|rule| is(rule, "shell", "ask"))
-        && (agents
-            || !rules
-                .iter()
-                .any(|rule| is(rule, "kuvo_watch_for_change", "ask")))
-}
+/// What an agent hears of a watch whose check your rules refuse.
+const WATCH_REFUSED: &str = "Settings › Permissions don't let this check run.";
+const WATCH_UNSURE: &str = "Kuvo couldn't check this computer's permissions for this check, so nothing was set. Try again in a moment.";
+/// What an agent hears that sets a watch, without having been asked about it, for another
+/// conversation that asks.
+const WATCH_ELSEWHERE: &str = "That conversation asks before running commands, and a watch runs its check by itself: ask it to set this one, so the user is asked there.";
 
 impl Work {
     /// A wake-up tool's call, for the conversation `caller` is part of (a subagent's, the one that
@@ -79,7 +62,7 @@ impl Work {
         name: &str,
         args: &Map<String, Value>,
         session: Option<&str>,
-        own: Option<(&Value, bool)>,
+        own: Option<&Value>,
         caller: Option<&Caller>,
     ) -> Said {
         let Some(session) = session else {
@@ -130,18 +113,6 @@ impl Work {
                 }
             }
             "watch_for_change" => {
-                // A watch runs a command whenever it's due: in Ask First, only once the user was asked.
-                // (By the rules it has, and by those it goes by here now.)
-                if own
-                    .or(caller.map(|caller| (&caller.data, caller.agents)))
-                    .is_some_and(|(data, agents)| {
-                        let here = session_rules::Here::read(&self.home, self.settings.is_mac());
-                        watch_went_unasked(&data["permissions"], agents)
-                            || watch_went_unasked(&json!(session_rules::now(data, &here)), agents)
-                    })
-                {
-                    return refused(WATCH_AS_COMMAND);
-                }
                 let (Some(every), Some(check), Some(note)) =
                     (given("every"), given("check"), given("note"))
                 else {
@@ -149,9 +120,18 @@ impl Work {
                         "Give how often (every), the check (a shell command) and a note for when it changes.",
                     );
                 };
+                // It runs that whenever it's due: only what its agent may run on its own here.
+                let data = caller.map(|caller| &caller.data).or(own);
+                match self.watch_standing(data, check).await {
+                    Ok(Standing::Allowed) => {}
+                    Ok(Standing::Asks) => return refused(WATCH_AS_COMMAND),
+                    Ok(Standing::Refused) => return refused(WATCH_REFUSED),
+                    Err(why) => return refused(why),
+                }
                 Verb::Watch {
                     every: owned(every),
                     check: owned(check),
+                    asked: false,
                     summary: given("summary").map(owned),
                     note: noted(note),
                 }
@@ -173,6 +153,15 @@ impl Work {
             Some(standing) if !answer.refused => Said { text: format!("{standing} {}", answer.text), ..answer },
             _ => answer,
         }
+    }
+
+    /// How `check` stands for the conversation `data`, by the check its watch goes through each time.
+    async fn watch_standing(&self, data: Option<&Value>, check: &str) -> Result<Standing, &'static str> {
+        let Some(data) = data else { return Err(UNKNOWN) };
+        wakes::check::standing(&self.home, data, check).await.map_err(|error| {
+            eprintln!("Kuvo could not check a watch: {error}");
+            WATCH_UNSURE
+        })
     }
 
     /// `kuvo-wake`, as it was typed: for the conversation whose shell ran it (a subagent's, the one
@@ -206,7 +195,7 @@ impl Work {
         Ok((status, text))
     }
 
-    async fn wake_asked(&self, command::Asked { whose, verb }: command::Asked, given: &Value) -> (u8, String) {
+    async fn wake_asked(&self, command::Asked { whose, mut verb }: command::Asked, given: &Value) -> (u8, String) {
         let names = Names::command(whose.as_deref());
         let found = match whose.as_deref().or(given["session"].as_str()) {
             Some(session) if session_id(session) => {
@@ -227,6 +216,24 @@ impl Work {
                 None => UNKNOWN.to_owned(),
             });
         };
+        if let Verb::Watch { check, asked, .. } = &mut verb {
+            let engine = self.list.engine().work_engine();
+            let data = engine.session_data(&owner).await.ok().filter(|data| data["id"] == owner.as_str());
+            match self.watch_standing(data.as_ref(), check).await {
+                Ok(Standing::Allowed) => *asked = false,
+                // (The person allowed the command that sets it, with its check written out: the one who
+                // typed it, or in the conversation that runs it, if that one asks.)
+                Ok(Standing::Asks) => {
+                    let by = self.root_of(&engine, given["session"].as_str()).await.filter(|(by, ..)| *by != owner);
+                    if let Some((_, by, _)) = by && self.watch_standing(Some(&by), check).await != Ok(Standing::Asks) {
+                        return (2, WATCH_ELSEWHERE.to_owned());
+                    }
+                    *asked = true;
+                }
+                Ok(Standing::Refused) => return (2, WATCH_REFUSED.to_owned()),
+                Err(why) => return (if why == UNKNOWN { 2 } else { 1 }, why.to_owned()),
+            }
+        }
         let said = self.wakes_of(&owner, verb, names).await;
         (if said.refused { 2 } else { 0 }, said.text)
     }
@@ -305,29 +312,5 @@ impl Work {
         let mut change = Map::from_iter([("bot".into(), json!(bot.id)), ("job".into(), job)]);
         if let Some(changed) = args.get("changed") { change.insert("changed".into(), changed.clone()); }
         self.bot_change_tool(caller, &change).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::watch_went_unasked;
-    use serde_json::json;
-
-    #[test]
-    fn a_watch_goes_unasked_only_where_commands_ask_and_the_tool_itself_doesnt() {
-        let asks = json!([{ "permission": "shell", "pattern": "*", "action": "ask" }]);
-        assert!(watch_went_unasked(&asks, false));
-        let both = json!([{ "permission": "shell", "pattern": "*", "action": "ask" }, { "permission": "kuvo_watch_for_change", "pattern": "*", "action": "ask" }]);
-        assert!(!watch_went_unasked(&both, false));
-        // (A rule by the tools' old name no longer asks about them: the engine names them anew.)
-        let older = json!([{ "permission": "shell", "pattern": "*", "action": "ask" }, { "permission": "kuvo-browser_watch_for_change", "pattern": "*", "action": "ask" }]);
-        assert!(watch_went_unasked(&older, false));
-        // (The coding agents don't check Kuvo Code's tools against its rules.)
-        assert!(watch_went_unasked(&both, true));
-        assert!(!watch_went_unasked(
-            &json!([{ "action": "shell", "resource": "*", "effect": "allow" }]),
-            true
-        ));
-        assert!(!watch_went_unasked(&json!(null), false));
     }
 }

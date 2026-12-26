@@ -407,11 +407,11 @@ impl Owner {
             return Err(Error::Conflict);
         }
         let Some(receipt) = saved.receipt else {
-            // (An app this computer refuses, which the main keeps: the main is of a release from
-            // before the record.)
+            // (An app this computer refuses, as its own left, which the main keeps: the main is of a
+            // release from before the record.)
             if let Some(pairing) = &saved.pairing {
                 let roster = self.roster()?;
-                if roster.devices().any(|device| device["pairing"] == pairing.as_str() && !roster.vouched(device)) {
+                if roster.devices().any(|device| device["pairing"] == pairing.as_str() && roster.left_with_its_computer(device)) {
                     return Err(Error::OlderMain);
                 }
             }

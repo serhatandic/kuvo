@@ -465,6 +465,12 @@ impl OpenCodeHistory {
             return Err(unreadable());
         }
         mark(&mut info);
+        let home = self.0.home.clone();
+        let info = tokio::task::spawn_blocking(move || {
+            let here = kuvo_store::session_rules::Here::read(&home, kuvo_os::mac_box::mac_home(&home));
+            kuvo_store::session_rules::keep_former(&mut info, &here, false);
+            info
+        }).await?;
         self.0.store.create(info).await?;
         self.0.store.write_messages(id, messages).await?;
         let mut state = Map::new();

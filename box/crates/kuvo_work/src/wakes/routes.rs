@@ -199,7 +199,7 @@ impl Wakes {
                 "Send how often (`every`, like 5m, 2h or 1d), the check to run (`check`) and what to do when it changes (`note`).",
             ));
         }
-        self.add_watch(session, &every, &check, None, &note).await.map(drop).map_err(refusal)
+        self.add_watch(session, &every, &check, None, &note, true).await.map(drop).map_err(refusal)
     }
 
     /// A conversation's wake-ups held, or let go, as its page does it.

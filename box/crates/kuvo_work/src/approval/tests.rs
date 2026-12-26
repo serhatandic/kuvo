@@ -121,7 +121,7 @@ fn your_own_rules_hold_in_every_mode() {
         assert_eq!(says("webfetch", "https://example.com"), Some("deny"), "{mode:?}");
         // And the mode is still told by its own rules.
         let notes = json!({ "kuvo": { "approval": mode, "applied": mode } });
-        assert!(approvals.of(&json!({ "permissions": made, "metadata": notes }), false, 0., Approval::AskFirst).stored, "{mode:?}");
+        assert!(approvals.of(&json!({ "permissions": made, "metadata": notes }), false, &approvals.here()).stored, "{mode:?}");
         // Made again from what's there, they're the same: a rule taken out of Settings leaves nothing.
         assert_eq!(approvals.rules(mode, &made, &[]), made, "{mode:?}");
     }
@@ -178,7 +178,7 @@ fn a_new_bot_has_full_access_and_your_own_sessions_start_as_before() {
 
 #[test]
 fn an_unkept_bot_gets_this_computers_default_and_auto_asks_first_without_the_sandbox() {
-    let (home, approvals) = machine(Some(json!({})));
+    let (_home, approvals) = machine(Some(json!({})));
     let rules = [rule("external_directory", "/bots/bot_a/*", "allow")];
     let kept = approvals.of_bot(&rules, None);
     assert!(!kept.stored);
@@ -187,8 +187,6 @@ fn an_unkept_bot_gets_this_computers_default_and_auto_asks_first_without_the_san
     let made = approvals.rules(kept.effective, &rules, &[]);
     assert_eq!(made[0], rule("edit", "*", "ask"));
     assert_eq!(made.last(), Some(&rules[0]));
-    // (When approvals were first kept here is kept, as it's read.)
-    assert!(kuvo_store::new_sessions::approvals(home.path())["since"].is_number());
 }
 
 #[test]
@@ -231,6 +229,64 @@ fn a_kept_approval_holds_while_its_rules_are_those_made_for_it() {
     // (Changed by a client since: as its rules say.)
     let kept = approvals.of_bot(&[], Some(&notes));
     assert!(!kept.stored);
+}
+
+/// The update's first start: each conversation from before approvals is written the mode it has run
+/// with, one from another computer the mode of a new one here, and nothing is written again.
+#[tokio::test]
+async fn older_conversations_are_kept_with_their_mode_once() {
+    let (home, approvals) = machine(Some(json!({})));
+    kuvo_store::new_sessions::change_approvals(home.path(), |kept| kept.insert("since".into(), json!(1000))).unwrap();
+    let store = kuvo_agents::session_store::SessionStore::new(home.path().join("agents/sessions"));
+    let session = |id: &str, more: serde_json::Value| {
+        let mut header = json!({"id": id, "title": id, "location": {"directory": "/work"}, "time": {"created": 5, "updated": 6}, "metadata": {"kuvoAgent": "codex"}, "model": {"providerID": "codex-cli", "id": "gpt"}});
+        header.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        header.as_object().unwrap().clone()
+    };
+    for (id, more) in [("ses_here", json!({})), ("ses_came", json!({})), ("ses_bot", json!({})), ("ses_new", json!({"time": {"created": 2000, "updated": 2000}})), ("ses_set", json!({"metadata": {"kuvo": {"approval": "askFirst"}}}))] {
+        store.create(session(id, more)).await.unwrap();
+    }
+    fs::create_dir_all(home.path().join("bots/bot_a")).unwrap();
+    fs::write(home.path().join("bots/bot_a/session"), "ses_bot\n").unwrap();
+    fs::create_dir_all(home.path().join("run/moves")).unwrap();
+    // What it says of the moves can't be read: nothing is guessed, and it's done at a later start.
+    fs::write(home.path().join("run/moves/moved.json"), "[").unwrap();
+    assert!(approvals.keep_former(&store).await.is_err());
+    fs::write(home.path().join("run/moves/moved.json"), json!([{"session": "ses_came", "key": "k", "at": 1, "arrived": true}, {"session": "ses_here", "key": "k", "at": 1}]).to_string()).unwrap();
+    assert_eq!(approvals.keep_former(&store).await.unwrap(), 2);
+    let kept = async |id: &str| {
+        let header = serde_json::Value::Object(store.read(id).await.unwrap().unwrap().into_fields());
+        let shown = approvals.of(&header, id == "ses_bot", &approvals.here());
+        (shown.approval, shown.effective, header["metadata"]["kuvo"]["approval"].clone(), header["time"]["updated"].clone())
+    };
+    assert_eq!(kept("ses_here").await, (Approval::FullAccess, Approval::FullAccess, json!("fullAccess"), json!(6)));
+    assert_eq!(kept("ses_came").await, (Approval::AskFirst, Approval::AskFirst, json!("askFirst"), json!(6)));
+    assert_eq!(kept("ses_bot").await.2, json!(null), "a bot keeps its own, in its turn");
+    assert_eq!(kept("ses_new").await, (Approval::AskFirst, Approval::AskFirst, json!(null), json!(2000)));
+    assert_eq!(kept("ses_set").await.2, json!("askFirst"));
+    // One that turns up later starts as a new one does.
+    store.create(session("ses_later", json!({}))).await.unwrap();
+    assert_eq!(approvals.keep_former(&store).await.unwrap(), 0);
+    assert_eq!(kept("ses_later").await.1, Approval::AskFirst);
+}
+
+/// How long the update's first start takes with thousands of them.
+#[tokio::test(flavor = "multi_thread")]
+async fn three_thousand_older_conversations_are_kept_in_moments() {
+    let (home, approvals) = machine(Some(json!({})));
+    let root = home.path().join("agents/sessions");
+    for at in 0..3000 {
+        let folder = root.join(format!("ses_old{at}"));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("session.json"), json!({"id": format!("ses_old{at}"), "title": "Old", "location": {"directory": "/work"}, "time": {"created": 5, "updated": 6}}).to_string()).unwrap();
+    }
+    let store = kuvo_agents::session_store::SessionStore::new(root);
+    let from = std::time::Instant::now();
+    assert_eq!(approvals.keep_former(&store).await.unwrap(), 3000);
+    println!("3,000 older conversations kept in {:?}", from.elapsed());
+    let from = std::time::Instant::now();
+    assert_eq!(approvals.keep_former(&store).await.unwrap(), 0);
+    println!("and nothing at the next start, in {:?}", from.elapsed());
 }
 
 #[test]

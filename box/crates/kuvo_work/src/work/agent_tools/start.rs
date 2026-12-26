@@ -140,12 +140,7 @@ impl Work {
         let approvals = crate::approval::Approvals::new(&self.home, self.settings.is_mac());
         let bot = caller.works_for();
         let approval = approvals
-            .of(
-                data,
-                bot.is_some(),
-                approvals.since_for_read(),
-                approvals.default_approval(),
-            )
+            .of(data, bot.is_some(), &approvals.here())
             .effective;
         let held: Vec<Value> = caller
             .lead(self)

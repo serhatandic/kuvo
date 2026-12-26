@@ -3,7 +3,7 @@
 
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
-use kuvo_store::wakes::Contents;
+use kuvo_store::wakes::{Contents, Waits};
 
 use super::{Wakes, changes::{Not, Noted}, clock, fire::{now, period}};
 
@@ -19,6 +19,8 @@ pub enum Verb {
     Watch {
         every: String,
         check: String,
+        /// Whether the person was asked about the check.
+        asked: bool,
         summary: Option<String>,
         note: String,
     },
@@ -174,7 +176,12 @@ fn listed(all: &Contents, zone: &TimeZone) -> String {
         format!("{id}  {}{every}  {note}", readable(zone, due))
     });
     let watches = all.watches.iter().map(|watch| {
-        let paused = if watch.reading.paused.is_some() { " (paused: its check prints something new every run)" } else { "" };
+        let paused = match (&watch.reading.paused, watch.reading.waits) {
+            (Some(_), _) => " (paused: its check prints something new every run)",
+            (None, Some(Waits::Asks)) => " (paused: the user hasn't approved its check on this computer)",
+            (None, Some(Waits::Refused)) => " (paused: Settings › Permissions don't let its check run)",
+            (None, None) => "",
+        };
         format!("{}  watch every {}{paused}: {}  ->  {}", watch.letters, watch.every, first_line(&watch.check), first_line(&watch.note))
     });
     let lines: Vec<_> = wakes.chain(watches).collect();
@@ -257,7 +264,7 @@ impl Wakes {
                     .unwrap_or_default();
                 Ok(format!("Scheduled {} for {}{then}.", wake.name, readable(&zone, due)))
             }
-            Verb::Watch { every, check, summary, note } => {
+            Verb::Watch { every, check, asked, summary, note } => {
                 if period(&every).is_none() {
                     return Err(format!("Couldn't read how often, \"{every}\". Use 5m or more, 2h or 1d."));
                 }
@@ -268,7 +275,7 @@ impl Wakes {
                 if note.is_empty() {
                     return Err("Add a note for yourself: what to do when it changes.".into());
                 }
-                let letters = self.add_watch(session, &every, &check, summary, &note).await.map_err(said)?;
+                let letters = self.add_watch(session, &every, &check, summary, &note, asked).await.map_err(said)?;
                 result.set = Some(letters.clone());
                 Ok(format!(
                     "Watching ({letters}): every {every} the check runs, without you, and when what it prints changes (not the first time), you wake up with the new output. Cancel it with: {} {letters}",
@@ -328,7 +335,7 @@ mod tests {
             when: when.into(), every: every.map(Into::into), summary: Some("CI".into()), note: note.into(),
         };
         let watch = |every: &str, check: &str| Verb::Watch {
-            every: every.into(), check: check.into(), summary: None, note: "Say what changed.".into(),
+            every: every.into(), check: check.into(), asked: true, summary: None, note: "Say what changed.".into(),
         };
         let (typed, tools) = (Names::command(None), Names::tools());
         for (verb, expected) in [

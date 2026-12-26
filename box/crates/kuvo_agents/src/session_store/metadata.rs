@@ -1,9 +1,10 @@
 //! Metadata updates preserve fields introduced by other box versions.
 
 use super::{FORMAT, SessionStore, TRANSCRIPT, read_header};
-use kuvo_store::{files, sqlite};
+use kuvo_store::{files, session_rules::{self, Here}, sqlite};
 use serde_json::{Map, Value};
 use std::{
+    collections::BTreeSet,
     io::{self, ErrorKind},
     time::{Duration, SystemTime},
 };
@@ -428,6 +429,30 @@ impl SessionStore {
             )
         })
         .await
+    }
+
+    /// COMPAT(2027-03-11): Writes the mode of each conversation from before this computer had approvals
+    /// (`session_rules::keep_former`), but for the bots' own (`of_bots`), which they keep. How many.
+    /// `came`: those from another computer. An error where any of them couldn't be.
+    /// Goes when supported upgrades and restores no longer bring conversations of 0.7.
+    pub async fn keep_former_modes(&self, here: Here, came: BTreeSet<String>, of_bots: BTreeSet<String>) -> io::Result<usize> {
+        use futures_util::{StreamExt, TryStreamExt};
+        let here = std::sync::Arc::new(here);
+        let former: Vec<_> = self.headers().await?.into_iter()
+            .filter(|header| !of_bots.contains(header.id()))
+            .filter_map(|header| {
+                let (id, came) = (header.id().to_owned(), came.contains(header.id()));
+                session_rules::keep_former(&mut header.into_fields(), &here, came).then_some((id, came))
+            })
+            .collect();
+        futures_util::stream::iter(former)
+            .map(|(id, came)| {
+                let here = here.clone();
+                async move { self.change_header(&id, move |header| { session_rules::keep_former(header, &here, came); }).await }
+            })
+            .buffer_unordered(16)
+            .try_fold(0, |kept, there| async move { Ok(kept + usize::from(there)) })
+            .await
     }
 
     /// Save just the conversation's own summary limit, preserving all other fields.

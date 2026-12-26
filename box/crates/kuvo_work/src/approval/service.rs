@@ -19,9 +19,10 @@ use kuvo_protocol::routes::{
     patch_kuvo_approval as here_patch, put_kuvo_sessions_id_approval as session_put,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
+use kuvo_store::session_rules::RAN_FREE;
 use serde_json::{Map, Value, json};
 
-use super::{Approval, Approvals, Kept, Rule, Unavailable};
+use super::{Approval, Approvals, Here, Kept, Rule, Unavailable};
 use crate::bots::here::BotHere;
 
 const RETRY: Duration = Duration::from_secs(2);
@@ -72,12 +73,15 @@ impl ApprovalService {
     }
 
     fn of(&self, at: &Found) -> Kept {
-        self.approvals.of(
-            &at.data,
-            at.bot,
-            self.approvals.since_for_read(),
-            self.approvals.default_approval(),
-        )
+        self.approvals.of(&at.data, at.bot, &self.approvals.here())
+    }
+
+    /// Whether its rules are made for what it's to be kept with here (`now`).
+    fn is_settled(&self, at: &Found, now: &Kept, here: &Here) -> bool {
+        match now.applied {
+            Some(applied) => applied == here.allows(now.approval) && !self.approvals.made_before(&rules_of(&at.data), applied),
+            None => !(at.bot || now.pending),
+        }
     }
 
     /// The modes offered, as the one definition says them (`kuvo_protocol::approval`).
@@ -132,6 +136,7 @@ impl ApprovalService {
             kuvo: [
                 ("approval".to_owned(), Some(json!(wanted))),
                 ("applied".to_owned(), Some(json!(approval))),
+                (RAN_FREE.to_owned(), None),
             ]
             .into(),
             permissions: Some(
@@ -163,16 +168,9 @@ impl ApprovalService {
     /// What a conversation is to be kept with now, where its rules are made for something else
     /// than it comes to, or it's a bot's from before, or a new one waiting; none where it's so.
     fn to_settle(&self, at: &Found) -> Option<Approval> {
-        let now = self.of(at);
-        let settled = if now.stored {
-            now.applied == Some(now.effective)
-                && !self
-                    .approvals
-                    .made_before(&rules_of(&at.data), now.effective)
-        } else {
-            !(at.bot || now.pending)
-        };
-        (!settled).then_some(now.approval)
+        let here = self.approvals.here();
+        let now = self.approvals.of(&at.data, at.bot, &here);
+        (!self.is_settled(at, &now, &here)).then_some(now.approval)
     }
 
     async fn settle(&self, engine: &BotEngine, at: &Found) -> bool {
@@ -258,6 +256,7 @@ impl ApprovalService {
         let mut done = true;
         let listed = newest_first(engine).await;
         let mut rewrites = Vec::new();
+        let here = self.approvals.here();
         for data in &listed {
             let Some(id) = data["id"].as_str() else {
                 continue;
@@ -275,20 +274,13 @@ impl ApprovalService {
             if at.bot && kept.is_null() {
                 continue;
             }
-            let now = self.of(&at);
+            let now = self.approvals.of(&at.data, at.bot, &here);
             let remade = settings && now.stored && self.change_for(&at, now.approval).is_some();
             let special = kept == "auto" || kept == "fullAccess";
             if !remade && !special && !now.pending {
                 continue;
             }
-            if !remade
-                && (if now.stored {
-                    now.applied == Some(now.effective)
-                        && !self.approvals.made_before(&rules_of(data), now.effective)
-                } else {
-                    !(at.bot || now.pending)
-                })
-            {
+            if !remade && self.is_settled(&at, &now, &here) {
                 continue;
             }
             rewrites.push((id.to_owned(), remade));
@@ -342,7 +334,9 @@ impl ApprovalService {
         let service = self.clone();
         tokio::spawn(async move {
             // (From now on, a new conversation a client doesn't say gets the default.)
-            service.approvals.since_for_read();
+            if let Err(error) = service.approvals.since() {
+                eprintln!("Kuvo could not keep the approvals start time: {error}");
+            }
             let mut states = service.engine.states();
             let mut sessions = service.sessions.clone();
             let mut last: Option<String> = None;

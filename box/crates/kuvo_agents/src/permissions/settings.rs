@@ -40,6 +40,15 @@ pub(crate) async fn rules_now(home: &Path, location: ConfigLocation, session: Va
     made_now(home, location, session, kuvo_store::session_rules::now).await
 }
 
+/// The mode it goes by here now.
+pub(super) async fn mode_now(home: &Path, location: ConfigLocation, session: Value) -> io::Result<kuvo_store::session_rules::Approval> {
+    let home = home.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let here = kuvo_store::session_rules::Here::read(&home, matches!(location, ConfigLocation::Desktop));
+        kuvo_store::session_rules::mode(&session, &here).now
+    }).await.map_err(Into::into)
+}
+
 /// Those of them you said yourself (`session_rules::said`).
 pub(super) async fn said_now(home: &Path, location: ConfigLocation, session: Value) -> io::Result<Vec<Rule>> {
     made_now(home, location, session, kuvo_store::session_rules::said).await

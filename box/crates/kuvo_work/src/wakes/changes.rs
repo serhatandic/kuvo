@@ -189,8 +189,8 @@ impl Wakes {
         Ok(wake)
     }
 
-    /// Its letters.
-    pub(crate) async fn add_watch(&self, session: &str, every: &str, check: &str, summary: Option<String>, note: &str) -> Result<String, Not> {
+    /// Its letters. `asked`: the person was asked about its check (`Reading::asked`).
+    pub(crate) async fn add_watch(&self, session: &str, every: &str, check: &str, summary: Option<String>, note: &str, asked: bool) -> Result<String, Not> {
         if fire::period(every).is_none() {
             return Err(Not::said(format!("Couldn't read how often, \"{every}\". Use 5m or more, 2h or 1d.")));
         }
@@ -201,7 +201,7 @@ impl Wakes {
             let letters = unused(tables, &place.id)?;
             tables.put_watch(&place.id, &Watch {
                 letters: letters.clone(), every: every.to_owned(), check: check.to_owned(), note: note.to_owned(), summary,
-                next: fire::now(), reading: Reading::default(),
+                next: fire::now(), reading: Reading { asked, ..Reading::default() },
             })?;
             Ok(letters)
         }).await?;

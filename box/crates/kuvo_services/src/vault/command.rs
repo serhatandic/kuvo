@@ -290,7 +290,6 @@ impl Resident {
     /// Block refuses (`Err`, noted for each item), an Allow rule for it skips the mode's ask.
     async fn command_standing(&self, caller: &Identity, items: &[Item], place: &Where, command: &str) -> Result<std::result::Result<bool, String>> {
         use kuvo_agents::permissions::{ConfigLocation, Standing, command_standing};
-        use kuvo_store::session_rules;
         // (A subagent works under its conversation's mode and rules.)
         let session = self.broker.reader.conduct(&caller.root).await.unwrap_or_default();
         let location = if self.broker.desktop { ConfigLocation::Desktop } else { ConfigLocation::Machine };
@@ -301,14 +300,6 @@ impl Resident {
             Err(_) => "Kuvo couldn’t check this computer’s permissions for this command, so it didn’t run.",
             Ok(Standing::Asks) => return Ok(Ok(true)),
             Ok(Standing::Allowed) => return Ok(Ok(false)),
-            Ok(Standing::ByMode) => {
-                let (home, desktop) = (self.broker.home.clone(), self.broker.desktop);
-                let free = tokio::task::spawn_blocking(move || {
-                    let here = session_rules::Here::read(&home, desktop);
-                    session_rules::mode(&session, &here) == Some(session_rules::Approval::FullAccess)
-                }).await.unwrap_or(false);
-                return Ok(Ok(!free));
-            }
         };
         let (items, caller, place) = (items.to_vec(), caller.clone(), place.clone());
         self.block(move |local| items.iter().try_for_each(|item| local.note_agent(Action::Refused, Some(item), &caller, &place, Some("blocked"), None))).await?;

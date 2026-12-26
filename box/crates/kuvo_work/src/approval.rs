@@ -7,9 +7,9 @@
 
 use std::path::{Path, PathBuf};
 
-use kuvo_store::{new_sessions::Start, session_rules};
+use kuvo_store::{new_sessions::Start, session_rules::{self, Here}};
 pub use kuvo_store::session_rules::{Approval, Rule, refreshed_rules};
-use kuvo_store::session_rules::{asks_for, made_for, never_held};
+use kuvo_store::session_rules::never_held;
 use serde_json::{Map, Value, json};
 
 /// Why one can't be had here now, as a word a client maps and in words.
@@ -101,22 +101,14 @@ impl Approvals {
         self.kept().get("fullAccess") == Some(&Value::Bool(true))
     }
 
-    /// The approval a new conversation here gets where nothing says, as Settings › Permissions has
-    /// it: Ask First until you choose.
+    /// What this computer has a say in for every conversation, as it's set now.
+    pub fn here(&self) -> Here {
+        Here::read(&self.home, self.is_mac)
+    }
+
+    /// The approval a new conversation here gets where nothing says.
     pub fn default_approval(&self) -> Approval {
-        let kept = self.kept();
-        let wanted = kept
-            .get("last")
-            .and_then(Approval::of)
-            .filter(|last| {
-                *last != Approval::FullAccess || kept.get("fullAccess") == Some(&Value::Bool(true))
-            })
-            .unwrap_or(Approval::AskFirst);
-        if wanted == Approval::Auto {
-            Approval::AskFirst
-        } else {
-            wanted
-        }
+        self.here().start()
     }
 
     /// What a new bot here works with: Full Access, which making one confirms for this computer,
@@ -151,15 +143,6 @@ impl Approvals {
         })
     }
 
-    /// A read has no way to undo the failed initialization: no conversation
-    /// can be classified as predating approvals while it cannot be recorded.
-    pub(crate) fn since_for_read(&self) -> f64 {
-        self.since().unwrap_or_else(|error| {
-            eprintln!("Kuvo could not keep the approvals start time: {error}");
-            0.0
-        })
-    }
-
     /// Whether `approval` can be had here now.
     pub fn unavailable(&self, approval: Approval) -> Option<Unavailable> {
         match approval {
@@ -184,18 +167,8 @@ impl Approvals {
 
     /// What `wanted` comes to here now, and why it's less.
     pub fn effective(&self, wanted: Approval) -> (Approval, Option<Unavailable>) {
-        let mut approval = wanted;
-        let mut held = None;
-        if approval == Approval::FullAccess
-            && let Some(not) = self.unavailable(approval)
-        {
-            held = Some(not);
-            approval = Approval::Auto;
-        }
-        if approval == Approval::Auto {
-            approval = Approval::AskFirst;
-        }
-        (approval, held)
+        let held = self.unavailable(wanted).filter(|_| wanted == Approval::FullAccess);
+        (self.here().allows(wanted), held)
     }
 
     /// This box's Settings › Permissions, or none where they can't be read or aren't its own yet.
@@ -210,95 +183,45 @@ impl Approvals {
         session_rules::rules(approval, current, held, self.permissions_here().as_deref())
     }
 
-    /// A bot's conversation's approval (`approvalOf` for a bot).
+    /// A bot's conversation's approval.
     pub fn of_bot(&self, rules: &[Rule], metadata: Option<&Value>) -> Kept {
         let session = json!({ "permissions": rules, "metadata": metadata });
-        self.of(&session, true, self.since_for_read(), self.default_approval())
+        self.of(&session, true, &self.here())
     }
 
-    /// A conversation's approval (`approvalOf`): the one kept with it while its rules are still
-    /// those the box made for it; one a client made with an approval alone is that, `pending`
-    /// until its rules are made; else as its rules say. Asking before commands is Ask First; for
-    /// one from before this box kept approvals (`since`), nothing asking is Full Access, as it ran;
-    /// for one a client made since with nothing held back as a whole, this computer's default
-    /// (`by_default`), `pending` too. A bot's, unkept, gets the default; one the box made itself,
-    /// a subagent's or one with other rules, Auto (a subagent's, Ask First).
-    pub fn of(&self, session: &Value, bot: bool, since: f64, by_default: Approval) -> Kept {
-        let rules: Vec<Rule> = session["permissions"]
-            .as_array()
-            .map(|rules| rules.iter().filter_map(Rule::of).collect())
-            .unwrap_or_default();
-        let own = session["metadata"].get("kuvo");
-        let kept = own.and_then(|own| own.get("approval"));
-        let applied = own.and_then(|own| own.get("applied"));
-        if let (Some(kept), Some(applied)) =
-            (kept.and_then(Approval::of), applied.and_then(Approval::of))
-            && made_for(&rules, applied)
-        {
-            let (effective, held) = self.effective(kept);
-            return Kept {
-                approval: kept,
-                stored: true,
-                applied: Some(applied),
-                effective,
-                held,
-                pending: false,
-            };
-        }
-        let asked = kept.and_then(Approval::of).filter(|_| applied.is_none());
-        let parent = session["parentID"]
-            .as_str()
-            .is_some_and(|parent| !parent.is_empty());
-        let box_made = own.and_then(Value::as_object).is_some_and(|marks| {
-            ["bot", "by", "startedBy", "engineFor", "reviewPart", kuvo_engine::old_seat::NOTE]
-                .iter()
-                .any(|mark| marks.contains_key(*mark))
-        });
-        // (One that came from another computer has had a mode since: `session_rules::arrive`.)
-        let before = kept.is_none()
-            && session["time"]["created"]
-                .as_f64()
-                .is_some_and(|created| created < since);
-        let whole = rules.iter().any(|rule| {
-            rule.resource == "*"
-                && rule.effect != "allow"
-                && matches!(rule.action.as_str(), "shell" | "edit" | "*")
-        });
-        let fresh = kept.is_none() && !box_made && !parent && !before && !whole;
-        let guessed = asked.unwrap_or(if asks_for(&rules, "shell") {
-            Approval::AskFirst
-        } else if bot {
-            by_default
-        } else if parent {
-            Approval::AskFirst
-        } else if fresh {
-            by_default
-        } else if before && !box_made {
-            Approval::FullAccess
-        } else {
-            Approval::Auto
-        });
-        let pending = (asked.is_some() || fresh) && !parent && !bot;
-        // (One from before runs as it ran, whatever's switched on here now.)
-        if !bot && !pending && before && !box_made && guessed != Approval::Auto {
-            return Kept {
-                approval: guessed,
-                stored: false,
-                applied: None,
-                effective: guessed,
-                held: None,
-                pending,
-            };
-        }
-        let (effective, held) = self.effective(guessed);
+    /// A conversation's approval, as it goes by it (`session_rules::mode`), for who shows it or
+    /// keeps its rules made. (A bot's own is the bots' to keep, in its turn.)
+    pub fn of(&self, session: &Value, bot: bool, here: &Here) -> Kept {
+        let mode = session_rules::mode(session, here);
         Kept {
-            approval: guessed,
-            stored: false,
-            applied: None,
-            effective,
-            held,
-            pending,
+            approval: mode.set,
+            stored: mode.applied.is_some(),
+            applied: mode.applied,
+            effective: mode.now,
+            held: (mode.now < mode.set).then(|| self.effective(mode.set).1).flatten(),
+            pending: mode.pending && !bot,
         }
+    }
+
+    /// COMPAT(2027-03-11): Each conversation from before this computer had approvals is kept with the one it has
+    /// run with, once, before any of them runs (`session_rules::keep_former`). Where that can't be
+    /// done it's tried again at the next start, and until then they start as new ones do.
+    /// Goes when supported upgrades and restores no longer bring conversations of 0.7.
+    pub async fn keep_former(&self, sessions: &kuvo_agents::session_store::SessionStore) -> std::io::Result<usize> {
+        const KEPT: &str = "formerKept";
+        if kuvo_store::new_sessions::read_approvals(&self.home)?.get(KEPT) == Some(&json!(true)) {
+            return Ok(0);
+        }
+        // (Thousands of them take seconds on a slow disk: a start that writes them isn't one that hangs.)
+        let _moving = kuvo_store::moving::Moving::begins(&self.home.join("run"));
+        self.since()?;
+        let came = kuvo_peers::moves::arrived_sessions(&self.home.join("run"))?;
+        let bots = self.home.join("bots");
+        let of_bots = crate::wakes::folder::names(&bots).iter()
+            .map(|bot| crate::wakes::folder::text(&bots.join(bot).join("session")).trim().to_owned()).collect();
+        let kept = sessions.keep_former_modes(self.here(), came, of_bots).await?;
+        kuvo_store::new_sessions::change_approvals(&self.home, |kept| kept.insert(KEPT.into(), json!(true)))?;
+        Ok(kept)
     }
 
     /// Whether rules made for `applied` lack what Auto and Full Access never hold, or keep the asks
