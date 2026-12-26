@@ -21,6 +21,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A session keeps its own rules, for what it asks about and what it never does, when you pick another mode for it or move it to another computer.
 - A group chat no longer stops for good when you, or another agent, write to its leader or a member while they work on their turn in it. They answer you in their own chat, and the discussion goes on.
 - When Send Now, a restart or an agent that quits cuts a turn in a group chat short, its leader gets the turn again, and nobody is asked the same twice. A leader that ends its turn without asking anyone gets one more. If that one ends the same way, the chat says so and waits for you.
+- When a restart, an update or an agent that quits cuts off work a group chat handed out, whoever has it goes on with it by itself, and what waits for it still comes. Before, the chat called it cancelled and the rest never started. What you stop yourself stays stopped.
+- When a restart cuts a member’s answer in a group chat short, the chat says its turn was cut off, no longer that it stopped.
+- A new member that can’t be started for a group chat says why on its row, instead of that it was deleted.
 - Ask a group chat’s leader in its own chat to go on, and it takes the discussion up where it stopped, with the answers there already.
 - After the first setup, Kuvo opens Chief’s conversation however the setup ended: also if you skipped a step, closed Kuvo right after, or came from Kuvo 0.7.2. If Chief is still being made, Kuvo says it’s loading instead of showing an empty view first. After that, it opens where you left it, as before.
 - A bot or group chat pinned alone on top of the sidebar stands in the middle, and moves to the left once another is pinned beside it.

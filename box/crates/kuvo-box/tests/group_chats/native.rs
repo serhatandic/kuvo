@@ -1497,6 +1497,26 @@ async fn a_new_member_may_do_what_its_leader_may_and_brings_it_what_it_asks() {
     }
 }
 
+/// A session that never began isn't one that was deleted.
+#[tokio::test]
+async fn a_new_member_that_could_not_start_says_why_on_its_row() {
+    timeout(LIMIT, async {
+        let (a, b, relay) = machines().await;
+        a.allows(Some("fullAccess"), true).await;
+        b.allows(None, true).await;
+        let member = json!({"fresh":{"project":"/not/a/project","computer":"Atlas","model":"claude-code/second","title":"Shop code"}});
+        let r = a.open("Which rule?", json!([member, {"session":NEON}])).await;
+        a.wait_saved(&r, |chat| chat.members.iter().any(|m| m.admission.status == Admission::Failed)).await;
+        let chat = a.detail_told(&r).await;
+        let row = chat["members"].as_array().unwrap().iter().find(|m| m["person"]["name"] == "Shop code").unwrap();
+        let words = row["words"].as_str().unwrap();
+        assert!(words.contains("no project called") && !words.contains("deleted"), "{words}");
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn a_stop_reaches_a_computer_whose_member_is_gone_and_so_does_the_next_question() {
     timeout(LIMIT, async {
@@ -3735,6 +3755,56 @@ async fn a_message_into_the_turn_of_a_part_doesnt_cancel_it() {
         a.take(UNUSED).await;
         a.complete(UNUSED).await;
         a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Completed)).await;
+    })
+    .await
+    .unwrap()
+}
+
+/// A restart isn't you stopping it: the part goes on, and the one that waits for it still comes.
+#[tokio::test]
+async fn a_part_cut_off_halfway_goes_on_and_one_you_stop_doesnt() {
+    timeout(LIMIT, async {
+        for reason in [Some("restart"), Some("agent-exit"), Some("superseded"), None] {
+            let mut a = Machine::single().await;
+            let (text, marks) = yours();
+            let r = a.asks_for(&text, marks, json!([{"session":BUILD},{"session":UNUSED}])).await;
+            a.take(LEAD).await;
+            a.finish_now(json!({"summary":"Build then review","decided":[],"open":[],"go":true,
+                "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":UNUSED},"task":"Review","depends_on":[{"session":BUILD}]}]})).await;
+            a.take(BUILD).await;
+            a.cut(BUILD, reason).await;
+            if reason.is_none() {
+                a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Cancelled).await;
+                continue;
+            }
+            let again = a.take(BUILD).await;
+            assert!(again["text"].as_str().unwrap().contains("was cut off"), "{again}");
+            assert_eq!(again["metadata"]["kuvo"]["groupChatTask"], a.saved(&r).results[0].tasks[0].id);
+            assert_eq!(a.saved(&r).tasks().next().unwrap().status, TaskStatus::Started);
+            a.complete(BUILD).await;
+            a.take(UNUSED).await;
+            a.complete(UNUSED).await;
+            a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Completed)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+/// One that is cut off each time doesn't go on for ever.
+#[tokio::test]
+async fn a_part_that_is_always_cut_off_ends_as_not_finished() {
+    timeout(LIMIT, async {
+        let mut a = Machine::single().await;
+        let (text, marks) = yours();
+        let r = a.asks_for(&text, marks, json!([{"session":BUILD}])).await;
+        a.take(LEAD).await;
+        a.finish_now(json!({"summary":"Build","decided":[],"open":[],"go":true,"assignments":[{"member":{"session":BUILD},"task":"Build"}]})).await;
+        for _ in 0..6 {
+            a.take(BUILD).await;
+            a.cut(BUILD, Some("restart")).await;
+        }
+        a.wait_saved(&r, |chat| chat.tasks().next().unwrap().status == TaskStatus::Failed).await;
     })
     .await
     .unwrap()
