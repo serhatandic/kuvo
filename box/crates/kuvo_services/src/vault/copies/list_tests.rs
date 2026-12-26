@@ -561,12 +561,13 @@ fn a_list_thats_moved_twice_keeps_what_was_said_in_between() {
 #[test]
 fn a_main_put_back_to_an_earlier_day_signs_above_what_the_others_have_and_loses_none_of_it() {
     // Told by the others' list, or by the setup's own values; the last with a single change since.
-    for (told, since) in [(false, 2), (true, 2), (true, 1)] {
-        put_back(told, since);
+    for (told, since, more) in [(false, 2, 0), (true, 2, 0), (true, 1, 0), (true, 2, 6)] {
+        put_back(told, since, more);
     }
 }
 
-fn put_back(told: bool, since: usize) {
+/// `more`: how often it went on by itself after that, past the number the others have.
+fn put_back(told: bool, since: usize, more: usize) {
     let now = Instant::now();
     let mut setup = Setup::of(2);
     setup.add(0..3);
@@ -599,6 +600,11 @@ fn put_back(told: bool, since: usize) {
     setup.restart(0);
     setup.computers[1].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
     assert!(setup.computers[1].list.older() && setup.has(0).len() == 3);
+    setup.away.insert(1);
+    for n in 0..more {
+        setup.add(10 + n..11 + n);
+    }
+    setup.away.clear();
     if told {
         let main = &mut setup.computers[0];
         let made = main.list.sign_apart(1, &encode(&main.key), DAY, last).unwrap().unwrap();
@@ -609,6 +615,7 @@ fn put_back(told: bool, since: usize) {
     }
     setup.share(later(now, 30));
     assert!(!setup.computers[1].list.older() && setup.computers[1].list.whole().unwrap());
+    assert_eq!(setup.has(1).len(), 3 + more);
     // What was said since goes to it again.
     let mut missing: Vec<_> = setup.missing(1).into_iter().map(|missing| (missing.row.id, missing.why == Why::Lost)).collect();
     missing.sort();

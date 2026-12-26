@@ -105,7 +105,7 @@ async function has(each, wanted, message, wait = 60_000) {
     if (answer.status === 503 && /still getting/.test(answer.json.message)) return false;
     now = await names(each);
     return wanted.every(name => now.includes(name)) && now.length === wanted.length;
-  }, () => `${message}: ${now.length} of ${wanted.length}, without ${wanted.filter(name => !now.includes(name)).slice(0, 5)}`, wait, 500);
+  }, () => `${message}: ${now.length} of ${wanted.length}, without ${wanted.filter(name => !now.includes(name)).slice(0, 5)}, with ${now.filter(name => !wanted.includes(name)).slice(0, 5)}`, wait, 500);
 }
 
 /** Drops the list's rows on their way from one computer to another, until released. */

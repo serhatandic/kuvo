@@ -1481,6 +1481,14 @@ pub(super) fn provisional_in(link: &crate::model::Link, key: &str) -> bool {
     })
 }
 
+#[cfg(test)]
+impl Owner {
+    async fn take_from_main(&mut self, doc: Document) -> Result<(), Error> {
+        let main = self.link.setup()?.position.primary.clone();
+        self.take_replica(&main, doc).await
+    }
+}
+
 #[test]
 fn a_signed_copy_names_the_last_changes_of_every_kind() {
     let outcome = |kind: &str, sequence: u64| {
