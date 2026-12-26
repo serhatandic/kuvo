@@ -165,22 +165,52 @@ pub fn made_for(rules: &[Rule], applied: Approval) -> bool {
 /// can't be read or aren't this computer's own, what it has that holds back), its own folders kept, and the Don't Allows
 /// it brought from its lead's computer (`held`) last.
 pub fn rules(approval: Approval, current: &[Rule], held: &[Rule], settings: Option<&[Rule]>) -> Vec<Rule> {
-    let made = made(approval, current, settings);
-    let more: Vec<Rule> = held.iter().filter(|rule| rule.holds_back() && !made.contains(rule)).cloned().collect();
-    made.into_iter().chain(more).collect()
+    with_own(made(approval, current, settings), held)
 }
 
-/// What `session` (as it's kept) brought from its lead's computer that's never allowed.
+/// `made` with what a conversation holds back of its `own`. The last rule for a thing counts, so what
+/// it asks about comes after what's allowed, and what's never allowed stays last.
+fn with_own(mut made: Vec<Rule>, own: &[Rule]) -> Vec<Rule> {
+    let own = own.iter().filter(|rule| rule.effect != "allow" && !made.contains(rule)).cloned();
+    let (never, asks): (Vec<Rule>, Vec<Rule>) = own.partition(Rule::holds_back);
+    if !asks.is_empty() {
+        let (yours, rest): (Vec<Rule>, Vec<Rule>) = made.into_iter().partition(Rule::holds_back);
+        made = rest.into_iter().chain(asks).chain(yours).collect();
+    }
+    made.extend(never);
+    made
+}
+
+/// What `session` (as it's kept) holds back that isn't your settings': what it brought from its lead's
+/// computer that's never allowed, and what else it had when its rules were made (`all_own`).
 pub fn brought(session: &Value) -> Vec<Rule> {
     let held = session["metadata"]["kuvo"]["held"].as_array();
-    held.into_iter().flatten().filter_map(Rule::of).filter(Rule::holds_back).collect()
+    held.into_iter().flatten().filter_map(Rule::of).filter(|rule| rule.effect != "allow").collect()
+}
+
+/// All that `session` (as it's kept) holds back of its own, whatever your `settings` say, to be kept
+/// with it (`held`) as its rules are made: what's never allowed (`own`), and what it asks about that
+/// no mode does. (Not what an earlier version had it ask by itself.)
+pub fn all_own(session: &Value, settings: &[Rule]) -> Vec<Rule> {
+    let kept = kept(session);
+    if made_by_box(session, &kept).is_some() {
+        return brought(session);
+    }
+    let yours = held(settings, kuvo_os::platform::person_home().as_deref());
+    let mut own = brought(session);
+    for rule in without_former_asks(&held_back(&kept), settings) {
+        if !yours.contains(&rule) && !own.contains(&rule) {
+            own.push(rule);
+        }
+    }
+    own
 }
 
 /// What's never allowed in `session` (as it's kept) of its own, whatever your `settings` say: what it
 /// brought, and, where its approval isn't kept, what else it has.
 pub fn own(session: &Value, settings: &[Rule]) -> Vec<Rule> {
     let yours = held(settings, kuvo_os::platform::person_home().as_deref());
-    let mut own = brought(session);
+    let mut own: Vec<Rule> = brought(session).into_iter().filter(Rule::holds_back).collect();
     // (Whatever its mode: what's never allowed is the same in each.)
     let rules = if made_by_box(session, &kept(session)).is_some() { Vec::new() } else { kept(session) };
     for rule in rules {
@@ -433,12 +463,8 @@ pub fn now(session: &Value, here: &Here) -> Vec<Rule> {
     if settings.is_none() && mode.applied == Some(mode.now) {
         return kept;
     }
-    let mut rules = rules(mode.now, &kept, &brought(session), settings);
-    if mode.applied.is_none() {
-        let own: Vec<Rule> = held_back(&kept).into_iter().filter(|rule| !rules.contains(rule)).collect();
-        rules.extend(own);
-    }
-    rules
+    let rules = rules(mode.now, &kept, &brought(session), settings);
+    if mode.applied.is_none() { with_own(rules, &held_back(&kept)) } else { rules }
 }
 
 /// `session` (its header) came from another computer: its rules are made for what its mode comes
@@ -452,14 +478,13 @@ pub fn arrive(session: &mut Map<String, Value>, here: &Here) {
         return;
     }
     let kept = kept(&came);
-    let made = made_by_box(&came, &kept).is_some();
     let set = Approval::of(&marks["approval"]);
     // (A mode this box doesn't know asks first here, and stays what it's set to.)
     let unknown = set.is_none() && !has_no_approval(&came);
     let wanted = set.unwrap_or(if unknown || asks_for(&kept, "shell") { Approval::AskFirst } else { here.start });
     let applied = here.allows(wanted);
     let settings = here.settings.as_deref();
-    let held = if made { brought(&came) } else { own(&came, settings.unwrap_or_default()) };
+    let held = all_own(&came, settings.unwrap_or_default());
     session.insert("permissions".into(), json!(rules(applied, &kept, &held, settings)));
     let metadata = object(session.entry("metadata").or_insert_with(|| json!({})));
     let marks = object(metadata.entry("kuvo").or_insert_with(|| json!({})));
@@ -555,6 +580,9 @@ fn made(approval: Approval, current: &[Rule], settings: Option<&[Rule]>) -> Vec<
     }
     made
 }
+
+mod former;
+pub use former::{has_former_asks, without_former_asks};
 
 #[cfg(test)]
 mod tests {
@@ -756,6 +784,36 @@ mod tests {
         // A subagent's goes by the conversation that came with it.
         let child = json!({"parentID": "ses_lead", "metadata": {"kuvoSubagent": true}});
         assert_eq!(arrives(child.clone(), &off), child);
+    }
+
+    /// What it asks about of its own, and what it never allows, are still there on another computer and
+    /// once a mode is chosen, over what you allow, and under what you never do.
+    #[test]
+    fn a_sessions_own_rules_stay_as_its_rules_are_made() {
+        let yours = [Rule::new("read", "/work/**", "allow"), Rule::new("read", "/keys/**", "deny")];
+        let own = [Rule::new("read", "*", "ask"), shell("dd *", "deny")];
+        let old = shell("sudo *", "ask");
+        let asks = |rules: &[Rule], action: &str, name: &str| {
+            rules.iter().rev().find(|rule| rule.action == action && crate::skills::matches_glob(&rule.resource, name)).map(|rule| rule.effect.clone())
+        };
+        for settings in [Some(&yours[..]), None] {
+            let here = here(settings, true);
+            let mut session = json!({"id": "ses_a", "time": {"created": 1}, "permissions": [own[0], own[1], old], "metadata": {"kuvo": {"approval": "fullAccess"}}}).as_object().unwrap().clone();
+            let mut before = None;
+            // (Again on the next computer, where nothing is added any more.)
+            for _ in 0..3 {
+                arrive(&mut session, &here);
+                let kept = kept(&Value::Object(session.clone()));
+                assert_eq!(brought(&Value::Object(session.clone())), own);
+                assert_eq!(asks(&kept, "read", "/work/a").as_deref(), Some("ask"), "{kept:?}");
+                assert_eq!(asks(&kept, "shell", "dd a").as_deref(), Some("deny"), "{kept:?}");
+                if settings.is_some() {
+                    assert_eq!(asks(&kept, "read", "/keys/a").as_deref(), Some("deny"), "{kept:?}");
+                    assert_eq!(asks(&kept, "shell", "sudo ls"), None, "an earlier version's own");
+                    assert_eq!(before.replace(kept.clone()).unwrap_or(kept.clone()), kept);
+                }
+            }
+        }
     }
 
     // Also as an earlier version kept one that names no command: spelled as the mode's own.
