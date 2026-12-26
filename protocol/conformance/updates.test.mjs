@@ -1966,7 +1966,8 @@ test("a release prepared while the staging files are held is tried again by itse
   holder.stdin.end();
   await once(holder, "exit");
   // Let go, it prepares the release again by itself: this pack can't be unpacked, which it records.
-  const after = await until(() => fs.existsSync(failure) && readJSON(failure), "the member must try the release again by itself", 30000);
+  // (Mostly at once. Where nothing else wakes the updater, on its next look: up to 30 seconds.)
+  const after = await until(() => fs.existsSync(failure) && readJSON(failure), "the member must try the release again by itself", 45000);
   assert.notEqual(after.reason, "operation would block");
 });
 
