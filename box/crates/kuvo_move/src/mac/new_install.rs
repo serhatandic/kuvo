@@ -108,14 +108,14 @@ fn check(
             .any(|name| run.join(name).exists())
     {
         return Ok(NewReadiness::refused(
-            "Kuvo Code's data is in its folder: it moves into its home instead.",
+            "This Mac already has Kuvo data. Move it to the new folder instead.",
         ));
     }
     if located(home.root()) == located(&account.join(".kuvo-code"))
         && !app.ends_with("run.kuvo.code")
     {
         return Ok(NewReadiness::refused(
-            "Only Kuvo Code itself sets up Kuvo in ~/.kuvo-code: a copy makes it in a home of its own.",
+            "Only the original Kuvo app can use ~/.kuvo-code. A copy needs its own folder.",
         ));
     }
     let workers = source::recorded_workers(&disk)?;

@@ -1383,7 +1383,7 @@ async function signingBox(t, name, options) {
 }
 
 // A server whose sign-in page is on the computer it's added to (a program's own 127.0.0.1 page that
-// sends the browser on to the service on the web), added from Kuvo Code somewhere else: nothing to do
+// sends the browser on to the service on the web), added from Kuvo somewhere else: nothing to do
 // on that computer (a server or a sandbox has no app). The page on the web it leads to opens in the
 // browser elsewhere, and the address that browser ends on, pasted, finishes it there: the sign-in is
 // kept on that computer (#5635).
@@ -1548,7 +1548,7 @@ test("Permissions changes serialize per row, keep unrelated rows and follow the 
 test("This Computer keeps a Mac awake while agents work, as you set it there", {skip:process.platform !== "darwin"}, async t => {
   const {computer}=await bench(t);
   const box=await computer("Awake");
-  // (A Mac's home, as Kuvo Code makes it.)
+  // (A Mac's home, as Kuvo makes it.)
   write(path.join(box.home,"box","kind"),"mac\n");
   const ask=box.connect(await box.start().ready());
   const page=async()=>{const r=await ask("GET","kuvo/settings/computer");assert.equal(r.status,200,r.text);return r.json;};
@@ -1635,7 +1635,7 @@ test("reading catalog-backed Settings pages does not start an absent OpenCode", 
 });
 
 // Settings › MCP Servers, with the servers a user keeps: one on this computer, one on the web, and
-// Kuvo Code's own browser tools, which aren't listed.
+// Kuvo's own browser tools, which aren't listed.
 const mcpServers = {files:{type:"local",command:["sh","-c","serve files"],environment:{ROOT:"/srv"},codemode:false},
   tracker:{type:"remote",url:"https://tracker.example.com/mcp"},"kuvo":{type:"local",command:["kuvo"]}};
 const mcpHere = process.platform==="darwin"?"this Mac":"this computer";

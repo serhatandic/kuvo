@@ -27,7 +27,7 @@ pub struct OpenPlace {
     pub what: String,
 }
 
-/// Where Help goes: Kuvo Code's documentation.
+/// Where Help goes: Kuvo's documentation.
 pub const HELP: &str = "https://www.kuvo.run/code/docs/";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

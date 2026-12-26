@@ -739,8 +739,10 @@ service's admin or other routes, or port 25. What enforces it:
   key does nothing for another (`test/isolation.test.ts`, which fails without the host rule; the
   nginx blocks are checked by the same test). nginx limits the broker per rental, with a loose cap
   per address, in case many machines leave boat from one address.
-- **The owner's main computer**: it enrolls only rentals whose hold it took itself, and removes only
-  computers it invited as rentals, so the service alone can't add or remove someone's computers.
+- **The owner's main computer**: it enrolls only rentals whose hold it took itself, as many as were
+  chosen there and within 30 days, and removes only computers it invited as rentals, so the service
+  alone can't add or remove someone's computers. What it could still do is in
+  `docs/architecture/security.md` (Rented computers).
 - **Public anyway**: `api.kuvo.run` and boat's API are on the open web, so their own checks
   (Cloudflare, nginx, sessions, the admin key; boat's key, which no rental has) protect them.
 

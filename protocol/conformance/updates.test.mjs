@@ -11,8 +11,8 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, openLine, readJSON, relayAddress, request, scratch, startBox, staysAt, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
-import { announcedBy } from "./paired.mjs";
+import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, openLine, readJSON, request, scratch, startBox, staysAt, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { announcedBy, mailBetween } from "./paired.mjs";
 import { bench } from "./bench.mjs";
 import { boxPack } from "./installed-app.mjs";
 import { askFirst, canUse, claudeEnvironment, headers, heldClaude, result, seedSession, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
@@ -1088,7 +1088,7 @@ test("the update status reports the installed release and a keeper's failed tria
     last: {
       at: 1740000000000, result: "failed", to: "0.8.0", message: "0.8.0 didn't start here",
     },
-    updating: null, blocked: "Only a machine's own Kuvo Code folder updates itself.",
+    updating: null, blocked: "Kuvo updates automatically only in its usual folder on this computer.",
   });
   const refused = await request(ready, "POST", "kuvo/update", { now: true });
   assert.equal(refused.status, 409, refused.text);
@@ -1703,7 +1703,6 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     write(path.join(peer.home, selected, "boxes.json"), signed);
   }
   write(path.join(member.home, previous, "boxes.json"), bridge);
-  write(trial, previous + "/bin");
   const sender = "ses_confirmedWork", recipient = "ses_returningWork";
   const mainChild = "ses_childOfReturning", memberChild = "ses_childOfConfirmed";
   const mainToolChild = "ses_toolChildOfReturning", memberToolChild = "ses_toolChildOfConfirmed";
@@ -1717,6 +1716,10 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   }
   const updateEnv = { KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key };
   const [observer, returning] = await Promise.all([main.start(binary, updateEnv).ready(), member.start(binary, updateEnv).ready()]);
+  // A running writer can see a switch begin. New candidates do not connect
+  // at all before confirmation (updates-trial), but a peer that is already
+  // connected must still be kept out of work placement during the switch.
+  write(trial, previous + "/bin");
   // The children are at work, so a stop that reaches one ends its turn.
   for (const [computer, children] of [[main, [mainChild, mainToolChild]], [member, [memberChild, memberToolChild]]]) {
     for (const child of children) await computer.agents.holdTurn(child);
@@ -1741,15 +1744,14 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     catch { return false; }
   }, "the returning resident should know the confirmed main");
   const codec = await referenceMailCodec(t);
-  const mail = (from, to, peer, fields) => {
-    const source = readJSON(path.join(from.home, "run/link.json"));
-    const destination = readJSON(path.join(to.home, "run/link.json"));
-    const secret = Buffer.from(source.key, "base64url"), key = Buffer.from(peer, "base64url");
-    const payload = codec.frame(codec.Frame.mail, 0, codec.sealOneWay(encode({ at: Date.now(), ...fields }), secret, key).message);
-    const packet = { from: relayAddress(Buffer.from(source.secret, "base64url")),
-      to: relayAddress(Buffer.from(destination.secret, "base64url")), payload };
-    relay.replay(packet);
-    return { packet, secret, key };
+  const fromMain = mailBetween(relay, codec, main, member);
+  const fromMember = mailBetween(relay, codec, member, main);
+  const mail = from => from === main ? fromMain : fromMember;
+  const sendAndCheck = async (from, to, fields, why) => {
+    const id = (fields.call ?? fields.rows).id;
+    const before = relay.delivered.length;
+    mail(from).send(fields);
+    await until(() => mail(to).sent(before).some(({ delivered }) => delivered?.id === id && delivered.ok === true), why);
   };
   const calls = [];
   for (const [from, to, lead, child, peer, callerKey] of [
@@ -1764,8 +1766,9 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     const saved = { call, from: lead, to: "", peer, at, wait: false, quiet: true };
     write(file, encode(saved));
     // An already in-flight authenticated request must be ignored during the trial too.
-    const inFlight = mail(from, to, peer, { call: { id, from: lead, made: at, at, ...call } });
-    calls.push({ id, file, to, child, inFlight, result: () => doneRow(to.home, "call", id)?.at });
+    const inFlight = { call: { id, from: lead, made: at, at, ...call } };
+    mail(from).send(inFlight);
+    calls.push({ id, file, from, to, child, inFlight, result: () => doneRow(to.home, "call", id)?.at });
   }
   // A real caller, not a prebuilt outbox record, also keeps its work call through the trial.
   const requested = [];
@@ -1816,18 +1819,11 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   // A work-row receipt is handled by the same resident actor as calls. Two receipts
   // per direction prove that it processed the in-flight call and ran another outbox
   // round after the saved calls were written, without opening the trial to work.
-  for (const [from, to, peer] of [[main, member, peerKey], [member, main, mainKey]]) {
+  for (const [from, to] of [[main, member], [member, main]]) {
     for (const suffix of ["First", "Second"]) {
       const id = `rws_trialBarrier${suffix}`;
-      const before = relay.delivered.length;
-      const probe = mail(from, to, peer, { rows: { id, at: Date.now(), leads: {} } });
-      await until(() => relay.delivered.slice(before).some(({ from, to, payload }) => {
-        if (!from.equals(probe.packet.to) || !to.equals(probe.packet.from)) return false;
-        const packet = codec.readFrame(payload);
-        if (packet?.kind !== codec.Frame.mail) return false;
-        const value = JSON.parse(codec.openOneWay(packet.body, probe.secret, probe.key).payload);
-        return value.delivered?.id === id && value.delivered.ok === true;
-      }), "the remote-work actor should acknowledge the row snapshot during the trial");
+      await sendAndCheck(from, to, { rows: { id, at: Date.now(), leads: {} } },
+        "the remote-work actor should acknowledge the row snapshot during the trial");
     }
   }
   for (const { saved, to, child } of requested) {
@@ -1843,14 +1839,7 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   // The returning computer must tell its peer that the trial is over before sending work.
   // The relay delivers these packets in order, but their resident actors run independently.
   const returningCall = calls.find(({ to }) => to === main);
-  const mainSecret = Buffer.from(readJSON(path.join(main.home, "run/link.json")).key, "base64url");
-  const memberPublic = codec.publicOf(returningCall.inFlight.secret);
-  const fromReturning = () => relay.delivered.flatMap(({ from, to, payload }) => {
-    if (!from.equals(returningCall.inFlight.packet.from) || !to.equals(returningCall.inFlight.packet.to)) return [];
-    const packet = codec.readFrame(payload);
-    if (packet?.kind !== codec.Frame.mail) return [];
-    return [JSON.parse(codec.openOneWay(packet.body, mainSecret, memberPublic).payload)];
-  });
+  const fromReturning = fromMember.sent;
   // The keeper owns confirmation. Publish its saved result and let the resident observe it.
   const sentBefore = fromReturning().length;
   fs.unlinkSync(trial);
@@ -1875,17 +1864,9 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     () => "the saved work calls should reach the actual resident adapter after confirmation: " + JSON.stringify(calls.map(({ id, file, result }) => ({
       id, completed: result(), pending: fs.existsSync(file) ? readJSON(file) : null,
     }))), 20000);
-  for (const { id, to, child, inFlight } of calls) {
-    // The exact packet held on trial is valid, not just an unrecognized wire shape.
-    const before = relay.delivered.length;
-    relay.replay(inFlight.packet);
-    await until(() => relay.delivered.slice(before).some(({ from, to, payload }) => {
-      if (!from.equals(inFlight.packet.to) || !to.equals(inFlight.packet.from)) return false;
-      const packet = codec.readFrame(payload);
-      if (packet?.kind !== codec.Frame.mail) return false;
-      const value = JSON.parse(codec.openOneWay(packet.body, inFlight.secret, inFlight.key).payload);
-      return value.delivered?.id === id && value.delivered.ok === true;
-    }), "the receiver should acknowledge a replay of the previously held call");
+  for (const { from, to, child, inFlight } of calls) {
+    // A caller retries the same call in fresh mail. The original packet already counted on trial.
+    await sendAndCheck(from, to, inFlight, "the receiver should acknowledge the previously held call");
     await until(() => to.agents.cancels(child) > 0, "the real stop call must take effect after confirmation");
     assert.equal(to.agents.cancels(child), 1, "the real stop call must take effect once");
   }
@@ -1897,22 +1878,9 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     assert.equal(to.agents.cancels(child), 1);
     const id = path.basename(saved, ".json");
     assert.ok(doneRow(to.home, "call", id)?.at);
-    const source = readJSON(path.join(from.home, "run/link.json")), destination = readJSON(path.join(to.home, "run/link.json"));
-    const sourceSecret = Buffer.from(source.key, "base64url"), destinationSecret = Buffer.from(destination.key, "base64url");
-    const sourceAddress = relayAddress(Buffer.from(source.secret, "base64url")), destinationAddress = relayAddress(Buffer.from(destination.secret, "base64url"));
-    const original = relay.delivered.find(({ from, to, payload }) => {
-      if (!from.equals(sourceAddress) || !to.equals(destinationAddress)) return false;
-      const packet = codec.readFrame(payload);
-      return packet?.kind === codec.Frame.mail && JSON.parse(codec.openOneWay(packet.body, destinationSecret, codec.publicOf(sourceSecret)).payload).call?.id === id;
-    });
+    const original = mail(from).sent().find(value => value.call?.id === id);
     assert.ok(original, "the real caller's packet was delivered");
-    const before = relay.delivered.length;
-    relay.replay(original);
-    await until(() => relay.delivered.slice(before).some(({ from, to, payload }) => {
-      if (!from.equals(destinationAddress) || !to.equals(sourceAddress)) return false;
-      const packet = codec.readFrame(payload);
-      return packet?.kind === codec.Frame.mail && JSON.parse(codec.openOneWay(packet.body, sourceSecret, codec.publicOf(destinationSecret)).payload).delivered?.id === id;
-    }), "a repeated actual call receives its saved receipt");
+    await sendAndCheck(from, to, { call: original.call }, "a repeated actual call receives its saved receipt");
     assert.equal(to.agents.cancels(child), 1);
     assert.equal(heard().length, 1);
   }

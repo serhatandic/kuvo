@@ -9,7 +9,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { admin, boat, call, clock, creem, DAY, db, deliver, mail, minuteJob, pay, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
+import { admin, boat, call, clock, creem, DAY, db, deliver, mail, minuteJob, pay, registerMachine, serviceBase, setCapacity, useService } from '../../account/test/http.ts';
 import { boxBinary, boxCommand, isolatedEnv, openLine, privateHome, request, scratch, startBox, until, write } from '../../protocol/conformance/adapter.mjs';
 import { thinClient } from '../../protocol/conformance/thin-client.mjs';
 import { agentsOn } from '../../protocol/conformance/acp.mjs';
@@ -180,6 +180,72 @@ test('a granted computer is on sale to its owner through the box while sales are
   }
 });
 
+// The account service alone can't add a computer: a checkout started on the main computer opens
+// one place for each computer it's for, and nothing else does.
+test('a checkout lets in the one computer it is for: neither another key the service names later, nor one named for a checkout an earlier version kept', {timeout:240000}, async () => {
+  clock.at=Date.now();
+  const binary=boxBinary(); assert.equal(binary.typescript,false);
+  const root=fs.realpathSync(scratch());
+  const dir=path.join(root,'Main'); fs.mkdirSync(dir,{recursive:true});
+  const env={...isolatedEnv(dir),KUVO_SANDBOX:'off',KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_TEST_RENTAL_BROKER:'1'};
+  const home=path.join(dir,'box'); privateHome(home);
+  const engine=await standInEngine(dir,env);
+  write(path.join(home,'folder-version.json'),'{"version":23}\n');
+  write(path.join(home,'run','engine.json'),JSON.stringify(engine.record));
+  write(path.join(home,'run','link.json'),JSON.stringify({phones:[],name:'Main'}));
+  const leases=new SetupLeases(path.join(root,'relay'),()=>Date.now());
+  const relayService=createRelay({leases});
+  await new Promise(resolve=>relayService.server.listen(0,'127.0.0.1',resolve));
+  const relay={url:`ws://127.0.0.1:${relayService.server.address().port}`};
+  let box=startBox({binary,home,env,relay});
+  try {
+    let record=await box.ready();
+    const ask=(method,route,body)=>request(record,method,route,body,{'x-kuvo-from':'app'});
+    await setCapacity(2);
+    const email='one-place@example.com';
+    const code=await ask('POST','kuvo/account/signin/start',{email});assert.equal(code.status,202,code.text);
+    assert.equal((await ask('POST','kuvo/account/signin/verify',{challengeId:code.json.challengeId,code:mail.codeFor(email)})).status,200);
+    const rent=async count=>{
+      const known=new Set([...boat().machines.values()].map(machine=>machine.env.KUVO_RENTAL_ID));
+      const hold=await ask('POST','kuvo/account/holds',{plan:'starter',billing:'monthly'});assert.equal(hold.status,201,hold.text);
+      const subscription=await pay(hold.json.checkoutUrl);
+      await until(async()=>{await minuteJob();return boat().machines.size===count;},'the paid computer is made',30000,100);
+      const id=[...boat().machines.values()].map(machine=>machine.env.KUVO_RENTAL_ID).find(id=>!known.has(id));
+      return {id,hold:hold.json.id,subscription};
+    };
+    const invitation=id=>db().get('SELECT invitation FROM rentals WHERE sandbox_id = ?',id).invitation;
+    // The main computer looks at every rental each 5 s here: long enough for three looks.
+    const invited=async id=>{for(const end=Date.now()+16000;Date.now()<end;await new Promise(done=>setTimeout(done,250))) if(invitation(id)!==null) return true;return false;};
+
+    const first=await rent(1);
+    await registerMachine(first.id);
+    await until(()=>invitation(first.id)!==null,'the computer rented here is invited',30000,100);
+    db().run('UPDATE rentals SET guest_key = ?, invitation = NULL, invitation_until = NULL WHERE sandbox_id = ?',keypair().key,first.id);
+    const another=await invited(first.id);
+
+    // What an earlier version kept of a checkout says only that it was started here.
+    const second=await rent(2);
+    await box.stop();
+    const folder=path.join(home,'run','account');
+    const file=path.join(folder,fs.readdirSync(folder).find(name=>name.endsWith('.enrolled.json')));
+    assert.ok(JSON.parse(fs.readFileSync(file,'utf8')).holds.includes(second.hold));
+    fs.writeFileSync(file,JSON.stringify({holds:[first.hold,second.hold],invited:[],names:{}}));
+    await registerMachine(second.id);
+    box=startBox({binary,home,env,relay}); record=await box.ready();
+    const earlier=await invited(second.id);
+    assert.deepEqual({another,earlier},{another:false,earlier:false},'invited without a place: a second key for a checkout for one, or one for an earlier version’s checkout');
+    // Taking the plan of one that never joined again, once it ended, opens a place for it.
+    await deliver(creem().setStatus(second.subscription,'canceled'));await minuteJob();
+    const again=await ask('POST','kuvo/account/holds',{plan:'starter',billing:'monthly',resubscribe:second.id});assert.equal(again.status,201,again.text);
+    await pay(again.json.checkoutUrl);
+    await until(async()=>{await minuteJob();return invitation(second.id)!==null;},'the sandbox paid again is invited',30000,200);
+    assert.equal(invitation(first.id),null,'looked at beside it, and still not invited');
+  } finally {
+    await box.stop(); await stopFixtureHolders(home); await engine.close(); await relayService.close();
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+  }
+});
+
 // The app's side (#5065): what the box says for the app to draw of a granted rental, start to end.
 test('a granted rental joins as "Sandbox", stands by as available, says it wakes where opened, and after it ends exports to a file that verifies', {timeout:300000}, async () => {
   clock.at=Date.now();
@@ -223,7 +289,7 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     const row=async()=> (await ask('GET','kuvo/computers')).json?.computers?.find(row=>row.sandbox?.id===rental);
     // Named by the main before it joins, and joining under that name, not boat's host name.
     await until(async()=> (await row())?.name==='Sandbox','the new rental is named Sandbox',30000,100);
-    const guest=await computer('Rental',{...machine.env,KUVO_RENTAL_BROKER:serviceBase(),KUVO_TEST_RENTAL_IDLE_MS:'10000'},true);
+    const guest=await computer('Rental',{...machine.env,KUVO_TEST_ACCOUNT_URL:serviceBase(),KUVO_RENTAL_BROKER:serviceBase(),KUVO_TEST_RENTAL_IDLE_MS:'10000'},true);
     const installer=boxCommand(binary,guest.home,guest.env,relay,['install','--rental-join']);children.push(installer);
     installer.child.stdin.end();
     assert.equal((await installer.exited).code,0,installer.log());
@@ -232,8 +298,16 @@ test('a granted rental joins as "Sandbox", stands by as available, says it wakes
     const key=(await request(guestRecord,'GET','kuvo/setup',undefined,{'x-kuvo-from':'app'})).json.you.key;
     await until(async()=>{const shown=await row();return shown?.key===key&&shown.name==='Sandbox'&&shown.sandbox.state==='ready';},'joined as Sandbox',30000,100);
     const joined=await row();
+    // Its checkout was for one computer: joined, it used that place up.
+    const enrolled=()=>{const folder=path.join(main.home,'run','account');return JSON.parse(fs.readFileSync(path.join(folder,fs.readdirSync(folder).find(name=>name.endsWith('.enrolled.json'))),'utf8'));};
+    await until(()=>enrolled().checkouts[0].places[0]?.joined===true,'its place is used up',30000,100);
+    assert.deepEqual(enrolled().checkouts.map(({count,places})=>({count,places:places.map(({key,joined})=>({key,joined}))})),[{count:1,places:[{key,joined:true}]}]);
     assert.deepEqual(joined.sandbox.grant,{title:'Small sandbox · Complimentary grant',words:'Managed outside billing, no renewal or charge.'});
     await until(async()=> (await ask('GET',`kuvo/sessions/${session}/submissions?scope=1`)).json?.currentOwner===key,'main learned guest session',30000,100);
+    // It can't rent more of them: each would be let in.
+    let more;
+    await until(async()=>{more=await request(guestRecord,'POST','kuvo/account/holds',{plan:'starter',billing:'monthly',count:10},{'x-kuvo-from':'app'});return more.status!==503;},'its account call reached the main computer',30000,500);
+    assert.equal(more.status,409,more.text);assert.equal(enrolled().checkouts.length,1);
     // A second rental takes the next name.
     const second=await ask('POST','kuvo/account/holds',{plan:'starter',billing:'monthly'});assert.equal(second.status,201,second.text);
     await until(async()=>{await minuteJob();return boat().machines.size===2;},'second rental made',30000,100);

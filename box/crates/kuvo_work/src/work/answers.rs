@@ -373,7 +373,30 @@ impl Work {
             ready = self.allow_always(bot, action).map_err(|error| error.to_string());
         }
         match ready {
-            Ok(()) => self.do_work(ask).await,
+            Ok(()) => {
+                // An answer can arrive days later, with a newly picked folder.
+                // Weigh the actual clone and destination before doing the work.
+                let check = async {
+                    let engine = self.list.engine();
+                    let id = ask["session"].as_str();
+                    let header = match id {
+                        Some(id) => engine.work_engine().session_data(id).await.unwrap_or(Value::Null),
+                        None => Value::Null,
+                    };
+                    let access = kuvo_services::tool_access::ToolAccess::new(&self.home, engine, &header, id, &Default::default()).await?.confirmed();
+                    if let Some(address) = ask["given"]["clone"].as_str() { access.website(address).await?; }
+                    let root = self.settings.projects_folder().map_err(|(_, why)| why)?;
+                    if let Some(place) = ask["given"]["folder"].as_str().map(std::path::PathBuf::from)
+                        .or_else(|| super::asks::project_place(project, root.as_deref()))
+                    {
+                        access.folder(&place).await?;
+                        access.files("edit", &[place]).await?;
+                    }
+                    Ok::<_, String>(())
+                }.await;
+                if let Err(why) = check { return Came::no(why, "Not made."); }
+                self.do_work(ask).await
+            }
             Err(error) => (format!("Couldn't do it: {error}"), true).into(),
         }
     }

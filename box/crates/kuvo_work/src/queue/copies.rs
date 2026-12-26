@@ -746,11 +746,12 @@ impl Copies {
     /// Answers a computer's act, with the changes it lacks along: once it has the answer, it holds
     /// what it asked for. Where there's none to send (it was made before, or changed nothing), the
     /// check says so.
-    pub async fn reply(&self, act: Answering, host: Host, acted: Value) {
+    pub async fn reply(&self, act: Answering, host: Host, id: &str, answer: kuvo_peers::Answered<'_>) {
         let to = act.to;
         let mut main = self.0.main.lock().await;
         drop(act);
-        let mut value = json!({"acted":acted});
+        let acted = |status: u16, value: &Value| json!({"acted":{"id":id,"status":status,"value":value}});
+        let mut check_only = None;
         if self.is_older(&to) && let Role::Main { setup, term } = self.role() {
             let _ = self.publish(&mut main, &setup, term, None).await;
         }
@@ -763,19 +764,30 @@ impl Copies {
                 _ => None,
             };
             let with = lacks.and_then(|(steps, last)| {
-                let mut value = value.clone();
+                let mut value = acted(answer.status, &answer.value);
                 value["steps"] = steps.into();
                 self.0.outbox.fits(&value).then_some((value, last))
             });
             match with {
                 Some((with, last)) => {
                     main.sent.insert(to, last.clone());
-                    (value, main.held) = (with, last);
+                    main.held = last;
+                    self.send(host, with);
+                    return;
                 }
-                None => value["check"] = check.into(),
+                None => check_only = Some(check),
             }
         }
-        self.send(host, value);
+        // Without steps the member still needs the check, even when the answer
+        // itself is too large. Keep the reply in order with this member's copy.
+        let mails = kuvo_peers::answer_mails(answer, kuvo_store::now_ms(), |status, value| {
+            let mut reply = acted(status, &value);
+            if let Some(check) = &check_only {
+                reply["check"] = check.as_str().into();
+            }
+            reply
+        });
+        self.0.outbox.post(host, Post::Reply(mails));
     }
 
     /// Waits until what came along with the main's answer to an act is in (`received` takes it in,

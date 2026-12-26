@@ -1,6 +1,6 @@
 # Kuvo Link
 
-How boxes and clients talk. Every computer runs a box (`box/crates`). Kuvo Code's desktop app
+How boxes and clients talk. Every computer runs a box (`box/crates`). Kuvo's desktop app
 (`gpui/kuvo_box`) reaches its own computer's box over loopback HTTP, and your other computers' boxes
 through the paired relay. SSH is used for setup and recovery, not app requests. Boxes talk to each
 other as peers, by end-to-end encrypted mail through the relay. Read [How Kuvo works](../docs/architecture/how-kuvo-works.md) first.
@@ -114,6 +114,9 @@ shown (each view keeps its last state), and a read that failed because the link 
   pieces follow), `{t: "res", id, s, h, end}` with the body's first piece, `{t: "data", id, end}`,
   `{t: "cancel", id}` from either side, and `{t: "ping"}`/`{t: "pong"}`. Event streams go on until
   they're cancelled.
+- A request's body is at most 16 MB, all its pieces together. A client refuses a larger one before
+  it sends any of it. A box answers every request it doesn't take: `413` for one over that, `400`
+  for one it can't read. (Boxes up to beta.104 drop both without an answer.)
 - A client pings while a request waits with nothing back. With no answer, it ends the session
   after 15 s, plus 1 s for each 64 KB it sent that hasn't been answered yet. A ping is answered at
   once.
@@ -378,6 +381,23 @@ every older one. The inventory is in [stored formats](../docs/architecture/store
 - Peer mail keeps the Noise prologue. The JSON inside carries `formatVersion: 1`; with none, it's
   the original body, same shape. A box drops mail of a version it doesn't know before dispatch,
   without acknowledging it, and logs it.
+- Each ordinary envelope carries `n`, the sender's time in microseconds or one above its last
+  number, whichever is higher. The sender saves a day ahead for a crash and saves its last number
+  on a clean stop. The receiver takes only a higher `n` than it remembers for that sender. With
+  no record it requires `n` newer than a day ago. It strips `n` before dispatch. Even a status
+  report schedules a save if it starts or resumes numbering. See [message delivery](../docs/architecture/message-delivery.md#mail-between-computers).
+- For a number at or below that floor the receiver can answer `heardUpTo` at most once per sender
+  in 30 seconds, giving its last number or the current time if unknown. The sender reads this
+  answer regardless of its own envelope number. It only raises its counter. For a proposed value
+  `h` and the sender's clock `t` in microseconds, require `h + max(1, h − t) + 86,400,000,000 ≤ 2⁵³ − 1`
+  so it can keep sending and reserve a day ahead. The refused envelope isn't automatically retried.
+- Beta 104 and earlier send no `n`. Once a receiver has heard a number, only an unnumbered
+  `agents` or `activity` report dated later than the latest recorded date of numbered mail signals
+  a rollback. Dates (`at`, milliseconds) on numbered mail count at most a day ahead of receipt.
+  For undated numbered mail use the earlier of receipt and the time given by `n`. During rollback
+  that cutoff still applies to dated mail. Undated mail, including `vaultCopies`, is accepted
+  and can repeat. The next accepted number ends the exception. Signed pieces of an update
+  (`release`) travel unnumbered regardless of rollback because beta 103 requires that exact shape.
 - To a peer with `line.mail-bytes`, an envelope with base64 texts of 512 characters or more may carry
   them as bytes: a zero byte, the length of the JSON (4 bytes, big endian), the JSON
   `{mail, bytes: [[pointer, alphabet, length], …]}` and the bytes, one after the other. `mail` is
@@ -408,8 +428,10 @@ computer is behind without them, and a client draws them only from a computer th
 Boxes send each other mail through the relay. Each mail is a relay `send` of a mail frame (kind 5,
 session 0), sealed with **Noise_K_25519_AESGCM_SHA256** (both static keys known), prologue
 `kuvo-link mail v1`, in one handshake message. A sealed frame is at most 65,600 bytes; text is cut
-to fit, and big payloads go in parts. Every mail carries `at` (ms). A box opens mail only from
-computers in its setup.
+to fit, and big payloads go in parts (about 6 MB in all). A request to another computer that's
+larger is refused where it's made. An answer that's larger goes without what's large in it: `413`
+for a read, and its own status for a change that was made. Most mail carries `at` (ms).
+`vaultCopies` is undated. A box opens ordinary mail only from computers in its setup.
 
 ### Documents
 
@@ -1820,7 +1842,7 @@ A device opens a session with `pair` set to the token. A token works once, for t
 setup's main keeps the device grants (each a key and a pairing id). Every member forwards pairings
 and removals to it by peer mail, and the main checks the asker again before it saves.
 
-- Kuvo Code's desktop app pairs with no link: it asks the box on its own computer
+- Kuvo's desktop app pairs with no link: it asks the box on its own computer
   (`POST kuvo/devices/pair`, `kind: "desktop"`), which gets the grant from the main. The app's keys
   are its own, never given to a box; it learns each computer's `key`, `address` and `relay` from
   `kuvo/computers`. The same key gets the same pairing; a revoked key needs a new invitation.
@@ -1920,6 +1942,8 @@ What a client must know that the routes don't say.
   name. Changes are checked against the revision read, and go through the box's own routes.
   With `settings.tabs`, GET `kuvo/settings/tabs/:tab` and its `/events` give ordered snapshots
   `{id, sections, retryAfter}`. Each event replaces the snapshot as independent reads finish.
+  With `?lines=1` on Overview’s event stream, a later event with `firstLine` changes only the
+  first section’s `line` (empty clears it). Apply it before coalescing events for the display.
   A busy status marks work in progress. Section IDs and action revisions still govern changes.
   Treat an older computer’s `timedOut` section as pending and ask again. Without streaming,
   read again after `retryAfter` milliseconds. A cached tab from an unreachable computer is read-only.
@@ -2318,7 +2342,7 @@ closes the socket.
 
 ## For released Macs
 
-What a box does only for released Kuvo Code Macs, 0.5 to 0.7.2 and 0.8.0-beta.1, which still
+What a box does only for released Kuvo Macs, 0.5 to 0.7.2 and 0.8.0-beta.1, which still
 connect to machines; the 0.7.2 → 0.8 update path depends on it. Each item is marked in the code
 `COMPAT(<version> <item>)`: `scripts/compat.sh` lists the code, `protocol/compat-kinds.txt` says what
 each item is kept for. `scripts/test_compat_markers.mjs` checks the native code's markers; the native
@@ -2362,7 +2386,7 @@ takes in has been taken in.
   gave up (`run/agents-stopped`). <!-- compat: 0.7 app-agents-stopped -->
 - Account discovery at first launch through `kuvo/accounts/found` and `kuvo/accounts/found/use`. <!-- compat: 0.7 first-launch -->
 
-**Kuvo Code 0.8.0-beta.1:**
+**Kuvo 0.8.0-beta.1:**
 - Its letters and the messages it kept for an away machine, handed to the box's outbox. <!-- compat: beta.1 mac-letters -->
 - Letters left in a machine's `run/outbox`, sent by the link. <!-- compat: beta.1 outbox -->
 - `run/mac-agents.json`, removed. <!-- compat: beta.1 mac-agents -->

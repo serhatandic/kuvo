@@ -466,7 +466,7 @@ impl Agent for Cursor {
                 let msg = if self.shared.auth_file().is_file() {
                     "Your Grok Build sign-in expired. Sign in again."
                 } else {
-                    "Sign in with your Grok Build account. Kuvo Code downloads Grok Build's agent the first time."
+                    "Sign in with your Grok Build account. Kuvo downloads Grok Build's agent the first time."
                 };
                 return Ok(AccountStatus {
                     installed: true,
@@ -594,7 +594,7 @@ impl Agent for Cursor {
             if self.shared.env_api_key().is_some() {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
-                    "CURSOR_API_KEY is set in your environment: Kuvo Code uses that key.",
+                    "CURSOR_API_KEY is set in your environment: Kuvo uses that key.",
                 ));
             }
             let (bun, dir) = self.shared.ensure_runtime().await?;

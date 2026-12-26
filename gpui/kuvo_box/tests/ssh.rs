@@ -301,10 +301,10 @@ fn what_a_machine_says_wrong_is_said_plainly() {
     }
     assert_eq!(client.send(&kuvo_box::transport::Request::get("kuvo/nothing")).unwrap().status, 404);
 
-    // A machine Kuvo Code was never set up on.
+    // A machine Kuvo was never set up on.
     std::fs::remove_file(machine.path().join("home/.kuvo-code/bin/kuvo-link.js")).unwrap();
     match machine.client().connect() {
-        Err(Error::Unreachable(why)) => assert_eq!(why, "Kuvo Code isn't set up on this machine."),
+        Err(Error::Unreachable(why)) => assert_eq!(why, "Kuvo isn't set up on this machine."),
         other => panic!("not set up, not {other:?}"),
     }
 }

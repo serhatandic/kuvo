@@ -3,7 +3,7 @@ import Foundation
 import Security
 import os
 
-/// Kuvo Code's items for a Mac's box in the legacy (file) keychain, where they've always been: a
+/// Kuvo's items for a Mac's box in the legacy (file) keychain, where they've always been: a
 /// generic password each, by service (`<bundle ID>.phone-link`, `.integrations`, `.vault`) and
 /// account. Used by the box's helper (its own items) and by the app's keeper (copying its items for
 /// the helper, #333 piece 4). It never asks you anything: a read macOS would ask about (a locked

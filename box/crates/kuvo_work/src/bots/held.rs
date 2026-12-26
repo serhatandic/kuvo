@@ -458,7 +458,7 @@ impl Bots {
         }
         let missing = missing_feature(held.change.as_ref(), &features)?;
         Some(format!(
-            "{computer} needs an update before it takes {missing}: this goes once Kuvo Code is updated on {computer}."
+            "{computer} needs an update before it takes {missing}: this goes once Kuvo is updated on {computer}."
         ))
     }
 
@@ -553,7 +553,7 @@ impl Bots {
         let paired = caller.pairing().is_some();
         let Some(submitter) = submitter_of(caller).filter(|_| !paired || link.setup.is_some())
         else {
-            return no(403, "Use a paired Kuvo Code client to hold this change.");
+            return no(403, "Use a paired Kuvo client to hold this change.");
         };
         let scope = link
             .setup

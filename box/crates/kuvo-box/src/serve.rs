@@ -3,6 +3,7 @@ mod analytics;
 mod account_plans;
 pub(crate) mod rental;
 mod rental_export;
+mod rental_places;
 mod rental_shown;
 mod found;
 mod features;
@@ -57,10 +58,13 @@ impl Drop for ResidentHome {
 pub async fn run(
     home: &Path,
     owner: &mut ResidentHome,
+    admission: Option<kuvo_keeper::Admission>,
     mut vault_launch: kuvo_services::vault::Launch,
     helper_ended: Option<tokio::sync::oneshot::Receiver<bool>>,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    let has_helper = helper_ended.is_some();
     #[cfg(target_os = "macos")]
     let renewal = helper_ended
         .is_some()
@@ -79,6 +83,11 @@ pub async fn run(
     };
     owner.0 = resident.keep_lock();
     let generation = resident.record().generation;
+    let reserved_tools = if admission.is_some() {
+        kuvo_agents::tool_relay::ToolRelay::reserve(&home.join("run/agents/relay.json")).await?
+    } else {
+        None
+    };
     kuvo_keeper::note_startup(home, generation, "Settling what an earlier box left");
     // The resident it replaced may have been killed mid-stop: what that one left is settled now,
     // before anything here reads it.
@@ -91,16 +100,65 @@ pub async fn run(
     }
     // Held for as long as this runs, so its settings are opened once.
     let settings = kuvo_store::settings_store::Settings::of(home);
-    {
+    // A missing marker can mean rollback. Keep imports reversible for
+    // the whole start, including a copy that outlasts the keeper's decision.
+    let trying = admission.is_some();
+    let wakes_taken = if trying {
+        let settings = settings.clone();
+        tokio::task::spawn_blocking(move || settings.stage()).await??;
+        kuvo_work::wakes::Taken::stage(home).await?
+    } else {
         let settings = settings.clone();
         if let Err(error) = tokio::task::spawn_blocking(move || settings.start()).await? {
-            // (A version that can't bring them along isn't kept: the one before it still has them.)
-            if kuvo_store::kuvo_updates::on_trial(home) {
-                return Err(error.into());
-            }
             eprintln!("Kuvo could not open the computer's settings: {error}");
         }
+        kuvo_work::wakes::Taken::at_start(home).await?
+    };
+    let kind = if kuvo_os::mac_box::mac_home_checked(home)? {
+        ComputerKind::Mac
+    } else {
+        ComputerKind::Machine
+    };
+    let name = hostname::get()?.to_string_lossy().into_owned();
+    let relay = std::env::var("KUVO_TEST_RELAY").ok().or_else(|| {
+        let account = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
+        (home == Path::new(&account).join(".kuvo-code"))
+            .then(|| kuvo_setup::DEFAULT_RELAY.into())
+    });
+    let mut opening = kuvo_setup::SetupRuntime::opening(home, name.clone(), kind == ComputerKind::Mac, relay);
+    let helper = kuvo_keeper::wait_for_helper(home, helper_ended, || {
+        #[cfg(target_os = "macos")]
+        {
+            renewal.as_ref().is_some_and(|renewal| renewal.replacing())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    });
+    tokio::pin!(shutdown, helper);
+    // The only handoff from preparing local data to running Kuvo. Nothing
+    // below, including holder adoption and tools, starts before confirmation.
+    // Remember the trial for the legacy inbox import. A beta could have
+    // changed a waiting message since an earlier attempt. Messages::of only
+    // captures the stamp and starts its idle thread. Its first job opens the
+    // database and retires files, so that job must wait for admission too.
+    let messages = kuvo_store::messages::Messages::of(home);
+    if let Some(admission) = admission {
+        opening.check().await?;
+        kuvo_store::messages::read_in(home, |_| Ok(()))?;
+        kuvo_keeper::note_startup(home, generation, "Waiting for the keeper");
+        tokio::select! {
+            biased;
+            () = &mut shutdown => return Ok(()),
+            () = &mut helper => return Ok(()),
+            result = admission.wait(&mut resident, VERSION) => result?,
+        }
     }
+    let root = home.to_owned();
+    std::thread::Builder::new().name("earlier-removal".into()).spawn(move || {
+        crate::finish_earlier_removal(kuvo_setup::leaving::finish_left(&root))
+    })?;
     tokio::spawn(kuvo_store::settings_store::follow_others(home.to_owned()));
     tokio::spawn(kuvo_store::kuvo_updates::follow(home.to_owned()));
     let analytics = analytics::start(home);
@@ -110,7 +168,6 @@ pub async fn run(
     kuvo_keeper::note_startup(home, generation, "Tidying saved projects");
     tidy_projects(home).await;
     give_projects_ids(home).await;
-    let wakes_taken = kuvo_work::wakes::Taken::at_start(home).await?;
     // What Claude Code saved for each bot on its own, brought into the bot's memory once: before
     // any bot runs here (nothing else writes its memory meanwhile), and before any moves (one
     // moving right after an update takes it along).
@@ -133,33 +190,20 @@ pub async fn run(
     let engine = Engine::new(home.to_owned(), std::env::vars_os().collect())?
     .with_worktree_git(Arc::new(kuvo_services::git::WorktreeGit));
     steps.push(("engine", std::time::Instant::now()));
-    let kind = if kuvo_os::mac_box::mac_home_checked(home)? {
-        ComputerKind::Mac
-    } else {
-        ComputerKind::Machine
-    };
     // Migrate computer settings independently of whether OpenCode ever starts.
     if let Err(error) = kuvo_store::settings::initialize(home, kind == ComputerKind::Mac) {
         eprintln!("Kuvo could not read the computer's settings: {error}");
     }
     #[cfg(target_os = "macos")]
     let helper_watch =
-        if kind == ComputerKind::Mac && helper_ended.is_some() && !vault_launch.helper_renews() {
+        if kind == ComputerKind::Mac && has_helper && !vault_launch.helper_renews() {
             kuvo_keeper::mac_helper::watch_handover(kuvo_store::home::Home::new(home.to_owned())?)
         } else {
             None
         };
-    let name = hostname::get()?.to_string_lossy().into_owned();
-    let relay = std::env::var("KUVO_TEST_RELAY").ok().or_else(|| {
-        let account = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })?;
-        (home == Path::new(&account).join(".kuvo-code"))
-            .then(|| kuvo_setup::DEFAULT_RELAY.into())
-    });
     stamp("Opening the setup and link");
     kuvo_keeper::note_startup(home, generation, "Opening the setup and link");
-    let prepared =
-        kuvo_setup::SetupRuntime::prepare(home, name.clone(), kind == ComputerKind::Mac, relay)
-            .await?;
+    let prepared = opening.prepare().await?;
     #[cfg(target_os = "macos")]
     let authenticated_helper = prepared.has_mac_identity();
     let bootstrap = Devices::load(home, name, kind).await?;
@@ -173,11 +217,17 @@ pub async fn run(
     let rental_identity = relay_config.as_ref().filter(|_| {
         (roster.main.is_some() && roster.main != roster.here) || home.join("run/rental-broker.json").is_file()
     }).map(|config| config.key);
-    let relay = relay_config.map(Relay::start_resident).or_else(|| bootstrap.relay.map(Relay::start));
-    prepared.record_build(VERSION)?;
+    let relay = match relay_config {
+        Some(config) => Some(Relay::start_resident(config, Some(messages.clone()))),
+        None => bootstrap.relay.map(|config| Relay::start_unmanaged(config, messages.clone())),
+    };
+    let relay_numbers = relay.as_ref().map(Relay::handle);
+    if !trying {
+        prepared.record_build(VERSION)?;
+    }
     kuvo_setup::set_up_on::note(home);
     let (tools, browser_tools, tool_engine) =
-        agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac).await?;
+        agents::tools::relay(home, engine.clone(), kind == ComputerKind::Mac, reserved_tools).await?;
     kuvo_agents::login_path::refresh(home).await;
     let feed = kuvo_agents::feed::Feed::default();
     // (What waited for a project put here keeps waiting until the placements run.)
@@ -761,6 +811,12 @@ pub async fn run(
     setup_routes.register_management(&mut routes, Some(work_queue.record_edits()));
     setup.handle().register_add_page(&mut routes);
     let worktrees = kuvo_services::git::Worktrees::new(engine.clone(), home.to_owned());
+    kuvo_services::browser::register(&mut routes, home);
+    let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;
+    browser_install.register(&mut routes);
+    let browser_task = browser_install.browser_task(engine.clone(), browser_asks)?;
+    let browser = browser_task.browser();
+    browser.attach_vault(&vault);
     let archives = kuvo_services::settings::register(
         &mut routes,
         home.to_owned(),
@@ -778,6 +834,7 @@ pub async fn run(
         work_queue.archive_forward(),
         worktrees.clone(),
         library_artifacts.artifacts.clone(),
+        browser.unprotected(),
     );
     let auto_archive = tokio::spawn({
         let engine = engine.clone();
@@ -898,12 +955,6 @@ pub async fn run(
     }
     let terminals = kuvo_services::terminals::register(&mut routes, home, engine.folders().clone());
     kuvo_services::programs::register(&mut routes, account.clone());
-    kuvo_services::browser::register(&mut routes, home);
-    let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;
-    browser_install.register(&mut routes);
-    let browser_task = browser_install.browser_task(engine.clone(), browser_asks)?;
-    let browser = browser_task.browser();
-    browser.attach_vault(&vault);
     let browser_downloads = {
         let mut notes = browser.events();
         let library = library_artifacts.clone();
@@ -1785,20 +1836,10 @@ pub async fn run(
     });
     let result = resident
         .serve(dispatcher, Arc::new(devices), async {
-            let helper = kuvo_keeper::wait_for_helper(home, helper_ended, || {
-                #[cfg(target_os = "macos")]
-                {
-                    renewal.as_ref().is_some_and(|renewal| renewal.replacing())
-                }
-                #[cfg(not(target_os = "macos"))]
-                {
-                    false
-                }
-            });
             tokio::select! {
-                () = shutdown => {},
+                () = &mut shutdown => {},
                 () = finishing.wait_for_local_wipe() => {},
-                () = helper => {},
+                () = &mut helper => {},
             }
         })
         .await;
@@ -1947,6 +1988,10 @@ pub async fn run(
     drop(work_queue);
     let _ = queue_load.await;
     drop(setup);
+    // (Last, as no mail is taken after it.)
+    if let Some(relay) = relay_numbers {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), relay.keep_numbers()).await;
+    }
     result?;
     Ok(())
 }

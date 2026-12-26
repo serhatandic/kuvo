@@ -440,7 +440,7 @@ impl Service {
         {
             return Err(Refusal::new(
                 StatusCode::FORBIDDEN,
-                "Open this from Kuvo Code.",
+                "Open this from Kuvo.",
             ));
         }
         if !session_id(id) {

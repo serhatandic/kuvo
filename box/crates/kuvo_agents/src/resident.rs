@@ -449,11 +449,11 @@ impl ResidentAgents {
         &self.removed
     }
 
-    /// `kind` taken out of Kuvo Code on this computer: off Accounts and the model picker until it's
-    /// added back, what runs on it let go, and Kuvo Code's own copies of it (leased versions,
-    /// runtime packages) gone. Its conversations stay, to read. What works without Kuvo Code
-    /// stays: its program on the computer's PATH (even one Kuvo Code's Install put there) and its
-    /// own sign-in, which the terminal shares. Kuvo Code never signs an agent out here; accounts
+    /// `kind` taken out of Kuvo on this computer: off Accounts and the model picker until it's
+    /// added back, what runs on it let go, and Kuvo's own copies of it (leased versions,
+    /// runtime packages) gone. Its conversations stay, to read. What works without Kuvo
+    /// stays: its program on the computer's PATH (even one Kuvo's Install put there) and its
+    /// own sign-in, which the terminal shares. Kuvo never signs an agent out here; accounts
     /// you added stay too, hidden with it, and come back when it's added back.
     pub async fn remove_agent(&self, kind: AgentKind) -> io::Result<()> {
         let name = kind.display_name();

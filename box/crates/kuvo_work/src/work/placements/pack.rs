@@ -581,7 +581,7 @@ pub(super) fn unpack(pack: &Path, into: &Path, cancel: Arc<AtomicBool>) -> io::R
         let manifest: Manifest = serde_json::from_reader(io::BufReader::new(File::open(into.join("manifest.json"))?))?;
         if manifest.files.len() > MAX_ENTRIES { return Err(too_many()); }
         if manifest.format_version != 1 || !manifest.files.keys().all(|path| safe_path(path)) {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "A pack from a newer Kuvo Code, or a damaged one."));
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "The project archive is damaged or came from a newer version of Kuvo."));
         }
         Ok(manifest)
     });

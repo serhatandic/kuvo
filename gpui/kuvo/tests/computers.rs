@@ -1,5 +1,5 @@
 //! The Computers area as someone uses it, against the stand-in box (nothing real is reached): only
-//! this Mac; this Mac with a machine at work, a Mac that can't be reached, one on an older Kuvo Code
+//! this Mac; this Mac with a machine at work, a Mac that can't be reached, one on an older Kuvo
 //! and a machine; a long list; a computer's page and what it says; Add a Computer. Clicks go
 //! through the window as AppKit hands them on.
 
@@ -493,7 +493,7 @@ fn a_code_that_cant_be_made_says_why_and_can_be_tried_again(cx: &mut TestAppCont
 }
 
 /// This Mac and its other computers: each row says how it stands; a Mac that can't be reached and
-/// one on an older Kuvo Code say why on their pages, the older one in the window's held words.
+/// one on an older Kuvo say why on their pages, the older one in the window's held words.
 #[gpui::test]
 fn a_computer_away_and_one_older_say_why_on_their_pages(cx: &mut TestAppContext) {
     let (workspace, page, cx) = open(cx, StandIn::at(Replies::Never, NOW));

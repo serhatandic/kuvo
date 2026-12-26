@@ -19,6 +19,7 @@ use tokio::sync::oneshot;
 mod beta_queue;
 pub mod done;
 pub mod line;
+pub mod numbers;
 
 /// The database's folder: it's replaced as a whole where the database is damaged.
 pub const FOLDER: &str = "run/messages";

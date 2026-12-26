@@ -16,7 +16,7 @@ trap 'rm -rf "$work"' EXIT
     if [[ $(json "$release/meta.json" test) == true ]]; then TEST=1; fi
     mkdir -p "$R/tmp" "$R/signed/carried"
     cp "$release/signed/carried/boxes.json" "$R/signed/carried/"
-    check_dmg "$release/signed/mac/KuvoCode.dmg"
+    check_dmg "$release/signed/mac/Kuvo.dmg"
 )
 app="$work/Kuvo.app"
 ditto "$release/signed/mac-work/Kuvo.app" "$app"

@@ -374,7 +374,10 @@ pub(crate) fn site_of(given: &str) -> Option<String> {
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
         && host.bytes().any(|b| b.is_ascii_alphanumeric()))
-    .then(|| host.to_owned())
+    .then(|| match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
 }
 
 pub(super) fn changes(

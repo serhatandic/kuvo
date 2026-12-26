@@ -256,7 +256,7 @@ fn a_build_that_isnt_the_app_in_its_bundle_never_starts_the_installer() {
     }
     // (A root of its own beside the real one is its own.)
     assert!(Installer::for_app(&copy.executable(), Some(ROOT), lived.path()).is_ok());
-    // Kuvo Code itself, pointed at a root that isn't its own.
+    // Kuvo itself, pointed at a root that isn't its own.
     let real = Bundle::make(&made.path().join("real"), "run.kuvo.code");
     assert!(Installer::for_app(&real.executable(), Some(ROOT), &home()).is_err());
     // A bundle with no release in it, or no ID.
@@ -284,7 +284,7 @@ fn a_copy_of_the_app_never_uses_the_real_kuvo_s_folders_or_keys() {
     use kuvo_box::install::{Names, names_for};
     let made = tempfile::tempdir().unwrap();
     let real = Names { root: ".kuvo-code".into(), app_id: "run.kuvo.code".into() };
-    // Kuvo Code itself, and a build in no bundle (which only ever attaches): the real ones.
+    // Kuvo itself, and a build in no bundle (which only ever attaches): the real ones.
     let app = Bundle::make(&made.path().join("real"), "run.kuvo.code");
     assert_eq!(names_for(&app.executable(), None, &home()), Some(real.clone()));
     assert_eq!(names_for(&std::env::current_exe().unwrap(), None, &home()), Some(real));

@@ -225,7 +225,7 @@ impl Placements {
         let starting = || (503, "This computer is still starting: try again in a moment.".to_owned());
         let unanswered = |unanswered: Unanswered| match unanswered {
             Unanswered::Away | Unanswered::Unknown => (503, "That computer isn't answering.".to_owned()),
-            Unanswered::Older => (409, "That computer needs a newer Kuvo Code.".to_owned()),
+            Unanswered::Older => (409, "That computer needs a newer version of Kuvo.".to_owned()),
             Unanswered::Refused(why) => (409, why),
         };
         let link = self.link.get().cloned().ok_or_else(starting)?;
@@ -266,7 +266,7 @@ impl Placements {
         let asked = json!({"bringBack": {"directory": record.directory, "id": record.back.id}});
         let answer = link.ask(key, asked, PACK_WITHIN).await.map_err(|unanswered| match unanswered {
             Unanswered::Away | Unanswered::Unknown => failure(BringCode::ComputerAway, "It isn't answering."),
-            Unanswered::Older => failure(BringCode::CopyFailed, "It needs a newer Kuvo Code."),
+            Unanswered::Older => failure(BringCode::CopyFailed, "It needs a newer version of Kuvo."),
             Unanswered::Refused(why) => failure(BringCode::CopyFailed, why),
         })?;
         let answer = &answer["bringBack"];
@@ -430,7 +430,7 @@ pub async fn onto_branch(pack: &Path, staging: &Path, folder: &Path, base: Optio
         let tree = run(vec!["write-tree".into()]).await.map_err(copy_failed)?;
         let message = format!("Unsaved changes on {computer}");
         let named = git(folder, &["config", "user.email"], &[]).await.is_some_and(|email| !email.is_empty());
-        let identity = [("GIT_AUTHOR_NAME", "Kuvo Code"), ("GIT_AUTHOR_EMAIL", "kuvo@localhost"), ("GIT_COMMITTER_NAME", "Kuvo Code"), ("GIT_COMMITTER_EMAIL", "kuvo@localhost")];
+        let identity = [("GIT_AUTHOR_NAME", "Kuvo"), ("GIT_AUTHOR_EMAIL", "kuvo@localhost"), ("GIT_COMMITTER_NAME", "Kuvo"), ("GIT_COMMITTER_EMAIL", "kuvo@localhost")];
         let identity: &[(&str, &str)] = if named { &[] } else { &identity };
         let made = git(folder, &["commit-tree", &tree, "-p", &head, "-m", &message], identity).await;
         tip = made.ok_or_else(|| copy_failed("git couldn't make the commit of what's unsaved.".into()))?;

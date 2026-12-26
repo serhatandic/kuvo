@@ -8,7 +8,7 @@
   ],
   "cases": [
     {
-      "name": "one of Kuvo Code's own tools, done",
+      "name": "one of Kuvo's own tools, done",
       "message": {
         "type": "assistant",
         "id": "msg_1",

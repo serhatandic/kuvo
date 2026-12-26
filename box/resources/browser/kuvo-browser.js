@@ -1,4 +1,4 @@
-// Kuvo Code's browser on a machine: a Chromium kept running there, which the agent browses with
+// Kuvo's browser on a machine: a Chromium kept running there, which the agent browses with
 // and the app shows live in its panel. The engine's own runtime runs it, so the machine needs
 // nothing else:
 //
@@ -12,9 +12,7 @@
 // each, and keeps which page is in use, so the agent and the app follow each other. It stops
 // Chromium after a while with nobody connected.
 //
-// scripts/build-browser.sh builds this into KuvoCode/Resources/kuvo-browser.js, the file every box
-// runs: with the scripts it runs in pages (page.ts), the agent's tools (tools.ts) and what agents are
-// told of them (instructions.ts) filled in below, and the keeper's version (KEEPER).
+// scripts/rust-box-files.mjs fills in the browser configuration and keeper version for older clients.
 
 import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
@@ -27,7 +25,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const CONFIG = /*KUVO_CONFIG*/ { scripts: {}, tools: [], instructions: "", vaultInstructions: "", searchEngines: [] };
 
 const K = process.env.KUVO_HOME || path.join(os.homedir(), ".kuvo-code");
-// The version of Kuvo Code this box's files are from (`bin/box-version`), for what this says it is.
+// The version of Kuvo this box's files are from (`bin/box-version`), for what this says it is.
 const VERSION = (() => {
   try {
     return fs.readFileSync(path.join(K, "bin", "box-version"), "utf8").trim() || "dev";
@@ -37,7 +35,7 @@ const VERSION = (() => {
 })();
 const RUN = path.join(K, "run");
 const SOCKET = path.join(RUN, "browser.sock");
-// What every connection to the keeper gives first, as to the box's vault: Kuvo Code's processes read
+// What every connection to the keeper gives first, as to the box's vault: Kuvo's processes read
 // it here, a command in the sandbox can't (it can connect to a socket it can't read the folder of).
 // The same as the box's (`socketKey` in its home.ts).
 const SOCKET_KEY_FILE = path.join(RUN, "socket.key");
@@ -161,7 +159,7 @@ function sameKey(given) {
 const BROWSER_CONTROL_VERSION = 1;
 const browserFormatSupported = message => message.formatVersion === undefined
   || message.formatVersion === 0 || message.formatVersion === BROWSER_CONTROL_VERSION;
-const browserFormatError = "Unsupported browser control format. Update Kuvo Code and retry.";
+const browserFormatError = "Unsupported browser control format. Update Kuvo and retry.";
 const browserControl = fields => ({ ...fields, formatVersion: BROWSER_CONTROL_VERSION });
 
 /// A connection to the keeper, the key given first.
@@ -306,7 +304,7 @@ async function setUp(told, { repair = false, wait = 15 * 60_000 } = {}) {
   let status = await startSetUp({ repair });
   let said = "";
   while (true) {
-    if (!status) return { kind: "missing", message: "Kuvo on this machine can't set up the browser. Connect to the machine from Kuvo Code on your Mac." };
+    if (!status) return { kind: "missing", message: "Kuvo can’t set up the browser here. Connect to this computer from Kuvo on your Mac." };
     const underWay = ["checking", "downloading", "installing"].includes(status.state);
     const now = JSON.stringify([status.state, status.progress]);
     if (now !== said) {
@@ -315,7 +313,7 @@ async function setUp(told, { repair = false, wait = 15 * 60_000 } = {}) {
     }
     if (!underWay) {
       if (status.state === "ready" && browserBinary(CURRENT)) return null;
-      // Failed, or waits to try again: kind "missing", so an older Kuvo Code on a Mac puts the
+      // Failed, or waits to try again: kind "missing", so an older Kuvo on a Mac puts the
       // browser there itself.
       return { kind: "missing", message: status.message || "The browser isn't on this machine, and Kuvo couldn't set it up." };
     }
@@ -618,7 +616,7 @@ async function launchChrome(sandbox) {
   // build a running browser uses, so the update leaves that one in place.
   const build = fs.realpathSync(CURRENT);
   const lib = path.join(build, "lib");
-  // A home of its own, inside Kuvo Code's folder: what Chromium keeps there (its certificate store,
+  // A home of its own, inside Kuvo's folder: what Chromium keeps there (its certificate store,
   // caches, downloads) never lands in the user's.
   const home = path.join(BROWSER, "home");
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
@@ -1557,15 +1555,15 @@ async function host() {
 
   const server = net.createServer((socket) => {
     const client = { socket, sessions: new Set(), closed: false };
-    // Kuvo Code's own processes first give the box's socket key; one that doesn't (a command in the
-    // sandbox, or an older Kuvo Code's) hears only that it can't, and is closed. It counts as no one
+    // Kuvo's own processes first give the box's socket key; one that doesn't (a command in the
+    // sandbox, or an older Kuvo's) hears only that it can't, and is closed. It counts as no one
     // using the browser meanwhile, and has a few seconds and a short line to give it in.
     const refuse = () => {
       if (client.keyed || client.closed) return;
       client.closed = true;
       // Closed once it has read why and closed too: what it still sends is read and dropped (a
       // socket closed with that unread is reset, and the reset can lose the words). Or soon after.
-      socket.end(JSON.stringify({ method: "Kuvo.error", params: { kind: "failed", message: "This machine's browser needs a newer Kuvo Code. Update Kuvo Code on your Mac to use it." } }) + "\n");
+      socket.end(JSON.stringify({ method: "Kuvo.error", params: { kind: "failed", message: "Update Kuvo on your Mac to use this computer’s browser." } }) + "\n");
       setTimeout(() => socket.destroy(), 5_000).unref?.();
     };
     const unkeyed = setTimeout(refuse, 10_000);
@@ -1768,7 +1766,7 @@ async function host() {
       else serial = serial.then(task);
     }, "\n", (held) => !client.keyed && held > 4096 && (refuse(), true));
   });
-  server.on("error", (error) => fail("failed", "The browser couldn't listen for Kuvo Code: " + error.message));
+  server.on("error", (error) => fail("failed", "The browser couldn't listen for Kuvo: " + error.message));
   // Its own view of the pages there, whoever else asks for it, and a session with each, held
   // before it starts.
   internal("Target.setDiscoverTargets", { discover: true });
@@ -1980,7 +1978,7 @@ const waiting = new Map();
 let viewerCount = 1;
 // A file picker an upload is waiting for, by page session.
 const choosers = new Map();
-// Pages you took over in Kuvo Code: a tool for one waits until you hand it back.
+// Pages you took over in Kuvo: a tool for one waits until you hand it back.
 let held = new Set();
 // The site of each page whose site asked for a passkey (which this browser can't use), by page,
 // for the agent's look at the page to say so.
@@ -2441,8 +2439,8 @@ async function point(p, index, action) {
   return rect;
 }
 
-/// Asks the user, in Kuvo Code, and waits for the answer (15 minutes at most), out of the line.
-/// With no Mac connected and no phone to answer it, it waits a few minutes for one (Kuvo Code
+/// Asks the user, in Kuvo, and waits for the answer (15 minutes at most), out of the line.
+/// With no Mac connected and no phone to answer it, it waits a few minutes for one (Kuvo
 /// opening) rather than the whole while. Meanwhile its page stays this conversation's; the engine
 /// giving up on the call closes the ask.
 async function askUser(params) {
@@ -2735,7 +2733,7 @@ const LEFT_UNDONE = "This is on Autopilot: nothing was put to the user, and noth
 
 const noAnswer = (answer, what) =>
   answer.type === "autopilot" ? LEFT_UNDONE
-    : answer.type === "nobody" ? "No one has Kuvo Code open to answer now. Carry on with what you can without it, and say in your reply what you need; if you work on your own (a bot), schedule a wake-up to try again later."
+    : answer.type === "nobody" ? "No one has Kuvo open to answer now. Carry on with what you can without it, and say in your reply what you need; if you work on your own (a bot), schedule a wake-up to try again later."
     : answer.type === "timedOut" ? "The user didn't answer in time. Carry on with what you can without it, and say in your reply what you need; if you work on your own (a bot), schedule a wake-up to try again later."
     : answer.type === "lost" ? "The connection to the browser closed while the user was answering. Try again."
     : `The user didn't ${what}. Ask them in the chat how to go on.`;
@@ -2744,13 +2742,13 @@ const text = (value, isError = false) => ({ content: [{ type: "text", text: valu
 
 // The tools answered by this machine's box: agents writing to each other and running their
 // sessions, a conversation's wake-ups, a bot's job, and the checks before showing a file or a widget
-// (which Kuvo Code then shows from the call).
+// (which Kuvo then shows from the call).
 const MAIL_TOOLS = new Set(["list_agents", "send_message", "read_conversation", "start_session", "list_sessions", "stop_session", "compact_session", "switch_model", "resume_session", "answer_ask", 
   "group_chat_open", "group_chat_add", "group_chat_plan", "group_chat_floor", "group_chat_wait", "group_chat_finish", "group_chat_part", "group_chat_decline", "group_chat_say", "group_chat_pass", "group_chat_read", "group_chat_request_floor", "list_models", "make_project", "list_projects", "notify_user", "plan_limits", "use_limit_reset",
   "schedule_wake_up", "watch_for_change", "list_wake_ups", "cancel_wake_up", "set_job", "show_in_panel", "show_file", "mark_final", "show_widget"]);
 // Those that change what's kept, which the call stopping doesn't cut off.
 const KEPT_WHOLE = new Set(["schedule_wake_up", "watch_for_change", "cancel_wake_up", "set_job"]);
-// Kuvo Code's own tools (agents writing to each other, wake-ups, a bot's job, showing things): this
+// Kuvo's own tools (agents writing to each other, wake-ups, a bot's job, showing things): this
 // machine's box answers them, as every box does (`POST kuvo/agent-tools`), so they're the same on all
 // your computers. A call that waits for an answer holds up to eleven minutes; stopped, the
 // box stops waiting, and an answer that comes later reaches the conversation as a message.
@@ -2764,7 +2762,7 @@ async function mail(name, args, from, operation, cancelled = () => false) {
     const delivery = name === "send_message" && typeof said.delivery === "string" ? `\nDelivery: ${said.delivery}.` : "";
     return text(said.text + delivery, said.isError === true);
   }
-  return text(said?.message || "Kuvo Code on this machine didn't answer. Try again in a moment.", true);
+  return text(said?.message || "Kuvo on this machine didn't answer. Try again in a moment.", true);
 }
 
 function readJSON(file) {
@@ -2914,7 +2912,7 @@ async function appCall(tools, call) {
     // its token): taken for the app gone, so it's opened again, never asked of again.
     if (answer?.jsonrpc !== "2.0" || answer.id !== id) return { gone: true };
     if (answer.result) return answer.result;
-    return text(answer.error?.message ? `Kuvo Code's browser said: ${answer.error.message}` : `Kuvo Code's browser said ${response.status}.`, true);
+    return text(answer.error?.message ? `Kuvo's browser said: ${answer.error.message}` : `Kuvo's browser said ${response.status}.`, true);
   } catch (error) {
     if (call.cancelled) return text("The call was stopped.", true);
     const code = error?.cause?.code ?? error?.code;
@@ -2939,7 +2937,7 @@ async function appBrowser(call, reply) {
         try {
           said = JSON.parse(answer?.body || "null");
         } catch {}
-        return reply(text(said?.message || "Kuvo Code on this Mac didn't answer. Try again in a moment.", true));
+        return reply(text(said?.message || "Kuvo on this Mac didn't answer. Try again in a moment.", true));
       }
       tools = registeredApp();
       if (!tools) break;
@@ -2948,7 +2946,7 @@ async function appBrowser(call, reply) {
     if (!result?.gone) return reply(result);
     gone = tools.token;
   }
-  reply(text("Kuvo Code on this Mac didn't take the browser's call. Ask the user to open Kuvo Code, then try again.", true));
+  reply(text("The browser couldn’t reach Kuvo on this Mac. Ask the user to open it, then try again.", true));
 }
 
 /// One of the vault's or the sandbox's routes on this machine's box (PROTOCOL.md, "Vault",
@@ -3533,7 +3531,7 @@ async function mcp() {
         return Promise.all([vaultTools(), workQueueTools()]).then(([more, queue]) => reply({
           protocolVersion: supported.includes(params.protocolVersion) ? params.protocolVersion : "2025-06-18",
           capabilities: { tools: { listChanged: false } },
-          serverInfo: { name: "kuvo-browser", title: "Kuvo Code browser", version: VERSION },
+          serverInfo: { name: "kuvo-browser", title: "Kuvo browser", version: VERSION },
           instructions: CONFIG.instructions + (more.length ? CONFIG.vaultInstructions ?? "" : "") + queue.instructions,
         }));
       }
@@ -3552,7 +3550,7 @@ async function mcp() {
         const fromRelay = params._meta?.["kuvo.operation"];
         const operation = typeof fromRelay === "string" && /^[a-f0-9-]{36}$/.test(fromRelay) ? fromRelay : crypto.randomUUID();
         calls.set(call.id, call);
-        // Showing something in Kuvo Code's panel needs no browser, nor a turn in the line.
+        // Showing something in Kuvo's panel needs no browser, nor a turn in the line.
         // Nor does writing to another agent.
         // The vault's, the sandbox's and the Work Queue's, which this machine's box carries out (and
         // may ask you).

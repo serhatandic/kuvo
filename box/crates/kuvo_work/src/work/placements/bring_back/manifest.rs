@@ -72,7 +72,7 @@ impl<'de> Visitor<'de> for Header<'_> {
         }
         let manifest: Manifest = serde_json::from_value(Value::Object(header)).map_err(A::Error::custom)?;
         if manifest.format_version != 1 {
-            return Err(A::Error::custom("A pack from a newer Kuvo Code, or a damaged one."));
+            return Err(A::Error::custom("The project archive is damaged or came from a newer version of Kuvo."));
         }
         Ok(manifest)
     }

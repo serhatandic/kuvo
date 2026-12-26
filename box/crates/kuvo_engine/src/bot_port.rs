@@ -547,7 +547,7 @@ impl BotEngine {
         }
     }
 
-    /// A message from Kuvo Code into a coding agent's conversation.
+    /// A message from Kuvo into a coding agent's conversation.
     pub async fn agent_synthetic(&self, session: &str, text: &str, description: &str) -> bool {
         let Ok(_rental) = kuvo_os::rental::enter() else { return false; };
         let Some(source) = self.theirs(session).await else {

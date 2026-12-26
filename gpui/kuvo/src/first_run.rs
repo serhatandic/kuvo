@@ -1594,7 +1594,7 @@ pub(crate) fn card_frame(card: Vec<AnyElement>, dot: usize, cx: &App) -> gpui::D
 }
 
 /// The same frame for a card that isn't one of the first run's steps (a move from an earlier
-/// Kuvo Code, ahead of the Welcome): no dots under it.
+/// Kuvo, ahead of the Welcome): no dots under it.
 pub(crate) fn card_alone(card: Vec<AnyElement>, cx: &App) -> gpui::Div {
     framed(card, None, cx)
 }

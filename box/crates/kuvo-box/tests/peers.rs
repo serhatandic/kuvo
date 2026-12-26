@@ -719,7 +719,7 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
                 Some(pair(&grant_key, "Member's app")),
             ).await;
             assert_eq!(status, 403);
-            assert_eq!(denied["message"], "Only Kuvo Code on this computer adds itself to your devices.");
+            assert_eq!(denied["message"], "Only Kuvo on this computer can add it to your devices.");
         }
 
         let (status, _) = request(&member, "POST", "kuvo/phones/remove",
@@ -2948,6 +2948,28 @@ async fn a_local_app_pairs_once_and_removal_survives_a_resident_restart() {
             "t":"req","id":2,"m":"GET","p":"kuvo/phones","h":{"X-Kuvo-Route-Version":"2","x-kuvo-route-version":"1"},
         }), None).await;
         assert_eq!(status, 400);
+        // What isn't taken is answered, or the app would wait for it as long as this computer is on.
+        let (status, unread) = wire_request(&mut desktop, session, json!({
+            "t":"req","id":10,"m":"GET","p":"kuvo/phones","h":{"x-kuvo-route-version":"1","not a name":"1"},"end":true,
+        }), None).await;
+        assert_eq!((status, unread["message"].is_string()), (400, true));
+        let (status, _) = wire_request(&mut desktop, session, json!({"t":"req","id":9,"p":["kuvo/phones"],"end":true}), None).await;
+        assert_eq!(status, 400);
+        desktop.sender.send(session, session::Message {
+            head: json!({"t":"req","id":8,"m":"POST","p":"kuvo/phones/remove","h":{"x-kuvo-route-version":"1"},"end":false}), body: vec![],
+        }).await.unwrap();
+        let (status, _) = wire_request(&mut desktop, session, json!({"t":"data","id":8,"end":"yes"}), None).await;
+        assert_eq!(status, 400);
+        let piece = vec![b'x'; 60_000];
+        for (id, pieces, expected) in [(11, 16 * 1024 * 1024 / piece.len(), 400), (12, 20 * 1024 * 1024 / piece.len(), 413)] {
+            let send = |head: Value| desktop.sender.send(session, session::Message { head, body: piece.clone() });
+            send(json!({"t":"req","id":id,"m":"POST","p":"kuvo/phones/remove","h":{"x-kuvo-route-version":"1"},"end":false})).await.unwrap();
+            for _ in 2..pieces {
+                send(json!({"t":"data","id":id,"end":false})).await.unwrap();
+            }
+            let (status, answer) = wire_request(&mut desktop, session, json!({"t":"data","id":id,"end":true}), None).await;
+            assert_eq!((status, answer["message"].is_string()), (expected, true), "{answer}");
+        }
         let removed = wire_request(&mut desktop, session, json!({
             "t":"req","id":3,"m":"POST","p":"kuvo/phones/remove","h":{"x-kuvo-route-version":"1"},
         }), remove(&key)).await;
@@ -5387,7 +5409,13 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 }
                 if moves {
                     loop {
-                        if read_item().await["status"] == "in-progress" { break; }
+                        let running = read_item().await;
+                        if running["status"] == "in-progress" {
+                            for field in ["updated", "events", "notes"] {
+                                assert_eq!(running[field], before[field], "{name}: {field}");
+                            }
+                            break;
+                        }
                         tokio::task::yield_now().await;
                     }
                 } else {
@@ -5404,7 +5432,11 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 assert_eq!(code, 200, "{reply}");
                 time::timeout(HUNG, async {
                     loop {
-                        if read_item().await["updated"]["by"]["session"] == helper { break; }
+                        if read_item().await["sessions"].as_array().unwrap().iter()
+                            .any(|link| link["session"] == helper && link["working"] == true)
+                        {
+                            break;
+                        }
                         tokio::task::yield_now().await;
                     }
                 }).await.expect("The second linked session began working");
@@ -5418,16 +5450,15 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 if response["data"].as_array().unwrap().last().is_some_and(|row| row["type"] == "idle") { break; }
                 tokio::task::yield_now().await;
             }
-            if matches!(name, "todo" | "backlog" | "waiting" | "success" | "manual_review") {
-                // Its own turn moved it, and the end of that turn put it back.
+            if matches!(name, "todo" | "backlog" | "waiting" | "success" | "opt_out" | "manual_review") {
+                // The session list can catch up after idle. A turn never edits the item.
                 loop {
                     let item = read_item().await;
-                    if item["status"] == original && item["events"].as_array().unwrap().iter()
-                        .any(|event| event["from"] == "in-progress" && event["to"] == original && event["by"]["session"] == session)
-                    {
-                        assert_eq!(item["notes"], json!([]));
-                        break;
+                    for field in ["updated", "events", "notes"] {
+                        assert_eq!(item[field], before[field], "{name}: {field}");
                     }
+                    if item["status"] == original { break; }
+                    assert_eq!(item["status"], "in-progress", "{name}");
                     tokio::task::yield_now().await;
                 }
             } else if name == "agent_moved" {
@@ -6096,8 +6127,12 @@ async fn remove_project_on_another_computer() {
         // The same member returns with an older feature announcement, as an old release would.
         let peer = connecting_client(&url, 2, vec![host(1)]).await;
         let at = system_clock() + 1000;
-        peer.sender.mail(host(1), Envelope(json!({"at":at,"agents":{"at":at,"list":[],"features":["projects.remove"],"computer":{"version":"old"}}}).as_object().unwrap().clone())).await.unwrap();
+        let mail = Envelope(json!({"at":at,"agents":{"at":at,"list":[],"features":["projects.remove"],"computer":{"version":"old"}}}).as_object().unwrap().clone());
         loop {
+            // (Killed before, B numbers its mail ahead. This stand-in doesn't have that number, so its
+            // first mail is refused and it's told where to go on.)
+            peer.sender.mail(host(1), mail.clone()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
             let (_, state) = request(&app, "GET", "kuvo/computers", None, true).await;
             if state["computers"][1]["version"] == "old" { break; }
         }
@@ -6117,6 +6152,12 @@ async fn remove_project_on_another_computer() {
 /// A queue of `count` items like a person's main computer keeps: each with a description, notes,
 /// a history, a link and a conversation, and the first `attachments` with a file of `bytes` each.
 fn generated_queue(home: &Path, count: usize, attachments: usize, bytes: usize) -> Vec<String> {
+    let (ids, items) = generated_items(home, count, attachments, bytes);
+    queue::put_items(home, queue::OWN, "usr_you", &Value::Array(items));
+    ids
+}
+
+fn generated_items(home: &Path, count: usize, attachments: usize, bytes: usize) -> (Vec<String>, Vec<Value>) {
     let word = "measured ";
     let mut items = Vec::with_capacity(count);
     let mut ids = Vec::with_capacity(count);
@@ -6148,8 +6189,7 @@ fn generated_queue(home: &Path, count: usize, attachments: usize, bytes: usize) 
         items.push(row);
         ids.push(id);
     }
-    queue::put_items(home, queue::OWN, "usr_you", &json!(items));
-    ids
+    (ids, items)
 }
 
 /// As `start`, its log (standard error) kept in `log`, with each hold of the Work Queue's lock
@@ -6572,8 +6612,7 @@ async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
 }
 
 /// Costs on the main while another computer's agent starts and stops linked work.
-/// Read the changed file on the member to observe delivery without generating
-/// more queue route traffic inside the measurement.
+/// Follow the main's live session list so observing a turn adds no queue requests to the measurement.
 #[cfg(all(unix, feature = "agent-runtime-fixture"))]
 #[tokio::test]
 #[ignore = "a measurement: run by hand"]
@@ -6589,11 +6628,10 @@ async fn measure_a_linked_turn_on_a_large_queue() {
             std::env::current_exe().unwrap().to_str().unwrap(),
         )
         .unwrap();
-        let ids = generated_queue(&main, 3_000, 0, 0);
+        let (ids, rows) = generated_items(&main, 3_000, 0, 0);
         let mut queues = std::collections::BTreeMap::<String, Vec<Value>>::new();
         let mut turns = Vec::new();
-        for (i, id) in ids.iter().enumerate() {
-            let mut row = queue::item(&main, queue::OWN, id).unwrap();
+        for (i, (id, mut row)) in ids.iter().zip(rows).enumerate() {
             let owner = if i % 167 == 0 {
                 "usr_you".to_string()
             } else {
@@ -6621,24 +6659,35 @@ async fn measure_a_linked_turn_on_a_large_queue() {
         for (owner, items) in queues {
             queue::put_items(&main, queue::OWN, &owner, &json!(items));
         }
-        let (_, _relay, [(main_process, _a), (_other, b)], logs) = generated_pair_from(scratch.path(), ids).await;
-        time::sleep(Duration::from_secs(3)).await;
+        let (_, _relay, [(main_process, a), (_other, b)], logs) = generated_pair_from(scratch.path(), ids).await;
+        let (code, mut lists) = request_start(&a, "GET", "kuvo/setup/sessions/list/events", None, true).await;
+        assert_eq!(code, 200);
+        loop {
+            let list = next_line(&mut lists).await;
+            if turns.iter().all(|(session, _)| list["sessions"][session].is_object()) { break; }
+        }
+        let saved = || turns.iter().map(|(_, id)| (
+            queue::item(&main, queue::OWN, id).unwrap(),
+            queue::item(&member, queue::COPY, id).unwrap(),
+        )).collect::<Vec<_>>();
+        let original = saved();
         let from = fs::metadata(&logs[0]).unwrap().len() as usize;
         let pid = main_process.id().unwrap();
         let before = cpu_seconds(pid);
-        for (session, id) in &turns {
-            for (action, state) in [("prompt", "in-progress"), ("interrupt", "todo")] {
+        for (session, _) in &turns {
+            for (action, running) in [("prompt", true), ("interrupt", false)] {
                 let route = format!("kuvo/agents/api/session/{session}/{action}");
                 let body = (action == "prompt")
                     .then(|| json!({"id":format!("msg_{session}"),"text":"wait for interrupt"}));
                 let (code, reply) = request(&b, "POST", &route, body, true).await;
                 assert_eq!(code, 200, "{reply}");
-                while queue::item(&member, queue::COPY, id).unwrap()["status"] != state {
-                    time::sleep(Duration::from_millis(50)).await;
+                loop {
+                    let list = next_line(&mut lists).await;
+                    let row = &list["sessions"][session];
+                    if row.is_object() && (row["running"] == true) == running { break; }
                 }
             }
         }
-        time::sleep(Duration::from_secs(2)).await;
         let cpu = cpu_seconds(pid) - before;
         let holds = held_by(&logs[0], from);
         let changes = (turns.len() * 2) as f64;
@@ -6648,7 +6697,8 @@ async fn measure_a_linked_turn_on_a_large_queue() {
             cpu * 1e3 / changes,
             held * 1e3 / changes
         );
-        assert!(holds.iter().any(|(_, by)| by.contains("mutate.rs")));
+        assert!(!holds.iter().any(|(_, by)| by.contains("mutate.rs")));
+        assert_eq!(saved(), original, "turns leave the main's items and their copies alone");
     })
     .await
     .expect("linked changes reached both computers");

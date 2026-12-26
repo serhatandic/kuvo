@@ -1,6 +1,6 @@
 #!/bin/sh
 # Builds the desktop app (gpui/) as a Mac app bundle, <OUT>/Kuvo.app, for trying on a Mac: the
-# app's program, Kuvo Code's icon, and what it sets this Mac up from as it opens
+# app's program, Kuvo's icon, and what it sets this Mac up from as it opens
 # (gpui/kuvo_box/src/install.rs; protocol/PROTOCOL.md, "Installing this computer's box"):
 #   Contents/MacOS/kuvo                    the app (cargo build --release -p kuvo)
 #   Contents/MacOS/kuvo-keys               the one-time hand-over of Kuvo Code 0.7's Keychain items,
@@ -16,10 +16,10 @@
 #   scripts/build-desktop-app.sh
 #   VERSION     the version to stamp (default 0.0.0: a local build); a beta's is like 0.8.0-beta.1.
 #               A box takes the release an app carries only when it's newer than itself.
-#   APP_ID      the bundle ID (default run.kuvo.code, Kuvo Code's own: such a bundle installs into
+#   APP_ID      the bundle ID (default run.kuvo.code, Kuvo's own: such a bundle installs into
 #               the real ~/.kuvo-code when it's opened, and `kuvo --install-status` from it stages
 #               its release there, so neither on a Mac in use; and macOS may open it for
-#               anything that asks for Kuvo Code by its ID, so don't keep it where Finder or
+#               anything that asks for Kuvo by its ID, so don't keep it where Finder or
 #               Spotlight look: carry the zip to where it's tried, and remove the bundle). A copy
 #               of its own (run.kuvo.code.trial1) has its helper and kuvo-keys named after it too,
 #               and installs only into a root it's given (KUVO_DEMO_MACHINE_ROOT=<a folder's name>).
@@ -41,9 +41,9 @@
 #   FEED_URL, UPDATE_PUBLIC_KEY   a feed of its own and the EdDSA key its updates are signed with,
 #               both, for a copy of its own (APP_ID not run.kuvo.code): a test's
 #               (scripts/try-desktop-update.sh), never the real app's.
-#   RELEASE    1: Kuvo Code itself for a release (scripts/release.sh): it reads its channel's feed on
-#               GitHub with Kuvo Code's own key, and is signed ad hoc until the release's signing step.
-#   PRIVATE_FEED 1: the user's own Kuvo Code (run.kuvo.code) before the first release with a feed,
+#   RELEASE    1: Kuvo itself for a release (scripts/release.sh): it reads its channel's feed on
+#               GitHub with Kuvo's own key, and is signed ad hoc until the release's signing step.
+#   PRIVATE_FEED 1: the user's own Kuvo (run.kuvo.code) before the first release with a feed,
 #               reading a private feed of its own (scripts/private-feed.sh, the only one to ask):
 #               FEED_URL (https) and UPDATE_PUBLIC_KEY, never the real ones, and SIGN_IDENTITY, a
 #               real identity (Apple Development) the helper, kuvo-keys and the app are signed with.
@@ -71,7 +71,7 @@ unset KUVO_BOX_SIGNING_KEY
 IDENTITY="${SIGN_IDENTITY:--}"
 if [ "${PRIVATE_FEED:-}" = 1 ]; then
     if [ "$IDENTITY" = "-" ] && [ "${APP_ID:-run.kuvo.code}" = run.kuvo.code ]; then
-        echo "A private feed's build of Kuvo Code itself is signed with a real identity: SIGN_IDENTITY (scripts/private-feed.sh)." >&2
+        echo "A private feed's build of Kuvo itself is signed with a real identity: SIGN_IDENTITY (scripts/private-feed.sh)." >&2
         exit 2
     fi
 elif [ "$IDENTITY" != "-" ]; then
@@ -83,7 +83,7 @@ VERSION="${VERSION:-0.0.0}"
 BUILD=$(./scripts/build-version.sh "$VERSION")
 APP_ID="${APP_ID:-run.kuvo.code}"
 case "$APP_ID" in
-    *[!A-Za-z0-9.-]* | "" | .* | *.box) echo "Not a bundle ID for Kuvo Code: $APP_ID" >&2; exit 2 ;;
+    *[!A-Za-z0-9.-]* | "" | .* | *.box) echo "Not a bundle ID for Kuvo: $APP_ID" >&2; exit 2 ;;
 esac
 # Updates: Sparkle reads its channel's feed on GitHub and installs only updates signed with the
 # private half of this key, the one every Kuvo app shares (0.7 read the release feed with the same
@@ -112,14 +112,14 @@ if [ "${PRIVATE_FEED:-}" = 1 ]; then
     fi
     [ -n "${UPDATE_PUBLIC_KEY:-}" ] || { echo "A private feed takes the key its updates are signed with: UPDATE_PUBLIC_KEY." >&2; exit 2; }
     if [ "$UPDATE_PUBLIC_KEY" = "$REAL_UPDATE_PUBLIC_KEY" ] || real_feed "$FEED_URL" || real_feed "${CURRENT_FEED_URL:-}"; then
-        echo "A private feed is never Kuvo Code's own feed or key." >&2
+        echo "A private feed is never Kuvo's own feed or key." >&2
         exit 2
     fi
 elif [ "${RELEASE:-}" = 1 ]; then
-    # (Kuvo Code itself for a release, scripts/release.sh's: its channel's feed and Kuvo Code's own
+    # (Kuvo itself for a release, scripts/release.sh's: its channel's feed and Kuvo's own
     # key. Signed ad hoc here: the release's signing step signs it again with the Developer ID.)
     if [ "$APP_ID" != run.kuvo.code ] || [ -n "${FEED_URL:-}" ] || [ -n "${CURRENT_FEED_URL:-}" ] || [ -n "${UPDATE_PUBLIC_KEY:-}" ]; then
-        echo "A release's build is Kuvo Code itself (run.kuvo.code), reading its own feed: no FEED_URL or UPDATE_PUBLIC_KEY." >&2
+        echo "A release's build is Kuvo itself (run.kuvo.code), reading its own feed: no FEED_URL or UPDATE_PUBLIC_KEY." >&2
         exit 2
     fi
     LANE=$("${NODE:-node}" scripts/release-lanes.mjs lane "$VERSION") || { echo "$VERSION isn't a release's version." >&2; exit 2; }
@@ -128,7 +128,7 @@ elif [ "${RELEASE:-}" = 1 ]; then
     UPDATE_PUBLIC_KEY=$REAL_UPDATE_PUBLIC_KEY
 elif [ "$APP_ID" = run.kuvo.code ]; then
     if [ -n "${FEED_URL:-}" ] || [ -n "${UPDATE_PUBLIC_KEY:-}" ]; then
-        echo "For Kuvo Code itself, use the private feed; FEED_URL and UPDATE_PUBLIC_KEY otherwise belong to a copy (APP_ID)." >&2
+        echo "For Kuvo itself, use the private feed; FEED_URL and UPDATE_PUBLIC_KEY otherwise belong to a copy (APP_ID)." >&2
         exit 2
     fi
 else
@@ -137,7 +137,7 @@ else
         exit 2
     fi
     if [ "${UPDATE_PUBLIC_KEY:-}" = "$REAL_UPDATE_PUBLIC_KEY" ] || real_feed "${FEED_URL:-}" || real_feed "${CURRENT_FEED_URL:-}"; then
-        echo "A copy of its own never reads Kuvo Code's own feed or trusts its key: they'd offer it the real app." >&2
+        echo "A copy of its own never reads Kuvo's own feed or trusts its key: they'd offer it the real app." >&2
         exit 2
     fi
 fi
@@ -201,7 +201,7 @@ rm -rf "$NEW" "$OUT/Kuvo-$VERSION.zip"
     ' sh "$NODE" "$work/kuvo" 'process.stdout.write(JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory)'
 )
 
-# Kuvo Code's icon, as Xcode made it in the Mac app: the .icns, and the layered one macOS 26 draws.
+# Kuvo's icon, as Xcode made it in the Mac app: the .icns, and the layered one macOS 26 draws.
 mkdir "$work/icon"
 xcrun actool mac/AppIcon.icon --compile "$work/icon" --app-icon AppIcon --platform macosx \
     --minimum-deployment-target "$MIN_SYSTEM" --output-partial-info-plist "$work/icon.plist" >"$work/actool" || { cat "$work/actool" >&2; exit 1; }
@@ -308,7 +308,7 @@ fi
 # Local setup reads the target filename. SSH installs fetch other targets from the signed feed.
 cp "$PACKS/box-$VERSION-aarch64-apple-darwin.tar.gz" "$RELEASE_DIR/"
 
-# Signed inside out: Sparkle's programs and the framework, kuvo-keys (as Kuvo Code itself to the
+# Signed inside out: Sparkle's programs and the framework, kuvo-keys (as Kuvo itself to the
 # Keychain), the copy of Kuvo Helper, and the app over all of it.
 KUVO_SIGNED_KEYS="$SIGNED_KEYS" SIGN_IDENTITY="$IDENTITY" ./scripts/sign-desktop-app.sh "$NEW"
 
@@ -323,5 +323,5 @@ fi
 if [ "$IDENTITY" = "-" ]; then SIGNED_SAY="signed ad hoc"; else SIGNED_SAY="signed with $IDENTITY"; fi
 echo "Built $APP $VERSION ($APP_ID, $SIGNED_SAY, $(du -sh "$APP" | cut -f1 | tr -d " "))"
 if [ "$APP_ID" = run.kuvo.code ]; then
-    echo "It's Kuvo Code itself: opened, it sets up or moves into the real ~/.kuvo-code. Never open it on a Mac in use."
+    echo "It's Kuvo itself: opened, it sets up or moves into the real ~/.kuvo-code. Never open it on a Mac in use."
 fi

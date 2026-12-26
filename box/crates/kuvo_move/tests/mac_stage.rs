@@ -1801,7 +1801,7 @@ fn a_future_engine_schema_is_refused_before_copying() {
     assert_eq!(reply["status"]["failed"]["step"], "plan");
     assert_eq!(
         reply["message"],
-        "Your sessions were last used by a version of Kuvo Code that this one doesn't know how to bring along (1 20270101000000_later). Nothing was changed. Update Kuvo if a newer version is out, then try again."
+        "Kuvo can’t move sessions saved by that version (1 20270101000000_later). Nothing was changed. Update Kuvo if a newer version is out, then try again."
     );
     assert!(!app.destination.join("updates/rehome/rust-stage").exists());
     assert!(!app.destination.join(layout::FILE).exists());

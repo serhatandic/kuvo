@@ -77,7 +77,7 @@ pub struct Facts {
     pub remote_sign_in: bool,
     /// Its list is every model it runs once it's listed them (otherwise always).
     pub lists_when_listed: bool,
-    /// Kuvo Code reads its program's version and updates it.
+    /// Kuvo reads its program's version and updates it.
     pub program: bool,
 }
 

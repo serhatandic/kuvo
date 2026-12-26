@@ -29,8 +29,8 @@ body:
   - type: input
     id: version
     attributes:
-      label: Kuvo Code version
-      description: Kuvo Code › About Kuvo Code.
+      label: Kuvo version
+      description: Kuvo › About Kuvo.
       placeholder: 0.1.0
     validations:
       required: true

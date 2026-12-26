@@ -8,7 +8,7 @@ updated: 2026-12-24
 
 Kuvo runs on macOS, Windows and Linux. On the [Kuvo releases page](https://github.com/serhatandic/kuvo/releases), check which installers your version includes. Download the one for your computer.
 
-- **macOS 26 or later on Apple silicon** — Open `KuvoCode.dmg`, drag **Kuvo** to Applications, then open it.
+- **macOS 26 or later on Apple silicon** — Open `Kuvo.dmg`, drag **Kuvo** to Applications, then open it.
 - **Windows 11** — Run `KuvoSetup-x64.exe` for Intel or AMD, or `KuvoSetup-arm64.exe` for Arm. You can open Kuvo from the Start menu.
 - **Linux on x86-64 or Arm64** — Download `install.sh`. In the folder where you saved it, run `sh install.sh` as your usual user, without `sudo`. On a server without a desktop, run `sh install.sh --server` instead and follow the prompts to join your setup.
 

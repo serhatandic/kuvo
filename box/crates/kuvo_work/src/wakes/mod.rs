@@ -12,6 +12,7 @@ pub(crate) mod fire;
 pub mod folder;
 pub mod listing;
 mod places;
+mod watch_policy;
 mod routes;
 mod undone;
 pub mod verbs;
@@ -82,6 +83,14 @@ impl Taken {
             Self::Tried(_) => since >= TRIAL,
             Self::Yes => true,
         }
+    }
+
+    /// Never settle during preparation, even when the marker disappears
+    /// during the copy. The first round after admission finishes the move.
+    pub async fn stage(home: &Path) -> Result<Self, sqlite::Error> {
+        let home = home.to_owned();
+        tokio::task::spawn_blocking(move || from_files::take_in(&home, kuvo_store::now_ms()).map(Self::Tried))
+            .await.map_err(std::io::Error::other)?
     }
 
     /// Taken in as Kuvo starts at `home`, before anything asks for them. An error: this version, on

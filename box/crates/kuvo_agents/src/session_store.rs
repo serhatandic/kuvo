@@ -900,7 +900,7 @@ impl SessionStore {
         .await
     }
 
-    /// Kuvo Code's instructions for the conversation (its worktree, the
+    /// Kuvo's instructions for the conversation (its worktree, the
     /// computer it moved to, its project's folders), as its agent is told
     /// them: each entry in order, a paragraph apart. For a bot's, with its own skills as they are
     /// in its folder now.
@@ -992,13 +992,13 @@ impl SessionStore {
         .map(|_| ())
     }
 
-    /// Kuvo Code's instructions for the conversation (`kuvoInstructions`); none for one not here.
+    /// Kuvo's instructions for the conversation (`kuvoInstructions`); none for one not here.
     pub async fn kuvo_instructions(&self, id: &str) -> io::Result<Option<Map<String, Value>>> {
         let session = id.to_owned();
         self.mutate_existing_with(id, move |folder| instruction_entries(folder, &session)).await
     }
 
-    /// One of Kuvo Code's instructions for the conversation (`kuvoInstructions`), set or taken
+    /// One of Kuvo's instructions for the conversation (`kuvoInstructions`), set or taken
     /// away (`None`). False for one not here.
     pub async fn set_instruction(
         &self,

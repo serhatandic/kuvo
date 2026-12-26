@@ -541,7 +541,7 @@ test("an update that goes back knows each vault command that ran, and so does th
   box.engine.sessions.push(session);
   assert.equal((await ask("POST", vault + "/grants", { item: item.id, who: { everyone: true }, how: "own" }, header)).status, 200);
   await proc.stop();
-  const ran = path.join(box.home, "ran"), mark = path.join(box.home, "run/previous"), kept = path.join(box.home, "run/owned-data/mutations");
+  const ran = path.join(box.home, "ran"), mark = path.join(box.home, "run/test-storage-trial"), kept = path.join(box.home, "run/owned-data/mutations");
   const said = {};
   const run = async (binary, ...operations) => {
     const started = box.start(binary), on = box.connect(await started.ready());

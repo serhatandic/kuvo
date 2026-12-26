@@ -45,7 +45,7 @@ private final class InTheTests {}
         let made = try Self.ran("/usr/bin/security", ["create-keychain", "-p", "trial4", keychainFile.path])
         guard made.status == 0 else { throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "security create-keychain: \(made.errors)"]) }
         keychain = HostKeychain(testFile: keychainFile.path, password: "trial4")
-        appBundle = folder.appending(path: "Kuvo Code.app")
+        appBundle = folder.appending(path: "Kuvo.app")
         do {
             try Self.makeApp(appBundle, helper: try Self.builtHelper())
         } catch {
@@ -88,21 +88,21 @@ private final class InTheTests {}
         throw CocoaError(.fileNoSuchFile)
     }
 
-    /// A Kuvo Code of the test's own (its bundle ID `app`, signed ad hoc), carrying the helper as
+    /// A Kuvo of the test's own (its bundle ID `app`, signed ad hoc), carrying the helper as
     /// the release's own script builds it (on its own, with `kuvo-keys` beside it, in `built`).
     static func makeApp(_ app: URL, helper: URL) throws {
         let contents = app.appending(path: "Contents")
         try FileManager.default.createDirectory(at: contents.appending(path: "MacOS"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: contents.appending(path: "Resources"), withIntermediateDirectories: true)
         let info: [String: Any] = [
-            "CFBundleIdentifier": Self.app, "CFBundleName": "Kuvo Code", "CFBundleExecutable": "Kuvo Code", "CFBundlePackageType": "APPL",
+            "CFBundleIdentifier": Self.app, "CFBundleName": "Kuvo", "CFBundleExecutable": "Kuvo", "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": "0.0.4", "CFBundleVersion": "4", "LSMinimumSystemVersion": "13.0",
             "NSCalendarsFullAccessUsageDescription": "The agent reads your calendar when you've turned it on.",
-            "NSMicrophoneUsageDescription": "Kuvo Code listens while you talk.",
+            "NSMicrophoneUsageDescription": "Kuvo listens while you talk.",
         ]
         try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appending(path: "Info.plist"))
         try Data("icon".utf8).write(to: contents.appending(path: "Resources/AppIcon.icns"))
-        try FileManager.default.copyItem(at: helper, to: contents.appending(path: "MacOS/Kuvo Code"))
+        try FileManager.default.copyItem(at: helper, to: contents.appending(path: "MacOS/Kuvo"))
         let made = app.deletingLastPathComponent().appending(path: "built")
         let built = try ran(repository.appending(path: "scripts/build-helper.sh").path, [made.path], environment: [
             "HELPER_EXECUTABLE": helper.path, "KEYS_EXECUTABLE": try builtHelper("kuvo-keys").path, "IN_APP_EXECUTABLE": try builtHelper("KuvoHelperInApp").path, "APP_ID": Self.app, "VERSION": "0.0.4", "BUILD": "4",
@@ -438,7 +438,7 @@ private final class InTheTests {}
         // Each made trusting the app, as the app reads them.
         let lists = try Self.ran("/usr/bin/security", ["dump-keychain", "-a", keychainFile.path]).output
         #expect(lists.contains(appBundle.path))
-        // Only Kuvo Code itself is trusted with them.
+        // Only Kuvo itself is trusted with them.
         let refused = try helper(["keys", "back", "--app", helperInApp.path])
         #expect(refused.status != 0)
     }
@@ -540,7 +540,7 @@ private final class InTheTests {}
         #expect(text(home.appending(path: "keep.parent")).trimmingCharacters(in: .whitespacesAndNewlines) == "\(helper.process.processIdentifier)")
         #expect(getsid(keeper) == keeper)
         // Given HOME as a shell writes it, no slash at its end: its engine runs as
-        // ".../.kuvo-code/engine/...", the path an update run from Kuvo Code stops.
+        // ".../.kuvo-code/engine/...", the path an update run from Kuvo stops.
         #expect(text(home.appending(path: "keep.home")).trimmingCharacters(in: .newlines) == home.standardizedFileURL.path(percentEncoded: false).replacing(/\/$/, with: ""))
         // Its server, given its password and the vault's secrets on stdin (a box that never had a
         // vault key gets one made).
@@ -560,7 +560,7 @@ private final class InTheTests {}
         let hello = try await post(host, "/hello", ["nonce": nonce, "vault": true], authorized: false)
         #expect(hello.json["proof"] as? String == HostProof.proof(of: nonce, at: "127.0.0.1:\(port)", password: host["password"] as? String ?? ""))
         #expect(hello.json["vaultProof"] as? String == HostProof.proof(of: nonce, at: "127.0.0.1:\(port)", password: vaultSecret, tag: "kuvo-host-vault"))
-        // Nothing without its password, and only Kuvo Code's own keys.
+        // Nothing without its password, and only Kuvo's own keys.
         #expect(try await post(host, "/keys/names", [:], authorized: false).status == 401)
         #expect(try await post(host, "/keys/get", ["name": "HOME"]).status == 400)
         // A key saved, read, listed and taken away, in its own items.
@@ -694,8 +694,12 @@ private final class InTheTests {}
         defer { helper.stop(); cleanUp() }
         try await helper.start()
         let host = json(helper.file)
-        let first = try await post(host, "/link/identity", [:])
         let service = "\(Self.helperID).phone-link"
+        #expect(try await post(host, "/link/inspect", [:], authorized: false).status == 401)
+        #expect(try await post(host, "/link/inspect", [:]).status == 503)
+        #expect(keychain.read(service, "key") == .missing)
+        let first = try await post(host, "/link/identity", [:])
+        #expect(linkKeys(try await post(host, "/link/inspect", [:]).json) == linkKeys(first.json))
         let firstKey = try #require(keychain.read(service, "key").data)
         let original = try #require(LinkIdentityRotation.publicKey(of: firstKey))
         let link = run.appending(path: "link.json")
@@ -714,6 +718,9 @@ private final class InTheTests {}
         try write(link, #"{"formatVersion":1,"keyNow":"\#(renewed)","departedKey":"\#(original)"}"#)
         try await helper.start()
         let restarted = json(helper.file)
+        #expect(linkKeys(try await post(restarted, "/link/inspect", [:]).json) == linkKeys(candidate.json))
+        #expect(keychain.read(service, "key").data == firstKey)
+        #expect(keychain.read(service, "pending").data == bytes)
         #expect(linkKeys(try await post(restarted, "/link/identity", [:]).json) == linkKeys(candidate.json))
         #expect(keychain.read(service, "pending") == .missing)
         #expect(try await post(restarted, "/link/rotate", stage).status == 409)
@@ -1280,7 +1287,7 @@ private final class InTheTests {}
 
     // MARK: kuvo-keys, the hand-over
 
-    /// `kuvo-keys`, as the release's script built and signed it (as the test's Kuvo Code).
+    /// `kuvo-keys`, as the release's script built and signed it (as the test's Kuvo).
     private var keysTool: URL { folder.appending(path: "built/kuvo-keys") }
 
     /// One run of it, for the test's app, in the test's keychain.
@@ -1309,7 +1316,7 @@ private final class InTheTests {}
         addOriginals(madeBy: keysTool)
         let released = try moving()
         let signature = try Self.ran("/usr/bin/codesign", ["-d", "--verbose=2", keysTool.path])
-        #expect(signature.errors.contains("Identifier=\(Self.app)\n"), "signed as Kuvo Code itself, which is what its items go by")
+        #expect(signature.errors.contains("Identifier=\(Self.app)\n"), "signed as Kuvo itself, which is what its items go by")
         #expect(signature.errors.contains("runtime"))
         let copied = try keys(["copy", "--helper", released.path])
         #expect(copied.status == 0, "\(copied.status) \(copied.output) \(copied.errors)")
@@ -1341,7 +1348,7 @@ private final class InTheTests {}
         // was signed, one in a folder others may write to, and one others may write into. Elsewhere,
         // where something could put another in its place: Kuvo Helper itself outside the box (and a
         // link to it from inside), and in the box where a session's own folders are. And none named.
-        let other = box.appending(path: "updates/install/other/Kuvo Code.app")
+        let other = box.appending(path: "updates/install/other/Kuvo.app")
         let changed = box.appending(path: "updates/install/changed/\(BoxHelperBundle.bundleName)")
         let open = box.appending(path: "updates/install/open/\(BoxHelperBundle.bundleName)")
         for (from, to) in [(appBundle, other), (released, changed), (released, open)] {

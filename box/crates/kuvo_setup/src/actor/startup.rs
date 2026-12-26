@@ -8,22 +8,64 @@ impl SetupRuntime {
         mac: bool,
         relay: Option<String>,
     ) -> Result<PreparedSetup, Error> {
+        Self::opening(home, name, mac, relay).prepare().await
+    }
+
+    pub fn opening(home: &Path, name: String, mac: bool, relay: Option<String>) -> Opening {
         let files = Files::new(home.to_owned());
-        let kind = if mac {
-            ComputerKind::Mac
-        } else {
-            ComputerKind::Machine
-        };
+        let kind = if mac { ComputerKind::Mac } else { ComputerKind::Machine };
+        Opening { files, kind, name, relay, overlay: None }
+    }
+
+    pub fn handle(&self) -> SetupHandle {
+        self.handle.clone()
+    }
+}
+
+pub struct Opening {
+    files: Files,
+    kind: ComputerKind,
+    name: String,
+    relay: Option<String>,
+    overlay: Option<mac_host::Overlay>,
+}
+
+impl Opening {
+    /// Check the saved setup without opening an owner, repairing files or
+    /// contacting another computer. A moved Mac may still need conversion.
+    pub async fn check(&mut self) -> Result<(), Error> {
+        validate_disk(&self.files)?;
+        read_welcome(&self.files)?;
+        if let Some(mut link) = self.files.read::<Link>(LINK)? {
+            if self.kind == ComputerKind::Mac && link.setup.is_some() {
+                self.overlay = mac_host::inspect(&self.files, &self.name, self.relay.clone()).await?;
+                if let Some(overlay) = &self.overlay {
+                    if predecessor::inspect(&link, overlay)?.is_some() {
+                        return Ok(());
+                    }
+                    overlay.apply(&mut link);
+                }
+            }
+            established_identity(&self.files, &link, self.kind, self.overlay.is_some())?;
+        }
+        Ok(())
+    }
+
+    pub async fn prepare(self) -> Result<PreparedSetup, Error> {
+        let Self { files, kind, name, relay, mut overlay } = self;
+        if kind == ComputerKind::Mac {
+            validate_disk(&files)?;
+            if overlay.is_some() {
+                mac_host::migrate_saved_relay(&files)?;
+            } else {
+                // A new Mac may need to create its keys. Wait for admission.
+                overlay = mac_host::read(&files, &name, relay.clone()).await?;
+            }
+        }
         let test_clock = relay
             .as_deref()
             .and_then(|value| reqwest::Url::parse(value).ok())
             .is_some_and(|url| matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "localhost")));
-        let overlay = if mac {
-            validate_disk(&files)?;
-            mac_host::read(&files, &name, relay.clone()).await?
-        } else {
-            None
-        };
         if let Some(overlay) = &overlay {
             predecessor::convert(&files, overlay, test_clock).await?;
         }
@@ -67,12 +109,7 @@ impl SetupRuntime {
             welcomed,
         })
     }
-
-    pub fn handle(&self) -> SetupHandle {
-        self.handle.clone()
-    }
 }
-
 
 /// Recheck both saved lists under their writer locks. During enrollment,
 /// omitted packages can still belong to the computer's previous setup.

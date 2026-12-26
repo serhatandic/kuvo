@@ -124,7 +124,7 @@ impl ResolveWipe {
 }
 
 impl Unlink {
-    pub(crate) const LOCAL_APP_ONLY: &str = "Prepare the wipe from Kuvo Code.";
+    pub(crate) const LOCAL_APP_ONLY: &str = "Prepare the wipe from Kuvo.";
 
     pub(super) fn operation(&self) -> Option<&str> {
         self.operation.as_deref()
