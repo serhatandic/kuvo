@@ -110,19 +110,43 @@ pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {
 /// A transcript reader owns a shared lease for the lifetime of the connection.
 /// A separate lock file stays stable across a move away and back, and is never carried.
 pub struct AgentIndex {
-    connection: Connection,
+    /// (Until it's dropped.)
+    connection: Option<Connection>,
+    path: PathBuf,
     _lease: crate::locks::FileLock,
 }
 impl Deref for AgentIndex {
     type Target = Connection;
     fn deref(&self) -> &Connection {
-        &self.connection
+        self.connection.as_ref().expect("open until it's dropped")
     }
 }
 impl DerefMut for AgentIndex {
     fn deref_mut(&mut self) -> &mut Connection {
-        &mut self.connection
+        self.connection.as_mut().expect("open until it's dropped")
     }
+}
+impl Drop for AgentIndex {
+    /// Where this is the last connection, SQLite folds the log into the database and removes it.
+    /// The conversation is no newer for that: its database keeps the time of what was last written.
+    fn drop(&mut self) {
+        let log = beside(&self.path, "-wal");
+        let written = |path: &Path| std::fs::metadata(path).ok().filter(|file| file.len() > 0)?.modified().ok();
+        let last = written(&log).map(|at| written(&self.path).map_or(at, |kept| kept.max(at)));
+        drop(self.connection.take());
+        if let Some(last) = last
+            && !log.try_exists().unwrap_or(true)
+        {
+            let _ = platform::set_modified(&self.path, last);
+        }
+    }
+}
+
+/// `path` with `end` after its name: a file SQLite has beside a database.
+fn beside(path: &Path, end: &str) -> PathBuf {
+    let mut file = path.as_os_str().to_owned();
+    file.push(end);
+    file.into()
 }
 
 fn transcript_lease(folder: &Path) -> io::Result<PathBuf> {
@@ -154,11 +178,24 @@ pub fn open_agent_index(path: &Path, busy: Duration) -> Result<AgentIndex, Error
         let _ = restrict(path);
     }
     // The connection drops before the lease, including on error paths.
-    let connection = open_index(path, busy)?;
-    Ok(AgentIndex {
-        connection,
-        _lease: lease,
-    })
+    let connection = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, busy)?;
+    let index = AgentIndex { connection: Some(connection), path: path.to_owned(), _lease: lease };
+    // It changes nothing itself. But only a connection that may write can fold and remove the log
+    // as it closes: one opened to read alone left it, and SQLite's shared memory, beside every
+    // conversation that was looked at.
+    index.pragma_update(None, "query_only", true)?;
+    settle_the_disk(&index)?;
+    Ok(index)
+}
+
+/// What's folded into a database is on the disk before its log goes.
+fn settle_the_disk(connection: &Connection) -> rusqlite::Result<()> {
+    connection.pragma_update(None, "synchronous", "FULL")?;
+    if cfg!(target_os = "macos") {
+        connection.pragma_update(None, "fullfsync", true)?;
+        connection.pragma_update(None, "checkpoint_fullfsync", true)?;
+    }
+    Ok(())
 }
 
 /// Its caller has fenced writes. Drain every reader, then hold exclusive access
@@ -248,9 +285,7 @@ impl WalBatch {
 fn restrict(path: &Path) -> io::Result<()> {
     platform::private_from_the_start(path)?;
     for end in ["-wal", "-shm"] {
-        let mut file = path.as_os_str().to_owned();
-        file.push(end);
-        let file = PathBuf::from(file);
+        let file = beside(path, end);
         if file.try_exists()? {
             platform::private_from_the_start(&file)?;
         }
@@ -296,11 +331,7 @@ fn open_for_schema(
         }
         db
     };
-    connection.pragma_update(None, "synchronous", "FULL")?;
-    if cfg!(target_os = "macos") {
-        connection.pragma_update(None, "fullfsync", true)?;
-        connection.pragma_update(None, "checkpoint_fullfsync", true)?;
-    }
+    settle_the_disk(&connection)?;
     let current = steps.len() as u32;
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -361,9 +392,7 @@ pub fn is_damaged(error: &rusqlite::Error) -> bool {
 /// `path` and SQLite's files beside it, its connections closed.
 pub fn remove_derived(path: &Path) -> io::Result<()> {
     for end in ["-wal", "-shm", ""] {
-        let mut file = path.as_os_str().to_owned();
-        file.push(end);
-        match std::fs::remove_file(PathBuf::from(file)) {
+        match std::fs::remove_file(beside(path, end)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
             _ => {}
         }
