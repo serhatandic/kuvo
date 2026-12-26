@@ -41,6 +41,14 @@ fn remote(entry: &Entry) -> bool {
 }
 
 impl Entry {
+    fn runs_program(&self) -> bool {
+        match self.kind.as_str() {
+            "server" => !remote(self),
+            "hook" | "formatter" | "helper" | "inline" | "plugin" | "shell" => true,
+            _ => false,
+        }
+    }
+
     pub fn label(&self) -> String {
         match self.kind.as_str() {
             "server" if remote(self) => "Connect to".into(),
@@ -79,22 +87,38 @@ impl Project {
         if one && remote(&self.entries[0]) {
             return format!("Let {name} connect to this address?");
         }
-        let commands = self
-            .entries
-            .iter()
-            .all(|e| matches!(e.kind.as_str(), "hook" | "formatter" | "helper" | "inline" | "plugin" | "server") && !remote(e));
-        match (commands, one, self.entries.iter().any(|e| e.new)) {
-            (true, true, true) => format!("Let {name} run this new command?"),
-            (true, false, true) => format!("Let {name} run these commands?"),
-            (true, true, _) => format!("Let {name} run this program?"),
-            (true, false, _) => format!("Let {name} run its own programs?"),
-            _ => format!("Let agents use {name}’s settings?"),
+        if !self.entries.iter().any(Entry::runs_program) {
+            return format!("Let agents use {name}’s settings?");
+        }
+        let new_commands = self.entries.iter().any(|e| e.new) && self.entries.iter().all(Entry::runs_program);
+        match (one, new_commands) {
+            (true, true) => format!("Let {name} run this new command?"),
+            (false, true) => format!("Let {name} run these commands?"),
+            (true, false) => format!("Let {name} run this program?"),
+            (false, false) => format!("Let {name} run its own programs?"),
         }
     }
+
+    /// Put both risks before a mixed list, where they are visible even if the list scrolls.
+    pub fn mixed_warning(&self) -> Option<&'static str> {
+        if !self.entries.iter().any(Entry::runs_program) {
+            return None;
+        }
+        if self.entries.iter().any(|e| e.kind == "address") {
+            Some("They can change your files and go online. Requests and sign-in details can go to a different address.")
+        } else if self.entries.iter().any(remote) {
+            Some("They can change your files and go online. Project data can go to the addresses shown.")
+        } else {
+            None
+        }
+    }
+
     pub fn note(&self) -> &'static str {
         let many = self.entries.len() > 1;
         if self.entries.iter().any(|e| e.kind == "unreadable") {
             "Kuvo couldn’t check everything this project can run. Agents can work without it."
+        } else if self.mixed_warning().is_some() {
+            "Agents work without these settings until you allow them."
         } else if self.entries.iter().any(|e| e.kind == "address") {
             "Requests and sign-in details can go to a different address. Agents work without these settings until you allow them."
         } else if self.entries.iter().any(remote) {

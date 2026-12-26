@@ -235,6 +235,9 @@ impl AskCard {
         let mut frame = self.frame(&self.says(), window, cx);
         let Some(now) = &self.project.seen else { return frame };
         let c = cx.theme().colors.clone();
+        if let Some(warning) = now.mixed_warning() {
+            frame = frame.part(warning);
+        }
         let changed = now.entries.iter().any(|e| e.new);
         let mut entries: Vec<_> = now.entries.iter().collect();
         entries.sort_by_key(|e| !e.new);

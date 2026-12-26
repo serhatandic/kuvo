@@ -55,6 +55,49 @@ fn click(cx: &mut VisualTestContext, id: &'static str) {
 }
 
 #[gpui::test]
+fn a_mixed_project_names_both_risks_in_the_conversation_and_in_review(cx: &mut TestAppContext) {
+    use gpui::AppContext as _;
+    use kuvo_box::project_starts::Project;
+
+    cx.update(|cx| Theme::init(Appearance::Light, cx));
+    let client = BoxClient::new(StandIn::new(Replies::Never));
+    let mut setup: Project = serde_json::from_value(project("mixed")).unwrap();
+    setup.entries.truncate(2);
+    setup.entries[0].kind = "address".into();
+    setup.entries[0].what = "https://models.example.org/v1".into();
+    for review in [false, true] {
+        setup.asks = !review;
+        for entry in &mut setup.entries {
+            entry.state = if review { "no" } else { "undecided" }.into();
+        }
+        for kind in ["plugin", "helper", "inline", "hook", "server", "formatter", "shell"] {
+            setup.entries[1].kind = kind.into();
+            let card = cx.new(|cx| AskCard::new(client.clone(), "ses_mixed".into(), None, cx));
+            card.update(cx, |card, cx| {
+                if review {
+                    card.review_sample(setup.clone(), cx);
+                } else {
+                    card.take_project(setup.clone(), cx);
+                }
+                assert!(card.shown().unwrap().shown().title.contains("run"), "{kind}, review={review}");
+            });
+            let note = setup.mixed_warning().unwrap();
+            assert!(note.contains("files") && note.contains("online") && note.contains("sign-in") && note.contains("address"));
+        }
+    }
+    setup.entries[1].kind = "server".into();
+    setup.entries[1].what = "https://issues.example.org/tools".into();
+    assert!(!setup.question().contains("run"));
+    assert!(setup.mixed_warning().is_none());
+    assert!(setup.note().contains("sign-in") && !setup.note().contains("change your files"));
+    setup.entries[0].kind = "plugin".into();
+    setup.entries[0].new = true;
+    assert!(setup.question().contains("run"));
+    let note = setup.mixed_warning().unwrap();
+    assert!(note.contains("files") && note.contains("Project data") && !note.contains("sign-in"));
+}
+
+#[gpui::test]
 fn every_command_goes_in_one_answer_and_a_late_click_never_answers_the_replacement(cx: &mut TestAppContext) {
     let mac = StandIn::new(Replies::Never);
     mac.project_starts(project("first"), None);

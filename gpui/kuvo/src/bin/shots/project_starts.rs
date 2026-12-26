@@ -65,6 +65,9 @@ pub(super) static SCREENS: &[Screen] = &[
     Screen { session: None, height: 950., panel: Some(permissions), ..chat("project-starts-settings-failed", 720.) },
     Screen { session: None, height: 950., panel: Some(permissions), ..chat("project-starts-settings-read-failed", 1120.) },
     Screen { session: None, height: 950., panel: Some(unread_review), ..chat("project-starts-review-unread", 720.) },
+    chat("project-starts-mixed-wide", 1120.),
+    Screen { session: None, height: 950., panel: Some(mixed_review), ..chat("project-starts-review-mixed", 1120.) },
+    Screen { session: None, height: 950., panel: Some(mixed_review), ..chat("project-starts-review-mixed-small", 720.) },
 ];
 
 pub(super) fn fill(st: &StandIn) {
@@ -78,8 +81,7 @@ pub(super) fn fill(st: &StandIn) {
     ]);
 }
 
-pub(super) fn draw(card: &gpui::Entity<kuvo::ask_card::AskCard>, scene: &str, cx: &mut gpui::App) {
-    let scene = scene.strip_suffix("-small").unwrap_or(scene);
+fn sample(scene: &str) -> Project {
     let all = [
         ("server", "preview", "node tools/preview.mjs --port 4173"),
         ("hook", "Stop", "node tools/check-links.mjs"),
@@ -99,7 +101,7 @@ pub(super) fn draw(card: &gpui::Entity<kuvo::ask_card::AskCard>, scene: &str, cx
         "running" => vec![all[3], all[4], all[5]],
         "rule" => vec![("rule", "Read", "Read(./reports/**)")],
         "unavailable" => vec![("unreadable", "Settings", "This file couldn’t be read.")],
-        "mixed" => all[3..].to_vec(),
+        "mixed" | "mixed-wide" => all[3..].to_vec(),
         "long" => vec![(
             "server",
             "preview",
@@ -121,9 +123,14 @@ pub(super) fn draw(card: &gpui::Entity<kuvo::ask_card::AskCard>, scene: &str, cx
             "new":new,"agents":["opencode"],"asks":true,"covers":[],"state":if changed && !new {"yes"} else {"undecided"}})
         })
         .collect();
-    let mut project: Project = serde_json::from_value(json!({"folder":FOLDER,"entries":entries,"asks":true,"held":true,
+    serde_json::from_value(json!({"folder":FOLDER,"entries":entries,"asks":true,"held":true,
         "agents":[{"name":"OpenCode","holds":true}]}))
-    .unwrap();
+    .unwrap()
+}
+
+pub(super) fn draw(card: &gpui::Entity<kuvo::ask_card::AskCard>, scene: &str, cx: &mut gpui::App) {
+    let scene = scene.strip_suffix("-small").unwrap_or(scene);
+    let mut project = sample(scene);
     card.update(cx, |card, cx| {
         card.on_computer(Some(if scene == "away" { "devbox" } else { "This Mac" }.into()), None, cx);
         if scene == "away" {
@@ -184,6 +191,23 @@ pub(super) fn permission_state(w: &mut Workspace, state: &str, cx: &mut Context<
     }
     let page = w.area_view(w.area()).unwrap().read(cx).settings().unwrap().clone();
     page.update(cx, |view, cx| view.project_choice_moment(state, FOLDER, cx));
+}
+
+fn mixed_review(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let page = settings(w, "yours/permissions", window, cx);
+    let mut project = sample("mixed");
+    project.asks = false;
+    for entry in &mut project.entries {
+        entry.state = "no".into();
+    }
+    let digests = project.entries.iter().map(|entry| entry.digest.clone()).collect();
+    let saved = Saved { folder: FOLDER.into(), project: FOLDER.into(), name: None, allowed: false, digests };
+    let mut choices = Choices::default();
+    choices.rows.insert(saved.folder.clone(), saved);
+    page.update(cx, |view, cx| {
+        view.show_project_choices(choices, cx);
+        view.show_project_review(project, cx);
+    });
 }
 
 fn unread_review(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
