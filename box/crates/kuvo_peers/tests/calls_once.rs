@@ -171,3 +171,29 @@ async fn one_from_before_a_damaged_record_is_not_taken_for_new() {
     let kept = messages.read(|db| done::find(db, done::CALL, "cal_beforeTheDamage1")).await.unwrap().unwrap();
     assert_eq!(kept.at, Some(NOW));
 }
+
+/// Its row may be lost in a repair, or be forgotten by a clock that ran ahead (`done::end`).
+#[tokio::test]
+async fn one_whose_record_may_be_lost_is_not_done_again_whatever_the_other_clock_says() {
+    const HOUR: i64 = 3_600_000;
+    for lost in ["damaged", "forgotten"] {
+        let home = tempfile::tempdir().unwrap();
+        let messages = Messages::of(home.path());
+        messages.change(move |db| set_state(db, lost, &(NOW - 10_000).to_string())).await.unwrap();
+        let agent = Agent::default();
+        for (name, made, at, new) in [
+            ("cal_rightClock000001", NOW - 60_000, NOW, false),
+            ("cal_rightClock000002", NOW - 5_000, NOW, true),
+            ("cal_hourFast00000001", NOW + HOUR - 60_000, NOW + HOUR, false),
+            ("cal_hourFast00000002", NOW + HOUR - 5_000, NOW + HOUR, true),
+            // Long on its way, or from a clock that's behind: which can't be told.
+            ("cal_slowLetter000001", NOW - HOUR - 5_000, NOW - HOUR, false),
+        ] {
+            let mut ask = call(name, "bots");
+            (ask["made"], ask["at"]) = (made.into(), at.into());
+            let before = agent.done.load(Relaxed);
+            assert_eq!(!words(&reaches(home.path(), ask, &agent).await.unwrap()).1, new, "{lost} {name}");
+            assert_eq!(agent.done.load(Relaxed) - before, usize::from(new), "{lost} {name}");
+        }
+    }
+}

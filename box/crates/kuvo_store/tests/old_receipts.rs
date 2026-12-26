@@ -149,23 +149,34 @@ fn an_update_that_goes_back_finds_them_and_the_next_one_what_was_answered_meanwh
     }
 }
 
-/// A file that can't be read just then says nothing of its content: its receipt comes along later.
+/// A file that can't be read just then holds up no other, and isn't read over and over. Until it can
+/// be, what it's of counts as done.
 #[test]
-fn a_passing_error_leaves_all_for_the_next_try() {
+fn one_that_cant_be_read_just_then_holds_up_no_other_and_comes_in_once_it_can() {
     let home = tempfile::tempdir().unwrap();
     let home = home.path();
     write(home, "one", &answered("d1"));
+    write(home, "two", &answered("d2"));
     let file = path(home, "one");
     let aside = home.join("aside");
     fs::rename(&file, &aside).unwrap();
     // (Opened, a folder gives an I/O error.)
     fs::create_dir(&file).unwrap();
-    assert!(old_receipts::bring(home).is_err());
+    assert_eq!(old_receipts::bring(home).unwrap(), ["one"]);
+    assert!(matches!(claim(home, "two", "d2"), Claim::Known(Row { answer: Some(_), .. })));
+    assert_eq!(claim(home, "new", "d9"), Claim::New);
+    for kind in [OWNER, VAULT] {
+        assert!(matches!(claim_as(home, kind, "one", "d1"), Claim::Known(Row { answer: None, at: Some(_), .. })), "{kind}");
+    }
+    assert!(old_receipts::bring(home).unwrap().is_empty(), "all are in");
+    let one = ["one".to_owned()];
+    assert_eq!(old_receipts::again(home, &one).unwrap(), one);
     fs::remove_dir(&file).unwrap();
     fs::rename(&aside, &file).unwrap();
-    old_receipts::bring(home).unwrap();
+    assert!(old_receipts::again(home, &one).unwrap().is_empty());
     fs::remove_file(&file).unwrap();
     assert_eq!(claim(home, "one", "d1"), ONE());
+    assert_eq!(claim(home, "one", "another"), Claim::Other);
 }
 
 /// Run by hand, with `--ignored --nocapture`.

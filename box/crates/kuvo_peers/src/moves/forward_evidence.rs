@@ -60,21 +60,28 @@ impl Scope {
     }
 }
 
+/// For who moves something, where one that's cut off stayed behind: it may have been theirs.
+pub(super) const CUT_OFF: &str = "Kuvo couldn’t read some of this computer’s records of what was sent between your computers, so they stayed behind. If something you sent just before the move shows up twice, that’s why.";
+
+#[derive(Debug, Default)]
+pub(super) struct Packed {
+    pub entries: Option<BTreeMap<String, Value>>,
+    /// Some are cut off: whose they were can't be told.
+    pub cut_off: bool,
+}
+
 /// What goes with `sessions`: all of it read again, in one turn with whoever writes here.
-pub(super) fn pack(
-    run: &Path,
-    setup: Option<&str>,
-    sessions: &[String],
-) -> io::Result<Option<BTreeMap<String, Value>>> {
+pub(super) fn pack(run: &Path, setup: Option<&str>, sessions: &[String]) -> io::Result<Packed> {
     let root = run.join("owned-data");
     let Some(setup) = setup.filter(|_| root.is_dir()) else {
-        return Ok(None);
+        return Ok(Packed::default());
     };
     let _guard = lock(&root)?;
+    let mut cut_off = false;
     let mut entries = BTreeMap::new();
     let (mutations, submissions) = (root.join("mutations"), root.join("submissions"));
     for key in forwarded(run, &mutations)? {
-        let found = understood(&record_path(&mutations, &key), sessions, |fields| Ok((address(&key, &fields)?, fields)))?;
+        let found = understood(&record_path(&mutations, &key), sessions, &mut cut_off, |fields| Ok((address(&key, &fields)?, fields)))?;
         let Some((address, fields)) = found else { continue };
         if address.follows(setup, sessions) {
             entries.insert(key, OWNED.encode(fields));
@@ -83,7 +90,7 @@ pub(super) fn pack(
     // Before the replay fence acquired a typed address, the stable submission
     // identified the same mutation record by its original digest.
     for key in &records(&submissions)? {
-        let Some(fields) = understood(&record_path(&submissions, key), sessions, Ok)? else {
+        let Some(fields) = understood(&record_path(&submissions, key), sessions, &mut cut_off, Ok)? else {
             continue;
         };
         let Some(saved) = fields.get("submission") else {
@@ -136,7 +143,7 @@ pub(super) fn pack(
             entries.insert(shadow, OWNED.encode(record.fields));
         }
     }
-    Ok((!entries.is_empty()).then_some(entries))
+    Ok(Packed { entries: (!entries.is_empty()).then_some(entries), cut_off })
 }
 
 pub(super) fn place(
@@ -303,10 +310,13 @@ fn address(key: &str, fields: &Map<String, Value>) -> io::Result<Scope> {
 }
 
 /// What a file says, as `read` takes it. None: there's no file, or one that can't be understood and
-/// names none of `sessions`, so it's nothing to keep them here for.
-fn understood<T>(path: &Path, sessions: &[String], read: impl FnOnce(Map<String, Value>) -> io::Result<T>) -> io::Result<Option<T>> {
+/// names none of `sessions`, so it's nothing to keep them here for. Where that's as it's `cut_off`,
+/// it could have named one.
+fn understood<T>(path: &Path, sessions: &[String], cut_off: &mut bool, read: impl FnOnce(Map<String, Value>) -> io::Result<T>) -> io::Result<Option<T>> {
     let Some(bytes) = files::read(path)? else { return Ok(None) };
-    let said = serde_json::from_slice(&bytes)
+    let value = serde_json::from_slice(&bytes);
+    let whole = value.is_ok();
+    let said = value
         .map_err(io::Error::other)
         .and_then(|value| OWNED.decode(value).map_err(io::Error::other))
         .and_then(|object| read(object.fields));
@@ -315,6 +325,7 @@ fn understood<T>(path: &Path, sessions: &[String], read: impl FnOnce(Map<String,
         if sessions.iter().any(|id| text.contains(id.as_str())) {
             return Err(error);
         }
+        *cut_off |= !whole;
         eprintln!("A forwarded decision can't be read, and names no session that moves ({}): {error}", path.display());
         Ok(None)
     })
@@ -415,7 +426,7 @@ mod tests {
     }
 
     fn found(run: &Path) -> usize {
-        pack(run, Some(SETUP), &["ses_1".into()]).unwrap().map_or(0, |found| found.len())
+        pack(run, Some(SETUP), &["ses_1".into()]).unwrap().entries.map_or(0, |found| found.len())
     }
 
     #[test]
@@ -452,11 +463,13 @@ mod tests {
             }
         }
         assert_eq!(found(run), 1);
+        assert!(pack(run, Some(SETUP), &["ses_1".into()]).unwrap().cut_off);
         for folder in ["mutations", "submissions"] {
             let path = record_path(&root.join(folder), &digest(&["broken", "own"]));
             std::fs::write(&path, "{\"session\": \"ses_1\", \"digest").unwrap();
             assert!(pack(run, Some(SETUP), &["ses_1".into()]).is_err(), "{folder}");
-            assert!(pack(run, Some(SETUP), &["ses_2".into()]).unwrap().is_none(), "{folder}");
+            let other = pack(run, Some(SETUP), &["ses_2".into()]).unwrap();
+            assert!(other.entries.is_none() && other.cut_off, "{folder}");
             std::fs::remove_file(path).unwrap();
         }
     }

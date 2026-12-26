@@ -1356,8 +1356,8 @@ impl Driver {
                         &stage,
                         MAX_BUNDLE_BYTES,
                     )?;
-                    manifest.forward_evidence =
-                        forward_evidence::pack(&run, setup.as_deref(), &owners)?;
+                    let evidence = forward_evidence::pack(&run, setup.as_deref(), &owners)?;
+                    manifest.forward_evidence = evidence.entries;
                     if manifest.forward_evidence.is_some() && let Some(why) = evidence_refused {
                         return Err(io::Error::other(why));
                     }
@@ -1372,17 +1372,18 @@ impl Driver {
                                 } else {io::Error::other(archive::Error::Archive(error))}
                             }
                             other => io::Error::other(other),
-                        })
+                        })?;
+                    Ok::<_, io::Error>(evidence.cut_off)
                 })();
                 let cleaned = files::remove_tree_synced(&stage);
-                packed?;
+                let cut_off = packed?;
                 cleaned?;
                 let (size, hash) = BundleSize::measure(&path)?;
-                Ok::<_, io::Error>((manifest, path, size, hash))
+                Ok::<_, io::Error>((manifest, path, size, hash, cut_off))
             })()
         })
         .await?;
-        let (manifest, path, size, hash) = packed.map_err(|error| {
+        let (manifest, path, size, hash, cut_off) = packed.map_err(|error| {
             if error.kind() == io::ErrorKind::FileTooLarge {
                 io::Error::new(error.kind(), too_large(row.display_name()))
             } else {
@@ -1413,6 +1414,11 @@ impl Driver {
             row.extra.insert("typedAttachmentPaths".into(), true.into());
         } else {
             row.extra.shift_remove("typedAttachmentPaths");
+        }
+        // (Packed again, it's said once.)
+        if cut_off && !row.note.as_deref().is_some_and(|note| note.contains(forward_evidence::CUT_OFF)) {
+            let words = row.note.take().filter(|note| !note.is_empty()).into_iter().chain([forward_evidence::CUT_OFF.to_owned()]);
+            row.note = Some(words.collect::<Vec<_>>().join(" "));
         }
         row.sent = Some(0);
         row.stage = Stage::Copying;
@@ -1495,7 +1501,7 @@ impl Driver {
             .map_err(io::Error::other)?
             .setup;
         let (run, sessions) = (self.reader.run.clone(), row.sessions.clone());
-        let evidence = tokio::task::spawn_blocking(move || forward_evidence::pack(&run, setup.as_deref(), &sessions)).await??;
+        let evidence = tokio::task::spawn_blocking(move || forward_evidence::pack(&run, setup.as_deref(), &sessions)).await??.entries;
         if changed_conversation
             || without_clocks(&queues)? != without_clocks(&before)?
             || session_notes::pack(self.run_dir(), &row.sessions)? != sending.manifest.session_notes

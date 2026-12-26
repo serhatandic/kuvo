@@ -130,6 +130,49 @@ fn a_record_that_cant_be_read_isnt_done_again_and_holds_up_no_other() {
     assert_eq!(row(home, TOOL, "answered").unwrap().at, Some(5));
 }
 
+/// One that can't be read just then counts as done or begun until it can be. Then it says what it did.
+#[test]
+fn a_record_that_cant_be_read_just_then_comes_in_once_it_can() {
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path();
+    earlier(home);
+    let all = |home: &Path| [(TOOL, "answered"), (TOOL, "cut"), (TOOL, "typed"), (CALL, "cal_waits"), (CALL, "cal_made"), (ANSWERED, "cal_mine")]
+        .map(|(kind, id)| row(home, kind, id));
+    let whole = tempfile::tempdir().unwrap();
+    earlier(whole.path());
+    old_files::bring(whole.path()).unwrap();
+
+    let files = ["run/tool-calls/answered.receipt.json", "run/tool-calls/cut.json", "run/work/call-results/cal_waits.json", "run/calls/cal_made.json", "run/work/call-answers/cal_mine.json"];
+    let aside = |file: &str| home.join(file.replace('/', "-"));
+    for file in files {
+        fs::rename(home.join(file), aside(file)).unwrap();
+        // (Opened, a folder gives an I/O error.)
+        fs::create_dir(home.join(file)).unwrap();
+    }
+    let left = old_files::bring(home).unwrap();
+    assert_eq!(left, ["answered", "cal_made", "cal_mine", "cal_waits", "cut"]);
+    for id in ["answered", "cut"] {
+        let row = row(home, TOOL, id).unwrap();
+        assert!(row.at.is_some() && row.answer.is_none() && row.progress.is_none(), "{id}: {row:?}");
+    }
+    for id in ["cal_waits", "cal_made"] {
+        assert_eq!(row(home, CALL, id).unwrap().progress, Some(json!({ "begun": true })), "{id}");
+    }
+    assert!(row(home, TOOL, "typed").unwrap().answer.is_some());
+    assert_eq!(old_files::again(home, &left).unwrap(), left);
+    for file in files {
+        fs::remove_dir(home.join(file)).unwrap();
+        fs::rename(aside(file), home.join(file)).unwrap();
+    }
+    assert!(old_files::again(home, &left).unwrap().is_empty());
+    let known = all(home);
+    for (row, of) in known.iter().zip(all(whole.path())) {
+        // (What's typed has no time of its own.)
+        assert_eq!(row.as_ref().map(|row| (&row.digest, &row.progress, &row.answer, row.at.is_some())),
+            of.as_ref().map(|row| (&row.digest, &row.progress, &row.answer, row.at.is_some())));
+    }
+}
+
 #[test]
 fn an_update_that_goes_back_leaves_what_was_done_meanwhile_and_takes_it_up_again() {
     let home = tempfile::tempdir().unwrap();
