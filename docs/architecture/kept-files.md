@@ -8,6 +8,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | --- | --- | --- | --- |
 | `folder-version.json` | whole | 4 KB | Kuvo's folder: there's one |
 | `active-release` | whole | 16 KB | Kuvo's folder: there's one |
+| `box.json` | whole | 256 KB | Kuvo's folder: there's one |
 | `updater/{state,runs}.json` | whole | 16 KB | Kuvo's folder: there's one |
 | `updater/` | by others | — | A newer updater has proved itself |
 | `machine-id` | whole | 1 KB | Kuvo's folder: there's one |
@@ -155,6 +156,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `updates/` | by others | — | The next version |
 | `updates/start-fresh` | whole | 4 KB | The fresh home is whole |
 | `updates/rehome/never-up` | whole | 1 KB | The Kuvo the move made has come up |
+| `updates/rehome/tried` | whole | 1 KB | A move is done, or this Mac starts fresh |
 | `updates/put-back.json` | whole | 4 MB | All of it is back, the earlier app's folder is gone, or 30 days |
 | `run/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `run/.*/*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |

@@ -38,6 +38,7 @@ pub const KEPT: &[Kept] = &[
     // The folder itself.
     whole("folder-version.json", 4, ONE),
     whole("active-release", 16, ONE),
+    whole("box.json", 256, ONE),
     whole("updater/{state,runs}.json", 16, ONE),
     theirs("updater/", "A newer updater has proved itself"),
     whole("machine-id", 1, ONE),

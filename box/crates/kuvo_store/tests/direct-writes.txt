@@ -33,7 +33,7 @@ kuvo_engine/src/attachment_retention.rs 1
 kuvo_engine/src/models/kept.rs 2
 kuvo_engine/src/models/picker_catalog.rs 1
 kuvo_engine/src/session_list/engine_facts.rs 1
-kuvo_installed_app/src/coming_back.rs 5
+kuvo_installed_app/src/coming_back.rs 6
 kuvo_installed_app/src/lib.rs 2
 kuvo_installed_app/src/linux/install.rs 7
 kuvo_installed_app/src/linux/lock.rs 1
@@ -49,6 +49,7 @@ kuvo_keeper/src/bin/kuvo-app-stand-in.rs 1
 kuvo_keeper/src/lease.rs 5
 kuvo_keeper/src/own.rs 2
 kuvo_keeper/src/rescue.rs 3
+kuvo_keeper/src/shell_kept.rs 2
 kuvo_keeper/src/staging.rs 3
 kuvo_keeper/src/staging/repair.rs 1
 kuvo_keeper/src/starter.rs 1
