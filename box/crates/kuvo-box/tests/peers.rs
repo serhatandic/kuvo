@@ -2948,6 +2948,28 @@ async fn a_local_app_pairs_once_and_removal_survives_a_resident_restart() {
             "t":"req","id":2,"m":"GET","p":"kuvo/phones","h":{"X-Kuvo-Route-Version":"2","x-kuvo-route-version":"1"},
         }), None).await;
         assert_eq!(status, 400);
+        // What isn't taken is answered, or the app would wait for it as long as this computer is on.
+        let (status, unread) = wire_request(&mut desktop, session, json!({
+            "t":"req","id":10,"m":"GET","p":"kuvo/phones","h":{"x-kuvo-route-version":"1","not a name":"1"},"end":true,
+        }), None).await;
+        assert_eq!((status, unread["message"].is_string()), (400, true));
+        let (status, _) = wire_request(&mut desktop, session, json!({"t":"req","id":9,"p":["kuvo/phones"],"end":true}), None).await;
+        assert_eq!(status, 400);
+        desktop.sender.send(session, session::Message {
+            head: json!({"t":"req","id":8,"m":"POST","p":"kuvo/phones/remove","h":{"x-kuvo-route-version":"1"},"end":false}), body: vec![],
+        }).await.unwrap();
+        let (status, _) = wire_request(&mut desktop, session, json!({"t":"data","id":8,"end":"yes"}), None).await;
+        assert_eq!(status, 400);
+        let piece = vec![b'x'; 60_000];
+        for (id, pieces, expected) in [(11, 16 * 1024 * 1024 / piece.len(), 400), (12, 20 * 1024 * 1024 / piece.len(), 413)] {
+            let send = |head: Value| desktop.sender.send(session, session::Message { head, body: piece.clone() });
+            send(json!({"t":"req","id":id,"m":"POST","p":"kuvo/phones/remove","h":{"x-kuvo-route-version":"1"},"end":false})).await.unwrap();
+            for _ in 2..pieces {
+                send(json!({"t":"data","id":id,"end":false})).await.unwrap();
+            }
+            let (status, answer) = wire_request(&mut desktop, session, json!({"t":"data","id":id,"end":true}), None).await;
+            assert_eq!((status, answer["message"].is_string()), (expected, true), "{answer}");
+        }
         let removed = wire_request(&mut desktop, session, json!({
             "t":"req","id":3,"m":"POST","p":"kuvo/phones/remove","h":{"x-kuvo-route-version":"1"},
         }), remove(&key)).await;

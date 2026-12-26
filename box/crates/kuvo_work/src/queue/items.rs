@@ -636,6 +636,7 @@ impl Writer {
             && self.forward.admits(*key)
             && let Some(act) = queue.get("act").and_then(Act::parse)
         {
+            let changes = !matches!(act.method, super::acts::records::Method::Get);
             if act.area.as_deref() == Some(MAIN_AREA) {
                 // (Made off the exchange: the main's answer waits for another computer to hold the
                 // change, which this loop takes in. A resend while it's being made is left
@@ -651,11 +652,7 @@ impl Writer {
                         eprintln!("Work Queue write from another computer: {error}");
                         super::acts::records::Reply { status: 503, value: json!({"message":"The main computer couldn't save that. Try again in a moment."}) }
                     });
-                    if let Some(mails) = kuvo_peers::work_queue_mails(json!({"acted":{"id":id,"status":answer.status,"value":answer.value}}), now) {
-                        for mail in mails {
-                            let _ = relay.sender.mail(peer.clone(), mail).await;
-                        }
-                    }
+                    writer.answer(&relay, peer, &id, changes, answer, now).await;
                     writer.main_acts.lock().unwrap_or_else(|error| error.into_inner()).remove(&running);
                 });
                 return Ok(());
@@ -671,20 +668,14 @@ impl Writer {
                     }
                 }
             };
-            if let Some(mails) = kuvo_peers::work_queue_mails(
-                json!({"acted":{"id":id,"status":answer.status,"value":answer.value}}),
-                now,
-            ) {
-                for mail in mails {
-                    let _ = relay.sender.mail(peer.clone(), mail).await;
-                }
-            }
+            self.answer(relay, peer.clone(), &id, changes, answer, now).await;
         }
         if let Some(given) = queue.get("scopedAct")
             && self.forward.admits(*key)
             && let Some(given) = super::acts::scoped::Given::read(given)
         {
             let id = given.act.id.clone();
+            let changes = !matches!(given.act.method, super::acts::records::Method::Get);
             let answer = match self.respond_to_scoped(&by, given, now).await {
                 Ok(answer) => answer,
                 Err(error) => {
@@ -696,15 +687,8 @@ impl Writer {
                 }
             };
             // (One that isn't admitted here yet is left unanswered, and the member asks again.)
-            if let Some(answer) = answer
-                && let Some(mails) = kuvo_peers::work_queue_mails(
-                    json!({"acted":{"id":id,"status":answer.status,"value":answer.value}}),
-                    now,
-                )
-            {
-                for mail in mails {
-                    let _ = relay.sender.mail(peer.clone(), mail).await;
-                }
+            if let Some(answer) = answer {
+                self.answer(relay, peer.clone(), &id, changes, answer, now).await;
             }
         }
         // COMPAT(2027-03-11): (A computer still on an older version tells its own items: kept to show them until it
@@ -723,6 +707,15 @@ impl Writer {
             }
         }
         Ok(())
+    }
+
+    /// Answers another computer's operation `id`.
+    async fn answer(&self, relay: &RelayHandle, to: kuvo_wire::keys::Host, id: &str, changes: bool, answer: super::acts::records::Reply, now: i64) {
+        let view = self.peers.view();
+        let answered = kuvo_peers::Answered { status: answer.status, value: answer.value, changes, here: &view.roster.name };
+        for mail in kuvo_peers::answer_mails(answered, now, |status, value| json!({"acted":{"id":id,"status":status,"value":value}})) {
+            let _ = relay.sender.mail(to.clone(), mail).await;
+        }
     }
 
     /// Sends the writes waiting for the main, off the exchange (each waits for the main's answer).

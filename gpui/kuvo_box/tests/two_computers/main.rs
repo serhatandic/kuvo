@@ -1857,6 +1857,28 @@ fn a_message_sent_to_b_with_a_picture_and_a_file_says_where_each_opens_from_a() 
     assert_eq!(b.file_for_open(&shown.uri).expect("opened from A").0, bundle);
 }
 
+/// More than another computer takes at once is refused on A, before any of it goes. (B once dropped
+/// it without a word, and the app waited for its answer as long as B was on.)
+#[test]
+fn a_work_item_with_files_too_large_for_b_says_so_at_once_and_smaller_ones_arrive() {
+    use kuvo_box::work_queue::NewItem;
+    let two = TwoComputers::start();
+    let b = two.b_from_a();
+    let item = |megabytes: usize| NewItem {
+        title: format!("With {megabytes} MB"),
+        files: vec![kuvo_box::parts::File { uri: format!("data:application/zip;base64,{}", "UEsD".repeat(megabytes * 1024 * 1024 / 3)), name: Some("project.zip".into()) }],
+        ..NewItem::default()
+    };
+    let before = two.relayed();
+    let started = std::time::Instant::now();
+    let refused = b.add_work_item(&item(20)).expect_err("too much for one request");
+    assert_eq!(refused.status(), Some(413), "{refused}");
+    assert!(started.elapsed() < Duration::from_secs(5), "said at once, after {:?}", started.elapsed());
+    assert!(two.relayed() - before < 1024 * 1024, "none of it was sent");
+    let made = b.add_work_item(&item(3)).expect("a smaller one goes on the same connection");
+    until("the item on the main", Duration::from_secs(60), || two.app().work_queue_view().ok()?.items.into_iter().find(|each| each.id == made.id));
+}
+
 // The side panel uses these same routes for text and pictures, even when the panel is on A.
 #[test]
 fn files_on_b_are_read_from_a_again_after_they_change() {
