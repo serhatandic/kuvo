@@ -291,7 +291,6 @@ async fn create_as(
     // New conversations never start in the postponed mode.
     let wanted = if wanted == Approval::Auto { Approval::AskFirst } else { wanted };
     let applied = match wanted {
-        Approval::Auto => Approval::AskFirst,
         Approval::FullAccess if !allows_full => Approval::AskFirst,
         wanted => wanted,
     };
@@ -437,7 +436,7 @@ async fn create_as(
                 return Err(Refusal::new(
                     StatusCode::FORBIDDEN,
                     format!(
-                        "An agent in Auto can't start a session in {} on {name}. Ask the user to start it there.",
+                        "Only an agent in Full Access can start a session in {} on {name}. Ask the user to start it there.",
                         path.display()
                     ),
                 ));
@@ -522,35 +521,18 @@ async fn create_as(
             return Err(bad("Choose a model by its provider and id."));
         }
     }
-    let agents = match model
-        .as_ref()
-        .and_then(|model| model["providerID"].as_str())
-        .and_then(|provider| provider.split('@').next())
-    {
-        Some("claude-code" | "codex-cli" | "cursor" | "grok-cli" | "antigravity") => {
-            Some(engine.agent_sessions.get().cloned().ok_or_else(|| {
-                Refusal::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "The coding agents aren't running on this computer.",
-                )
-            })?)
-        }
-        // OpenCode's own providers: the OpenCode agent's.
-        Some(_) if engine.agent_sessions.get().is_some() => engine.agent_sessions.get().cloned(),
-        Some(_) => {
-            return Err(Refusal::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "The coding agents aren't running on this computer.",
-            ));
-        }
-        None => {
-            return Err(Refusal::new(
-                StatusCode::CONFLICT,
-                "Choose a model to start a session.",
-            ));
-        }
-    };
-    let agents = agents.expect("the coding agents, checked");
+    if model.as_ref().and_then(|model| model["providerID"].as_str()).is_none() {
+        return Err(Refusal::new(
+            StatusCode::CONFLICT,
+            "Choose a model to start a session.",
+        ));
+    }
+    let agents = engine.agent_sessions.get().cloned().ok_or_else(|| {
+        Refusal::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The coding agents aren't running on this computer.",
+        )
+    })?;
     // The skills its starter picked for the task, as its agent knows them: each one on this
     // computer, or nothing is started.
     let provider = model
