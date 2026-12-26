@@ -395,7 +395,8 @@ every older one. The inventory is in [stored formats](../docs/architecture/store
   `agents` or `activity` report dated later than the latest recorded date of numbered mail signals
   a rollback. Dates (`at`, milliseconds) on numbered mail count at most a day ahead of receipt.
   For undated numbered mail use the earlier of receipt and the time given by `n`. During rollback
-  that cutoff still applies to dated mail. Undated mail, including `vaultCopies`, is accepted
+  that cutoff still applies to dated mail. If the sender's clock is set back, the receiver can
+  refuse genuine dated mail for up to a day. Undated mail, including `vaultCopies`, is accepted
   and can repeat. The next accepted number ends the exception. Signed pieces of an update
   (`release`) travel unnumbered regardless of rollback because beta 103 requires that exact shape.
 - To a peer with `line.mail-bytes`, an envelope with base64 texts of 512 characters or more may carry
