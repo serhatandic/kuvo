@@ -60,7 +60,7 @@ pub fn last_words(rows: &[Value], end: usize) -> String {
     let end = rows.len() - 1 - end;
     let turn = &rows[start_of(&rows, end).0..=end];
     let told = judged(turn, true).told;
-    if told.is_empty() { joined(last(&words(turn))) } else { told }
+    if told.is_empty() { says_last(turn) } else { told }
 }
 
 /// Whether the person asked for what the turn that ended at `end` in `rows` (newest first) says:
@@ -290,6 +290,21 @@ fn parts_of(message: &[Words], parts: &mut [Vec<(usize, usize)>]) {
 
 fn messages<'a, 'b>(words: &'b [Words<'a>]) -> impl Iterator<Item = &'b [Words<'a>]> {
     words.chunk_by(|one, next| one.message == next.message)
+}
+
+/// What a turn's rows (oldest first), or those of it since the person wrote, say last.
+pub fn says_last(rows: &[&Value]) -> String {
+    joined(last(&words(rows)))
+}
+
+/// What the turn `rows` (oldest first) tells the person last before they wrote in it, if they did.
+/// `bot`: only what it marked for them, or asks. Never what it said in a group chat.
+pub fn told_unasked(rows: &[&Value], bot: bool) -> String {
+    let groups = rows.iter().find(|row| came(row)).is_some_and(|row| groups_turn(row));
+    if groups && !(bot && rows.iter().any(|row| yours(row))) {
+        return String::new();
+    }
+    if bot { judged(rows, true).told } else { says_last(rows) }
 }
 
 fn joined(words: &[Words]) -> String {

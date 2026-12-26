@@ -88,9 +88,15 @@ impl SessionStore {
     /// The user rows of this conversation that `takes` takes, `most` of them, newest first. It reads
     /// back from the newest row only until it has them, and never more than [`READ_BACK`].
     pub async fn last_user_rows(&self, id: &str, most: usize, takes: impl Fn(&Value) -> bool + Send + 'static) -> io::Result<Vec<Value>> {
-        // (An older release's transcript is in no database before its first page is read.)
-        let Some(transcript) = self.folder(id).map(|folder| folder.join(TRANSCRIPT)).filter(|file| file.exists()) else { return Ok(Vec::new()) };
+        if self.edit_pending(id) {
+            return Err(settling());
+        }
+        let Some(transcript) = self.folder(id).map(|folder| folder.join(TRANSCRIPT)) else { return Ok(Vec::new()) };
         tokio::task::spawn_blocking(move || {
+            // (An older release's transcript is in no database before its first page is read.)
+            if !transcript.exists() {
+                return Ok(Vec::new());
+            }
             let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1)).map_err(io::Error::other)?;
             let mut newest_first = db.prepare("SELECT body FROM message ORDER BY position DESC").map_err(io::Error::other)?;
             let mut rows = newest_first.query([]).map_err(io::Error::other)?;

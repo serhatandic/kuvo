@@ -14,7 +14,7 @@ use crate::{
     session_store::{MessageOrder, SessionHeader, SessionStore},
 };
 use kuvo_protocol::settings_pages;
-use kuvo_store::{message_origin::goes_on, settings_store};
+use kuvo_store::{bot_turns, message_origin::goes_on, settings_store};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -484,7 +484,7 @@ impl Inner {
         let last = open.said.iter().rev().find_map(|said| match said {
             Said::Person(text) => Some(text.as_str()),
             Said::Agent(_) => None,
-        });
+        }).or_else(|| earlier.last().map(String::as_str));
         Ok(clean(&text, last))
     }
 
@@ -494,7 +494,8 @@ impl Inner {
         let line = if kuvo_store::bot_note::is_bot(&header) {
             self.plans.job(&header)?
         } else {
-            header["title"].as_str()?.to_owned()
+            // (An older release's name for one that has none yet.)
+            header["title"].as_str().filter(|title| *title != "New session")?.to_owned()
         };
         Some(one_line(&line)).filter(|line| !line.is_empty())
     }
@@ -523,6 +524,7 @@ impl Inner {
             return Ok(Open::Later);
         }
         let header = Value::Object((**header.shared_fields()).clone());
+        let bot = kuvo_store::bot_note::is_bot(&header);
         let (mut reading, mut after) = (Reading::default(), None);
         for _ in 0..PAGES {
             let Some(mut page) = self.store.message_page(session, after.take(), PAGE, MessageOrder::NewestFirst).await? else {
@@ -530,10 +532,10 @@ impl Inner {
             };
             after = page.messages.last().and_then(|row| row["id"].as_str()).map(str::to_owned);
             let whole = !page.more || after.is_none();
-            if kuvo_store::bot_note::is_bot(&header) {
+            if bot {
                 kuvo_store::bot_note::read(&mut page.messages);
             }
-            if reading.take(page.messages, whole, known, |rows, end| self.plans.tells_person(&header, rows, end, whole)) {
+            if reading.take(page.messages, whole, known, bot, |rows, end| self.plans.tells_person(&header, rows, end, whole)) {
                 break;
             }
         }
@@ -553,9 +555,9 @@ struct Reading {
 
 impl Reading {
     /// Takes the next page, and answers whether that's all it needs. `whole`: it's the last there is.
-    fn take(&mut self, page: Vec<Value>, whole: bool, known: &[String], tells: impl Fn(&[Value], usize) -> bool) -> bool {
+    fn take(&mut self, page: Vec<Value>, whole: bool, known: &[String], bot: bool, tells: impl Fn(&[Value], usize) -> bool) -> bool {
         self.rows.extend(page);
-        let (last, all) = match last_said(&self.rows, whole, |end| tells(&self.rows, end)) {
+        let (last, all) = match last_said(&self.rows, whole, bot, |end| tells(&self.rows, end)) {
             Read::Further => return whole,
             Read::Nothing => {
                 self.found = None;
@@ -600,26 +602,37 @@ enum Read {
 }
 
 /// Reads `rows` (newest first) back to what was said to the person last. `tells`: whether the turn
-/// that ended there says something to them.
-fn last_said(rows: &[Value], whole: bool, tells: impl Fn(usize) -> bool) -> Read {
+/// that ended there says something to them. `bot`: it's a bot's own conversation, where a turn they
+/// didn't begin tells them only what it marked for them, or asks.
+fn last_said(rows: &[Value], whole: bool, bot: bool, tells: impl Fn(usize) -> bool) -> Read {
     let (mut said, mut typed) = (Vec::new(), Vec::new());
     let mut turn: Option<String> = None;
     let mut told: Option<String> = None;
-    // This turn's last words are here: the steps before them aren't its answer.
-    let mut spoke = false;
+    // This turn's rows since the person wrote in it, or all of them. (With their message that ends
+    // them: what came before it is judged by it.)
+    let mut since: Vec<&Value> = Vec::new();
     let mut went_on = false;
+    let answer = |since: &mut Vec<&Value>, asked: bool, told: &Option<String>, turn: &mut Option<String>, said: &mut Vec<Said>| {
+        let rows: Vec<&Value> = std::mem::take(since).into_iter().rev().collect();
+        let Some(told) = told else { return };
+        let words = if asked { bot_turns::says_last(&rows) } else { bot_turns::told_unasked(&rows, bot) };
+        if !words.trim().is_empty() {
+            said.push(Said::Agent(words.trim().to_owned()));
+            turn.get_or_insert_with(|| told.clone());
+        }
+    };
     for (at, row) in rows.iter().enumerate() {
         match row["type"].as_str() {
             // (A usage limit stopped it there, and it went on: it's one turn.)
-            Some("idle") if std::mem::take(&mut went_on) && row["outcome"] == "failed" => {}
+            Some("idle") if std::mem::take(&mut went_on) && row["outcome"] == "failed" => since.push(row),
             Some("idle") => {
-                spoke = false;
+                answer(&mut since, false, &told, &mut turn, &mut said);
                 let begins = rows[at + 1..].iter().position(|row| row["type"] == "idle").map(|end| at + 1 + end);
-                if begins.is_none() && !whole {
+                if said.len() == MESSAGES || begins.is_none() && !whole {
                     break;
                 }
                 let of_turn = &rows[at + 1..begins.unwrap_or(rows.len())];
-                let first = of_turn.iter().rev().find(|row| row["type"] == "user" && row["delivery"] != "queue");
+                let first = of_turn.iter().rev().find(|row| row["type"] == "user" && !bot_turns::waits(row));
                 let counts = turn.is_some() || row["outcome"] == "succeeded";
                 told = first.and_then(|row| row["id"].as_str()).filter(|_| counts && tells(at)).map(str::to_owned);
                 if turn.is_none() && told.is_some()
@@ -627,29 +640,36 @@ fn last_said(rows: &[Value], whole: bool, tells: impl Fn(usize) -> bool) -> Read
                 {
                     return Read::Nothing;
                 }
+                since.push(row);
             }
-            Some("user") if turn.is_none() && persons(row) => return Read::Nothing,
             Some("user") => {
-                if row["delivery"] != "queue" {
+                let queued = bot_turns::waits(row);
+                if persons(row) {
+                    // (What it said before they wrote in the middle of its turn answers what came before.)
+                    if !queued {
+                        answer(&mut since, true, &told, &mut turn, &mut said);
+                    }
+                    if turn.is_none() {
+                        return Read::Nothing;
+                    }
+                }
+                since.push(row);
+                if !queued {
                     went_on = goes_on(row);
                 }
-                if let Some(text) = typed_words(row) {
+                if let Some(text) = typed_words(row).filter(|_| said.len() < MESSAGES) {
                     said.push(Said::Person(text.to_owned()));
                     typed.extend(row["id"].as_str().map(str::to_owned));
                 }
             }
-            Some("assistant") if told.is_some() && !spoke => {
-                if let Some(words) = words(row) {
-                    said.push(Said::Agent(words));
-                    spoke = true;
-                    turn = turn.or_else(|| told.clone());
-                }
-            }
-            _ => {}
+            _ => since.push(row),
         }
         if said.len() == MESSAGES {
             break;
         }
+    }
+    if said.len() < MESSAGES {
+        answer(&mut since, false, &told, &mut turn, &mut said);
     }
     let all = whole || said.len() == MESSAGES;
     said.reverse();
@@ -719,17 +739,6 @@ fn groups(text: Option<&str>) -> bool {
 enum Said {
     Person(String),
     Agent(String),
-}
-
-/// What a step of the agent's says, if it has words.
-fn words(row: &Value) -> Option<String> {
-    let words: Vec<&str> = row["content"].as_array().into_iter().flatten()
-        .filter(|part| part["type"] == "text")
-        .filter_map(|part| part["text"].as_str())
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
-        .collect();
-    (!words.is_empty()).then(|| words.join("\n\n"))
 }
 
 /// The lines of `text` that come to `most` characters: from its beginning, and more from its end,
@@ -804,12 +813,13 @@ fn prompt(about: Option<&str>, earlier: &[String], said: &[Said]) -> String {
 }
 
 /// The newest of what was said, and of what the person wrote before it, that come to `most`
-/// characters. Each is whole, except one that's longer than that by itself: a pasted log.
+/// characters. Each is whole, except one that's longer than that by itself, a pasted log: what fits
+/// of it, unless that's next to nothing.
 fn within(most: usize, earlier: &[String], said: &[Said]) -> (Vec<String>, Vec<Said>) {
     let mut left = most;
     let mut fits = |text: &str| -> Option<String> {
         let count = text.chars().count();
-        let kept = if count <= left { text.to_owned() } else if count > most && left > 0 { cut(text, left) } else { String::new() };
+        let kept = if count <= left { text.to_owned() } else if count > most && left >= most / 20 { cut(text, left) } else { String::new() };
         // (Nothing older than one that isn't whole.)
         left = if count <= left { left - count } else { 0 };
         (!kept.is_empty()).then_some(kept)
@@ -913,7 +923,7 @@ mod tests {
     /// What's read of `rows` (oldest first), each with who said it.
     fn read(rows: &[Value]) -> Vec<String> {
         let rows: Vec<Value> = rows.iter().rev().cloned().collect();
-        let Read::Said { last, .. } = last_said(&rows, true, |end| tells(&rows, end)) else { return Vec::new() };
+        let Read::Said { last, .. } = last_said(&rows, true, true, |end| tells(&rows, end)) else { return Vec::new() };
         shown(last)
     }
 
@@ -935,7 +945,7 @@ mod tests {
             ended("succeeded"),
         ];
         let rows: Vec<Value> = rows.into_iter().rev().collect();
-        let Read::Said { last, all: true } = last_said(&rows, true, |_| true) else { panic!("nothing was said") };
+        let Read::Said { last, all: true } = last_said(&rows, true, false, |_| true) else { panic!("nothing was said") };
         assert_eq!(last.said[0], Said::Person("Fix the login".into()));
         let text = prompt(None, &[], &last.said);
         assert!(!text.contains("TOOL OUTPUT") && !text.contains("THINKING") && !text.contains("secret") && !text.contains("Wake-up"));
@@ -963,14 +973,54 @@ mod tests {
             user("Ship it", true), step("Shipping."), user("Wait", true), ended("interrupted"),
             user("Now", true), step("Shipped."), ended("succeeded"),
         ]), ["agent: Both are fixed.", "person: Ship it", "agent: Shipping.", "person: Wait", "person: Now", "agent: Shipped."]);
+        // What it said before that may be the whole answer to what came first.
         assert_eq!(read(&[
-            user("Fix the login", true), step("Looking."), user("And the logout", true), step("Both are fixed."), ended("succeeded"),
-        ]), ["person: Fix the login", "person: And the logout", "agent: Both are fixed."]);
+            user("Fix the login", true), step("Looking."), step("It's fixed."), user("And the logout", true), step("Fixed too."), ended("succeeded"),
+        ]), ["person: Fix the login", "agent: It's fixed.", "person: And the logout", "agent: Fixed too."]);
         // A usage limit stopped it, and it went on.
         let on = json!({"type": "user", "id": "msg_on", "text": "Go on.", "metadata": {"kuvo": {"note": {"from": "Kuvo", "line": ""}, "goesOn": true}}});
         assert_eq!(read(&[
             user("Fix the login", true), step("Looking."), ended("failed"), on, step("Fixed."), ended("succeeded"),
         ]), ["person: Fix the login", "agent: Fixed."]);
+    }
+
+    #[test]
+    fn of_a_bots_own_work_only_what_it_told_them_is_read() {
+        let bots = |rows: Vec<Value>| {
+            let mut rows: Vec<Value> = rows.into_iter().rev().collect();
+            kuvo_store::bot_note::read(&mut rows);
+            rows.reverse();
+            read(&rows)
+        };
+        let letter = || user("[Message from Mira] Built.", false);
+        // A question they answer in the middle of it.
+        assert_eq!(bots(vec![
+            letter(), step("Both are ready. Merge them?"), user("yes", true), step("Merged."), ended("succeeded"),
+        ]), ["agent: Both are ready. Merge them?", "person: yes", "agent: Merged."]);
+        assert_eq!(bots(vec![
+            letter(), step("Mira is done, so I look at it."), step("[for you] The beta is ready. Release it?"), step("Noted for later."), ended("succeeded"),
+        ]), ["agent: The beta is ready. Release it?"]);
+        // They write in the middle of it: what comes after answers them, what came before stays its own.
+        assert_eq!(bots(vec![
+            letter(), step("Mira is done, so I look at it."), user("What are you doing?", true), step("I'm checking the beta."), ended("succeeded"),
+            user("ok", true), step("[note] It works."), ended("succeeded"),
+        ]), ["person: What are you doing?", "agent: I'm checking the beta.", "person: ok", "agent: It works."]);
+    }
+
+    #[test]
+    fn what_was_said_in_a_group_chat_isnt_read() {
+        let group = || json!({"type": "user", "id": "msg_group", "text": "[Group Chat] Reply", "metadata": {"kuvo": {"person": false, "groupChatGrant": {}}}});
+        let middle = [group(), step("I'd merge both."), user("What's this?", true), step("A group chat about the beta."), ended("succeeded")];
+        let failed = [group(), step("I'd wait."), ended("failed"), user("And now?", true), step("All merged."), ended("succeeded")];
+        for bot in [true, false] {
+            let read = |rows: &[Value]| {
+                let rows: Vec<Value> = rows.iter().rev().cloned().collect();
+                let Read::Said { last, .. } = last_said(&rows, true, bot, |_| true) else { panic!("nothing was said") };
+                shown(last)
+            };
+            assert_eq!(read(&middle), ["person: What's this?", "agent: A group chat about the beta."]);
+            assert_eq!(read(&failed), ["person: And now?", "agent: All merged."]);
+        }
     }
 
     #[test]
@@ -993,7 +1043,7 @@ mod tests {
         let count = all.len();
         for page in all.take(PAGES) {
             read += 1;
-            if reading.take(page.to_vec(), read == count, known, tells) {
+            if reading.take(page.to_vec(), read == count, known, true, tells) {
                 break;
             }
         }
@@ -1053,6 +1103,8 @@ mod tests {
         assert!(before.is_empty() && answer == "Reading it." && kept.chars().count() < 4000);
         assert!(kept.starts_with("line 0\nline 1\n") && kept.ends_with("line 4999\nWhy does it fail?"));
         assert!(kept.lines().all(|line| log.lines().any(|whole| whole == line) || line == "[…]"), "whole lines");
+        let (_, kept) = within(4000, &[], &[person(&log), agent(&"x".repeat(3990))]);
+        assert_eq!(kept.len(), 1, "a scrap of it says nothing");
         assert_eq!(cut(&"x".repeat(100), 40).len(), 40 + "\n[…]\n".len());
     }
 }
