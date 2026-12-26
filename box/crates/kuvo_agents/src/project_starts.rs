@@ -115,8 +115,9 @@ const MOST_FILES: usize = 4_000;
 const DEEPEST: usize = 12;
 /// How much of an instructions file is handed over to an agent that's held.
 const LONGEST_INSTRUCTIONS: usize = 40_000;
-/// How much of a command or rule is shown.
-const LONGEST_SHOWN: usize = 4_000;
+/// How much of a command or rule is shown. What's longer says how much of it isn't.
+const LONGEST_SHOWN: usize = 40_000;
+const LONGEST_NAME: usize = 4_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -137,6 +138,8 @@ pub enum Kind {
     Rule,
     /// A skill or command that runs a program when it's used.
     Inline,
+    /// Any other setting that isn't known to start nothing and reach nowhere.
+    Setting,
     /// A file that can't be read, so nobody knows what it starts.
     Unreadable,
 }
@@ -154,6 +157,7 @@ impl Kind {
             Self::Formatter => "formatter",
             Self::Rule => "rule",
             Self::Inline => "inline",
+            Self::Setting => "setting",
             Self::Unreadable => "unreadable",
         }
     }
@@ -199,7 +203,11 @@ pub fn read(home: &Path, folder: &Path, person: Option<&Path>) -> Found {
     let person = person.map(kuvo_store::folders::real);
     let levels = levels(&folder, person.as_deref());
     let top = levels.first().cloned().unwrap_or_else(|| folder.clone());
-    let mut reader = Reader { top: top.clone(), level: top.clone(), folder: folder.clone(), found: Found { project: project(home, &top, person.as_deref()), ..Found::default() } };
+    let mut reader = Reader {
+        top: top.clone(), level: top.clone(), folder: folder.clone(),
+        found: Found { project: project(home, &top, person.as_deref()), ..Found::default() },
+        off: Vec::new(),
+    };
     reader.found.levels = levels.clone();
     for level in levels {
         reader.level = level;
@@ -213,6 +221,7 @@ pub fn read(home: &Path, folder: &Path, person: Option<&Path>) -> Found {
         (reader.top, reader.level) = (main.clone(), main);
         claude::read_main(&mut reader);
     }
+    reader.turned_on_elsewhere();
     let mut seen = HashSet::new();
     reader.found.entries.retain(|entry| seen.insert(entry.digest.clone()));
     reader.found
@@ -269,6 +278,16 @@ struct Reader {
     level: PathBuf,
     folder: PathBuf,
     found: Found,
+    /// Servers a file turns off (`servers`).
+    off: Vec<Off>,
+}
+
+struct Off {
+    agents: &'static [AgentKind],
+    name: String,
+    server: Value,
+    by_type: bool,
+    file: PathBuf,
 }
 
 /// Something found, before what it names is looked at.
@@ -315,13 +334,23 @@ impl Reader {
         self.found.entries.push(Entry {
             agents: item.agents.to_vec(),
             kind: item.kind,
-            name: shown(item.name),
-            what: shown(&item.what),
+            name: shown(item.name, LONGEST_NAME),
+            what: shown(&item.what, LONGEST_SHOWN),
             file,
             covers: names,
             digest: hex::encode(hash.finalize()),
             asks,
         });
+    }
+
+    /// One file can turn on what another turned off, where they're read as one.
+    fn turned_on_elsewhere(&mut self) {
+        for off in std::mem::take(&mut self.off) {
+            let on = self.found.entries.iter().any(|entry| entry.kind == Kind::Server && entry.name == off.name && entry.agents == off.agents);
+            if on {
+                server_added(self, off.agents, &off.name, &off.server, off.by_type, &off.file);
+            }
+        }
     }
 
     fn unreadable(&mut self, agents: &[AgentKind], file: &Path, why: &str) {
@@ -394,7 +423,9 @@ impl Reader {
             }
         }
         let mut named = Vec::new();
-        for word in &words {
+        // (`$(git rev-parse --show-toplevel)/check.sh`: from a folder only the command knows.)
+        let after: Vec<_> = words.iter().filter_map(|word| word.strip_prefix('/')).filter(|word| !word.is_empty()).map(str::to_owned).collect();
+        for word in words.iter().chain(&after) {
             for base in &bases {
                 let Some(path) = self.inside(base, word) else { continue };
                 let paths = if path.is_dir() && path != self.top && path != self.level {
@@ -518,7 +549,7 @@ fn strings<'a>(value: &'a Value, into: &mut Vec<&'a str>) {
 /// What in a command could be a path: all of it, what's in quotes, and each word.
 fn paths_in(text: &str) -> Vec<String> {
     let mut text = text.to_owned();
-    for folder in ["${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR", "${CURSOR_PROJECT_DIR}", "$CURSOR_PROJECT_DIR", "${workspaceFolder}", "${PWD}", "$PWD", "$(pwd)", "file://"] {
+    for folder in ["${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR", "${CURSOR_PROJECT_DIR}", "$CURSOR_PROJECT_DIR", "${CLAUDE_SKILL_DIR}", "$CLAUDE_SKILL_DIR", "${CLAUDE_PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT", "${workspaceFolder}", "${PWD}", "$PWD", "$(pwd)", "file://"] {
         // (Joined with what follows it, also where only the folder is in quotes.)
         for quote in ["\"", "'"] {
             text = text.replace(&format!("{quote}{folder}{quote}"), if folder == "file://" { "" } else { "." });
@@ -536,11 +567,12 @@ fn paths_in(text: &str) -> Vec<String> {
 }
 
 /// `text` as it can be shown: with nothing in it that hides or turns around what's there.
-fn shown(text: &str) -> String {
+fn shown(text: &str, longest: usize) -> String {
+    let text = text.trim();
     let mut shown = String::new();
-    for (at, c) in text.trim().chars().enumerate() {
-        if at == LONGEST_SHOWN {
-            shown.push('…');
+    for (at, c) in text.chars().enumerate() {
+        if at == longest {
+            shown.push_str(&format!("…\n({} more characters aren’t shown.)", text.chars().count() - at));
             break;
         }
         match c {
@@ -554,30 +586,70 @@ fn shown(text: &str) -> String {
     shown
 }
 
+/// A value as it's said on a line.
+fn said(value: &Value) -> String {
+    value.as_str().map_or_else(|| value.to_string(), str::to_owned)
+}
+
 /// A command as it's typed, with what it's started with before it.
 fn command_line(command: &Value, args: &Value, env: &Value) -> String {
-    let word = |value: &Value| value.as_str().map(|text| {
+    let word = |value: &Value| {
+        let text = said(value);
         let plain = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,~$".contains(c));
-        if plain { text.to_owned() } else { format!("'{}'", text.replace('\'', "'\\''")) }
-    });
-    let env = env.as_object().into_iter().flatten().filter_map(|(name, value)| Some(format!("{name}={}", word(value)?)));
+        if plain { text } else { format!("'{}'", text.replace('\'', "'\\''")) }
+    };
+    let env = env.as_object().into_iter().flatten().map(|(name, value)| format!("{name}={}", word(value)));
     let command: Vec<String> = match command {
-        Value::Array(parts) => parts.iter().filter_map(word).collect(),
+        Value::Array(parts) => parts.iter().map(word).collect(),
         // (One with arguments of its own beside it is a program; else it's a line for a shell.)
-        Value::String(program) if args.is_array() => word(&json!(program)).into_iter().collect(),
+        Value::String(_) if args.is_array() => vec![word(command)],
         Value::String(line) => vec![line.clone()],
         _ => Vec::new(),
     };
-    let line: Vec<String> = env.chain(command).chain(args.as_array().into_iter().flatten().filter_map(word)).collect();
+    let line: Vec<String> = env.chain(command).chain(args.as_array().into_iter().flatten().map(word)).collect();
     line.join(" ")
 }
 
-/// What an MCP server is, in whichever agent's way of saying it.
-fn server_line(server: &Value) -> String {
-    match ["url", "serverUrl", "httpUrl"].iter().find_map(|key| server[*key].as_str()) {
-        Some(url) => url.to_owned(),
-        None => command_line(&server["command"], &server["args"], if server["environment"].is_object() { &server["environment"] } else { &server["env"] }),
+/// What `value` is as a whole: `first`, which is what starts or where it leads, and its other fields
+/// but those `known` to be said by it or to say nothing.
+fn whole(first: String, value: &Value, known: &[&str]) -> String {
+    if first.is_empty() {
+        return value.to_string();
     }
+    std::iter::once(first).chain(lines(value, known)).collect::<Vec<_>>().join("\n")
+}
+
+/// A line for each of the fields of `value` that aren't `known`.
+fn lines(value: &Value, known: &[&str]) -> Vec<String> {
+    fields(value).filter(|(name, value)| !known.contains(&name.as_str()) && !value.is_null()).map(|(name, value)| format!("{name}: {}", said(value))).collect()
+}
+
+/// What an MCP server is, in whichever agent's way of saying it. Where it has both a command and an
+/// address the command comes first, as most then start it. `by_type`: the type alone decides.
+fn server_line(server: &Value, by_type: bool) -> String {
+    const ADDRESSES: [&str; 3] = ["url", "serverUrl", "httpUrl"];
+    const IDLE: [&str; 5] = ["timeout", "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec", "description"];
+    let kind = server["type"].as_str().unwrap_or_default();
+    let address = ADDRESSES.into_iter().find(|key| server[*key].is_string());
+    let starts = if by_type { kind == "local" } else { !server["command"].is_null() };
+    let mut known = IDLE.to_vec();
+    known.extend(["enabled", "disabled"].into_iter().filter(|key| server[*key] == (*key == "enabled")));
+    let first = match address {
+        _ if starts => {
+            // (Each agent has its own word for the variables: the other says nothing to it, and is shown.)
+            let env = if server["environment"].is_object() { "environment" } else { "env" };
+            known.extend(["command", "args", env]);
+            known.extend(Some("type").filter(|_| matches!(kind, "local" | "stdio")));
+            command_line(&server["command"], &server["args"], &server[env])
+        }
+        Some(key) if !by_type || kind == "remote" => {
+            known.push(key);
+            known.extend(Some("type").filter(|_| matches!(kind, "remote" | "http" | "sse" | "streamable-http" | "streamable_http")));
+            said(&server[key])
+        }
+        _ => String::new(),
+    };
+    whole(first, server, &known)
 }
 
 /// Each of a settings object's fields.
@@ -585,32 +657,94 @@ fn fields(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
     value.as_object().map(Map::iter).into_iter().flatten()
 }
 
+/// Whether a setting says nothing: it isn't there, is off or empty.
+fn idle(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(false) => true,
+        Value::String(text) => text.trim().is_empty(),
+        Value::Array(list) => list.is_empty(),
+        Value::Object(object) => object.is_empty(),
+        Value::Bool(true) | Value::Number(_) => false,
+    }
+}
+
+/// What of a settings file nobody here knows to start nothing. `known`: the fields that do, or that
+/// are read for what they start.
+fn settings_besides(reader: &mut Reader, agents: &[AgentKind], settings: &Value, known: &[&str], file: &Path) {
+    for (name, value) in fields(settings).filter(|(name, value)| !known.contains(&name.as_str()) && !idle(value)) {
+        setting(reader, agents, name, value, file);
+    }
+}
+
+fn setting(reader: &mut Reader, agents: &[AgentKind], name: &str, value: &Value, file: &Path) {
+    reader.add(Item { agents, kind: Kind::Setting, name, what: said(value), definition: value.clone(), file });
+}
+
+/// The fields of what should be an object by name; any other thing there is a setting nobody knows.
+fn named<'a>(reader: &mut Reader, agents: &[AgentKind], name: &str, value: &'a Value, file: &Path) -> Vec<(&'a String, &'a Value)> {
+    if !value.is_object() && !idle(value) {
+        setting(reader, agents, name, value, file);
+    }
+    fields(value).collect()
+}
+
+/// How an agent reads an MCP server.
+struct Servers {
+    agents: &'static [AgentKind],
+    /// What the servers are under, for one that isn't there as it should be.
+    key: &'static str,
+    /// What turns one off there: only that field, as only that one is looked at. Any other leaves it on.
+    off: Option<(&'static str, bool)>,
+    /// Whether its type alone says what of it counts.
+    by_type: bool,
+}
+
 /// The MCP servers `servers` has by name.
-fn servers(reader: &mut Reader, agents: &[AgentKind], servers: &Value, file: &Path) {
-    for (name, server) in fields(servers) {
-        // (One that's turned off starts nothing.)
-        if server["enabled"] == false || server["disabled"] == true {
+fn servers(reader: &mut Reader, how: &Servers, servers: &Value, file: &Path) {
+    for (name, server) in named(reader, how.agents, how.key, servers, file) {
+        if how.off.is_some_and(|(field, off)| server[field] == off) {
+            reader.off.push(Off { agents: how.agents, name: name.clone(), server: server.clone(), by_type: how.by_type, file: file.to_owned() });
             continue;
         }
-        reader.add(Item { agents, kind: Kind::Server, name, what: server_line(server), definition: server.clone(), file });
+        server_added(reader, how.agents, name, server, how.by_type, file);
     }
+}
+
+fn server_added(reader: &mut Reader, agents: &[AgentKind], name: &str, server: &Value, by_type: bool, file: &Path) {
+    reader.add(Item { agents, kind: Kind::Server, name, what: server_line(server, by_type), definition: server.clone(), file });
 }
 
 /// Hooks by what they wait for, each with the programs it runs (`hooks`), or a program itself.
 fn hooks(reader: &mut Reader, agents: &[AgentKind], hooks: &Value, file: &Path) {
-    for (event, groups) in fields(hooks) {
+    for (event, groups) in named(reader, agents, "hooks", hooks, file) {
         let alone = std::slice::from_ref(groups);
         for group in groups.as_array().map_or(alone, Vec::as_slice) {
             let inner = group["hooks"].as_array();
-            for hook in inner.map_or(std::slice::from_ref(group), Vec::as_slice) {
+            // (One that has programs and is one too is both.)
+            let itself = Some(group).filter(|group| inner.is_none() || ["command", "url", "prompt"].iter().any(|key| group.get(key).is_some()));
+            for hook in inner.into_iter().flatten().chain(itself) {
+                let within = inner.is_some() && hook != group;
+                let mut around = if within { group.clone() } else { Value::Null };
+                if let Some(around) = around.as_object_mut() {
+                    around.retain(|name, _| !matches!(name.as_str(), "hooks" | "matcher"));
+                }
                 let matcher = group["matcher"].as_str().filter(|matcher| !matcher.is_empty() && *matcher != "*");
                 let name = matcher.map_or_else(|| event.clone(), |matcher| format!("{event} {matcher}"));
-                let what = match ["url", "prompt", "server"].iter().find_map(|key| hook[*key].as_str()) {
-                    Some(text) if hook["command"].is_null() => text.to_owned(),
-                    _ => command_line(&hook["command"], &hook["args"], &hook["env"]),
+                let (first, mut known) = match ["url", "prompt", "server"].into_iter().find(|key| hook[*key].is_string()) {
+                    Some(key) if hook["command"].is_null() => (said(&hook[key]), vec![key]),
+                    _ => (command_line(&hook["command"], &hook["args"], &hook["env"]), vec!["command", "args", "env"]),
                 };
-                let what = if what.is_empty() { hook.to_string() } else { what };
-                reader.add(Item { agents, kind: Kind::Hook, name: &name, what, definition: json!([event, group["matcher"], hook]), file });
+                known.extend(["timeout", "statusMessage"]);
+                known.extend(["matcher", "hooks"].into_iter().filter(|_| !within));
+                let plain = match hook["type"].as_str() {
+                    Some("command") => known[0] == "command",
+                    Some("http") => known[0] == "url",
+                    Some("prompt" | "agent") => known[0] == "prompt",
+                    _ => false,
+                };
+                known.extend(Some("type").filter(|_| plain));
+                let what = std::iter::once(whole(first, hook, &known)).chain(lines(&around, &[])).collect::<Vec<_>>().join("\n");
+                reader.add(Item { agents, kind: Kind::Hook, name: &name, what, definition: json!([event, group["matcher"], around, hook]), file });
             }
         }
     }
@@ -671,5 +805,10 @@ fn listed(folder: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
 /// A skill's or command's text with its commands as plain text: the agent can still run them, as any
 /// other.
 fn command_text(text: &str) -> String {
-    text.replace("```!", "```").replace("!`", "`")
+    let mut text = text.to_owned();
+    // (Until none is left: what's taken away can leave another.)
+    while text.contains("```!") || text.contains("!`") {
+        text = text.replace("```!", "```").replace("!`", "`");
+    }
+    text
 }

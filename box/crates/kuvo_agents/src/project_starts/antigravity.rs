@@ -3,10 +3,11 @@
 
 use serde_json::Value;
 
-use super::{Item, Kind, Reader, fields, hooks, servers};
+use super::{Item, Kind, Reader, Servers, fields, hooks, said, servers};
 use crate::accounts::AgentKind;
 
 const AGENTS: &[AgentKind] = &[AgentKind::Antigravity];
+const SERVERS: Servers = Servers { agents: AGENTS, key: "mcpServers", off: Some(("disabled", true)), by_type: false };
 
 pub(super) fn read(reader: &mut Reader) {
     let folder = reader.level.join(".agents");
@@ -16,13 +17,12 @@ pub(super) fn read(reader: &mut Reader) {
     }
     let file = folder.join("mcp_config.json");
     if let Some(settings) = reader.object(AGENTS, &file) {
-        servers(reader, AGENTS, &settings["mcpServers"], &file);
+        servers(reader, &SERVERS, &settings["mcpServers"], &file);
     }
     let file = folder.join("environment.json");
     if let Some(settings) = reader.object(AGENTS, &file) {
         for (name, value) in fields(&settings).filter(|(name, _)| !name.starts_with('$')) {
-            let what = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-            reader.add(Item { agents: AGENTS, kind: Kind::Environment, name, what, definition: value.clone(), file: &file });
+            reader.add(Item { agents: AGENTS, kind: Kind::Environment, name, what: said(value), definition: value.clone(), file: &file });
         }
     }
     let plugins = folder.join("plugins");

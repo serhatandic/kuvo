@@ -70,28 +70,29 @@ fn fields(header: &str) -> Result<Vec<(String, String)>, &'static str> {
 }
 
 /// The commands in `text` that run as it's used: `` !`…` `` and a block that begins with ```` ```! ````.
+/// Each place one could begin is one: which of two that overlap runs is the agent's to say.
 pub(super) fn inline(text: &str) -> Vec<String> {
     let mut commands = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("!`") {
-        rest = &rest[at + 2..];
-        // (The last line of a block in a text, "…!```", is none.)
-        if rest.starts_with('`') {
-            continue;
+    for (begins, ends) in [("!`", "`"), ("```!", "```")] {
+        for (at, _) in text.match_indices(begins) {
+            let rest = &text[at + begins.len()..];
+            // (The last line of a block in a text, "…!```", is none.)
+            let end = rest.find(ends).or((begins != "!`").then_some(rest.len())).filter(|end| begins != "!`" || *end > 0);
+            commands.extend(end.map(|end| rest[..end].trim().to_owned()));
         }
-        let Some(end) = rest.find('`') else { break };
-        commands.push(rest[..end].trim().to_owned());
-        rest = &rest[end + 1..];
-    }
-    let mut rest = text;
-    while let Some(at) = rest.find("```!") {
-        rest = &rest[at + 4..];
-        let end = rest.find("```").unwrap_or(rest.len());
-        commands.push(rest[..end].trim().to_owned());
-        rest = &rest[end..];
     }
     commands.retain(|command| !command.is_empty());
     commands
+}
+
+/// Whether a header's field has fields of its own.
+pub(super) fn has_parts(value: &str) -> bool {
+    let value = value.trim();
+    let part = |line: &str| {
+        let line = line.trim_start().trim_start_matches("- ");
+        line.split_once(':').is_some_and(|(name, rest)| !name.is_empty() && !name.contains(char::is_whitespace) && (rest.is_empty() || rest.starts_with(' ')))
+    };
+    !value.starts_with(['|', '>']) && (value.starts_with(['{', '&', '*', '!']) || value.starts_with('[') && value.contains('{') || value.lines().skip(1).any(part))
 }
 
 /// What a skill, command or agent is called where its text doesn't say: its file, or its folder for

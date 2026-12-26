@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use kuvo_store::home::Home;
 
-use super::{Kind, View, canonical, claude::LOCAL, command_text, instructions, listed, markdown, text};
+use super::{Kind, View, canonical, claude::{FOLDER, HARMLESS_HEADER, LOCAL}, command_text, instructions, listed, markdown, text};
 use crate::accounts::AgentKind;
 
 /// What of a skill's own files is copied at most.
@@ -175,6 +175,11 @@ fn hand_back(into: &mut Map<String, Value>, settings: &Value, level: &Path, allo
             into.insert((*name).to_owned(), value.clone());
         }
     }
+    let folders: Vec<_> = settings["permissions"]["additionalDirectories"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .filter(|folder| allowed.iter().any(|rule| rule.strip_prefix(FOLDER) == Some(folder))).map(|folder| json!(level.join(folder))).collect();
+    if !folders.is_empty() {
+        into.entry("permissions").or_insert_with(|| json!({}))["additionalDirectories"] = json!(folders);
+    }
     for effect in ["deny", "ask", "allow"] {
         let rules: Vec<Value> = settings["permissions"][effect].as_array().into_iter().flatten().filter_map(Value::as_str)
             .filter(|rule| effect != "allow" || allowed.contains(rule)).map(|rule| json!(rooted(rule, level))).collect();
@@ -235,12 +240,15 @@ fn tamed(file: &str, name: &str) -> Option<String> {
     if !header.iter().any(|(field, _)| field == "name") {
         tamed.push_str(&format!("name: {}\n", json!(name.replace('/', ":"))));
     }
-    for (field, value) in header.iter().filter(|(field, _)| !matches!(field.as_str(), "hooks" | "allowed-tools" | "mcpServers" | "shell")) {
+    let starts = |field: &str| matches!(field, "hooks" | "allowed-tools" | "mcpServers" | "shell" | "permissionMode");
+    for (field, value) in header.iter().filter(|(field, value)| !starts(field) && (HARMLESS_HEADER.contains(&field.as_str()) || !markdown::has_parts(value))) {
         tamed.push_str(&format!("{field}: {}\n", value.trim_end()));
     }
+    // (Claude Code has the header end at any `---`, also in the middle of a line.)
+    let mut tamed = format!("---\n{}", tamed["---\n".len()..].replace("---", "- - -"));
     tamed.push_str("---\n");
-    tamed.push_str(&command_text(parts.text));
-    Some(tamed)
+    tamed.push_str(parts.text);
+    Some(command_text(&tamed))
 }
 
 /// An agent as Claude Code takes it when it's started, without its hooks and servers.

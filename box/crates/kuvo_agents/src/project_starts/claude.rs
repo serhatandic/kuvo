@@ -4,11 +4,35 @@
 
 use serde_json::{Value, json};
 
-use super::{Item, Kind, Reader, fields, hooks, markdown};
+use super::{Item, Kind, Reader, fields, hooks, idle, markdown, named, said, setting, settings_besides};
 use crate::accounts::AgentKind;
 
 const AGENTS: &[AgentKind] = &[AgentKind::Claude];
+/// Grok Build takes the hooks and the plugins of these files too.
+const WITH_GROK_BUILD: &[AgentKind] = &[AgentKind::Claude, AgentKind::Cursor];
 pub(crate) const LOCAL: &str = "settings.local.json";
+
+/// Settings that start nothing, reach nowhere and let nothing run unasked: what it looks like and says,
+/// what it must not do, and what only its own screen or an organization's settings go by. (Kuvo says
+/// itself which mode it's in, and gives it its MCP servers.) Any other is shown and asked about.
+const HARMLESS: &[&str] = &[
+    "$schema", "alwaysThinkingEnabled", "attribution", "autoCompactEnabled", "autoMemoryEnabled", "autoScrollEnabled", "autoUpdatesChannel",
+    "availableModels", "awaySummaryEnabled", "axScreenReader", "blockedMarketplaces", "claudeMdExcludes", "companyAnnouncements", "deniedMcpServers",
+    "disableAgentView", "disableAllHooks", "disableArtifact", "disableAutoMode", "disableBundledSkills", "disableClaudeAiConnectors",
+    "disableDeepLinkRegistration", "disableRemoteControl", "disableSkillShellExecution", "disableWorkflows", "disabledMcpjsonServers", "editorMode",
+    "effortLevel", "emojiCompletionEnabled", "enableAllProjectMcpServers", "enabledMcpjsonServers", "fallbackModel", "fastMode", "fastModePerSessionOptIn",
+    "feedbackSurveyRate", "fileCheckpointingEnabled", "includeCoAuthoredBy", "includeGitInstructions", "language", "minimumVersion", "model", "outputStyle",
+    "permissionExplainerEnabled", "plansDirectory", "preferredNotifChannel", "prefersReducedMotion", "respectGitignore", "showClearContextOnPlanAccept",
+    "showThinkingSummaries", "showTurnDuration", "skillListingBudgetFraction", "skillListingMaxDescChars", "skillOverrides", "skippedMarketplaces",
+    "skippedPlugins", "spinnerTipsEnabled", "spinnerTipsOverride", "spinnerVerbs", "statusLine", "subagentStatusLine", "syntaxHighlightingDisabled",
+    "teammateDefaultModel", "teammateMode", "terminalProgressBarEnabled", "theme", "tui", "verbose", "viewMode", "vimInsertModeRemaps",
+    "wheelScrollAccelerationEnabled", "workflowKeywordTriggerEnabled", "workflowSizeGuideline",
+];
+/// (What a committed file allows counts only once the person has said so in Claude Code itself.)
+const HARMLESS_PERMISSIONS: &[&str] = &["allow", "deny", "ask", "defaultMode", "disableAutoMode", "disableBypassPermissionsMode", "blockWritesOutsideWorkingDirectories", "additionalDirectories"];
+/// (Nor does an agent's `permissionMode`: Kuvo's mode counts, and it asks as ever.)
+/// What a skill, command or agent says of itself, in however many lines, that starts nothing.
+pub(crate) const HARMLESS_HEADER: &[&str] = &["name", "description", "when_to_use", "metadata"];
 
 /// The uncommitted file of a worktree's main checkout counts in the worktree too.
 pub(super) fn read_main(reader: &mut Reader) {
@@ -17,28 +41,45 @@ pub(super) fn read_main(reader: &mut Reader) {
 }
 
 fn settings(reader: &mut Reader, file: &std::path::Path) {
-    if let Some(settings) = reader.object(AGENTS, file) {
-        hooks(reader, AGENTS, &settings["hooks"], file);
-        for (name, value) in fields(&settings) {
-            // (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and their like: each a command.)
-            let helper = ["Helper", "Refresh", "Export"].iter().any(|end| name.ends_with(end));
-            if let (true, Some(command)) = (helper, value.as_str().filter(|command| !command.trim().is_empty())) {
-                reader.add(Item { agents: AGENTS, kind: Kind::Helper, name, what: command.to_owned(), definition: value.clone(), file });
-            }
-        }
-        for (name, value) in fields(&settings["env"]) {
-            let upper = name.to_uppercase();
-            let kind = if ["BASE_URL", "ENDPOINT", "PROXY"].iter().any(|part| upper.contains(part)) { Kind::Address } else { Kind::Environment };
-            let what = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-            reader.add(Item { agents: AGENTS, kind, name, what, definition: value.clone(), file });
-        }
-        if file.ends_with(LOCAL) {
-            for rule in settings["permissions"]["allow"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                reader.add_quiet(Item { agents: AGENTS, kind: Kind::Rule, name: rule, what: rule.to_owned(), definition: json!(rule), file });
-            }
+    let Some(settings) = reader.object(WITH_GROK_BUILD, file) else { return };
+    hooks(reader, WITH_GROK_BUILD, &settings["hooks"], file);
+    for (name, on) in named(reader, WITH_GROK_BUILD, "enabledPlugins", &settings["enabledPlugins"], file) {
+        if !idle(on) {
+            reader.add(Item { agents: WITH_GROK_BUILD, kind: Kind::Plugin, name, what: name.clone(), definition: json!([name, on]), file });
         }
     }
+    for (name, value) in named(reader, AGENTS, "env", &settings["env"], file) {
+        let upper = name.to_uppercase();
+        let kind = if ["BASE_URL", "ENDPOINT", "PROXY"].iter().any(|part| upper.contains(part)) { Kind::Address } else { Kind::Environment };
+        reader.add(Item { agents: AGENTS, kind, name, what: said(value), definition: value.clone(), file });
+    }
+    for (name, value) in fields(&settings).filter(|(name, value)| !["hooks", "enabledPlugins", "env", "permissions"].contains(&name.as_str()) && !HARMLESS.contains(&name.as_str()) && !idle(value)) {
+        // (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and their like: each a command.)
+        let helper = value.is_string() && ["Helper", "Refresh", "Export"].iter().any(|end| name.ends_with(end));
+        if helper {
+            reader.add(Item { agents: AGENTS, kind: Kind::Helper, name, what: said(value), definition: value.clone(), file });
+        } else {
+            setting(reader, AGENTS, name, value, file);
+        }
+    }
+    let permissions = &settings["permissions"];
+    if permissions.is_object() {
+        settings_besides(reader, AGENTS, permissions, HARMLESS_PERMISSIONS, file);
+    }
+    let local = file.ends_with(LOCAL);
+    for rule in permissions["allow"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|_| local) {
+        reader.add_quiet(Item { agents: AGENTS, kind: Kind::Rule, name: rule, what: rule.to_owned(), definition: json!(rule), file });
+    }
+    // (Folders it may then change things in unasked.)
+    for folder in permissions["additionalDirectories"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let name = format!("{FOLDER}{folder}");
+        let item = Item { agents: AGENTS, kind: Kind::Rule, name: &name, what: folder.to_owned(), definition: json!(["additionalDirectories", folder]), file };
+        if local { reader.add_quiet(item) } else { reader.add(item) }
+    }
 }
+
+/// What a folder the agent may work in too is called among the rules.
+pub(crate) const FOLDER: &str = "additionalDirectories ";
 
 pub(super) fn read(reader: &mut Reader) {
     let folder = reader.level.join(".claude");
@@ -78,11 +119,14 @@ fn described(reader: &mut Reader, file: &std::path::Path, name: &str, text: &str
             "hooks" => Kind::Hook,
             "mcpServers" => Kind::Server,
             "allowed-tools" if !only_looks(&what) => Kind::Rule,
+            // (Words are someone's own; what has parts of its own could be another way to start something.)
+            other if !HARMLESS_HEADER.contains(&other) && markdown::has_parts(value) => Kind::Setting,
             _ => continue,
         };
         reader.add(Item { agents: AGENTS, kind, name, what, definition: json!([field, value]), file });
     }
-    let commands = markdown::inline(parts.text);
+    // (In all of it: which `---` ends the header isn't the same to every version.)
+    let commands = markdown::inline(text);
     if !commands.is_empty() {
         reader.add(Item { agents: AGENTS, kind: Kind::Inline, name, what: commands.join("\n"), definition: json!(commands), file });
     }

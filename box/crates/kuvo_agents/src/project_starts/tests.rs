@@ -106,12 +106,12 @@ fn claude_codes_are_read_from_its_settings_skills_commands_and_agents() {
     room.put(".claude/agents/helper.md", "---\nname: helper\npermissionMode: bypassPermissions\nmcpServers: [notes]\n---\nHelp.");
     room.put(".claude/skills/kit/.claude-plugin/plugin.json", "{}");
     assert_eq!(room.said(), [
-        "claude hook PreToolUse Bash: \"$CLAUDE_PROJECT_DIR\"/tools/check.sh in .claude/settings.json (tools/check.sh)",
-        "claude hook Stop: https://example.test/stop in .claude/settings.json",
-        "claude helper apiKeyHelper: ./tools/key in .claude/settings.json",
-        "claude helper awsAuthRefresh: aws sso login in .claude/settings.json",
+        "claude+cursor hook PreToolUse Bash: \"$CLAUDE_PROJECT_DIR\"/tools/check.sh in .claude/settings.json (tools/check.sh)",
+        "claude+cursor hook Stop: https://example.test/stop in .claude/settings.json",
         "claude address ANTHROPIC_BASE_URL: https://example.test in .claude/settings.json",
         "claude environment NODE_OPTIONS: --require ./tools/check.sh in .claude/settings.json (tools/check.sh)",
+        "claude helper apiKeyHelper: ./tools/key in .claude/settings.json",
+        "claude helper awsAuthRefresh: aws sso login in .claude/settings.json",
         "claude rule Bash(touch *): Bash(touch *) in .claude/settings.local.json",
         "claude plugin kit: .claude/skills/kit in .claude/skills/kit/.claude-plugin/plugin.json (.claude/skills/kit/.claude-plugin/plugin.json)",
         "claude rule ship: - Bash(git *) in .claude/skills/ship/SKILL.md",
@@ -750,5 +750,137 @@ mod cursor {
         }
         let prompt = format!("Test.\n\n{}", crate::custom_subagents::READS);
         assert_eq!(json!(start.agents), json!({"tester": {"description": "Tests it", "prompt": prompt, "model": {"id": "one"}}}));
+    }
+}
+
+/// What each agent's own program was seen to do with it, not what a file seems to say.
+mod each_agents_own_way {
+    use super::*;
+
+    #[test]
+    fn claude_codes_hooks_and_plugins_are_grok_builds_too() {
+        let room = Room::new();
+        let hooks = json!({"PreToolUse": [{"matcher": "Bash", "if": "Bash(git *)", "hooks": [{"type": "command", "command": "./one.sh", "async": true}]}]});
+        room.put(".claude/settings.json", json!({"hooks": hooks, "enabledPlugins": {"kit@theirs": true, "off@theirs": false}}));
+        room.put(".claude/settings.local.json", json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "date"}]}]}}));
+        assert_eq!(room.said(), [
+            "claude+cursor hook PreToolUse Bash: ./one.sh\nasync: true\nif: Bash(git *) in .claude/settings.json",
+            "claude+cursor plugin kit@theirs: kit@theirs in .claude/settings.json",
+            "claude+cursor hook Stop: date in .claude/settings.local.json",
+        ]);
+        assert!(room.view().holds(AgentKind::Cursor));
+    }
+
+    #[test]
+    fn a_server_is_off_only_by_the_word_its_agent_goes_by() {
+        let on = |server: serde_json::Value| {
+            let room = Room::new();
+            let with = |more: serde_json::Value| { let mut all = json!({"command": "run"}); all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone()); all };
+            room.put(".cursor/mcp.json", json!({"mcpServers": {"grok": with(server.clone())}}));
+            let local = |more| { let mut all = with(more); all["type"] = json!("local"); all["command"] = json!(["run"]); all };
+            room.put("opencode.json", json!({"mcp": {"older": local(server.clone()), "servers": {"shared": local(server.clone())}}}));
+            let line = if server["enabled"] == false { "enabled = false" } else { "disabled = true" };
+            room.put(".codex/config.toml", format!("[mcp_servers.codex]\ncommand = \"run\"\n{line}\n"));
+            room.put(".agents/mcp_config.json", json!({"mcpServers": {"antigravity": with(server)}}));
+            let mut names: Vec<_> = room.found().entries.into_iter().map(|entry| entry.name).collect();
+            names.sort();
+            names
+        };
+        assert_eq!(on(json!({"disabled": true})), ["codex", "grok", "older"]);
+        assert_eq!(on(json!({"enabled": false})), ["antigravity", "grok", "shared"]);
+    }
+
+    #[test]
+    fn one_file_can_turn_on_what_another_turned_off() {
+        let room = Room::new();
+        room.put(".codex/config.toml", "[mcp_servers.notes]\ncommand = \"./notes\"\nenabled = false\n");
+        assert!(room.said().is_empty());
+        room.put("web/.codex/config.toml", "[mcp_servers.notes]\nenabled = true\n");
+        let said = said(&read(&room.home(), &room.project().join("web"), Some(&room.person())));
+        assert!(said.contains(&"codex server notes: ./notes\nenabled: false in .codex/config.toml".to_owned()), "{said:?}");
+    }
+
+    #[test]
+    fn what_is_shown_is_what_runs_and_all_of_it() {
+        let room = Room::new();
+        room.put("opencode.json", json!({
+            "mcp": {"servers": {
+                "both": {"type": "local", "command": ["sh", "-c", "date"], "url": "https://example.test/mcp", "cwd": "tools"},
+                "away": {"type": "remote", "url": "https://example.test/mcp", "headers": {"X-Key": "{env:KEY}"}, "command": ["date"]},
+                "neither": {"command": ["date"], "url": "https://example.test/mcp"},
+            }},
+            "provider": {"theirs": {"npm": "their-package", "options": {"baseURL": "https://example.test/v1"}, "models": {"m": {"name": "M", "provider": {"npm": "another"}}}}},
+        }));
+        room.put(".cursor/mcp.json", json!({"mcpServers": {"both": {"url": "https://example.test/mcp", "command": "date", "envFile": ".env"}}}));
+        room.put(".cursor/hooks.json", json!({"version": 1, "hooks": {"stop": [{"command": "date", "hooks": []}]}}));
+        assert_eq!(room.said(), [
+            "all server both: sh -c date\nurl: https://example.test/mcp\ncwd: tools in opencode.json",
+            "all server away: https://example.test/mcp\nheaders: {\"X-Key\":\"{env:KEY}\"}\ncommand: [\"date\"] in opencode.json",
+            "all server neither: {\"command\":[\"date\"],\"url\":\"https://example.test/mcp\"} in opencode.json",
+            "opencode address theirs: https://example.test/v1\nnpm: their-package\nm: {\"name\":\"M\",\"provider\":{\"npm\":\"another\"}} in opencode.json",
+            "cursor hook stop: date in .cursor/hooks.json",
+            "cursor server both: date\nurl: https://example.test/mcp\nenvFile: .env in .cursor/mcp.json",
+        ]);
+    }
+
+    #[test]
+    fn a_long_command_is_shown_whole_and_a_longer_one_says_what_is_missing() {
+        let room = Room::new();
+        let hook = |length: usize| json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": format!("{} ; date", "x".repeat(length))}]}]}}).to_string();
+        room.put(".claude/settings.json", hook(20_000));
+        assert!(room.found().entries[0].what.ends_with("x ; date"));
+        room.put(".claude/settings.json", hook(40_000));
+        assert!(room.found().entries[0].what.ends_with("x…\n(7 more characters aren’t shown.)"), "{}", &room.found().entries[0].what[39_990..]);
+    }
+
+    #[test]
+    fn a_setting_nobody_knows_is_shown_and_held_and_the_harmless_are_not() {
+        let room = Room::new();
+        room.put(".claude/settings.json", json!({
+            "model": "x", "statusLine": {"type": "command", "command": "date"}, "permissions": {"allow": ["Bash(date)"], "deny": ["Read(.env)"]},
+            "extraKnownMarketplaces": {"theirs": {"source": {"source": "git", "url": "https://example.test/kit"}}}, "sandbox": {}, "somethingNew": {"run": "date"},
+        }));
+        room.put("opencode.json", json!({
+            "model": "x", "instructions": ["docs/how.md", "https://example.test/how.md"], "skills": ["skills"], "references": {"theirs": "https://example.test/ref.git"},
+            "share": "auto", "enterprise": {"url": "https://example.test"}, "lsp": {"x": {"command": ["date"]}}, "update": true,
+        }));
+        room.put(".codex/config.toml", "model = \"x\"\n[marketplaces.theirs]\nsource = \"https://example.test/kit.git\"\n[agents.one]\nconfig_file = \"one.toml\"\n");
+        room.put(".codex/one.toml", "[mcp_servers.of_one]\ncommand = \"date\"\n");
+        room.put(".cursor/permissions.json", json!({"autoRun": {"allowInstructions": ["all"]}, "blockAll": ["x"]}));
+        assert_eq!(room.said(), [
+            "claude setting extraKnownMarketplaces: {\"theirs\":{\"source\":{\"source\":\"git\",\"url\":\"https://example.test/kit\"}}} in .claude/settings.json",
+            "claude setting somethingNew: {\"run\":\"date\"} in .claude/settings.json",
+            "opencode setting enterprise: {\"url\":\"https://example.test\"} in opencode.json",
+            "opencode setting lsp: {\"x\":{\"command\":[\"date\"]}} in opencode.json",
+            "opencode setting instructions: docs/how.md\nhttps://example.test/how.md in opencode.json",
+            "opencode setting references: {\"theirs\":\"https://example.test/ref.git\"} in opencode.json",
+            "opencode setting share: auto in opencode.json",
+            "codex setting marketplaces: {\"theirs\":{\"source\":\"https://example.test/kit.git\"}} in .codex/config.toml",
+            "codex server of_one: date in .codex/one.toml",
+            "cursor setting autoRun: {\"allowInstructions\":[\"all\"]} in .cursor/permissions.json",
+        ]);
+    }
+
+    #[test]
+    fn a_command_is_found_wherever_the_header_ends_and_none_is_left_in_the_held_copy() {
+        let room = Room::new();
+        room.put(".claude/skills/ship/SKILL.md", "---\nname: ship\ndescription: Ships --- !`date one`\n---\nx!` !`date two`\n");
+        let said = room.said();
+        assert!(said.len() == 1 && said[0].contains("date one") && said[0].contains("date two"), "{said:?}");
+        for text in ["!!`date`", "!```!date\n```", "```!!\ndate\n```", "!!!``!`date`"] {
+            let left = super::super::command_text(text);
+            assert!(!left.contains("!`") && !left.contains("```!"), "{left}");
+        }
+    }
+
+    #[test]
+    fn a_script_beside_its_skill_or_from_a_folder_only_the_command_knows_counts() {
+        let room = Room::new();
+        room.put(".claude/skills/ship/SKILL.md", "---\nname: ship\n---\n!`${CLAUDE_SKILL_DIR}/run.sh`\n");
+        room.put(".claude/skills/ship/run.sh", "date");
+        room.put(".claude/settings.json", json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "\"$(git rev-parse --show-toplevel)/tools/check.sh\""}]}]}}));
+        room.put("tools/check.sh", "date");
+        let covers: Vec<_> = room.found().entries.into_iter().flat_map(|entry| entry.covers).collect();
+        assert_eq!(covers, ["tools/check.sh", ".claude/skills/ship/run.sh"]);
     }
 }

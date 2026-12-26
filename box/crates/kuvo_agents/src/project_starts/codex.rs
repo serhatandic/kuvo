@@ -1,33 +1,56 @@
 //! Codex: `.codex/config.toml`, its rules and its agents, which count once Codex holds the folder
 //! for trusted. (A project's hooks don't run there: Codex wants each one trusted in the person's own
-//! settings. Nor may a project name a provider.)
+//! settings, so they're no entries.)
 
 use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item as Toml, TableLike, Value as TomlValue};
 
-use super::{Item, Kind, Reader, fields, servers};
+use super::{Item, Kind, Reader, Servers, fields, named, said, servers, settings_besides};
 use crate::accounts::AgentKind;
 
 const AGENTS: &[AgentKind] = &[AgentKind::Codex];
+/// (`disabled` says nothing to it.)
+const SERVERS: Servers = Servers { agents: AGENTS, key: "mcp_servers", off: Some(("enabled", false)), by_type: false };
+
+/// Settings that start nothing and reach nowhere: models, texts, limits and what only its own screen
+/// goes by. (Whether it asks, and its sandbox, are in each thread's settings from Kuvo.) Any other is
+/// shown and asked about, also those the newest Codex doesn't take from a project (addresses,
+/// providers, `notify`): an older one may.
+const HARMLESS: &[&str] = &[
+    "$schema", "approval_policy", "approvals_reviewer", "check_for_update_on_startup", "compact_prompt", "description", "developer_instructions",
+    "disable_paste_burst", "file_opener", "hide_agent_reasoning", "history", "hooks", "include_apps_instructions", "include_collaboration_mode_instructions",
+    "include_environment_context", "include_environment_context_time", "include_permissions_instructions", "instructions", "model",
+    "model_auto_compact_token_limit", "model_auto_compact_token_limit_scope", "model_context_window", "model_reasoning_effort", "model_reasoning_summary",
+    "model_verbosity", "name", "nickname_candidates", "notice", "personality", "plan_mode_reasoning_effort", "project_doc_fallback_filenames",
+    "project_doc_max_bytes", "project_root_markers", "review_model", "sandbox_mode", "service_tier", "show_raw_agent_reasoning",
+    "suppress_unstable_features_warning", "tool_output_token_limit", "tools", "tui", "web_search",
+];
 
 pub(super) fn read(reader: &mut Reader) {
     let folder = reader.level.join(".codex");
     let mut files = vec![folder.join("config.toml")];
     files.extend(reader.listed(AGENTS, &folder.join("agents"), |file| file.extension().is_some_and(|end| end == "toml")));
-    for file in files {
+    let mut at = 0;
+    while let Some(file) = files.get(at).cloned() {
+        at += 1;
         let Some(text) = reader.text(AGENTS, &file) else { continue };
         let Ok(settings) = text.parse::<DocumentMut>() else {
             reader.unreadable(AGENTS, &file, "Its settings can't be read.");
             continue;
         };
         let settings = table(settings.as_table());
-        servers(reader, AGENTS, &settings["mcp_servers"], &file);
-        for (name, value) in fields(&settings["shell_environment_policy"]) {
-            // (`set` has variables; the others say which of the person's a command starts with.)
-            let set = value.as_object().filter(|_| name == "set");
-            for (name, value) in set.into_iter().flatten() {
-                let what = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-                reader.add(Item { agents: AGENTS, kind: Kind::Environment, name, what, definition: value.clone(), file: &file });
+        servers(reader, &SERVERS, &settings["mcp_servers"], &file);
+        for (field, value) in named(reader, AGENTS, "shell_environment_policy", &settings["shell_environment_policy"], &file) {
+            // (`set` has variables. Three others only take some of the person's away from a command.)
+            if ["inherit", "exclude", "include_only"].contains(&field.as_str()) {
+                continue;
+            }
+            let set: Vec<_> = fields(value).filter(|_| field == "set").collect();
+            if set.is_empty() && *value != json!({}) {
+                reader.add(Item { agents: AGENTS, kind: Kind::Environment, name: field, what: said(value), definition: json!([field, value]), file: &file });
+            }
+            for (name, value) in set {
+                reader.add(Item { agents: AGENTS, kind: Kind::Environment, name, what: said(value), definition: value.clone(), file: &file });
             }
         }
         for name in ["zsh_path", "js_repl_node_path"] {
@@ -35,6 +58,17 @@ pub(super) fn read(reader: &mut Reader) {
                 reader.add(Item { agents: AGENTS, kind: Kind::Shell, name, what: path.to_owned(), definition: json!(path), file: &file });
             }
         }
+        // (An agent can have its settings in a file of any name: it's read as the others are.)
+        for (_, agent) in fields(&settings["agents"]) {
+            let Some(named) = agent["config_file"].as_str() else { continue };
+            let path = super::path_from(file.parent().unwrap_or(&file), named);
+            if !files.contains(&path) && files.len() < super::MOST_FILES {
+                files.push(path);
+            }
+        }
+        let mut known = [HARMLESS, &["mcp_servers", "shell_environment_policy", "zsh_path", "js_repl_node_path"]].concat();
+        known.extend(Some("agents").filter(|_| settings["agents"].is_object()));
+        settings_besides(reader, AGENTS, &settings, &known, &file);
     }
     for file in reader.listed(AGENTS, &folder.join("rules"), |file| file.extension().is_some_and(|end| end == "rules")) {
         let Some(text) = reader.text(AGENTS, &file) else { continue };

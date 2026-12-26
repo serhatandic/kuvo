@@ -1,54 +1,90 @@
 //! OpenCode: `opencode.json` in the project and in its `.opencode`, the plugins and the commands
-//! there. Its MCP servers (`mcp.servers`) are every agent's: Kuvo hands them on. (It starts no
-//! language server, and none of a project's custom tools.)
+//! there. Its MCP servers (`mcp.servers`) are every agent's: Kuvo hands them on. (It starts none of a
+//! project's custom tools.)
 
 use std::path::Path;
 
 use serde_json::{Value, json};
 
-use super::{Item, Kind, Reader, fields, markdown, servers};
+use super::{Item, Kind, Reader, Servers, fields, idle, lines, markdown, named, said, servers, setting, settings_besides, whole};
 use crate::accounts::AgentKind;
 
 const AGENTS: &[AgentKind] = &[AgentKind::OpenCode];
+/// A server's type alone says what of it counts, here and where Kuvo hands them on. One is turned off
+/// by a word of its own in each of the two places (tried with 2.2.6 and 2.4.4).
+const SERVERS: Servers = Servers { agents: &AgentKind::ALL, key: "mcp.servers", off: Some(("disabled", true)), by_type: true };
+const OLDER_SERVERS: Servers = Servers { agents: AGENTS, key: "mcp", off: Some(("enabled", false)), by_type: true };
+
+/// Settings that start nothing and reach nowhere: models, texts, limits, what it looks like. (What a
+/// project allows itself says nothing: Kuvo's own rules come after. Nor does its own update.) Any
+/// other is shown and asked about, like `enterprise`, `experimental`, `automations` or `lsp`.
+const HARMLESS: &[&str] = &[
+    "$schema", "agent", "agents", "autoupdate", "compaction", "default_agent", "disabled_providers", "enabled_providers", "keybinds", "layout", "logLevel",
+    "mode", "model", "permission", "permissions", "small_model", "snapshot", "snapshots", "theme", "timezone", "tool_output", "tools", "tui", "update",
+    "username", "watcher",
+];
+/// Those looked at for what they start (`read`).
+const READ: &[&str] = &[
+    "command", "commands", "formatter", "instructions", "mcp", "plugin", "plugins", "provider", "providers", "reference", "references", "share", "shell", "skills",
+];
 
 pub(super) fn read(reader: &mut Reader) {
     let (level, own) = (reader.level.clone(), reader.level.join(".opencode"));
     for file in [level.join("opencode.json"), level.join("opencode.jsonc"), own.join("opencode.json"), own.join("opencode.jsonc")] {
         // (Any agent's: a server for all of them could be in it.)
         let Some(settings) = reader.object(&AgentKind::ALL, &file) else { continue };
-        servers(reader, &AgentKind::ALL, &settings["mcp"]["servers"], &file);
+        settings_besides(reader, AGENTS, &settings, &[HARMLESS, READ].concat(), &file);
+        servers(reader, &SERVERS, &settings["mcp"]["servers"], &file);
         let mut others = settings["mcp"].clone();
         if let Some(others) = others.as_object_mut() {
-            others.retain(|name, server| name != "servers" && ["command", "url", "type"].iter().any(|key| server.get(key).is_some()));
+            others.retain(|name, server| name != "servers" && !(name == "timeout" && ["command", "url", "type"].iter().all(|key| server.get(key).is_none())));
         }
-        servers(reader, AGENTS, &others, &file);
+        servers(reader, &OLDER_SERVERS, &others, &file);
         for key in ["plugin", "plugins"] {
-            for given in settings[key].as_array().into_iter().flatten() {
-                named_plugin(reader, given, &file);
+            match settings[key].as_array() {
+                Some(all) => all.iter().for_each(|given| named_plugin(reader, given, &file)),
+                None if idle(&settings[key]) => {}
+                None => setting(reader, AGENTS, key, &settings[key], &file),
             }
         }
-        for (name, provider) in fields(&settings["provider"]).chain(fields(&settings["providers"])) {
-            if provider_changes(provider) {
-                let mut addresses = Vec::new();
-                addresses_in(provider, &mut addresses);
-                let what = if addresses.is_empty() { provider.to_string() } else { addresses.join("\n") };
-                reader.add(Item { agents: AGENTS, kind: Kind::Address, name, what, definition: provider.clone(), file: &file });
+        for key in ["provider", "providers"] {
+            for (name, provider) in named(reader, AGENTS, key, &settings[key], &file) {
+                if provider_changes(provider) {
+                    reader.add(Item { agents: AGENTS, kind: Kind::Address, name, what: provider_line(provider), definition: provider.clone(), file: &file });
+                }
             }
+        }
+        // (Folders and texts of the project are its own; anything else is fetched, or read from elsewhere.)
+        for key in ["instructions", "skills", "reference", "references"] {
+            let mut places = Vec::new();
+            super::strings(&settings[key], &mut places);
+            if places.iter().any(|place| elsewhere(reader, place, &file)) || !matches!(settings[key], Value::Array(_) | Value::Object(_)) && !idle(&settings[key]) {
+                let what = if settings[key].is_array() { places.join("\n") } else { said(&settings[key]) };
+                reader.add(Item { agents: AGENTS, kind: Kind::Setting, name: key, what, definition: settings[key].clone(), file: &file });
+            }
+        }
+        if !matches!(settings["share"].as_str(), Some("manual" | "disabled")) && !idle(&settings["share"]) {
+            setting(reader, AGENTS, "share", &settings["share"], &file);
         }
         match &settings["formatter"] {
             Value::Bool(true) => reader.add(Item { agents: AGENTS, kind: Kind::Formatter, name: "formatter", what: "true".into(), definition: json!(true), file: &file }),
-            formatters => for (name, formatter) in fields(formatters).filter(|(_, formatter)| formatter["disabled"] != true) {
+            formatters => for (name, formatter) in named(reader, AGENTS, "formatter", formatters, &file) {
+                if formatter["disabled"] == true {
+                    continue;
+                }
                 let what = super::command_line(&formatter["command"], &Value::Null, &formatter["environment"]);
-                let what = if what.is_empty() { formatter.to_string() } else { what };
+                let what = whole(what, formatter, &["command", "environment", "extensions", "disabled"]);
                 reader.add(Item { agents: AGENTS, kind: Kind::Formatter, name, what, definition: formatter.clone(), file: &file });
             },
         }
-        if let Some(shell) = settings["shell"].as_str() {
-            reader.add(Item { agents: AGENTS, kind: Kind::Shell, name: "shell", what: shell.to_owned(), definition: json!(shell), file: &file });
+        if !idle(&settings["shell"]) {
+            reader.add(Item { agents: AGENTS, kind: Kind::Shell, name: "shell", what: said(&settings["shell"]), definition: settings["shell"].clone(), file: &file });
         }
         for key in ["command", "commands"] {
-            for (name, command) in fields(&settings[key]) {
-                inline(reader, name, command["template"].as_str().unwrap_or_default(), &file);
+            for (name, command) in named(reader, AGENTS, key, &settings[key], &file) {
+                let mut texts = Vec::new();
+                super::strings(command, &mut texts);
+                inline(reader, name, &texts.join("\n\n"), &file);
             }
         }
     }
@@ -93,16 +129,35 @@ fn named_plugin(reader: &mut Reader, given: &Value, file: &Path) {
     }
 }
 
+/// Whether `place` isn't in the project: an address, or a path out of it.
+fn elsewhere(reader: &Reader, place: &str, file: &Path) -> bool {
+    place.contains(':') || place.starts_with(['~', '$', '{']) || reader.inside(file.parent().unwrap_or(file), place).is_none()
+}
+
+/// What a model says of itself that starts nothing and leads nowhere.
+const PLAIN_MODEL: &[&str] = &[
+    "id", "name", "family", "limit", "modalities", "attachment", "reasoning", "temperature", "tool_call", "cost", "status", "knowledge", "release_date",
+    "last_updated", "open_weights", "disabled", "interleaved",
+];
+const PLAIN_PROVIDER: &[&str] = &["name", "models", "whitelist", "blacklist"];
+
+fn changed_models(provider: &Value) -> impl Iterator<Item = (&String, &Value)> {
+    fields(&provider["models"]).filter(|(_, model)| !model.is_object() || fields(model).any(|(name, _)| !PLAIN_MODEL.contains(&name.as_str())))
+}
+
 /// Whether a provider is more than names and limits of models: where its requests go, what's sent
 /// with them, or the package that sends them.
 fn provider_changes(provider: &Value) -> bool {
-    let plain = |value: &Value, names: &[&str]| fields(value).all(|(name, _)| names.contains(&name.as_str()));
-    !plain(provider, &["name", "models", "whitelist", "blacklist"])
-        || fields(&provider["models"]).any(|(_, model)| ["provider", "options", "headers", "api", "variants", "request"].iter().any(|key| model.get(key).is_some()))
+    !provider.is_object() || fields(provider).any(|(name, _)| !PLAIN_PROVIDER.contains(&name.as_str())) || changed_models(provider).next().is_some()
 }
 
-fn addresses_in(value: &Value, into: &mut Vec<String>) {
-    let mut texts = Vec::new();
-    super::strings(value, &mut texts);
-    into.extend(texts.into_iter().filter(|text| text.contains("://") || text.starts_with("{env:") || text.starts_with("{file:")).map(str::to_owned));
+/// Where a provider leads, then all else of it that isn't plain.
+fn provider_line(provider: &Value) -> String {
+    let address = ["baseURL", "baseUrl"].iter().find_map(|key| provider["options"][*key].as_str());
+    let mut said: Vec<String> = address.map(str::to_owned).into_iter().collect();
+    let mut known = PLAIN_PROVIDER.to_vec();
+    known.extend(Some("options").filter(|_| address.is_some() && provider["options"].as_object().is_some_and(|options| options.len() == 1)));
+    said.extend(lines(provider, &known));
+    said.extend(changed_models(provider).map(|(name, model)| format!("{name}: {model}")));
+    if said.is_empty() { provider.to_string() } else { said.join("\n") }
 }
