@@ -1364,7 +1364,7 @@ impl Inner {
         for server in signing {
             config["mcp"]["servers"][&server.name] = match server.program {
                 Some(program) => serde_json::json!({
-                    "type": "local", "command": [vec![program.command.to_string_lossy().into_owned()], program.args].concat(),
+                    "type": "local", "command": ([vec![program.command.to_string_lossy().into_owned()], program.args].concat()),
                     "environment": program.env, "timeout": {"execution": program.timeout.as_millis()},
                 }),
                 None => serde_json::json!({
