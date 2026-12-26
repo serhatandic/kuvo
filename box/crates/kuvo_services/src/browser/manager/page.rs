@@ -44,6 +44,16 @@ fn empty(url: &str) -> bool {
     url.is_empty() || url == "about:blank"
 }
 pub(super) use kuvo_protocol::browser::host_of;
+// Keep the same origin, including the port, through the final check in the field's document.
+fn fill_site(address: &str) -> Option<String> {
+    let url = Url::parse(address).ok()?;
+    if url.scheme() == "file" {
+        return host_of(address);
+    }
+    let origin = url.origin().ascii_serialization();
+    (origin != "null").then(|| origin.strip_prefix("https://").unwrap_or(&origin).to_owned())
+}
+
 fn site_of(host: &str) -> &str {
     if host == "a file on this machine" {
         "a file on this Mac"
@@ -566,7 +576,7 @@ impl<'a> Context<'a> {
         Ok(if result == "ok" { result } else { "The page or field changed: nothing was filled. Take a fresh browser_snapshot and try again.".into() })
     }
     async fn same_page(&self, host: &str, fields: &[(i64, &str)]) -> io::Result<Option<String>> {
-        if host_of(&self.live.address(&self.p).await).as_deref() != Some(host) {
+        if fill_site(&self.live.address(&self.p).await).as_deref() != Some(host) {
             return Ok(Some(format!(
                 "The page left {host} while the user answered. Nothing was filled: take a fresh browser_snapshot, and try again if it's still needed."
             )));

@@ -14,7 +14,7 @@ const HOPS: usize = 5;
 pub(super) const PAGE_BYTES: usize = 3 * 1024 * 1024;
 
 /// An address anyone can reach: not this computer, its network, or a private one laid over it.
-fn public(ip: IpAddr) -> bool {
+pub(crate) fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(ip) => {
             let [a, b, ..] = ip.octets();
@@ -50,11 +50,18 @@ pub(crate) fn allowed(url: &Url) -> bool {
 /// connection is made, so they can't change in between.
 struct PublicOnly;
 
+pub(crate) async fn public_addresses(name: &str) -> Result<Vec<SocketAddr>, Box<dyn std::error::Error + Send + Sync>> {
+    let found: Vec<_> = tokio::net::lookup_host((name, 0)).await?.collect();
+    if found.is_empty() || !found.iter().all(|addr| public(addr.ip())) {
+        return Err("not a public address".into());
+    }
+    Ok(found)
+}
+
 impl Resolve for PublicOnly {
     fn resolve(&self, name: Name) -> Resolving {
         Box::pin(async move {
-            let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), 0)).await?.collect();
-            if found.is_empty() || !found.iter().all(|at| public(at.ip())) { return Err("not a public address".into()); }
+            let found = public_addresses(name.as_str()).await?;
             Ok(Box::new(found.into_iter()) as Addrs)
         })
     }

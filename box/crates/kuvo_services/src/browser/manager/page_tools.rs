@@ -426,6 +426,9 @@ pub(super) async fn run_tool(
             if !file.is_absolute() || !given.to_lowercase().ends_with(".pdf") {
                 return Ok(text("Give a full path ending in .pdf.", true));
             }
+            if !ctx.rights.can_look_up(&file) {
+                return Ok(text(kuvo_os::given_path::REFUSAL, true));
+            }
             if ctx.rights.is_secret(&file.to_string_lossy()) {
                 return Ok(text(format!("Not saved: {} is in one of Kuvo’s own private folders, which Kuvo’s browser never writes in. Save it in the conversation's folder.", file.display()), true));
             }
@@ -470,7 +473,7 @@ pub(super) async fn run_tool(
             let Some(index) = index else {
                 return Ok(text("Missing index.", true));
             };
-            let Some(host) = host_of(&ctx.live.address(&ctx.p).await) else {
+            let Some(host) = fill_site(&ctx.live.address(&ctx.p).await) else {
                 return Ok(text("Open the page that asks for the code first.", false));
             };
             if let Some(problem) = ctx.checked(index, "code").await? {

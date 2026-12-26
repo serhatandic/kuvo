@@ -15,6 +15,12 @@ routes); this page keeps the rules.
 - The routes below need `kuvo/info.features` to name `marketplace.sign-in-all` (checklist:
   `marketplace.remote-sign-in`; pasted tokens: `marketplace.token-copies`). Older clients keep using
   `connection`, `actions` and the older routes.
+- The address of the service connection determines which destinations a sign-in can use.
+  For a public service, discovery, registration and token requests use a resolver that returns
+  only public addresses. The sign-in page is checked before the browser takes it. A service
+  on the local network can sign in there. The optional `public_only` flag stays in the local
+  OAuth grant for refresh. Older versions ignore it. For a grant without it, the computer
+  checks the configured service address again.
 
 ## Connections and sign-in-all
 

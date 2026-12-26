@@ -143,9 +143,20 @@ impl Policy {
                 .is_some_and(|blocks| blocks.iter().all(|rule| rule.effect != Effect::Deny))
     }
 
+    fn refuses_path(&self, ask: &PermissionAsk) -> bool {
+        (on_files(&ask.action) || ask.action == "external_directory")
+            && ask.resources.iter().any(|raw| {
+                let refused = |path: &Path| kuvo_os::given_path::check(path, Some(&self.directory)).is_err();
+                refused(Path::new(raw)) || resolved(self, raw).as_deref().is_some_and(refused)
+            })
+    }
+
     /// Capture file information at the resident's I/O boundary before
     /// evaluating a question about paths.
     pub fn observe_paths(&mut self, ask: &PermissionAsk) {
+        if self.refuses_path(ask) {
+            return;
+        }
         self.real_directory = self.directory.canonicalize().ok();
         self.reads_own_skill = reads_own_skill(self, ask);
         self.path_types = outside_paths(self, ask, |_| false)
@@ -169,6 +180,9 @@ pub fn check(
     plan: bool,
     owns: impl Fn(&Path) -> bool,
 ) -> Option<Decision> {
+    if policy.refuses_path(ask) {
+        return Some(Decision::Deny);
+    }
     let action = &ask.action;
     let command = is_shell(action);
     let analyzed = command.then(|| {
@@ -281,6 +295,9 @@ async fn loaded_policy(
 /// Whether `folder` lies outside the conversation's `conversation_folder`, by its spelling or
 /// its real path.
 pub fn folder_outside(conversation_folder: &Path, folder: &Path) -> bool {
+    if kuvo_os::given_path::check(folder, Some(conversation_folder)).is_err() {
+        return true;
+    }
     if normalized(folder).starts_with(normalized(conversation_folder)) {
         return false;
     }
@@ -306,6 +323,9 @@ pub async fn folder_standing(
     session: &serde_json::Value,
     folder: &Path,
 ) -> std::io::Result<Standing> {
+    if kuvo_os::given_path::check(folder, Some(conversation_folder)).is_err() {
+        return Ok(Standing::Refused);
+    }
     if !folder_outside(conversation_folder, folder) {
         return Ok(Standing::Allowed);
     }

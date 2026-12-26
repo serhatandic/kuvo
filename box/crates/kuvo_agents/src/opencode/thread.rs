@@ -2299,9 +2299,14 @@ impl Listener {
             let reply = match sink.preflight(ask.clone(), false).await {
                 // (With words, or it's a person's no, which ends its turn. What else its step asks
                 // has its own answer first.)
-                Ok(Preflight::Deny) => {
+                Ok(reason @ (Preflight::Deny | Preflight::PathRefused)) => {
                     claim.alone(&turn.caller, &session).await;
-                    Ok(PermissionReply::denied(Some(crate::permissions::NOT_ALLOWED.into())))
+                    let words = if reason == Preflight::PathRefused {
+                        kuvo_os::given_path::REFUSAL
+                    } else {
+                        crate::permissions::NOT_ALLOWED
+                    };
+                    Ok(PermissionReply::denied(Some(words.into())))
                 }
                 // (It's allowed there, but some of its kind never is.)
                 Ok(_) if ask.message.as_deref() == Some(&turn.caller.mark()) && crate::permissions::understood(&ask) => Ok(Decision::Once.into()),

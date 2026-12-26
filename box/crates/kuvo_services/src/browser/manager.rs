@@ -2469,25 +2469,7 @@ fn preview_scheme_allowed(url: &url::Url) -> bool {
 /// computer, never a network path or anything else.
 fn preview_target_folder(path: &str) -> io::Result<(PathBuf, PathBuf)> {
     let refuse = |message: &str| io::Error::other(message.to_owned());
-    let bytes = path.as_bytes();
-    let network = matches!(bytes, [b'/' | b'\\', b'/' | b'\\', ..]);
-    if network {
-        return Err(refuse("Only a local file can be opened as a page."));
-    }
-    #[cfg(windows)]
-    {
-        let drive = bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'/' | b'\\');
-        if !drive {
-            return Err(refuse("Only a local file can be opened as a page."));
-        }
-    }
-    #[cfg(not(windows))]
-    if !path.starts_with('/') {
-        return Err(refuse("Only a local file can be opened as a page."));
-    }
+    kuvo_os::given_path::check(Path::new(path), None)?;
     let path = Path::new(path);
     if !path.is_absolute() {
         return Err(refuse("Only a local file can be opened as a page."));

@@ -380,6 +380,13 @@ async fn create_as(
                 Some(_) => bad(format!("Say where it works on {here}: one of its projects (project, from list_projects with this computer), a folder there (folder, a full path), or chat.")),
                 None => bad("Give the folder it works in (folder), as a full path."),
             })?;
+        // A named project has already been chosen here. An agent-supplied folder hasn't.
+        if !person && string("folder").is_some()
+            && kuvo_os::given_path::check(&path, parent.as_ref().map(|p| Path::new(p.directory()))).is_err()
+            && !projects.iter().any(|project| kuvo_os::given_path::check(&path, Some(&project.directory)).is_ok())
+        {
+            return Err(bad(kuvo_os::given_path::REFUSAL));
+        }
         if !path.is_absolute() || !fs::metadata(&path).await.is_ok_and(|meta| meta.is_dir()) {
             return Err(bad(format!(
                 "{} isn't a folder on {name}. Give a full path to one.",

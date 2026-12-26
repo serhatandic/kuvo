@@ -184,7 +184,7 @@ pub(super) async fn sign_in(
         ));
     }
     let address = ctx.live.address(&ctx.p).await;
-    let Some(host) = host_of(&address) else {
+    let Some(host) = fill_site(&address) else {
         return Ok(text("Open the sign-in page first.", false));
     };
     let fields: Vec<_> = [
@@ -277,7 +277,7 @@ pub(super) async fn fill_vault(
         ));
     };
     let address = ctx.live.address(&ctx.p).await;
-    let Some(host) = host_of(&address) else {
+    let Some(host) = fill_site(&address) else {
         return Ok(text("Open the page first.", false));
     };
     let kind = ctx.action("fieldKind", json!({"index":index})).await?;

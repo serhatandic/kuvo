@@ -4,12 +4,14 @@ pub mod clock;
 pub mod disk_usage;
 pub mod display;
 pub mod files;
+pub mod given_path;
 pub mod git;
 pub mod ipc;
 pub mod keychain;
 pub mod locale;
 pub mod mac_box;
 pub mod machine;
+pub mod open_file;
 pub mod platform;
 pub mod ssh_address;
 

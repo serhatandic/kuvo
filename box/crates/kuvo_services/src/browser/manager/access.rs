@@ -99,7 +99,7 @@ impl Access {
         url.set_fragment(None);
         match url.scheme() {
             "file" => {
-                let path = local_file_path(&url).ok().flatten().ok_or(kuvo_agents::permissions::NOT_ALLOWED)?;
+                let path = local_file_path(&url).map_err(|_| kuvo_os::given_path::REFUSAL)?.ok_or(kuvo_agents::permissions::NOT_ALLOWED)?;
                 if self.secret.holds(&path) { return Err(secret_note(&path.to_string_lossy())); }
                 self.resources.files("read", &[path]).await?;
             }
@@ -116,7 +116,8 @@ impl Access {
         match url.scheme() {
             "http" | "https" => self.resources.held("webfetch", &[url.into()]),
             "file" => local_file_path(&url).ok().flatten().is_none_or(|path| {
-                self.resources.held("read", &self.resources.file_names("read", &[path]))
+                self.resources.file_names("read", &[path])
+                    .map_or(true, |names| self.resources.held("read", &names))
             }),
             _ => false,
         }
@@ -125,8 +126,11 @@ impl Access {
     pub fn anywhere(&self) -> bool {
         self.anywhere
     }
+    pub fn can_look_up(&self, path: &Path) -> bool {
+        self.resources.check_path(path).is_ok()
+    }
     pub fn allows(&self, action: &str, path: &Path) -> bool {
-        !self.secret.holds(path)
+        self.can_look_up(path) && !self.secret.holds(path)
             && (self.anywhere
                 || self.resources.approved_file(action, path)
                 || real_target(path).is_some_and(|path| self.places.iter().any(|p| path.starts_with(p))))
@@ -150,7 +154,7 @@ impl Access {
             Ok(path) => Some(path.to_string_lossy().into_owned()),
             // (A host Chrome takes as this computer, `file://127.0.0.1/…`: its path is still looked at.)
             Err(_) => match file_path_of(&url) {
-                Some(path) if self.secret.holds(&path) => Some(path.to_string_lossy().into_owned()),
+                Some(path) if !self.can_look_up(&path) || self.secret.holds(&path) => Some(path.to_string_lossy().into_owned()),
                 _ if self.anywhere => None,
                 _ => Some(url.path().into()),
             },
@@ -158,7 +162,9 @@ impl Access {
     }
     /// Why `file` (from [`Self::outside`]) isn't opened, for the agent.
     pub fn refusal(&self, file: &str) -> String {
-        if self.secret.holds(Path::new(file)) {
+        if !self.can_look_up(Path::new(file)) || Url::parse(file).is_ok_and(|u| u.scheme() == "file" && !local_file_host(&u)) {
+            kuvo_os::given_path::REFUSAL.to_owned()
+        } else if self.secret.holds(Path::new(file)) {
             secret_note(file)
         } else {
             super::page::outside_note(file)
@@ -166,17 +172,17 @@ impl Access {
     }
     /// Whether `file` is one of Kuvo's own secret files.
     pub fn is_secret(&self, file: &str) -> bool {
-        self.secret.holds(Path::new(file))
+        self.can_look_up(Path::new(file)) && self.secret.holds(Path::new(file))
     }
 }
 
-/// Whether a `file:` address names this computer (an empty host only). Any other host is refused
+/// Whether a `file:` address names this computer (including its WSL hosts). Any other host is refused
 /// before its path is looked at.
 pub(super) fn local_file_host(url: &Url) -> bool {
     if url.scheme() != "file" {
         return false;
     }
-    matches!(url.host_str(), None | Some(""))
+    url.host_str().is_none_or(|host| host.is_empty() || kuvo_os::given_path::wsl(host))
 }
 
 /// The file a `file:` address names, checked for a local host before looking its path up.
@@ -194,7 +200,11 @@ fn classify_file_url(
     if !local_file_host(url) {
         return Err(());
     }
-    Ok(path_of(url))
+    let path = path_of(url);
+    if path.as_deref().is_some_and(|p| kuvo_os::given_path::check(p, None).is_err()) {
+        return Err(());
+    }
+    Ok(path)
 }
 
 /// The file a `file:` address names, whatever host it's written with (Chrome opens
@@ -286,6 +296,14 @@ mod tests {
         assert!(local_file_path(&url).is_err());
         assert!(local_file_path(&Url::parse("file:///work/page.html").unwrap()).unwrap().is_some());
         assert!(local_file_path(&Url::parse("file://127.0.0.1/work/page.html").unwrap()).is_err());
+    }
+
+    #[test]
+    fn wsl_files_belong_to_this_computer() {
+        for host in ["wsl$", "wsl.localhost"] {
+            let url = Url::parse(&format!("file://{host}/Ubuntu/work/a.txt")).unwrap();
+            assert!(local_file_host(&url));
+        }
     }
 
     #[test]

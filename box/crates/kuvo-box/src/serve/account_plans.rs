@@ -1243,7 +1243,8 @@ impl Account {
             value = json!({"id":value["id"],"state":value["state"]});
         }
         // The service may add fields: drop those the route doesn't list, keep checking the rest.
-        if kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value, LENIENT).is_err() {
+        if !payment_link(&call.path, status, &mut value)
+            || kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value, LENIENT).is_err() {
             return Answer::unavailable();
         }
         if status == 200 && is_plan_change(&call.method, &call.path) {
@@ -1649,9 +1650,32 @@ fn account_message(reason: &str) -> &'static str {
     }
 }
 
+fn payment_link(path: &str, status: u16, value: &mut Value) -> bool {
+    if !(200..300).contains(&status) { return true; }
+    let field = match path {
+        // A grant opens no browser. The service supplies a return URL instead of a payment link.
+        "kuvo/account/holds" if value["state"] == "paid" => {
+            value["checkoutUrl"] = json!("");
+            return true;
+        }
+        "kuvo/account/holds" | "kuvo/account/licence/checkout" => "checkoutUrl",
+        "kuvo/account/billing/portal" => "url",
+        _ => return true,
+    };
+    let Some(url) = value[field].as_str().and_then(|text| reqwest::Url::parse(text).ok()) else { return false };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some()
+        || !matches!(url.host_str(), Some("creem.io" | "www.creem.io" | "checkout.creem.io"))
+    {
+        return false;
+    }
+    value[field] = json!(url.as_str());
+    true
+}
+
 /// An answer the owning computer sent back. On another version it may list fields this one
 /// doesn't know: drop them, as from the service. One that doesn't fit is passed on as it came.
 fn forwarded(call: &Call, mut answer: Answer) -> Answer {
+    if !payment_link(&call.path, answer.status, &mut answer.value) { return Answer::unavailable(); }
     if answer.status < 400 {
         let mut known = answer.value.clone();
         if kuvo_protocol::conform_answer(&call.method, &call.path, answer.status, &mut known, LENIENT).is_ok() {
@@ -1896,6 +1920,31 @@ mod tests {
         assert!(erased_since(&mut exportable, &rows(None)), "revoked with erase: its computer is removed now");
         assert!(!erased_since(&mut exportable, &rows(None)), "once");
         assert!(!erased_since(&mut exportable, &[]), "no longer listed is not an erase");
+    }
+
+    #[test]
+    fn payment_links_from_an_older_owner_only_open_at_creem() {
+        for (path, key, status) in [("holds", "checkoutUrl", 201), ("licence/checkout", "checkoutUrl", 201), ("billing/portal", "url", 200)] {
+            let call = Call { method: "POST".into(), path: format!("kuvo/account/{path}"), body: None };
+            let send = |url: &str| forwarded(&call, Answer { status, value: json!({(key):url}) });
+            for bad in ["http://creem.io/pay", "https://creem.io.example.org", "https://creem.io:444/", "https://user@creem.io", "file:///payment"] {
+                assert_eq!(send(bad).status, 503, "{path} {bad}");
+            }
+            let url = if key == "url" { "https://creem.io/my-orders/login/abc" } else { "https://checkout.creem.io/ch_123" };
+            assert_eq!(send(url).value[key], url);
+        }
+    }
+
+    #[test]
+    fn a_paid_grant_needs_no_checkout_address() {
+        let call = Call { method: "POST".into(), path: "kuvo/account/holds".into(), body: None };
+        let reply = forwarded(&call, Answer { status: 201, value: json!({
+            "id":"grant", "plan":"pro", "billing":"monthly", "units":1, "expiresAt":"later",
+            "state":"paid", "checkoutUrl":"https://example.org/thanks"
+        }) });
+        assert_eq!(reply.status, 201);
+        assert_eq!(reply.value["state"], "paid");
+        assert_eq!(reply.value["checkoutUrl"], "");
     }
 
     #[test]

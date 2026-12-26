@@ -226,6 +226,10 @@ internally and fills the fields. Raw `POST kuvo/vault/fill` is for the authentic
 only, not an agent API. A request from another site is refused and recorded. A user decision made while
 the page changes never fills the password into the new page.
 
+The saved site includes a non-default port. A host saved without a port matches the default
+port only. The browser checks the original origin again when approval returns and in the
+document containing the field immediately before filling it.
+
 A conversation’s asks include live browser sign-ins as `kind: "browser"` on the local and peer
 routes. The fields use the question card with a `masked` flag. Keep every field out of drafts,
 including the username. Submit `answers` by field key or `dismiss: true` to the session’s ask

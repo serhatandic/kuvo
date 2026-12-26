@@ -396,6 +396,8 @@ fn local_path(text: &str, account_home: &Path) -> PathBuf {
 fn local_packages(path: &Path) -> Result<Packages, SkillFailure> {
     if let Ok(access) = LOCAL_SOURCE.try_with(Clone::clone) {
         tokio::runtime::Handle::current().block_on(access.folder(path)).map_err(|why| SkillFailure::new(403, why))?;
+    } else {
+        kuvo_os::given_path::check(path, None).map_err(|e| SkillFailure::new(422, e.to_string()))?;
     }
     check_file(path)?;
     let name = shown_path(path);

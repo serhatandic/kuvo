@@ -2556,6 +2556,25 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
 // Windows has no shell/Node executable fixture for Chrome's sandboxed pipe.
 const stableCases={timeout:90000,skip:process.platform==="win32"};
 
+test("the final browser fill checks the port of the document that owns the field", () => {
+  const script = JSON.parse(readFileSync(new URL("../../box/resources/browser/config.json", import.meta.url), "utf8")).scripts.fill;
+  const fill = new Function("find", "index", "site", "kindOf", "wanted", "viewOf", "value", script);
+  class Input {
+    ownerDocument = { location: new URL("https://example.org:8443/login") };
+    set value(value) { this.filled = value; }
+    scrollIntoView() {}
+    focus() {}
+    dispatchEvent() {}
+    setAttribute() {}
+  }
+  const field = new Input();
+  const run = site => fill(() => field, 1, site, () => "password", "password", () => ({HTMLInputElement:Input, Event}), "fixture");
+  assert.match(run("example.org"), /nothing was filled/);
+  assert.equal(field.filled, undefined);
+  assert.equal(run("example.org:8443"), "ok");
+  assert.equal(field.filled, "fixture");
+});
+
 test("the live box browser fills a named vault sign-in and offers saved names on an ask",stableCases,async t=>{
   const fixture=await stableBrowser(t,{holdList:true,vaultMachine:true});
   const {ask,mcp,url,box,fs,resident}=fixture;
@@ -2563,7 +2582,7 @@ test("the live box browser fills a named vault sign-in and offers saved names on
   const {until}=await import("./adapter.mjs");
   const header={"x-kuvo-from":"app"};
   const made=await ask("POST","kuvo/vault/items",{
-    name:"Fixture login",kind:"login",sites:["localhost"],values:{password:"fixture-vault-password"}
+    name:"Fixture login",kind:"login",sites:[url],values:{password:"fixture-vault-password"}
   },header);
   assert.equal(made.status,200,made.text);
   const item=made.json.item;
@@ -2959,7 +2978,7 @@ test("live-view user password offers are private, bound to the site, and save on
   const header={"x-kuvo-from":"app"};
   const secret="fixture-panel-saved-password", manual="fixture-panel-new-password";
   const made=await ask("POST","kuvo/vault/items",{
-    name:"Panel login",kind:"login",sites:["localhost"],username:"fixture-user",values:{password:secret}
+    name:"Panel login",kind:"login",sites:[url],username:"fixture-user",values:{password:secret}
   },header);
   assert.equal(made.status,200,made.text);
   const item=made.json.item;
@@ -2982,7 +3001,7 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.ok((await action("Kuvo.view",{width:480,height:320})).result);
   assert.ok((await action("Kuvo.go",{input:url+"/panel-login"})).result);
   const offer=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
-  assert.equal(offer.site,"localhost");
+  assert.equal(offer.site,new URL(url).host);
   assert.deepEqual(offer.items.map(i=>i.id),[item.id]);
   assert.ok(!JSON.stringify(offer).includes(secret));
   const caller=await openView(record);
@@ -2996,7 +3015,7 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(box.home,"browser","home","panel-fill-fixture.json"),"utf8")),{passwordFilled:true});
   const activity=await ask("GET","kuvo/vault/activity",undefined,header);
   assert.equal(activity.status,200,activity.text);
-  assert.ok(activity.json.entries.some(entry=>entry.what==="used"&&entry.item===item.id&&entry.site==="localhost"));
+  assert.ok(activity.json.entries.some(entry=>entry.what==="used"&&entry.item===item.id&&entry.site===new URL(url).host));
   // Using a saved item does not make a manual-save prompt, even when
   // the viewer submits the form.
   assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
@@ -3015,14 +3034,14 @@ test("live-view user password offers are private, bound to the site, and save on
   const current=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
   assert.ok((await action("Kuvo.go",{input:url.replace("localhost","127.0.0.1")+"/panel-login"})).result);
   assert.ok((await action("Kuvo.passwordUse",{promptId:current.id,itemId:item.id,changed:item.changed})).error);
-  assert.ok(!view.has(m=>m.method==="Kuvo.passwordOffer"&&m.params.site==="127.0.0.1"));
+  assert.ok(!view.has(m=>m.method==="Kuvo.passwordOffer"&&m.params.site===new URL(url).host.replace("localhost","127.0.0.1")));
   assert.ok((await action("Kuvo.go",{input:url+"/panel-signin"})).result);
   const third=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
   assert.ok((await action("Kuvo.passwordDismiss",{promptId:third.id})).result);
   assert.ok((await action("Kuvo.input",{kind:"text",text:manual})).result);
   assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
   const save=(await view.until(m=>m.method==="Kuvo.passwordSaveOffer")).params;
-  assert.equal(save.site,"localhost");
+  assert.equal(save.site,new URL(url).host);
   assert.equal(save.computer,"Stable Chrome");
   assert.equal(save.username,"manual-fixture-user");
   assert.ok(!JSON.stringify(save).includes(manual));
@@ -3048,7 +3067,7 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.ok((await action("Kuvo.passwordDismiss",{promptId:never.id,never:true})).result);
   assert.ok((await action("Kuvo.passwordDismiss",{promptId:never.id,never:true})).error);
   const settings=await ask("GET","kuvo/browser/settings");
-  assert.ok(settings.json.never.includes("localhost"));
+  assert.ok(settings.json.never.includes(new URL(url).host));
   assert.equal(settings.json.offersToSave,true);
   assert.ok((await action("Kuvo.go",{input:url+"/panel-disabled"})).result);
   const suppressed=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
@@ -3057,7 +3076,7 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
   assert.ok(!view.has(m=>m.method==="Kuvo.passwordSaveOffer"));
   assert.deepEqual((await ask("GET","kuvo/vault",undefined,header)).json.items.map(i=>i.id).sort(),originalItems);
-  assert.equal((await ask("DELETE","kuvo/browser/settings/never/localhost")).status,200);
+  assert.equal((await ask("DELETE","kuvo/browser/settings/never/"+encodeURIComponent(new URL(url).host))).status,200);
   assert.equal((await ask("PATCH","kuvo/browser/settings",{offersToSave:false})).status,200);
   assert.ok((await action("Kuvo.go",{input:url+"/panel-disabled"})).result);
   const disabled=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;

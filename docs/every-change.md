@@ -12,6 +12,12 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - The relay has room for 250,000 setups. Daily limits on new setups from one network leave room for others, and returning computers keep their place.
 
+- On Windows, Kuvo checks paths from agents, pages and messages before looking up a file. You can still work in a network project and use files in WSL.
+- Only the terminal you’re using can copy to your clipboard.
+- Kuvo checks with your computer before opening a shared file and shows programs and scripts in their folder.
+- Checkout and billing links open only on Creem’s payment sites.
+- A Vault sign-in saved for a specific port only fills on that port.
+- A public Marketplace service can’t send Kuvo to your local network to sign in. Your own local services can still sign in there.
 - Your computers follow, and are removed or erased by, only a computer that your own setup added. Before, they took the word of Kuvo’s relay server for who the main computer is, so someone in control of that server could have taken them over.
 - Your permission rules also apply when an agent uses Kuvo’s browser, shows or attaches files, makes a project, adds a skill or service, or sets a watch. A watch tells its agent once if a new rule pauses it and resumes when the rule allows it again.
 - The Vault holds tens of thousands of logins, and all your computers have them. Each login is saved by itself, so bringing over a whole password manager takes seconds, not minutes, and adding or changing one stays quick.

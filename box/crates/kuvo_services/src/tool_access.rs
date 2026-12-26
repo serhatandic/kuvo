@@ -139,9 +139,16 @@ impl ToolAccess {
         })
     }
 
-    pub(crate) fn file_names(&self, action: &str, paths: &[PathBuf]) -> Vec<String> {
+    pub(crate) fn check_path(&self, path: &Path) -> Result<(), String> {
+        kuvo_os::given_path::check(path, Some(self.rules.directory())).map_err(|e| e.to_string())
+    }
+
+    pub(crate) fn file_names(&self, action: &str, paths: &[PathBuf]) -> Result<Vec<String>, String> {
+        for path in paths {
+            self.check_path(path)?;
+        }
         if !self.holds(action) && !self.holds("external_directory") {
-            return vec![];
+            return Ok(vec![]);
         }
         let mut names = Vec::new();
         for path in paths {
@@ -150,14 +157,15 @@ impl ToolAccess {
                 names.push(real.to_string_lossy().into_owned());
             }
         }
-        names
+        Ok(names)
     }
 
     pub async fn files(&self, action: &str, paths: &[PathBuf]) -> Result<(), String> {
-        self.check(action, self.file_names(action, paths)).await
+        self.check(action, self.file_names(action, paths)?).await
     }
 
     pub async fn folder(&self, folder: &Path) -> Result<(), String> {
+        self.check_path(folder)?;
         if !self.holds("external_directory") {
             return Ok(());
         }
@@ -214,4 +222,17 @@ pub(crate) fn real_target(path: &Path) -> Option<PathBuf> {
         parts.push(place.file_name()?);
         place = place.parent()?;
     }
+}
+
+#[tokio::test]
+async fn file_rules_refuse_unknown_shares_even_when_no_card_is_needed() {
+    let home = tempfile::tempdir().unwrap();
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap();
+    let access = ToolAccess::new(home.path(), &engine, &Value::Null, None, &CancellationToken::new())
+        .await.unwrap();
+    let path = PathBuf::from(r"\\server\share\file");
+    let refused = Err(kuvo_os::given_path::REFUSAL.to_owned());
+    assert_eq!(access.files("read", std::slice::from_ref(&path)).await, refused);
+    assert_eq!(access.folder(&path).await, refused);
+    assert_eq!(access.files("edit", &[home.path().join("file")]).await, Ok(()));
 }
