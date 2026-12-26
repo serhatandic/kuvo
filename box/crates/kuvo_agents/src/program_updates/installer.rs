@@ -58,15 +58,13 @@ impl Installer {
         }
     }
 
-    pub fn failure(self, name: &str) -> String {
+    /// How to install it without Kuvo.
+    pub fn by_hand(self) -> String {
         let terminal = match self {
             Self::Shell(_) => "a terminal",
             Self::PowerShell(_) => "PowerShell",
             Self::WindowsOpenCode => "PowerShell with npm installed",
         };
-        format!(
-            "Couldn’t install {name}. To install it yourself, run “{}” in {terminal}.",
-            self.command()
-        )
+        format!("To install it yourself, run “{}” in {terminal}.", self.command())
     }
 }

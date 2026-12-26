@@ -198,8 +198,8 @@ impl SignIn {
                     let added_key = matches!(&action, Action::AddKey { .. });
                     let cancelled = match &action { Action::Cancel { attempt } => Some(attempt.clone()), _ => None };
                     let (method, path, body) = action.request(&provider);
-                    // (A coding agent's may download its program first.)
-                    let wait = Duration::from_secs(if side.agents() { 120 } else { 60 });
+                    // (An agent's key may wait for what the agent needs, which ends by itself.)
+                    let wait = Duration::from_secs(if side.agents() && added_key { 30 * 60 } else { 60 });
                     let answer = side.call(method, &path, body.as_ref(), wait).await.map_err(|why| {
                         // Never surface an upstream error that might echo the pasted key.
                         if !side.agents() && added_key {
@@ -711,7 +711,11 @@ enum Asking {
 /// One of the accounts' rows as another computer is told it: what Accounts draws, nothing else.
 fn told_row(row: Value) -> Value {
     const SHOWN: [&str; 10] = ["id", "name", "side", "service", "state", "line", "section", "added", "actions", "metadata"];
-    let Value::Object(row) = row else { return Value::Null };
+    let Value::Object(mut row) = row else { return Value::Null };
+    // (What an installer printed is for whoever looks at that computer.)
+    if let Some(install) = row.get_mut("metadata").and_then(|metadata| metadata.get_mut("programInstall")).and_then(Value::as_object_mut) {
+        install.remove("details");
+    }
     Value::Object(row.into_iter().filter(|(key, value)| SHOWN.contains(&key.as_str()) && !value.is_null()).collect())
 }
 

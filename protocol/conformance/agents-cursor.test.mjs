@@ -8,42 +8,9 @@ import { after, before, describe, test } from "node:test";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { crc32 } from "node:zlib";
 import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, readJSON, request, scratch, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { askFirst, assertMatch, headers, holderRecords, idles, keptListener, sessionAsks, stopFixtureHolders, stopPids, texts, toolCalls, transcript, twoReleases } from "./claude.mjs";
-import { CURSOR_PROVIDER, cursorRuntimeFolder, resolveCursorBun, scriptedCursor, seedCursorAuth, seedCursorSession, writeStandInCursorSdk } from "./cursor.mjs";
-
-function storedZip(entryName, data) {
-  const name = Buffer.from(entryName, "utf8");
-  const crc = crc32(data) >>> 0;
-  const size = data.length;
-  const local = Buffer.alloc(30 + name.length);
-  local.writeUInt32LE(0x04034b50, 0);
-  local.writeUInt16LE(20, 4);
-  local.writeUInt32LE(crc, 14);
-  local.writeUInt32LE(size, 18);
-  local.writeUInt32LE(size, 22);
-  local.writeUInt16LE(name.length, 26);
-  name.copy(local, 30);
-  const cdOffset = local.length + size;
-  const cd = Buffer.alloc(46 + name.length);
-  cd.writeUInt32LE(0x02014b50, 0);
-  cd.writeUInt16LE(20, 4);
-  cd.writeUInt16LE(20, 6);
-  cd.writeUInt32LE(crc, 16);
-  cd.writeUInt32LE(size, 20);
-  cd.writeUInt32LE(size, 24);
-  cd.writeUInt16LE(name.length, 28);
-  name.copy(cd, 46);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0);
-  eocd.writeUInt16LE(1, 8);
-  eocd.writeUInt16LE(1, 10);
-  eocd.writeUInt32LE(cd.length, 12);
-  eocd.writeUInt32LE(cdOffset, 16);
-  return Buffer.concat([local, data, cd, eocd]);
-}
-
+import { CURSOR_PROVIDER, cursorRuntimeFolder, resolveCursorBun, scriptedCursor, seedCursorAuth, seedCursorSession, storedZip, writeStandInCursorSdk } from "./cursor.mjs";
 
 test("a Cursor sign-in and conversation from before it was called Grok Build go on as they were", { timeout: 60000 }, async (t) => {
   const cur = await scriptedCursor();

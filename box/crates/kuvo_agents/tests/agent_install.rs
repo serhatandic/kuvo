@@ -1,9 +1,9 @@
 //! Exercise the installer's public result with a failing installer in a scratch folder.
-use kuvo_agents::{account_rows::facts, accounts::AgentKind, program_updates::Installer};
+use kuvo_agents::{account_rows::facts, accounts::AgentKind, program_updates::Installer, why::Why};
 use kuvo_os::platform::Platform;
 
 #[tokio::test]
-async fn failed_install_returns_one_action_without_vendor_output() {
+async fn a_failed_install_says_what_to_do_and_keeps_the_rest_for_details() {
     let home = tempfile::tempdir().unwrap();
     let (installer, terminal) = if cfg!(windows) {
         (
@@ -22,17 +22,16 @@ async fn failed_install_returns_one_action_without_vendor_output() {
         &home.path().join("tmp"),
         home.path(),
         &Default::default(),
+        &Default::default(),
         || None,
     )
     .await;
     assert!(!result.installed);
-    assert_eq!(
-        result.message,
-        Some(format!(
-            "Couldn’t install Codex. To install it yourself, run “{}” in {terminal}.",
-            installer.command()
-        ))
-    );
+    assert_eq!(result.message.as_deref(), Some("Codex’s installer reported an error. Try again."));
+    assert_eq!(result.reason, Some(Why::Installer));
+    let details = result.details.unwrap();
+    assert!(details.starts_with(&format!("To install it yourself, run “{}” in {terminal}.", installer.command())), "{details}");
+    assert!(details.contains("diagnostic"), "{details}");
 }
 
 #[test]
@@ -57,11 +56,8 @@ fn accounts_offer_the_installer_for_the_computer_running_the_agent() {
             ))
         );
         assert_eq!(
-            installer.failure(kind.display_name()),
-            format!(
-                "Couldn’t install {}. To install it yourself, run “{command}” in PowerShell.",
-                kind.display_name()
-            )
+            installer.by_hand(),
+            format!("To install it yourself, run “{command}” in PowerShell.")
         );
         for platform in [Platform::Mac, Platform::Linux, Platform::Wsl] {
             let Some(Installer::Shell(command)) = Installer::for_platform(kind, platform) else {

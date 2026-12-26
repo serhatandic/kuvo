@@ -905,14 +905,14 @@ fn a_program_under_a_projects_node_modules_or_mise_is_told_by_its_folders() {
 // Windows and sandbox installs share this downloader. Serve real registry
 // metadata and the start of an archive, then stop sending bytes.
 #[tokio::test]
-async fn a_stalled_native_download_finishes_before_the_client_disconnects() {
+async fn a_native_download_that_stands_still_ends_with_why() {
     use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpListener};
     let home = tempfile::tempdir().unwrap();
     let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let registry = format!("http://{}", server.local_addr().unwrap());
     let root = home.path().to_owned();
     let install = tokio::spawn(async move {
-        releases::download_from(&root, "@opencode/cli-windows-x64", "2.4.6", Some(&registry)).await
+        releases::download_from(&root, &root, "@opencode/cli-windows-x64", "2.4.6", Some(&registry)).await
     });
     let mut buffer = [0; 2048];
     let (mut metadata, _) = server.accept().await.unwrap();
@@ -930,10 +930,12 @@ async fn a_stalled_native_download_finishes_before_the_client_disconnects() {
     assert!(buffer[..n].starts_with(b"GET /archive "));
     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nx").await.unwrap();
     tokio::time::pause();
-    let result = tokio::time::timeout(Duration::from_secs(80), install).await
-        .expect("the client disconnects after 90 seconds").unwrap();
-    assert!(result.unwrap_err().get_ref().unwrap().downcast_ref::<reqwest::Error>().unwrap().is_timeout());
-    assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
+    let result = tokio::time::timeout(Duration::from_secs(130), install).await
+        .expect("it ends by itself").unwrap();
+    assert_eq!(crate::why::Why::of(&result.unwrap_err()), Some(crate::why::Why::Stalled));
+    // Only what it loaded stays, for the next try.
+    let left = std::fs::read_dir(home.path()).unwrap().map(|file| file.unwrap().path()).collect::<Vec<_>>();
+    assert_eq!(left.iter().map(|file| std::fs::read(file).unwrap()).collect::<Vec<_>>(), [b"x"]);
 }
 
 /// The three ways the agents pack a release: a program, a folder with its helpers, and a program

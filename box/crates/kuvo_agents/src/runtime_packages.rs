@@ -19,15 +19,29 @@ use std::{
     io::{self, Read, Seek},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
-/// How long an install may take. A download that stalls would otherwise hold the agent's install
-/// turn (and its thread) for good; a slow one still has plenty of time.
-const INSTALL_LIMIT: Duration = Duration::from_secs(15 * 60);
+use tokio_util::sync::CancellationToken;
+
+use crate::{moving::{Moving, stands_still}, why::Why};
+
+/// The installs into each folder, of every `RuntimePackages` of it: each use of an agent makes one.
+#[derive(Default)]
+struct Turns {
+    /// One install at a time per agent.
+    agents: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    running: AtomicUsize,
+}
+
+fn turns(root: &Path) -> Arc<Turns> {
+    static TURNS: OnceLock<Mutex<HashMap<PathBuf, Arc<Turns>>>> = OnceLock::new();
+    let mut all = TURNS.get_or_init(Mutex::default).lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    all.entry(root.to_owned()).or_default().clone()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
@@ -52,27 +66,25 @@ pub struct RuntimePackages {
     root: PathBuf,
     cache: PathBuf,
     installer: Installer,
-    /// One install at a time per agent.
-    agents: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    running: Arc<AtomicUsize>,
-    limit: Duration,
+    turns: Arc<Turns>,
+    /// How long an install may stand still. A slow one has all the time it needs.
+    still: Duration,
 }
 
 impl RuntimePackages {
     pub fn new(root: PathBuf, cache: PathBuf, installer: Installer) -> Self {
         Self {
+            turns: turns(&root),
             root,
             cache,
             installer,
-            agents: Arc::default(),
-            running: Arc::default(),
-            limit: INSTALL_LIMIT,
+            still: stands_still(),
         }
     }
 
-    /// The same, with a shorter (or longer) limit on one install.
-    pub fn with_install_limit(mut self, limit: Duration) -> Self {
-        self.limit = limit;
+    /// The same, where an install may stand still for less long (or longer).
+    pub fn standing_still(mut self, still: Duration) -> Self {
+        self.still = still;
         self
     }
 
@@ -100,31 +112,43 @@ impl RuntimePackages {
         if self.has(agent, packages) {
             return Ok(folder);
         }
+        crate::sign_in::starting::loading(self.fetch(agent, packages, optional)).await
+    }
+
+    async fn fetch(&self, agent: &str, packages: &[Package], optional: bool) -> io::Result<PathBuf> {
+        let folder = self.folder(agent);
         let turn = {
-            let mut agents = self.agents.lock().expect("the install table is never poisoned");
+            let mut agents = self.turns.agents.lock().expect("the install table is never poisoned");
             agents.entry(agent.to_owned()).or_default().clone()
         };
-        let _turn = turn.lock().await;
+        let turn = turn.lock_owned().await;
         // Installed while this one waited for its turn.
         if self.has(agent, packages) {
             return Ok(folder);
         }
         kuvo_os::process::wait_for_background_memory().await;
-        self.running.fetch_add(1, Ordering::SeqCst);
         let packages_owned = packages.to_vec();
         let this = self.clone();
         let name = agent.to_owned();
+        let priority = kuvo_os::process::background();
+        // Whoever asked gone (a cancelled sign-in), it stops, and the next has its turn once it has.
+        let stop = CancellationToken::new();
+        let _left = stop.clone().drop_guard();
         // A thread of its own, not the capped blocking pool: an install can take minutes.
         let installed = kuvo_os::threads::own_thread("kuvo-install", move || {
-            this.install(&name, &packages_owned, optional)
+            let _turn = turn;
+            this.turns.running.fetch_add(1, Ordering::SeqCst);
+            let installed = this.install(&name, &packages_owned, optional, priority, &stop);
+            // The download cache goes once nothing else installs from it: it holds
+            // what the install left out and would grow with every update. One that failed
+            // leaves it for the next try, which goes on from there.
+            if this.turns.running.fetch_sub(1, Ordering::SeqCst) == 1 && installed.is_ok() {
+                let _ = fs::remove_dir_all(this.cache.join("install"));
+            }
+            installed
         })
         .await
         .and_then(|result| result);
-        // The download cache goes once nothing else installs from it: it holds
-        // what the install left out and would grow with every update.
-        if self.running.fetch_sub(1, Ordering::SeqCst) == 1 {
-            let _ = fs::remove_dir_all(self.cache.join("install"));
-        }
         // A previous release may have left a working tree without a lockfile.
         // A failed refresh must not retire it or mark the refresh complete.
         if installed.is_err() && matches!(folder.join("bun.lock").try_exists(), Ok(false))
@@ -140,7 +164,10 @@ impl RuntimePackages {
         retire(&self.root, &self.folder(agent))
     }
 
-    fn install(&self, agent: &str, packages: &[Package], optional: bool) -> io::Result<()> {
+    fn install(
+        &self, agent: &str, packages: &[Package], optional: bool,
+        priority: kuvo_os::process::Priority, stop: &CancellationToken,
+    ) -> io::Result<()> {
         fs::create_dir_all(&self.root)?;
         sweep(&self.root, agent);
         let staging = tempfile::Builder::new()
@@ -168,7 +195,7 @@ impl RuntimePackages {
             self.cache.join("install").into_os_string(),
         );
         let mut spawn = Spawn::new(self.installer.program.clone(), env);
-        spawn.priority = kuvo_os::process::Priority::Background;
+        spawn.priority = priority;
         spawn.args = self.installer.leading.clone();
         spawn
             .args
@@ -187,14 +214,15 @@ impl RuntimePackages {
             .map(|package| package.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let deadline = Instant::now() + self.limit;
+        let mut moving = Moving::new(self.still);
         while !child.has_exited()? {
-            if Instant::now() >= deadline {
+            if stop.is_cancelled() || moving.stands_still(&child, 0) {
                 let _ = child.stop(Duration::from_secs(2), |_| {});
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("Downloading what the agent needs ({names}) took too long. Try again."),
-                ));
+                return Err(if stop.is_cancelled() {
+                    io::Error::other("Nobody waits for it any more.")
+                } else {
+                    Why::Stalled.error(format!("Downloading what the agent needs ({names}) stopped moving. Try again."))
+                });
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -206,9 +234,7 @@ impl RuntimePackages {
         if !status.success() {
             let said = stderr.trim();
             let tail = crate::output_tail::last_chars(said, 400);
-            return Err(io::Error::other(format!(
-                "Couldn't download what the agent needs ({names}): {tail}"
-            )));
+            return Err(Why::printed(said).error(format!("Couldn't download what the agent needs ({names}): {tail}")));
         }
         let folder = self.folder(agent);
         retire(&self.root, &folder)?;

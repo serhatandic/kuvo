@@ -1057,7 +1057,7 @@
     },
     "POST kuvo/agents/api/integration/:provider/install": {
       "area": "misc",
-      "description": "Its program installed with its maker's installer (`metadata.install`), as you'd run it in Terminal. The install is the box's: it goes on when the asker stops waiting, asking again joins it, and the agent's row says how it stands (`metadata.programInstall`: `state` `installing`, or `failed` with its `message`). `join=1` only waits for the one under way. `cancelled`: it was given up."
+      "description": "Its program installed with its maker's installer (`metadata.install`), as you'd run it in Terminal. The install is the box's: it goes on when the asker stops waiting, asking again joins it, and the agent's row says how it stands (`metadata.programInstall`: `state` `installing`, with `step` `again` on its second try after one that got stuck or lost the connection; or `failed` with its `message`, `reason` (`noConnection`, `stalled`, `noRoom`, `damaged`, `installer`; none: only its message says) and `details`: how to install it by hand and what its installer printed). It has no time limit: it ends once nothing has moved for a while. `join=1` only waits for the one under way. `cancelled`: it was given up."
     },
     "DELETE kuvo/agents/api/integration/:provider/install": {
       "area": "misc",
