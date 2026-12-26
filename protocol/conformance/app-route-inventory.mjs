@@ -54,22 +54,33 @@ export function appRoutes() {
     // Keep the original line offsets for inventory reports.
     const code = source.replace(/^[ \t]*\/\/.*$/gm, text => " ".repeat(text.length));
     const constants = new Map([...code.matchAll(/\bconst\s+(\w+):\s*&str\s*=\s*"([^"\n]+)"/g)].map(m => [m[1], m[2]]));
+    // A file's own `fn route(…) -> String { format!("…") }`.
+    const helpers = new Map([...code.matchAll(/\bfn (\w+)\([^)]*\) -> String \{\s*format!\("([^"\n]+)"/g)].map(m => [m[1], m[2]]));
+    // What an expression's text is: a literal, a helper's, a format string that may start with a helper's,
+    // or what the same function just put in `let path = …`.
+    function textOf(expression, body) {
+      const literal = expression.match(/^(?:&?format!\(\s*)?"([^"\n]+)"/)?.[1];
+      const helper = expression.match(literal ? /^&?format!\(\s*"\{\}[^"\n]*",\s*(\w+)\(/ : /^&?(\w+)\([^()]*\)$/)?.[1];
+      if (helpers.has(helper)) return literal ? literal.replace("{}", () => helpers.get(helper)) : helpers.get(helper);
+      if (literal || !/^&?\w+$/.test(expression)) return literal;
+      const set = [...body.matchAll(new RegExp(`\\blet (?:mut )?${expression.replace("&", "")} = `, "g"))].at(-1);
+      return set && textOf(normalize(body.slice(set.index + set[0].length).split(";\n")[0]), "");
+    }
     function add(index, method, argument) {
       if (!argument || argument === "&self" || (argument.includes(": &") && !argument.includes("format!"))) return;
       const before = code.slice(0, index);
       const location = `${file}:${before.split("\n").length}`;
-      const name = [...before.matchAll(/\bfn (\w+)/g)].at(-1)?.[1];
+      const inside = [...before.matchAll(/\bfn (\w+)/g)].at(-1), name = inside?.[1];
       const expression = normalize(argument);
       const key = `${path.basename(file)}:${name} ${method} ${expression}`;
       let routes;
+      // Query parameters removed and path segments represented as parameters. What the reader can't
+      // follow must be explicitly resolved.
+      const template = textOf(expression, before.slice(inside?.index ?? 0))?.replace(/\{([A-Z_]+)\}/g, (all, name) => constants.get(name) ?? all).split("?")[0];
       if (Object.hasOwn(dynamic, key)) {
         seen.add(key);
         routes = dynamic[key].split(" ").filter(route => route !== "-");
       } else {
-        // A literal or format string, with query parameters removed and path segments
-        // represented as parameters. A helper expression must be explicitly resolved.
-        const literal = expression.match(/^(?:&?format!\(\s*)?"([^"\n]+)"/)?.[1];
-        const template = literal?.replace(/\{([A-Z_]+)\}/g, (all, name) => constants.get(name) ?? all).split("?")[0];
         assert.ok(template && /^(?:kuvo|api)\//.test(template), `${location}: unresolved ${method} ${expression}`);
         assert.ok(!/\{[^}]*\}[^/]/.test(template) && !/[^/]\{/.test(template), `${location}: resolve joined path fragments: ${expression}`);
         routes = [template.replace(/\{[^}]*\}/g, ":param")];
