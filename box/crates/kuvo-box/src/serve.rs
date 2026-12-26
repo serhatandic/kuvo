@@ -468,7 +468,7 @@ pub async fn run(
     let mut agent_turns = None;
     let mut agent_reads = None;
     let mut carrying = None;
-    let plan_book = agents::suggestions::PlanBook::new(limits.clone());
+    let plan_book = agents::suggestions::PlanBook::new(limits.clone(), home.join("bots"));
     let mut suggestions = None;
     kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac);
     crate::box_app::register(
