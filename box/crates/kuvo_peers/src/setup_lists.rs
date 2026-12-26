@@ -763,7 +763,24 @@ impl ResidentPeers {
     }
 }
 
+/// When each copy that's only confirmed again was last saved with that time: a restart may know it
+/// a few minutes late, and the minute's mail saves nothing.
+#[derive(Default)]
+struct HeardKept(BTreeMap<(ComputerKey, &'static str), Millis>);
+
+impl HeardKept {
+    /// Whether the time goes to the disk now. `before`: what the copy here said.
+    fn due(&mut self, copy: (ComputerKey, &'static str), before: Millis, now: Millis) -> bool {
+        let kept = self.0.entry(copy).or_insert(before);
+        // (Also with the clock set back.)
+        let due = !(0..HEARD_EVERY).contains(&now.saturating_sub(*kept));
+        if due { *kept = now; }
+        due
+    }
+}
+
 struct Resident {
+    heard_kept: HeardKept,
     run: PathBuf,
     /// Told which computers read files as bytes, before anything answers them.
     told_by: Option<relay::RelayHandle>,
@@ -867,6 +884,7 @@ impl Resident {
             move_files: None,
             view,
             agents_told,
+            heard_kept: HeardKept::default(),
             announced_kept,
             list_parts: BTreeMap::new(),
             list_journals,
@@ -1511,11 +1529,14 @@ impl Resident {
                     missing.push("noticeMarks");
                 }
                 if let Some(at) = payload.get("noticeAt").and_then(Value::as_i64) {
-                    if let Some(copy) = self.view.notice_copies.get_mut(&key)
+                    let before = self.view.notice_copies.get(&key).map(|copy| (copy.at, copy.seen));
+                    if let (Some(copy), Some((had, seen))) = (self.view.notice_copies.get_mut(&key), before)
                         && confirm_copy(copy, at, now, payload.get("copyDigest"))
                     {
                         self.copies_asked.remove(&(key, "noticeCopy"));
-                        copy.keep(&copy_path(&self.run, &key, NOTICE_FILE))?;
+                        if self.heard_kept.due((key, NOTICE_FILE), seen, now) || had != at {
+                            copy.keep(&copy_path(&self.run, &key, NOTICE_FILE))?;
+                        }
                     } else {
                         missing.push("noticeCopy");
                     }
@@ -1550,8 +1571,10 @@ impl Resident {
                 }
                 if let Some(at) = payload.get("activity").and_then(|v| v.get("same")).and_then(Value::as_i64) {
                     if let Some(copy) = self.view.activities.get_mut(&key).filter(|copy| copy.at == at) {
-                        Arc::make_mut(copy).heard = now;
-                        activity::save(&self.run, &key, copy)?;
+                        let heard = std::mem::replace(&mut Arc::make_mut(copy).heard, now);
+                        if self.heard_kept.due((key, "activity"), heard, now) {
+                            activity::save(&self.run, &key, copy)?;
+                        }
                     } else {
                         missing.push("activity");
                     }
@@ -2341,6 +2364,14 @@ mod announced_tests {
         let now = 12 + 31 * 60_000;
         let check = json!({"activity":{"same":10},"noticeAt":11,"noticeMarksAt":12});
         assert!(resident.receive(mail(check.clone()), now).unwrap().reply.is_none());
+        // The minutes after that save nothing, until it's been a few.
+        let kept = || [copy_path(run.path(), &[7; 32], NOTICE_FILE), run.path().join("activity").join(format!("{}.json", encode(&[7; 32])))]
+            .map(|file| fs::read(file).unwrap());
+        let before = kept();
+        assert!(resident.receive(mail(check.clone()), now + 60_000).unwrap().reply.is_none());
+        assert_eq!(kept(), before);
+        assert!(resident.receive(mail(check.clone()), now + HEARD_EVERY).unwrap().reply.is_none());
+        assert!(kept().iter().zip(&before).all(|(now, before)| now != before));
         let mut restarted = start();
         assert_eq!(restarted.view.activity(Some("ses_task"), None, false, now).working, 1);
         let other = restarted.view.merged_notices(now).origins.into_iter()
