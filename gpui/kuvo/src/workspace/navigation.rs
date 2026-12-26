@@ -565,14 +565,6 @@ impl Workspace {
         }
     }
 
-    /// Its place in ⋯: the Marketplace as it was left, or its home from one of its pages.
-    pub(super) fn press_marketplace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.area == Area::Marketplace {
-            self.marketplace.update(cx, |view, cx| view.go_to(None, window, cx));
-        }
-        self.show_area(Area::Marketplace, window, cx);
-    }
-
     /// Every way to another place comes through here. (A page hidden by navigation won't see the
     /// keyboard leave its editor.)
     pub(super) fn switch_area(&mut self, area: Area, window: &Window, cx: &mut Context<Self>) {
@@ -690,22 +682,32 @@ impl Workspace {
         }
     }
 
-    /// A press on one of the column's places: opens it as it was left; open already, back to its first page.
-    pub fn open_place_of_column(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
-        if self.area != area {
-            return self.show_area(area, window, cx);
-        }
+    /// An area opened by its name: from the column, ⋯, its keys, the View menu, the search, What's
+    /// New, or the word before a page's title. Open already, that leads up from its page to its front
+    /// page. From elsewhere it opens as it was left, but for the Marketplace: its front page, unless
+    /// something is half done on the page that was open. A way to one page doesn't come through here.
+    pub fn open_by_name(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.area == area;
         match area {
-            Area::Marketplace => self.press_marketplace(window, cx),
-            Area::Queue => {
-                self.queue_opened(cx);
+            Area::Marketplace if here => self.marketplace.update(cx, |view, cx| view.go_to(None, window, cx)),
+            Area::Marketplace => self.marketplace.update(cx, |view, cx| view.open_front(window, cx)),
+            Area::Library if here => self.library.update(cx, |view, cx| view.show_everyones(cx)),
+            Area::Queue if here => {
                 if let Some(queue) = self.area_view(Area::Queue).cloned() {
                     queue.update(cx, |queue, cx| queue.select(None, cx));
-                    self.area_picked(&queue, window, cx);
                 }
             }
             _ => {}
         }
+        self.show_area(area, window, cx);
+    }
+
+    /// The area whose front page the page open is over: the title bar says it before the page's
+    /// title, and a press on it leads up ([`Self::open_by_name`]). None on a front page, and in the
+    /// areas without one: their pages are in the column (Bots, Sessions, Settings), or lead back in
+    /// the page itself (Insights).
+    pub fn up(&self, cx: &App) -> Option<Area> {
+        (matches!(self.area, Area::Marketplace | Area::Library | Area::Queue) && self.title(cx).1.is_some()).then_some(self.area)
     }
 
     /// Folds the column away, or brings it back (its button in the title bar, or View › Show Sidebar).

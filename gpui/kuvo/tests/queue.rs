@@ -258,6 +258,13 @@ fn the_page_has_no_header_or_tabs_and_the_title_names_the_label_once(cx: &mut Te
     click(cx, "filter-chip-label-remove");
     assert_eq!(title(&workspace, cx).as_deref(), Some("Work Queue"));
     assert!(shown(cx, "queue-chip-todo-on"), "the status picked stays");
+    // An item's page, opened from a label's list, leads up to the whole queue from the title bar.
+    by_label(cx, "Design");
+    click(cx, "item-wqi_233");
+    assert!(shown(cx, "item-bar"));
+    click(cx, "window-up");
+    assert_eq!(title(&workspace, cx).as_deref(), Some("Work Queue"));
+    assert!(!shown(cx, "item-bar") && !shown(cx, "window-up"));
 }
 
 /// Statuses are chips over the list that combine with the label you're in: picking one never

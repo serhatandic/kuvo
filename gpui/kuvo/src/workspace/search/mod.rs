@@ -586,7 +586,7 @@ impl Workspace {
             },
             Opens::Session(id) => self.open_session_now(&id, window, cx),
             Opens::Item(id) => self.open_queue_reference(&id, window, cx),
-            Opens::Area(area) => self.show_area(area, window, cx),
+            Opens::Area(area) => self.open_by_name(area, window, cx),
             Opens::Setting(place) => self.show_setting(&place, window, cx),
         }
     }
