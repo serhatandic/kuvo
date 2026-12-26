@@ -1955,7 +1955,9 @@ for (const wentOn of [false, true]) {
     const ask = await connectQueue(studio, await later.ready());
     const edited = await ask("PATCH", items + "/" + old, { title: "Changed since" }, app);
     assert.equal(edited.status, 200, edited.text);
-    const since = await add(ask, "Made since");
+    // (Several: the main has their numbers in reserve once it's put back, and gives none of them out again.)
+    await add(ask, "Made since"); await add(ask, "Made since 2");
+    const since = await add(ask, "Made since 3");
     await until(() => copyRows(lab).some(row => row.id === since) && copyRows(lab).some(row => row.title === "Changed since"), "Lab did not take what changed.", 60000, 100);
     await later.stop();
     if (wentOn) await labProcess.stop();
@@ -1963,20 +1965,22 @@ for (const wentOn of [false, true]) {
     for (const [name, bytes] of earlier) write(path.join(queue, name), bytes);
     const back = studio.start();
     const again = await connectQueue(studio, await back.ready());
-    const expected = ["Changed since", "Made since", "Same"];
+    const made = ["Made since", "Made since 2", "Made since 3"], expected = ["Changed since", ...made, "Same"];
     if (wentOn) {
       await add(again, "By itself");
       const renamed = await again("PATCH", items + "/" + same, { title: "Same, renamed" }, app);
       assert.equal(renamed.status, 200, renamed.text);
-      expected.splice(0, 3, "By itself", "Changed since", "Made since", "Same, renamed");
+      expected.splice(0, expected.length, "By itself", "Changed since", ...made, "Same, renamed");
       await connectQueue(lab, await lab.start().ready());
     }
     const titles = rows => rows.map(row => row.title).sort();
     await until(() => [ownRows(studio), copyRows(lab)].every(rows => JSON.stringify(titles(rows)) === JSON.stringify(expected)),
       () => `Not everything is there: ${JSON.stringify([titles(ownRows(studio)), titles(copyRows(lab))])}\n${back.log().slice(-3000)}`, 90000, 100);
     await until(() => ownRows(studio).every(row => row.number), "An item never got its number.", 20000, 100);
+    await add(again, "Made after");
+    await until(() => ownRows(studio).length === expected.length + 1 && ownRows(studio).every(row => row.number), "The one made after never got its number.", 20000, 100);
     const given = ownRows(studio).map(row => row.number);
-    assert.equal(new Set(given).size, expected.length, "Each has a number of its own: " + given);
+    assert.equal(new Set(given).size, given.length, "Each has a number of its own: " + given);
   });
 }
 

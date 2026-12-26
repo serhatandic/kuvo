@@ -50,14 +50,14 @@ impl Turn {
         &mut self,
         numbers: Vec<u64>,
         restores: Vec<u64>,
-        high: u64,
+        held: &Held,
         now: i64,
     ) -> Result<Option<Grant>, Error> {
         let claimed = runs(numbers);
         if claimed.is_empty() {
             return Ok(None);
         }
-        self.change(high, |ledger, scope| {
+        self.change(held, |ledger, scope| {
             let ready = !scope.setup.as_ref().is_some_and(|setup| setup.merging);
             if ready
                 && scope.main()
