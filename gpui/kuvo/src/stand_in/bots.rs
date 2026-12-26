@@ -38,6 +38,8 @@ pub struct Bots {
     /// The bots of your other computers, as each last told this box: a change to one is held for
     /// its computer.
     pub elsewhere: Vec<Value>,
+    /// The order bots were in as one last moved: it keeps its place.
+    placed: Vec<String>,
     pub(super) notes: super::bot_notes::BotNotes,
     /// New Bot requests answered, by their id.
     made: HashMap<String, Value>,
@@ -186,6 +188,7 @@ impl Bots {
             // A rename made from another of your clients for a bot that lives on a Mac that's away.
             held: vec![json!({ "bot": "bot_scout", "box": "key_studio-mini", "computer": "studio-mini", "name": "Scout", "look": { "color": "amber", "shape": "gem", "face": "calm" }, "change": { "name": "Scout", "job": { "line": "Watches CI", "details": "" } }, "since": now - 2.0 * HOUR })],
             refused: Vec::new(),
+            placed: Vec::new(),
             elsewhere: vec![
                 // (On studio-mini, which is away: when it was last heard from, as the box says it.)
                 {
@@ -283,6 +286,10 @@ impl Bots {
         there.sort_by_key(|bot| bot["computer"].as_str().unwrap_or_default().to_lowercase());
         let mut order: Vec<String> = self.bots.iter().chain(there).filter_map(|bot| bot["id"].as_str().map(str::to_owned)).collect();
         order.sort_by_key(|id| Some(id.as_str()) != chief);
+        if self.placed.iter().all(|id| order.contains(id)) {
+            order.retain(|id| !self.placed.contains(id));
+            order.splice(0..0, self.placed.iter().cloned());
+        }
         order
     }
 
@@ -295,6 +302,7 @@ impl Bots {
     /// tells this box, and a change to it is held for there.
     pub fn move_away(&mut self, bot: &str, computer: &str) {
         let Some(at) = self.bots.iter().position(|each| each["id"] == json!(bot)) else { return };
+        self.placed = self.order();
         let moved = self.bots.remove(at);
         self.elsewhere.retain(|each| each["id"] != json!(bot));
         self.elsewhere.push(elsewhere(bot, moved["session"].as_str().unwrap_or_default(), moved["name"].as_str().unwrap_or_default(), moved["look"].clone(), moved["job"].as_str().unwrap_or_default(), (computer, "mac")));

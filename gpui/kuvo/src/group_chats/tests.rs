@@ -392,6 +392,77 @@ fn a_chat_says_who_it_waits_for_and_why(cx: &mut TestAppContext) {
     assert_eq!(words(cx), "Waiting for Neon since 12:58 · no reply yet");
 }
 
+#[gpui::test]
+fn every_frame_of_a_group_chats_steps(cx: &mut TestAppContext) {
+    let host = Host::new();
+    {
+        let mut state = host.state.lock().unwrap();
+        let d = &mut state.detail;
+        d["summary"]["state"] = "discussing".into();
+        d["summary"]["waitsForYou"] = 0.into();
+        d["status"] = "Neon is answering…".into();
+        d["members"].as_array_mut().unwrap().push(fixture()["members"][1].clone());
+        d["speaker"] = json!({"session":"ses_neon"});
+        d["page"] = page(&[("question", mira(), "Which titles?")]);
+    }
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    click(cx, "group-group_chat_search");
+    let data = active(&workspace, cx).read_with(cx, |chat, _| chat.data.clone());
+    let read = |cx: &mut VisualTestContext| {
+        data.update(cx, |data, cx| data.read(cx));
+        cx.run_until_parked();
+    };
+    let next_frame = |cx: &mut VisualTestContext| {
+        cx.executor().advance_clock(std::time::Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+    };
+    let top = |cx: &mut VisualTestContext| cx.debug_bounds("group-chat-message-1").unwrap().top();
+    let start = top(cx);
+    let line = cx.debug_bounds("working-row").unwrap();
+    for n in 0..3 {
+        for (verb, running, done) in [("Running", true, n), ("Ran", false, n + 1)] {
+            host.state.lock().unwrap().detail["line"] = json!({
+                "phase":"running", "mark":"make", "title":format!("{verb} several commands"), "order":n + done + 1,
+                "line":{"step":format!("c{n}"), "verb":verb, "object":"several commands", "running":running, "look":"work", "nods":done}
+            });
+            read(cx);
+            for frame in 0..=16 {
+                if frame != 0 {
+                    next_frame(cx);
+                }
+                assert_eq!(top(cx), start, "{verb}, frame {frame}");
+                assert_eq!(cx.debug_bounds("working-row").unwrap(), line);
+            }
+        }
+    }
+    {
+        let mut state = host.state.lock().unwrap();
+        let d = &mut state.detail;
+        d["summary"]["state"] = "resting".into();
+        d["actions"]["stop"] = false.into();
+        d.as_object_mut().unwrap().remove("speaker");
+        d.as_object_mut().unwrap().remove("line");
+    }
+    read(cx);
+    assert!(cx.debug_bounds("working-row").is_none());
+    assert_eq!(top(cx), start, "first frame");
+    let mut last = start;
+    for frame in 1..=20 {
+        next_frame(cx);
+        let here = top(cx);
+        assert!(here >= last && here - last < px(10.), "frame {frame}: {last:?} to {here:?}");
+        if frame == 3 {
+            read(cx);
+            assert_eq!(top(cx), here);
+        }
+        if frame >= 15 {
+            assert_eq!(here - start, px(44.), "frame {frame}");
+        }
+        last = here;
+    }
+}
+
 /// A member that stands still for you is asked for right there, and answered in its own conversation.
 #[gpui::test]
 fn what_the_member_at_work_asks_you_is_answered_in_the_chat(cx: &mut TestAppContext) {
@@ -1105,6 +1176,32 @@ fn select_everything(chat: &Entity<super::Chat>, cx: &mut VisualTestContext) {
     });
     cx.run_until_parked();
     cx.dispatch_action(selection::SelectAll);
+}
+
+#[gpui::test]
+fn every_frame_resizing_a_members_long_reply_keeps_the_same_words(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let reply = "The photographs in the report show where the labels were cut off and how to check them again. ".repeat(65);
+    let (chat, cx) = talk(cx, &host, &[("question", mira(), "What was missing?"), ("speech", neon(), &reply)]);
+    let (list, text) = chat.read_with(cx, |chat, _| (chat.list.clone(), chat.selection.clone()));
+    list.list_state().scroll_to(gpui::ListOffset { item_ix: 1, offset_in_item: px(500.) });
+    chat.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let at = list.list_state().viewport_bounds().origin;
+    let spot = text.spot_at(at).unwrap();
+    assert_eq!(spot.unit.row.as_ref(), "group-chat-message-2");
+    assert!(spot.offset > 500);
+    let y = || text.point_for(&spot.unit, spot.offset + 1).unwrap().y;
+    let before = y();
+    for i in (1..=20).chain((0..20).rev()) {
+        cx.simulate_resize(size(px(1180. - 20. * i as f32), px(920.)));
+        cx.run_until_parked();
+        assert!((y() - before).abs() <= px(1.), "step {i}: {before:?} to {:?}", y());
+        cx.executor().advance_clock(std::time::Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!((y() - before).abs() <= px(1.));
+    }
 }
 
 #[gpui::test]

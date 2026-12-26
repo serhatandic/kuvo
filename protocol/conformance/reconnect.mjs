@@ -1,5 +1,6 @@
 // Three debug residents, real encrypted mail and the conformance relay.
 // KUVO_BOX_BIN=... scripts/heavy.sh box node protocol/conformance/reconnect.mjs
+import { readSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
@@ -50,7 +51,7 @@ async function start(name, i, fresh = false) {
   async function launch() {
     const resident = box.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
     createInterface({ input: resident.child.stderr }).on("line", line => {
-      const match = line.match(/relay-frame (\w+) (\d+)/);
+      const match = line.match(/relay-frame (\w+)(?:\.\S+)? (\d+)/);
       if (match) bytes[match[1]] = (bytes[match[1]] ?? 0) + Number(match[2]);
     });
     const call = box.connect(await resident.ready());
@@ -58,7 +59,7 @@ async function start(name, i, fresh = false) {
       try { return readJSON(path.join(box.home, "run/peers", setup.main.key, file + "-v1.json")); }
       catch (error) { if (error.code !== "ENOENT") throw error; }
     };
-    const link = () => readJSON(path.join(box.home, "run/link.json"));
+    const link = () => readSetup(path.join(box.home, "run/link.json"));
     return { launch, call, copy, link, resident, home: box.home, address: Buffer.from(peer.address, "base64url") };
   }
   return launch();
@@ -78,13 +79,16 @@ try {
           if ((await call("GET", "kuvo/work-queue/items/" + item.id)).json?.item?.priority !== "high") return false;
         }
       }
-      const archive = copy("archives")?.groups.flatMap(g => g.rows).flatMap(r => r.items ?? []);
+      // A saved archive has a base and a log of changes. Ask the resident
+      // for the list it has assembled from both.
+      const archive = (await call("GET", "kuvo/settings/archived")).json?.groups
+        ?.flatMap(g => g.rows).flatMap(r => r.items ?? [r]).filter(r => r.id.includes("ses_archived"));
       const library = copy("library")?.items;
       return queue.json?.item?.id === items.at(-1).id && link()?.setupReplica
         && archive?.length === 180 - changes && library?.length === 600
         && library.filter(row => row.hidden).length === changes
         && items.slice(0, changes).every((_, n) =>
-          !archive.some(item => item.id === "session-ses_archived" + n)
+          !archive.some(item => item.id.endsWith("ses_archived" + n))
           && library.some(item => item.name === "release-" + n + ".pdf" && item.hidden));
     }, () => "waiting for " + i + " to catch up " + JSON.stringify(bytes), 45000, 150)));
   }
@@ -133,9 +137,10 @@ try {
   if (!older) {
     const recovered = machines[1].link();
     for (const [key, entry] of Object.entries(shared)) assert.deepEqual(recovered.shared[key], entry);
-    for (const kind of ["archiveCopy", "libraryCopy", "docs", "workQueue"]) {
-      assert.ok(lost[kind] > 50000, kind);
-    }
+    // The missing signed values still require the full document. The
+    // other lists compress below 50 KB. synced checks their actual rows.
+    assert.ok(lost.docs > 50000, "signed setup");
+    for (const kind of ["archiveCopy", "libraryCopy", "workQueue"]) assert.ok(lost[kind] > 0, kind);
     for (const sample of [one, all]) {
       for (const kind of ["archiveCopy", "libraryCopy", "noticeCopy", "noticeMarks"]) assert.equal(sample[kind] ?? 0, 0, kind);
       for (const kind of ["activity", "docs", "workQueue"]) assert.ok((sample[kind] ?? 0) < 16000, kind);

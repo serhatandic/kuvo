@@ -315,7 +315,11 @@ impl SessionStore {
         }).await.map(drop)
     }
 
-    /// Each saved change to a conversation's line, as it's on disk.
+    pub(crate) fn line_changed(&self) {
+        self.lines.send_modify(|count| *count = count.wrapping_add(1));
+    }
+
+    /// Each saved change to a conversation's line or change to what it waits on.
     pub fn line_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.lines.subscribe()
     }
@@ -410,7 +414,7 @@ impl SessionStore {
         }).await?;
         Ok(edited.map(|(value, changed)| {
             if changed {
-                self.lines.send_modify(|count| *count = count.wrapping_add(1));
+                self.line_changed();
             }
             value
         }))

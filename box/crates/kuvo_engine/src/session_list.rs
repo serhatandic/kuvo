@@ -1019,6 +1019,7 @@ impl Checkpoint {
         // full write whenever a later inventory is temporarily pending.
         // Goes when all supported peers, clients and rollback releases use the replacement.
         let reset = legacy || (!self.baseline_complete && writing.pending.is_empty());
+        let stops_changed = self.stopped != writing.kept_stops();
         let result = tokio::task::spawn_blocking(move || {
             let mut writer = writer;
             if stopping_without_changes && writer.as_ref().is_some_and(|w| w.legacy_is_current(&run)) {
@@ -1043,7 +1044,7 @@ impl Checkpoint {
                         rows.push((id.clone(), Some(serde_json::to_string(row)?)));
                     }
                     rows.extend(gone.into_iter().map(|id| (id.clone(), None)));
-                    writer.update(&facts, rows)?;
+                    writer.update(&facts, rows, stops_changed)?;
                 }
                 Ok(())
             })();

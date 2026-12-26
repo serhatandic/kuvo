@@ -677,6 +677,11 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async move { self.set_delivery(id, item, false).await.map(|()| now) })
     }
 
+    /// Only the owner of the command wait can act on its offer.
+    fn stop_and_send<'a>(&'a self, _id: &'a str, _item: &'a str, _offer: &'a str) -> AgentCall<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// What the agents' line asks before it goes on by itself after a turn (`LineGate`).
     fn use_line_gate(&self, _gate: LineGate) {}
 

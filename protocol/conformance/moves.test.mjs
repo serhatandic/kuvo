@@ -1134,6 +1134,7 @@ for (const older of [undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN]) 
   assert.equal(brought.status,200,brought.text);
   assert.equal((brought.json.data??brought.json).parentID,id);
   assert.equal(readJSON(path.join(placed,"bot.json")).model.id,"opus");
+  if(!older) assert.equal(fs.readFileSync(path.join(placed,"directory"),"utf8"),destination);
   assert.equal((session.json.data??session.json).model.id,"opus");
   write(path.join(placed,"memory","there.md"),"Learned there.");
   for(const [to,body] of [["/cancel",{wake:"4102444800-Port01-1d"}],["",{due:4102444900,note:"Set there."}]]){

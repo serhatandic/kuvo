@@ -1,5 +1,8 @@
 //! The portable transcript of a running adapter turn.
 
+mod bills;
+mod pieces;
+
 use crate::{
     runtime::AdapterCall,
     session::{
@@ -56,12 +59,13 @@ pub(crate) struct Projection {
     /// A recovered turn's rows as an earlier resident wrote them. Its
     /// replay writes them again, by the same IDs.
     prior: BTreeMap<String, Value>,
+    pieces: pieces::Pieces,
     /// Earlier native attempts in an old recovered turn are not replayed.
     replay_from: u64,
     /// How often its process went and it was tried again, under an earlier resident.
     restarts: u32,
     /// What this turn used and cost, added to the session's as it ends.
-    spent: Usage,
+    bills: bills::Bills,
     /// A summary you asked for: its row (the turn's own ID) says how it went,
     /// and the conversation's last outcome stays as it was.
     summary: bool,
@@ -84,6 +88,8 @@ pub(crate) struct Projection {
     /// Rows streamed but not saved yet, by id, and since when: saved at most every `SAVE_EVERY`,
     /// and before anything else is written (told at once all the same).
     unsaved: Vec<Value>,
+    /// True only while the entire pending write is live, unfinished text.
+    only_text: bool,
     progress: kuvo_store::sqlite::WalBatch,
     unsaved_since: Option<tokio::time::Instant>,
     /// Since when its saves have found its database held by another.
@@ -246,36 +252,31 @@ impl Projection {
         replay_from: u64,
         child: bool,
     ) -> io::Result<Self> {
-        let mut prior: BTreeMap<String, Value> = if matches!(input.kind, TurnKind::Recover { .. }) {
-            let prefix = row_prefix(&input.id);
-            store.turn_messages(&session, prefix.clone()).await?
-                .into_iter()
-                .filter_map(|row| {
-                    let id = row["id"].as_str()?.to_owned();
-                    let before = id.strip_prefix(&prefix)?.parse::<u64>().ok().is_some_and(|index| index <= replay_from);
-                    (!before || replay_from == 0).then(|| (id, row))
-                })
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
         // The holder replays only its newest process attempt. Earlier output
         // belongs to the same logical turn, but must not be overwritten by it.
         let prefix = row_prefix(&input.id);
         let index = |id: &str| id.strip_prefix(&prefix)?.parse::<u64>().ok();
-        let replay_from = prior.iter().filter_map(|(id, row)| {
-            (row["metadata"]["kuvo"]["nativeAttempt"] == true).then(|| index(id)).flatten()
-        }).max().unwrap_or(0).max(replay_from);
-        prior.retain(|id, _| index(id).is_some_and(|index| index > replay_from));
-        // A retry an earlier resident left goes on below all of the turn's rows.
+        let mut prior = BTreeMap::new();
+        let mut bills = bills::Bills::default();
         let retry = input.is_retry();
         let (mut replay_from, mut restarts) = (replay_from, 0);
-        if retry {
+        if retry || matches!(input.kind, TurnKind::Recover { .. }) {
             for row in store.turn_messages(&session, prefix.clone()).await? {
-                replay_from = replay_from.max(row["id"].as_str().and_then(index).unwrap_or(0));
+                let Some(id) = row["id"].as_str() else { continue };
+                let Some(number) = index(id) else { continue };
+                bills.restore(id, &row);
                 let kuvo = &row["metadata"]["kuvo"];
-                restarts += u32::from(kuvo["nativeAttempt"] == true && kuvo["switched"] != true);
+                let attempt = kuvo["nativeAttempt"] == true;
+                if retry || attempt {
+                    // A retry starts below all previous attempts. A replay
+                    // repeats only the last one. Both keep all their bills.
+                    replay_from = replay_from.max(number);
+                    restarts += u32::from(retry && attempt && kuvo["switched"] != true);
+                } else if number > replay_from {
+                    prior.insert(id.to_owned(), row);
+                }
             }
+            prior.retain(|id, _| index(id).is_some_and(|i| i > replay_from));
         }
         let breaks = if prior.is_empty() {
             BTreeSet::new()
@@ -295,10 +296,11 @@ impl Projection {
             compact: None,
             just_compacted: false,
             last_notice: None,
+            pieces: pieces::Pieces::from_saved(&prior),
             prior,
             replay_from,
             restarts,
-            spent: Usage::default(),
+            bills,
             summary: false,
             summary_reason: "manual",
             child,
@@ -311,6 +313,7 @@ impl Projection {
             told: Vec::new(),
             retried: false,
             unsaved: Vec::new(),
+            only_text: false,
             progress: Default::default(),
             unsaved_since: None,
             held_since: None,
@@ -352,7 +355,9 @@ impl Projection {
             // Full replay normally regenerates the saved rows by ID. When its
             // beginning was evicted, keep those rows instead of overwriting
             // them with an unrelated suffix, and continue below a gap notice.
-            projection.close_prior().await?;
+            let mut closed = Vec::new();
+            projection.end_replay(&mut closed);
+            projection.write(closed).await?;
             projection.notice("Some agent output could not be replayed after reconnecting. The saved conversation is kept; the remaining output follows and may overlap it.".into()).await?;
         }
         if matches!(input.kind, TurnKind::Compact { .. }) {
@@ -401,6 +406,7 @@ impl Projection {
             Again::Process => "The agent's process was interrupted. Resuming the turn.",
             Again::Switched => "Going on with the turn on another model.",
         }.to_owned();
+        self.bills.next_attempt(&id, &mut kuvo);
         self.last_notice = Some(text.clone());
         if why == Again::Switched {
             // (The conversation says who switched it already: this only marks the place.)
@@ -441,22 +447,6 @@ impl Projection {
     /// continues this writer.
     pub(crate) async fn finish_attempt(&mut self, result: &TurnResult, why: Again) -> io::Result<()> {
         let result = &self.record_unread(result).await?;
-        // A process can die even while replaying a held turn. Preserve the
-        // rows already shown by the previous resident before starting afresh.
-        let mut preserved = Vec::new();
-        if why == Again::Switched || matches!(result.outcome, Outcome::AgentExited(_)) {
-            // If replay itself was interrupted, some already saved rows may
-            // have been only partially reproduced (or not yet reproduced).
-            // Keep those facts rather than shortening the earlier output.
-            preserved.extend(self.prior.iter().filter(|(id, row)| {
-                self.index(id).is_some_and(|index| index > self.next)
-                    || self.steps.iter().find(|step| &step.id == *id)
-                        .is_some_and(|step| covers_replay(row, &step.render(&self.agent)))
-            }).map(|(_, row)| row.clone()));
-            self.next = self.next.max(self.prior.keys().filter_map(|id| self.index(id)).max().unwrap_or(0));
-            let _ = close_rows(&mut preserved);
-            self.prior.clear();
-        }
         let error = match &result.outcome {
             Outcome::Failed(error) => Some(error.clone()),
             _ => None,
@@ -470,17 +460,7 @@ impl Projection {
             Again::Process => "The agent's process was interrupted.",
             Again::Switched => "Stopped to go on with another model.",
         }));
-        for saved in preserved {
-            rows.retain(|row| row["id"] != saved["id"]);
-            for told in &mut self.told {
-                if let Told::StepEnded { row, .. } = told
-                    && row["id"] == saved["id"]
-                {
-                    *row = saved.clone();
-                }
-            }
-            rows.push(saved);
-        }
+        self.end_replay(&mut rows);
         let last = if self.next == 0 {
             self.turn.clone()
         } else {
@@ -503,7 +483,9 @@ impl Projection {
 
     /// What streamed since the last save, saved now.
     pub(crate) async fn save(&mut self) -> io::Result<()> {
-        self.write(Vec::new()).await?;
+        let text = self.only_text && self.accepted_start.is_none()
+            && self.recorded.is_empty() && self.held_since.is_none();
+        self.commit(Vec::new(), Held::Kept, text).await?;
         self.leave_recorded().await;
         Ok(())
     }
@@ -533,7 +515,8 @@ impl Projection {
 
     /// A piece streamed (words, or a tool's input as it's written): told now, saved with the
     /// next write or once `SAVE_EVERY` has gone by.
-    async fn stream(&mut self, rows: Vec<Value>) -> io::Result<()> {
+    async fn stream(&mut self, rows: Vec<Value>, text: bool) -> io::Result<()> {
+        self.only_text = text && (self.unsaved.is_empty() || self.only_text);
         self.keep_unsaved(rows);
         let since = *self.unsaved_since.get_or_insert_with(tokio::time::Instant::now);
         if since.elapsed() >= SAVE_EVERY {
@@ -561,6 +544,13 @@ impl Projection {
     /// (`save_at`). What can't go on without them waits until they're saved (`Held`). Whether
     /// they're on disk.
     async fn write_checkpointed(&mut self, rows: Vec<Value>, held: Held) -> io::Result<bool> {
+        self.commit(rows, held, false).await
+    }
+
+    async fn commit(&mut self, rows: Vec<Value>, held: Held, text: bool) -> io::Result<bool> {
+        // A refusal or a later write for any other reason restores the full barrier.
+        self.only_text = false;
+        let streaming = text.then(|| self.progress.streaming_text());
         // (Once Stop or the next resident ended its wait, a start's save is kept as any other.)
         let held = if held == Held::Settling && self.waits.as_ref().is_some_and(Waits::ended) {
             Held::Kept
@@ -585,11 +575,10 @@ impl Projection {
             let began = tokio::time::Instant::now();
             let trying = if self.child || self.waits.is_some() { rows.clone() } else { std::mem::take(&mut rows) };
             let busy = if self.waits.is_some() { HELD_TRY } else { WRITE_TRY };
-            let result = if held == Held::Finished {
-                self.store.write_messages_waiting(&self.session, trying, busy).await
-            } else {
-                self.store.write_turn_progress(&self.session, trying, &self.progress, busy).await
-            };
+            // The idle row uses the same open writer for one final FULL commit.
+            // The store closes it with checkpointing enabled.
+            let batch = streaming.as_ref().unwrap_or(&self.progress);
+            let result = self.store.write_turn_progress(&self.session, trying, batch, busy).await;
             let error = match result {
                 Ok(written) => {
                     self.held_since = None;
@@ -623,12 +612,15 @@ impl Projection {
                 return Err(error);
             }
             if held == Held::Kept || ended {
-                self.keep_unsaved(rows);
+                self.unsaved = rows;
                 self.unsaved_since = Some(tokio::time::Instant::now());
                 saved = false;
                 break true;
             }
         };
+        if held == Held::Finished {
+            self.progress.finish();
+        }
         if written {
             self.tell();
             Ok(saved)
@@ -644,10 +636,40 @@ impl Projection {
 
     fn keep_unsaved(&mut self, rows: Vec<Value>) {
         for row in rows {
-            match self.unsaved.iter_mut().find(|kept| kept["id"] == row["id"]) {
-                Some(kept) => *kept = row,
-                None => self.unsaved.push(row),
+            if !self.prior.is_empty() && row["id"].as_str().is_some_and(|id| self.pieces.divided(id)) {
+                for piece in self.pieces.project(row) {
+                    self.keep_row(piece);
+                }
+            } else {
+                self.keep_row(row);
             }
+        }
+    }
+
+    fn keep_row(&mut self, mut row: Value) {
+        // Replayed steps start empty. Build on the last whole version of
+        // each row, including anything still waiting for its commit.
+        if let Some(saved) = row["id"].as_str().and_then(|id| self.prior.get_mut(id)) {
+            merge_replay(saved, &mut row);
+            for told in &mut self.told {
+                if let Told::StepEnded { step, row: shown } = told
+                    && row["id"] == *step
+                {
+                    *shown = row.clone();
+                }
+            }
+            if *saved == row {
+                return;
+            }
+            *saved = row.clone();
+        }
+        self.stage_row(row);
+    }
+
+    fn stage_row(&mut self, row: Value) {
+        match self.unsaved.iter_mut().find(|kept| kept["id"] == row["id"]) {
+            Some(kept) => *kept = row,
+            None => self.unsaved.push(row),
         }
     }
 
@@ -712,8 +734,13 @@ impl Projection {
     }
 
     fn id(&mut self) -> String {
-        self.next += 1;
-        format!("{}{}", row_prefix(&self.turn), self.next)
+        loop {
+            self.next += 1;
+            let id = format!("{}{}", row_prefix(&self.turn), self.next);
+            if !self.prior.get(&id).is_some_and(|row| row["metadata"]["kuvo"]["splitFrom"].is_object()) {
+                return id;
+            }
+        }
     }
 
     fn start_step(&mut self, model: Option<ModelRef>) -> usize {
@@ -729,6 +756,7 @@ impl Projection {
         });
         self.steps.push(Step {
             id,
+            split_from: None,
             model,
             created,
             completed: None,
@@ -895,18 +923,6 @@ impl Projection {
         step.render(&self.agent)
     }
 
-    fn add(&mut self, usage: &Usage) {
-        let spent = &mut self.spent;
-        spent.input = spent.input.saturating_add(usage.input);
-        spent.output = spent.output.saturating_add(usage.output);
-        spent.reasoning = spent.reasoning.saturating_add(usage.reasoning);
-        spent.cache_read = spent.cache_read.saturating_add(usage.cache_read);
-        spent.cache_write = spent.cache_write.saturating_add(usage.cache_write);
-        if let Some(cost) = usage.cost.filter(|cost| cost.is_finite() && *cost > 0.0) {
-            spent.cost = Some(spent.cost.unwrap_or_default() + cost);
-        }
-    }
-
     fn summary_created(&self) -> u64 {
         self.summary_started.unwrap_or_else(now)
     }
@@ -1063,10 +1079,9 @@ impl Projection {
                 finish,
                 error,
             } => {
-                if let Some(usage) = usage {
-                    self.add(usage);
-                }
-                self.finish_step(usage.clone(), finish.clone(), error.clone())
+                let step = self.current.map(|at| self.steps[at].id.as_str());
+                let usage = self.bills.step(step, usage.as_ref());
+                self.finish_step(usage, finish.clone(), error.clone())
                     .into_iter()
                     .collect()
             }
@@ -1077,9 +1092,7 @@ impl Projection {
                 Vec::new()
             }
             TurnEvent::Cost(cost) => {
-                if cost.is_finite() && *cost > 0.0 {
-                    self.spent.cost = Some(self.spent.cost.unwrap_or_default() + cost);
-                }
+                self.bills.cost(*cost);
                 Vec::new()
             }
             TurnEvent::Notice(text) => {
@@ -1149,6 +1162,7 @@ impl Projection {
                     .collect::<Vec<_>>();
                 rows.extend(self.finish_step(None, None, error));
                 rows.extend(self.stop_tools(interrupted));
+                self.end_replay(&mut rows);
                 if self.summary {
                     let done = matches!(result.outcome, Outcome::Succeeded);
                     rows.push(json!({
@@ -1212,7 +1226,6 @@ pub(crate) async fn record_turned_away(
     error: TurnError,
 ) -> io::Result<()> {
     let mut projection = Projection::start(store, session, agent, input, shown, note).await?;
-    projection.close_prior().await?;
     projection
         .apply(&EventEnvelope {
             position: None,
@@ -1285,22 +1298,53 @@ fn saved_tool<'a>(row: Option<&'a Value>, id: &str, name: &str) -> Option<&'a Va
             || through.is_some_and(|server| part["name"].as_str().is_some_and(|saved| saved.starts_with(server)))))
 }
 
-/// The already saved assistant step contains the prefix this replay managed
-/// to reproduce. Do not replace a completed native tool with its older state.
-fn covers_replay(saved: &Value, current: &Value) -> bool {
-    let (Some(saved), Some(current)) = (saved["content"].as_array(), current["content"].as_array()) else {
-        return false;
-    };
-    saved.len() >= current.len() && saved.iter().zip(current).all(|(old, new)| {
-        old["type"] == new["type"] && match new["type"].as_str() {
-            Some("text" | "reasoning") => old["text"].as_str().zip(new["text"].as_str())
-                .is_some_and(|(old, new)| old.starts_with(new)),
-            Some("tool") => old["id"] == new["id"] && (old["state"] == new["state"]
-                || matches!(old["state"]["status"].as_str(), Some("completed" | "error"))
-                    && matches!(new["state"]["status"].as_str(), Some("streaming" | "running"))),
-            _ => old == new,
+fn tool_finished(part: &Value) -> bool {
+    matches!(part["state"]["status"].as_str(), Some("completed" | "error"))
+}
+
+/// A replay is evidence of progress, never of deletion. The saved parts
+/// remain until the replay reaches them, including the rest of this step.
+/// A tool's result and a step's completion belong to their original IDs.
+fn merge_replay(saved: &Value, row: &mut Value) {
+    if saved["type"] != row["type"] {
+        *row = saved.clone();
+        return;
+    }
+    if saved["type"] != "assistant" {
+        if !saved["time"]["completed"].is_null() {
+            *row = saved.clone();
         }
-    })
+        return;
+    }
+    if let (Some(before), Some(parts)) = (saved["content"].as_array(), row["content"].as_array_mut()) {
+        for (index, old) in before.iter().enumerate() {
+            let Some(part) = parts.get_mut(index) else {
+                parts.push(old.clone());
+                continue;
+            };
+            let advances = match old["type"].as_str() {
+                Some("tool") => old["id"] == part["id"]
+                    && !tool_finished(old)
+                    && !(old["state"]["status"] == "running" && part["state"]["status"] == "streaming"),
+                Some("text" | "reasoning") => old["text"].as_str().zip(part["text"].as_str())
+                    .is_some_and(|(before, new)| new.starts_with(before)
+                        && (before.len() < new.len() || old["time"]["completed"].is_null())),
+                _ => false,
+            };
+            if old["type"] != part["type"] || !advances {
+                *part = old.clone();
+            } else if old["text"].is_string() && old["text"] == part["text"] {
+                // The piece still has the same words even if the source
+                // block grew past a saved split during replay.
+                part["time"] = old["time"].clone();
+            }
+        }
+    }
+    if !saved["time"]["completed"].is_null() {
+        let parts = row["content"].take();
+        *row = saved.clone();
+        row["content"] = parts;
+    }
 }
 
 fn saved_time(row: Option<&Value>, kind: &str) -> u64 {
@@ -1342,18 +1386,27 @@ impl TurnWriter for Projection {
             }
             let mut ended = None;
             if let TurnEvent::Finished(result) = &event.event {
-                self.drop_unreplayed().await?;
                 let result = self.record_unread(result).await?;
                 ended = Some(EventEnvelope { event: TurnEvent::Finished(result), ..event.clone() });
             }
             let event = ended.as_ref().unwrap_or(event);
-            let rows = self.rows(&event.event);
+            let mut rows = self.rows(&event.event);
+            let totals = if finished {
+                let header = self.store.read(&self.session).await?.ok_or(io::ErrorKind::NotFound)?;
+                let totals = self.bills.through(header.shared_fields());
+                let idle = rows.last_mut().expect("a finished turn has an idle row");
+                idle["metadata"]["kuvo"]["usageThrough"] = totals.clone();
+                Some(totals)
+            } else {
+                None
+            };
             if matches!(
                 &event.event,
                 TurnEvent::TextDelta { .. }
                     | TurnEvent::Tool { state: ToolState::Streaming(_), .. }
             ) {
-                self.stream(rows).await?;
+                let text = self.live && matches!(event.event, TurnEvent::TextDelta { .. });
+                self.stream(rows, text).await?;
                 // Settled only once its row and what streamed are on disk. (Stop or an update
                 // ending the wait leaves it unsettled: its message stays in its line.)
                 if accepted && self.accepted_start.is_some()
@@ -1375,6 +1428,8 @@ impl TurnWriter for Projection {
                 // Keep native progress before the idle row becomes visible. A crash between
                 // these writes leaves an absent cursor, which safely hands the history again.
                 self.note_seen(last, result).await?;
+                #[cfg(test)]
+                cuts::at("cursor");
             }
             let held = if finished {
                 Held::Finished
@@ -1384,7 +1439,11 @@ impl TurnWriter for Projection {
                 Held::Kept
             };
             let saved = self.write_checkpointed(rows, held).await?;
-            self.update_header(&event.event).await?;
+            #[cfg(test)]
+            if finished { cuts::at("idle"); }
+            self.update_header(&event.event, totals).await?;
+            #[cfg(test)]
+            if finished { cuts::at("header"); }
             if accepted && saved {
                 self.settle_start().await;
             }
@@ -1409,14 +1468,12 @@ impl TurnWriter for Projection {
 
     fn abandon<'a>(&'a mut self, error: &'a io::Error) -> AdapterCall<'a, ()> {
         Box::pin(async move {
-            self.close_prior().await?;
             self.apply(&failed(error)).await
         })
     }
 
     fn stopped(&mut self) -> AdapterCall<'_, ()> {
         Box::pin(async move {
-            self.close_prior().await?;
             self.apply(&EventEnvelope {
                 position: None,
                 delivery: crate::session::Delivery::Live,
@@ -1521,6 +1578,7 @@ impl Projection {
         self.current.is_some_and(|step| {
             let step = &self.steps[step];
             self.breaks.contains(&step.id)
+                && !self.pieces.divided(&step.id)
                 && self.opens_part(event)
                 && self.prior.get(&step.id)
                     .and_then(|row| row["content"].as_array())
@@ -1614,23 +1672,55 @@ impl Projection {
     /// then it answered nothing. One taken between two steps goes above all of the next.
     fn before_an_answer(&self, unread: &Unread) -> Option<(usize, usize)> {
         let (step, part, length) = unread.at;
-        let parts = &self.steps.last()?.parts;
+        let last = self.steps.last()?;
+        let parts = &last.parts;
         let (part, length) = if step + 1 == self.steps.len() { (part, length) } else { (0, 0) };
         let says = |part: &Part, from: usize| matches!(part, Part::Text { kind: TextKind::Text, text, .. } if !text[from..].trim().is_empty());
         let below = parts.iter().skip(part + 1).any(|part| says(part, 0));
-        match parts.get(part)? {
+        let place = match parts.get(part)? {
             // (An agent that names its blocks begins another to answer.)
             Part::Text { block: Some(_), .. } if length > 0 => below.then_some((part + 1, 0)),
             Part::Text { kind: TextKind::Text, text, .. } if below || says(&parts[part], length) => Some((part, sentence_start(text, length))),
             _ => below.then_some((part, 0)),
+        }?;
+        // A cut replay can still be in an earlier step. A split here
+        // would take the ID of the next saved step.
+        if self.prior.keys().any(|id| self.index(id).is_some_and(|i| i > self.next)) {
+            return None;
         }
+        if let Some(saved) = self.prior.get(&last.id) {
+            let content = saved["content"].as_array()?;
+            let (part, from) = place;
+            if part > content.len() {
+                return None;
+            }
+            if from > 0 {
+                let Part::Text { text, .. } = parts.get(part)? else { return None };
+                if !content.get(part)?["text"].as_str()?.starts_with(&text[..from]) {
+                    return None;
+                }
+            }
+        }
+        Some(place)
     }
 
     /// The last step ends before `(part, from)`, and what it did from there on is a step of its own,
     /// the last one now. The row of the one before.
-    fn split_step(&mut self, part: usize, from: usize) -> Value {
+    fn split_step(&mut self, part: usize, from: usize, origin: pieces::Start) -> Value {
         let id = self.id();
         let at = self.steps.len() - 1;
+        // Move the saved parts at the same boundary as the live ones. The
+        // answer may include results the replay hasn't reached. Completion
+        // and usage belong to the original step alone.
+        if let Some(saved) = self.prior.get_mut(&self.steps[at].id) {
+            let parts = saved["content"].as_array_mut().expect("checked in before_an_answer");
+            let tail = pieces::split(parts, part, from).expect("checked the split point");
+            // The shortened original must be written even if replay
+            // adds nothing else to it. Both halves go in one commit.
+            let prefix = saved.clone();
+            self.stage_row(prefix);
+            self.prior.insert(id.clone(), json!({"type":"assistant","id":id,"content":tail}));
+        }
         let step = &mut self.steps[at];
         let mut rest = step.parts.split_off(part);
         if from > 0 && let Some(Part::Text { kind, block, text, created, streamed, ended, .. }) = rest.first_mut() {
@@ -1648,7 +1738,7 @@ impl Projection {
         let under_way = self.current.is_some();
         // (One that ended already keeps what it used: that's counted.)
         let row = self.finish_step(None, None, None).unwrap_or_else(|| self.steps[at].render(&self.agent));
-        self.steps.push(Step { id, model, created, completed, parts: rest, finish, usage: None, error: None });
+        self.steps.push(Step { id, split_from: Some(origin), model, created, completed, parts: rest, finish, usage: None, error: None });
         self.current = under_way.then_some(at + 1);
         row
     }
@@ -1669,6 +1759,8 @@ impl Projection {
                 None => rest.insert(0, input),
             }
         }
+        if places.is_empty() { return Ok(rest); }
+        let source = self.steps.last().expect("answer has a step").id.clone();
         let mut last = (0, 0);
         for (at, messages) in places {
             let part = at.0 - last.0;
@@ -1676,7 +1768,8 @@ impl Projection {
             last = at;
             let changed_since = self.steps.last().is_some_and(|step| step.parts.iter().skip(part).any(|part| matches!(part, Part::Tool { .. })));
             self.keep_files(&messages, self.live && !changed_since).await;
-            let mut rows = vec![self.split_step(part, from)];
+            let origin = pieces::Start { step: source.clone(), part: at.0, byte: at.1 };
+            let mut rows = vec![self.split_step(part, from, origin)];
             rows.extend(messages.into_iter().map(|input| self.left_unread(input, result)));
             let rest = self.steps.last().expect("just split");
             let (row, ended) = (rest.render(&self.agent), rest.completed.is_some());
@@ -1688,7 +1781,11 @@ impl Projection {
             }
             rows.push(row);
             self.write_saved(rows).await?;
+            #[cfg(test)]
+            cuts::at("split");
             self.leave_recorded().await;
+            #[cfg(test)]
+            cuts::at("line");
             // (Told after the messages it stands below.)
             self.told.extend(told);
         }
@@ -1801,60 +1898,27 @@ fn runs_a_tool(step: &Step) -> bool {
 }
 
 impl Projection {
-    /// A recovered turn never taken up: what was shown of it stays, closed as
-    /// a crash leaves it, and its end follows.
-    async fn close_prior(&mut self) -> io::Result<()> {
-        if self.next == self.replay_from && !self.prior.is_empty() {
-            let mut rows = self.prior.values().cloned().collect::<Vec<_>>();
-            let closed = close_rows(&mut rows);
-            self.write(closed).await?;
-            self.next = self
-                .prior
-                .keys()
-                .filter_map(|id| self.index(id))
-                .max()
-                .unwrap_or(0);
-            self.prior.clear();
+    /// The end of an attempt comes after *all* its saved rows, even if
+    /// replay stopped before reaching the last of them. Close only work
+    /// still open in the combined history, in the same write as the end.
+    fn end_replay(&mut self, rows: &mut Vec<Value>) {
+        if self.prior.is_empty() {
+            return;
         }
-        Ok(())
+        self.keep_unsaved(std::mem::take(rows));
+        let prior = std::mem::take(&mut self.prior);
+        self.next = self.next.max(prior.keys().filter_map(|id| self.index(id)).max().unwrap_or(0));
+        *rows = close_rows(&mut prior.into_values().collect::<Vec<_>>());
     }
 
     fn index(&self, id: &str) -> Option<u64> {
         id.strip_prefix(&row_prefix(&self.turn))?.parse().ok()
     }
 
-    /// A recovered turn's rows its replay didn't write again: gone, so its
-    /// end and what it said are as the agent made them, once.
-    async fn drop_unreplayed(&mut self) -> io::Result<()> {
-        let stale = self
-            .prior
-            .keys()
-            .filter(|id| self.index(id).is_some_and(|index| index > self.next))
-            .cloned()
-            .collect::<Vec<_>>();
-        if stale.is_empty() {
-            return Ok(());
-        }
-        for id in &stale {
-            self.prior.remove(id);
-        }
-        loop {
-            let began = tokio::time::Instant::now();
-            match self.store.remove_messages(&self.session, stale.clone()).await {
-                Ok(_) => return Ok(()),
-                Err(error) => {
-                    if !self.still_held(&error, began) || self.waits.as_ref().is_some_and(Waits::ended) {
-                        return Err(error);
-                    }
-                }
-            }
-            self.held_again().await;
-        }
-    }
 }
 
 impl Projection {
-    async fn update_header(&mut self, event: &TurnEvent) -> io::Result<()> {
+    async fn update_header(&mut self, event: &TurnEvent, totals: Option<Value>) -> io::Result<()> {
         if !matches!(
             event,
             TurnEvent::Context { .. }
@@ -1867,8 +1931,12 @@ impl Projection {
         }
         let event = event.clone();
         let model = model(&self.model);
-        let spent = self.spent.clone();
         let summary = self.summary;
+        let listed = if matches!(event, TurnEvent::Finished(_)) {
+            self.store.take_listed_window(&self.session)
+        } else {
+            None
+        };
         let (tell, told) = std::sync::mpsc::channel();
         let kept = self
             .store
@@ -1904,6 +1972,9 @@ impl Projection {
                     }
                 }
                 TurnEvent::Finished(result) => {
+                    if let Some(hint) = listed {
+                        hint.apply(header);
+                    }
                     let outcome = match result.outcome {
                         Outcome::Succeeded => "succeeded",
                         Outcome::Failed(_) => "failed",
@@ -1918,25 +1989,9 @@ impl Projection {
                     for key in ["activity", "updated", "idle"] {
                         time.insert(key.into(), json!(at));
                     }
-                    let tokens = object(header, "tokens");
-                    for (key, value) in [
-                        ("input", spent.input),
-                        ("output", spent.output),
-                        ("reasoning", spent.reasoning),
-                    ] {
-                        let total = tokens.get(key).and_then(Value::as_u64).unwrap_or_default();
-                        tokens.insert(key.into(), json!(total.saturating_add(value)));
-                    }
-                    let cache = object(tokens, "cache");
-                    for (key, value) in [("read", spent.cache_read), ("write", spent.cache_write)] {
-                        let total = cache.get(key).and_then(Value::as_u64).unwrap_or_default();
-                        cache.insert(key.into(), json!(total.saturating_add(value)));
-                    }
-                    let cost = header
-                        .get("cost")
-                        .and_then(Value::as_f64)
-                        .unwrap_or_default();
-                    header.insert("cost".into(), json!(cost + spent.cost.unwrap_or_default()));
+                    let totals = totals.expect("a finished turn has a usage checkpoint");
+                    header.insert("tokens".into(), totals["tokens"].clone());
+                    header.insert("cost".into(), totals["cost"].clone());
                     let _ = tell.send(Told::Usage {
                         cost: header["cost"].clone(),
                         tokens: header["tokens"].clone(),
@@ -1967,6 +2022,7 @@ fn object<'a>(fields: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<Stri
 
 struct Step {
     id: String,
+    split_from: Option<pieces::Start>,
     model: ModelRef,
     created: u64,
     completed: Option<u64>,
@@ -1982,6 +2038,9 @@ impl Step {
             "type":"assistant", "id":self.id, "agent":agent, "model":model(&self.model),
             "time":{"created":self.created}, "content":self.parts.iter().map(Part::render).collect::<Vec<_>>()
         });
+        if let Some(start) = &self.split_from {
+            body["metadata"] = json!({"kuvo":{"splitFrom":start}});
+        }
         if let Some(completed) = self.completed {
             body["time"]["completed"] = json!(completed);
         }
@@ -2166,6 +2225,10 @@ fn tool(
     ran: Option<u64>,
     prior: Option<&Value>,
 ) -> Value {
+    // The live step and its stop notifications must agree with the saved result.
+    if let Some(done) = prior.filter(|part| tool_finished(part)) {
+        return done.clone();
+    }
     let now = now();
     let (mut state, running, completed) = match state {
         ToolState::Streaming(input) => (json!({"status":"streaming","input":input}), false, false),
@@ -2279,6 +2342,9 @@ fn reason(error: &TurnError) -> Value {
 }
 
 pub(crate) use kuvo_store::now_ms_u64 as now;
+
+#[cfg(test)]
+mod cuts;
 
 #[cfg(test)]
 mod tests {
@@ -2574,6 +2640,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_listed_window_waits_for_the_outcome_and_never_overrides_the_agent() {
+        for reported in [None, Some(4096)] {
+            let home = tempfile::tempdir().unwrap();
+            let id = "ses_window";
+            let (store, mut projection, _stop) = under_way(home.path(), id).await;
+            let read = || kuvo_store::files::file_stamp(&home.path().join(id).join("session.json")).unwrap();
+            let before = read();
+            let fields = store.read(id).await.unwrap().unwrap().into_fields();
+            store.remember_listed_window(id, &fields, 8192);
+            assert_eq!(before, read(), "listing a model should not publish a header");
+            if reported.is_some() {
+                projection.apply(&live(TurnEvent::Context { used: Some(4), window: reported })).await.unwrap();
+            }
+            projection.apply(&live(TurnEvent::Finished(TurnResult {
+                outcome: Outcome::Succeeded, took_prompt: true, missed: Vec::new(),
+            }))).await.unwrap();
+            let header = store.read(id).await.unwrap().unwrap().into_fields();
+            assert_eq!(header["outcome"], "succeeded");
+            assert_eq!(header["contextWindow"], reported.unwrap_or(8192));
+        }
+    }
+
+    #[tokio::test]
     async fn a_streamed_question_keeps_its_identity_and_choices_once() {
         let home = tempfile::tempdir().unwrap();
         let session = "ses_cards";
@@ -2598,7 +2687,7 @@ mod tests {
         assert_eq!(parts.last().unwrap()["questionID"], "codex-question-one");
     }
 
-    fn live(event: TurnEvent) -> EventEnvelope {
+    pub(super) fn live(event: TurnEvent) -> EventEnvelope {
         EventEnvelope { position: None, delivery: crate::session::Delivery::Live, event }
     }
 
@@ -2691,6 +2780,212 @@ mod tests {
             missed: Vec::new(),
         }))).await.expect("its end gave up on the held database");
         assert_eq!(saved(&store, "ses_held_seen").await, ("Before ".into(), Some(json!("failed"))));
+    }
+
+    #[tokio::test]
+    async fn cutting_replay_at_step_start_keeps_a_finished_tool() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let session = "ses_replay";
+        let mut input = input("msg_replay");
+        store.create(json!({
+            "id": session, "location":{"directory":home.path()},
+            "model":{"providerID":input.model.provider,"id":input.model.id},
+            "time":{"created":1,"updated":1}
+        }).as_object().unwrap().clone()).await.unwrap();
+        let tool = json!({"type":"tool","id":"t","state":{"status":"completed","output":"result"}});
+        store.write_messages(session, vec![
+            json!({"type":"user","id":input.id,"text":"Go","time":{"created":1}}),
+            json!({"type":"assistant","id":"msg_msg_replay_1","content":[tool],"time":{"created":2}})
+        ]).await.unwrap();
+        input.kind = TurnKind::Recover { note: crate::hold::TurnNote {
+            session:session.into(), from:0, turn:Some(input.id.clone()),
+            request:None, earlier:Vec::new(), sent_at:None, state:None, replay_gap:false,
+        }};
+        let mut replay = Projection::start(store, session.into(), "build".into(), &input, None, None).await.unwrap();
+        replay.apply(&live(TurnEvent::StepStarted { model: None })).await.unwrap();
+        drop(replay);
+        let reopened = SessionStore::new(home.path().to_owned());
+        reopened.repair(session).await.unwrap();
+        let rows = reopened.turn_messages(session, row_prefix(&input.id)).await.unwrap();
+        assert_eq!(rows.iter().find(|row| row["type"]=="assistant").unwrap()["content"][0], tool);
+    }
+
+    async fn recover_steps(home: &std::path::Path, events: &[TurnEvent]) -> Projection {
+        let store = SessionStore::new(home.to_owned());
+        let session = "ses_recovered";
+        let mut input = input("msg_original");
+        input.model.provider = "codex-cli".into();
+        store.create(json!({
+            "id":session, "location":{"directory":home},
+            "model":{"providerID":input.model.provider,"id":input.model.id},
+            "time":{"created":1,"updated":1}, "tokens":{"input":5}, "cost":1.0
+        }).as_object().unwrap().clone()).await.unwrap();
+        store.write_messages(session, vec![json!({"type":"user","id":input.id,"text":"Go","time":{"created":1}})]).await.unwrap();
+        let mut writer = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None).await.unwrap();
+        for event in events {
+            writer.apply(&live(event.clone())).await.unwrap();
+        }
+        writer.save().await.unwrap();
+        drop(writer);
+        input.kind = TurnKind::Recover { note: crate::hold::TurnNote {
+            session:session.into(), from:0, turn:Some(input.id.clone()),
+            request:None, earlier:Vec::new(), sent_at:None, state:None, replay_gap:false,
+        }};
+        Projection::start(store, session.into(), "build".into(), &input, None, None).await.unwrap()
+    }
+
+    pub(super) fn replay(event: TurnEvent) -> EventEnvelope {
+        EventEnvelope { event, position: None, delivery: crate::session::Delivery::Replay }
+    }
+
+    #[tokio::test]
+    async fn splitting_a_recovered_step_places_its_answer_and_tool_only_after_the_steer() {
+        let tool = TurnEvent::Tool {
+            id:"result".into(), name:"shell".into(), metadata:Map::new(),
+            state:ToolState::Completed { input:json!({}), content:vec![ToolOutput::Text("ok".into())] },
+        };
+        for (separate, cut) in [(true, false), (true, true), (false, true)] {
+            let home = tempfile::tempdir().unwrap();
+            let block = |text: &str| TurnEvent::TextDelta {
+                kind: TextKind::Text, block: separate.then(|| text.into()), delta: text.into(),
+            };
+            let events = [block("Before. "), block("After"), tool.clone()];
+            // The answer and tool can be new, or saved before a replay cut just before the tool.
+            let mut p = recover_steps(home.path(), if cut { &events } else { &events[..1] }).await;
+            p.apply(&replay(events[0].clone())).await.unwrap();
+            if !cut {
+                p.apply(&replay(TurnEvent::ReplayCaughtUp)).await.unwrap();
+            }
+            let mut sent = crate::inbox::Input::new("msg_steer".into(), "Check".into(), vec![], crate::inbox::Delivery::Steer);
+            sent.steer_receipt = serde_json::from_value(json!({
+                "provider":"codex-cli", "underWay":true, "taken":true,
+                "receipt":{"thread":"native","turn":"turn","message":"msg_steer"},
+            })).unwrap();
+            p.store.edit_line(&p.session, move |line| { line.inputs.push(sent); ((), true) }).await.unwrap().unwrap();
+            let taken = TurnEvent::Message { id:"msg_steer".into(), read:MessageRead::AfterStep };
+            if cut {
+                p.apply(&replay(taken)).await.unwrap();
+                p.apply(&replay(events[1].clone())).await.unwrap();
+                p.stopped().await.unwrap();
+            } else {
+                p.apply(&live(taken)).await.unwrap();
+                p.apply(&live(events[1].clone())).await.unwrap();
+                p.apply(&live(tool.clone())).await.unwrap();
+                p.finish(TurnResult { outcome:Outcome::Succeeded, took_prompt:true, missed:vec![] }).await.unwrap();
+            }
+            let page = p.store.message_page(&p.session, None, 10, crate::session_store::MessageOrder::OldestFirst).await.unwrap().unwrap();
+            let mut words = Vec::new();
+            for row in &page.messages {
+                if let Some(text) = row["text"].as_str() {
+                    words.push(text);
+                }
+                for part in row["content"].as_array().into_iter().flatten() {
+                    words.push(part["text"].as_str().or_else(|| part["id"].as_str()).unwrap().trim());
+                }
+            }
+            assert_eq!(words, ["Go", "Before.", "Check", "After", "result"], "separate {separate}, cut {cut}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_replay_counts_each_saved_steps_usage_once() {
+        let events = [2, 3].into_iter().flat_map(|n| [
+            TurnEvent::StepStarted { model: None },
+            TurnEvent::StepEnded { usage: Some(Usage {
+                input:n, output:n*2, reasoning:n, cache_read:n, cache_write:n, cost:Some(0.25), model:None,
+            }), finish:Some("tool".into()), error:None },
+        ]).collect::<Vec<_>>();
+        for cut in 0..=events.len() {
+            let home = tempfile::tempdir().unwrap();
+            let usage = Arc::new(Mutex::new(Vec::new()));
+            let heard = usage.clone();
+            let mut p = recover_steps(home.path(), &events).await.telling(Arc::new(move |event| {
+                if let Told::Usage { tokens, cost } = event {
+                    heard.lock().unwrap().push((tokens, cost));
+                }
+            }));
+            for event in &events[..cut] {
+                p.apply(&replay(event.clone())).await.unwrap();
+            }
+            p.stopped().await.unwrap();
+            let header = p.store.read(&p.session).await.unwrap().unwrap();
+            let tokens = json!({"input":10,"output":10,"reasoning":5,"cache":{"read":5,"write":5}});
+            assert_eq!(header.shared_fields()["tokens"], tokens, "cut at {cut}");
+            assert_eq!(header.shared_fields()["cost"], json!(1.5));
+            assert_eq!(*usage.lock().unwrap(), [(tokens, json!(1.5))]);
+        }
+    }
+
+    #[tokio::test]
+    async fn cutting_replay_after_each_event_keeps_all_finished_tools_and_later_steps() {
+        let mut events = Vec::new();
+        for pair in [["first", "second"], ["third", "fourth"]] {
+            events.push(TurnEvent::StepStarted { model: None });
+            for id in pair {
+                for state in [
+                    ToolState::Running { input: json!({}) },
+                    ToolState::Completed { input: json!({}), content: vec![ToolOutput::Text(id.into())] },
+                ] {
+                    events.push(TurnEvent::Tool { id: id.into(), name: "shell".into(), state, metadata: Map::new() });
+                }
+            }
+            events.push(TurnEvent::StepEnded { usage: None, finish: Some("tool".into()), error: None });
+        }
+        for cut in 0..=events.len() {
+            let home = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(home.path().to_owned());
+            let session = "ses_cut";
+            let mut input = input("msg_cut");
+            store.create(json!({
+                "id":session, "location":{"directory":home.path()},
+                "model":{"providerID":input.model.provider,"id":input.model.id},
+                "time":{"created":1,"updated":1}
+            }).as_object().unwrap().clone()).await.unwrap();
+            store.write_messages(session, vec![json!({"type":"user","id":input.id,"text":"Go","time":{"created":1}})]).await.unwrap();
+            let mut writer = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None).await.unwrap();
+            for event in &events {
+                writer.apply(&live(event.clone())).await.unwrap();
+            }
+            drop(writer);
+            let saved = store.turn_messages(session, row_prefix(&input.id)).await.unwrap();
+            assert_eq!(saved.len(), 2);
+            input.kind = TurnKind::Recover { note: crate::hold::TurnNote {
+                session:session.into(), from:0, turn:Some(input.id.clone()),
+                request:None, earlier:Vec::new(), sent_at:None, state:None, replay_gap:false,
+            }};
+            let mut replay = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None).await.unwrap();
+            for event in &events[..cut] {
+                replay.apply(&EventEnvelope { event: event.clone(), position: None, delivery: crate::session::Delivery::Replay }).await.unwrap();
+            }
+            assert_eq!(store.turn_messages(session, row_prefix(&input.id)).await.unwrap(), saved, "during replay at {cut}");
+            replay.stopped().await.unwrap();
+            drop(replay);
+            let reopened = SessionStore::new(home.path().to_owned());
+            let mut rows = reopened.turn_messages(session, row_prefix(&input.id)).await.unwrap();
+            assert_eq!(rows.pop().unwrap()["outcome"], "interrupted");
+            assert_eq!(rows, saved, "stopped after event {cut}");
+        }
+    }
+
+    #[tokio::test]
+    async fn repairing_an_idle_turn_recovers_the_outcome_after_a_header_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let session = "ses_idle";
+        store.create(json!({
+            "id": session, "location":{"directory":home.path()},
+            "outcome":"succeeded","time":{"created":1,"updated":1,"idle":1}
+        }).as_object().unwrap().clone()).await.unwrap();
+        store.write_messages(session, vec![
+            json!({"type":"user","id":"msg_1","text":"Go","time":{"created":2}}),
+            json!({"type":"idle","id":"msg_2","outcome":"failed","time":{"created":5}}),
+            json!({"type":"model-switched","id":"msg_3","time":{"created":6}})
+        ]).await.unwrap();
+        assert!(!store.last_succeeded(session).await.unwrap());
+        assert!(store.repair(session).await.unwrap());
+        assert_eq!(store.read(session).await.unwrap().unwrap().outcome(), Some("failed"));
+        assert!(!store.repair(session).await.unwrap());
     }
 
     /// When the restarted process is itself carried through a resident update,
@@ -3084,7 +3379,7 @@ mod tests {
         }
     }
 
-    fn input(id: &str) -> TurnInput {
+    pub(super) fn input(id: &str) -> TurnInput {
         TurnInput {
             id: id.into(),
             kind: TurnKind::AgentStarted,

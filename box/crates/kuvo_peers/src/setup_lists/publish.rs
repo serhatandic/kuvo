@@ -508,7 +508,7 @@ async fn publish_round(
     }
     let owns: String = owned.iter().map(|id| digests[*id].as_str()).collect();
     let features = view.features();
-    let agents = if ready { view.announced_agents() } else { Vec::new() };
+    let agents = if ready { view.told_agents_here(now) } else { Vec::new() };
     let mut active = view.at_work();
     let working = active.len();
     active.truncate(20);

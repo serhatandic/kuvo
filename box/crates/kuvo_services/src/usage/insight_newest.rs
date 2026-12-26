@@ -28,12 +28,19 @@ pub(super) fn titles<'a>(
     } else {
         "NULL".into()
     };
+    // A move can bring the conversation here before its old computer sends
+    // any records. Its local title takes precedence even when the old page
+    // arrives later. A missing or unreadable checkpoint leaves the fallback.
     let mut query = db.prepare(&format!(
-        "SELECT asked.value,COALESCE(({record}),{rollup}) FROM json_each(?1) AS asked"
+        "SELECT asked.value,COALESCE(
+            (SELECT CASE WHEN json_valid(body) THEN json_extract(body,'$.title') END
+             FROM state WHERE key=?3 || asked.value),({record}),{rollup})
+         FROM json_each(?1) AS asked"
     ))?;
     let asked = params![
         serde_json::to_string(&sessions.collect::<Vec<_>>())?,
-        serde_json::to_string(computers)?
+        serde_json::to_string(computers)?,
+        scan::CHECKPOINTS
     ];
     let rows = query.query_map(asked, |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?)))?;
     let mut titles = BTreeMap::new();

@@ -97,19 +97,14 @@ impl Service {
             if agent.is_some_and(|agent| agent.kind == kuvo_agents::accounts::AgentKind::OpenCode) {
                 continue;
             }
-            let mut stamp = hash(&json!(
-                [
-                    "session.json",
-                    "agent.json",
-                    "messages-v1.sqlite",
-                    "messages-v1.sqlite-wal",
-                    "messages.json"
-                ]
-                .map(|name| file_stamp(&folder.join(name))
-                    // (Opening a transcript with no WAL leaves an empty one beside it: the same.)
-                    .filter(|(len, _)| *len != 0 || !name.ends_with("-wal"))
-                    .map(|(len, mtime)| (len, mtime.map(|n| n.to_string()))))
-            ));
+            // A watch notice names a conversation, not necessarily a changed transcript.
+            // Neither a saved mode nor a new title is evidence of another usage record.
+            let observed_file = |name: &str| file_stamp(&folder.join(name))
+                // Opening a transcript with no WAL leaves an empty one beside it.
+                .filter(|(len, _)| *len != 0 || !name.ends_with("-wal"))
+                .map(|(len, mtime)| (len, mtime.map(|n| n.to_string())));
+            let files = ["messages-v1.sqlite", "messages-v1.sqlite-wal", "messages.json"].map(observed_file);
+            let mut stamp = hash(&json!(files));
             let checkpoint = checkpoint_key(id);
             let durable = kept_checkpoint(&tx, &checkpoint)?;
             let before = durable.as_ref().map(|durable| {
@@ -134,33 +129,52 @@ impl Service {
             let transcript_changes = tx.total_changes();
             let transcript_sequence = seq;
             let threads = native_index::threads(&tx, id, &agent)?;
-            let named = |title: Option<&str>, bot_name: Option<&str>| {
-                hash(&json!([
-                    title,
-                    session["model"],
-                    session["parentID"],
-                    lineage,
-                    bot,
-                    bot_name,
-                    line.own,
-                    "skills-v1-buckets-v2",
-                    threads
-                ]))
-            };
+            // The model in the header is for the next prompt. An earlier answer names
+            // its own model, and changing providers mustn't move old prompts to the new
+            // account. Ownership and the native threads still affect past steps.
+            let header = hash(&json!([
+                session["parentID"], lineage, bot, line.own, "skills-v1-buckets-v2", threads
+            ]));
             let title = session["title"].as_str();
-            let header = named(title, bot_name);
-            let known = |stamp: &str| before.is_some_and(|b| b.header == header && b.stamp == stamp);
-            if known(&stamp) {
-                continue;
-            }
-            if !self.settled(id, &stamp, &folder.join("messages-v1.sqlite-wal"), now) {
-                stamp.push_str(UNSETTLED);
-                if known(&stamp) {
+            let mut same_owner = before.is_some_and(|b| b.header == header);
+            // COMPAT(2027-03-11): Earlier checkpoints included both headers' file
+            // times and the selected model. Leave a matching one alone on upgrade.
+            // Goes when supported updates no longer start with those checkpoints.
+            if let Some(old) = before.filter(|_| !same_owner) {
+                let named = |title: Option<&str>, name: Option<&str>| hash(&json!([
+                    title, session["model"], session["parentID"], lineage, bot, name,
+                    line.own, "skills-v1-buckets-v2", threads
+                ]));
+                same_owner = old.header == named(title, bot_name);
+                if same_owner && old.stamp == hash(&json!([
+                    observed_file("session.json"), observed_file("agent.json"), files[0], files[1], files[2]
+                ])) {
                     continue;
                 }
+                same_owner |= old.header == named(old.title.as_deref(), old.bot_name.as_deref());
+            }
+            let known = |stamp: &str| same_owner && before.is_some_and(|b| b.stamp == stamp);
+            if !known(&stamp) && !self.settled(id, &stamp, &folder.join("messages-v1.sqlite-wal"), now) {
+                stamp.push_str(UNSETTLED);
+            }
+            if let Some(old) = before.filter(|_| known(&stamp)) {
+                if old.title.as_deref() != title {
+                    if let Some(title) = title {
+                        newest::rename(&tx, &mut seq, id, title)?;
+                    }
+                    let mut next = old.clone();
+                    next.title = title.map(str::to_owned);
+                    next.decoded = 0;
+                    set(&tx, &checkpoint, &serde_json::to_value(next)?)?;
+                }
+                continue;
             }
             let mut decoded = 0;
             let mut cursor = None;
+            #[cfg(debug_assertions)]
+            if std::env::var_os("KUVO_TEST_DISK").is_some() {
+                eprintln!("disk-insights {id}");
+            }
             let mut accept = |message: Value| -> Result<()> {
                 let role = message["type"].as_str().unwrap_or_default();
                 if !matches!(role, "user" | "assistant") {
@@ -241,6 +255,16 @@ impl Service {
                 }
                 if human {
                     body["human"] = json!(true);
+                    // A prompt has no model of its own. The header is a fallback
+                    // for its first reading, never evidence to move it later.
+                    if let Some((provider, account)) = tx.prepare_cached(
+                        "SELECT provider,account FROM event WHERE key=? AND computer=? AND human=1"
+                    )?.query_row(params![key, computer], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).optional()? {
+                        body["provider"] = json!(provider);
+                        if !message["time"]["usageAccount"].is_string() {
+                            body["account"] = json!(account);
+                        }
+                    }
                 } else {
                     put("model", model_id);
                     put("agent", message["agent"].as_str());
@@ -323,12 +347,8 @@ impl Service {
                         },
                     )?);
                 }
-                // (Another title or bot name alone reads nothing again.)
                 let from = before
-                    .filter(|b| {
-                        b.header == header
-                            || b.header == named(b.title.as_deref(), b.bot_name.as_deref())
-                    })
+                    .filter(|_| same_owner)
                     .and_then(|b| b.cursor.as_ref())
                     .filter(|old| {
                         cursor.as_ref().is_some_and(|new| {
@@ -368,7 +388,7 @@ impl Service {
                 }
             }
             if let Some(title) = title
-                && before.is_none_or(|before| before.header != header)
+                && before.is_none_or(|b| !same_owner || b.title.as_deref() != Some(title))
             {
                 newest::rename(&tx, &mut seq, id, title)?;
             }
@@ -435,7 +455,7 @@ impl Service {
     }
 }
 
-const CHECKPOINTS: &str = "scan/rust-transcript-v1/";
+pub(super) const CHECKPOINTS: &str = "scan/rust-transcript-v1/";
 
 fn checkpoint_key(id: &str) -> String {
     format!("{CHECKPOINTS}{id}")
