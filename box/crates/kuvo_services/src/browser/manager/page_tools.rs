@@ -6,17 +6,19 @@ pub(super) async fn perform(
     server: &ToolServer,
     caller: Option<&str>,
     session_bound: bool,
+    rights: Access,
     params: &Value,
     cancel: &CancellationToken,
 ) -> io::Result<Value> {
     let name = words(&params["name"]);
     let args = &params["arguments"];
-    let rights = Access::for_session(&live.engine, &live.secret_places, caller).await;
     if matches!(name, "browser_navigate" | "browser_new_tab")
         && let Some(target) = live.destination(words(&args["url"]))
-        && let Some(file) = rights.outside(&target)
     {
-        return Ok(text(rights.refusal(&file), true));
+        if let Err(why) = rights.open(&target).await { return Ok(text(why, true)); }
+        if let Some(file) = rights.outside(&target) {
+            return Ok(text(rights.refusal(&file), true));
+        }
     }
     let mut permit = Some(
         live.turn
@@ -54,6 +56,9 @@ pub(super) async fn perform(
         {
             return Ok(text(format!("Tab [{number}] isn’t available for that action."), false));
         }
+        drop(state);
+        drop(panel_gate);
+        if let Err(why) = rights.open(&chosen.url).await { return Ok(text(why, true)); }
         if let Some(file) = rights.outside(&chosen.url) {
             return Ok(text(
                 if rights.is_secret(&file) {
@@ -68,8 +73,6 @@ pub(super) async fn perform(
                 false,
             ));
         }
-        drop(state);
-        drop(panel_gate);
         if action == "close" {
             live.close_page(&chosen.target_id).await?;
             return Ok(text(
@@ -86,6 +89,11 @@ pub(super) async fn perform(
     } else {
         live.choose(caller, &rights, &mut permit).await?
     };
+    if rights.checks_addresses() && !matches!(name, "browser_navigate" | "browser_new_tab")
+        && let Err(why) = rights.open(&live.address(&p).await).await
+    {
+        return Ok(text(why, true));
+    }
     if !rights.anywhere() {
         let tree = live
             .pipe
@@ -107,6 +115,9 @@ pub(super) async fn perform(
     )
     .await?;
     let result = run_tool(&mut context, server, name, args).await;
+    if context.rights.checks_addresses() {
+        drop(context.rights.requests.write().await);
+    }
     // Recheck a file page's resources before any model-visible result is returned.
     let held_back = if !context.rights.anywhere() {
         let tree = context
@@ -121,7 +132,12 @@ pub(super) async fn perform(
     } else {
         None
     };
+    let final_address = if context.rights.checks_addresses() && context.rights.refused.get().is_none() {
+        context.rights.open(&live.address(&context.p).await).await
+    } else { Ok(()) };
     context.disengage().await;
+    if let Some(why) = context.rights.refused.get() { return Ok(text(why.clone(), true)); }
+    if let Err(why) = final_address { return Ok(text(why, true)); }
     if let Some(file) = held_back {
         // (One of Kuvo's own files is never opened: taking the step again wouldn't help.)
         if let Some(file) = file.filter(|file| context.rights.is_secret(file)) {
@@ -324,6 +340,7 @@ pub(super) async fn run_tool(
                     false,
                 ));
             };
+            if let Err(why) = ctx.rights.open(words(&entry["url"])).await { return Ok(text(why, true)); }
             if let Some(file) = entry["url"]
                 .as_str()
                 .and_then(|url| ctx.rights.outside(url))
@@ -412,7 +429,10 @@ pub(super) async fn run_tool(
             if ctx.rights.is_secret(&file.to_string_lossy()) {
                 return Ok(text(format!("Not saved: {} is in one of Kuvo’s own private folders, which Kuvo’s browser never writes in. Save it in the conversation's folder.", file.display()), true));
             }
-            if !ctx.rights.allows(&file) {
+            if let Err(why) = ctx.rights.resources.files("edit", std::slice::from_ref(&file)).await {
+                return Ok(text(why, true));
+            }
+            if !ctx.rights.allows("edit", &file) {
                 return Ok(text(
                     format!(
                         "Not saved: {} is outside this conversation's folder, and this session asks before writing files elsewhere. Save it in the folder; if the user wants it elsewhere, ask them first, then move it there (a command, which asks them).",

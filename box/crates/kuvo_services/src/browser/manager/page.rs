@@ -208,6 +208,21 @@ impl Living {
         self.navigate(p, &target).await
     }
 
+    // Restoring an agent tab isn't a new turn. Leave it blank if the address
+    // now needs permission. Apply the same check to its redirects.
+    pub(super) async fn restore_agent_page(self: &Arc<Self>, p: &Page, id: &str, url: &str) {
+        let Ok(mut rights) = Access::for_session(
+            &self.home, &self.engine, &self.secret_places, Some(id), &self.pipe.stopping(),
+        ).await else { return };
+        rights.restoring = true;
+        if rights.outside(url).is_some() || rights.open(url).await.is_err() { return; }
+        let mut guard = Guard::new(self.clone(), p, rights);
+        if guard.enable().await.is_ok() {
+            let _ = self.navigate(p, url).await;
+        }
+        guard.close().await;
+    }
+
     pub(super) async fn navigate(&self, p: &Page, target: &str) -> io::Result<Value> {
         self.tabs.lock().await.restore_urls.insert(p.target.clone(), target.to_owned());
         self.pipe
@@ -219,48 +234,59 @@ struct Guard {
     live: Arc<Living>,
     session: String,
     enabled: bool,
+    documents: bool,
+    owner: Arc<std::sync::OnceLock<String>>,
 }
 impl Guard {
     fn new(live: Arc<Living>, p: &Page, rules: Access) -> Self {
-        let enabled = !rules.anywhere();
+        let owner = rules.refused.clone();
+        let documents = rules.resources.holds("webfetch");
+        let enabled = !rules.anywhere() || rules.checks_addresses();
         if enabled {
             live.file_rules
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .insert(p.session.clone(), rules);
+                .insert(p.session.clone(), (p.target.clone(), rules));
         }
         Self {
             live,
             session: p.session.clone(),
             enabled,
+            documents,
+            owner,
         }
     }
     /// (Every page's `file://` requests are already held for a look, from when it's attached:
     /// this conversation's rules now apply to them too.)
     async fn enable(&self) -> io::Result<()> {
+        if self.documents {
+            self.live.hold_documents(&self.session).await?;
+        }
         Ok(())
     }
+    /// A popup may be attached before the click knows it opened. Remove
+    /// every session belonging to this step, even if the tool was cancelled.
+    fn release(&mut self) -> Vec<String> {
+        if !std::mem::take(&mut self.enabled) { return Vec::new(); }
+        let mut active = self.live.file_rules.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sessions = Vec::new();
+        active.retain(|id, (_, rules)| {
+            if !Arc::ptr_eq(&self.owner, &rules.refused) { return true; }
+            sessions.push(id.clone());
+            false
+        });
+        sessions
+    }
     async fn close(&mut self) {
-        if self.enabled {
-            self.live
-                .file_rules
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&self.session);
-            self.enabled = false;
+        for session in self.release() {
+            if self.documents && !self.live.preview_rules.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&session) {
+                let _ = self.live.hold_files(&session, None).await;
+            }
         }
     }
 }
 impl Drop for Guard {
-    fn drop(&mut self) {
-        if self.enabled {
-            self.live
-                .file_rules
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&self.session);
-        }
-    }
+    fn drop(&mut self) { self.release(); }
 }
 struct Context<'a> {
     live: &'a Arc<Living>,
@@ -608,6 +634,8 @@ fn no_answer(answer: &Value, what: &str) -> String {
 fn describe(target: &Target, rights: &Access) -> String {
     if empty(&target.url) {
         "New tab — empty".into()
+    } else if rights.held(&target.url) {
+        kuvo_agents::permissions::NOT_ALLOWED.into()
     } else if let Some(file) = rights.outside(&target.url) {
         if rights.is_secret(&file) { "One of Kuvo’s own private files, not opened".into() } else { "A file outside this conversation's folder".into() }
     } else {
@@ -669,12 +697,16 @@ impl Browser {
             Ok(lease) => lease,
             Err(error) => return text(format!("The browser couldn't start: {error}"), true),
         };
-        if let Some(session) = session
-            && server.bot_session(session).await
-        {
-            lease.live.tabs.lock().await.tasks.insert(session.to_owned());
+        // Resolve the caller's parent chain once for both ownership and rules.
+        let live = &lease.live;
+        let rights = match Access::for_session(&live.home, &live.engine, &live.secret_places, session, &cancel).await {
+            Ok(rights) => rights,
+            Err(why) => return text(why, true),
+        };
+        if let Some(session) = session && server.root_bot(rights.resources.root().unwrap_or(session)).await {
+            live.tabs.lock().await.tasks.insert(session.to_owned());
         }
-        let result = perform(&lease.live, server, session, session_bound, params, &cancel).await;
+        let result = perform(live, server, session, session_bound, rights, params, &cancel).await;
         match result {
             Ok(value) => value,
             Err(error) => text(format!("The browser ran into a problem: {error}"), true),

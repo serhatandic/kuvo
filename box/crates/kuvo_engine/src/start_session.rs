@@ -1385,7 +1385,7 @@ fn permissions(
             "external_directory",
             "kuvo_browser_save_pdf",
             "kuvo_browser_upload",
-            "kuvo_watch_for_change",
+            // A watch asks about its actual shell command when created.
         ] {
             if action == "external_directory" && !outside {
                 continue;

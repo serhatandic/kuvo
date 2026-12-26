@@ -477,6 +477,19 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
+    /// Ask about a named resource on the active conversation.
+    fn approve_resource<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a str,
+        action: &'a str,
+        names: Vec<String>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> AgentCall<'a, bool> {
+        let _ = (session, caller, action, names, cancel);
+        Box::pin(async { Ok(false) })
+    }
+
     /// Ask about a shell command one of Kuvo's own tools runs for the conversation (`command`),
     /// by the conversation's live policy for `shell`, shown on its step `call`; `folder` is shown
     /// on the card when the command runs somewhere else, and `outside` is the folder rule to

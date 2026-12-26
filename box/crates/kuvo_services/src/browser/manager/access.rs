@@ -2,6 +2,9 @@
 //! follow links, and are also used for requests the page makes itself. Kuvo's
 //! own secret places are refused to every conversation, Full Access too.
 use kuvo_engine::Engine;
+use crate::tool_access::ToolAccess;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 use kuvo_store::secret_places::SecretPlaces;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -9,12 +12,18 @@ use url::Url;
 
 #[derive(Clone)]
 pub(super) struct Access {
+    pub(super) resources: ToolAccess,
+    // An agent step waits for its own paused requests. Chrome's shared
+    // event reader stays available to every other page during a card.
+    pub(super) requests: Arc<tokio::sync::RwLock<()>>,
+    pub(super) refused: Arc<std::sync::OnceLock<String>>,
+    pub(super) restoring: bool,
     anywhere: bool,
     places: Vec<PathBuf>,
     secret: SecretPlaces,
 }
 impl Access {
-    pub async fn for_session(engine: &Engine, secret: &SecretPlaces, session: Option<&str>) -> Self {
+    pub async fn for_session(home: &Path, engine: &Engine, secret: &SecretPlaces, session: Option<&str>, cancel: &CancellationToken) -> Result<Self, String> {
         let finder = engine.work_engine();
         let mut id = session.map(str::to_owned);
         let mut found = None;
@@ -28,10 +37,14 @@ impl Access {
             if data["id"] != session {
                 break;
             }
-            id = data["parentID"].as_str().map(str::to_owned);
+            id = data["parentID"].as_str().or(data["metadata"]["kuvo"]["engineFor"].as_str()).map(str::to_owned);
             found = Some(data);
         }
         let anywhere = found.as_ref().is_some_and(|data| {
+            if let Some(mode) = kuvo_store::session_rules::Approval::of(&data["metadata"]["kuvo"]["applied"]) {
+                return !mode.asks_before_commands();
+            }
+            // Sessions from earlier versions have only the generated rules.
             !data["permissions"]
                 .as_array()
                 .into_iter()
@@ -69,14 +82,53 @@ impl Access {
             .into_iter()
             .filter_map(|p| p.canonicalize().ok())
             .collect();
-        Self { anywhere, places, secret: secret.clone() }
+        let resources = ToolAccess::new(home, engine, found.as_ref().unwrap_or(&Value::Null), session, cancel).await?;
+        Ok(Self { resources, requests: Default::default(), refused: Default::default(), restoring: false, anywhere, places, secret: secret.clone() })
     }
+
+    pub fn checks_addresses(&self) -> bool {
+        self.resources.holds("webfetch") || self.resources.holds("read") || self.resources.holds("external_directory")
+    }
+
+    pub async fn open(&self, address: &str) -> Result<(), String> {
+        if !self.checks_addresses() { return Ok(()) }
+        if self.restoring && self.held(address) {
+            return Err(kuvo_agents::permissions::NOT_ALLOWED.into());
+        }
+        let Ok(mut url) = Url::parse(address) else { return Ok(()) };
+        url.set_fragment(None);
+        match url.scheme() {
+            "file" => {
+                let path = local_file_path(&url).ok().flatten().ok_or(kuvo_agents::permissions::NOT_ALLOWED)?;
+                if self.secret.holds(&path) { return Err(secret_note(&path.to_string_lossy())); }
+                self.resources.files("read", &[path]).await?;
+            }
+            "http" | "https" => self.resources.website(url.as_str()).await?,
+            _ => return Ok(()),
+        }
+        Ok(())
+    }
+    // Listing tabs or loading files in a frame never prompts the user.
+    pub fn held(&self, address: &str) -> bool {
+        if !self.checks_addresses() { return false; }
+        let Ok(mut url) = Url::parse(address) else { return false };
+        url.set_fragment(None);
+        match url.scheme() {
+            "http" | "https" => self.resources.held("webfetch", &[url.into()]),
+            "file" => local_file_path(&url).ok().flatten().is_none_or(|path| {
+                self.resources.held("read", &self.resources.file_names("read", &[path]))
+            }),
+            _ => false,
+        }
+    }
+
     pub fn anywhere(&self) -> bool {
         self.anywhere
     }
-    pub fn allows(&self, path: &Path) -> bool {
+    pub fn allows(&self, action: &str, path: &Path) -> bool {
         !self.secret.holds(path)
             && (self.anywhere
+                || self.resources.approved_file(action, path)
                 || real_target(path).is_some_and(|path| self.places.iter().any(|p| path.starts_with(p))))
     }
     /// The file `address` names that this conversation may not open: one of Kuvo's own secret
@@ -94,7 +146,7 @@ impl Access {
             return Some(address.to_owned());
         }
         match url.to_file_path() {
-            Ok(path) if self.allows(&path) => None,
+            Ok(path) if self.allows("read", &path) => None,
             Ok(path) => Some(path.to_string_lossy().into_owned()),
             // (A host Chrome takes as this computer, `file://127.0.0.1/…`: its path is still looked at.)
             Err(_) => match file_path_of(&url) {
@@ -189,20 +241,7 @@ pub(super) fn secret_page(file: &str) -> String {
         escape(file)
     )
 }
-pub(super) fn real_target(path: &Path) -> Option<PathBuf> {
-    let mut place = path;
-    let mut parts = Vec::new();
-    loop {
-        if let Ok(mut real) = place.canonicalize() {
-            for part in parts.iter().rev() {
-                real.push(part);
-            }
-            return Some(real);
-        }
-        parts.push(place.file_name()?);
-        place = place.parent()?;
-    }
-}
+use crate::tool_access::real_target;
 pub(super) fn outside_in_tree(tree: &Value, access: &Access) -> Option<String> {
     for address in [
         tree["frame"]["url"].as_str(),

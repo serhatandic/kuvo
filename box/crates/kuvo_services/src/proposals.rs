@@ -239,6 +239,18 @@ pub struct Answer {
     pub keep: Keep,
 }
 
+impl Answer {
+    /// An agent may have proposed the source days ago. Weigh it again
+    /// when this computer actually fetches it, even after a restart.
+    pub(crate) async fn source_access(&self, home: &std::path::Path) -> Result<crate::tool_access::ToolAccess, Refusal> {
+        let unavailable = || Refusal::new(StatusCode::CONFLICT, "Kuvo couldn’t check Settings › Permissions.");
+        let engine = self.keep.proposals.0.engine.get().ok_or_else(unavailable)?;
+        let header = engine.work_engine().session_here(&self.session).await.map_err(|_| unavailable())?.unwrap_or_default();
+        crate::tool_access::ToolAccess::new(home, engine, &header, Some(&self.session), &Default::default()).await
+            .map(|access| access.confirmed()).map_err(|_| unavailable())
+    }
+}
+
 /// Where a kind keeps what it's about to carry out, before it does: cut short, the card is that
 /// from then on, and only that is carried out when it's answered again.
 pub struct Keep {

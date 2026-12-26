@@ -90,6 +90,7 @@ impl Web {
         let mut at = url.clone();
         for _ in 0..=HOPS {
             if !allowed(&at) { return Err(SkillFailure::new(422, "That link leads to an address Kuvo doesn’t open.")); }
+            super::look::check_link(at.as_str()).await?;
             let host = at.host_str().unwrap_or_default().to_owned();
             let asked = match &self.stand_in {
                 Some(base) => format!("{base}/{host}{}{}", at.path(), at.query().map(|q| format!("?{q}")).unwrap_or_default()),
