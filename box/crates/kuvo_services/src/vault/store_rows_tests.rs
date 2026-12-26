@@ -543,6 +543,10 @@ fn a_missing_damaged_or_changed_database_is_refused_and_left_as_it_is() {
         assert!(vault.grants().unwrap().is_empty() && vault.state(false).unwrap().tampered, "{what}");
         let id = vault.items().unwrap()[0].id.clone();
         assert_eq!(vault.set_grant(&id, Who::Everyone { everyone: true }, Some(How::Own), 9, Vec::new()).err().unwrap().status, 409, "{what}");
+        let entry = Entry::client(Action::Paused, None, Some("bot_one".into()), None, "mac".into(), 9).unwrap();
+        vault.set_paused(true, Some("bot_one"), "Wait", entry).unwrap();
+        assert!(vault.state(false).unwrap().paused_bots.contains_key("bot_one"), "{what}: the person can still pause");
+        assert!(vault.grants().unwrap().is_empty() && vault.state(false).unwrap().tampered, "{what}: and it stays refused");
     }
     // Put back to what they were a change ago, while Kuvo runs.
     let home = copy_of(made.path());
