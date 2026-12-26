@@ -134,7 +134,12 @@ test('ordinary turn readings stay live without rewriting the cache, while new wa
   try{
     await sampled(89);
     const file=path.join(codex.home,'agents','usage','accepted-limits.json');
-    const first=fs.readFileSync(file);
+    // Insights also saves the account order here, once it counts the prompt that began this turn.
+    // Let that independent write finish before comparing the cache across the two live readings.
+    const first=await until(()=>{
+      const bytes=fs.readFileSync(file);
+      return Object.entries(JSON.parse(bytes).rail_use??{}).some(([key,use])=>key.endsWith('/codex-cli')&&use.turns===1)&&bytes;
+    },'Insights did not count the live Codex turn in the saved account order');
     codex.go('live-90');
     await sampled(90);
     assert.deepEqual(fs.readFileSync(file),first,'Ordinary live turn samples do not rewrite the retained cache within 30 seconds');
