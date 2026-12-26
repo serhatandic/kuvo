@@ -197,12 +197,75 @@ struct Reply {
     relay_host: bool,
     #[serde(default)]
     pass: Option<String>,
+    /// A computer this one removed said to the relay that it's done.
+    #[serde(default)]
+    done: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct TakeoverSettings {
     always_on: Option<bool>,
+}
+
+/// What was left with the relay for this computer, and who leads the setup now or led it last.
+#[derive(Deserialize)]
+pub(crate) struct Left {
+    pub holder: String,
+    pub sign: String,
+    pub term: u64,
+    pub removal: String,
+}
+
+/// The largest removal the relay takes.
+pub(crate) const NOTE_BYTES: usize = 8 * 1024;
+/// How often in a row the relay says that this computer isn't in the setup until it's asked no more, for
+/// as long as nothing changes here: about a quarter of an hour.
+const REFUSED_FOR_GOOD: u32 = 10;
+
+/// Whether the relay said that this computer isn't one of the setup's.
+pub(crate) fn refused(error: &Error) -> bool {
+    matches!(error, Error::Relay(error) if error.status() == Some(reqwest::StatusCode::FORBIDDEN))
+}
+
+/// What the relay answered, and None where it refused: it has none, or knows nothing of the kind.
+async fn unless_refused<T: serde::de::DeserializeOwned>(answer: reqwest::Response) -> Result<Option<T>, Error> {
+    if answer.status().is_client_error() && answer.status() != reqwest::StatusCode::TOO_MANY_REQUESTS {
+        return Ok(None);
+    }
+    Ok(Some(answer.error_for_status()?.json().await?))
+}
+
+fn client() -> Result<reqwest::Client, Error> {
+    Ok(reqwest::Client::builder()
+        .timeout(Duration::from_secs(4))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .build()?)
+}
+
+fn address(relay: &str) -> Result<reqwest::Url, Error> {
+    let url = reqwest::Url::parse(relay).map_err(|_| Error::Invalid("setup relay URL"))?;
+    // Rebuild from the relay authority because the url crate does not allow replacing every scheme.
+    let mut url = match url.scheme() {
+        "ws" => reqwest::Url::parse(&format!("http{}", &url.as_str()[2..])),
+        "wss" => reqwest::Url::parse(&format!("https{}", &url.as_str()[3..])),
+        _ => return Err(Error::Invalid("setup relay URL scheme")),
+    }
+    .map_err(|_| Error::Invalid("setup relay URL"))?;
+    url.set_path("/setup-lease");
+    url.set_query(None);
+    url.set_fragment(None);
+    Ok(url)
+}
+
+/// Says what this removed computer signed about its removal, for its main to read. Answers whether the
+/// relay keeps it, and None where nothing of the kind waits there.
+pub(crate) async fn say_removed(relay: &str, said: &kuvo_wire::documents::Envelope) -> Result<Option<bool>, Error> {
+    #[derive(Deserialize)]
+    struct Said { kept: bool }
+    let answer = client()?.post(address(relay)?).json(&serde_json::json!({"done": said})).send().await?;
+    Ok(unless_refused::<Said>(answer).await?.map(|said| said.kept))
 }
 
 pub(crate) struct Client {
@@ -221,6 +284,12 @@ pub(crate) struct Client {
     // absolute expiry and this computer's wall clock need not agree.
     skill_wait: Option<(u64, Timestamp)>,
     always_on: bool,
+    /// How often in a row the relay said that this computer isn't in the setup.
+    refusals: u32,
+    /// Whether the relay keeps what's left for a removed computer: not an earlier one.
+    pub(crate) keeps_removals: bool,
+    /// The relay says that a computer this one removed is done.
+    pub(crate) removals_done: bool,
 }
 
 impl Client {
@@ -230,6 +299,27 @@ impl Client {
         self.renewable = None;
         self.observed_here = false;
         self.skill_wait = None;
+        self.refusals = 0;
+    }
+
+    /// When to ask again after the relay said that this computer isn't in the setup: less and less often,
+    /// and at some point no more by itself (`refused_for_good`).
+    pub(crate) fn after_refusal(&self) -> Option<Duration> {
+        (!self.refused_for_good()).then(|| Duration::from_secs(300.min(1 << self.refusals.min(9))))
+    }
+
+    pub(crate) fn refused_last(&self) -> bool {
+        self.refusals > 0
+    }
+
+    pub(crate) fn refused_for_good(&self) -> bool {
+        self.refusals >= REFUSED_FOR_GOOD
+    }
+
+    /// It's connected anew, or its main writes to it: worth another question.
+    pub(crate) fn ask_anew(&mut self) {
+        self.refusals = 0;
+        self.keeps_removals = true;
     }
 
     pub fn new(files: &Files, link: &Link, test_clock: bool) -> Result<Self, Error> {
@@ -243,11 +333,7 @@ impl Client {
                 .is_some_and(|s| s.position.id == lease.setup)
         });
         Ok(Self {
-            http: reqwest::Client::builder()
-                .timeout(Duration::from_secs(4))
-                .redirect(reqwest::redirect::Policy::none())
-                .no_proxy()
-                .build()?,
+            http: client()?,
             clock: Clock {
                 offset_file: test_clock.then(|| files.clone()),
             },
@@ -260,6 +346,9 @@ impl Client {
             always_on: settings
                 .and_then(|settings| settings.always_on)
                 .unwrap_or(kuvo_os::platform::ON_LINUX),
+            refusals: 0,
+            keeps_removals: true,
+            removals_done: false,
         })
     }
 
@@ -422,12 +511,13 @@ impl Client {
             takeover_in: remaining,
             relay_host: seen.relay_host,
             pass: None,
+            done: false,
         };
         self.renewable = Some(renewable);
         Some(reply)
     }
 
-    async fn ask(&self, url: reqwest::Url, identity: &Identity, body: &[u8]) -> Result<Reply, Error> {
+    async fn post(&self, url: reqwest::Url, identity: &Identity, body: &[u8]) -> Result<reqwest::Response, Error> {
         let signature = SigningKey::from_bytes(&identity.seed).sign(&[DOMAIN, body].concat());
         Ok(self
             .http
@@ -436,10 +526,57 @@ impl Client {
                 "data": encode(body), "signature": encode(&signature.to_bytes()),
             }))
             .send()
-            .await?
-            .error_for_status()?
-            .json()
             .await?)
+    }
+
+    async fn ask(&self, url: reqwest::Url, identity: &Identity, body: &[u8]) -> Result<Reply, Error> {
+        Ok(self.post(url, identity, body).await?.error_for_status()?.json().await?)
+    }
+
+    /// A request about removals, not about the lease.
+    async fn about_removals<T: serde::de::DeserializeOwned>(&self, link: &Link, identity: &Identity, more: serde_json::Value) -> Result<Option<T>, Error> {
+        let mut body = serde_json::json!({
+            "setup": link.setup()?.position.id, "computer": identity.public, "sign": identity.sign, "at": wall(),
+        });
+        body.as_object_mut().expect("an object").extend(crate::object(more));
+        let relay = link.relay.as_deref().ok_or(Error::Invalid("missing setup relay"))?;
+        unless_refused(self.post(address(relay)?, identity, &serde_json::to_vec(&body).expect("removal request serializes")).await?).await
+    }
+
+    /// What this computer's main left for it as it removed it.
+    pub(crate) async fn removal_left(&self, link: &Link, identity: &Identity) -> Result<Option<Left>, Error> {
+        self.about_removals(link, identity, serde_json::json!({"action": "removal"})).await
+    }
+
+    /// What the computers this one removed said, by computer.
+    pub(crate) async fn removals_said(&self, link: &Link, identity: &Identity) -> Result<std::collections::BTreeMap<String, kuvo_wire::documents::Envelope>, Error> {
+        #[derive(Deserialize)]
+        struct Said { done: std::collections::BTreeMap<String, kuvo_wire::documents::Envelope> }
+        let said: Option<Said> = self.about_removals(link, identity, serde_json::json!({"action": "removal"})).await?;
+        Ok(said.map(|said| said.done).unwrap_or_default())
+    }
+
+    /// Leaves a removal for `target` (what it signs with, the operation and the removal, sealed), or takes
+    /// back what's there. Answers whether that's so now, and None where the relay refuses it. (It may be
+    /// done with it already, as another main left it: `removals_done`.)
+    pub(crate) async fn leave_removal(&mut self, link: &Link, identity: &Identity, target: &str, left: Option<(&str, &str, &str)>) -> Result<Option<bool>, Error> {
+        #[derive(Deserialize)]
+        struct Said {
+            #[serde(default)]
+            kept: bool,
+            #[serde(default)]
+            gone: bool,
+            #[serde(default)]
+            done: bool,
+        }
+        let body = match left {
+            Some((sign, operation, note)) => serde_json::json!({"action": "remove", "target": target, "targetSign": sign, "operation": operation, "note": note}),
+            None => serde_json::json!({"action": "remove", "target": target, "note": null}),
+        };
+        let said: Option<Said> = self.about_removals(link, identity, body).await?;
+        self.keeps_removals &= said.is_some() || left.is_none();
+        self.removals_done |= said.as_ref().is_some_and(|said| said.done);
+        Ok(said.map(|said| said.kept || said.gone))
     }
 
     pub async fn request(
@@ -456,17 +593,7 @@ impl Client {
             .relay
             .as_deref()
             .ok_or(Error::Invalid("missing setup relay"))?;
-        let mut url = reqwest::Url::parse(relay).map_err(|_| Error::Invalid("setup relay URL"))?;
-        // Rebuild from the relay authority because the url crate does not allow replacing every scheme.
-        url = match url.scheme() {
-            "ws" => reqwest::Url::parse(&format!("http{}", &url.as_str()[2..])),
-            "wss" => reqwest::Url::parse(&format!("https{}", &url.as_str()[3..])),
-            _ => return Err(Error::Invalid("setup relay URL scheme")),
-        }
-        .map_err(|_| Error::Invalid("setup relay URL"))?;
-        url.set_path("/setup-lease");
-        url.set_query(None);
-        url.set_fragment(None);
+        let url = address(relay)?;
         let bootstrap = matches!(action, Action::Claim) && term == 0 && setup.role == Role::Primary;
         let roster = if matches!(action, Action::Renew | Action::Transfer) || bootstrap {
             Some(relay_roster(link)?)
@@ -545,7 +672,16 @@ impl Client {
                 connection: connection.map(|connection| encode(&connection.address)),
             })
             .expect("lease request serializes");
-            let reply = self.ask(url, identity, &body).await?;
+            let reply = self.ask(url, identity, &body).await;
+            match &reply {
+                Ok(reply) => {
+                    self.refusals = 0;
+                    self.removals_done |= reply.done;
+                }
+                Err(error) if refused(error) => self.refusals = self.refusals.saturating_add(1),
+                Err(_) => {}
+            }
+            let reply = reply?;
             if let (Some(terms), Some(connection), Some(pass)) =
                 (terms, connection, reply.pass.as_deref().and_then(kuvo_wire::keys::decode_exact::<16>))
             {
@@ -808,6 +944,9 @@ mod freshness_tests {
             observed_here: true,
             skill_wait: None,
             always_on: false,
+            refusals: 0,
+            keeps_removals: true,
+            removals_done: false,
         };
         let now = client.clock.now();
         let reading = Observation {

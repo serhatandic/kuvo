@@ -1477,6 +1477,7 @@ pub async fn run(
         super::sign_ins::register(&mut routes, kuvo_store::home::Home::new(home.to_owned())?);
     }
     let removal = setup.handle();
+    let shown = setup.handle();
     // (Computers shows the plan's limits and the setup's own state too: wipes on their way, who
     // keeps the records. The peers' view isn't told again for those. Each is followed while it
     // lasts.)
@@ -1549,6 +1550,7 @@ pub async fn run(
         devices.clone(),
         follows,
         move || removal.computers_listing(),
+        move || shown.computers_shown(),
         Some(kuvo_peers::routes::ComputerLimits::new({
             let limits = limits.clone();
             move || limits.computer_services()

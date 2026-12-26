@@ -577,6 +577,22 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   target. When the target comes back, it checks the main's signed instruction before it acts. It
   acknowledges only once its engine, its agents' sign-ins and its integration keys are cleared. A
   wipe still verifies an already journaled backup or removal plan before erasing.
+  A target that doesn't answer at once has its removal left with the relay (`relay/README.md`, "What's
+  left for removed computers"): a `setup-shared` document `{removal: "left", setup, key, operation, wipe,
+  until, term, sequence, primary}`, signed by the main and sealed for the target like removal mail, with
+  the lists that lead to that main (`introduced`, as in a checkpoint). It's left once, and anew only by
+  another main or after a change (a cancelled wipe). The main then offers it directly once more
+  (`left: true`) and stops: alone, it closes its connection two minutes later and has no lease. The target
+  asks for it when the relay answers its lease question with 403, or when it's offered with `left`. It
+  acts only where the signer is the main the relay names, its own lists vouch for that one ("Who can
+  lead"), the year (`until`) isn't over, `term` isn't below the turn it followed last, and that main hasn't
+  listed it since (`sequence`). `wipe: false` never erases. It gives the relay one signed
+  `{removal: "completed"}` (or `"review"` with why it can't be erased), and tells the main too (`done` with
+  `kept: true`, which needs no answer). The main reads that when a client reads `kuvo/computers`, once a
+  minute at most, or as an answer says `done: true` (about its lease, or as it leaves a removal that
+  another main left before it), and then has it deleted. A computer that let go of its setup directly
+  tells the relay too where its main doesn't answer, for a day at most (`localUnlink.until`). With an
+  earlier relay (400) the main offers it itself for as long as it takes, as before.
 - **Retired daily backups.** New computers no longer offer daily backup or Vault backup routes.
   Older computers may still advertise them; new clients should not offer them. Existing files
   and the safety copies before format changes and moves remain untouched.

@@ -286,6 +286,10 @@ impl PreparedSetup {
             next_unlink: Instant::now(),
             unlink_tries: 0,
             unlink_back: None,
+            unlink_heard: false,
+            unlink_answers: None,
+            looked_at_removals: None,
+            looked_for_removal: None,
             handed_back: None,
             tips_told: HashMap::new(),
         };

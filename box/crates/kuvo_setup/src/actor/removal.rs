@@ -30,14 +30,20 @@ use crate::{
     },
     object, random, wipe,
 };
+mod left;
 mod records;
+pub(crate) use left::{any as any_left, said};
+use left::Accepted;
 pub(crate) use records::*;
 
 const LAYOUT_REVIEW: &str = "This computer’s data layout cannot be wiped from here. Cancel the wipe to leave its data in place.";
 /// How often a removal that nobody answered is told again without a sign of its computer.
 const UNLINK_AGAIN: Duration = Duration::from_secs(300);
+/// How long a computer that let go of its setup tells its old main so. It can't join another meanwhile.
+const TELLS_FOR: u64 = 24 * 60 * 60_000;
 /// The removed computers that may not know yet that this one heard they're done, and until when
-/// that's reckoned with: a removed one says so as long as it takes, a wiped one for minutes.
+/// that's reckoned with: a removed one says so for a day, on an earlier Kuvo as long as it takes, a
+/// wiped one for minutes.
 const UNHEARD: &str = "removalsUnheard";
 const HEARS_WITHIN: u64 = 30 * 24 * 60 * 60_000;
 const WIPED_HEARS_WITHIN: u64 = 10 * 60_000;
@@ -302,6 +308,12 @@ struct LocalUnlink {
     primary: Peer,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     completed: bool,
+    /// It came through the relay, which is told first that it's done.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    left: bool,
+    /// Until when its old main is told that it's done, which may never be back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    until: Option<u64>,
 }
 
 impl Owner {
@@ -453,7 +465,7 @@ impl Owner {
             operation: operation.clone(),
             wipe: request.wipe == Some(true),
             delivered: false,
-            extra: Default::default(),
+            extra: object(json!({"at": crate::lease::wall()})),
         };
         insert_removal(&mut roster, &record)?;
         let proof = next.put(
@@ -465,6 +477,8 @@ impl Owner {
         )?;
         self.commit(next).await?;
         self.tell_unlinks_now();
+        // (The relay is to know that it's out before anything is left there for it.)
+        self.next = Some(Instant::now());
         if let Err(error) = self.offer_unlinks().await {
             eprintln!("publishing removal offer: {error}");
         }
@@ -534,6 +548,7 @@ impl Owner {
             None,
         )?;
         self.commit(next).await?;
+        self.tell_unlinks_now();
         if let Err(error) = self.publish(false).await {
             eprintln!("publishing resolved removal: {error}");
         }
@@ -622,40 +637,48 @@ impl Owner {
         Ok(local_wipe_reply(&operation, proof))
     }
 
-    /// Removals still offered to their computer, as `offer_unlinks` sends them (a wipe too).
+    /// The removals their computers aren't done with, as far as this main knows.
+    fn waiting(&self) -> Vec<Removal> {
+        let Some(roster) = self.link.setup().ok().filter(|setup| setup.role == Role::Primary).and_then(|_| self.roster().ok()) else {
+            return Vec::new();
+        };
+        let now = crate::lease::wall();
+        roster.extra.get("removals").and_then(Value::as_object).into_iter().flatten()
+            .filter_map(|(key, value)| read_removal(key, value))
+            .filter(|record| record.exchanges_mail() && !record.delivered && !left::over(&self.link, record, now))
+            .collect()
+    }
+
+    /// Whether a removal is still to be told from here: not once it's with the relay, unless its
+    /// computer is there now.
     pub(super) fn pending_unlinks(&self) -> bool {
-        self.roster().is_ok_and(|roster| {
-            roster
-                .extra
-                .get("removals")
-                .and_then(Value::as_object)
-                .is_some_and(|rows| {
-                    rows.iter().any(|(key, value)| {
-                        read_removal(key, value)
-                            .is_some_and(|record| record.exchanges_mail() && !record.delivered)
-                    })
-                })
-        })
+        let waiting = self.waiting();
+        waiting.iter().any(|record| self.unlink_heard || !self.is_left(record)) || !self.left_over(&waiting).is_empty()
     }
 
     /// Tells what's still to be told: a removal to the computer it's of, or to its old main that
     /// this one is done with its own. Every two seconds at first, as an answer can be lost. After
     /// a minute, whoever it's for is away or leaves it unanswered: then it goes again as soon as
-    /// that computer is heard from (`RelayEvent::Back`), and otherwise now and then.
+    /// that computer is heard from (`RelayEvent::Back`), and otherwise now and then. A removal is
+    /// left with the relay as soon as it isn't answered at once, and is told from here no more.
     pub(super) async fn tell_unlinks(&mut self) {
         if let Err(error) = self.resume_local_unlink().await {
             eprintln!("setup unlink cleanup: {error}");
+        }
+        if self.unlink_tries > 0 && let Err(error) = self.leave_removals().await {
+            eprintln!("leaving a removal with the relay: {error}");
         }
         if let Err(error) = self.offer_unlinks().await {
             eprintln!("setup removal delivery: {error}");
         }
         self.unlink_tries = self.unlink_tries.saturating_add(1);
+        self.unlink_heard &= self.unlink_tries < 30;
         self.next_unlink = Instant::now()
             + if self.unlink_tries < 30 { Duration::from_secs(2) } else { UNLINK_AGAIN };
     }
 
-    /// A removal is to be told from the start: there's a new one, this computer is connected
-    /// again, or one it's for is back.
+    /// A removal is to be told from the start: there's a new one, or this computer is connected
+    /// again.
     pub(super) fn tell_unlinks_now(&mut self) {
         self.unlink_tries = 0;
         self.next_unlink = Instant::now();
@@ -667,6 +690,7 @@ impl Owner {
         if self.unlink_back.replace(Instant::now()).is_none_or(|before| before.elapsed() >= UNLINK_AGAIN) {
             self.unlink_tries = 0;
         }
+        self.unlink_heard = true;
         self.tell_unlinks().await;
     }
 
@@ -679,45 +703,39 @@ impl Owner {
             .is_some_and(|rows| rows.values().any(|until| until.as_u64().is_some_and(|until| now < until && until - now <= HEARS_WITHIN)))
     }
 
-    /// The computers a removal is still to be told to, by where the relay has them.
-    pub(super) fn awaited(&self) -> Vec<Address> {
-        let roster = self.roster().ok();
-        roster
-            .iter()
-            .filter_map(|roster| roster.extra.get("removals")?.as_object())
-            .flatten()
-            .filter_map(|(key, value)| read_removal(key, value))
-            .filter(|record| record.exchanges_mail() && !record.delivered)
-            .filter_map(|record| Some(record.host()?.address))
-            .collect()
+    /// The computers a removal is still to be told to, by where the relay has them, and whether this
+    /// computer has to stay connected for them.
+    pub(super) fn awaited(&self) -> (bool, Vec<Address>) {
+        let waiting = self.waiting();
+        let stay = waiting.iter().any(|record| !self.is_left(record)) || self.unlink_answers.is_some_and(|until| Instant::now() < until);
+        (stay, waiting.iter().filter_map(|record| Some(record.host()?.address)).collect())
     }
 
     pub(super) async fn offer_unlinks(&self) -> Result<(), Error> {
         if self.network.is_none() || self.can_write().is_err() {
             return Ok(());
         }
-        let setup = &self.link.setup()?.position;
-        let own = self.own()?;
-        let roster = self.roster()?;
-        let removals = roster.extra.get("removals").and_then(Value::as_object);
-        for (key, value) in removals.into_iter().flatten() {
-            let Some(record) = read_removal(key, value)
-                .filter(|record| record.exchanges_mail() && !record.delivered)
-            else {
-                continue;
-            };
-            let Some(host) = record.host() else { continue };
-            let doc = documents::sign(
-                &own.seed,
-                Kind::SetupShared,
-                setup.epoch,
-                object(json!({
-                    "removal": "offer", "setup": setup.id, "primary": setup.primary,
-                    "key": key, "operation": record.operation,
-                })),
-            )?;
-            self.send_removal(&host, json!({"offer": doc})).await;
+        for record in self.waiting() {
+            if self.unlink_heard || !self.is_left(&record) {
+                self.offer_unlink(&record).await?;
+            }
         }
+        Ok(())
+    }
+
+    async fn offer_unlink(&self, record: &Removal) -> Result<(), Error> {
+        let Some(host) = record.host() else { return Ok(()) };
+        let setup = &self.link.setup()?.position;
+        let doc = documents::sign(
+            &self.own()?.seed,
+            Kind::SetupShared,
+            setup.epoch,
+            object(json!({
+                "removal": "offer", "setup": setup.id, "primary": setup.primary,
+                "key": record.peer.key, "operation": record.operation,
+            })),
+        )?;
+        self.send_removal(&host, json!({"offer": doc, "left": self.is_left(record)})).await;
         Ok(())
     }
 
@@ -727,6 +745,11 @@ impl Owner {
         from: Address,
         envelope: &Envelope,
     ) -> Result<(), Error> {
+        if envelope.0.contains_key("offer") && envelope.0.get("left") == Some(&Value::Bool(true))
+            && (self.can_write().is_err() || self.link.setup().is_ok_and(|setup| setup.role == Role::Member))
+        {
+            self.look_for_removal().await?;
+        }
         if self.link.extra.contains_key("localUnlink")
             || self
                 .link
@@ -740,8 +763,8 @@ impl Owner {
         }
         let setup = self.link.setup()?.position.clone();
         let key = encode(&sender);
-        let mut roster = self.roster()?;
-        let Some(mut record) = removal_for(&roster, &key).filter(Removal::exchanges_mail) else {
+        let roster = self.roster()?;
+        let Some(record) = removal_for(&roster, &key).filter(Removal::exchanges_mail) else {
             return Ok(());
         };
         let Some(peer) = record.host() else {
@@ -750,6 +773,9 @@ impl Owner {
         let message = &envelope.0;
         if message.get("setup").and_then(Value::as_str) != Some(&setup.id) {
             return Ok(());
+        }
+        if !record.delivered {
+            self.unlink_answered();
         }
         if !record.delivered
             && let Some(epoch) = message.get("sync").and_then(Value::as_u64)
@@ -772,60 +798,21 @@ impl Owner {
             && message.get("operation").and_then(Value::as_str) == Some(&record.operation)
             && message.get("epoch").and_then(Value::as_u64) == Some(setup.epoch)
         {
-            if review.record(&mut record.extra) {
-                insert_removal(&mut roster, &record)?;
-                let mut next = self.link.clone();
-                next.put(
-                    self.own()?,
-                    SharedKind::MembershipAndAccess,
-                    serde_json::to_value(roster).expect("membership serializes"),
-                    None,
-                    None,
-                )?;
-                self.commit(next).await?;
-                self.publish(false).await?;
-            }
+            self.removal_review(record, review).await?;
         } else if message.get("heard").and_then(Value::as_str) == Some(&record.operation) {
-            if self.link.extra.get(UNHEARD).is_some_and(|rows| rows.get(&key).is_some()) {
-                let mut next = self.link.clone();
-                if let Some(rows) = next.extra.get_mut(UNHEARD).and_then(Value::as_object_mut) {
-                    rows.shift_remove(&key);
-                    if rows.is_empty() {
-                        next.extra.shift_remove(UNHEARD);
-                    }
-                }
-                self.commit(next).await?;
-            }
+            self.unlink_heard_of(&key).await?;
         } else if message.get("done").and_then(Value::as_str) == Some(&record.operation)
             && !message.contains_key("generation")
         {
-            let erase = record.asks_erase();
+            // (It told the relay too, or for long enough, and waits for no answer.)
+            let waits = message.get("kept") != Some(&Value::Bool(true));
+            let operation = record.operation.clone();
             if !record.delivered {
-                record.delivered = true;
-                record.extra.shift_remove("error");
-                record.extra.shift_remove("unresolved");
-                insert_removal(&mut roster, &record)?;
-                let mut next = self.link.clone();
-                let now = crate::lease::wall();
-                let unheard = next.extra.entry(UNHEARD).or_insert_with(|| json!({}));
-                let unheard = unheard.as_object_mut().ok_or(Error::Invalid("removal answers"))?;
-                unheard.retain(|_, until| until.as_u64().is_some_and(|until| until > now));
-                unheard.insert(key.clone(), json!(now + if message.contains_key("receipt") { WIPED_HEARS_WITHIN } else { HEARS_WITHIN }));
-                if !erase {
-                    let acks = next.extra.entry("removalAcks").or_insert_with(|| json!({}));
-                    acks.as_object_mut()
-                        .ok_or(Error::Invalid("removal acknowledgments"))?
-                        .insert(key.clone(), json!(record.operation));
-                }
-                next.put(
-                    self.own()?,
-                    SharedKind::MembershipAndAccess,
-                    serde_json::to_value(roster).expect("membership serializes"),
-                    None,
-                    None,
-                )?;
-                self.commit(next).await?;
-                self.publish(false).await?;
+                let hears = if message.contains_key("receipt") { WIPED_HEARS_WITHIN } else { HEARS_WITHIN };
+                self.removal_done(record, waits.then_some(hears)).await?;
+            }
+            if !waits {
+                return self.unlink_heard_of(&key).await;
             }
             let reply = message
                 .get("receipt")
@@ -834,7 +821,7 @@ impl Owner {
                 .map_or(peer, |key| Host { key, address: from });
             self.send_removal(
                 &reply,
-                json!({"recorded": record.operation, "setup": setup.id}),
+                json!({"recorded": operation, "setup": setup.id}),
             )
             .await;
         } else if !record.delivered
@@ -856,6 +843,68 @@ impl Owner {
             self.send_removal(&peer, json!({"instruction": doc})).await;
         }
         Ok(())
+    }
+
+    /// The computer that was removed knows that this one heard it's done.
+    async fn unlink_heard_of(&mut self, key: &str) -> Result<(), Error> {
+        let mut next = self.link.clone();
+        let Some(rows) = next.extra.get_mut(UNHEARD).and_then(Value::as_object_mut) else { return Ok(()) };
+        if rows.shift_remove(key).is_none() {
+            return Ok(());
+        }
+        if rows.is_empty() {
+            next.extra.shift_remove(UNHEARD);
+        }
+        self.commit(next).await
+    }
+
+    async fn removal_review(&mut self, mut record: Removal, review: WipeReview) -> Result<(), Error> {
+        if !record.asks_erase() || !review.record(&mut record.extra) {
+            return Ok(());
+        }
+        self.put_removal(self.link.clone(), &record).await
+    }
+
+    /// The computer that was removed is done with it. `hears`: how long it may take until it knows
+    /// that this one heard.
+    async fn removal_done(&mut self, mut record: Removal, hears: Option<u64>) -> Result<(), Error> {
+        let erase = record.asks_erase();
+        record.delivered = true;
+        record.extra.shift_remove("error");
+        record.extra.shift_remove("unresolved");
+        let mut next = self.link.clone();
+        if let Some(hears) = hears {
+            let now = crate::lease::wall();
+            let unheard = next.extra.entry(UNHEARD).or_insert_with(|| json!({}));
+            let unheard = unheard.as_object_mut().ok_or(Error::Invalid("removal answers"))?;
+            unheard.retain(|_, until| until.as_u64().is_some_and(|until| until > now));
+            unheard.insert(record.peer.key.clone(), json!(now + hears));
+        }
+        if !erase {
+            let acks = next.extra.entry("removalAcks").or_insert_with(|| json!({}));
+            acks.as_object_mut()
+                .ok_or(Error::Invalid("removal acknowledgments"))?
+                .insert(record.peer.key.clone(), json!(record.operation));
+        }
+        self.put_removal(next, &record).await?;
+        self.unlink_answers = None;
+        // (What's with the relay for it goes.)
+        self.next_unlink = Instant::now();
+        Ok(())
+    }
+
+    async fn put_removal(&mut self, mut next: Link, record: &Removal) -> Result<(), Error> {
+        let mut roster = self.roster()?;
+        insert_removal(&mut roster, record)?;
+        next.put(
+            self.own()?,
+            SharedKind::MembershipAndAccess,
+            serde_json::to_value(roster).expect("membership serializes"),
+            None,
+            None,
+        )?;
+        self.commit(next).await?;
+        self.publish(false).await
     }
 
     async fn take_member_unlink(
@@ -981,16 +1030,9 @@ impl Owner {
         let Some(host) = Host::from_text(&primary.key, &primary.address) else {
             return Ok(());
         };
-        let prior = match self.link.extra.get("removalSource") {
-            Some(held) if held["setup"] == position.id && held["operation"] == operation => {
-                let Some(review) = WipeReview::read(held.get("review")) else {
-                    return Ok(());
-                };
-                Some(review)
-            }
-            Some(_) => return Ok(()),
-            None => None,
-        };
+        if self.prior_review(&position.id, operation).is_err() {
+            return Ok(());
+        }
         let now = Instant::now();
         let matches = |challenge: &Challenge| {
             challenge.position == *position
@@ -1020,64 +1062,83 @@ impl Owner {
                 .iter()
                 .any(|field| body.contains_key(*field))
         {
-            if body["wipe"] == true {
-                let review = WipeReview::for_source(self.files.root(), prior)?;
-                if prior.is_none() || prior != review {
-                    let mut next = self.link.clone();
-                    if let Some(review) = review {
-                        next.extra.insert(
-                            "removalSource".into(),
-                            json!({
-                                "setup": position.id, "operation": operation, "review": review,
-                            }),
-                        );
-                    } else {
-                        let approved = wipe::member::MemberWipe {
-                            setup: position.id.clone(),
-                            operation: operation.into(),
-                            primary,
-                            source: key,
-                        };
-                        next.extra.insert("localWipe".into(), json!(approved));
-                    }
-                    next.extra.insert("phones".into(), json!([]));
-                    next.extra.shift_remove("pairing");
-                    next.extra.shift_remove("appPairing");
-                    self.commit(next).await?;
-                }
-                self.unlink_challenge = None;
-                if let Some(review) = review {
-                    self.send_removal(&host, json!({
-                        "setup": position.id, "operation": operation, "epoch": position.epoch, "review": review,
-                    })).await;
-                } else {
-                    self.next = Some(Instant::now());
-                }
-                return Ok(());
-            }
-            // (A Mac applies its own unlink only while Kuvo is being removed from it: its folder's
-            // sign-ins and Keychain items are then the removal's to sign out.)
-            if self.kind != ComputerKind::Machine && !crate::leaving::asked(self.files.root()) {
-                return Ok(());
-            }
-            let pending = LocalUnlink {
-                setup: position.id.clone(),
+            let accepted = Accepted {
+                position: position.clone(),
+                sign: setup.sign.clone(),
                 operation: operation.into(),
+                wipe: body["wipe"] == true,
                 primary,
-                completed: false,
+                left: false,
             };
-            let mut next = self.link.clone();
-            next.extra.shift_remove("removalSource");
-            next.extra.insert("localUnlink".into(), json!(pending));
-            next.extra.insert("phones".into(), json!([]));
-            next.extra.shift_remove("pairing");
-            next.extra.shift_remove("appPairing");
-            self.commit(next).await?;
-            self.unlink_challenge = None;
-            self.tell_unlinks_now();
-            self.resume_local_unlink().await?;
+            if let Some(review) = self.accept_removal(accepted).await? {
+                self.send_removal(&host, json!({
+                    "setup": position.id, "operation": operation, "epoch": position.epoch, "review": review,
+                })).await;
+            }
         }
         Ok(())
+    }
+
+    /// Why this very removal can't erase this computer, as told before. Refused while another is held.
+    fn prior_review(&self, setup: &str, operation: &str) -> Result<Option<WipeReview>, Error> {
+        let Some(held) = self.link.extra.get("removalSource") else { return Ok(None) };
+        WipeReview::read(held.get("review"))
+            .filter(|_| held["setup"] == setup && held["operation"] == operation)
+            .map(Some).ok_or(Error::Conflict)
+    }
+
+    /// Lets go of the setup, or erases Kuvo here, as its main asked. Answers why it can't be erased.
+    async fn accept_removal(&mut self, removal: Accepted) -> Result<Option<WipeReview>, Error> {
+        let prior = self.prior_review(&removal.position.id, &removal.operation)?;
+        let review = if removal.wipe { WipeReview::for_source(self.files.root(), prior)? } else { None };
+        // (A Mac applies its own unlink only while Kuvo is being removed from it: its folder's
+        // sign-ins and Keychain items are then the removal's to sign out.)
+        if !removal.wipe && self.kind != ComputerKind::Machine && !crate::leaving::asked(self.files.root()) {
+            return Ok(None);
+        }
+        self.unlink_challenge = None;
+        if review.is_some() && prior == review {
+            return Ok(review);
+        }
+        let mut next = self.link.clone();
+        next.extra.insert("phones".into(), json!([]));
+        next.extra.shift_remove("pairing");
+        next.extra.shift_remove("appPairing");
+        if let Some(review) = review {
+            next.extra.insert("removalSource".into(), json!({
+                "setup": removal.position.id, "operation": removal.operation, "review": review,
+            }));
+            self.commit(next).await?;
+            return Ok(Some(review));
+        }
+        // (Its main can be one this computer never followed.)
+        if next.setup()?.position != removal.position {
+            next.follow_out(&removal.position, &removal.sign, &removal.primary)?;
+        }
+        if removal.wipe {
+            next.extra.insert("localWipe".into(), json!(wipe::member::MemberWipe {
+                setup: removal.position.id,
+                operation: removal.operation,
+                primary: removal.primary,
+                source: self.own()?.public.clone(),
+            }));
+            self.commit(next).await?;
+            self.next = Some(Instant::now());
+            return Ok(None);
+        }
+        next.extra.shift_remove("removalSource");
+        next.extra.insert("localUnlink".into(), json!(LocalUnlink {
+            setup: removal.position.id,
+            operation: removal.operation,
+            primary: removal.primary,
+            completed: false,
+            left: removal.left,
+            until: None,
+        }));
+        self.commit(next).await?;
+        self.tell_unlinks_now();
+        self.resume_local_unlink().await?;
+        Ok(None)
     }
 
     fn local_unlink(&self) -> Result<Option<LocalUnlink>, Error> {
@@ -1114,6 +1175,7 @@ impl Owner {
             }
             let kind = self.kind;
             pending.completed = true;
+            pending.until = Some(crate::lease::wall() + TELLS_FOR);
             let saved = pending.clone();
             let next = tokio::task::spawn_blocking(move || {
                 let cleared = if removing { cleanup::clear_stores(&files) } else { cleanup::clear(&files) };
@@ -1134,9 +1196,25 @@ impl Owner {
             self.manifests.clear();
             self.pending_tips.clear();
         }
+        // (That one may have left it with the relay by now, and be gone.)
+        let now = crate::lease::wall();
+        let last = pending.until.is_some_and(|until| until <= now);
+        let ends = (pending.left || last || self.unlink_tries > 0) && self.say_unlinked(&pending).await || last;
+        if ends {
+            let mut next = self.link.clone();
+            next.extra.shift_remove("localUnlink");
+            self.commit(next).await?;
+            self.next = Some(Instant::now());
+        } else if pending.until.is_none() {
+            // (Written by an earlier Kuvo.)
+            pending.until = Some(now + TELLS_FOR);
+            let mut next = self.link.clone();
+            next.extra.insert("localUnlink".into(), json!(pending));
+            self.commit(next).await?;
+        }
         self.send_removal(
             &host,
-            json!({"done": pending.operation, "setup": pending.setup}),
+            json!({"done": pending.operation, "setup": pending.setup, "kept": ends}),
         )
         .await;
         Ok(())

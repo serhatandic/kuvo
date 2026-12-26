@@ -225,6 +225,24 @@ A checkpoint carries the signed lists that named an added computer: about 1 KB f
 computer that can't place a later main isn't sent that checkpoint with each of its heartbeats: 13 times
 on the first day, 3 a day after that, and again when it starts or connects again (`tip_again` in `kuvo_setup/src/actor/replication.rs`, held by its test).
 
+## A computer removed while it's off
+
+Bodies of the requests, without what HTTPS puts around each (about 250 bytes up and 180 down). Debug boxes over the
+conformance relay, December 26.
+
+| | Sends |
+|---|---|
+| The computer that removes it, alone from then on | a renewal (0.6 KB), the removal (2.1 KB), five messages for it (1.9 KB); then nothing, and no connection after two minutes |
+| The same, while the other stays off or comes back | nothing |
+| The removed one as it's back | its question who leads (0.4 KB), what was left for it (0.4 KB; 2 KB come down), that it's done (0.4 KB) |
+| The first again, as somebody opens the computers list | what they said (0.4 KB, once a minute at most), and that it can go (0.4 KB); then nothing |
+
+The removal is up to 8 KB where signed lists have to lead to that main. The relay writes to its disk three
+times for all that: the removal, that it's done, and that both are gone. "A lost main computer is erased as it comes back" in
+`protocol/conformance/handover.test.mjs` holds these. A computer the relay doesn't know any more asks about ten times
+in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
+long as it ran.
+
 ## The Vault's list
 
 Two computers, what both sent together (debug boxes over the conformance relay, December 26). Before,
