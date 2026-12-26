@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Project copies explain the size limit and how to fit. Bring Back uses the available disk space if your work has grown past that limit.
 - Bringing over saved sign-ins from Kuvo 0.7 continues past conflicting passwords and leaves the originals in Keychain.
 - Grok Build can still use an earlier copy of the same SDK while its update is unavailable.
 - After turning betas off, Kuvo says you’re up to date while your beta is ahead of the stable release.

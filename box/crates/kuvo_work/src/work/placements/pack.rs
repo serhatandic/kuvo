@@ -46,21 +46,69 @@ const MAX_ENTRIES: usize = 250_000;
 const MAX_NAME: u64 = 32 * 1024;
 
 fn too_big() -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, "The project copy is too large.")
+    io::Error::new(io::ErrorKind::InvalidData, "A project copy can be up to 4 GiB before and after compression. Move large files out of the project or copy a smaller folder, then try again.")
+}
+
+fn too_many() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "A project copy can have up to 250,000 entries and a 32 MiB file list. Copy a smaller folder or leave out generated files, then try again.")
+}
+
+fn path_too_long() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "A path in a project copy can use up to 32 KiB. Shorten the file or folder name, then try again.")
+}
+
+fn no_room() -> io::Error {
+    io::Error::new(io::ErrorKind::StorageFull, "There isn’t enough room here to bring the project back. Free up disk space here, then try again. Your work is still on the other computer.")
+}
+
+/// Only a locally requested return can use the space available here. Neither the
+/// size in an answer nor any field in a pack chooses the receiving budget.
+#[derive(Clone, Copy, Default)]
+pub(super) enum Budget {
+    #[default]
+    Copy,
+    Return(u64),
+}
+
+impl Budget {
+    pub(super) fn returning(folder: &Path) -> io::Result<Self> {
+        let room = kuvo_os::platform::available_space(folder)?;
+        // Leave room for the rest of Kuvo while temporary files are present.
+        Ok(Self::Return(room.saturating_sub(64 << 20)))
+    }
+
+    fn check(self, bytes: u64) -> io::Result<()> {
+        match self {
+            Self::Copy if bytes > MOST => Err(too_big()),
+            Self::Return(room) if bytes > room => Err(no_room()),
+            _ => Ok(()),
+        }
+    }
+
+    fn stream(self) -> u64 {
+        match self {
+            Self::Copy => MOST + MAX_ENTRIES as u64 * 1024,
+            // Every entry, even an empty one, costs at least a 512-byte tar header.
+            Self::Return(room) => room,
+        }
+    }
 }
 
 #[derive(Default)]
 struct Contents {
+    budget: Budget,
     entries: usize,
     bytes: u64,
 }
 
 impl Contents {
     fn add(&mut self, size: u64, manifest: bool) -> io::Result<()> {
-        if size > MOST - self.bytes || self.entries >= MAX_ENTRIES || (manifest && size > MAX_MANIFEST) {
-            return Err(too_big());
+        if matches!(self.budget, Budget::Copy) && (self.entries >= MAX_ENTRIES || (manifest && size > MAX_MANIFEST)) {
+            return Err(too_many());
         }
-        self.bytes += size;
+        let total = self.bytes.checked_add(size).ok_or_else(too_big)?;
+        self.budget.check(total)?;
+        self.bytes = total;
         self.entries += 1;
         Ok(())
     }
@@ -145,8 +193,17 @@ fn pack_size<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u64, D::Error
 }
 
 impl Built {
-    pub(super) fn check(&self) -> io::Result<()> {
-        if self.size > MOST { return Err(too_big()); }
+    pub(super) fn offered(pack: &serde_json::Value, budget: Budget) -> io::Result<Self> {
+        let (Some(id), Some(size)) = (pack["id"].as_str(), pack["size"].as_u64()) else {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "The other computer's answer wasn't a pack."));
+        };
+        let built = Self { id: id.into(), size };
+        built.check(budget)?;
+        Ok(built)
+    }
+
+    pub(super) fn check(&self, budget: Budget) -> io::Result<()> {
+        budget.check(self.size)?;
         if !valid_id(&self.id) {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid copy ID."));
         }
@@ -324,6 +381,19 @@ fn walk(folder: &Path) -> io::Result<Vec<String>> {
 /// Packs `directory` (a listed project here) for `from` (a computer's key), who has `ask` of it
 /// already.
 pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Result<Built, String> {
+    build_for(home, directory, from, ask, Sending::Copy).await
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Sending { Copy, BringBack }
+
+/// The project may have grown on this computer. Only the receiver can say how
+/// much room it has for the return; packing local files needs just the archive.
+pub(super) async fn build_return(home: &Path, directory: &str, from: &str, ask: &Ask) -> Result<Built, String> {
+    build_for(home, directory, from, ask, Sending::BringBack).await
+}
+
+async fn build_for(home: &Path, directory: &str, from: &str, ask: &Ask, sending: Sending) -> Result<Built, String> {
     let (folder, entry) = source::listed(home, directory).ok_or("There's no such project here.")?;
     let copy_env = entry.get("copyEnv").and_then(serde_json::Value::as_bool) == Some(true);
     let facts = source::facts(home, directory).await.ok_or("There's no such project here.")?;
@@ -382,16 +452,16 @@ pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Resul
         files,
     };
     let (making_, bundle_, folder_) = (making.clone(), bundle.clone(), folder.clone());
-    let written = tokio::task::spawn_blocking(move || write_pack(&making_, &manifest, bundled.then_some(bundle_.as_path()), &folder_))
+    let written = tokio::task::spawn_blocking(move || write_pack(&making_, &manifest, bundled.then_some(bundle_.as_path()), &folder_, sending))
         .await.map_err(|error| error.to_string())?;
     let _ = std::fs::remove_file(&bundle);
     let (id, size) = match written {
         Ok(made) => made,
         Err(error) => { let _ = std::fs::remove_file(&making); return Err(error.to_string()); }
     };
-    if size > MOST {
+    if sending == Sending::Copy && let Err(error) = Budget::Copy.check(size) {
         let _ = std::fs::remove_file(&making);
-        return Err("It's too big to copy (more than 4 GB, leaving out what git ignores).".into());
+        return Err(error.to_string());
     }
     std::fs::rename(&making, pack_path(home, &id)).map_err(|error| error.to_string())?;
     std::fs::write(owner_path(home, &id), from).map_err(|error| error.to_string())?;
@@ -399,7 +469,7 @@ pub async fn build(home: &Path, directory: &str, from: &str, ask: &Ask) -> Resul
 }
 
 /// Writes the pack, the same bytes for the same contents: its SHA-256 and size.
-fn write_pack(into: &Path, manifest: &Manifest, bundle: Option<&Path>, folder: &Path) -> io::Result<(String, u64)> {
+fn write_pack(into: &Path, manifest: &Manifest, bundle: Option<&Path>, folder: &Path, sending: Sending) -> io::Result<(String, u64)> {
     struct Hashing<W> { inner: W, hash: Sha256, size: u64 }
     impl<W: Write> Write for Hashing<W> {
         fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -423,22 +493,22 @@ fn write_pack(into: &Path, manifest: &Manifest, bundle: Option<&Path>, folder: &
         header
     };
     let mut contents = Contents::default();
-    if manifest.files.len() > MAX_ENTRIES { return Err(too_big()); }
+    if sending == Sending::Copy && manifest.files.len() > MAX_ENTRIES { return Err(too_many()); }
     let said = serde_json::to_vec(manifest)?;
-    contents.add(said.len() as u64, true)?;
+    if sending == Sending::Copy { contents.add(said.len() as u64, true)?; }
     tar.append_data(&mut header(said.len() as u64, 0o644), "manifest.json", said.as_slice())?;
     if let Some(bundle) = bundle {
         let file = File::open(bundle)?;
         let size = file.metadata()?.len();
-        contents.add(size, false)?;
+        if sending == Sending::Copy { contents.add(size, false)?; }
         tar.append_data(&mut header(size, 0o644), "bundle", file)?;
     }
     for (path, entry) in manifest.files.iter().filter(|(_, entry)| entry.sent) {
         // Reopen without following a link if it changed since we gathered the files.
         let file = kuvo_os::files::open_plain(&folder.join(path))?;
         let size = file.metadata()?.len();
-        contents.add(size, false)?;
-        if path.len() as u64 + 7 > MAX_NAME { return Err(too_big()); }
+        if sending == Sending::Copy { contents.add(size, false)?; }
+        if path.len() as u64 + 7 > MAX_NAME { return Err(path_too_long()); }
         let mode = if entry.exec { 0o755 } else { 0o644 };
         // (Read only as far as it was when its size was taken: a file that grows meanwhile can't
         // make the entry lie about its size.)
@@ -470,7 +540,7 @@ pub fn chunk(home: &Path, from: &str, id: &str, offset: u64, len: u32) -> io::Re
 }
 
 pub(super) fn part_of(file: &Path, offset: u64, len: u32) -> io::Result<Vec<u8>> {
-    if len > kuvo_peers::project_link::CHUNK { return Err(too_big()); }
+    if len > kuvo_peers::project_link::CHUNK { return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid chunk length.")); }
     let mut file = File::open(file)?;
     io::Seek::seek(&mut file, io::SeekFrom::Start(offset))?;
     let mut bytes = Vec::with_capacity(len as usize);
@@ -507,14 +577,21 @@ fn clean_unpacked(into: &Path) {
 }
 
 pub(super) fn unpack(pack: &Path, into: &Path, cancel: Arc<AtomicBool>) -> io::Result<Manifest> {
-    let result = unpacking(pack, into, &cancel);
+    let result = unpacking(pack, into, &cancel, Budget::Copy).and_then(|()| {
+        let manifest: Manifest = serde_json::from_reader(io::BufReader::new(File::open(into.join("manifest.json"))?))?;
+        if manifest.files.len() > MAX_ENTRIES { return Err(too_many()); }
+        if manifest.format_version != 1 || !manifest.files.keys().all(|path| safe_path(path)) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "A pack from a newer Kuvo Code, or a damaged one."));
+        }
+        Ok(manifest)
+    });
     if result.is_err() || cancelled(&cancel) {
         clean_unpacked(into);
     }
     result
 }
 
-fn unpacking(pack: &Path, into: &Path, cancel: &AtomicBool) -> io::Result<Manifest> {
+pub(super) fn unpacking(pack: &Path, into: &Path, cancel: &AtomicBool, budget: Budget) -> io::Result<()> {
     if cancelled(cancel) { return Err(stopped()); }
     let _ = std::fs::remove_dir_all(into);
     #[cfg(test)]
@@ -528,8 +605,8 @@ fn unpacking(pack: &Path, into: &Path, cancel: &AtomicBool) -> io::Result<Manife
     std::fs::create_dir_all(into)?;
     let gz = flate2::read::GzDecoder::new(io::BufReader::new(File::open(pack)?));
     // Include tar metadata and padding in a separate ceiling on the decompressed stream.
-    let mut tar = tar::Archive::new(gz.take(MOST + (MAX_ENTRIES as u64 * 1024)));
-    let mut contents = Contents::default();
+    let mut tar = tar::Archive::new(gz.take(budget.stream()));
+    let mut contents = Contents { budget, ..Default::default() };
     tar.set_preserve_permissions(false);
     // The writer uses GNU long names. Read those explicitly so tar never collects
     // unbounded extension records in memory before handing us a file.
@@ -538,7 +615,7 @@ fn unpacking(pack: &Path, into: &Path, cancel: &AtomicBool) -> io::Result<Manife
         if cancelled(cancel) { return Err(stopped()); }
         let mut entry = entry?;
         if entry.header().entry_type().is_gnu_longname() {
-            if long_name.is_some() || entry.size() > MAX_NAME { return Err(too_big()); }
+            if long_name.is_some() || entry.size() > MAX_NAME { return Err(path_too_long()); }
             let mut name = String::new();
             entry.read_to_string(&mut name)?;
             if name.ends_with('\0') { name.pop(); }
@@ -564,12 +641,10 @@ fn unpacking(pack: &Path, into: &Path, cancel: &AtomicBool) -> io::Result<Manife
         }
     }
     if cancelled(cancel) { return Err(stopped()); }
-    let manifest: Manifest = serde_json::from_slice(&std::fs::read(into.join("manifest.json"))?)?;
-    if manifest.files.len() > MAX_ENTRIES { return Err(too_big()); }
-    if manifest.format_version != 1 || !manifest.files.keys().all(|path| safe_path(path)) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "A pack from a newer Kuvo Code, or a damaged one."));
+    if tar.into_inner().limit() == 0 {
+        return Err(match budget { Budget::Copy => too_big(), Budget::Return(_) => no_room() });
     }
-    Ok(manifest)
+    Ok(())
 }
 
 /// Return the digest actually installed, or None for local work. A copy
@@ -945,7 +1020,7 @@ pub(super) fn as_older(made: &Path, ask: &Ask) -> PathBuf {
         manifest.files.entry(path.clone()).or_insert_with(|| Entry { digest: DELETED.into(), sent: false, exec: false, env: false });
     }
     let older = made.with_extension("older");
-    write_pack(&older, &manifest, manifest.bundle.then(|| into.join("bundle")).as_deref(), &into.join("files")).unwrap();
+    write_pack(&older, &manifest, manifest.bundle.then(|| into.join("bundle")).as_deref(), &into.join("files"), Sending::Copy).unwrap();
     older
 }
 
@@ -969,7 +1044,7 @@ mod tests {
         std::fs::write(&file, b"here").unwrap();
         let mut manifest = Manifest { format_version: 1, ..Default::default() };
         manifest.files.insert(name.clone(), Entry { digest: digest_of(&file).unwrap(), sent: true, exec: false, env: false });
-        write_pack(&pack, &manifest, None, test.path()).unwrap();
+        write_pack(&pack, &manifest, None, test.path(), Sending::Copy).unwrap();
         unpack(&pack, &into, Arc::new(AtomicBool::new(false))).unwrap();
         assert_eq!(std::fs::read(into.join("files").join(name)).unwrap(), b"here");
     }
@@ -979,9 +1054,26 @@ mod tests {
         let mut contents = Contents::default();
         contents.add(512, true).unwrap();
         contents.add(MOST - 512, false).unwrap();
-        assert!(contents.add(1, false).is_err());
-        let mut full = Contents { entries: MAX_ENTRIES, bytes: 0 };
+        let reason = contents.add(1, false).unwrap_err().to_string();
+        assert!(reason.contains("4 GiB") && reason.contains("try again"), "{reason}");
+        let mut full = Contents { entries: MAX_ENTRIES, ..Default::default() };
         assert!(full.add(0, false).is_err());
+    }
+
+    #[test]
+    fn a_return_can_grow_past_all_copy_limits_but_is_bounded_by_local_space() {
+        let room = MOST + MAX_MANIFEST + 2;
+        let budget = Budget::Return(room);
+        let mut contents = Contents { budget, entries: MAX_ENTRIES, ..Default::default() };
+        contents.add(MAX_MANIFEST + 1, true).unwrap();
+        contents.add(MOST + 1, false).unwrap();
+        assert_eq!(contents.add(1, false).unwrap_err().kind(), io::ErrorKind::StorageFull);
+        let built = Built { id: "a".repeat(64), size: room };
+        assert!(built.check(Budget::Copy).is_err());
+        let offer = serde_json::to_value(&built).unwrap();
+        assert_eq!(Built::offered(&offer, budget).unwrap(), built);
+        assert!(Built::offered(&offer, Budget::Copy).unwrap_err().to_string().contains("4 GiB"));
+        assert!(Built::offered(&offer, Budget::Return(room - 1)).is_err());
     }
 
     #[test]
