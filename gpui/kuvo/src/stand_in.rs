@@ -1943,6 +1943,11 @@ impl StandIn {
         state.sync_bots();
     }
 
+    /// No Chief yet: the box says it's still being made (`with_chief` makes it).
+    pub fn chief_coming(&self) {
+        self.state().bots.primary_coming = true;
+    }
+
     /// Chief as the box keeps it, changed (a sign-in, a step done); those following hear it.
     pub fn set_chief(&self, change: impl FnOnce(&mut bots::Primary)) {
         let mut state = self.state();

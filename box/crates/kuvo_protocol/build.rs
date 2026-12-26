@@ -124,6 +124,9 @@ fn extend_primary_bot(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         fields.0.to_mut().push(shape::Field {
             name: "primaryOnboardingDone".into(), optional: true, shape: serde_json::from_str(r#""bool""#)?,
         });
+        fields.0.to_mut().push(shape::Field {
+            name: "primaryComing".into(), optional: true, shape: serde_json::from_str(r#"{"literal":true}"#)?,
+        });
         // What a client draws around Chief's conversation: the sign-in in its composer's place
         // (before any coding agent is), its starter words and getting-started checklist.
         fields.0.to_mut().push(shape::Field {

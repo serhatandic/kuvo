@@ -58,12 +58,21 @@ fn center(cx: &mut VisualTestContext, selector: &str) -> Point<Pixels> {
 }
 
 fn click(cx: &mut VisualTestContext, selector: &str) {
+    settle(cx);
     let at = center(cx, selector);
     cx.simulate_click(at, Modifiers::default());
     cx.run_until_parked();
 }
 
+/// A face that moved to the middle or from it is there.
+fn settle(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(std::time::Duration::from_millis(400));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
 fn menu(cx: &mut VisualTestContext, selector: &str) {
+    settle(cx);
     let at = center(cx, selector);
     cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
     cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
@@ -161,6 +170,55 @@ fn a_rows_menu_pins_moves_and_unpins_bots_and_group_chats_of_every_computer(cx: 
         "PUT bot_mira -", "PUT bot_wren -", "PUT group_chat_grpdesign -", "PUT group_chat_grpdesign bot_wren", "PUT bot_mira bot_wren",
         "DELETE group_chat_grpdesign -", "DELETE bot_mira -", "DELETE bot_wren -",
     ]);
+}
+
+#[gpui::test]
+fn a_face_alone_stands_in_the_middle_and_moves_once_as_another_comes_or_goes(cx: &mut TestAppContext) {
+    let stand_in = with_pins(&["bot_mira"]);
+    let (workspace, cx) = open(cx, stand_in.clone());
+    let (pins, alone) = (bounds(cx, "pins").unwrap(), bounds(cx, "pin-bot_mira").unwrap());
+    assert!((alone.center().x - pins.center().x).abs() <= px(1.), "{alone:?} in {pins:?}");
+    // At the sidebar's widths too, as wide as a face among others.
+    for by in [-400., 400.] {
+        drag_sidebar(cx, by);
+        let (pins, face) = (bounds(cx, "pins").unwrap(), bounds(cx, "pin-bot_mira").unwrap());
+        assert!((face.center().x - pins.center().x).abs() <= px(1.), "{face:?} in {pins:?}");
+        assert!(face.size.width < pins.size.width / 3. + px(1.));
+    }
+    let middle = bounds(cx, "pin-bot_mira").unwrap();
+    let settled = |cx: &mut VisualTestContext| {
+        settle(cx);
+        bounds(cx, "pin-bot_mira").unwrap()
+    };
+
+    // Another comes: from the middle to the left, where it is among three.
+    set_pins(&stand_in, &["bot_mira", "bot_docs"]);
+    read_again(&workspace, cx);
+    let left = bounds(cx, "pins").unwrap().left();
+    assert!(bounds(cx, "pin-bot_mira").unwrap().left() > left + px(20.), "it doesn't jump");
+    let beside = settled(cx);
+    assert_eq!(beside.left(), left);
+    assert!((beside.size.width - middle.size.width).abs() <= px(1.));
+    assert!(center(cx, "pin-bot_docs").x > beside.right());
+    // (Drawn again, it stays.)
+    read_again(&workspace, cx);
+    assert_eq!(bounds(cx, "pin-bot_mira").unwrap(), beside);
+
+    // And back once it's gone; at once with Reduce Motion.
+    set_pins(&stand_in, &["bot_mira"]);
+    read_again(&workspace, cx);
+    assert!(bounds(cx, "pin-bot_mira").unwrap().left() < middle.left() - px(20.));
+    assert_eq!(settled(cx), middle);
+    // One that comes before it leaves it where it is.
+    set_pins(&stand_in, &["bot_docs", "bot_mira"]);
+    read_again(&workspace, cx);
+    assert!((center(cx, "pin-bot_mira").x - middle.center().x).abs() <= px(1.));
+    set_pins(&stand_in, &["bot_mira"]);
+    read_again(&workspace, cx);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    set_pins(&stand_in, &["bot_mira", "bot_docs"]);
+    read_again(&workspace, cx);
+    assert_eq!(bounds(cx, "pin-bot_mira").unwrap(), beside);
 }
 
 #[gpui::test]

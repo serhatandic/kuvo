@@ -161,6 +161,7 @@ pub(super) fn make_view(
         queue_use_revision: super::queue_use::revision(link),
         subagents_revision: super::subagents::revision(link),
         primary_bot,
+        primary_decision: super::primary_bot::standing(files, link),
         model_stars: link
             .value(SharedKind::SetupStarredModels)
             .map(|value| model_stars::list(Some(value))),

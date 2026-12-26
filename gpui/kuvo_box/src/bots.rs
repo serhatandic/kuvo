@@ -207,6 +207,8 @@ pub struct BotsSaid {
     pub held_unsaid: bool,
     /// The setup's main bot, Chief, where the box names one (`bots.primary`).
     pub primary: Option<Primary>,
+    /// It names none yet, and says one's on its way (`primaryComing`).
+    pub primary_coming: bool,
     /// What's pinned on top of the sidebar (`bots.pins`); none: it couldn't be read, or an older box.
     pub pins: Option<Pins>,
     /// Every bot by id, in the order to list them in, the same on every computer (`bots.pins`).
@@ -782,6 +784,7 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(des
 /// What a `kuvo/bots` answer says. `held` and `refused` left out: not known now, not none.
 fn said(answer: &Value) -> BotsSaid {
     BotsSaid { pending_computers: read_all(answer.get("pendingComputers")), bots: read_all(answer.get("bots")), elsewhere: read_all(answer.get("elsewhere")), held: read_all(answer.get("held")), refused: read_all(answer.get("refused")), held_unsaid: answer.get("held").is_none(), primary: primary(answer),
+        primary_coming: answer.get("primaryComing") == Some(&Value::Bool(true)),
         pins: answer.get("pins").and_then(|pins| serde_json::from_value(pins.clone()).ok()), order: read_all(answer.get("order")) }
 }
 
