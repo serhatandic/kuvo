@@ -105,6 +105,13 @@ const server = http.createServer(async (req, res) => {
   if (!match || !sessions.has(match[1])) return reply(404, {message: "Not found"});
   const [, id, op] = match, {info, messages} = sessions.get(id);
   if (!op) return reply(200, {data: info});
+  if ((op === "inbox" || op === "message/msg_steer") && messages.some(row => row.id === "msg_steer")
+      && fs.existsSync(file + ".steer-loss") && fs.readFileSync(file + ".steer-loss", "utf8") === "live-timeout") {
+    heard({kind: "receipt-timeout", op});
+    // Admission survived. The listener's three-second lookup cannot finish.
+    await new Promise(resolve => setTimeout(resolve, 3400));
+    return reply(503, {});
+  }
   if (op.startsWith("message/")) {
     const found = messages.find(row => row.id === op.slice(8));
     if (found?.id === "msg_steer") heard({kind: "receipt-read", source: "message", session: id});
@@ -168,7 +175,7 @@ const server = http.createServer(async (req, res) => {
     // A steer leaves the original turn running. Send Now already interrupted it.
     const record = sessions.get(id);
     if (record.active) {
-      const data = {sessionID: id, assistantMessageID: messages.at(-1).id};
+      const data = {sessionID: id, assistantMessageID: messages.findLast(row => row.type === "assistant").id};
       record.active = false;
       keep();
       publish("session.text.ended", {...data, text: "Finished naturally."});
@@ -325,6 +332,7 @@ const server = http.createServer(async (req, res) => {
     // Snapshot before the submitted prompt. The assertion uses this context,
     // not the portable history attached to the newly submitted prompt.
     heard({kind: "prompt", session: id, id: body.id, text: body.text, context: [...messages]});
+    if (body.id === "msg_noreceipt" && !fs.existsSync(file + ".allow")) return res.destroy();
     const mode = fs.existsSync(file + ".steer-loss") ? fs.readFileSync(file + ".steer-loss", "utf8") : "";
     const record = sessions.get(id);
     if (body.id === "msg_stalled" && fs.existsSync(file + ".start-stall")) {
@@ -336,6 +344,15 @@ const server = http.createServer(async (req, res) => {
       record.inbox = [item];
       keep();
       heard({kind: "start-stalled", id: body.id});
+      if (fs.existsSync(file + ".exit-after-admitting")) {
+        // The inbox is durable. The process dies after the HTTP receipt
+        // and before OpenCode starts a step for this message.
+        record.active = false;
+        item.payload = {text: body.text};
+        keep();
+        res.once("finish", () => process.exit(1));
+        return reply(200, {data: item});
+      }
       reply(200, {data: item});
       // Progress from the older native execution is not acceptance of this
       // queued wake. No inbox.delivered for msg_stalled follows.
@@ -346,12 +363,12 @@ const server = http.createServer(async (req, res) => {
     }
     if (mode && body.id === "msg_steer") {
       if (mode === "inbox") record.inbox = [{ id: body.id, type: "user", sessionID: id, delivery: "steer" }];
-      else if (mode === "message") messages.push({ id: body.id, type: "user", text: body.text });
+      else if (mode === "message" || mode === "live-timeout") messages.push({ id: body.id, type: "user", text: body.text });
       // No HTTP answer and no native event: the resident must inspect the native receipt
       // after it stops and starts again, not send another prompt.
       keep();
       heard({kind: "handoff-cut", mode});
-      if (mode === "live-absent") pendingSteers.set(id, res);
+      if (mode.startsWith("live-")) pendingSteers.set(id, res);
       return;
     }
     if (record.active && fs.existsSync(file + ".hold")) {
@@ -368,7 +385,8 @@ const server = http.createServer(async (req, res) => {
     messages.push({id: answer, type: "assistant", nativeToolResult: `native result for ${body.id}`});
     keep();
     const data = {sessionID: id, assistantMessageID: answer};
-    reply(200, {});
+    if (body.id === "msg_lostresponse") res.destroy();
+    else reply(200, {});
     publish("session.inbox.delivered", {sessionID: id, inboxID: body.id});
     publish("session.step.started", data);
     if (fs.existsSync(file + ".failure")) {

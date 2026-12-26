@@ -247,7 +247,12 @@ impl SessionStore {
                     .execute("DELETE FROM message WHERE id = ?1", [id])
                     .map_err(io::Error::other)?;
             }
-            transaction.commit().map_err(io::Error::other)
+            transaction.commit().map_err(io::Error::other)?;
+            let mut agent = super::read_agent(folder)?;
+            if super::handover::receipts::remove(&mut agent, &ids.iter().map(String::as_str).collect()) {
+                kuvo_store::files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+            }
+            Ok(())
         })
         .await
     }

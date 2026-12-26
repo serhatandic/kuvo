@@ -235,6 +235,8 @@ conversation or model cannot inherit the hint.
 
 ### The messages' database
 
+The session's `agent.json` can keep `missedPrompts`, the IDs of messages still owed in full. The optional `promptReceipts` entries group native attempts by turn. Each names the agent, the native thread and message ID when known, the carried message IDs and a phase (`prepared`, `handed` or `proven`). They survive replacement of a native Undo checkpoint. Undo drops entries with their turns and restores only the carried messages that remain. The optional `thread` and `ifAbsent` fields in `starts` identify the native conversation and what to do if the agent has no receipt. If the original start already left the queue, each outstanding request sent with a continuation waits under its own ID. Its `starts.carrier` names the original turn. Only a receipt for that continuation's native message can settle the group. Retry is the default. A stopped request can go with the next prompt (`carry`), and an uncertain write waits for the person (`wait`). Older versions ignore the additions, so a conversation that moves to another computer takes `starts` along only where a retry is allowed. A steer's optional `steerReceipt.missed` says its agent never read it, saved before its transcript row.
+
 `kuvo_store::messages` has the tables and the one thread that uses them.
 
 - `message (session, id, state, place, input, at, sent)`: a message from when it's accepted until its conversation goes. `place` is its place in the line, none once it left. `input` (its words and files) goes once it was sent; the ID stays.

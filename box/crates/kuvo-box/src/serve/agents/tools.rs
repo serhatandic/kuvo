@@ -55,7 +55,7 @@ pub(in crate::serve) async fn relay(
     home: &Path,
     engine: Engine,
     mac: bool,
-    reserved: Option<tokio::net::TcpListener>,
+    reserved: Option<kuvo_agents::tool_relay::Reserved>,
 ) -> io::Result<(
     ToolRelay,
     Option<Arc<kuvo_services::browser::tools::ToolServer>>,
