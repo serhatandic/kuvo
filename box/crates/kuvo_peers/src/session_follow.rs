@@ -182,8 +182,11 @@ fn follow_of(event: &RelayEvent) -> Option<(&ComputerKey, &serde_json::Map<Strin
     };
     let follow = envelope.0.get("sessionFollow")?.as_object()?;
     let id = follow.get("id")?.as_str()?;
-    (id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
-        .then_some((key, follow))
+    valid_id(id).then_some((key, follow))
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 36 && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-')
 }
 
 fn subscription_id() -> io::Result<String> {
@@ -1160,7 +1163,7 @@ pub fn serve(
                 let Some(host) = reader.view().roster.member(key).and_then(Member::host) else { continue };
                 let serves: serde_json::Map<String, Value> = {
                     let Ok(serving) = serving.lock() else { continue };
-                    ids.as_array().into_iter().flatten().filter_map(Value::as_str).take(MAX_STREAMS).map(|id| {
+                    ids.as_array().into_iter().flatten().take(MAX_STREAMS).filter_map(Value::as_str).filter(|id| valid_id(id)).map(|id| {
                         let kept = serving.get(&(*key, id.to_owned())).filter(|kept| !kept.end.is_cancelled());
                         if let Some(mut renewed) = kept.and_then(|kept| kept.renewed.lock().ok()) {
                             *renewed = Instant::now();
@@ -1216,7 +1219,7 @@ pub fn serve(
                     })
                 }
             };
-            let full = serving.lock().map_or(true, |map| map.len() >= MAX_STREAMS);
+            let full = serving.lock().map_or(true, |map| full_for(&map, key));
             let Some(dispatcher) = dispatcher.upgrade().filter(|_| allowed && !full) else {
                 let status = if allowed { 503 } else { 403 };
                 let message = json!({"message": "This conversation can’t be followed from here."});
@@ -1258,6 +1261,12 @@ pub fn serve(
             });
         }
     }))
+}
+
+// The owner serializes opens. Leave half the shared capacity for other computers.
+fn full_for(serving: &HashMap<(ComputerKey, String), Serving>, peer: &ComputerKey) -> bool {
+    serving.len() >= MAX_STREAMS
+        || serving.keys().filter(|(key, _)| key == peer).count() >= MAX_STREAMS / 2
 }
 
 #[derive(Clone)]
@@ -1583,6 +1592,29 @@ impl Answer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_computer_leaves_room_for_other_followers() {
+        let mut serving = HashMap::new();
+        let first = [1; 32];
+        let next = [2; 32];
+        let stream = Serving {
+            end: CancellationToken::new(), renewed: Arc::new(Mutex::new(Instant::now())),
+            together: false, sent: Arc::default(),
+        };
+        for n in 0..MAX_STREAMS / 2 {
+            assert!(!full_for(&serving, &first));
+            serving.insert((first, n.to_string()), stream.clone());
+        }
+        assert!(full_for(&serving, &first));
+        assert!(!full_for(&serving, &next));
+        for n in 0..MAX_STREAMS / 2 {
+            serving.insert((next, n.to_string()), stream.clone());
+        }
+        assert!(full_for(&serving, &[3; 32]));
+        serving.remove(&(first, "0".to_owned()));
+        assert!(!full_for(&serving, &first));
+    }
 
     // Each event is read as soon as its part comes, however small or large, and one like the
     // last costs next to nothing.

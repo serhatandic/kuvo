@@ -186,7 +186,7 @@ pub async fn take(home: &Home, input: &[u8]) -> Answer {
             source,
         })?;
         crate::actor::validate_disk(&files)?;
-        let link = files.read::<Link>(crate::actor::LINK)?;
+        let link = files.link::<Link>()?;
         if link.is_some_and(|link| {
             ["localUnlink", "localWipe", "removalSource"]
                 .iter()
@@ -213,7 +213,7 @@ pub(crate) async fn apply_installer(
             .get("formatVersion")
             .is_some_and(|value| !matches!(value.as_f64(), Some(0.0 | 1.0)))
         || !files
-            .read::<Value>(crate::actor::LINK)
+            .link::<Value>()
             .is_ok_and(|actual| actual.as_ref() == Some(expected))
     {
         return Err(None);

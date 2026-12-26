@@ -56,6 +56,10 @@ export function resolveCursorBun(binDir) {
 export function writeStandInCursorSdk(home, controlDir, binary = boxBinary()) {
   const sdkDir = path.join(cursorRuntimeFolder(home, binary), "node_modules", "@cursor", "sdk");
   fs.mkdirSync(sdkDir, { recursive: true });
+  if (!binary.typescript && cursorSdkVersion(binary) === CURSOR_SDK_VERSION) {
+    fs.copyFileSync(new URL(`../../box/crates/kuvo_agents/src/cursor/sdk-${CURSOR_SDK_VERSION}.lock`, import.meta.url),
+      path.join(cursorRuntimeFolder(home, binary), "bun.lock"));
+  }
   fs.writeFileSync(
     path.join(sdkDir, "package.json"),
     JSON.stringify({ name: "@cursor/sdk", version: cursorSdkVersion(binary), type: "module", main: "index.js" }),

@@ -1,14 +1,17 @@
 //! What your other computers last told this one of their agents, kept in `run/peer-agents.json`.
 //! A computer's news is a line in `run/peer-agents-changes.jsonl` beside it: what became of its
 //! entry, from the entry before. The whole file is written only for a computer that's new there or
-//! can do something else (an earlier Kuvo reads this file alone, and asks for what it missed), when
-//! the changes grow long, and now and then.
+//! can do something else for some minutes (an earlier Kuvo reads this file alone, and asks for what
+//! it missed), when the changes grow long, and now and then. One that starts can do less for a
+//! moment, and then the same as before.
 use super::*;
 use crate::copy_delta;
 
 const FILE: &str = "peer-agents.json";
 pub const CHANGES: &str = "peer-agents-changes.jsonl";
 const MOST_CHANGES: u64 = 256 * 1024;
+/// For how long a computer can do something else before the whole file says so.
+const LASTS: Millis = 300_000;
 /// How far behind an earlier Kuvo may find when a computer was last heard from.
 const WHOLE_EVERY: Millis = 6 * 3_600_000;
 
@@ -29,6 +32,15 @@ pub(super) struct Kept {
     length: u64,
     /// When the whole file was written.
     whole_at: Option<Millis>,
+    /// What each computer can do as the whole file has it, and since when one can do something else.
+    can: BTreeMap<String, Can>,
+    other_since: Option<Millis>,
+}
+
+type Can = (Option<Vec<String>>, Option<crate::session::ComputerKind>);
+
+fn can(all: &Announcements) -> BTreeMap<String, Can> {
+    all.iter().map(|(id, entry)| (id.clone(), (entry.features.clone(), entry.kind))).collect()
 }
 
 /// One this box can't read (as an earlier Kuvo wrote it) leaves the others' as they are.
@@ -47,7 +59,7 @@ pub(super) fn read(run: &Path) -> (Announcements, Kept) {
         .collect();
     let written = fs::metadata(&path).and_then(|file| file.modified()).ok()
         .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
-    let mut kept = Kept { length: 0, whole_at: written.map(|at| at.as_millis() as Millis) };
+    let mut kept = Kept { length: 0, whole_at: written.map(|at| at.as_millis() as Millis), can: can(&all), other_since: None };
     for line in fs::read(run.join(CHANGES)).unwrap_or_default().split_inclusive(|byte| *byte == b'\n') {
         // (Nothing waits for the disk here: after a power cut the end may be missing.)
         let Some(line) = line.strip_suffix(b"\n") else { break };
@@ -78,8 +90,10 @@ impl Kept {
     /// Keeps `id`'s entry in `all`, which was `before`.
     pub(super) fn keep(&mut self, run: &Path, all: &Announcements, id: &str, before: Option<&Announcement>, now: Millis) -> io::Result<()> {
         let entry = &all[id];
+        let other = self.can.iter().any(|(id, (features, kind))| all.get(id).is_some_and(|entry| &entry.features != features || &entry.kind != kind));
+        let since = if other { *self.other_since.get_or_insert(now) } else { self.other_since = None; now };
         let line = match before {
-            Some(before) if before.features == entry.features && before.kind == entry.kind => {
+            Some(before) if self.can.contains_key(id) && (0..LASTS).contains(&(now - since)) => {
                 let (old, new) = (bytes(before), bytes(entry));
                 if old == new {
                     return Ok(());
@@ -104,6 +118,7 @@ impl Kept {
         }
         kept::write(&run.join(FILE), all)?;
         self.whole_at = Some(now);
+        (self.can, self.other_since) = (can(all), None);
         // (Left there, they'd be passed over: they don't start from what's in the file now.)
         self.length = match fs::remove_file(run.join(CHANGES)) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -171,14 +186,25 @@ mod tests {
         let (mut all, mut kept) = read(run);
         change(run, &mut kept, &mut all, "one", NOW + 5, |entry| entry.heard = Some(NOW + 5));
 
-        // What it can do is in the file an earlier Kuvo reads at once.
-        change(run, &mut kept, &mut all, "one", NOW + 6, |entry| entry.features.as_mut().unwrap().push("new".into()));
+        // It starts: for a moment it can do less.
+        let whole = fs::read(run.join(FILE)).unwrap();
+        let features = all["one"].features.clone();
+        change(run, &mut kept, &mut all, "one", NOW + 6, |entry| entry.features.as_mut().unwrap().truncate(150));
+        change(run, &mut kept, &mut all, "one", NOW + 6, |entry| entry.features = features);
+        change(run, &mut kept, &mut all, "one", NOW + 6 + LASTS, |entry| entry.heard = Some(NOW + 6 + LASTS));
+        assert_eq!(fs::read(run.join(FILE)).unwrap(), whole);
+        // What it can do from now on is in the file an earlier Kuvo reads within minutes.
+        let now = NOW + 6 + LASTS;
+        change(run, &mut kept, &mut all, "one", now, |entry| entry.features.as_mut().unwrap().push("new".into()));
+        assert_eq!(fs::read(run.join(FILE)).unwrap(), whole);
+        change(run, &mut kept, &mut all, "two", now + LASTS, |entry| entry.heard = Some(now + LASTS));
         assert!(!run.join(CHANGES).exists());
+        let now = now + LASTS;
         assert_eq!(serde_json::from_slice::<Value>(&fs::read(run.join(FILE)).unwrap()).unwrap(), serde_json::to_value(&all).unwrap());
         // As is all of it now and then.
-        change(run, &mut kept, &mut all, "one", NOW + 7, |entry| entry.heard = Some(NOW + 7));
+        change(run, &mut kept, &mut all, "one", now + 7, |entry| entry.heard = Some(now + 7));
         assert!(run.join(CHANGES).exists());
-        change(run, &mut kept, &mut all, "one", NOW + 7 + WHOLE_EVERY, |entry| entry.heard = Some(NOW + 7 + WHOLE_EVERY));
+        change(run, &mut kept, &mut all, "one", now + 7 + WHOLE_EVERY, |entry| entry.heard = Some(now + 7 + WHOLE_EVERY));
         assert!(!run.join(CHANGES).exists());
     }
 

@@ -703,13 +703,17 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     view.send({id:6,method:"Kuvo.dialogAnswer",params:{targetId:target,accept:true}});
     const answer=await view.until(m=>m.id===6);assert.ok(answer.result,JSON.stringify(answer));
     const release=await view.until(m=>m.id===5);assert.ok(release.result,JSON.stringify(release));
-    view.send({id:2,method:"Kuvo.go",params:{targetId:target,input:url}});
+    const viewerURL=url+"/viewer";
+    view.send({id:2,method:"Kuvo.go",params:{targetId:target,input:viewerURL}});
     const navigatedView=await view.until(m=>m.id===2);assert.ok(navigatedView.result,JSON.stringify(navigatedView));
     const nextFrame=await view.until(m=>m.binary && !m.binary.subarray(4+m.binary.readUInt32BE(0)).equals(frame.binary.subarray(4+length)));
     const nextLength=nextFrame.binary.readUInt32BE(0),nextHeader=JSON.parse(nextFrame.binary.subarray(4,4+nextLength));
     assert.ok(nextHeader.params.frameId!==header.params.frameId);
     assert.notDeepEqual(nextFrame.binary.subarray(4+nextLength),frame.binary.subarray(4+length));
     view.send({method:"Kuvo.frameAck",params:{frameId:nextHeader.params.frameId}});
+    // The frame can show the dialog closing or a partially loaded page.
+    // Wait for the new document before clicking its file input.
+    await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===target&&p.url===viewerURL&&p.title==="Browser fixture"&&!p.loading));
     view.send({id:7,method:"Kuvo.input",params:{targetId:target,kind:"mouse",type:"mousePressed",x:40,y:70,button:"left",clickCount:1}});
     assert.ok((await view.until(m=>m.id===7)).result);
     view.send({id:8,method:"Kuvo.input",params:{targetId:target,kind:"mouse",type:"mouseReleased",x:40,y:70,button:"left",clickCount:1}});
@@ -1083,13 +1087,23 @@ test("a loaded page's tab keeps its own title, and an untitled page is named aft
   }
 });
 
-// A page that goes on to another as soon as it loads: when its load is told, Chrome is already on
-// its way to the next (asked, it names no address yet, or the next one). Each is in the history
-// under its own title, the first as the page that loaded.
+// Give Chrome time to report the first title while the page is loading. A synchronous
+// replacement inside load can suppress that page's load event altogether. Forward
+// in the next task so both visits reach Kuvo, even if Chrome has moved on when asked.
 test("a page that moves on as it loads is in history under its own title, and so is the next",{timeout:90000,skip:!chromeBuild},async t=>{
   const {computer}=await bench(t),fs=await import("node:fs"),http=await import("node:http"),{once}=await import("node:events"),{until}=await import("./adapter.mjs");
-  let port;
-  const server=http.createServer((req,res)=>{res.writeHead(200,{"content-type":"text/html"});res.end(req.url==="/next"?"<!doctype html><title>Next page</title><h1>Next</h1>":`<!doctype html><title>Moving page</title><h1>Moving on</h1><script>addEventListener("load",()=>location.replace("http://127.0.0.1:${port}/next"))</script>`);});
+  let port,finish;
+  const titled=new Promise(resolve=>{finish=resolve;});
+  const server=http.createServer(async(req,res)=>{
+    if(req.url==="/forward.js"){
+      await titled;
+      res.writeHead(200,{"content-type":"text/javascript"});
+      return res.end(`addEventListener("load",()=>setTimeout(()=>location.replace("http://127.0.0.1:${port}/next"),0))`);
+    }
+    res.writeHead(200,{"content-type":"text/html"});
+    res.end(req.url==="/next"?"<!doctype html><title>Next page</title><h1>Next</h1>":
+      '<!doctype html><title>Moving page</title><h1>Moving on</h1><script async src="/forward.js"></script>');
+  });
   server.listen(0,"127.0.0.1");await once(server,"listening");port=server.address().port;t.after(()=>new Promise(resolve=>server.close(resolve)));
   const box=await computer("Moving",undefined,()=>({KUVO_BROWSER_IDLE:"15"}));
   fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
@@ -1103,6 +1117,8 @@ test("a page that moves on as it loads is in history under its own title, and so
     const target=first.params.active||first.params.pages[0].targetId;
     view.send({id:1,method:"Kuvo.go",params:{targetId:target,input:`http://localhost:${port}/`}});
     assert.ok((await view.until(m=>m.id===1)).result);
+    await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===target&&p.url===`http://localhost:${port}/`&&p.title==="Moving page"));
+    finish();
     await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===target&&p.url===`http://127.0.0.1:${port}/next`&&p.title==="Next page"));
     let sites=[];
     try{
@@ -1110,6 +1126,7 @@ test("a page that moves on as it loads is in history under its own title, and so
     }catch{}
     assert.deepEqual(sites.map(s=>[s.host,s.title]).sort(),[[`127.0.0.1:${port}`,"Next page"],[`localhost:${port}`,"Moving page"]]);
   }finally{
+    finish();
     await view?.close();
   }
 });

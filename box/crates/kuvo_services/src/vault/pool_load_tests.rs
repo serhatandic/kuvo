@@ -184,6 +184,7 @@ fn stalled_installs(root: &Path) -> (RuntimePackages, std::fs::File) {
         root.join("runtime"),
         root.join("bun"),
         Installer {
+            lock: b"{}",
             program: "/bin/sh".into(),
             leading: ["-c", "exec 3<../../download; touch \"$PWD.started\"; read -r _ <&3; exit 1", "stand-in-bun"]
                 .map(OsString::from)

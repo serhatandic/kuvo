@@ -175,6 +175,8 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/b
 
 Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KUVO_CONFORMANCE_AREA=holder`; see [fixture generation and reproduction](../protocol/conformance/compat/README.md).
 
+`protocol/conformance/what-a-change-costs.test.mjs` holds what one change of each kind sends to the other computers and saves on the disks, with short lists and with long ones (about three minutes, a debug box). It's red when a file is written the same again, when a small change writes a large file whole, when longer lists make a change dearer, and past each kind's limit. A new kind of change gets its line in `limits`: `KUVO_CHANGE_COSTS=print` shows every number. `known` has what isn't right yet, and a fix takes its line out.
+
 The full Linux round schedules each scenario file separately. Usage spans `usage`, `usage-accounts` and `usage-insights`. Updates span `updates`, `updates-switch`, `updates-trial` and `updates-install`. Each part uses its own homes, so the parts can run side by side. Selecting `usage` or `updates` through the directory entry or the Windows runner still runs the whole area.
 
 For a release switch, run the live-turn continuity scenarios for all five coding agents (`protocol/conformance/agents-*.test.mjs`) with the previous released executable (`KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`) and the candidate (`KUVO_BOX_BIN`), both copied to scratch folders: two installs of the same executable can't show backward compatibility of holder records.

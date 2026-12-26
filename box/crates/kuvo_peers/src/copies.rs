@@ -11,6 +11,7 @@ pub use outbox::{Outbox, Post, Whole};
 use crate::directory::ComputerKey;
 use std::{
     collections::BTreeMap,
+    io,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -28,6 +29,7 @@ pub const PAGE_BYTES: usize = 2_500_000;
 /// The whole list posted to a member that asked from `from`.
 pub struct Offer {
     from: String,
+    at: (u64, u64),
     posted: Instant,
     /// When its last page went.
     sent: Arc<OnceLock<Instant>>,
@@ -35,9 +37,9 @@ pub struct Offer {
 
 impl Offer {
     /// The offer, and what's to be set once its last page has gone.
-    pub fn new(from: &str) -> (Self, Arc<OnceLock<Instant>>) {
+    pub fn new(from: &str, at: (u64, u64)) -> (Self, Arc<OnceLock<Instant>>) {
         let sent = Arc::new(OnceLock::new());
-        (Self { from: from.into(), posted: Instant::now(), sent: sent.clone() }, sent)
+        (Self { from: from.into(), at, posted: Instant::now(), sent: sent.clone() }, sent)
     }
 
     /// Its pages are still being sent.
@@ -46,35 +48,73 @@ impl Offer {
     }
 
     /// An ask from the same place is answered by it: still being sent, or sent a moment ago.
-    pub fn answers(&self, from: &str) -> bool {
-        self.from == from && (self.sending() || self.sent.get().is_some_and(|sent| sent.elapsed() < OFFER_AGAIN))
+    pub fn answers(&self, from: &str, at: (u64, u64)) -> bool {
+        self.from == from && self.at == at && (self.sending() || self.sent.get().is_some_and(|sent| sent.elapsed() < OFFER_AGAIN))
     }
+}
+
+// A whole list can span many normal mail frames. Bound both tiny pages and large ones,
+// including the allocations for rows that are nearly empty on the wire.
+const MAX_PAGES: usize = 128;
+const MAX_LIST_BYTES: usize = 128 << 20;
+
+pub trait PageRow {
+    fn bytes(&self) -> usize;
+}
+
+impl PageRow for kuvo_store::vault_list::Row {
+    fn bytes(&self) -> usize { self.id.len() + self.json.len() }
 }
 
 /// The pages of a whole list as they come in.
 pub struct Pages<R> {
     of: usize,
     at: (u64, u64),
-    got: BTreeMap<usize, Vec<R>>,
+    got: BTreeMap<usize, (usize, Vec<R>)>,
+    bytes: usize,
+    refused: Option<(u64, u64)>,
 }
 
 impl<R> Default for Pages<R> {
     fn default() -> Self {
-        Self { of: 0, at: (0, 0), got: BTreeMap::new() }
+        Self { of: 0, at: (0, 0), got: BTreeMap::new(), bytes: 0, refused: None }
     }
 }
 
-impl<R> Pages<R> {
+impl<R: PageRow> Pages<R> {
+    pub fn refused(&self, at: (u64, u64)) -> bool {
+        self.refused == Some(at)
+    }
+
+    /// Report the limit once per position. A different list already arriving can still finish.
+    fn refuse(&mut self, at: (u64, u64)) -> io::Error {
+        if self.at == at { *self = Self::default(); }
+        self.refused = Some(at);
+        io::Error::new(io::ErrorKind::InvalidData,
+            "This computer can’t take a list over 128 pages or 128 MiB. Shorten the list on the main computer to sync it again.")
+    }
+
     /// Adds a page of `at`; all of them, once each is in.
-    pub fn add(&mut self, at: (u64, u64), page: usize, of: usize, rows: Vec<R>) -> Option<Vec<R>> {
-        if page >= of {
-            return None;
-        }
+    pub fn add(&mut self, at: (u64, u64), page: usize, of: usize, rows: Vec<R>) -> io::Result<Option<Vec<R>>> {
+        if self.refused(at) { return Ok(None); }
+        if of > MAX_PAGES { return Err(self.refuse(at)); }
+        if page >= of { return Ok(None); }
+        let size = rows.iter().try_fold(std::mem::size_of_val(rows.as_slice()), |sum, row| {
+            sum.checked_add(row.bytes()).filter(|n| *n <= MAX_LIST_BYTES)
+        }).ok_or_else(|| self.refuse(at))?;
         if self.at != at || self.of != of {
-            *self = Pages { of, at, got: BTreeMap::new() };
+            *self = Pages { of, at, ..Self::default() };
         }
-        self.got.insert(page, rows);
-        (self.got.len() == of).then(|| std::mem::take(&mut self.got).into_values().flatten().collect())
+        let old = self.got.get(&page).map_or(0, |(bytes, _)| *bytes);
+        let total = self.bytes - old + size;
+        if total > MAX_LIST_BYTES {
+            return Err(self.refuse(at));
+        }
+        self.bytes = total;
+        self.got.insert(page, (size, rows));
+        Ok((self.got.len() == of).then(|| {
+            std::mem::take(self).got.into_values().flat_map(|(_, rows)| rows).collect()
+        }))
     }
 }
 
@@ -165,14 +205,53 @@ mod tests {
     }
 
     #[test]
+    fn a_fresh_offer_can_answer_the_same_member_after_a_change() {
+        let (offer, _) = Offer::new("base", (2, 7));
+        assert!(offer.answers("base", (2, 7)));
+        assert!(!offer.answers("base", (2, 8)));
+    }
+
+    impl PageRow for &str {
+        fn bytes(&self) -> usize { self.len() }
+    }
+
+    impl PageRow for usize {
+        fn bytes(&self) -> usize { *self }
+    }
+
+    #[test]
+    fn a_large_list_counts_each_page_once_and_releases_an_incomplete_copy() {
+        let mut pages = Pages::default();
+        let large = MAX_LIST_BYTES / 2;
+        assert_eq!(pages.add((1, 1), 0, 2, vec![large]).unwrap(), None);
+        assert!(pages.add((1, 1), 1, 2, vec![large]).is_err());
+        assert!(pages.got.is_empty());
+        assert_eq!(pages.add((1, 1), 0, 2, vec![large]).unwrap(), None);
+        assert_eq!(pages.add((1, 1), 0, 2, vec![large]).unwrap(), None);
+        assert_eq!(pages.add((1, 1), 1, 2, vec![1]).unwrap(), None);
+        assert_eq!(pages.add((1, 2), 0, 2, vec![large]).unwrap(), None);
+        assert_eq!(pages.add((1, 2), 1, 2, vec![1]).unwrap(), Some(vec![large, 1]));
+        assert!(pages.add((1, 3), 0, 1, vec![usize::MAX]).is_err());
+    }
+
+    #[test]
+    fn an_unreasonable_page_count_cannot_displace_an_arriving_list() {
+        let mut pages = Pages::default();
+        assert_eq!(pages.add((1, 4), 0, 2, vec!["first"]).unwrap(), None);
+        assert!(pages.add((1, 5), 0, usize::MAX, vec!["other"]).is_err());
+        assert_eq!(pages.add((1, 5), 1, usize::MAX, vec!["other"]).unwrap(), None);
+        assert_eq!(pages.add((1, 4), 1, 2, vec!["last"]).unwrap(), Some(vec!["first", "last"]));
+    }
+
+    #[test]
     fn a_whole_list_is_taken_once_every_page_of_one_position_is_in() {
         let mut pages = Pages::default();
-        assert!(pages.add((1, 4), 1, 2, vec!["b"]).is_none(), "half of it");
+        assert!(pages.add((1, 4), 1, 2, vec!["b"]).unwrap().is_none(), "half of it");
         // (A page of another position starts again: what was in is of an older whole.)
-        assert!(pages.add((1, 5), 0, 2, vec!["a"]).is_none());
-        assert!(pages.add((1, 5), 0, 2, vec!["a"]).is_none(), "the same page twice is one");
-        let whole = pages.add((1, 5), 1, 2, vec!["c"]).expect("every page in");
+        assert!(pages.add((1, 5), 0, 2, vec!["a"]).unwrap().is_none());
+        assert!(pages.add((1, 5), 0, 2, vec!["a"]).unwrap().is_none(), "the same page twice is one");
+        let whole = pages.add((1, 5), 1, 2, vec!["c"]).unwrap().expect("every page in");
         assert_eq!(whole, ["a", "c"]);
-        assert!(pages.add((1, 5), 7, 2, vec!["d"]).is_none(), "a page past the last isn't taken");
+        assert!(pages.add((1, 5), 7, 2, vec!["d"]).unwrap().is_none(), "a page past the last isn't taken");
     }
 }

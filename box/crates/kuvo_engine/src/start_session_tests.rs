@@ -39,7 +39,7 @@ async fn a_start_naming_this_mac_by_its_key_is_taken_here_and_says_its_name() {
     std::fs::create_dir_all(home.path().join("run")).unwrap();
     std::fs::write(home.path().join("box/kind"), "mac\n").unwrap();
     // (As the Mac's box leaves it: its keys and name are never in the file.)
-    std::fs::write(home.path().join("run/link.json"), r#"{"version":1,"setup":{"id":"set_one"}}"#).unwrap();
+    std::fs::write(home.path().join(kuvo_store::link::PATH), r#"{"version":1,"setup":{"id":"set_one"}}"#).unwrap();
     let here = [5; 32];
     let engine = Engine::new(home.path().to_owned(), Default::default())
         .unwrap()

@@ -135,8 +135,10 @@ async fn this_computer(engine: &Engine) -> (Option<[u8; 32]>, Option<String>) {
     let (key, name) = match engine.ownership.as_ref().and_then(|ownership| ownership.here()) {
         Some(here) => (here.key, Some(here.name)),
         None => {
-            let link = disk::read::<kuvo_store::link::Link>(&engine.home.join(kuvo_store::link::PATH))
-                .await.inspect_err(|error| eprintln!("{error}")).ok().flatten().unwrap_or_default();
+            let path = engine.home.join(kuvo_store::link::PATH);
+            let link = tokio::task::spawn_blocking(move || kuvo_store::link::read::<kuvo_store::link::Link>(&path))
+                .await.unwrap_or_else(|error| Err(error.into()))
+                .inspect_err(|error| eprintln!("{error}")).ok().flatten().unwrap_or_default();
             let key = link.key.as_deref()
                 .and_then(keys::decode_exact::<32>)
                 .map(|key| keys::Identity::from_bytes(key, [0; 32]).public());

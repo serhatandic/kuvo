@@ -17,7 +17,10 @@ routes); this page keeps the rules.
   `connection`, `actions` and the older routes.
 - The address of the service connection determines which destinations a sign-in can use.
   For a public service, discovery, registration and token requests use a resolver that returns
-  only public addresses. The sign-in page is checked before the browser takes it. A service
+  only public addresses on direct connections. When the computer uses an HTTPS proxy,
+  Kuvo checks the service and destination addresses locally before asking the proxy to
+  connect. The proxy's own address grants no access to local destinations.
+  The sign-in page is checked before the browser takes it. A service
   on the local network can sign in there. The optional `public_only` flag stays in the local
   OAuth grant for refresh. Older versions ignore it. For a grant without it, the computer
   checks the configured service address again.

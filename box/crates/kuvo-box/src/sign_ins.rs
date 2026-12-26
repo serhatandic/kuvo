@@ -1,18 +1,15 @@
 //! The desktop explicitly asks the old app to hand its saved sign-ins over.
-use std::{
-    env, fs, io,
-    path::Path,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
+use kuvo_services::vault::Resident;
 
 use http::StatusCode;
-use kuvo_os::{platform::Account, process::Spawn};
+use kuvo_os::platform::Account;
 use kuvo_protocol::routes::{get_kuvo_box_rehome as status, post_kuvo_box_rehome as start};
 use kuvo_server::{Access, Caller, LocalOrigin, Refusal, Registry, RouteReply, Transport};
-use kuvo_store::{files, home::Home};
+use kuvo_store::home::Home;
 use serde_json::{Value, json};
 
-pub fn register(routes: &mut Registry, home: Home) {
+pub fn register(routes: &mut Registry, home: Home, vault: Arc<Resident>) {
     let queried = home.clone();
     routes.register::<status::Spec, _, _>(Access::Any, move |call| {
         let home = queried.clone();
@@ -32,10 +29,11 @@ pub fn register(routes: &mut Registry, home: Home) {
             ))
         }
     });
-    let starting = Arc::new(Mutex::new(()));
+    let starting = Arc::new(Mutex::new(None));
     routes.register::<start::Spec, _, _>(Access::Any, move |call| {
         let home = home.clone();
         let starting = starting.clone();
+        let vault = vault.clone();
         async move {
             if !local_app(&call.request.caller) {
                 return Err(Refusal::new(
@@ -71,8 +69,8 @@ pub fn register(routes: &mut Registry, home: Home) {
                 ));
             }
             let (started, status) = tokio::task::spawn_blocking(move || {
-                let _guard = starting.lock().map_err(|_| failed())?;
-                launch(&home)
+                let mut worker = starting.lock().map_err(|_| failed())?;
+                launch(home, vault, &mut worker)
             })
             .await
             .map_err(|_| failed())??;
@@ -210,16 +208,16 @@ fn receipt_count(status: &Value) -> String {
     }
 }
 
-fn launch(home: &Home) -> Result<(bool, Value), Refusal> {
+fn launch(home: Home, vault: Arc<Resident>, worker: &mut Option<std::thread::JoinHandle<()>>) -> Result<(bool, Value), Refusal> {
     let system = Account::current().map_err(|_| failed())?.home;
-    if !kuvo_move::mac::owns_sign_ins_home(home, &system) {
+    if !kuvo_move::mac::owns_sign_ins_home(&home, &system) {
         return Err(Refusal::new(
             StatusCode::CONFLICT,
             "There are no saved sign-ins to bring over on this computer.",
         ));
     }
-    let status = kuvo_move::rehome_status(home);
-    if status["signIns"]["state"] == "asking" {
+    let mut status = kuvo_move::rehome_status(&home);
+    if worker.as_ref().is_some_and(|handle| !handle.is_finished()) || status["signIns"]["state"] == "asking" {
         return Ok((false, status));
     }
     if status["state"] != "done"
@@ -233,29 +231,17 @@ fn launch(home: &Home) -> Result<(bool, Value), Refusal> {
             "There are no saved sign-ins left to bring over.",
         ));
     }
-    let executable = env::current_exe().map_err(|_| failed())?;
-    let mut launch = Spawn::new(executable, env::vars_os().collect());
-    launch.cwd = Some(home.root().to_owned());
-    launch.args = ["rehome".into(), ".kuvo-code".into(), "--sign-ins".into()].into();
-    let mut child = launch
-        .spawn_recoverable("kuvo-saved-site-transfer")
-        .map_err(|_| failed())?;
-    let pid = child.identity().pid.to_string();
-    let mark = home.root().join("updates/rehome/sign-ins.pid");
-    files::write_secret(&mark, pid.as_bytes()).map_err(|_| failed())?;
-    child.leave_running_on_drop();
-    std::thread::spawn(move || {
-        let _ = child.wait();
-        let _ = remove_own_mark(&mark, &pid);
-    });
-    Ok((true, kuvo_move::rehome_status(home)))
-}
-
-fn remove_own_mark(mark: &Path, pid: &str) -> io::Result<()> {
-    if fs::read_to_string(mark).is_ok_and(|kept| kept.trim() == pid) {
-        fs::remove_file(mark)?;
-    }
-    Ok(())
+    // A Keychain prompt may take minutes. Keep it off both the request pool and
+    // the Vault's lane, entering the Vault only for each individual comparison.
+    *worker = Some(std::thread::Builder::new().name("kuvo-saved-site-transfer".into()).spawn(move || {
+        if let Err(error) = kuvo_move::mac::sign_ins_with(&home, &system, |id, password| {
+            vault.matches_moved_login(id, password).ok()
+        }) {
+            eprintln!("Bringing over saved sign-ins: {error}");
+        }
+    }).map_err(|_| failed())?);
+    status["signIns"] = json!({"state":"asking"});
+    Ok((true, status))
 }
 
 fn failed() -> Refusal {

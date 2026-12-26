@@ -67,18 +67,30 @@ impl Notices {
         let Some(moves) = value.get("moves").and_then(Value::as_array) else {
             return Ok(());
         };
-        // Don't overwrite a copy that a newer resident wrote.
-        if let Err(error @ format::Error::Unsupported { .. }) = ELSEWHERE.read(&Self::path(run)) {
-            return Err(std::io::Error::other(error));
-        }
         let mut next = self.0.clone();
         next.retain(|key, _| name_of(roster, key).is_some());
-        let moves = moves
+        // A participant already has its own journal. Keep the first answer
+        // from each peer for pendingComputers, even if nothing moves elsewhere.
+        let here = roster.here.map(|key| kuvo_wire::keys::encode(&key));
+        let moves: Vec<_> = moves
             .iter()
             .take(MOST_MOVES)
             .filter_map(taken_move)
+            .filter(|movement| movement.elsewhere(here.as_deref()))
             .collect();
-        next.insert(kuvo_wire::keys::encode(&key), Said { at: now, moves });
+        let key = kuvo_wire::keys::encode(&key);
+        // Empty answers never expire. A live move still needs its timestamp
+        // refreshed, even if its stage hasn't changed.
+        if moves.is_empty()
+            && next.len() == self.0.len()
+            && next.get(&key).is_some_and(|said| said.moves.is_empty())
+            // A failed directory flush can leave a visible rename. Confirm
+            // that the saved answer from this peer is also empty.
+            && Self::load(run).0.get(&key).is_some_and(|said| said.moves.is_empty())
+        {
+            return Ok(());
+        }
+        next.insert(key, Said { at: now, moves });
         self.persist(run, next)
     }
 
@@ -136,10 +148,7 @@ impl Notices {
                 name_of(roster, key).is_some() && now.saturating_sub(said.at) < KEEP_NOTICES
             })
             .flat_map(|(_, said)| &said.moves)
-            .filter(|movement| {
-                here.as_ref()
-                    .is_none_or(|here| &movement.from != here && &movement.to != here)
-            })
+            .filter(|movement| movement.elsewhere(here.as_deref()))
             .find(|movement| movement.kind == super::Kind::Bot && movement.thing == bot)
             .map(|movement| movement.to.as_str())
     }
@@ -156,10 +165,7 @@ impl Notices {
                 let moves: Vec<_> = said
                     .moves
                     .iter()
-                    .filter(|movement| {
-                        here.as_ref()
-                            .is_none_or(|here| &movement.from != here && &movement.to != here)
-                    })
+                    .filter(|movement| movement.elsewhere(here.as_deref()))
                     .cloned()
                     .map(|movement| {
                         let peer = if movement.role == Role::From {
@@ -185,6 +191,13 @@ impl Notices {
     }
 }
 
+impl Shown {
+    // Check on read too. An older resident kept moves involving this computer.
+    fn elsewhere(&self, here: Option<&str>) -> bool {
+        here.is_none_or(|here| self.from != here && self.to != here)
+    }
+}
+
 fn compare_key(a: &str, b: &str) -> std::cmp::Ordering {
     fn primary(byte: u8) -> u8 {
         match byte {
@@ -201,6 +214,58 @@ fn compare_key(a: &str, b: &str) -> std::cmp::Ordering {
                 .map(|byte| byte.is_ascii_uppercase())
                 .cmp(b.bytes().map(|byte| byte.is_ascii_uppercase()))
         })
+}
+
+#[test]
+fn only_moves_between_other_computers_need_a_fresh_notice_on_disk() {
+    use crate::{directory::Member, session::ComputerKind};
+    use kuvo_wire::keys::encode;
+
+    let run = tempfile::tempdir().unwrap();
+    let run = run.path();
+    let (here, peer, other) = ([1; 32], [2; 32], [3; 32]);
+    let roster = Roster {
+        here: Some(here),
+        name: "Here".into(),
+        main: None,
+        members: [peer, other].into_iter().map(|key| Member {
+            id: None, key, address: None, name: encode(&key), kind: ComputerKind::Machine,
+        }).collect(),
+    };
+    let moving = |from: ComputerKey, to: ComputerKey| json!({"moves": [{
+        "id":"mov_quiet","kind":"chat","thing":"ses_quiet","name":"Notes",
+        "from":encode(&from),"to":encode(&to),"role":if from == peer { "from" } else { "to" },
+        "stage":"copying","sessions":["ses_quiet"],
+    }]});
+    let stamp = || kuvo_store::files::file_stamp(&Notices::path(run)).unwrap().unwrap();
+    let empty = json!({"moves":[]});
+    let mut notices = Notices::default();
+    notices.take(run, &roster, peer, empty.clone(), 1).unwrap();
+    assert!(Notices::load(run).has(&peer));
+    let first = stamp();
+    notices.take(run, &roster, peer, empty.clone(), 2).unwrap();
+    notices.take(run, &roster, peer, moving(peer, here), 3).unwrap();
+    notices.take(run, &roster, peer, moving(here, peer), 4).unwrap();
+    assert_eq!(stamp(), first);
+    assert_eq!(notices.next_expiry(), None);
+
+    notices.take(run, &roster, peer, moving(peer, other), 5).unwrap();
+    notices.take(run, &roster, peer, moving(peer, other), 6).unwrap();
+    let mut reopened = Notices::load(run);
+    assert_eq!(reopened.visible(&roster, 5 + KEEP_NOTICES).len(), 1);
+    assert_eq!(reopened.next_expiry(), Some(6 + KEEP_NOTICES));
+    reopened.take(run, &roster, peer, moving(peer, here), 7).unwrap();
+    let cleared = stamp();
+    assert!(Notices::load(run).visible(&roster, 7).is_empty());
+    reopened.take(run, &roster, peer, empty, 8).unwrap();
+    assert_eq!(stamp(), cleared);
+
+    // A failed directory sync can leave the new file visible without
+    // updating memory. A later empty answer must clear that file too.
+    reopened.clone().take(run, &roster, peer, moving(peer, other), 9).unwrap();
+    assert_eq!(Notices::load(run).visible(&roster, 9).len(), 1);
+    reopened.take(run, &roster, peer, json!({"moves":[]}), 10).unwrap();
+    assert!(Notices::load(run).visible(&roster, 10).is_empty());
 }
 
 fn taken_move(value: &Value) -> Option<Shown> {

@@ -20,7 +20,7 @@ use tokio::time::{self, Instant};
 
 use super::member::{Completion, MemberWipe, Report};
 use super::{
-    AppWipeKeychain, AppWipeKind, Files, Home, Journal, LINK, Layout, LocalWipe, OwnedLock, Phase,
+    AppWipeKeychain, AppWipeKind, Files, Home, Journal, Layout, LocalWipe, OwnedLock, Phase,
     UNSUPPORTED, app_boundary, erase_approved, identity, layout, parent, private, read_journal,
     uninstall, validate_disk,
 };
@@ -128,7 +128,7 @@ impl Target {
     ) -> io::Result<super::InstallerWipe> {
         use super::{InstallerWipe, ReinstallReceipt, pending_hint};
         let kept = self.box_files();
-        if kept.read::<Value>(LINK).ok().flatten().is_some_and(|link| {
+        if kept.link::<Value>().ok().flatten().is_some_and(|link| {
             link["setup"]["role"] == "member"
                 && link["setup"]["id"].is_string()
                 && link["setup"]["id"] == link["removalSource"]["setup"]
@@ -469,7 +469,7 @@ fn resolved_data(path: &Path) -> io::Result<PathBuf> {
 fn verify_approval(kept: &Files, kind: AppWipeKind, journal: &Journal) -> io::Result<Link> {
     validate_disk(kept).map_err(io::Error::other)?;
     let link = kept
-        .read::<Link>(LINK)
+        .link::<Link>()
         .map_err(io::Error::other)?
         .ok_or_else(|| io::Error::other("The wipe has no accepted removal."))?;
     // The authenticated resident verified the app's Helper identity before it wrote the

@@ -130,6 +130,13 @@ test("a machine vault keeps its secret through a restart and only clients can co
   }
   assert.deepEqual((await ask("POST", itemPath + "/same", { values: { password: secret } }, header)).json, { same: true });
   assert.deepEqual((await ask("POST", itemPath + "/same", { values: { password: value() } }, header)).json, { same: false });
+  // Repeated mismatches share a short allowance for the whole vault.
+  for (let i = 1; i < 10; i++) {
+    assert.deepEqual((await ask("POST", itemPath + "/same", { values: { password: value() } }, header)).json, { same: false });
+  }
+  const limited = await ask("POST", itemPath + "/same", { values: { password: secret } }, header);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.json.same, undefined);
   const activity = await ask("GET", vault + "/activity", undefined, header);
   assert.deepEqual(activity.json.entries.map(entry => [entry.what, entry.mine]), [["added", true]]);
   for (const answer of [activity, await ask("GET", vault, undefined, header)]) {
@@ -628,6 +635,53 @@ test("a running native browser fill survives later transcript rows", {timeout:45
   const idle = await ask("POST",vault+"/fill",input);
   assert.equal(idle.status,403);
   assert.ok(!idle.text.includes(secret));
+});
+
+test("an earlier host-only login asks for the exact port even with a grant", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault");
+  const secret = value();
+  const { ask, item } = await create(box, secret);
+  const session = sessionOf({ id: "ses_port", title: "Sign in", directory: box.home });
+  box.engine.sessions.push(session);
+  assert.equal((await ask("POST", vault + "/grants", {item:item.id, who:{everyone:true}, how:"own"}, header)).status, 200);
+  for (const [port, answer] of [[3000, "once"], [4000, "no"]]) {
+    const named = port === 3000 ? {} : {item:item.id};
+    calling(box, session, "browser_sign_in", named, "call_port_" + port);
+    const site = "example.test:" + port;
+    const fill = ask("POST", vault + "/fill", {session:session.id, origin:"https://" + site, purpose:"sign-in", ...named}, header);
+    const card = await Promise.race([
+      until(async () => (await ask("GET", vault + "/asks", undefined, header)).json?.asks?.[0], "the port approval"),
+      fill.then(reply => assert.fail("fill finished before approval, status " + reply.status)),
+    ]);
+    assert.equal(card.item, item.id);
+    assert.equal(card.site, site);
+    assert.equal(card.always, false);
+    assert.equal((await ask("POST", vault + "/asks/" + card.id, {answer}, header)).status, 200);
+    const reply = await fill;
+    assert.equal(reply.status, answer === "once" ? 200 : 403);
+    assert.equal(reply.text.includes(secret), answer === "once");
+  }
+});
+
+test("an exact port login still fills when the host also has a login", async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault");
+  const { ask, item } = await create(box, value());
+  const secret = value();
+  const exact = await ask("POST", vault + "/items", {
+    kind: "login", name: "Local service", sites: ["example.test:3000"], values: { password: secret },
+  }, header);
+  assert.equal(exact.status, 200);
+  for (const login of [item, exact.json.item]) {
+    assert.equal((await ask("POST", vault + "/grants", {item:login.id, who:{everyone:true}, how:"own"}, header)).status, 200);
+  }
+  const session = sessionOf({ id: "ses_exact", title: "Sign in", directory: box.home });
+  box.engine.sessions.push(session);
+  calling(box, session, "browser_sign_in", {}, "call_exact");
+  const fill = await ask("POST", vault + "/fill", {session:session.id, origin:"https://example.test:3000", purpose:"sign-in"}, header);
+  assert.equal(fill.status, 200);
+  assert.ok(fill.json.values.password === secret);
 });
 
 test("a named sign-in is refused for a different site, even with a grant", async t => {

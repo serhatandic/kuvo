@@ -15,3 +15,23 @@ pub fn write(path: &Path, value: &impl Serialize) -> io::Result<()> {
 pub(crate) fn write_durable(path: &Path, value: &impl Serialize) -> io::Result<()> {
     write(path, value)
 }
+
+/// Retire the oldest disposable pages of one computer. Protect the current write
+/// even where several pages share the same modification time.
+pub(crate) fn trim_pages(directory: &Path, limit: usize, current: &[&Path]) -> io::Result<()> {
+    let mut copies: Vec<_> = fs::read_dir(directory)?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    if copies.len() > limit {
+        let excess = copies.len() - limit;
+        copies.retain(|entry| !current.contains(&entry.path().as_path()));
+        copies.sort_by_cached_key(|entry| {
+            (entry.metadata().and_then(|meta| meta.modified()).ok(), entry.file_name())
+        });
+        for entry in copies.into_iter().take(excess) {
+            kuvo_store::files::remove_file_synced(&entry.path())?;
+        }
+    }
+    Ok(())
+}
