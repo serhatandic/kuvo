@@ -265,7 +265,7 @@ fn a_refused_key_keeps_the_sheet_open_with_the_boxs_words(cx: &mut TestAppContex
     let (stand_in, workspace, cx) = from_new_bot(cx);
     click(cx, "import-apply");
     click(cx, "import-need-open-claw-herald-key:OPENAI_API_KEY");
-    let why = "The vault's files were changed outside Kuvo, so it uses none of them. Add its items again.";
+    let why = "The vault's files were damaged or changed outside Kuvo, so it uses none of them, and nothing can be added. The files and the passwords are left as they are.";
     stand_in.vault_refuses(Some(why));
     let sheet = page(&workspace, cx).read_with(cx, |page, _| page.add_key_sheet().cloned()).expect("Add Key modal open");
     sheet.update(cx, |sheet, cx| {

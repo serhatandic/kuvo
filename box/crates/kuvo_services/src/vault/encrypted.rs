@@ -143,6 +143,7 @@ impl Encrypted {
             "paused.json",
             "values",
             "transaction-v1",
+            "vault.db",
         ] {
             if self.folder.join(entry).exists() {
                 return Err(Error::refused(409, super::TAMPERED));

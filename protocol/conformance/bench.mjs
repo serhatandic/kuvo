@@ -12,16 +12,17 @@ import { standInEngine } from "./engine.mjs";
 /**
  * With `agents`, each computer's conversations run on the scripted Antigravity (`acp.mjs`): `computer.agents`
  * seeds and scripts them, and an older release's bridge runs beside its resident.
+ * `lease`: how long the relay's lease of a main lasts (ms), a minute unless it's given.
  * `relay`: makes another relay than the stand-in, given a folder for it (`real-relay.mjs`).
  */
-export async function bench(t, { handover = false, orderedMessages = false, presenceEvents = false, agents: withAgents = false, relay: ownRelay } = {}) {
+export async function bench(t, { handover = false, orderedMessages = false, presenceEvents = false, agents: withAgents = false, relay: ownRelay, lease } = {}) {
   const binary = boxBinary();
   const root = fs.realpathSync(scratch());
   const children = [];
   const engines = [];
   const homes = [];
   const runs = [];
-  const leases = relayLeaseStandIn({ transferStartsNow: handover });
+  const leases = relayLeaseStandIn({ transferStartsNow: handover, lasts: lease });
   const relay = ownRelay ? await ownRelay(path.join(root, "relay")) : await localRelay({ request: leases.request, presenceEvents });
   t.after(async () => {
     for (const child of children.reverse()) await child.stop();
