@@ -131,6 +131,8 @@ for (const beta of [49, 103, 104]) test(`the setup survives a trial, a change on
   const computers = link => { const { devices, ...rest } = link.shared.membershipAndAccess.value; return { ...rest, removed: devices.removed }; };
   assert.deepEqual(computers(after), computers(changed));
   assert.deepEqual(after.shared.membershipAndAccess.value.devices.phones.map(row => row.key), [key(7)]);
+  // (It goes on from what the older one saved: one change ends the apps it let in, one lets this one in.)
+  assert.equal(after.shared.membershipAndAccess.sequence, changed.shared.membershipAndAccess.sequence + 2);
 
   // Somebody puts the earlier one back by hand once nothing goes back to it: it leaves the setup alone.
   if (beta === 49) return;
