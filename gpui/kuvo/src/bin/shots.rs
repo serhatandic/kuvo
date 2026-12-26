@@ -10502,8 +10502,8 @@ fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::
     use kuvo::stand_in::{areas::removal_sheet, permissions::Permissions};
     use kuvo_protocol::settings_pages::{computer::NoAgent, storage::Disk};
     const THIS: &str = "";
-    let slugs: [(&str, &str); 28] = [
-        ("well", THIS), ("alone", THIS), ("full", THIS), ("battery", THIS), ("blocked", THIS), ("pressed", THIS), ("signed-out", THIS), ("not-installed", THIS),
+    let slugs: [(&str, &str); 29] = [
+        ("browser", "key_devbox"), ("well", THIS), ("alone", THIS), ("full", THIS), ("battery", THIS), ("blocked", THIS), ("pressed", THIS), ("signed-out", THIS), ("not-installed", THIS),
         ("stopped", THIS), ("silent", THIS), ("moving", THIS), ("starting", THIS), ("couldnt-start", THIS), ("remove-this", THIS), ("remove-last", THIS),
         ("other", "key_devbox"), ("asking", "key_devbox"), ("nobody", "key_devbox"), ("menu", "key_devbox"), ("rename", "key_devbox"), ("remove", "key_devbox"), ("remove-dirty", "key_devbox"),
         ("away", "key_devbox"), ("away-never-read", "key_studio"), ("asleep", "key_devbox"), ("remove-away", "key_studio"),
@@ -10546,6 +10546,10 @@ fn computer_page_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::
                     computer.disk = Some(Disk { free: 9_000_000_000, total: 494_000_000_000, almost_full: true });
                     computer.done_with = Some(31_000_000_000);
                 }),
+                "browser" => {
+                    mac.set_computer_system("key_devbox", Some("Ubuntu 24.04"));
+                    devbox.set_computer(|computer| computer.browser = Some(kuvo_protocol::settings_pages::computer::UnprotectedBrowser::Ubuntu));
+                }
                 "battery" => mac.set_computer(|computer| computer.battery = true),
                 "blocked" => mac.set_permissions(blocked),
                 "pressed" => {

@@ -18,6 +18,7 @@ use super::{downloads, install::Installer};
 use access::Access;
 pub use asks::BrowserAsks;
 use kuvo_engine::Engine;
+use kuvo_protocol::settings_pages::computer::UnprotectedBrowser;
 use kuvo_store::files;
 use pipe::Pipe;
 use serde::{Deserialize, Serialize};
@@ -329,22 +330,7 @@ impl Living {
         let download_staging = downloads::prepare(&home)?;
         let passkey_event = passkeys::event_name()?;
         let locale = PageLocale::current();
-        // Chrome's sandbox refuses the superuser.
-        let sandbox = kuvo_os::platform::effective_user_id() != Some(0);
-        let pipe = match Pipe::launch(&home, &build, sandbox, &locale).await {
-            Ok(pipe) => pipe,
-            // Linux may have no sandbox to give; Chrome says so in its log.
-            Err(first) if sandbox && !kuvo_os::platform::ON_WINDOWS => {
-                let log = files::text_of(&home.join("run/browser.log")).unwrap_or_default();
-                let without = log.contains("No usable sandbox")
-                    || log.contains("SUID sandbox")
-                    || log.contains("user namespace");
-                Pipe::launch(&home, &build, !without, &locale)
-                    .await
-                    .map_err(|_| first)?
-            }
-            Err(error) => return Err(error),
-        };
+        let pipe = Pipe::launch(&home, build, &locale).await?;
         if let Some(version) = version {
             let actual = pipe.call("Browser.getVersion", json!({}), None).await;
             if !actual.as_ref().is_ok_and(|actual| {
@@ -2232,6 +2218,7 @@ enum Command {
 }
 #[derive(Clone)]
 pub struct Browser {
+    unprotected: tokio::sync::watch::Sender<Option<UnprotectedBrowser>>,
     installer: Installer,
     home: PathBuf,
     commands: mpsc::UnboundedSender<Command>,
@@ -2253,6 +2240,7 @@ impl BrowserTask {
         let events = asks.events();
         let stop = CancellationToken::new();
         let browser = Browser {
+            unprotected: tokio::sync::watch::channel(None).0,
             installer: installer.clone(),
             home: home.clone(),
             commands,
@@ -2295,6 +2283,9 @@ impl Browser {
         if let Ok(mut attached) = self.vault.lock() {
             *attached = Arc::downgrade(vault);
         }
+    }
+    pub fn unprotected(&self) -> tokio::sync::watch::Receiver<Option<UnprotectedBrowser>> {
+        self.unprotected.subscribe()
     }
     pub fn events(&self) -> broadcast::Receiver<Value> {
         self.events.subscribe()
@@ -2500,7 +2491,14 @@ async fn manager(
     let mut users = 0usize;
     let mut deadline: Option<Instant> = None;
     loop {
+        // Only a running, accepted build counts, never a trial or a failed start.
+        let warning = current.as_ref().filter(|live| live.pipe.running()).and_then(|live| live.pipe.unprotected);
+        if *browser.unprotected.borrow() != warning {
+            browser.unprotected.send_replace(warning);
+        }
+        let stopping = current.as_ref().filter(|_| warning.is_some()).map(|live| live.pipe.stopping());
         tokio::select! {
+            () = async { if let Some(stop) = stopping { stop.cancelled().await } else { std::future::pending().await } } => {},
             ()=stop.cancelled()=>break,
             _=expiry.tick()=>{
                 let home=home.clone();

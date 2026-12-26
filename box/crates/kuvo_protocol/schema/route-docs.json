@@ -1620,7 +1620,7 @@
     },
     "GET kuvo/settings/tabs/:tab/events": {
       "area": "settings-pages",
-      "description": "NDJSON whole-tab replacements, starting with the current answer. Storage and agent program versions fill their existing rows in later replacements."
+      "description": "NDJSON whole-tab replacements, starting with the current answer. With ?lines=1 on overview, firstLine alone replaces the first section’s line (empty clears it, sections is empty). Storage and agent program versions fill their existing rows in later replacements."
     },
     "GET kuvo/settings/:section": {
       "area": "settings-pages",
