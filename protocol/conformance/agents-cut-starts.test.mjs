@@ -10,6 +10,7 @@
 // Claude Code, Codex and OpenCode, which can be asked whether they have a message, and Antigravity
 // and Grok Build, which can't.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
@@ -32,14 +33,19 @@ const agents = {
   Codex: { asked: true, open: scriptedCodex, words: codex => codex.heard().filter(line => line.message?.method === "turn/start").map(line => promptWords(line.message)) },
   OpenCode: { asked: true, open: scriptedOpenCode, words: opencode => opencode.heard().filter(row => row.kind === "prompt").map(row => row.text),
     skip: process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher." },
-  Antigravity: { asked: false, open: scriptedAcp, seed: (acp, id) => acp.seed(id, providers.agy), words: acp => acp.sent("session/prompt").map(promptWords) },
+  Antigravity: { asked: false, open: scriptedAcp, seed: (acp, id, options) => acp.seed(id, providers.agy, options), words: acp => acp.sent("session/prompt").map(promptWords) },
   "Grok Build": { asked: false, open: scriptedCursor, words: cursor => cursor.sent().map(sent => sent.text) },
 };
 
-async function opened(t, { open, seed = (fixture, id) => fixture.seed(id), words }) {
+async function opened(t, { open, seed = (fixture, id, options) => fixture.seed(id, options), words }, project = false) {
   const fixture = await open();
   t.after(() => fixture.close());
-  if (fixture.seed) seed(fixture, session);
+  const directory = path.join(fixture.home, "..", "work");
+  if (project) {
+    write(path.join(directory, "notes.txt"), "Notes");
+    execFileSync("git", ["init", "-q", directory]);
+  }
+  if (fixture.seed) seed(fixture, session, project ? { directory } : undefined);
   const id = () => fixture.id ?? session;
   const ask = (method, route, body) => request(fixture.listener, method, `kuvo/sessions/${id()}/${route}`, body, headers, 45000);
   const here = {
@@ -225,6 +231,38 @@ test("Codex: messages waiting behind an interrupted turn after the agent heard t
   assert.deepEqual(agents.Codex.words(fixture).map(prompt => prompt.split("\n").at(-1)), ["First turn", words, "After the cut"]);
   assert.deepEqual(await here.waiting(), []);
 });
+
+// The native thread already knows the conversation. The next message can reach it
+// directly or, if stopped during startup, as context. Count the whole prompt either way.
+for (const [name, agent] of Object.entries(agents)) for (const action of ["Send Now", "Stop"]) {
+  test(`${name}: ${action} while resuming keeps the first message and its file`, { skip: agent.skip, timeout: 90000 }, async t => {
+    const here = await opened(t, agent, true), { fixture } = here;
+    await fixture.start();
+    await here.send("msg_before", "Establish the conversation");
+    await here.answered("msg_before");
+    await fixture.stop();
+    await stopFixtureHolders(fixture.home);
+    await fixture.start();
+
+    const first = "Check the sample", second = "Begin with the blue one";
+    const sent = await here.ask("POST", "send", { id: "msg_first", words: first,
+      files: [{ name: "sample.txt", uri: "data:text/plain;base64,c2FtcGxl" }] });
+    assert.equal(sent.status, 200, sent.text);
+    if (action === "Stop") {
+      const stop = await here.ask("POST", "stop", {});
+      assert.equal(stop.status, 200, stop.text);
+    }
+    const now = await here.ask("POST", "send", { id: "msg_second", words: second, delivery: "now" });
+    assert.equal(now.status, 200, now.text);
+    const rows = await here.answered("msg_second");
+    assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.id), ["msg_before", "msg_first", "msg_second"]);
+    const prompts = agent.words(fixture).join("\n");
+    for (const text of [first, second]) assert.equal(prompts.split(text).length - 1, 1, here.told());
+    assert.ok(prompts.indexOf(first) < prompts.indexOf(second), here.told());
+    assert.match(prompts, /attachments[/\\].*[/\\]sample\.txt/, here.told());
+    assert.deepEqual(await here.waiting(), []);
+  });
+}
 
 /** The conversation on its next start, after Kuvo ended at `step` of the message's own. */
 async function cutOff(t, agent, step, first = false) {
