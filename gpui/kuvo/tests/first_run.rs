@@ -463,6 +463,7 @@ fn dots(cx: &mut VisualTestContext) -> f32 {
 #[gpui::test]
 fn what_macos_must_allow_kuvo_helper_is_a_step_after_welcome(cx: &mut TestAppContext) {
     let stand_in = nothing_allowed();
+    cx.update(|cx| cx.set_global(kuvo::this_app::ThisApp("/Applications/Kuvo.app".into())));
     let (workspace, cx) = open(cx, stand_in.clone());
     assert_eq!(dots(cx), 16. + 6. + 6., "Welcome and permissions");
     click(cx, "first-run-next");
@@ -475,6 +476,10 @@ fn what_macos_must_allow_kuvo_helper_is_a_step_after_welcome(cx: &mut TestAppCon
     let asked = |stand_in: &StandIn| stand_in.seen_at("POST", "kuvo/box/permissions").iter().filter_map(|seen| seen.body.as_ref()?["ask"].as_str().map(str::to_owned)).collect::<Vec<_>>();
     click(cx, "permission-screenRecording-open");
     assert_eq!(asked(&stand_in), ["screenRecording"]);
+    // (Told first where this app is, whose copy of Kuvo Helper is the one macOS lists.)
+    let told: Vec<_> = stand_in.seen().into_iter().filter(|seen| seen.method == "POST" && matches!(seen.path.as_str(), "kuvo/box/app" | "kuvo/box/permissions")).collect();
+    assert_eq!(told.iter().map(|seen| seen.path.as_str()).collect::<Vec<_>>(), ["kuvo/box/app", "kuvo/box/permissions"]);
+    assert_eq!(told[0].body.as_ref().unwrap()["desktop"], "/Applications/Kuvo.app");
     assert_eq!(cx.opened_url().as_deref(), Some(SCREEN));
     assert!(shown(cx, "permission-screenRecording-waiting") && !shown(cx, "permission-accessibility-waiting"));
     let permissions = run(&workspace, cx).read_with(cx, |run, _| run.permissions().cloned()).expect("the permissions");

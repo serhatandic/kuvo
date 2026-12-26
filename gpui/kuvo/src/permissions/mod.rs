@@ -143,7 +143,9 @@ impl HeadsUp {
 
     /// Has the program ask macOS for one permission, then opens System Settings on its list: macOS
     /// lists only a program that asked. It opens whatever becomes of the asking (a box from before it
-    /// could, one that starts again): the list is where you switch it on.
+    /// could, one that starts again): the list is where you switch it on. The box is told first where
+    /// this very app is: on a Mac the copy of Kuvo Helper in it asks too, for the list to have it
+    /// (docs/architecture/mac-permissions.md), and nothing else has said so by now while setting up.
     pub fn open_settings(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(permission) = self.list().iter().find(|permission| permission.id == id).cloned() else { return };
         // (Only an address of System Settings' own is ever opened, whatever a box says.)
@@ -152,9 +154,14 @@ impl HeadsUp {
         }
         self.wait_for(&permission, cx);
         self.asked += 1;
-        let (asked, id) = (self.asked, permission.id.clone());
+        let (asked, id, this_app) = (self.asked, permission.id.clone(), crate::this_app::ThisApp::get(cx));
         self.run(
-            move |client| client.ask_permission(&id),
+            move |client| {
+                if let Some(app) = this_app {
+                    app.register(client);
+                }
+                client.ask_permission(&id)
+            },
             move |this, facts, cx| {
                 let allowed = facts.as_ref().is_ok_and(|facts| facts.of(&permission.id).is_some_and(|now| now.allowed == Some(true)));
                 let waits = this.asking() == Some(permission.id.as_str());

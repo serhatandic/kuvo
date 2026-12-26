@@ -682,6 +682,32 @@ fn after_a_move_what_macos_must_allow_kuvo_helper_is_asked_before_the_app_opens(
     assert!(shown(cx, "column-settings") && !shown(cx, "permissions-step"));
 }
 
+/// The copy of Kuvo Helper that macOS lists is in this very app: the box is told where that is before
+/// it has anything asked, also in this step, which comes before the app's own window does.
+#[gpui::test]
+fn after_a_move_the_box_knows_where_this_app_is_before_macos_is_asked(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, installer) = carried(made.path());
+    let app = bundle.executable().ancestors().nth(3).unwrap().to_owned();
+    cx.update(|cx| cx.set_global(kuvo::this_app::ThisApp(app.clone())));
+    bundle.says("status", None, 0, &[&to_move()]);
+    let done = format!(r#"{{"result":"done","verdict":"ours","started":true,"status":{{{STEPS}}}}}"#);
+    bundle.says("move", None, 0, &[r#"{"step":"plan","title":"Checking this Mac","index":1,"of":5}"#, &done]);
+    let here = Here::default();
+    let moved = StandIn::at(Replies::Never, NOW);
+    moved.set_permissions(|permissions| *permissions = kuvo::stand_in::permissions::Permissions::nothing_allowed());
+    here.answers(&moved);
+    let (launch, cx) = open(cx, installer, &here);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert!(matches!(launch.read_with(cx, |launch, _| launch.stage().clone()), Stage::Allow { .. }));
+    click(cx, "permission-accessibility-open");
+    let told: Vec<_> = moved.seen().into_iter().filter(|seen| seen.method == "POST" && matches!(seen.path.as_str(), "kuvo/box/app" | "kuvo/box/permissions")).map(|seen| (seen.path, seen.body.unwrap())).collect();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!((told[0].0.as_str(), told[0].1["desktop"].as_str()), ("kuvo/box/app", app.to_str()));
+    assert_eq!(told[1], ("kuvo/box/permissions".to_owned(), serde_json::json!({ "ask": "accessibility" })));
+}
+
 const ATTACHES: &str = r#"{"verdict":"ours","verb":null,"status":{}}"#;
 #[gpui::test]
 fn launch_hands_its_release_even_to_an_old_box(cx: &mut TestAppContext) {
