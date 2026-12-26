@@ -128,7 +128,9 @@ fn upgrade(source: &Path, identity: &OsStr, hold: bool) -> Result<Outcome, Box<d
     ] {
         regular(&folder, true)?;
     }
-    regular(&home.run().join("link.json"), false)?;
+    for file in [kuvo_store::link::PATH, kuvo_store::link::FILE, kuvo_store::link::RECEIPT] {
+        regular(&home.root().join(file), false)?;
+    }
     regular(&home.root().join(layout::FILE), false)?;
     if kuvo_os::mac_box::mac_home(home.root())
         || home.run().join("off").exists()
@@ -183,7 +185,7 @@ fn upgrade(source: &Path, identity: &OsStr, hold: bool) -> Result<Outcome, Box<d
             .as_deref()
             .is_some_and(|version| !RELEASED_MACHINE_VERSIONS.contains(&version.trim()))
             || fs::symlink_metadata(home.bin()).is_ok_and(|entry| !entry.is_dir())
-            || !home.run().join("link.json").is_file() && !home.bin().join("kuvo-start").is_file()
+            || !home.run().join(kuvo_store::link::NAME).is_file() && !home.bin().join("kuvo-start").is_file()
         {
             return Err(io::Error::other(
                 "This installation does not need the released-machine move.",

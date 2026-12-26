@@ -1477,7 +1477,7 @@ pub async fn run(
     vault.register(&mut routes);
     #[cfg(target_os = "macos")]
     if kind == ComputerKind::Mac {
-        super::sign_ins::register(&mut routes, kuvo_store::home::Home::new(home.to_owned())?);
+        super::sign_ins::register(&mut routes, kuvo_store::home::Home::new(home.to_owned())?, vault.clone());
     }
     let removal = setup.handle();
     let shown = setup.handle();

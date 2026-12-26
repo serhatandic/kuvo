@@ -1,0 +1,116 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "kuvo-agents-runtime",
+      "dependencies": {
+        "@cursor/sdk": "1.6.0"
+      }
+    }
+  },
+  "packages": {
+    "@cursor/sdk": [
+      "@cursor/sdk@1.6.0",
+      "",
+      {
+        "dependencies": {
+          "@statsig/js-client": "3.31.0"
+        },
+        "optionalDependencies": {
+          "@cursor/sdk-darwin-arm64": "1.6.0",
+          "@cursor/sdk-darwin-x64": "1.6.0",
+          "@cursor/sdk-linux-arm64": "1.6.0",
+          "@cursor/sdk-linux-x64": "1.6.0",
+          "@cursor/sdk-win32-x64": "1.6.0"
+        },
+        "peerDependencies": {
+          "zod": "^3.25.0 || ^4.0.0"
+        }
+      },
+      "sha512-NFjzd+zV7S564ryQi0zronpfOjM9bErY+V/urebS1txXfR4ggyHjhSUi2bI/xeZ/PD8k1Zjb6vjRuwzSqTt66w=="
+    ],
+    "@cursor/sdk-darwin-arm64": [
+      "@cursor/sdk-darwin-arm64@1.6.0",
+      "",
+      {
+        "os": "darwin",
+        "cpu": "arm64",
+        "bin": {
+          "rg": "./bin/rg"
+        }
+      },
+      "sha512-d1t35YurGJWyQCbDSU9jA/CkI6xN8LcrpJ1IVpmg1tL8iDFCA1sLf25QYTfRGa8x6noe2xOM3mU757dui/A0TQ=="
+    ],
+    "@cursor/sdk-darwin-x64": [
+      "@cursor/sdk-darwin-x64@1.6.0",
+      "",
+      {
+        "os": "darwin",
+        "cpu": "x64",
+        "bin": {
+          "rg": "./bin/rg"
+        }
+      },
+      "sha512-+ekjmbiUPEhNajbGvWCvvBal+vPCdwv5sgZEKMFS99+FjPCYYT9D+qlvOSIr7erust5iZGwtlpA94MgQArtE4g=="
+    ],
+    "@cursor/sdk-linux-arm64": [
+      "@cursor/sdk-linux-arm64@1.6.0",
+      "",
+      {
+        "os": "linux",
+        "cpu": "arm64",
+        "bin": {
+          "rg": "./bin/rg"
+        }
+      },
+      "sha512-pxHQGrmDUwf+XsQ4f19Ght64xXn9ZZ/fDE2Eih55xjTqcU6t7Yowq5cekp8Bvid9VNdBkeCMj/Y2Y6oxi3Y8QQ=="
+    ],
+    "@cursor/sdk-linux-x64": [
+      "@cursor/sdk-linux-x64@1.6.0",
+      "",
+      {
+        "os": "linux",
+        "cpu": "x64",
+        "bin": {
+          "rg": "./bin/rg"
+        }
+      },
+      "sha512-Sl5QhBxbOWtb+khGYsbhrwiXZumd65ExbfmrU1HxrcjxZXCh8KE3l65mqlEGf6kCUvsaLxAjvHa9bcHI7koizw=="
+    ],
+    "@cursor/sdk-win32-x64": [
+      "@cursor/sdk-win32-x64@1.6.0",
+      "",
+      {
+        "os": "win32",
+        "cpu": "x64",
+        "bin": {
+          "rg": "./bin/rg.exe"
+        }
+      },
+      "sha512-W4xhc9GozsYdCYGiQdSV1IH0zGB0329Pml/CLXmBppqvByD3dP/+OgbP/F9lD9XpfuIOh5h+d6I+sdvtWcE6/w=="
+    ],
+    "@statsig/client-core": [
+      "@statsig/client-core@3.31.0",
+      "",
+      {},
+      "sha512-SuxQD6TmVszPG7FoMKwTk/uyBuVFk7XnxI3T/E0uyb7PL7GNjONtfsoh+NqBBVUJVse0CUeSFfgJPoZy1ZOslQ=="
+    ],
+    "@statsig/js-client": [
+      "@statsig/js-client@3.31.0",
+      "",
+      {
+        "dependencies": {
+          "@statsig/client-core": "3.31.0"
+        }
+      },
+      "sha512-LFa5E0LjT6sTfZv3sNGoyRLSZ1078+agdgOA+Vm1ecjG+KbSOfBLTW7hMwimrJ29slRwbYDzbtKaPJo/R37N2g=="
+    ],
+    "zod": [
+      "zod@4.6.7",
+      "",
+      {},
+      "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="
+    ]
+  }
+}

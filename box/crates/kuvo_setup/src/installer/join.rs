@@ -17,7 +17,7 @@ use super::{Applicant, CLAIM_LIFETIME, Cancellation, Code, credentials, hash};
 use crate::{
     Error,
     actor::{
-        LINK, bootstrap, new_setup, project_membership, remember_link_key, validate_disk,
+        bootstrap, new_setup, project_membership, remember_link_key, validate_disk,
         write_link,
     },
     document, lease,
@@ -92,7 +92,7 @@ impl LocalClaim {
 
 pub fn cancellation_receipts(home: &Home) -> Result<Vec<String>, Error> {
     let files = Files::new(home.root().to_owned());
-    let previous: Option<Value> = files.read(LINK)?;
+    let previous: Option<Value> = files.link()?;
     let Some(value) = previous.clone() else {
         return Err(refused(
             "This computer has no installer cancellation receipt.",
@@ -215,7 +215,7 @@ enum JoiningKey {
 /// Whether an enrollment here isn't finished, `adopted`: though this computer is a member already (what
 /// it brings, or the sign-ins it's given, didn't get through).
 pub fn unfinished(home: &std::path::Path, adopted: bool) -> bool {
-    let link: Option<Value> = Files::new(home.to_owned()).read(LINK).ok().flatten();
+    let link: Option<Value> = Files::new(home.to_owned()).link().ok().flatten();
     link.is_some_and(|link| {
         let claim = &link["installerClaim"];
         let waits = claim["activationPending"] == true && link["joinWork"].is_object() || claim["credentialsPending"] == true;
@@ -230,14 +230,14 @@ pub async fn join_kept(home: &Home, name: String, input: &super::ResolvedCode) -
     let files = Files::new(home.root().to_owned());
     if crate::leaving::kept_whole(home.root()) {
         if crate::leaving::in_a_setup(home.root()) {
-            let previous: Option<Value> = files.read(LINK)?;
+            let previous: Option<Value> = files.link()?;
             let before: Link = serde_json::from_value(previous.clone().unwrap_or_default()).map_err(|_| Error::Invalid("installer link"))?;
             let released = crate::actor::released(&files, &before, KIND)?;
             SavedLink { files: &files, previous }.write(&released)?;
         }
         crate::leaving::note_joining(home.root())?;
     }
-    let previous: Option<Value> = files.read(LINK)?;
+    let previous: Option<Value> = files.link()?;
     if let Some(value) = &previous
         && value["localUnlink"]["completed"] == true
     {
@@ -343,7 +343,7 @@ async fn join_at(
     }
     let mut saved_link = SavedLink {
         files: &files,
-        previous: files.read(LINK)?,
+        previous: files.link()?,
     };
     let mut link: Link = saved_link
         .previous
@@ -874,7 +874,7 @@ fn keeps_identity(link: &Link) -> bool {
 /// Any other computer gets a new one.
 pub(super) fn kept_key(home: &Home) -> Option<[u8; 32]> {
     let files = Files::new(home.root().to_owned());
-    let link: Link = files.read(LINK).ok()??;
+    let link: Link = files.link().ok()??;
     let works = || link.extra.contains_key("joinWork") || has_work(&files, &link).unwrap_or(true);
     if !keeps_identity(&link) || !works() {
         return None;

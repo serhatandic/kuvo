@@ -2085,8 +2085,8 @@ What a client must know that the routes don't say.
   there: it's away, or (`updates`) it has to update first. `PUT kuvo/pins/<id>` pins one or moves it
   (`{before}`), `DELETE kuvo/pins/<id>` unpins it. Chief is pinned for as long as nobody pinned or
   unpinned anything. `order` lists every bot of `bots` and `elsewhere` by id, in the order to draw them on
-  every computer: Chief, then by computer and by when each was made (by id, until a computer that just
-  joined has that one's lists). It never changes because a bot works.
+  every computer: Chief, then by when each was made, wherever it lives (those of an earlier Kuvo, which
+  doesn't say when, last). It never changes because a bot works or moves.
 - **Chief** (`bots.primary`). `GET kuvo/bots` and its events can name `primaryBot`
   (a bot ID from `bots` or `elsewhere`). Follow its ordinary conversation; no separate greeting
   call. Absence is not a request to create one, including on a joined computer.

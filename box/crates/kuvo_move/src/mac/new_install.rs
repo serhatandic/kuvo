@@ -103,7 +103,7 @@ fn check(
         });
     let run = app_box.join("run");
     if database
-        || ["setup-card.json", "link.json", "serve.json", "keeper.json"]
+        || kuvo_store::link::HOME_MARKERS
             .iter()
             .any(|name| run.join(name).exists())
     {

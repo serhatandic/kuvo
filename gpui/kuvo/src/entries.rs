@@ -3593,9 +3593,44 @@ fn quiet_line(words: String, cx: &App) -> AnyElement {
     div().debug_selector(|| "quiet-line".into()).w_full().min_w_0().flex().justify_center().text_ui(TypeSize::Caption).text_color(c.text_faint).child(words).into_any_element()
 }
 
-/// The room the working line takes, with the gap under it.
-pub(crate) fn working_room() -> gpui::Pixels {
-    working_line_height() + space::S5
+/// The space a working line leaves behind, from the first frame without it.
+#[derive(Default)]
+pub(crate) enum WorkingRoom {
+    #[default]
+    None,
+    JustLeft,
+    Closing(Instant),
+}
+
+impl WorkingRoom {
+    /// Only losing the line starts a slide. Further readings keep the same clock.
+    pub(crate) fn update(&mut self, was_working: bool, occupied: bool) {
+        if occupied {
+            *self = Self::None;
+        } else if was_working {
+            *self = Self::JustLeft;
+        }
+    }
+
+    pub(crate) fn left(&mut self, window: &mut Window, cx: &App) -> gpui::Pixels {
+        const SETTLE: Duration = Duration::from_millis(240);
+        if matches!(self, Self::None) {
+            return px(0.);
+        }
+        let now = cx.background_executor().now();
+        let since = match *self {
+            Self::Closing(since) => since,
+            _ => now,
+        };
+        let through = now.saturating_duration_since(since).as_secs_f32() / SETTLE.as_secs_f32();
+        if through >= 1. || cx.reduce_motion() {
+            *self = Self::None;
+            return px(0.);
+        }
+        *self = Self::Closing(since);
+        window.request_animation_frame();
+        (working_line_height() + space::S5) * (1. - through).powi(3)
+    }
 }
 
 /// The one line of a run under way: what it's doing and for how long; and in a session its steps so

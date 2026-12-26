@@ -2056,7 +2056,7 @@ fn saved_sign_ins_remove_only_the_password_verified_in_the_vault() {
     let tool = bundle.join("Contents/MacOS/kuvo-keys");
     put(&tool, format!(r#"#!/bin/sh
 case "$1" in
-password-count) echo '{{"count":5}}' ;;
+password-count) echo '{{"count":19}}' ;;
 passwords) exec /usr/bin/curl --silent --fail --noproxy '*' 'http://127.0.0.1:{port}/fixture/passwords' ;;
 delete-originals)
   [ "$4" = --password ] && [ "$5" = accepted.example ] && [ "$6" = --account ] && [ "$7" = tester ] || exit 90
@@ -2078,16 +2078,14 @@ esac
     );
 
     let expected = secret.clone();
-    let observing_home = Home::new(home.clone()).unwrap();
+
     let fixture = thread::spawn(move || {
         let deadline = Instant::now() + Duration::from_secs(10);
         for (method, path) in [
             ("GET", "/fixture/passwords"),
             ("GET", "/kuvo/vault"),
             ("POST", "/kuvo/vault/items"),
-            ("POST", "/kuvo/vault/items/v_new/same"),
             ("POST", "/fixture/delete"),
-            ("POST", "/kuvo/vault/items/v_old/same"),
         ] {
             let mut socket = loop {
                 if let Ok((socket, _)) = listener.accept() {
@@ -2121,15 +2119,24 @@ esac
             read.read_exact(&mut body).unwrap();
             let request = serde_json::from_slice::<serde_json::Value>(&body).unwrap_or_default();
             let reply = match path {
-                "/fixture/passwords" => json!({"logins":[
-                    {"host":"accepted.example","account":"tester","password":expected.as_str()},
-                    {"host":"conflict.example","account":"tester","password":expected.as_str()},
-                    {"host":"short.example","account":"tester","password":&expected[..3]},
-                    {"host":"duplicate.example","account":"tester","password":expected.as_str()},
-                    {"host":"duplicate.example","account":"tester","password":expected.as_str()},
-                ]}),
+                "/fixture/passwords" => {
+                    let mut logins: Vec<_> = (0..15).map(|n| json!({
+                        "host":format!("conflict{n}.example"), "account":"tester", "password":expected.as_str()
+                    })).collect();
+                    logins.extend([
+                        json!({"host":"accepted.example","account":"tester","password":expected.as_str()}),
+                        json!({"host":"short.example","account":"tester","password":&expected[..3]}),
+                        json!({"host":"duplicate.example","account":"tester","password":expected.as_str()}),
+                        json!({"host":"duplicate.example","account":"tester","password":expected.as_str()}),
+                    ]);
+                    json!({"logins":logins})
+                }
                 "/kuvo/vault" => {
-                    json!({"items":[{"id":"v_old","name":"Conflict","kind":"login","sites":["conflict.example"],"username":"tester"}],"grants":[]})
+                    let items: Vec<_> = (0..15).map(|n| json!({
+                        "id":format!("v_old{n}"), "name":format!("Conflict {n}"), "kind":"login",
+                        "sites":[format!("conflict{n}.example")], "username":"tester"
+                    })).collect();
+                    json!({"items":items,"grants":[]})
                 }
                 "/kuvo/vault/items" => {
                     assert!(
@@ -2139,17 +2146,6 @@ esac
                     );
                     json!({"item":{"id":"v_new","kind":"login","sites":["accepted.example"],"username":"tester"}})
                 }
-                "/kuvo/vault/items/v_new/same" => {
-                    let status = kuvo_move::rehome_status(&observing_home);
-                    assert_eq!(status["signIns"]["state"], "asking");
-                    assert_eq!(status["signIns"]["total"], 5);
-                    assert_eq!(status["signIns"]["processed"], 0);
-                    assert!(
-                        request["values"]["password"].as_str() == Some(expected.as_str()),
-                        "the added password must be verified"
-                    );
-                    json!({"same":true})
-                }
                 "/fixture/delete" => {
                     assert!(
                         request["password"].as_str() == Some(expected.as_str()),
@@ -2157,11 +2153,7 @@ esac
                     );
                     json!({})
                 }
-                _ => {
-                    let status = kuvo_move::rehome_status(&observing_home);
-                    assert_eq!(status["signIns"]["processed"], 1);
-                    json!({"same":false})
-                },
+                _ => unreachable!(),
             };
             let reply = zeroize::Zeroizing::new(serde_json::to_vec(&reply).unwrap());
             write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", reply.len()).unwrap();
@@ -2169,25 +2161,37 @@ esac
         }
     });
     let home = Home::new(home).unwrap();
-    assert_eq!(kuvo_move::mac::sign_ins_waiting(&home, &account), Some(5));
+    assert_eq!(kuvo_move::mac::sign_ins_waiting(&home, &account), Some(19));
     assert_eq!(kuvo_move::mac::sign_ins_waiting(&home, &account.join("somewhere-else")), None);
     kuvo_move::mac::set_sign_ins_dismissed(&home, &account, true).unwrap();
     assert_eq!(kuvo_move::rehome_status(&home)["signInsDismissed"], true);
     kuvo_move::mac::set_sign_ins_dismissed(&home, &account, false).unwrap();
     assert_eq!(kuvo_move::rehome_status(&home)["signInsDismissed"], false);
-    let outcome = kuvo_move::mac::sign_ins(&home, &account).unwrap();
+    let outcome = kuvo_move::mac::sign_ins_with(&home, &account, |id, password| {
+        let status = kuvo_move::rehome_status(&home);
+        assert_eq!(status["signIns"]["state"], "asking");
+        assert_eq!(status["signIns"]["total"], 19);
+        assert!(password == secret.as_str());
+        if id == "v_new" {
+            assert_eq!(status["signIns"]["processed"], 15);
+            Some(true)
+        } else {
+            assert!(id.starts_with("v_old"));
+            Some(false)
+        }
+    }).unwrap();
     assert_eq!(outcome.exit_code(), 0);
     fixture.join().unwrap();
     let status = kuvo_move::rehome_status(&home);
     assert_eq!(status["signIns"]["added"], 1);
-    assert_eq!(status["signIns"]["kept"], 4);
-    assert_eq!(status["signIns"]["total"], 5);
-    assert_eq!(status["signIns"]["processed"], 5);
+    assert_eq!(status["signIns"]["kept"], 18);
+    assert_eq!(status["signIns"]["total"], 19);
+    assert_eq!(status["signIns"]["processed"], 19);
     let skipped = status["signIns"]["skipped"].as_array().unwrap();
-    assert_eq!(skipped.len(), 4);
-    assert_eq!(skipped[0], json!({"site":"conflict.example","username":"tester","why":"The vault already has a different password for this sign-in."}));
-    assert_eq!(skipped[1]["why"], "The password has fewer than four characters.");
-    assert_eq!(skipped[2]["why"], "More than one sign-in has this website and username.");
+    assert_eq!(skipped.len(), 18);
+    assert_eq!(skipped[0], json!({"site":"conflict0.example","username":"tester","why":"The vault already has a different password for this sign-in."}));
+    assert_eq!(skipped[15]["why"], "The password has fewer than four characters.");
+    assert_eq!(skipped[16]["why"], "More than one sign-in has this website and username.");
     assert_eq!(status["owed"], json!([]));
     let saved = fs::read_to_string(home.root().join("updates/rehome/state.json")).unwrap();
     assert!(
@@ -2221,7 +2225,7 @@ passwords) echo '{{"reason":"{reason}"}}'; exit 1 ;;
 esac
 "#).as_bytes());
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
-        let outcome = kuvo_move::mac::sign_ins(&home, &account).unwrap();
+        let outcome = kuvo_move::mac::sign_ins_with(&home, &account, |_, _| unreachable!()).unwrap();
         assert_ne!(outcome.exit_code(), 0);
         let status = kuvo_move::rehome_status(&home);
         assert_eq!(status["signIns"]["state"], "failed");
@@ -2262,12 +2266,12 @@ esac
     };
     desktop_id("run.kuvo.code.desktop");
     assert_eq!(kuvo_move::mac::sign_ins_waiting(&home, &account), Some(9));
-    assert_ne!(kuvo_move::mac::sign_ins(&home, &account).unwrap().exit_code(), 0);
+    assert_ne!(kuvo_move::mac::sign_ins_with(&home, &account, |_, _| unreachable!()).unwrap().exit_code(), 0);
     let old_identity = kuvo_move::rehome_status(&home);
     assert_eq!(old_identity["signIns"]["total"], 9);
     assert_eq!(old_identity["signIns"]["failure"], "denied");
     desktop_id("run.kuvo.code");
-    assert_ne!(kuvo_move::mac::sign_ins(&home, &account).unwrap().exit_code(), 0);
+    assert_ne!(kuvo_move::mac::sign_ins_with(&home, &account, |_, _| unreachable!()).unwrap().exit_code(), 0);
     let same_identity = kuvo_move::rehome_status(&home);
     assert_eq!(same_identity["signIns"]["total"], 9);
     assert!(same_identity["signIns"].get("failure").is_none());

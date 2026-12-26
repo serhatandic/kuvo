@@ -406,3 +406,144 @@ fn a_held_queue_with_nothing_of_yours_says_so(cx: &mut TestAppContext) {
     click(cx, "queue-resume");
     assert_eq!(stand_in.seen_at("POST", &format!("kuvo/sessions/{BOT}/queue/resume")).len(), 1);
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reading {
+    Job,
+    Middle,
+    Paragraph,
+    End,
+}
+
+fn watch_width(session: &str, reading: Reading, cx: &mut TestAppContext) {
+    use kuvo::panel::Kind;
+    let end = reading == Reading::End;
+    let long = "The reports include where the problem first appeared and how to check it. Try this in a wide window and again in a narrow one. ".repeat(9);
+    let change = kuvo::stand_in::proposals::job_line("prp_job", ("bot_mira", "Mira"), "Job changed", Some("Send a short summary"), NOW - 60_000., &[("Send a ", "full", "short", " summary.")]);
+    let mut messages = vec![
+        you("first", 100_000.),
+        said_with("earlier", 95_000., json!([words(&long)])), over("done", 90_000.),
+        you("question", 80_000.),
+        said_with("above", 70_000., json!([words(&long)])),
+        said_with("change", 60_000., json!([{ "type":"tool", "id":"job", "name":"kuvo_set_job",
+            "state":{ "status":"completed", "input":{}, "content":[words("ok")] }, "changed":[change] }])),
+    ];
+    if !end {
+        messages.push(said_with("below", 50_000., json!([words(&long.repeat(5))])));
+    }
+    if reading == Reading::Paragraph {
+        messages[4] = said_with("above", 70_000., json!([words(&long.repeat(5))]));
+    }
+    let (view, cx) = open(session, &messages, true, cx);
+    let workspace = cx.update(|window, _| window.root::<Workspace>().flatten().unwrap());
+    let (list, text) = view.read_with(cx, |view, _| (view.list().clone(), view.selection().clone()));
+    if !end {
+        let above = view.read_with(cx, |view, _| view.entries().iter().position(|e| e.key() == "above").unwrap());
+        let offset = match reading {
+            Reading::Paragraph => px(580.),
+            Reading::Middle => px(100.),
+            _ => px(44.),
+        };
+        list.list_state().scroll_to(gpui::ListOffset { item_ix: above, offset_in_item: offset });
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    let viewport = list.list_state().viewport_bounds();
+    let spot = matches!(reading, Reading::Paragraph | Reading::Middle).then(|| {
+        let mut at = text.spot_at(gpui::point(viewport.left(), viewport.top() + px(0.5))).unwrap();
+        assert_eq!(at.unit.row.as_ref(), "above");
+        assert!(at.offset > if reading == Reading::Paragraph { 500 } else { 20 });
+        // Just inside the word, away from the boundary shared by two lines.
+        at.offset += 1;
+        at
+    });
+    let position = |cx: &mut VisualTestContext| {
+        assert_eq!(list.is_following(), end);
+        match &spot {
+            Some(at) => text.point_for(&at.unit, at.offset).unwrap().y,
+            None if end => at(cx, "working-row").top(),
+            None => at(cx, "changed-prp_job").top(),
+        }
+    };
+    let before = position(cx);
+    let check = |cx: &mut VisualTestContext, stage: &str, frame: usize| {
+        cx.run_until_parked();
+        for next in [false, true] {
+            if next {
+                cx.executor().advance_clock(std::time::Duration::from_millis(16));
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+            }
+            let y = position(cx);
+            assert!((y - before).abs() <= px(1.), "{session} {reading:?}, {stage} {frame}: {before:?} to {y:?}");
+        }
+    };
+    if reading == Reading::Paragraph {
+        workspace.update_in(cx, |workspace, window, cx| workspace.preview_file("/project/README.md", window, cx));
+    } else if reading == Reading::Middle {
+        workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::New, cx));
+    } else {
+        click(cx, "changed-prp_job");
+        assert!(shown(cx, "job-text"));
+    }
+    check(cx, "open", 0);
+    assert!(list.list_state().viewport_bounds().size.width < viewport.size.width);
+    workspace.update(cx, |workspace, cx| workspace.start_resize(px(600.), cx));
+    for (frame, i) in (1..=20).chain((0..20).rev()).enumerate() {
+        workspace.update(cx, |workspace, cx| workspace.resize_to(px(600. + i as f32 * 8.), px(1080.), cx));
+        if frame == 12 {
+            messages.push(said_with("later", 40_000., json!([words(&long)])));
+            take(&view, conversation(session, &messages, true), cx);
+        }
+        check(cx, "drag", frame);
+    }
+    workspace.update(cx, |workspace, cx| workspace.end_resize(cx));
+    for (frame, i) in (1..=20).chain((0..20).rev()).enumerate() {
+        cx.simulate_resize(size(px(1080. + i as f32 * 12.), px(900.)));
+        check(cx, "resize", frame);
+    }
+    for frame in 0..3 {
+        workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+        check(cx, "toggle", frame);
+    }
+}
+
+#[gpui::test]
+fn every_frame_opening_a_job_in_bot_history(cx: &mut TestAppContext) {
+    watch_width(BOT, Reading::Job, cx);
+}
+
+#[gpui::test]
+fn every_frame_opening_a_job_in_session_history(cx: &mut TestAppContext) {
+    watch_width(SESSION, Reading::Job, cx);
+}
+
+#[gpui::test]
+fn every_frame_opening_a_job_at_the_end_of_a_bot_chat(cx: &mut TestAppContext) {
+    watch_width(BOT, Reading::End, cx);
+}
+
+#[gpui::test]
+fn every_frame_opening_a_job_at_the_end_of_a_session(cx: &mut TestAppContext) {
+    watch_width(SESSION, Reading::End, cx);
+}
+
+#[gpui::test]
+fn every_frame_opening_a_tab_in_bot_history(cx: &mut TestAppContext) {
+    watch_width(BOT, Reading::Middle, cx);
+}
+
+#[gpui::test]
+fn every_frame_opening_a_tab_in_session_history(cx: &mut TestAppContext) {
+    watch_width(SESSION, Reading::Middle, cx);
+}
+
+#[gpui::test]
+fn every_frame_reading_a_paragraph_in_a_bot_chat(cx: &mut TestAppContext) {
+    watch_width(BOT, Reading::Paragraph, cx);
+}
+
+#[gpui::test]
+fn every_frame_reading_a_paragraph_in_a_session(cx: &mut TestAppContext) {
+    watch_width(SESSION, Reading::Paragraph, cx);
+}

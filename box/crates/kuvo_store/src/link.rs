@@ -1,10 +1,22 @@
 //! The link record, shared by the setup owner and the readers of released links.
-use crate::{files, locks::OwnedLock};
+use crate::locks::OwnedLock;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use std::{io, path::Path, time::Duration};
 
+mod database;
+mod replica;
+#[cfg(test)]
+mod tests;
+pub use database::{Database, FILE, RECEIPT, prepare, repair};
+
+pub const NAME: &str = "link.json";
 pub const PATH: &str = "run/link.json";
+/// A move or discovery must still recognise this home if a saved setup
+/// needs repair and the pre-start file is gone.
+pub const HOME_MARKERS: &[&str] = &[
+    "setup-card.json", NAME, "setup.db", "setup.head", "serve.json", "keeper.json",
+];
 
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -102,11 +114,15 @@ impl<S, D> std::ops::DerefMut for Link<S, D> {
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct NoDetails {}
 
-pub use crate::files::read_json as read;
+/// Read the saved setup, including the fields of a released link.
+/// A missing record is distinct from one that could not be read.
+pub fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    database::read(path)?.map(|record| serde_json::from_value(Value::Object(record)).map_err(io::Error::from)).transpose()
+}
 
 /// Publish under the link lock, or before a staged home is made live.
 pub fn write(path: &Path, record: &impl Serialize) -> io::Result<()> {
-    files::write_atomic(path, &serde_json::to_vec(record)?)
+    database::write(path, &serde_json::from_value(serde_json::to_value(record)?)?)
 }
 
 /// The existing lock used by the released writers and setup transactions.

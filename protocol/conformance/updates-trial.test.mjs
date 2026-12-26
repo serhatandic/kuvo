@@ -325,7 +325,9 @@ test("an SSH change still reading its input when the trial starts cannot write",
   assert.ok(!fs.existsSync(path.join(home, "box/keys/KUVO_KEY_EXAMPLE")));
 });
 
-for (const matches of [true, false]) test(matches
+for (const matches of [true, false, "committed"]) test(matches === "committed"
+  ? "Helper inspection follows the committed key before its selection file is repaired"
+  : matches
   ? "a delayed Helper can confirm locally without changing its identity"
   : "an unrelated Helper identity cannot pass the local probe", { timeout: 30000 }, async t => {
   const { computer, relay } = await bench(t);
@@ -333,6 +335,18 @@ for (const matches of [true, false]) test(matches
   const { home, env } = here;
   seedPeerSetup(home, relay.url);
   const { old, next } = twoReleases(boxBinary(), home, env, relay, null);
+  const file = path.join(home, "run/link.json");
+  let committed, stale;
+  if (matches === "committed") {
+    const run = here.start();
+    const opened = await here.connect(await run.ready())("GET", "kuvo/setup");
+    assert.equal(opened.status, 200, opened.text);
+    await run.stop();
+    committed = readJSON(file);
+    assert.ok(committed.keyNow && committed.formatVersion === 2);
+    stale = JSON.stringify({ ...committed, keyNow: Buffer.alloc(32, 8).toString("base64url") });
+    write(file, stale);
+  }
   const password = "helper-fixture";
   const requests = [];
   let release;
@@ -350,7 +364,8 @@ for (const matches of [true, false]) test(matches
     if (req.url === "/keys/names") return send({ names: [] });
     const bytesOf = n => Buffer.alloc(32, n).toString("base64url");
     await hold;
-    const n = matches ? 1 : 7;
+    const selected = !committed || (input.keyNow ?? readJSON(file).keyNow) === committed.keyNow;
+    const n = matches && selected ? 1 : 7;
     send({ key: bytesOf(n), sign: bytesOf(n), secret: bytesOf(n + 50) });
   });
   host.listen(0, "127.0.0.1");
@@ -368,6 +383,7 @@ for (const matches of [true, false]) test(matches
   if (matches) {
     await health(here, trial);
     assert.deepEqual(requests, ["/link/inspect"]);
+    if (committed) assert.equal(fs.readFileSync(file, "utf8"), stale);
     fs.unlinkSync(path.join(home, "run/previous"));
     assert.equal((await request(record, "GET", "kuvo/info", undefined, headers)).status, 200);
     // Other services can now use the Helper. Reuse the identity it inspected.

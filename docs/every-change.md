@@ -8,6 +8,34 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - After a restart, several messages sent during one answer stay beside the right words. Kuvo counts finished steps and Claude Code charges once, even if the turn was interrupted.
+- Opening, closing or resizing a side panel keeps your place in the chat, even halfway through a long paragraph.
+- A long bot job scrolls beside the chat without its paragraphs overlapping.
+- In Settings › Sessions, “Archive sessions nobody used” shows just the title and your choice.
+- Messages stay still as agents start and finish steps. When the working line goes away, its space closes smoothly in sessions, bot chats and group chats.
+- Kuvo offers older saved logins on the same host and asks before using one on a different port. A login saved for that port takes priority.
+- Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.
+- Kuvo keeps updating when it can’t read or save the last update check.
+- Kuvo can open and update while macOS asks about moving saved sign-ins.
+- When a Work Queue or Vault list is too large, Kuvo tells you once and waits for a change before asking that computer again. The Vault can still get the list from another computer.
+- Project copies explain the size limit and how to fit. Bring Back uses the available disk space if your work has grown past that limit.
+- Bringing over saved sign-ins from Kuvo 0.7 continues past conflicting passwords and leaves the originals in Keychain.
+- Grok Build can still use an earlier copy of the same SDK while its update is unavailable.
+- After turning betas off, Kuvo says you’re up to date while your beta is ahead of the stable release.
+- Quitting Kuvo clears a value you just copied from the Vault if it’s still on the clipboard.
+- If macOS can’t verify an installed Kuvo, the terminal installer explains how to replace it and keep your work.
+- Removing a computer clears its cached lists and conversation pages from the other computers.
+- The Vault pauses comparisons for a minute after repeated mismatches.
+- Kuvo reports a failed check if the update list goes missing or falls behind a known release on that channel, including the installed version on the first check.
+- Kuvo limits the memory used while a Work Queue or Vault list arrives in pages.
+- Grok Build refreshes an earlier install once on next use and then uses the package versions shipped with Kuvo.
+- Each computer can follow up to 64 conversation streams from another computer, leaving room for the rest of your setup.
+- The 4 GiB limit for a project copy now applies to the unpacked files as well as the download.
+- Kuvo stops reading an unusually large sign-in reply from a connected service.
+- Kuvo asks clipboard histories to skip values copied from the Vault where supported. It clears its copy after a minute if you haven’t copied anything else.
+- Windows Setup and Kuvo’s launcher use the system’s libraries and include the runtime they need.
+- The terminal installer on a Mac checks Kuvo’s signature before it opens a copy you already have.
+- Changing a shared setting, a label or a Vault item writes less to disk on each computer in your setup.
+
 - A restart between attempts, or just as an answer finishes, keeps the conversation’s token and cost totals.
 - Restarting twice while restoring a conversation keeps each part of an answer on its own side of your message and counts the step once.
 - If Kuvo stops while restoring an answer, the conversation’s totals still include the tokens and cost of every saved step.
@@ -27,6 +55,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A computer that was off or restarted gets only what changed meanwhile. Before, it could be sent every archived conversation again, more than once.
 - After an interrupted move, an empty folder left on the receiving computer no longer blocks another attempt.
 - Moving a conversation with many subagents takes fewer disk writes on the receiving computer.
+- Moving a conversation waits on fewer disk writes while keeping the original safe through the handoff.
 - Restarting Kuvo skips disk writes for unchanged bot files and an up-to-date conversation list.
 
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.
@@ -2442,3 +2471,5 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
 - An item number like #234 in a group chat is a link again, as in any conversation: hover for the item, click to open it.
 - Something too large to send to another of your computers, like files over 12 MB together saved with a Work Queue item there, says so at once. Before, it could go on saying it was saving.
+- A bot being moved to another computer stays in its place in the sidebar, among your pins and in its open conversation the whole time, on every computer, and its row says where it’s going. Before, it was gone from the lists until the move was over. Bots are now in the order you made them, Chief first, whichever computer each is on.
+- After a bot moved to another computer, what it’s told about its memory there comes with the memory itself. Before, it could read as if its memory were empty. Its watches run in its own folder there at once.

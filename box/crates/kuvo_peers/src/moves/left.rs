@@ -66,32 +66,28 @@ fn save(run: &Path, rows: Vec<Backup>) -> io::Result<()> {
     files::write_atomic_through(&path, &serde_json::to_vec(&rows)?, run)
 }
 
-/// The intended trash entry is bound before the rename. A restart can find
-/// it even when the source directory was already renamed to trash.
-pub(super) fn keep(run: &Path, record: &mut Journal, backup: &Path, at: Millis) -> io::Result<()> {
+/// Record the complete backup and its intended trash entry together before
+/// retiring any session. Older unfinished moves may only have the first fact.
+pub(super) fn mark_kept(run: &Path, record: &mut Journal, backup: &Path, at: Millis) -> io::Result<()> {
+    if record.extra.get("trash").and_then(Value::as_str).is_none() {
+        let target = run.parent().expect("resident has a home").join("trash")
+            .join(format!("{at}-{}", std::process::id()))
+            .join(backup.file_name().ok_or_else(|| io::Error::other("The backup has no name"))?);
+        let name = target.to_str().ok_or_else(|| io::Error::other("The trash path is not UTF-8"))?;
+        record.extra.insert("trash".into(), name.into());
+    } else if record.extra.get("kept") == Some(&Value::Bool(true)) {
+        return Ok(());
+    }
+    record.extra.insert("kept".into(), true.into());
+    record.save(run)
+}
+
+/// A restart finds the same entry even after the backup was renamed.
+pub(super) fn keep(run: &Path, record: &Journal, backup: &Path, at: Millis) -> io::Result<()> {
     let home = run.parent().expect("resident has a home");
     let trash_root = home.join("trash");
-    let target = match record.extra.get("trash").and_then(Value::as_str) {
-        Some(target) => PathBuf::from(target),
-        None => {
-            let target = trash_root
-                .join(format!("{at}-{}", std::process::id()))
-                .join(
-                    backup
-                        .file_name()
-                        .ok_or_else(|| io::Error::other("The backup has no name"))?,
-                );
-            record.extra.insert(
-                "trash".into(),
-                target
-                    .to_str()
-                    .ok_or_else(|| io::Error::other("The trash path is not UTF-8"))?
-                    .into(),
-            );
-            record.save(run)?;
-            target
-        }
-    };
+    let target = record.extra.get("trash").and_then(Value::as_str).map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("The move has no trash path"))?;
     if !in_trash(&trash_root, &target) {
         return Err(io::Error::other(
             "The move backup is outside its trash folder",

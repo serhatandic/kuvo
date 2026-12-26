@@ -174,6 +174,11 @@ fn move_lock(disk: &Disk, include_self: bool) -> Option<bool> {
     if !include_self && pid == std::process::id() {
         return Some(false);
     }
+    // The resident also holds this lock during Keychain prompts. Its progress
+    // names the live lock owner. Opening or updating Kuvo needn't wait for it.
+    if sign_ins_progress(disk).is_some() {
+        return Some(false);
+    }
     #[cfg(target_os = "macos")]
     // COMPAT(2027-03-11): Recognize the old move worker and its role. Goes when no supported upgrade or recovery starts from those installations.
     let role = legacy_role(pid);
@@ -246,3 +251,20 @@ fn legacy_role(pid: u32) -> Option<LegacyRole> {
 }
 
 use kuvo_store::now_ms_u64 as now_ms;
+
+#[test]
+fn a_resident_prompt_for_saved_logins_is_not_an_install_in_progress() {
+    let home = tempfile::tempdir().unwrap();
+    let disk = Disk(home.path().to_owned());
+    let owner = kuvo_os::process::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
+    let folder = home.path().join("updates/rehome/lock");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("pid"), owner.pid.to_string()).unwrap();
+    std::fs::write(folder.join(format!("owner-{}-test", owner.pid)), serde_json::to_vec(&owner).unwrap()).unwrap();
+    assert!(active_move_lock(&disk, true));
+    let progress = home.path().join("updates/rehome/sign-ins.progress.json");
+    std::fs::write(&progress, json!({"owner":owner,"progress":{"state":"asking"}}).to_string()).unwrap();
+    assert!(!active_move_lock(&disk, true));
+    std::fs::remove_file(progress).unwrap();
+    assert!(active_move_lock(&disk, true));
+}

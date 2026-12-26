@@ -843,9 +843,8 @@ impl Fetcher {
         self.check_newest(url, key, None).await
     }
 
-    /// A feed's newest release. One the releases' second address alone has counts only if it's no
-    /// older than `known`, the newest this computer has heard of: an old file left there says
-    /// nothing about updates, least of all that there are none.
+    /// Both addresses must reach the newest signed release seen on this channel.
+    /// The updater decides whether an empty channel has previously had a signed release.
     pub(crate) async fn check_newest(
         &self,
         url: &str,
@@ -856,13 +855,17 @@ impl Fetcher {
             let envelope = std::str::from_utf8(bytes).map_err(io::Error::other)?;
             Candidate::verify_signed(envelope.into(), key)
         };
-        let right = |bytes: &[u8]| {
-            signed(bytes).is_ok_and(|there| {
-                version_order(there.version()) >= known.and_then(version_order)
-            })
-        };
-        match self.bytes(url, staging::MAX_ENVELOPE, RECORD, right).await {
-            Ok(bytes) => signed(&bytes).map(|candidate| Some(FeedRelease(candidate))),
+        // Once either address answers with a signed feed, judge its version here.
+        // Otherwise an older signed answer could be mistaken for an empty channel.
+        match self.bytes(url, staging::MAX_ENVELOPE, RECORD, |bytes| signed(bytes).is_ok()).await {
+            Ok(bytes) => {
+                let release = signed(&bytes)?;
+                if version_order(release.version()) < known.and_then(version_order) {
+                    return Err(io::Error::new(io::ErrorKind::InvalidData,
+                        "The update list is older than a release this computer already knows about."));
+                }
+                Ok(Some(FeedRelease(release)))
+            }
             Err(error) if response_status(&error) == Some(reqwest::StatusCode::NOT_FOUND) => Ok(None),
             Err(error) => Err(error),
         }
