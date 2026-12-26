@@ -823,7 +823,8 @@ for (const scenario of ["names", "named block in review", "widget closing tag in
         const file = path.join(claude.home, "renamed");
         fs.writeFileSync(file, Buffer.from(picture.split(",")[1], "base64"));
         const { pathToFileURL } = await import("node:url");
-        const db = new DatabaseSync(path.join(claude.home, "agents/sessions", id, "messages-v1.sqlite"));
+        // (The box may be writing there too.)
+        const db = new DatabaseSync(path.join(claude.home, "agents/sessions", id, "messages-v1.sqlite"), { timeout: 10_000 });
         try {
           const row = JSON.parse(db.prepare("SELECT body FROM message WHERE id=?").get(original.id).body);
           row.files[0] = { mime: "image/png", name: "screen.png", source: { type: "uri", uri: pathToFileURL(file).href } };

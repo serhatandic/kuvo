@@ -43,7 +43,7 @@ fn is_status(envelope: &Envelope) -> bool {
     envelope.0.iter().all(|(field, value)| match field.as_str() {
         "at" | "activity" | "agentsAt" | "agents" | "agentsDelta" | "models" | "modelsAre" | "limits" | "usageAt"
         | "atComputer" | "sessionFollows" | "sessionFollow" | "setupListsAt" | "setupListsCheck" | "setupListsHas"
-        | "archiveAt" | "noticeAt" | "noticeMarksAt" => true,
+        | "archiveAt" | "noticeAt" | "noticeMarksAt" | "still" => true,
         "docs" => only(value, "same"),
         // The minute's check (copyAt on older computers) can also travel
         // with a change or its receipt. Only the check on its own is idle.

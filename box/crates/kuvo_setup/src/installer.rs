@@ -88,7 +88,7 @@ pub async fn apply_cancellation(home: &Home, receipt: &str) -> Result<String, Er
 
     let files = crate::storage::Files::new(home.root().to_owned());
     let service = files
-        .read::<LocalService>("run/serve.json")
+        .read_process::<LocalService>("run/serve.json")
         .ok()
         .flatten()
         .filter(|service| service.port != 0 && !service.password.is_empty())

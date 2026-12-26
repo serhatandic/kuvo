@@ -126,7 +126,34 @@ struct ToldAnnouncement {
     /// As it went, without its `at`, and whether it said what's here.
     bytes: Vec<u8>,
     ready: bool,
+    /// The release it named.
+    release: Release,
     sessions: Arc<BTreeSet<String>>,
+}
+
+impl ToldAnnouncement {
+    /// What was told before a restart, to who was told it.
+    fn kept(word: &word::Word) -> BTreeMap<ComputerKey, Self> {
+        let Ok(state) = serde_json::from_slice::<Value>(&word.bytes) else { return BTreeMap::new() };
+        let (sessions, release) = (sessions_in(&state), release_in(&state));
+        word.to.iter().filter_map(|(key, at)| Some((kuvo_wire::keys::decode_exact(key)?, Self {
+            // (Nothing is so yet.)
+            digest: [0; 32], looked: 0,
+            at: *at, bytes: word.bytes.clone(), ready: true, sessions: sessions.clone(), release: release.clone(),
+        }))).collect()
+    }
+}
+
+fn sessions_in(state: &Value) -> Arc<BTreeSet<String>> {
+    Arc::new(state["list"].as_array().into_iter().flatten()
+        .filter_map(|agent| agent["session"].as_str().map(str::to_owned)).collect())
+}
+
+/// What an announcement says of the release running: each part it names.
+type Release = [Option<String>; 3];
+
+fn release_in(state: &Value) -> Release {
+    ["kuvo", "version", "installedSha256"].map(|part| state["computer"][part].as_str().map(str::to_owned))
 }
 
 pub(super) struct Publisher {
@@ -181,7 +208,8 @@ impl Publisher {
             let mut previous = Sent::default();
             let mut deltas = BTreeMap::<ComputerKey, delta::SendState>::new();
             let mut digests = HashMap::new();
-            let mut announcements = BTreeMap::new();
+            let mut word = word::Word::read(&run.join(word::FILE));
+            let mut announcements = ToldAnnouncement::kept(&word);
             let mut moves = crate::moves::Announcer::default();
             let mut latest = None::<View>;
             let mut next = None;
@@ -252,6 +280,7 @@ impl Publisher {
                                 refresh,
                                 &mut previous,
                                 &mut announcements,
+                                (&mut word, &run.join(word::FILE)),
                                 &mut deltas,
                                 &sent_agents,
                                 &mut digests,
@@ -408,6 +437,7 @@ async fn publish_round(
     refresh: RefreshBatch,
     previous: &mut Sent,
     announcements: &mut BTreeMap<ComputerKey, ToldAnnouncement>,
+    (word, word_file): (&mut word::Word, &Path),
     deltas: &mut BTreeMap<ComputerKey, delta::SendState>,
     sent_agents: &watch::Sender<AgentMail>,
     digests: &mut HashMap<String, String>,
@@ -422,6 +452,7 @@ async fn publish_round(
     let mut projected = OlderLists::new();
     previous.copies.retain(|(key, _), _| view.roster.member(key).is_some());
     previous.activity.retain(|key, _| view.roster.member(key).is_some());
+    previous.minutes.retain(|key| view.roster.member(key).is_some());
     previous.models.retain(|key, _| view.roster.member(key).is_some());
     let activity = activity::local(&view.local);
     let activity_digest: [u8; 32] =
@@ -553,6 +584,8 @@ async fn publish_round(
         .bridge
         .as_ref()
         .map(|bridge| (bridge, offer(&bridge.facts, false)));
+    // (The last whole text told now, with a directory.)
+    let mut told_now = None;
     for peer in &view.roster.members {
         let Some(host) = peer.host() else {
             continue;
@@ -599,9 +632,10 @@ async fn publish_round(
         let changed = needs("activity") || previous.activity.get(&peer.key).is_none_or(|(hash, _, checked)| {
             *hash != activity_digest || revisions && !checked
         });
-        // Goes along with what's at work, which changes with it, or this minute's mail.
+        // Goes along with what's at work, which changes with it, or this minute's mail, or else the
+        // change in the lists.
         let mut agents_change = None;
-        let joins = revisions && !forced && !away && (refresh.heartbeat || changed);
+        let joins = revisions && !forced && !away;
         if forced
             || before.is_none_or(|sent| {
                 &sent.digest != announcement_digest
@@ -625,16 +659,21 @@ async fn publish_round(
                 // (Above the one it has, too: it could be from before this computer's clock was set back.)
                 let known_at = refresh.full_directories.get(&peer.key).copied().max(before.map(|sent| sent.at));
                 let at = known_at.map_or(now, |known| now.max(known.saturating_add(1)));
-                let state = fit_announcement(state.clone());
-                let bytes = serde_json::to_vec(&state).expect("announcement serializes");
-                let sessions = Arc::new(
-                    state["list"].as_array().into_iter().flatten()
-                        .filter_map(|agent| agent["session"].as_str().map(str::to_owned))
-                        .collect(),
-                );
+                let mut state = state.clone();
+                // An update's announcement goes whole: calls held for a trial go by it.
+                let release: Release = std::array::from_fn(|part| release_in(&state)[part].clone()
+                    .or_else(|| before?.release[part].clone()));
                 let base = before.filter(|sent| {
-                    by_delta && ready && sent.ready && !refresh.full_directories.contains_key(&peer.key)
+                    by_delta && sent.ready && !refresh.full_directories.contains_key(&peer.key)
+                        && release.iter().zip(&sent.release).all(|(now, told)| told.is_none() || now == told)
                 });
+                // While this box starts, its directory is the one it told last, as that computer
+                // takes it.
+                let ready = ready || base.is_some_and(|sent| tell_as_before(&mut state, &sent.bytes));
+                let base = base.filter(|_| ready);
+                let state = fit_announcement(state);
+                let bytes = serde_json::to_vec(&state).expect("announcement serializes");
+                let sessions = sessions_in(&state);
                 let change = base.and_then(|sent| {
                     crate::copy_delta::between(&sent.bytes, &bytes)
                         .map(|delta| json!({"base": sent.at, "at": at, "delta": delta}))
@@ -670,8 +709,9 @@ async fn publish_round(
                 match sent {
                     Ok(()) => {
                         let at = if same { before.map_or(at, |sent| sent.at) } else { at };
+                        if ready { told_now = Some(bytes.clone()); }
                         announcements.insert(peer.key, ToldAnnouncement {
-                            digest: *announcement_digest, at, looked: now, bytes, ready, sessions,
+                            digest: *announcement_digest, at, looked: now, bytes, ready, sessions, release,
                         });
                     }
                     // A local envelope failure is different from a disconnected
@@ -818,12 +858,44 @@ async fn publish_round(
             }
             if let Some((_, at, _)) = before.filter(|_| !changed) {
                 fields["activity"] = json!({"same":at});
-                let _ = relay.mail(host, envelope(fields)).await;
+                let mut mail = envelope(fields);
+                if forced {
+                    previous.minutes.forget(&peer.key); // (It may have started again.)
+                } else if refresh.heartbeat && known.supports(relay::still::FEATURE) {
+                    previous.minutes.shorten(peer.key, &mut mail);
+                }
+                if relay.mail(host, mail).await.is_err() { previous.minutes.forget(&peer.key); }
             } else {
                 send_activity(relay, &host, &activity, activity_digest, revisions, now, fields, previous).await;
             }
+        } else if agents_change.is_some() || lists_change.is_some() {
+            let mut fields = json!({"at": now});
+            for (field, change) in [("agentsDelta", agents_change), ("setupListsDelta", lists_change)] {
+                if let Some(change) = change { fields[field] = change; }
+            }
+            let _ = relay.mail(host, envelope(fields)).await;
         }
     }
+    if let Some(bytes) = told_now {
+        let to = announcements.iter()
+            .filter(|(key, told)| told.bytes == bytes && view.roster.member(key).is_some())
+            .map(|(key, told)| (encode(key), told.at)).collect();
+        if let Err(error) = word.say(word_file, bytes, to) {
+            eprintln!("Keeping what the other computers were told of the agents here: {error}");
+        }
+    }
+}
+
+/// The directory `told` had, in `state`, which has none.
+fn tell_as_before(state: &mut Value, told: &[u8]) -> bool {
+    let Ok(mut told) = serde_json::from_slice::<Value>(told) else { return false };
+    if !told["list"].is_array() || !told["owns"].is_string() {
+        return false;
+    }
+    for part in ["list", "owns"] {
+        state[part] = told[part].take();
+    }
+    true
 }
 
 /// The release facts must not disappear because the other fields in the
@@ -922,6 +994,7 @@ struct Sent {
     copies: BTreeMap<(ComputerKey, &'static str), (Arc<[u8]>, Millis)>,
     /// The fingerprint of the models each was last told, and when.
     models: BTreeMap<ComputerKey, (String, Millis)>,
+    minutes: relay::still::Said,
 }
 
 async fn send_activity(

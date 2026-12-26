@@ -204,6 +204,8 @@ fn quarantine(path: &Path) -> std::io::Result<()> {
 pub struct Writer {
     db: Connection,
     path: std::path::PathBuf,
+    // Set only after the whole list and an empty overlay were both committed.
+    legacy: Option<crate::files::FileStamp>,
 }
 
 #[test]
@@ -223,11 +225,18 @@ fn a_cut_display_index_leaves_the_rollback_list_readable() {
         assert_eq!(read_authoritative(run, Some).unwrap().as_ref(), Some(&base));
         let mut writer = Writer::open(run).unwrap();
         writer.reset(run, &base, &base).unwrap();
+        assert!(writer.legacy_is_current(run));
         writer.update(&base, [("ses_a".into(), Some(r#"{"title":"after"}"#.into()))], false).unwrap();
+        assert!(!writer.legacy_is_current(run));
         assert_eq!(read_authoritative(run, Some).unwrap().unwrap()["sessions"]["ses_a"]["title"], "after");
         let sync: i64 = writer.db.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
         assert_eq!(sync, 1, "only a display row changed");
+        writer.reset(run, &base, &base).unwrap();
+        assert!(writer.legacy_is_current(run));
+        let sync: i64 = writer.db.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+        assert_eq!(sync, 2, "a new rollback baseline after a display save");
         writer.update(&base, [("ses_a".into(), None)], true).unwrap();
+        assert!(!writer.legacy_is_current(run));
         let sync: i64 = writer.db.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
         assert_eq!(sync, 2, "changed a retained stop");
     }
@@ -246,7 +255,13 @@ impl Writer {
             }
             other => other?,
         };
-        Ok(Self { db, path })
+        Ok(Self { db, path, legacy: None })
+    }
+
+    pub fn legacy_is_current(&self, run: &Path) -> bool {
+        self.legacy.as_ref().is_some_and(|saved| {
+            crate::files::file_stamp(&run.join(LEGACY)).ok().flatten().as_ref() == Some(saved)
+        })
     }
 
     /// The caller falls back to a whole seed when a transaction fails. A
@@ -270,7 +285,9 @@ impl Writer {
         snapshot: &impl serde::Serialize,
         facts: &Value,
     ) -> Result<(), Error> {
-        crate::files::write_atomic(&run.join(LEGACY), &serde_json::to_vec(snapshot)?)?;
+        self.legacy = None;
+        let path = run.join(LEGACY);
+        crate::files::write_atomic(&path, &serde_json::to_vec(snapshot)?)?;
         self.db.pragma_update(None, "synchronous", "FULL")?;
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM rows", [])?;
@@ -279,6 +296,7 @@ impl Writer {
             params![identity(facts), facts.to_string()],
         )?;
         tx.commit()?;
+        self.legacy = crate::files::file_stamp(&path).ok().flatten();
         Ok(())
     }
 
@@ -290,6 +308,7 @@ impl Writer {
         rows: impl IntoIterator<Item = (String, Option<String>)>,
         stops_changed: bool,
     ) -> Result<(), Error> {
+        self.legacy = None;
         // A display row can be discovered again. Losing even the removal of an error
         // stop would change what runs on restart, so seal either change with its rows.
         self.db.pragma_update(None, "synchronous", if stops_changed { "FULL" } else { "NORMAL" })?;

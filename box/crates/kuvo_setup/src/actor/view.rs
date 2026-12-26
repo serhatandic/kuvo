@@ -165,6 +165,7 @@ pub(super) fn make_view(
             .map(|value| model_stars::list(Some(value))),
         local_wipe: crate::wipe::ready_for_shutdown(files.root(), link),
         pending_wipes: removal::pending_wipes(link),
+        removals_left: removal::any_left(link),
         manage: manage_facts::manage_facts(files, link, own, kind),
         personalities: match preferences::library(files, link) {
             Ok(library) => Ok(library.document()),

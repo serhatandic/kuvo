@@ -67,8 +67,8 @@ fn a_later_computers_archive_is_never_asked_for_whole_again() {
         assert!(same.reply.is_none(), "asked for it whole");
     }
     // This computer's next Kuvo has what this one left out, from its own copy.
-    let kept = kept::read::<Value>(&copy_path(run.path(), &KEY, ARCHIVE_FILE)).unwrap();
-    assert_eq!(kept["groups"], after["groups"]);
+    let kept = start(run.path()).view.archive_copies[&KEY].bytes().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&kept).unwrap()["groups"], after["groups"]);
 }
 
 #[test]

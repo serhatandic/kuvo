@@ -568,18 +568,22 @@ impl Service {
             Connection::open(&path)?
                 .execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL;")?;
         }
-        let db = kuvo_store::sqlite::open_wal(
+        let mut db = kuvo_store::sqlite::open_wal(
             &path,
             kuvo_store::sqlite::INSIGHTS_BUSY,
             "Insights database",
             &STEPS,
         )?;
-        native_index::schema(&db)?;
-        super::history::schema(&db)?;
-        super::repricing::schema(&db, &[super::repricing::EVENTS])?;
-        lineage::schema(&db)?;
-        rollup::schema(&db)?;
-        projects::schema(&db)?;
+        // Keep the additive tables, indexes and triggers together. A failed
+        // open must leave the last complete schema for the next attempt.
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        native_index::schema(&tx)?;
+        super::history::schema(&tx)?;
+        super::repricing::schema(&tx, &[super::repricing::EVENTS])?;
+        lineage::schema(&tx)?;
+        rollup::schema(&tx)?;
+        projects::schema(&tx)?;
+        tx.commit()?;
         Ok(db)
     }
     /// `db` again if the index it's on has moved since it was opened (`keep`, #5574). Called with

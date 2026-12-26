@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod door;
+pub(crate) mod still;
 pub mod renewal;
 mod traffic;
 
@@ -597,6 +598,7 @@ impl Relay {
                 pending_events: VecDeque::new(),
                 sessions: Sessions::default(),
                 work_queue_parts: WorkQueueParts::default(),
+                minutes: still::Minutes::default(),
                 quiet: Fences::default(),
                 stay: staying,
                 open,
@@ -723,6 +725,7 @@ struct Owner {
     pending_events: VecDeque<Event>,
     sessions: Sessions,
     work_queue_parts: WorkQueueParts,
+    minutes: still::Minutes,
     quiet: Fences,
     peer_mail: PeerMailSlot,
     takes_bytes: TakesBytes,
@@ -760,6 +763,7 @@ impl Owner {
             self.config = config;
             self.mail_keys = MailKeys::new(&self.config);
             self.work_queue_parts = WorkQueueParts::default();
+            self.minutes = still::Minutes::default();
             self.quiet = Fences::default();
             self.pending_events.clear();
             let ended: Vec<_> = self.sessions.reset().collect();
@@ -1082,6 +1086,12 @@ impl Owner {
                 return Ok(());
             }
         }
+        if let Some(ask) = self.minutes.receive(key, &mut envelope)
+            && let Ok(payload) = self.seal(&ask, &key)
+        {
+            write(socket, relay_send(&from, &payload)).await?;
+            self.traffic.record("out", traffic::kind(&ask), payload.len());
+        }
         if !self.work_queue_parts.receive(key, &mut envelope) {
             return Ok(());
         }
@@ -1265,6 +1275,7 @@ impl Owner {
                 self.mail_keys.refresh(&self.config);
                 self.work_queue_parts
                     .retain(|key| self.config.peers.iter().any(|peer| &peer.key == key));
+                self.minutes.retain(|key| self.config.peers.iter().any(|peer| &peer.key == key));
                 self.config.grants = grants;
                 for id in self.sessions.revoke(&self.config.grants) {
                     let output = self.sessions.close(id);

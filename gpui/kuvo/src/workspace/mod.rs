@@ -490,6 +490,8 @@ pub struct Workspace {
     computers_reachability: Reachability,
     /// When the kept list was last known to be what the box says.
     computers_checked: Option<f64>,
+    /// Whether one of them is still to erase itself.
+    erasing: bool,
     /// How this computer's own Kuvo stands, where this app can start it.
     this_kuvo: Option<Entity<ThisKuvo>>,
     _this_kuvo: Vec<Subscription>,
@@ -839,6 +841,7 @@ impl Workspace {
             computers: Reading::NotYet,
             computers_reachability: Reachability::Unanswered,
             computers_checked: None,
+            erasing: false,
             this_kuvo: None,
             _this_kuvo: Vec::new(),
             _computers_again: None,

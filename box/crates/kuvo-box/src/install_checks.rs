@@ -29,8 +29,7 @@ pub fn regular(path: &Path, directory: bool) -> io::Result<()> {
 
 #[cfg(unix)]
 pub async fn resident_answers(home: &Home) -> io::Result<bool> {
-    Ok(if let Some(bytes) = files::read(&home.run().join("serve.json"))?
-        && let Ok(record) = serde_json::from_slice::<kuvo_server::ServeRecord>(&bytes)
+    Ok(if let Some(record) = files::read_process::<kuvo_server::ServeRecord>(&home.run().join("serve.json"))?
     {
         kuvo_keeper::resident_info(home.root(), record.pid).await?.is_some()
     } else {
@@ -82,10 +81,9 @@ pub fn running() -> io::Error {
 pub fn process_pid(home: &Home, file: &str) -> io::Result<Option<u32>> {
     let path = home.run().join(file);
     regular(&path, false)?;
-    let Some(bytes) = files::read(&path)? else {
+    let Some(value) = files::read_process::<Value>(&path)? else {
         return Ok(None);
     };
-    let value: Value = serde_json::from_slice(&bytes)?;
     Ok(value
         .as_u64()
         .or_else(|| value["pid"].as_u64())
@@ -110,4 +108,27 @@ pub fn check_processes_stopped(home: &Home) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn a_torn_discovery_record_names_no_process() {
+    let root = tempfile::tempdir().unwrap();
+    let home = Home::new(root.path().into()).unwrap();
+    fs::create_dir(home.run()).unwrap();
+    for name in ["serve.json", "link.pid"] {
+        let path = home.run().join(name);
+        for broken in ["", "{", "12x"] {
+            fs::write(&path, broken).unwrap();
+            assert_eq!(process_pid(&home, name).unwrap(), None);
+            check_stopped(&home).unwrap();
+        }
+        fs::write(&path, if name == "serve.json" { r#"{"pid":123}"# } else { "123" }).unwrap();
+        assert_eq!(process_pid(&home, name).unwrap(), Some(123));
+        fs::remove_file(path).unwrap();
+    }
+    fs::create_dir(home.run().join("serve.json")).unwrap();
+    assert!(files::read_process::<Value>(&home.run().join("serve.json")).is_err());
+    fs::remove_dir(home.run().join("serve.json")).unwrap();
+    fs::write(home.run().join("bridge.json"), "").unwrap();
+    assert!(check_stopped(&home).is_err());
 }

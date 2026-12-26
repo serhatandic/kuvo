@@ -427,10 +427,23 @@ fn named(name: &str, prefix: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
 }
 
+#[test]
+fn empty_resident_records_do_not_block_uninstall() {
+    let root = tempfile::tempdir().unwrap();
+    let files = Files::new(root.path().into());
+    fs::create_dir(files.path("run")).unwrap();
+    for name in ["run/serve.json", "run/link.pid"] {
+        fs::write(files.path(name), "").unwrap();
+    }
+    assert!(live_processes(&files).unwrap().is_empty());
+    fs::write(files.path("run/engine.json"), "").unwrap();
+    assert!(live_processes(&files).is_err());
+}
+
 pub(crate) fn live_processes(files: &Files) -> Result<Vec<&'static str>, Error> {
     let mut running = Vec::new();
     for (file, role) in PROCESSES {
-        let Some(record) = files.read::<Value>(file)? else {
+        let Some(record) = files.read_process::<Value>(file)? else {
             continue;
         };
         let Some(pid) = record

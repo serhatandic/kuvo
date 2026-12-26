@@ -62,6 +62,52 @@ async fn send_now_cuts_the_step_and_goes_next_whatever_its_agent_takes_meanwhile
     }
 }
 
+// An existing thread gets only what it hasn't seen. Stop while the adapter is still
+// starting leaves the first message to be heard as context, once, with the next.
+#[tokio::test]
+async fn send_now_during_startup_keeps_the_unsent_message() {
+    stopped_during_startup(false).await;
+}
+
+#[tokio::test]
+async fn stop_during_startup_keeps_the_unsent_message() {
+    stopped_during_startup(true).await;
+}
+
+async fn stopped_during_startup(stop_first: bool) {
+    let mut case = Case::new().await;
+    let id = case.create("ses_starting");
+    case.with(|script| script.continuity = true);
+    case.send(&id, "Already heard", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let starting = Arc::new(Notify::new());
+    case.with(|script| script.starting = Some(starting.clone()));
+    case.send(&id, "The first message", Delivery::Steer).await;
+    tokio::time::timeout(Duration::from_secs(5), starting.notified()).await.unwrap();
+    // Reading a model limit while startup is stuck must neither advance the
+    // delivery cursor nor require its own save. The interrupted outcome keeps it.
+    let header = case.store.read(&id).await.unwrap().unwrap().into_fields();
+    case.store.remember_listed_window(&id, &header, 8192);
+    assert!(case.store.read(&id).await.unwrap().unwrap().shared_fields().get("contextWindow").is_none());
+    if stop_first {
+        assert!(case.runs.interrupt(id.clone()).await.unwrap());
+        case.settled(&id, 2).await;
+    }
+    case.sent_now(&id, "The second message").await;
+    case.settled(&id, 3).await;
+    assert_eq!(case.ends(&id).await[1].0, "interrupted");
+    assert_eq!(case.store.read(&id).await.unwrap().unwrap().shared_fields()["contextWindow"], 8192);
+    case.send(&id, "Carry on", Delivery::Steer).await;
+    case.settled(&id, 4).await;
+    let prompts = case.runs();
+    assert_eq!(prompts.len(), 3, "{prompts:?}");
+    assert_eq!(prompts[0], "Already heard");
+    assert_eq!(prompts[1].matches("The first message").count(), 1, "{prompts:?}");
+    assert!(prompts[1].ends_with("User message:\nThe second message"), "{prompts:?}");
+    assert_eq!(prompts[2], "Carry on");
+    assert!(case.inbox(&id).await.is_empty());
+}
+
 // "now" is what another agent's message is by default: it cuts nothing.
 #[tokio::test]
 async fn another_agents_now_stops_nothing_unless_the_person_sends_it_now() {

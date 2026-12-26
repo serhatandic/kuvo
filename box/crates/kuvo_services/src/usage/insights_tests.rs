@@ -1,5 +1,27 @@
 use super::*;
 
+#[test]
+fn a_failed_schema_change_leaves_no_partial_usage_tables() {
+    let home = tempfile::tempdir().unwrap();
+    let service = Service::new(home.path().to_owned(), "Here".into(), String::new(), "here");
+    let path = index_path(home.path());
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let db = Connection::open(&path).unwrap();
+    // The last table can't be made while an index has its name.
+    db.execute_batch("CREATE TABLE existing(id INTEGER);
+                      CREATE INDEX insight_project ON existing(id);").unwrap();
+    assert!(service.open().is_err());
+    let exists = |name: &str| db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?1)",
+        [name], |row| row.get::<_, bool>(0),
+    ).unwrap();
+    assert!(!exists("native_root"));
+    db.execute_batch("DROP INDEX insight_project;").unwrap();
+    service.open().unwrap();
+    assert!(exists("native_root"));
+    assert!(exists("insight_project"));
+}
+
 #[cfg(test)]
 mod price_cache {
     use super::*;

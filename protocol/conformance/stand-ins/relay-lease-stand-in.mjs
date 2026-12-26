@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 
 // The bridge bench controls relay time and connectivity without touching a deployed relay.
-// Mirrors the relay's `/setup-lease` (kuvo-link-relay, `src/leases.ts`): claim, renew, read and transfer.
+// Mirrors the relay's `/setup-lease` (`relay/src/leases.ts`): claim, renew, read and transfer, for the
+// setup's computers alone, and what a main leaves for one it removed (`relay/src/removals.ts`).
 // `transferStartsNow`: a hand-over's new grant starts at once, where the relay starts it when the
 // old one ends (a bench that isn't about that minute skips it).
 export function relayLeaseStandIn({ transferStartsNow = false } = {}) {
@@ -13,8 +14,16 @@ export function relayLeaseStandIn({ transferStartsNow = false } = {}) {
   let graceUntil = now() + 120_000;
   const offline = new Set();
   const calls = [];
+  const removals = new Map();
+  let keepsRemovals = true, losesDone = false;
   return {
     calls,
+    /** What's left for removed computers, by setup and computer: `{ sign, operation, note, done, completed }`. */
+    removals,
+    /** From here on as a relay from before it kept any. */
+    keepNoRemovals() { keepsRemovals = false; },
+    /** What a removed computer says can't be saved from here on. */
+    loseDone() { losesDone = true; },
     get lease() { return leases.values().next().value; },
     leaseFor(setup) { return leases.get(setup); },
     seed(setup, roster, high) {
@@ -33,12 +42,44 @@ export function relayLeaseStandIn({ transferStartsNow = false } = {}) {
       if (request.url !== "/setup-lease") return response.writeHead(404).end();
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
-      const { data } = JSON.parse(Buffer.concat(chunks).toString());
-      const { setup, action, computer, sign, term, high, roster, alwaysOn, bootstrap, target } = JSON.parse(Buffer.from(data, "base64url"));
-      calls.push({ action, computer, term });
+      const body = Buffer.concat(chunks), { data, done } = JSON.parse(body.toString());
+      const answer = (status, value) => response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
+      if (done) {
+        const { setup, operation, source, removal } = JSON.parse(Buffer.from(done.d, "base64url")).body;
+        calls.push({ action: "done", computer: source, bytes: body.length });
+        if (losesDone) return answer(503, {});
+        const row = keepsRemovals && removals.get(setup)?.[source];
+        if (!row) return answer(keepsRemovals ? 404 : 400, {});
+        if (row.operation !== operation) return answer(404, {});
+        if (!row.completed) row.done = done;
+        if (removal === "completed") {
+          delete row.note;
+          row.completed = true;
+        }
+        return answer(200, { kept: true });
+      }
+      const { setup, action, computer, sign, term, high, roster, alwaysOn, bootstrap, target, targetSign, operation, note } = JSON.parse(Buffer.from(data, "base64url"));
+      calls.push({ action, computer, term, bytes: body.length });
       if (offline.has(computer)) return response.writeHead(503).end();
       const at = now();
       let lease = leases.get(setup);
+      const member = lease?.roster?.[computer] === sign, left = removals.get(setup) ?? {};
+      if (["remove", "removal"].includes(action)) {
+        if (!keepsRemovals) return answer(400, {});
+        if (!lease || action === "remove" && (!member || lease.holder !== computer)) return answer(403, {});
+        if (action === "remove") {
+          if (note && lease.roster[target]) return answer(404, {});
+          const { [target]: before, ...rest } = left;
+          if (note && before?.completed && before.operation === operation) return answer(200, { kept: true, done: true });
+          removals.set(setup, note ? { ...rest, [target]: { sign: targetSign, operation, note } } : rest);
+          return answer(200, note ? { kept: true } : { gone: true });
+        }
+        if (member) return lease.holder === computer
+          ? answer(200, { done: Object.fromEntries(Object.entries(left).filter(([, row]) => row.done).map(([key, row]) => [key, row.done])) }) : answer(403, {});
+        const row = left[computer];
+        return row?.sign === sign && row.note ? answer(200, { holder: lease.holder, sign: lease.sign, term: lease.term, removal: row.note }) : answer(403, {});
+      }
+      if (lease?.roster && !member) return answer(403, {});
       const takeoverAt = () => Math.max(graceUntil, (lease?.expires ?? 0) + (alwaysOn ? 0 : 60_000));
       if (!lease && action === "claim" && bootstrap ||
           lease && action === "claim" && term === lease.term && at >= takeoverAt()) {
@@ -55,7 +96,8 @@ export function relayLeaseStandIn({ transferStartsNow = false } = {}) {
       if (lease) leases.set(setup, lease);
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(lease
         ? { lease: { holder: lease.holder, sign: lease.sign, term: lease.term, expires: lease.expires, high: lease.high },
-          remaining: Math.max(0, lease.expires - at), startsIn: Math.max(0, lease.starts - at), takeoverIn: Math.max(0, takeoverAt() - at), relayHost: true }
+          remaining: Math.max(0, lease.expires - at), startsIn: Math.max(0, lease.starts - at), takeoverIn: Math.max(0, takeoverAt() - at), relayHost: true,
+          ...(lease.holder === computer && Object.values(left).some(row => row.done) ? { done: true } : {}) }
         : { lease: null }));
     },
   };
