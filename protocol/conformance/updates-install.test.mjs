@@ -2222,7 +2222,7 @@ esac
       const oldHolders = holderRecords(home).map(({ id, pid, child }) => ({ id, pid, child }));
       assert.ok(oldHolders.length, "the installed bridge holds an actual running turn");
       // A message that waits in a paused conversation, with a file.
-      const waits = { id: "msg_bridge_waits", text: "Waits through the update", files: [{ name: "note.txt", uri: "data:text/plain;base64,aGVsbG8=" }] };
+      const waits = { id: "msg_bridgeWaits", text: "Waits through the update", files: [{ name: "note.txt", uri: "data:text/plain;base64,aGVsbG8=" }] };
       const waiting = async record => (await request(record, "GET", `kuvo/sessions/${pausedSession}/queue`, undefined, headers)).json;
       const stop = await request(old, "POST", `kuvo/sessions/${pausedSession}/stop`, {}, headers);
       assert.equal(stop.status, 200, stop.text);
