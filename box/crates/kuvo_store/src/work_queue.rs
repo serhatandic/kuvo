@@ -2,10 +2,12 @@
 //! but its attachments. The running Kuvo is its only writer, through one connection (`Database`).
 //! Setup can read it without one (`read`).
 //!
-//! An item is one row with its exact JSON, its notes, history and links included: other computers
-//! compare a digest of those bytes.
+//! An item is read and saved whole, exactly as other computers have it: they compare a digest of it.
+//! Here each note, line of history and other entry of it is a row (`rows`).
 
-use crate::{attachment_changes, format::Fields, sqlite};
+mod rows;
+
+use crate::{attachment_changes, sqlite};
 pub use sqlite::Error;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
@@ -49,6 +51,12 @@ const STEPS: &[sqlite::Step] = &[|db| {
             PRIMARY KEY (kind, id)) WITHOUT ROWID;
          CREATE TABLE state (name TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;",
     )
+}, |db| {
+    db.execute_batch(rows::TABLES)?;
+    Tables(db).take_apart().map_err(|error| match error {
+        sqlite::Error::Sql(error) => error,
+        error => rusqlite::Error::ToSqlConversionFailure(Box::new(error)),
+    })
 }];
 
 /// What `change` keeps, by `kind`.
@@ -142,42 +150,11 @@ fn text(value: &Value) -> Result<String, sqlite::Error> {
 }
 
 impl Tables<'_> {
-    /// A place's items, by queue and then ID.
-    pub fn items(&self, place: &str) -> Result<Vec<Item>, sqlite::Error> {
-        let mut query = self.0.prepare_cached("SELECT owner, json FROM item WHERE place = ?1 ORDER BY owner, id")?;
-        let mut rows = query.query([place])?;
-        let mut items = Vec::new();
-        while let Some(row) = rows.next()? {
-            items.push(Item { owner: row.get(0)?, json: parsed(row.get_ref(1)?.as_str().map_err(|_| damaged("item"))?, "item")? });
-        }
-        Ok(items)
-    }
-
     /// The places with items beside `OWN` and `COPY`: rows for a main that hasn't taken them yet.
     pub fn other_places(&self) -> Result<Vec<String>, sqlite::Error> {
         let mut query = self.0.prepare_cached("SELECT DISTINCT place FROM item WHERE place NOT IN (?1, ?2)")?;
         let places = query.query_map([OWN, COPY], |row| row.get(0))?.collect::<Result<_, _>>()?;
         Ok(places)
-    }
-
-    pub fn put_item(&self, place: &str, owner: &str, item: &Fields) -> Result<(), sqlite::Error> {
-        let field = |name: &str| item.get(name).unwrap_or(&Value::Null);
-        let id = field("id").as_str().ok_or_else(|| damaged("item"))?;
-        let json = serde_json::to_string(item).map_err(io::Error::other)?;
-        attachment_changes::publishing_until_saved(json.as_bytes());
-        self.0.prepare_cached(
-            "INSERT INTO item (place, id, owner, number, status, removed, json) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT (place, id) DO UPDATE SET owner = excluded.owner, number = excluded.number,
-                status = excluded.status, removed = excluded.removed, json = excluded.json",
-        )?.execute(params![
-            place, id, owner, number(field("number")), field("status").as_str(), !field("removed").is_null(), json,
-        ])?;
-        Ok(())
-    }
-
-    pub fn remove_item(&self, place: &str, id: &str) -> Result<(), sqlite::Error> {
-        self.0.prepare_cached("DELETE FROM item WHERE place = ?1 AND id = ?2")?.execute([place, id])?;
-        Ok(())
     }
 
     /// The highest number an item of this computer's own has.
@@ -304,6 +281,12 @@ impl Tables<'_> {
         steps.iter().map(|json| parsed(json, "change")).collect::<Result<_, _>>().map(Some)
     }
 
+    /// Whether changes kept here lead from one place to another.
+    pub fn steps_lead(&self, from: &str, to: &str) -> Result<bool, sqlite::Error> {
+        Ok(self.0.prepare_cached("SELECT EXISTS (SELECT 1 FROM (SELECT n, mark FROM step ORDER BY n DESC LIMIT 1) AS last
+            WHERE last.mark = ?2 AND EXISTS (SELECT 1 FROM step WHERE mark = ?1 AND n < last.n))")?.query_row([from, to], |row| row.get(0))?)
+    }
+
     pub fn fence(&self, kind: Fence, id: &str) -> Result<Option<Value>, sqlite::Error> {
         self.0.prepare_cached("SELECT json FROM fence WHERE kind = ?1 AND id = ?2")?
             .query_row([kind.name(), id], |row| row.get::<_, String>(0)).optional()?
@@ -379,6 +362,7 @@ pub fn notify_numbers() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::format::Fields;
     use serde_json::json;
 
     fn item(id: &str, number: u64) -> Fields {
@@ -387,14 +371,14 @@ mod tests {
     }
 
     #[test]
-    fn an_item_comes_back_as_the_same_bytes() {
+    fn an_item_comes_back_as_it_was() {
         let home = tempfile::tempdir().unwrap();
         let database = Database::of(home.path());
         let saved = item("wqi_a", 7);
         database.write(|tables| tables.put_item(OWN, "usr_you", &saved)).unwrap();
         let kept = database.read(|tables| tables.items(OWN)).unwrap();
         assert_eq!(kept.len(), 1);
-        assert_eq!(serde_json::to_string(&kept[0].json).unwrap(), serde_json::to_string(&saved).unwrap());
+        assert_eq!(kept[0].json, Value::from(saved));
         assert_eq!(read(home.path(), |tables| tables.highest_number()).unwrap(), Some(7));
     }
 

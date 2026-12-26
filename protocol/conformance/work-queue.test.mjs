@@ -158,7 +158,7 @@ test("a Work Queue saved by a later version is left as it is, and the computer s
   saveItems(queueRoot(studio), "usr_you", [{ id: "wqi_abcdefghijklmnopqrst", title: "From a later version", status: "todo" }]);
   const file = path.join(queueRoot(studio), "queue.db");
   const db = new DatabaseSync(file);
-  db.exec("PRAGMA user_version = 2; PRAGMA wal_checkpoint(TRUNCATE);");
+  db.exec("PRAGMA user_version = 3; PRAGMA wal_checkpoint(TRUNCATE);");
   db.close();
   const bytes = readFileSync(file);
   const ask = studio.connect(await studio.start().ready());
@@ -167,7 +167,7 @@ test("a Work Queue saved by a later version is left as it is, and the computer s
     return !queueOpening(answer) && answer;
   }, "The queue never left the opening state", 20000);
   assert.equal(refused.status, 409, refused.text);
-  assert.match(refused.json.message, /Work Queue format version 2 is unsupported/);
+  assert.match(refused.json.message, /Work Queue format version 3 is unsupported/);
   assert.equal((await ask("GET", "kuvo/setup")).status, 200);
   assert.deepEqual(readFileSync(file), bytes);
 });

@@ -99,15 +99,19 @@ const RECORDS: &[&str] = &[
     "groups/peer-memory.json",
 ];
 
-/// The databases that keep such text, each with the version read here. Whatever writes one of
-/// these columns says so to `publishing_until_saved`.
-const DATABASES: &[(&str, u32, &str)] = &[
+/// The databases that keep such text, each with how it's read in its first version and in those
+/// after it. Whatever writes one of these columns says so to `publishing_until_saved`.
+const DATABASES: &[(&str, &[&str])] = &[
     (
         "group_chats/group_chats-1.sqlite",
-        1,
-        "SELECT body FROM chats UNION ALL SELECT body FROM rows UNION ALL SELECT body FROM mail",
+        &["SELECT body FROM chats UNION ALL SELECT body FROM rows UNION ALL SELECT body FROM mail"],
     ),
-    (work_queue::FILE, 1, "SELECT json FROM item UNION ALL SELECT json FROM change"),
+    (work_queue::FILE, &[
+        // COMPAT(0.8.0-beta.104): [review 2027-01-26] an update from that release can be on trial.
+        "SELECT json FROM item UNION ALL SELECT json FROM change",
+        "SELECT json FROM item UNION ALL SELECT json FROM change UNION ALL SELECT json FROM note UNION ALL SELECT json FROM event
+         UNION ALL SELECT json FROM part UNION ALL SELECT json FROM version UNION ALL SELECT json FROM said WHERE json IS NOT NULL",
+    ]),
 ];
 const BUSY: Duration = Duration::from_secs(5);
 
@@ -188,8 +192,8 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
         }
         Ok(())
     }
-    for (file, version, texts) in DATABASES {
-        in_database(&home.join(file), *version, texts, &mut visit).map_err(io::Error::other)?;
+    for (file, texts) in DATABASES {
+        in_database(&home.join(file), texts, &mut visit).map_err(io::Error::other)?;
     }
     if home.join(messages::FOLDER).try_exists()? {
         for input in messages::Messages::of(home).read_blocking(|db| messages::line::inputs(db, may_reference))? {
@@ -261,16 +265,18 @@ pub fn saved_payloads(home: &Path, mut visit: impl FnMut(&str)) -> io::Result<()
     Ok(())
 }
 
-fn in_database(path: &Path, version: u32, texts: &str, visit: &mut impl FnMut(&str)) -> Result<(), sqlite::Error> {
+fn in_database(path: &Path, texts: &[&str], visit: &mut impl FnMut(&str)) -> Result<(), sqlite::Error> {
     if !path.try_exists()? {
         return Ok(());
     }
     let db = sqlite::open_index(path, BUSY)?;
+    // (Its version and its text of one moment: it can be going on to the next version.)
+    let db = db.unchecked_transaction()?;
     let found: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     // (0: it's just being made, and nothing is saved in it yet.)
-    if format::check_version("Saved text", Some(&found.into()), 0, version)? == 0 {
+    let Some(texts) = (format::check_version("Saved text", Some(&found.into()), 0, texts.len() as u32)? as usize).checked_sub(1).map(|at| texts[at]) else {
         return Ok(());
-    }
+    };
     let mut query = db.prepare(texts)?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
