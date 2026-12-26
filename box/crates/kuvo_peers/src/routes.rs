@@ -102,6 +102,8 @@ pub fn register(
     + Send
     + Sync
     + 'static,
+    // The list is read, not followed: somebody opened it.
+    shown: impl Fn() + Send + Sync + 'static,
     limits: Option<ComputerLimits>,
     rentals: Option<RentalRead>,
     waiting: Option<WaitingRead>,
@@ -212,6 +214,7 @@ pub fn register(
     });
     let wake = follows.clone();
     read::<get_kuvo_computers::Spec>(registry, &peers, NOT_READY, move |view, now| {
+        shown();
         Some(computers(view, now, listing(), &ComputerLimits::listed(limits.as_ref()), read_rentals(rentals.as_ref()).as_deref(), &wake))
     });
     read::<get_kuvo_setup_waiting_counts::Spec>(registry, &peers, WAITING_NOT_READY, View::waiting_counts);

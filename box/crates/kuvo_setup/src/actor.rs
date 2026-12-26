@@ -46,7 +46,7 @@ mod vault_catalog;
 mod model_stars;
 mod predecessor;
 mod put_back;
-mod removal;
+pub(crate) mod removal;
 mod replication;
 pub mod analytics;
 mod changes;
@@ -282,6 +282,15 @@ impl SetupHandle {
                 json!(format!("{} is becoming the main computer. Then {} is {done}.", name(&next), name(key)));
         }
         Ok(Some(answer))
+    }
+
+    /// Somebody looks at the computers: what a removed one said to the relay is asked for, where this
+    /// computer left it something there. Heard only later, in the list itself.
+    pub fn computers_shown(&self) {
+        if self.views.borrow().removals_left {
+            let (reply, _) = oneshot::channel();
+            let _ = self.inbox.try_send(Request { command: Command::ComputersShown, reply });
+        }
     }
 
     /// Ask the setup owner at the point of a coordinated update decision.
@@ -559,6 +568,7 @@ pub(crate) struct View {
     ownership: kuvo_peers::ownership::SetupState,
     local_wipe: bool,
     pending_wipes: Vec<kuvo_protocol::routes::types::GetKuvoComputersStatus200WipePendingItem>,
+    removals_left: bool,
     pub(crate) manage: kuvo_peers::manage::ManageFacts,
     insight_origins: std::collections::BTreeMap<String, String>,
     analytics: analytics::Shared,
@@ -584,6 +594,8 @@ pub(crate) enum Command {
     Welcome(bool),
     /// A peer's roster entry or the setup values it reads changed.
     PeersHeard,
+    /// Somebody looks at the computers.
+    ComputersShown,
     ComputerViaMain(computer_requests::ComputerRequest, edits::Submitter),
     Analytics {
         set: Option<bool>,
@@ -733,6 +745,12 @@ struct Owner {
     next_unlink: Instant,
     unlink_tries: u32,
     unlink_back: Option<Instant>,
+    /// A computer that's to hear it was removed is there: it's told directly, whatever the relay keeps.
+    unlink_heard: bool,
+    /// Until when one that was just told so may answer.
+    unlink_answers: Option<Instant>,
+    looked_at_removals: Option<Instant>,
+    looked_for_removal: Option<Instant>,
     /// While the main seems to be from an earlier day.
     handed_back: Option<put_back::HandedBack>,
     /// Which tip a computer that's behind was sent, when last and how often.
@@ -1345,6 +1363,10 @@ impl Owner {
             Command::MarketplaceAccept(snapshot) => self.accept_marketplace_snapshot(snapshot).await,
             Command::MarketplaceSave { expected, value } => {
                 self.save_marketplace_installations(expected, value).await
+            }
+            Command::ComputersShown => {
+                self.look_at_removals().await?;
+                Ok(Response::ok(json!({})))
             }
             Command::PeersHeard => {
                 if let Err(error) = self.peers_changed().await {

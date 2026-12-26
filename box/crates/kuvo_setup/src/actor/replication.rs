@@ -147,9 +147,9 @@ impl Owner {
     /// old main that must hear it's done.
     pub(super) fn stay_connected(&self) {
         let Some(network) = &self.network else { return };
-        let awaited = self.awaited();
+        let (told, awaited) = self.awaited();
         let stay = self.code_until().is_some()
-            || !awaited.is_empty()
+            || told
             || self.recorded_unheard()
             || installer_pending(&self.link)
             || ["localUnlink", "setupMerge"].iter().any(|field| {
@@ -173,6 +173,7 @@ impl Owner {
             && !installer_pending(&self.link)
             && !self.link.disabled(&roster, &own.public)
             && !self.provisional(&own.public)
+            && !self.lease.refused_for_good()
             && (setup.role == Role::Member
                 || roster.boxes.len() > 1
                 || self.relay_roster_dirty()
@@ -296,7 +297,15 @@ impl Owner {
         let by_word = vouched.is_some();
         let mut observation = match vouched {
             Some(lease) => Some((lease, 0)),
-            None => self.lease.request(&self.files, &self.link, own, action, term, None).await?,
+            None => match self.lease.request(&self.files, &self.link, own, action, term, None).await {
+                Err(error) if lease::refused(&error) => {
+                    // (It may have been removed while it was off.)
+                    self.next = self.lease.after_refusal().map(|wait| Instant::now() + wait);
+                    self.take_left_removal().await?;
+                    return Err(error);
+                }
+                asked => asked?,
+            },
         };
         if setup.role == Role::Primary {
             match observation.as_ref() {
@@ -520,7 +529,7 @@ impl Owner {
     }
 
     /// Whose turn the main followed here has, as the relay counts them.
-    fn followed_term(&self) -> u64 {
+    pub(super) fn followed_term(&self) -> u64 {
         self.link.setup().ok().and_then(|setup| self.link.leadership.get(&setup.position.epoch))
             .and_then(|tip| checkpoint::certificate(&documents::verify(tip.clone()).ok()?).ok())
             .map_or(0, |cert| cert.relay_term)
@@ -706,6 +715,7 @@ impl Owner {
                 }
                 self.next = Some(Instant::now());
                 self.next_edits = Some(Instant::now());
+                self.lease.ask_anew();
                 if self.pending_unlinks() || self.link.extra.contains_key("localUnlink") {
                     self.tell_unlinks_now();
                     self.tell_unlinks().await;
