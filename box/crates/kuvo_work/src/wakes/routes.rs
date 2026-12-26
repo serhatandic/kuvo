@@ -6,7 +6,7 @@ use std::time::Duration;
 use http::StatusCode;
 use kuvo_protocol::routes::{
     get_kuvo_wakes as list, get_kuvo_wakes_events as list_events, get_kuvo_wakes_session as one,
-    get_kuvo_wakes_session_events as one_events, post_kuvo_wakes_session as add,
+    get_kuvo_wakes_session_events as one_events, post_kuvo_wakes_session as add, post_kuvo_wakes_session_allow as allow,
     post_kuvo_wakes_session_cancel as cancel, post_kuvo_wakes_session_now as now_route,
     post_kuvo_wakes_session_pause as pause, post_kuvo_wakes_session_watch as watch_route,
 };
@@ -202,6 +202,13 @@ impl Wakes {
         self.add_watch(session, &every, &check, None, &note, By::Other).await.map(drop).map_err(refusal)
     }
 
+    async fn post_allow(&self, session: &str, given: Map<String, Value>, caller: &kuvo_server::Caller) -> Result<(), Refusal> {
+        let (Some(watch), Some(check)) = (given.get("watch").and_then(Value::as_str), given.get("check").and_then(Value::as_str)) else {
+            return Err(refused(StatusCode::BAD_REQUEST, "Send which watch (`watch`) and its check as it was shown (`check`)."));
+        };
+        self.allow_watch(session, watch, check, || current(caller)).await.map_err(refusal)
+    }
+
     /// A conversation's wake-ups held, or let go, as its page does it.
     pub(crate) async fn pause(&self, session: &str, paused: bool) -> Result<(), (u16, String)> {
         let given = Map::from_iter([("paused".to_owned(), json!(paused))]);
@@ -347,9 +354,11 @@ fn line(listing: &Value, now: f64) -> kuvo_protocol::section_lines::Said {
         .filter_map(|wake| Some((wake["due"].as_f64()? * 1000., summary(wake))))
         .collect();
     let watches: Vec<String> = rows("watches").map(summary).collect();
+    let waiting = rows("watches").filter(|watch| watch["waits"]["allow"].is_object()).count();
     kuvo_protocol::section_lines::wakes(
         &wakes.iter().map(|(due, summary)| (*due, summary.as_str())).collect::<Vec<_>>(),
         &watches.iter().map(String::as_str).collect::<Vec<_>>(),
+        waiting,
         listing["paused"] == json!(true),
         now,
     )
@@ -441,6 +450,25 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
         async move {
             let session = posted(&wakes, &call)?;
             wakes.post_watch(&session, given(&call)).await?;
+            wakes.answer(&session)
+        }
+    });
+    let here = wakes.clone();
+    // (Only the person, in their app: an agent can't allow its own.)
+    routes.register::<allow::Spec, _, _>(Access::DesktopOrPaired, move |call| {
+        let wakes = here.clone();
+        async move {
+            let session = session_of(&call)?;
+            if let Some(reply) = wakes
+                .inner
+                .engine
+                .forward_session_write(&session, &call)
+                .await?
+            {
+                return Ok(reply);
+            }
+            let session = posted(&wakes, &call)?;
+            wakes.post_allow(&session, given(&call), &call.request.caller).await?;
             wakes.answer(&session)
         }
     });

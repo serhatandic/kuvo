@@ -47,7 +47,8 @@ impl Check {
         if self.refused {
             return Some(Waits::Refused);
         }
-        (self.consent.is_some() && self.consent != reading.consent).then_some(Waits::Asks)
+        let asks = if self.ruled { Waits::Ruled } else { Waits::Asks };
+        (self.consent.is_some() && self.consent != reading.consent).then_some(asks)
     }
 }
 

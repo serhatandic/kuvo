@@ -176,7 +176,7 @@ fn listed(all: &Contents, zone: &TimeZone) -> String {
     let watches = all.watches.iter().map(|watch| {
         let paused = match (&watch.reading.paused, watch.reading.waits) {
             (Some(_), _) => " (paused: its check prints something new every run)",
-            (None, Some(Waits::Asks)) => " (paused until the user allows its check, under Wake-ups in this conversation)",
+            (None, Some(Waits::Asks | Waits::Ruled)) => " (paused until the user allows its check, under Wake-ups in this conversation)",
             (None, Some(Waits::Refused)) => " (paused: Settings › Permissions don't let its check run)",
             (None, None) => "",
         };

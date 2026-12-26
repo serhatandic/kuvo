@@ -724,7 +724,7 @@ async fn a_new_rule_about_an_allowed_check_asks_again() {
             home.round(&engine, time).watches(&env).await;
             let kept = home.watch("bot_ada").reading;
             assert_eq!((runs(), &kept.last, engine.sent.lock().unwrap().len()), (1, &last, 1), "{approval} {effect}");
-            assert_eq!(kept.waits, Some(if effect == "deny" { Waits::Refused } else { Waits::Asks }));
+            assert_eq!(kept.waits, Some(if effect == "deny" { Waits::Refused } else { Waits::Ruled }));
         }
         settings(json!([]));
         home.round(&engine, NOW + 900).watches(&env).await;

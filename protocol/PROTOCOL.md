@@ -2051,8 +2051,9 @@ What a client must know that the routes don't say.
   picked: it reads as Full Access, asks first once Full Access is turned off there or can't be read, and
   asks before each Vault command. Nothing is written into it, so a branch or a copy of it is a new session.
   What runs by itself, like a watch's check, goes by the same mode each
-  time: where that asks first, it waits and its conversation is told, unless the person was asked as it was
-  set there. Auto isn't offered in this version; a conversation saved in Auto
+  time: where that asks first, it waits, its conversation is told, and the list of its watches says so
+  (`waits`), unless the person was asked as it was set there or allowed it since
+  (`POST kuvo/wakes/<session>/allow`, from their app alone, with the check they were shown). Auto isn't offered in this version; a conversation saved in Auto
   keeps it and works as Ask First. It stays set to what you picked, and comes back to that once it
   can. A client draws the modes its box offers.
 - **Working outside the project** is Ask by default on every box. Your settings' rules still win.

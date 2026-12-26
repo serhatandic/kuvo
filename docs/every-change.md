@@ -9,6 +9,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - A session you move to another computer works there with what that computer allows, from its first message. One set to Full Access asks first where you haven’t confirmed Full Access, and has it back once you do. One from before Kuvo had these modes starts there like a new session. The mode you see is always the one it works in.
 - An agent's watch goes by its session's mode each time it checks. Where the session asks first, as after a move to a computer without Full Access or once you turn Full Access off, the watch waits, the session is told, and it goes on by itself when it may.
+- After this update, a watch in a session that asks before commands pauses until you allow it, also one you had approved: older versions didn’t keep whether you had. The list of wake-ups says so, shows its whole command and lets you allow it there.
 - Turning Full Access off on a computer also holds for sessions from before Kuvo had modes: they ask first, and their watches wait. A branch of such a session starts like a new one.
 - When you remove a computer, the Kuvo app on it loses its access to your other computers at the same moment. After this update each app is let in again by its own computer, by itself, whichever computer updates first.
 - Kuvo writes much less to your disk while agents work: a file that says the same as before isn't saved again, and more changes save only what changed.

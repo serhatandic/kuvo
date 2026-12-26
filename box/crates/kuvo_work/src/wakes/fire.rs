@@ -500,7 +500,7 @@ fn waiting(mut watch: Watch, why: Waits, id: Option<String>, now: i64) -> Watch 
     let (letters, every, note) = (&watch.letters, &watch.every, &watch.note);
     let check_line = watch.check.split('\n').next().unwrap_or_default();
     let why_and_until = match why {
-        Waits::Asks => format!("its check, {check_line}, needs the user's OK on this computer. It goes on by itself once they allow it, under Wake-ups in this conversation. Tell them if it matters now"),
+        Waits::Asks | Waits::Ruled => format!("its check, {check_line}, needs the user's OK on this computer. It goes on by itself once they allow it, under Wake-ups in this conversation. Tell them if it matters now"),
         Waits::Refused => format!("Settings › Permissions on this computer don't let its check run, {check_line}. It goes on by itself once they do"),
     };
     let message = format!("Your watch ({letters}, every {every}) is paused: {why_and_until}. It was for: {note}\n");

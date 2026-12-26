@@ -131,8 +131,10 @@ pub struct Reading {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Waits {
-    /// Its conversation, or a rule of the person's, asks before this command, and they didn't allow it.
+    /// Its conversation asks before commands here, and the person didn't allow this one.
     Asks,
+    /// A rule of theirs asks before this one, and they didn't allow it since.
+    Ruled,
     /// The person's rules here refuse it.
     Refused,
 }

@@ -183,6 +183,8 @@ pub fn page_with_computer_names<'a>(
         for item in rows(&schedule_read[key]) {
             let next = if schedule_read["paused"] == true {
                 "Paused".into()
+            } else if let Some(why) = item["waits"]["words"].as_str() {
+                why.into()
             } else {
                 item[time]
                     .as_f64()
@@ -194,6 +196,9 @@ pub fn page_with_computer_names<'a>(
             if let Some(token) = item[cancel].as_str() {
                 row["action"] = json!(token);
                 row["label"] = json!("Cancel");
+            }
+            if item["waits"]["allow"].is_object() {
+                row["allow"] = item["waits"]["allow"].clone();
             }
             schedule_rows.push(row);
         }

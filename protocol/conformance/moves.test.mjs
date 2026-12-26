@@ -5284,4 +5284,19 @@ test("a session that moves goes by what its new computer allows, from its first 
   const off = await request(b, "PATCH", "kuvo/approval", { fullAccess: false }, app);
   assert.equal(off.status, 200, off.text);
   assert.equal(await asked(there, b, full), true);
+  // Its watch waits again, and the person allows it from the other computer.
+  due(there);
+  await until(() => kept(there).reading.waits === "asks", () => "The watch doesn't wait again: " + JSON.stringify(kept(there)) + logs(), 75000);
+  const schedule = await request(a, "GET", `kuvo/wakes/${full}`, undefined, app);
+  assert.equal(schedule.status, 200, schedule.text);
+  const shown = schedule.json.watches[0], ranBefore = runs();
+  assert.match(shown.waits.allow.check, /echo ran/);
+  const allow = from => request(a, "POST", `kuvo/wakes/${full}/allow`, { watch: shown.letters, check: shown.waits.allow.check }, from);
+  assert.equal((await allow({})).status, 403, "only the person allows it");
+  const allowed = await allow(app);
+  assert.equal(allowed.status, 200, allowed.text);
+  assert.equal(kept(there).reading.waits, undefined);
+  due(there);
+  await until(() => runs() > ranBefore, () => "The allowed watch doesn't run: " + JSON.stringify(kept(there)) + logs(), 75000);
+  assert.equal(await asked(there, b, full), true, "the session itself still asks");
 });
