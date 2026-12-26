@@ -269,23 +269,35 @@ impl SessionStore {
     pub(crate) async fn start_handing(
         &self, session: &str, turn: &str, attempt: Start, carries: bool,
     ) -> io::Result<()> {
-        let turn = turn.to_owned();
-        self.edit_line(session, move |line| {
+        let continuation = attempt.handed.first().is_some_and(|id| id != turn);
+        let id = turn.to_owned();
+        let allowed = self.edit_line(session, move |line| {
+            let turn = id;
             let starting = if line.starting.as_ref().is_some_and(|starting| starting.id == turn) {
                 line.starting.as_mut()
             } else {
                 line.begins(&turn)
             };
             let Some(start) = starting.and_then(|input| input.starts.as_mut()) else {
-                return ((), false);
+                // Stop can take the start after the adapter checks its
+                // cancellation token. Only a continuation of an already
+                // accepted turn can legitimately have left the line.
+                return (false, false);
             };
+            if start.if_absent != IfAbsent::Retry {
+                return (false, false);
+            }
             *start = attempt;
             if carries {
                 let handoff = start.handed.first().map(|message| (turn, message.clone()));
                 line.handing = handoff;
             }
-            ((), true)
-        }).await.map(drop)
+            (true, true)
+        }).await?.ok_or(ErrorKind::NotFound)?;
+        if !allowed && !(continuation && self.start_proven(session, turn).await?) {
+            return Err(ErrorKind::Interrupted.into());
+        }
+        Ok(())
     }
 
     /// The adapter ended without a receipt. Keep a visible Send Again

@@ -166,6 +166,22 @@ async fn what_waited_in_a_file_is_taken_in_once_and_the_file_loses_it() {
 }
 
 #[tokio::test]
+async fn stop_that_won_the_line_edit_refuses_a_late_native_write() {
+    let home = Home::new(agent(&["msg_a"])).await;
+    home.store.write_messages(CHAT, vec![input("msg_a").row()]).await.unwrap();
+    let start = Start { agent: "codex-cli".into(), ..Start::default() };
+    home.store.edit_line(CHAT, |line| (line.find_mut("msg_a").unwrap().starts = Some(start), true)).await.unwrap();
+    home.leaves("msg_a", Left::Starts("codex-cli".into())).await;
+    // Stop owns the line first. The running adapter has passed its
+    // cancellation check, but has not yet recorded the native write.
+    home.store.edit_line(CHAT, |line| ((), line.stop_start("msg_a"))).await.unwrap();
+    assert_eq!(home.agent()["missedPrompts"], json!(["msg_a"]));
+    let attempt = Start { agent: "codex-cli".into(), handed: vec!["msg_a".into()], ..Start::default() };
+    let write = home.store.start_handing(CHAT, "msg_a", attempt, false).await;
+    assert_eq!(write.unwrap_err().kind(), std::io::ErrorKind::Interrupted);
+}
+
+#[tokio::test]
 async fn a_kuvo_gone_back_to_has_what_waits_and_what_it_did_holds() {
     let mut home = Home::new(agent(&["msg_a", "msg_b"])).await;
     home.on_trial(true);

@@ -2668,7 +2668,7 @@ mod tests {
     #[tokio::test]
     async fn an_edited_message_opens_a_fresh_opencode_session_with_only_the_kept_history() {
         use crate::{
-            inbox::{Delivery as InboxDelivery, Input},
+            inbox::{Delivery as InboxDelivery, Input, Left, Start},
             permissions::{
                 ConfigLocation, Policy,
                 turn::{Settings, TurnRules},
@@ -2768,6 +2768,14 @@ mod tests {
                 .await
                 .unwrap()
         );
+        // As in the resident, move the replacement to starting before
+        // asking the native session to take it.
+        let edited = input.id.clone();
+        store.edit_line(id, move |line| {
+            line.find_mut(&edited).unwrap().starts = Some(Start::default());
+            let left = line.leave(&edited, &Left::Starts("opencode-agent".into()));
+            ((), left)
+        }).await.unwrap();
 
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
