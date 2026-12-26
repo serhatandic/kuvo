@@ -118,18 +118,18 @@ impl Writer {
                 .iter()
                 .filter_map(|imported| wanted(&book.items[imported.index]))
                 .collect();
-            let grant = numbers.claim(has_claims, restores, &Held::by(&book.items), now).map_err(storage_refusal)?;
-            let (waiting, freshly_used) =
-                book.settle(grant, |item| Self::may_number(item, &numberable), now);
-            let allocated = numbers
-                .allocate_with_used(waiting.len(), freshly_used, &Held::by(&book.items), now)
-                .map_err(storage_refusal)?;
-            for (index, number) in waiting.into_iter().zip(allocated) {
-                assign(book.mark(index), number);
-            }
-            let made = plan.new.iter().chain(&plan.fresh).chain(&plan.back).map(|change| change.index).next().or(plan.there);
-            let answer = words(plan.answer(&book, backlog.skipped));
             writer.store.change(|| {
+                let grant = numbers.claim(has_claims, restores, &Held::by(&book.items), now).map_err(storage_refusal)?;
+                let (waiting, freshly_used) =
+                    book.settle(grant, |item| Self::may_number(item, &numberable), now);
+                let allocated = numbers
+                    .allocate_with_used(waiting.len(), freshly_used, &Held::by(&book.items), now)
+                    .map_err(storage_refusal)?;
+                for (index, number) in waiting.into_iter().zip(allocated) {
+                    assign(book.mark(index), number);
+                }
+                let made = plan.new.iter().chain(&plan.fresh).chain(&plan.back).map(|change| change.index).next().or(plan.there);
+                let answer = words(plan.answer(&book, backlog.skipped));
                 book.save(writer, once.as_ref(), made, &answer)?;
                 compaction.finish(writer)?;
                 Ok(answer)

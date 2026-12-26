@@ -348,3 +348,41 @@ for (const [passedOn, what, spare] of [[true, "a note"], [true, "an agent's new 
     assert.equal(savedRows(root(Spare)).find(row => row.json.number === 1).json.status, "done");
   });
 }
+
+test("a member's next turn ends a status chosen on a main whose clock runs ahead", { timeout: 60000 }, async t => {
+  const { boxes, rows } = await setUp(t, [item(1, { sessions: [{ session, since: 1, onIt: true, held: Date.now() + 3600000 }] })]);
+  await boxes.Lab.agents.holdTurn(session);
+  await until(() => !rows()[0].sessions[0].held, "The next turn left the chosen status in place.", 12000);
+  await boxes.Lab.agents.finishTurn(session);
+});
+
+for (const lost of [false, true]) {
+  test(lost ? "a lost return checks receipt before sending again" : "a slow return to the main sends each pending item only once", { timeout: 100000 }, async t => {
+    const { boxes, runs, start, relay, address, level, logs } = await setUp(t, [item(1)]);
+    await runs.Lab.stop();
+    const lab = root(boxes.Lab), setup = savedState(lab, "copy").setup;
+    saveItems(lab, "usr_you", [item(2, { body: words(2, 30000) })], "merge:" + setup);
+    queueSaid.length = 0;
+    const held = [];
+    const release = relay.intercept(address.Lab, address.Studio, packet => {
+      // Delay the entire ordered stream from the first large packet on.
+      // Letting newer envelopes overtake it would cause replay rejection.
+      if (!held.length && packet.payload.length < 10000) return false;
+      held.push(packet);
+      return true;
+    });
+    await start("Lab");
+    await until(() => held.length, () => "No merge sent. " + logs(), 30000);
+    await delay(12000);
+    release();
+    assert.equal(held.filter(packet => packet.payload.length >= 10000).length, 1, "The same page was sent twice.");
+    for (const packet of held.slice(lost ? 1 : 0)) relay.replay(packet);
+    await until(() => savedRows(root(boxes.Studio)).length === 2, () => "The merge was lost. " + logs(), 65000);
+    await level();
+    const sent = queueSaid.filter(row => row.from === "Lab");
+    const pages = sent.flatMap((row, index) => row.kind === "copyMerge" ? [index] : []);
+    t.diagnostic("One absent item " + (lost ? "lost " : "in flight ") + JSON.stringify(sent));
+    assert.equal(pages.length, lost ? 2 : 1);
+    if (lost) assert.ok(sent.slice(pages[0] + 1, pages[1]).some(row => row.kind === "ask"));
+  });
+}

@@ -194,8 +194,26 @@ impl CatchUp {
 #[derive(Default)]
 struct MemberSide {
     asking: Asking,
-    merge_sent: Option<Instant>,
+    merge: Option<(ComputerKey, Offer)>,
+    checking_merge: bool,
     pages: Pages<Row>,
+}
+
+/// The return trip shares the whole queue's ordered, one-page-at-a-time sender. The offer
+/// stays in flight through its last page, however slowly the connection takes it.
+struct Returning {
+    setup: String,
+    rows: Vec<Row>,
+}
+
+impl Whole for Returning {
+    fn ends(&self) -> Vec<usize> {
+        kuvo_peers::copies::page_ends(self.rows.iter().map(|row| row.item.to_string().len() + row.owner.len()), PAGE_BYTES)
+    }
+
+    fn page(&self, rows: std::ops::Range<usize>, _: usize, _: usize) -> Value {
+        json!({"copyMerge":{"setup":self.setup,"rows":&self.rows[rows]}})
+    }
 }
 
 /// While another computer's act is being made here: what changes meanwhile goes to it with the
@@ -483,19 +501,28 @@ impl Copies {
             return Ok(None);
         }
         let held_setup = setup.clone();
-        let pending = self.blocking(move |store| files::merges_for_main(store, &held_setup)).await?;
+        let waiting_merges = self.blocking(move |store| Ok(!store.view()?.items(&super::saved::Place::Merge(held_setup)).is_empty())).await?;
         let mut member = self.0.member.lock().await;
-        let send = !pending.is_empty() && member.merge_sent.is_none_or(|sent| sent.elapsed() >= ASKING_AGAIN);
-        if send { member.merge_sent = Some(Instant::now()); }
-        if pending.is_empty() { member.merge_sent = None; }
-        drop(member);
-        let waiting_merges = !pending.is_empty();
-        if send {
-            for page in files::pages(pending, PAGE_BYTES) {
-                self.send_to(&main, json!({"copyMerge":{"setup":setup,"rows":page}}));
+        if !waiting_merges || member.merge.as_ref().is_some_and(|(to, _)| *to != main) {
+            member.merge = None;
+            member.checking_merge = false;
+        }
+        if waiting_merges && member.merge.is_none() && let Some(to) = self.host(&main) {
+            let held = setup.clone();
+            let rows = self.blocking(move |store| files::merges_for_main(store, &held)).await?;
+            if !rows.is_empty() {
+                let (offer, sent) = Offer::new(&setup);
+                self.0.outbox.post(to, Post::Whole(Arc::new(Returning { setup: setup.clone(), rows }), sent));
+                member.merge = Some((main, offer));
             }
         }
-        if self.0.member.lock().await.asking.due(main, Instant::now()) == Some(Duration::ZERO) {
+        // After posting, first ask for what the main has now. Only what still hasn't made
+        // it after the answer goes again. A lost answer repeats the small ask alone.
+        let check = !member.checking_merge && member.merge.as_ref().is_some_and(|(_, offer)| !offer.answers(&setup));
+        member.checking_merge |= check;
+        let due = member.asking.due(main, Instant::now());
+        drop(member);
+        if check || due == Some(Duration::ZERO) {
             self.ask(&setup, main, None).await?;
         }
         let due = self.0.member.lock().await.asking.due(main, Instant::now());
@@ -964,7 +991,17 @@ impl Copies {
             Some(Took::In) => {
                 self.0.moved.send_replace(());
                 if answers || said["steps"].is_null() {
-                    self.0.member.lock().await.asking.answered(main);
+                    let mut member = self.0.member.lock().await;
+                    // A request to hold the current check may cross the receipt check.
+                    // Keep asking until the main actually answers it.
+                    let receipt = answers || said["check"].is_string() && said["hold"] != true;
+                    if !member.checking_merge || receipt {
+                        member.asking.answered(main);
+                        if member.checking_merge {
+                            member.merge = None;
+                            member.checking_merge = false;
+                        }
+                    }
                 }
                 if said["hold"] == true && let Some(check) = last {
                     self.send_to(&main, json!({"held":check}));

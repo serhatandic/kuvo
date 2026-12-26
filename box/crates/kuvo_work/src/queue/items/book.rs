@@ -214,7 +214,9 @@ impl Book {
 
 pub(super) fn assign(item: &mut Item, number: u64) {
     item.number = Some(number as f64);
-    Arc::make_mut(&mut item.saved).insert("number".into(), number.into());
+    let fields = Arc::make_mut(&mut item.saved);
+    fields.remove("renumber");
+    fields.insert("number".into(), number.into());
 }
 
 pub(super) fn number(item: &Item) -> Option<u64> {

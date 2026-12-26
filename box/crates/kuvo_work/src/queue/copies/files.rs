@@ -549,6 +549,7 @@ fn renumber(own: &[Arc<store::Item>], live: &mut Vec<Row>) {
         for at in &all[1..] {
             let item = &mut live[*at].item;
             item.as_object_mut().expect("an item").remove("number");
+            if item["source"].is_object() { item["renumber"] = true.into(); }
             if !item["notes"].is_array() { item["notes"] = json!([]); }
             item["notes"].as_array_mut().expect("notes").push(json!({"at":kuvo_store::now_ms(),"by":{"user":true},
                 "text":format!("This was #{number}. Another item had that number first, so this one has a new one.")}));

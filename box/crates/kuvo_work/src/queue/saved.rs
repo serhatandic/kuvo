@@ -185,10 +185,26 @@ fn items_steps(kept: &Items, place: Place, put: Vec<Row>, gone: Vec<String>) -> 
     let mut steps: Vec<_> = put.iter().flat_map(|row| {
         row.made.iter().map(|id| Step::Made { id: id.clone(), made: Made { item: row.id().unwrap_or_default().into(), answer: None, at: now } })
     }).collect();
-    let same = |row: &Row| kept.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, row.id().unwrap_or_default())))
-        .is_ok_and(|at| row.item.as_object() == Some(&*kept[at].saved));
+    let found = |row: &Row| kept.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, row.id().unwrap_or_default())))
+        .ok().map(|at| &kept[at]);
+    let same = |row: &Row| found(row).is_some_and(|item| row.item.as_object() == Some(&*item.saved));
     let put = put.into_iter().filter(|row| !same(row)).map(|row| {
-        Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|item| Arc::new(shown_at(&place, item)))
+        Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|mut item| {
+            // The main's clock can be ahead or behind. Compare a local turn only to when this
+            // computer learned of the choice. Editing an unrelated field doesn't renew it.
+            if place != Place::Own {
+                let old = found(&row);
+                for link in &item.sessions {
+                    let Some(session) = link["session"].as_str() else { continue };
+                    let Some(at) = link["held"].as_i64() else { continue };
+                    let seen = old.filter(|old| old.sessions.iter().any(|prior|
+                        prior["session"] == session && prior["held"] == at))
+                        .map_or(now, |old| old.hold_seen(session));
+                    item.seen_holds.push((session.into(), seen));
+                }
+            }
+            Arc::new(shown_at(&place, item))
+        })
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid saved Work Queue row"))
     }).collect::<Result<Vec<_>, _>>()?;
     if !put.is_empty() || !gone.is_empty() {

@@ -395,6 +395,8 @@ pub(super) struct Item {
     pub saved: Arc<Fields>,
     /// A read copy of the main computer's item: changed through the main (`copies`).
     pub on_main: bool,
+    /// Local arrival time of each remote hold. What was here on opening predates every new turn.
+    pub seen_holds: Vec<(String, i64)>,
     /// A change made here waits for the main to take it (`copies::waiting`).
     pub waiting: bool,
     /// Its digest, made once for the saved fields it was read with (named
@@ -509,6 +511,7 @@ impl Item {
             asked: None,
             saved: Arc::new(saved.clone()),
             on_main: false,
+            seen_holds: Vec::new(),
             waiting: false,
             digest: Arc::default(),
         })
@@ -618,6 +621,10 @@ impl Item {
     /// Since when it's Needs you, or later: its last change, or the question that shows it so.
     pub fn needs_you_at(&self) -> i64 {
         self.asked.unwrap_or_default().max(self.updated.at as i64)
+    }
+
+    pub fn hold_seen(&self, session: &str) -> i64 {
+        self.seen_holds.iter().find(|(id, _)| id == session).map_or(0, |(_, at)| *at)
     }
 
     pub fn source(&self) -> Option<&Value> {

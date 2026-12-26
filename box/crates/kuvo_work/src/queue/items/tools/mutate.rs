@@ -143,7 +143,8 @@ impl Writer {
                 // (The one at work on it stops, and what it did so far leaves the item in progress, as it
                 // showed. Another one that wasn't on it says nothing of the item.)
                 if args["working"] == false && args.get("status").is_none() && status != "in-progress"
-                    && item.sessions.iter().any(|link| link["session"] == *caller.root && on_it(item, link))
+                    && item.sessions.iter().any(|link| link["session"] == *caller.root && on_it(item, link)
+                        && link[crate::queue::turns::HELD].as_i64().is_none())
                     && writer.store.as_shown(item, Some(&caller.root)).status == "in-progress"
                 {
                     row["status"] = "in-progress".into();

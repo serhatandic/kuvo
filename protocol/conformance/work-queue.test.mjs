@@ -325,7 +325,8 @@ test("an agent's import Kuvo stopped in the middle of saving is made once when i
     let stops = 0;
     for (let saves = 0; ; saves++) {
       const label = `${point} ${saves}`;
-      number += 10;
+      // Stay beyond the block of 50 reserved for the preceding pair.
+      number += 100;
       // (Two entries ask for the same number: both are imported.)
       const args = { items: [{ number, title: "One " + label }, { number, title: "Two " + label }] };
       const call = async ask => {
@@ -360,6 +361,7 @@ test("an agent's import Kuvo stopped in the middle of saving is made once when i
       assert.deepEqual((await call(ask)).json, answer.json);
       await running.stop();
       assert.equal(rows().length, 2, JSON.stringify(rows().map(row => [row.title, row.number])));
+      assert.ok(rows().some(row => row.number === number), label + " lost the original number " + number);
     }
     assert.ok(stops > 0, `no save was stopped at ${point}`);
   }
@@ -6763,4 +6765,33 @@ test("signed label IDs survive a member restore, concurrent edits and a change o
   await add(restored, "After");
   relay.drop();
   for (const ask of [main, restored]) await check(ask, ["lbl_after", ...expected]);
+});
+
+test("one worker stopping respects Todo even while another worker covers it", { timeout: 45000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab");
+  const first = "ses_EarlierWorker", second = "ses_LaterWorker";
+  for (const id of [first, second]) lab.agents.seed(id, { title: id, directory: lab.home });
+  const stamp = { at: 1, by: { user: true } }, id = "wqi_" + "s".repeat(20);
+  saveItems(queueRoot(lab), "usr_you", [{
+    id, owner: "usr_you", title: "Shared", number: 1, status: "todo", order: 0, created: stamp, updated: stamp,
+    sessions: [first, second].map(session => ({ session, since: 1, onIt: true })),
+  }]);
+  const ask = await connectQueue(lab, await lab.start().ready());
+  const route = "kuvo/work-queue/items/" + id;
+  const shows = status => until(async () => (await ask("GET", route)).json.item.status === status, "Expected " + status);
+  const args = { item: id, working: false };
+  await lab.agents.holdTurn(first, { name: "queue_update", args });
+  await shows("in-progress");
+  const choice = await ask("PATCH", route, { status: "todo" }, { "x-kuvo-from": "app" });
+  assert.equal(choice.status, 200, choice.text);
+  await shows("todo");
+  await lab.agents.holdTurn(second);
+  await shows("in-progress");
+  const stopped = await ask("POST", "kuvo/work-queue/tools", { name: "queue_update", session: first, arguments: args });
+  assert.equal(stopped.json.isError, false, stopped.text);
+  assert.equal(savedItem(queueRoot(lab), id).status, "todo");
+  await lab.agents.finishTurn(first);
+  await lab.agents.finishTurn(second);
+  await shows("todo");
 });
