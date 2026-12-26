@@ -805,9 +805,7 @@ async fn publish_round(
                     fields["docs"] = json!({"same":revision});
                 }
                 if let Some(queue) = hints.queue.as_ref().filter(|q| q.members.contains(&peer.key)) {
-                    fields["workQueue"] = json!({"copyAt":{
-                        "setup":queue.setup,"term":queue.term,"seq":queue.seq,"check":true
-                    }});
+                    fields["workQueue"] = json!({"check":queue.check});
                 }
             }
             if let Some((_, at, _)) = before.filter(|_| !changed) {

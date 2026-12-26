@@ -737,9 +737,8 @@ mod tests {
     fn settling_touches_only_what_was_being_handed_over() {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
-        let row = |n: usize| Row {
-            owner: "usr_you".into(), item: json!({"id":format!("wqi_{n:020}"),"title":format!("Item {n}"),"status":"todo","number":n,"later":{"field":n}}),
-        };
+        let row = |n: usize| Row::new("usr_you",
+            json!({"id":format!("wqi_{n:020}"),"title":format!("Item {n}"),"status":"todo","number":n,"later":{"field":n}}));
         let mut rows: Vec<_> = (1..=3).map(row).collect();
         rows[1].item["handing"] = json!({"to":"ses_other","name":"Other"});
         store.save_items(Place::Own, rows, Vec::new()).unwrap();
@@ -757,9 +756,8 @@ mod tests {
     fn items_changed_as_their_move_is_answered_arent_set_aside() {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
-        let save = |title: &str| store.save_items(Place::Own, vec![Row {
-            owner: "usr_you".into(), item: json!({"id":format!("wqi_{:020}", 1),"title":title,"status":"todo","number":1}),
-        }], Vec::new()).unwrap();
+        let save = |title: &str| store.save_items(Place::Own, vec![Row::new("usr_you",
+            json!({"id":format!("wqi_{:020}", 1),"title":title,"status":"todo","number":1}))], Vec::new()).unwrap();
         save("Before");
         let known = Contents::default();
         let moved = Moved { setup: "lab".into(), main: "main".into(), at: 1, items: 1 };

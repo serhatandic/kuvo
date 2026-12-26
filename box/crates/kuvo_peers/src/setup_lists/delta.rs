@@ -11,6 +11,8 @@ pub(super) const CHECK: &str = "line.setup-lists-check";
 /// Reads which bots and projects changed, where one before gets all of them (`Delta::by_rows`).
 pub(super) const ROWS: &str = "line.setup-list-rows";
 
+/// (Which sessions are at work, and what waits for the person since when, are said whether or not
+/// somebody looks: the Work Queue of every computer shows its items' statuses by it.)
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct Delta {
     pub base: Millis,

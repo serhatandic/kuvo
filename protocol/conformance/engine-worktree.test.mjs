@@ -45,7 +45,7 @@ function repository(env, project, file = "file") {
 // Pause a real checkout before the native conversation exists. The hook is external Git's
 // actual post-checkout hook, released by the scenario (and bounded if the test process dies).
 // Check the release file directly. A busy Mac can deliver directory events after the hook expires.
-function checkoutGate(home, project) {
+function checkoutGate(home, project, lifetime = 20000) {
   const gate = path.join(home, "checkout-gate");
   const marker = path.join(gate, "ready");
   const release = path.join(gate, "release");
@@ -54,7 +54,7 @@ function checkoutGate(home, project) {
   write(script, `const fs = require("node:fs");
 const marker = ${JSON.stringify(marker)}, release = ${JSON.stringify(release)};
 const check = () => { if (fs.existsSync(release)) process.exit(0); };
-setTimeout(() => process.exit(1), 20000);
+setTimeout(() => process.exit(1), ${lifetime});
 setInterval(check, 15);
 fs.writeFileSync(marker, "");
 check();
@@ -426,7 +426,7 @@ test("a new worktree from a folder in a project is made whatever model is named;
 });
 
 test("a cancelled start_session tool keeps its conversation in one checkout and answers the same call once", {
-  timeout: 60000,
+  timeout: 100000,
 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const here = await computer("cancelled-tool-checkout");
@@ -437,29 +437,39 @@ test("a cancelled start_session tool keeps its conversation in one checkout and 
   write(path.join(here.home, "box", "projects.json"), JSON.stringify({ projects: [{ directory: project, name: "Fixture" }] }));
   here.agents.seed("ses_checkoutLead", { directory: project, title: "Lead" });
   const record = await here.start().ready();
-  const gate = checkoutGate(here.home, project);
+  // Git must outlive the 35 seconds a duplicate can wait for the first call.
+  const gate = checkoutGate(here.home, project, 60000);
   const given = { name: "start_session", session: "ses_checkoutLead", operation: "start-checkout",
     arguments: { project: "Fixture", worktree: true, title: "Checkout child", task: "Inspect the new checkout." } };
   const client = new AbortController();
   const cut = assert.rejects(request(record, "POST", "kuvo/agent-tools", given, headers,
     AbortSignal.any([client.signal, AbortSignal.timeout(20000)])), { name: "AbortError" });
+  let joined;
   try {
     await gate.entered();
     client.abort();
     await cut;
     // A repeat arriving while Git is held must not begin a second checkout.
-    const busy = await request(record, "POST", "kuvo/agent-tools", given, headers, 10000);
+    const busy = await request(record, "POST", "kuvo/agent-tools", given, headers, 45000);
     assert.equal(busy.status, 503, busy.text);
     assert.equal(busy.json.retryToolCall, true, busy.text);
+    assert.ok(!here.agents.prompts().some(text => text.includes(given.arguments.task)));
+    // Another repeat joins the outstanding call. Unrelated requests can still be answered.
+    joined = request(record, "POST", "kuvo/agent-tools", given, headers);
+    const info = await request(record, "GET", "kuvo/info", undefined, headers);
+    assert.equal(info.status, 200, info.text);
   } finally {
     client.abort();
     gate.open();
     await cut;
   }
+  const answer = await joined;
+  assert.equal(answer.status, 200, answer.text);
   await until(() => here.agents.prompts().some(text => text.includes(given.arguments.task)), "the cancelled tool's task to reach its agent", 20000);
   const again = await request(record, "POST", "kuvo/agent-tools", given, headers, 30000);
   assert.equal(again.status, 200, again.text);
   assert.equal(again.json.isError, false, again.text);
+  assert.deepEqual(again.json, answer.json);
   const store = path.join(here.home, "agents", "sessions");
   const children = fs.readdirSync(store).flatMap(id => {
     const file = path.join(store, id, "session.json");

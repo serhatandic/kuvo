@@ -107,6 +107,7 @@ const server = http.createServer(async (req, res) => {
   if (!op) return reply(200, {data: info});
   if (op.startsWith("message/")) {
     const found = messages.find(row => row.id === op.slice(8));
+    if (found?.id === "msg_steer") heard({kind: "receipt-read", source: "message", session: id});
     return found ? reply(200, {data: found}) : reply(404, {message: "Message not found"});
   }
   if (op === "message") {
@@ -115,7 +116,7 @@ const server = http.createServer(async (req, res) => {
     return reply(200, {data: query.has("limit") ? ordered.slice(0, Number(query.get("limit"))) : ordered});
   }
   if (op === "inbox") {
-    if (fs.existsSync(file + ".steer-loss")) heard({kind: "receipt-read", session: id});
+    if (fs.existsSync(file + ".steer-loss")) heard({kind: "receipt-read", source: "inbox", session: id});
     return reply(200, {data: sessions.get(id).inbox ?? []});
   }
   if (op?.startsWith("inbox/") && req.method === "DELETE") {
@@ -164,15 +165,16 @@ const server = http.createServer(async (req, res) => {
     return reply(204);
   }
   if (op === "fixture-finish" && pendingSteers.has(id)) {
-    // Let the original turn complete naturally while the refused steer's
-    // HTTP response is still out. It has neither inbox entry nor message.
+    // A steer leaves the original turn running. Send Now already interrupted it.
     const record = sessions.get(id);
-    const data = {sessionID: id, assistantMessageID: messages.at(-1).id};
-    record.active = false;
-    keep();
-    publish("session.text.ended", {...data, text: "Finished naturally."});
-    publish("session.step.ended", data);
-    publish("session.execution.succeeded", {sessionID: id});
+    if (record.active) {
+      const data = {sessionID: id, assistantMessageID: messages.at(-1).id};
+      record.active = false;
+      keep();
+      publish("session.text.ended", {...data, text: "Finished naturally."});
+      publish("session.step.ended", data);
+      publish("session.execution.succeeded", {sessionID: id});
+    }
     pendingSteers.get(id).destroy();
     pendingSteers.delete(id);
     return reply(200, {});

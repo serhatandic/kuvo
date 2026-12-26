@@ -223,10 +223,9 @@ struct Heartbeat {
     queue: Option<QueueRevision>,
 }
 
+/// What the main computer's queue is at (its check), for the computers that were sent all of it.
 pub struct QueueRevision {
-    pub setup: String,
-    pub term: u64,
-    pub seq: u64,
+    pub check: String,
     pub members: BTreeSet<ComputerKey>,
 }
 
@@ -1313,7 +1312,7 @@ impl Resident {
             } => {
                 if let Some(peer) = self.view.roster.at_address(address) {
                     let key = encode(&peer.key);
-                    if let Some(relay) = &self.told_by { relay.takes_bytes(peer.key, false); }
+                    if let Some(relay) = &self.told_by { relay.takes_bytes(peer.key, None); }
                     change_reach(&mut self.view.reach, |reach| reach.unreachable(&self.run, &key, now))?;
                 }
             }
@@ -1388,7 +1387,9 @@ impl Resident {
                 if let Some(says) = announced.as_ref().or(before.filter(|_| confirmed))
                     && let Some(relay) = &self.told_by
                 {
-                    relay.takes_bytes(key, says.supports(kuvo_wire::mail::BYTES));
+                    use crate::relay::Reads;
+                    let packed = says.supports(kuvo_wire::mail::PACKED).then_some(Reads::Packed);
+                    relay.takes_bytes(key, packed.or(says.supports(kuvo_wire::mail::BYTES).then_some(Reads::Bytes)));
                 }
                 // A fresh bot name may change our at-work rows for its linked conversations.
                 // Ignore agent order and ordinary session title changes to keep peer mail quiet.

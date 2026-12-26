@@ -15,12 +15,12 @@ mod replace;
 #[cfg(test)]
 pub(super) mod served;
 mod session_links;
-pub use session_links::{Activity, StartLink};
+pub use session_links::StartLink;
 mod tools;
 
 use kuvo_os::timer_fires::{self, Timer};
 use super::{
-    copies::{Copies, Role, waiting::RouteWrite},
+    copies::{Copies, Role},
     assignees::Assignees,
     attachments::staging::{ClientFiles, Staged},
     acts::{Acts, records::Act},
@@ -31,11 +31,11 @@ use super::{
     refs::{Reference, References},
     retries::Retries,
     routes::{blocking, internal, local_work_queue_app, storage_refusal, typed, work_queue_client},
+    saved::ADDED,
     status::{self, PRIORITIES, STATUSES},
     store::{self, Error, Item, Items, QueueLock, Store, limit, owner_id, plain_name},
     told, view,
 };
-pub(crate) use fences::fenced_reply;
 use http::{HeaderMap, StatusCode};
 use kuvo_engine::{Engine, LocalSessions};
 use kuvo_peers::{
@@ -52,9 +52,9 @@ use kuvo_server::{Access, Refusal, Registry};
 use kuvo_services::marketplace::routes::MarketplaceService;
 use kuvo_setup::{QueueLabel, SetupHandle};
 use kuvo_store::{
-    files,
+    age, files,
     format::Fields,
-    work_queue::{Fence, state},
+    work_queue::{Fence, Receipt, state},
 };
 use kuvo_wire::mail::Envelope;
 use serde_json::{Value, json};
@@ -198,7 +198,7 @@ pub(super) fn register(
             let created = here
                 .create(&call.request.headers, body, local_work_queue_app(&call.request.caller))
                 .await?;
-            here.copies.confirm().await;
+            here.confirm(call.extension::<tools::Once>()).await;
             typed(created)
         }
     });
@@ -228,8 +228,8 @@ pub(super) fn register(
                 return typed(answer);
             }
             here.summary_refusal(&name).await?;
-            let answer = here.change(name, Removal::Delete, call.extension::<RouteWrite>().cloned()).await?;
-            here.copies.confirm().await;
+            let answer = here.change(name, Removal::Delete, call.extension::<tools::Once>().cloned()).await?;
+            here.confirm(call.extension::<tools::Once>()).await;
             typed(answer)
         }
     });
@@ -245,8 +245,8 @@ pub(super) fn register(
                 return typed(answer);
             }
             here.summary_refusal(&name).await?;
-            let answer = here.change(name, Removal::Restore, call.extension::<RouteWrite>().cloned()).await?;
-            here.copies.confirm().await;
+            let answer = here.change(name, Removal::Restore, call.extension::<tools::Once>().cloned()).await?;
+            here.confirm(call.extension::<tools::Once>()).await;
             typed(answer)
         }
     });
@@ -280,9 +280,8 @@ impl Drop for Runtime {
     }
 }
 
+/// How often it lets go of what's past keeping.
 const DAY: i64 = 86_400_000;
-/// How long a tool call sent again is answered as it was the first time.
-const ANSWERS_KEPT: i64 = 30 * DAY;
 
 #[derive(Default)]
 struct Exchange {
@@ -536,7 +535,11 @@ impl Writer {
         }
         if now.saturating_sub(exchange.answers_let_go) >= DAY {
             let store = self.store.clone();
-            tokio::task::spawn_blocking(move || store.forget_answers_before(now - ANSWERS_KEPT)).await.map_err(io::Error::other)??;
+            tokio::task::spawn_blocking(move || {
+                store.forget_answers_before(now - age::KEPT)?;
+                // (Kept until `age::ends`: from then on a change asked for again is refused.)
+                store.forget_made_before(now - (age::ends(now) - now))
+            }).await.map_err(io::Error::other)??;
             exchange.answers_let_go = now;
         }
         let role = self.copies.role();
@@ -577,6 +580,14 @@ impl Writer {
             earlier(&mut next, now.saturating_add(5_000));
         }
         Ok(next)
+    }
+
+    /// Waits until another computer holds a change made here. One that another computer asked for is
+    /// held by that one, with its answer (`Copies::reply`).
+    async fn confirm(&self, once: Option<&tools::Once>) {
+        if !matches!(once, Some(tools::Once::Sent(_))) {
+            self.copies.confirm().await;
+        }
     }
 
     async fn received(
@@ -634,28 +645,24 @@ impl Writer {
         }
         if queue.get("scopedAct").is_none()
             && self.forward.admits(*key)
-            && let Some(act) = queue.get("act").and_then(Act::parse)
+            && let Some(act) = Act::from_mail(envelope)
         {
             if act.area.as_deref() == Some(MAIN_AREA) {
-                // (Made off the exchange: the main's answer waits for another computer to hold the
-                // change, which this loop takes in. A resend while it's being made is left
+                // (Made off the exchange, which goes on meanwhile. A resend while it's being made is left
                 // unanswered: the sender waits for the first's answer.)
                 let running = format!("{by} {}", act.id);
                 if !self.main_acts.lock().unwrap_or_else(|error| error.into_inner()).insert(running.clone()) {
                     return Ok(());
                 }
-                let (writer, relay, peer, by) = (self.clone(), relay.clone(), peer.clone(), by.clone());
+                let (writer, peer, by) = (self.clone(), peer.clone(), by.clone());
+                let answering = self.copies.answering(*key);
                 tokio::spawn(async move {
                     let id = act.id.clone();
                     let answer = writer.respond_to_act(&by, act, now, None).await.unwrap_or_else(|error| {
                         eprintln!("Work Queue write from another computer: {error}");
                         super::acts::records::Reply { status: 503, value: json!({"message":"The main computer couldn't save that. Try again in a moment."}) }
                     });
-                    if let Some(mails) = kuvo_peers::work_queue_mails(json!({"acted":{"id":id,"status":answer.status,"value":answer.value}}), now) {
-                        for mail in mails {
-                            let _ = relay.sender.mail(peer.clone(), mail).await;
-                        }
-                    }
+                    writer.copies.reply(answering, peer, json!({"id":id,"status":answer.status,"value":answer.value})).await;
                     writer.main_acts.lock().unwrap_or_else(|error| error.into_inner()).remove(&running);
                 });
                 return Ok(());
@@ -826,7 +833,7 @@ impl Writer {
             if let Some(before) = sync_mentions {
                 book.sync_mentions(writer, &before);
             }
-            book.save(writer).map_err(|error| {
+            book.save(writer, None, None, &Value::Null).map_err(|error| {
                 io::Error::other(format!(
                     "Cannot persist Work Queue numbers (status {}).",
                     error.reply().status
@@ -848,8 +855,7 @@ impl Writer {
         let nonce = nonce(headers, &body)?;
         let setup = self.setup.queue_setup();
         let scope = setup.as_ref().map_or("", |setup| setup.id.as_str());
-        let operation = key(json!([scope, nonce]));
-        let id = format!("wqi_{}", &operation[..20]);
+        let id = format!("wqi_{}", &key(json!([scope, nonce]))[..20]);
         let selected: Fields = CREATION_FIELDS
             .into_iter()
             .filter_map(|name| body.get(name).map(|value| (name.into(), value.clone())))
@@ -859,7 +865,7 @@ impl Writer {
         let writer = self.clone();
         let prepared = tokio::task::spawn_blocking(move || {
             let all = writer.own_items()?;
-            if let Some(answer) = writer.created(&all, &id, &operation, &digest)? {
+            if let Some(answer) = writer.created(&all, &id, &digest)? {
                 return Ok(Prepared::Replay(answer));
             }
             let assignees = Assignees::read(&writer.store);
@@ -878,9 +884,9 @@ impl Writer {
                 let parsed = Item::read(&owner, &item).expect("new queue item");
                 edit::pictures_to_remove(&parsed, images)?;
             }
-            Ok::<_, Refusal>(Prepared::New { item, owner, assignees, all, operation, digest, staged, body_changed: body.get("body").is_some() })
+            Ok::<_, Refusal>(Prepared::New { item, owner, assignees, all, digest, staged, body_changed: body.get("body").is_some() })
         }).await.map_err(internal)??;
-        let Prepared::New { mut item, owner, assignees, all: before, operation, digest, staged, body_changed } = prepared
+        let Prepared::New { mut item, owner, assignees, all: before, digest, staged, body_changed } = prepared
         else {
             let Prepared::Replay(value) = prepared else { unreachable!() };
             return Ok(value);
@@ -888,8 +894,8 @@ impl Writer {
         let high = highest(&before);
         let answer = self.add_in_turn(role, high, now, move |writer, number| {
             let (all, mut compaction) = writer.changes()?;
-            let id = item["id"].as_str().expect("new item id");
-            if let Some(answer) = writer.created(&all, id, &operation, &digest)? {
+            let id = item["id"].as_str().expect("new item id").to_owned();
+            if let Some(answer) = writer.created(&all, &id, &digest)? {
                 return Ok(answer);
             }
             writer.admit(&owner)?;
@@ -908,14 +914,15 @@ impl Writer {
             item["mentionIndex"] =
                 json!(Index::rebuild(&writer.refs.mentions, &parsed, &all, None));
             let reader = Item::read(&owner, &item).expect("new queue item");
-            let answer = view::mutation(&reader, &assignees);
-            item["creationReceipt"] = json!({
-                "operation":operation, "digest":digest, "answer":{"status":200,"value":answer}
-            });
+            let answer = writer.shown(&reader, &assignees);
             published.commit();
             let mut changes = replace::Changes::default();
             changes.put(&owner, item);
-            writer.save(changes, compaction)?;
+            let receipt = Receipt { digest, answer: Some(answer.clone()), at: Some(now) };
+            writer.store.change(|| {
+                writer.store.put_receipt(ADDED, &id, receipt).map_err(storage_refusal)?;
+                writer.save(changes, compaction)
+            })?;
             Ok(answer)
         })
         .await?;
@@ -925,14 +932,25 @@ impl Writer {
         Ok(answer)
     }
 
-    fn created(&self, all: &[Arc<Item>], id: &str, operation: &str, digest: &str) -> Result<Option<Value>, Refusal> {
-        if let Some(receipt) = self.receipt(all, id)? {
-            if receipt["operation"].as_str() == Some(operation) && receipt["digest"].as_str() == Some(digest) {
-                return Ok(Some(receipt["answer"]["value"].clone()));
-            }
-            return Err(reused());
+    /// What a change of the app's answers with: the item as it shows.
+    fn shown(&self, item: &Item, people: &Assignees) -> Value {
+        view::mutation(&self.store.as_shown(item, None), people)
+    }
+
+    /// What adding an item the app names by its request answered. None: it's to be added. (Where the
+    /// receipt is gone, or on another computer, the item itself says it was.)
+    fn created(&self, all: &[Arc<Item>], id: &str, digest: &str) -> Result<Option<Value>, Refusal> {
+        if let Some(receipt) = self.store.receipt(ADDED, id).map_err(storage_refusal)? {
+            return if receipt.digest == digest { Ok(receipt.answer) } else { Err(reused()) };
         }
-        if all.iter().any(|item| item.id == id) { return Err(reused()); }
+        if let Some(item) = all.iter().find(|item| item.id == id) {
+            return Ok(Some(self.shown(item, &Assignees::read(&self.store))));
+        }
+        for family in [Fence::Deleted, Fence::Departed] {
+            if self.store.fence(family, id).map_err(storage_refusal)?.is_some() {
+                return Err(reused());
+            }
+        }
         Ok(None)
     }
 
@@ -1039,8 +1057,8 @@ impl Writer {
         Ok(item)
     }
 
-    async fn change(&self, name: String, removal: Removal, write: Option<RouteWrite>) -> Result<Value, Refusal> {
-        self.change_as(name, removal, json!({"user":true}), None, write)
+    async fn change(&self, name: String, removal: Removal, once: Option<tools::Once>) -> Result<Value, Refusal> {
+        self.change_as(name, removal, json!({"user":true}), once)
             .await
     }
 
@@ -1049,8 +1067,7 @@ impl Writer {
         name: String,
         removal: Removal,
         who: Value,
-        operation: Option<String>,
-        write: Option<RouteWrite>,
+        once: Option<tools::Once>,
     ) -> Result<Value, Refusal> {
         self.in_turn(move |writer| {
             let now = kuvo_store::now_ms();
@@ -1058,7 +1075,9 @@ impl Writer {
                 return Err(Refusal::new(StatusCode::NOT_FOUND, "There's no such item."));
             };
             let (all, mut compaction) = writer.changes()?;
-            if let Some(answer) = operation.as_deref().map(|operation| tools::kept_answer(&writer.store, &all, operation)).transpose()?.flatten() {
+            let agent = who["user"] != true;
+            let answered = tools::answered(&writer.store, once.as_ref())?;
+            if let Some(answer) = answered.clone().filter(|_| agent) {
                 return Ok(answer);
             }
             let Some(item) = writer.refs.find(&all, &reference) else {
@@ -1068,13 +1087,12 @@ impl Writer {
                 ));
             };
             writer.admit(&item.owner)?;
-            if RouteWrite::replay(write.as_ref(), item)? {
-                return Ok(view::mutation(item, &Assignees::read(&writer.store)));
+            if answered.is_some() {
+                return Ok(writer.shown(item, &Assignees::read(&writer.store)));
             }
             let mut changes = replace::Changes::default();
             let saved = changes.row(item);
             let stamp = json!({"at":now,"by":who});
-            let agent = who["user"] != true;
             let display = tools::item_name(saved);
             match removal {
                 Removal::Delete => {
@@ -1126,21 +1144,17 @@ impl Writer {
                 }
             }
             saved["updated"] = stamp;
-            if let Some(write) = write {
-                write.record(saved)?;
-            }
             writer.observe_known(saved, &item.id);
             let response = Item::read(&item.owner, saved).expect("saved queue item");
             let answer = if agent {
-                let answer = tools::said(match removal {
+                tools::said(match removal {
                     Removal::Delete => format!("Deleted {display}. Bring it back within 30 days with queue_remove and undo."),
                     Removal::Restore => format!("Brought back {display}."),
-                });
-                tools::keep_reply(saved, operation, &answer);
-                answer
+                })
             } else {
-                view::mutation(&response, &Assignees::read(&writer.store))
+                writer.shown(&response, &Assignees::read(&writer.store))
             };
+            changes.made(once.as_ref(), &item.id, Some(&answer).filter(|_| agent));
             if matches!(removal, Removal::Restore) {
                 // Its number is live again: mentions of it that were unbound bind.
                 compaction.numbered(&all);
@@ -1244,27 +1258,6 @@ impl Writer {
         }
     }
 
-    fn receipt(&self, all: &[Arc<Item>], id: &str) -> Result<Option<Value>, Refusal> {
-        if let Some(item) = self.refs.find(all, &Reference::Id(id)) {
-            return Ok(Some(
-                item.saved
-                    .get("creationReceipt")
-                    .cloned()
-                    .unwrap_or(Value::Null),
-            ));
-        }
-        for family in [Fence::Deleted, Fence::Departed] {
-            if let Some(record) = self.store.fence(family, id).map_err(storage_refusal)? {
-                return Ok(Some(
-                    record
-                        .get("creationReceipt")
-                        .cloned()
-                        .unwrap_or(Value::Null),
-                ));
-            }
-        }
-        Ok(None)
-    }
 }
 
 fn earlier(next: &mut Option<i64>, at: i64) {
@@ -1318,7 +1311,7 @@ fn beside_the_queue(mail: &Value) -> bool {
     if queue.as_object().is_none_or(|asked| asked.len() != 1) {
         return false;
     }
-    let act = queue.get("act").and_then(Act::parse).or_else(|| queue.get("scopedAct").and_then(Given::read).map(|given| given.act));
+    let act = Act::from_mail(mail).or_else(|| queue.get("scopedAct").and_then(Given::read).map(|given| given.act));
     act.is_some_and(|act| act.kept() == Kept::Files)
 }
 
@@ -1380,7 +1373,6 @@ enum Prepared {
         owner: String,
         assignees: Assignees,
         all: Items,
-        operation: String,
         digest: String,
         staged: Staged,
         body_changed: bool,

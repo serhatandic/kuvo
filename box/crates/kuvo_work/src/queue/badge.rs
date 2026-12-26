@@ -13,9 +13,9 @@ pub(super) fn opened(store: &Store) -> Result<f64, Error> {
     Ok(store.fields(OPENED)?.get("at").and_then(Value::as_f64).unwrap_or(0.0))
 }
 
-/// When each Needs you item here last changed: what the count is of.
+/// When each Needs you item here last changed, or was asked about: what the count is of.
 pub(super) fn needs_you(items: &[Arc<Item>]) -> Vec<i64> {
-    items.iter().filter(|item| item.removed.is_none() && item.status == "needs-you").map(|item| item.updated.at as i64).collect()
+    items.iter().filter(|item| item.removed.is_none() && item.status == "needs-you").map(|item| item.needs_you_at()).collect()
 }
 
 /// How many of these Needs you stamps are newer than when it was last opened.

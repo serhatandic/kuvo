@@ -1,8 +1,9 @@
 //! The rules of the copies as they're kept (`saved`): the main's count of its changes, a member's
 //! read copy of the main's items and how far it goes, and the queue changing hands.
 
-use crate::queue::{saved::Place, store::{self, Error, Store}};
-use kuvo_store::work_queue::state;
+use super::steps::{self, Applying, Diff};
+use crate::queue::{saved::{Place, View}, store::{self, Error, Store}};
+use kuvo_store::work_queue::{Made, state};
 use kuvo_peers::copies::page_ends;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,12 +21,20 @@ pub struct Mark {
     pub main: String,
     pub term: u64,
     pub seq: u64,
+    /// What the queue was then (`steps`). None where it wasn't counted that way yet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub check: String,
 }
 
 impl Mark {
     /// Which of two copies goes further: a later term, then more changes in it.
     pub fn position(&self) -> (u64, u64) {
         (self.term, self.seq)
+    }
+
+    /// The check of its copy, these items.
+    pub fn checked(&self, items: &store::Items) -> String {
+        if self.check.is_empty() { steps::check_of(items, self.position()) } else { self.check.clone() }
     }
 }
 
@@ -36,12 +45,21 @@ pub struct MainMark {
     pub term: u64,
     pub seq: u64,
     pub ready: bool,
-    /// The computers known to follow this count: one of them at this position got there by it.
-    /// While it's there, each change of the main's own items is counted as it's saved (`saved`), so
-    /// the items are those at this position. None as it takes the queue over: what's in it isn't
-    /// counted yet, and every copy is renewed once.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub known: Option<Vec<String>>,
+    /// What its items are at this count (`steps`). Each change of them is counted, and this renewed,
+    /// as it's saved (`saved`). None where it wasn't counted that way yet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub check: String,
+}
+
+impl MainMark {
+    pub fn position(&self) -> (u64, u64) {
+        (self.term, self.seq)
+    }
+
+    /// The check of its items, these.
+    pub fn checked(&self, items: &store::Items) -> String {
+        if self.check.is_empty() { steps::check_of(items, self.position()) } else { self.check.clone() }
+    }
 }
 
 /// An item as it's kept: its queue (whose it is) and its saved fields.
@@ -49,9 +67,17 @@ pub struct MainMark {
 pub struct Row {
     pub owner: String,
     pub item: Value,
+    /// The IDs of the changes in it that another computer asked for (`Made`), in one from another
+    /// computer or for it: whichever is the main by then never makes one of them again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub made: Vec<String>,
 }
 
 impl Row {
+    pub fn new(owner: impl Into<String>, item: Value) -> Self {
+        Self { owner: owner.into(), item, made: Vec::new() }
+    }
+
     pub fn id(&self) -> Option<&str> {
         self.item["id"].as_str()
     }
@@ -88,13 +114,32 @@ pub fn main_items(store: &Store) -> Result<Option<(MainMark, store::Items)>, Err
     Ok(view.state(state::MAIN)?.map(|mark| (mark, view.items(&Place::Own))))
 }
 
+/// The same, and what other computers asked for in them, by item.
+pub fn main_queue(store: &Store) -> Result<Option<(MainMark, store::Items, HashMap<String, Vec<String>>)>, Error> {
+    let (view, made) = store.view_and_made()?;
+    Ok(view.state(state::MAIN)?.map(|mark| (mark, view.items(&Place::Own), made)))
+}
+
+/// Items as rows for another computer, each with what others asked for in it.
+pub fn made_rows<'a>(items: impl IntoIterator<Item = &'a Arc<store::Item>>, made: &HashMap<String, Vec<String>>) -> Vec<Row> {
+    with_made(items.into_iter().map(|item| row_of(item)).collect(), made)
+}
+
 /// Items as rows of the queue, as saved.
 pub fn item_rows(items: &[Arc<store::Item>]) -> Vec<Row> {
     items.iter().map(|item| row_of(item)).collect()
 }
 
 fn row_of(item: &store::Item) -> Row {
-    Row { owner: item.owner.clone(), item: Value::Object((*item.saved).clone()) }
+    Row::new(item.owner.clone(), Value::Object((*item.saved).clone()))
+}
+
+/// Rows for another computer, each with what others asked for in it.
+fn with_made(mut rows: Vec<Row>, made: &HashMap<String, Vec<String>>) -> Vec<Row> {
+    for row in &mut rows {
+        row.made = row.id().and_then(|id| made.get(id)).cloned().unwrap_or_default();
+    }
+    rows
 }
 
 fn rows(store: &Store, place: &Place) -> Result<Vec<Row>, Error> {
@@ -125,7 +170,51 @@ fn replace(store: &Store, place: Place, rows: Vec<Row>) -> Result<(), Error> {
     store.save_items(place, rows, gone)
 }
 
-/// The main's change, kept in the copy: what the main sends takes the place of whatever the copy has.
+/// What became of changes another computer sent.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Took {
+    /// They're in the copy now, or were already.
+    In,
+    /// The copy isn't at where they begin: it was at this check.
+    Not(String),
+}
+
+/// The main's changes, taken into the copy: all of them, with what others asked for in them, or none.
+pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Result<Took, Error> {
+    let Some(last) = diffs.last() else { return Ok(Took::In) };
+    let view = store.view()?;
+    let Some(mark) = view.state::<Mark>(state::COPY)?.filter(|mark| mark.setup == setup) else { return Ok(Took::Not(String::new())) };
+    let copy = view.items(&Place::Copy);
+    let own = mark.checked(&copy);
+    let start = diffs.iter().rposition(|diff| diff.check == own).map_or(0, |at| at + 1);
+    // (One that came twice, and the copy went on since.)
+    if start == diffs.len() || went_on(store, &last.check, &own)? {
+        return Ok(Took::In);
+    }
+    let diffs = &diffs[start..];
+    let mut applying = Applying::new(&copy, mark.position(), own.clone());
+    let mut kept = Vec::new();
+    for diff in diffs {
+        let before = applying.check.clone();
+        if !applying.take(diff) { return Ok(Took::Not(own)); }
+        kept.push((before, diff));
+    }
+    let (at, check) = (applying.at, applying.check.clone());
+    let done = applying.done(diffs)?;
+    validate_rows(&done.rows)?;
+    store.change(|| {
+        store.save_items(Place::Copy, done.rows, done.gone.clone())?;
+        for (id, item) in done.made {
+            store.put_made(&id, Made { item, answer: None, at: kuvo_store::now_ms() })?;
+        }
+        for (before, diff) in kept { store.put_step(before, diff)?; }
+        store.put_state(state::COPY, &Mark { setup: setup.into(), main: main.into(), term: at.0, seq: at.1, check })?;
+        settle_merges(store, setup, &done.gone)
+    })?;
+    Ok(Took::In)
+}
+
+/// Rows of the main's in place of the copy's, and those it took out.
 pub fn apply_marked(store: &Store, mark: Mark, rows: Vec<Row>, gone: &[String]) -> Result<(), Error> {
     validate_rows(&rows)?;
     store.change(|| {
@@ -135,15 +224,115 @@ pub fn apply_marked(store: &Store, mark: Mark, rows: Vec<Row>, gone: &[String]) 
     })
 }
 
-/// The main's whole queue in place of the copy. What this computer changed later than it, under an
-/// earlier main, is kept until a copy from the new one has those rows. (Two mains that didn't hear
-/// of each other can have the same term.)
+/// The check of this computer's copy: nothing where it has none of this setup's.
+pub fn copy_check(store: &Store, setup: &str) -> Result<String, Error> {
+    let view = store.view()?;
+    Ok(view.state::<Mark>(state::COPY)?.filter(|mark| mark.setup == setup).map(|mark| mark.checked(&view.items(&Place::Copy))).unwrap_or_default())
+}
+
+/// Whether the copy is at `check`, or was already and has gone on.
+pub fn has_check(store: &Store, setup: &str, check: &str) -> Result<bool, Error> {
+    let own = copy_check(store, setup)?;
+    Ok(!own.is_empty() && (own == check || went_on(store, check, &own)?))
+}
+
+/// Whether the changes kept here lead from `check` to `own`. (They can lead somewhere else: this
+/// computer took a whole queue since that didn't come of them.)
+fn went_on(store: &Store, check: &str, own: &str) -> Result<bool, Error> {
+    Ok(store.steps_since(check)?.is_some_and(|steps| steps.last().is_some_and(|last| last["check"] == own)))
+}
+
+/// The main says its queue is at `check`: the same, and kept that it's this main's.
+pub fn stands(store: &Store, setup: &str, main: &str, check: &str) -> Result<bool, Error> {
+    if !has_check(store, setup, check)? { return Ok(false) }
+    if let Some(mark) = checked_mark(store)?.filter(|mark| mark.main != main || mark.check.is_empty()) {
+        let check = copy_check(store, setup)?;
+        store.put_state(state::COPY, &Mark { main: main.into(), check, ..mark })?;
+    }
+    Ok(true)
+}
+
+/// Where the copy is, if it went on from where the main says it is now: the main was put back to an
+/// earlier day. (Or that was said just before the change that's here: asking the main tells.)
+pub fn ahead_of(store: &Store, setup: &str, check: &str) -> Result<Option<String>, Error> {
+    let own = copy_check(store, setup)?;
+    Ok((own != check && has_check(store, setup, check)?).then_some(own))
+}
+
+/// Whether the main's whole queue, at `check`, takes the place of the copy: the main sent it as it
+/// doesn't know `from`, where the copy is, so the copy isn't one of its queue. (Its own can come of an
+/// earlier day than the copy: it was put back to that. What the copy went through from there isn't the
+/// main's then.) One that came late, to a copy that went on since, doesn't.
+pub fn replaces(store: &Store, setup: &str, check: &str, from: &str) -> Result<bool, Error> {
+    let own = copy_check(store, setup)?;
+    Ok(own != check && (own == from || !has_check(store, setup, check)?))
+}
+
+/// What the main sent of its queue.
+#[derive(Clone, Debug)]
+pub enum Said {
+    Changes(Vec<Diff>),
+    /// All of it, for a copy at this check.
+    Whole(String),
+    /// Where it is now.
+    At,
+    /// A change it asks to be held.
+    Hold,
+}
+
+/// What becomes of what the main said, the last of it at `check`, where the copy stays as it is.
+/// None: something is to be saved.
+pub fn as_it_is(store: &Store, setup: &str, main: &str, check: &str, said: &Said) -> Result<Option<Took>, Error> {
+    if checked_main(store)?.is_some_and(|was| was.setup == setup) { return Ok(None) }
+    if let Said::Whole(from) = said && replaces(store, setup, check, from)? { return Ok(None) }
+    let view = store.view()?;
+    let mark = view.state::<Mark>(state::COPY)?.filter(|mark| mark.setup == setup);
+    if matches!(said, Said::At) && let Some(ahead) = ahead_of(store, setup, check)? { return Ok(Some(Took::Not(ahead))) }
+    let diffs = if let Said::Changes(diffs) = said { diffs.as_slice() } else { &[] };
+    if has_check(store, setup, check)? {
+        return Ok(mark.is_some_and(|mark| mark.main == main && !mark.check.is_empty()).then_some(Took::In));
+    }
+    let Some(mark) = mark else { return Ok(Some(Took::Not(String::new()))) };
+    let copy = view.items(&Place::Copy);
+    let own = mark.checked(&copy);
+    let start = diffs.iter().rposition(|diff| diff.check == own).map_or(0, |at| at + 1);
+    let mut applying = Applying::new(&copy, mark.position(), own.clone());
+    let leads = !diffs.is_empty() && diffs[start..].iter().all(|diff| applying.take(diff));
+    Ok((!leads).then_some(Took::Not(own)))
+}
+
+/// Where what this computer holds of a setup's queue is, and its check: its own, where it's the main
+/// (or was, and nothing took it from it), else its copy.
+pub fn held(store: &Store, setup: &str) -> Result<Option<(steps::Position, String)>, Error> {
+    held_in(&*store.view()?, setup)
+}
+
+/// The changes that lead from `check` to what this computer holds, and the check they end at. None:
+/// that isn't known any more.
+pub fn changes_since(store: &Store, setup: &str, check: &str) -> Result<Option<(Vec<Value>, String)>, Error> {
+    let (view, steps) = store.view_and_steps(check)?;
+    let (Some(steps), Some((_, now))) = (steps, held_in(&view, setup)?) else { return Ok(None) };
+    let last = steps.last().map_or(Some(check), |last| last["check"].as_str());
+    Ok((last == Some(now.as_str())).then_some((steps, now)))
+}
+
+fn held_in(view: &View, setup: &str) -> Result<Option<(steps::Position, String)>, Error> {
+    let main = view.state::<MainMark>(state::MAIN)?.filter(|mark| mark.setup == setup);
+    let copy = view.state::<Mark>(state::COPY)?.filter(|mark| mark.setup == setup);
+    Ok(match (main, copy) {
+        (Some(main), copy) if copy.as_ref().is_none_or(|copy| main.position() >= copy.position()) =>
+            Some((main.position(), main.checked(&view.items(&Place::Own)))),
+        (_, copy) => copy.map(|copy| (copy.position(), copy.checked(&view.items(&Place::Copy)))),
+    })
+}
+
+/// The main's whole queue in place of the copy. What this computer has of a later time than it is kept
+/// until the main has it: it's of an earlier main, or of this one from before it was put back to an
+/// earlier day. (What the main deleted for good since is among them: it says so, `merge_own`.)
 pub fn replace_marked(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), Error> {
     validate_rows(&rows)?;
     store.change(|| {
-        if checked_mark(store)?.is_some_and(|kept| {
-            kept.setup == mark.setup && (kept.term < mark.term || kept.term == mark.term && kept.main != mark.main)
-        }) {
+        if checked_mark(store)?.is_some_and(|kept| kept.setup == mark.setup) {
             keep_merges(store, &mark.setup, newer_than(copy_rows(store)?, &rows))?;
         }
         replace(store, Place::Copy, rows)?;
@@ -184,34 +373,14 @@ impl Replica {
         Ok(Self { at, rows })
     }
 
-    /// Both the takeover reply and the pages describe the same kind of
-    /// snapshot, including edits waiting to be merged by the new main.
-    pub(super) fn held(store: &Store, setup: &str) -> Result<Self, Error> {
-        store.change(|| {
-            if let Some(mark) = checked_main(store)?.filter(|mark| mark.setup == setup) {
-                return Self::new((mark.term, mark.seq), own_rows(store)?);
-            }
-            let pending = pending_merges(store, setup)?;
-            let Some(mark) = checked_mark(store)?.filter(|mark| mark.setup == setup) else {
-                return Self::new((0, 0), pending);
-            };
-            Self::new(mark.position(), merged_rows(copy_rows(store)?, pending))
-        })
-    }
-
-    pub(super) fn identified(self) -> Result<(Self, super::CopyDigest), Error> {
-        use sha2::{Digest, Sha256};
-        let mut hash = Sha256::new();
-        let mut rows: Vec<_> = self.rows.iter().collect();
-        rows.sort_unstable_by(|a, b| a.id().cmp(&b.id()));
-        for row in rows {
-            // Include owner and unknown fields. Keep integer values exact
-            // and ignore differences in file order and object key order.
-            let mut value = json!(row);
-            value.sort_all_objects();
-            serde_json::to_writer(&mut hash, &value).map_err(io::Error::other)?;
-        }
-        Ok((self, hash.finalize().into()))
+    /// All of what `held` says, for a new main. (What this computer changed later than its copy goes
+    /// to the new main by itself: `merges_for_main`.)
+    pub(super) fn held(store: &Store, setup: &str) -> Result<Option<(Self, String)>, Error> {
+        let (view, made) = store.view_and_made()?;
+        let Some((at, check)) = held_in(&view, setup)? else { return Ok(None) };
+        let main = view.state::<MainMark>(state::MAIN)?.is_some_and(|mark| mark.setup == setup && mark.position() == at);
+        let rows = item_rows(&view.items(if main { &Place::Own } else { &Place::Copy }));
+        Ok(Some((Self::new(at, with_made(rows, &made))?, check)))
     }
 
     pub(super) fn combine(self, other: Self) -> Self {
@@ -271,6 +440,12 @@ pub fn pending_merges(store: &Store, setup: &str) -> Result<Vec<Row>, Error> {
     rows(store, &Place::Merge(setup.into()))
 }
 
+/// The same, for the main.
+pub fn merges_for_main(store: &Store, setup: &str) -> Result<Vec<Row>, Error> {
+    let (view, made) = store.view_and_made()?;
+    Ok(made_rows(view.items(&Place::Merge(setup.into())).iter(), &made))
+}
+
 pub fn keep_merges(store: &Store, setup: &str, rows: Vec<Row>) -> Result<(), Error> {
     if rows.is_empty() { return Ok(()) }
     let rows = merged_rows(pending_merges(store, setup)?, rows);
@@ -301,8 +476,13 @@ pub struct RetiredMerge {
     digest: String,
 }
 
+/// What a row says of its item. (What was asked for in it isn't kept for as long everywhere.)
+fn content(row: &Row) -> Value {
+    json!({"owner":row.owner,"item":row.item})
+}
+
 fn row_digest(row: &Row) -> String {
-    kuvo_wire::keys::encode(&kuvo_wire::json::digest(&json!(row)))
+    kuvo_wire::keys::encode(&kuvo_wire::json::digest(&content(row)))
 }
 
 pub fn retire_merges(store: &Store, setup: &str, retired: &[RetiredMerge]) -> Result<(), Error> {
@@ -340,20 +520,56 @@ pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<Vec<RetiredMerge>, Err
             live.push(row);
         }
     }
+    renumber(&own, &mut live);
     store.save_items(Place::Own, live, Vec::new())?;
     Ok(retired)
 }
 
-/// A main that's no longer the main: its queue becomes its read copy (merged with any copy it has),
-/// to be brought up to date by the new main, which leads in `term`. Where that's the term this one
-/// led in too, the copy stays marked as `own` count's: nothing of it is the new one's.
-pub fn step_down(store: &Store, mut mark: Mark, term: u64, own: Option<String>) -> Result<(), Error> {
-    if term == mark.term && let Some(own) = own {
-        mark.main = own;
+/// Where an item that comes in (`live`) has the number of another one, the one made first keeps it.
+/// (A main that was put back to an earlier day gives the numbers it gave since once more.) The other is
+/// added to `live` without it, and gets a new one like any that has none.
+fn renumber(own: &[Arc<store::Item>], live: &mut Vec<Row>) {
+    let number = |item: &Value| item["number"].as_u64();
+    let first = |item: &Value| (item["created"]["at"].as_f64().unwrap_or(0.0) as i64, item["id"].as_str().unwrap_or_default().to_owned());
+    let mut coming = HashMap::<u64, Vec<usize>>::new();
+    for (at, row) in live.iter().enumerate() {
+        if let Some(number) = number(&row.item) { coming.entry(number).or_default().push(at); }
     }
+    let replaced: HashSet<String> = live.iter().filter_map(|row| row.id().map(str::to_owned)).collect();
+    for item in own.iter().filter(|item| !replaced.contains(&item.id)) {
+        if let Some(all) = item.number.and_then(|number| coming.get_mut(&(number as u64))) {
+            all.push(live.len());
+            live.push(row_of(item));
+        }
+    }
+    let mut kept_as_is = HashSet::new();
+    for (number, mut all) in coming {
+        all.sort_by_cached_key(|at| first(&live[*at].item));
+        if !replaced.contains(live[all[0]].id().unwrap_or_default()) { kept_as_is.insert(all[0]); }
+        for at in &all[1..] {
+            let item = &mut live[*at].item;
+            item.as_object_mut().expect("an item").remove("number");
+            if !item["notes"].is_array() { item["notes"] = json!([]); }
+            item["notes"].as_array_mut().expect("notes").push(json!({"at":kuvo_store::now_ms(),"by":{"user":true},
+                "text":format!("This was #{number}. Another item had that number first, so this one has a new one.")}));
+        }
+    }
+    let mut at = 0;
+    live.retain(|_| { at += 1; !kept_as_is.contains(&(at - 1)) });
+}
+
+/// A main that's no longer the main: its queue becomes its read copy (merged with any copy it has),
+/// to be brought up to date by the new main.
+/// (Where nothing but its own is in that copy, it's still what its last change left.)
+pub fn step_down(store: &Store, setup: String, main: String, (term, seq): steps::Position) -> Result<(), Error> {
     store.change(|| {
+        let view = store.view()?;
+        let check = match view.state::<MainMark>(state::MAIN)? {
+            Some(main) if view.items(&Place::Copy).is_empty() => main.checked(&view.items(&Place::Own)),
+            _ => String::new(),
+        };
         replace(store, Place::Copy, merged_rows(copy_rows(store)?, own_rows(store)?))?;
-        store.put_state(state::COPY, &mark)?;
+        store.put_state(state::COPY, &Mark { setup, main, term, seq, check })?;
         replace(store, Place::Own, Vec::new())?;
         store.remove_state(state::MAIN)
     })
@@ -393,34 +609,78 @@ mod tests {
         replace(store, Place::Own, rows).unwrap();
     }
 
-    /// The main's items and its count of them are of one moment, so a restart goes on from where the
-    /// others were sent. One that just took the queue over has counted nothing yet.
+    /// The main's items, its count of them and what changed are saved at one moment: a restart goes on
+    /// from there, and another computer with the queue as it was gets there by what's kept.
     #[test]
     fn a_change_of_the_mains_own_items_is_counted_as_it_is_saved() {
-        let home = tempfile::tempdir().unwrap();
-        let store = Store::new(home.path());
-        let mark = MainMark { setup: "lab".into(), term: 3, seq: 7, ready: true, known: None };
-        write_main(&store, &mark).unwrap();
+        let (home, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (store, copy) = (Store::new(home.path()), Store::new(other.path()));
+        write_main(&store, &MainMark { setup: "lab".into(), term: 3, seq: 7, ready: true, check: String::new() }).unwrap();
         put_own(&store, vec![row("usr_you", "a", 1, "Sow")]);
-        assert_eq!(read_main(&store).unwrap().seq, 7);
-        let mark = MainMark { known: Some(vec!["member".into()]), ..mark };
-        write_main(&store, &mark).unwrap();
+        let first = read_main(&store).unwrap();
+        assert_eq!((first.seq, first.check.len()), (8, 11));
+        let copied = Mark { setup: "lab".into(), main: "main".into(), term: 3, seq: 8, check: first.check.clone() };
+        replace_marked(&copy, copied.clone(), own_rows(&store).unwrap()).unwrap();
         store.change(|| {
             store.save_items(Place::Own, vec![row("usr_you", "b", 1, "Reap")], Vec::new())?;
+            store.put_made("asked", Made { item: row("usr_you", "b", 1, "").id().unwrap().into(), answer: None, at: 1 })?;
             store.save_items(Place::Own, vec![row("usr_you", "c", 1, "Rest")], Vec::new())
         }).unwrap();
+        // Saved as it was, or its answer kept later: nothing to tell.
         store.save_items(Place::Own, vec![row("usr_you", "b", 1, "Reap")], Vec::new()).unwrap();
+        store.put_made("asked", Made { item: row("usr_you", "b", 1, "").id().unwrap().into(), answer: Some(json!("Done.")), at: 1 }).unwrap();
         store.save_items(Place::Copy, vec![row("usr_you", "d", 1, "Not its own")], Vec::new()).unwrap();
         drop(store);
-        let (kept, items) = main_items(&Store::new(home.path())).unwrap().unwrap();
-        assert_eq!((kept, items.len()), (MainMark { seq: 8, ..mark }, 3));
+        let store = Store::new(home.path());
+        let (kept, items) = main_items(&store).unwrap().unwrap();
+        assert_eq!((kept.seq, items.len()), (9, 3));
+        let steps = store.steps_since(&first.check).unwrap().unwrap();
+        assert_eq!(steps.len(), 1);
+        let diffs: Vec<Diff> = steps.into_iter().map(|step| serde_json::from_value(step).unwrap()).collect();
+        assert_eq!(take_steps(&copy, "lab", "main", &diffs).unwrap(), Took::In);
+        assert_eq!(take_steps(&copy, "lab", "main", &diffs).unwrap(), Took::In, "it came twice");
+        assert_eq!(copy_rows(&copy).unwrap(), own_rows(&store).unwrap());
+        assert_eq!(read_mark(&copy), Some(Mark { seq: 9, check: kept.check.clone(), ..copied.clone() }));
+        assert!(copy.made("asked").unwrap().is_some(), "it never does that again as the main");
+        assert_eq!(copy.steps_since(&first.check).unwrap().unwrap().len(), 1, "and knows what another one lacks");
+        // The main's queue again, after another one that didn't come of its changes: it isn't there yet.
+        let elsewhere = Mark { seq: 12, check: "elsewhere".into(), ..copied };
+        replace_marked(&copy, elsewhere, vec![row("usr_you", "a", 1, "Never on the main")]).unwrap();
+        assert!(!has_check(&copy, "lab", &kept.check).unwrap() && !has_check(&copy, "lab", &first.check).unwrap());
+        assert_eq!(as_it_is(&copy, "lab", "main", &kept.check, &Said::Whole(first.check.clone())).unwrap(), None);
+        assert_eq!(take_steps(&copy, "lab", "main", &diffs).unwrap(), Took::Not("elsewhere".into()));
+    }
+
+    /// A computer that takes over says so with its first change, and what it adds of its own to what
+    /// the others hold is a change like any other.
+    #[test]
+    fn a_new_main_goes_on_from_the_copy_it_has() {
+        let (home, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (next, peer) = (Store::new(home.path()), Store::new(other.path()));
+        let rows = vec![row("usr_you", "a", 1, "Sow"), row("usr_you", "b", 1, "Reap")];
+        let mark = Mark { setup: "lab".into(), main: "old".into(), term: 1, seq: 7, check: "checked".into() };
+        for store in [&next, &peer] { replace_marked(store, mark.clone(), rows.clone()).unwrap(); }
+        keep_merges(&next, "lab", vec![row("usr_you", "b", 5, "Reaped")]).unwrap();
+        take_over(&next, &MainMark { setup: "lab".into(), term: 2, seq: 7, ready: true, check: String::new() }, None).unwrap();
+        let main = read_main(&next).unwrap();
+        let steps = next.steps_since("checked").unwrap().unwrap();
+        assert_eq!((main.position(), steps.len(), &steps[0]["at"]), ((2, 8), 1, &json!([2, 8])));
+        assert_eq!(steps[0]["items"].as_array().unwrap().len(), 1, "only what it added");
+        let diffs = [serde_json::from_value(steps[0].clone()).unwrap()];
+        assert_eq!(take_steps(&peer, "lab", "next", &diffs).unwrap(), Took::In);
+        assert_eq!(copy_rows(&peer).unwrap(), own_rows(&next).unwrap());
+        assert_eq!(read_mark(&peer), Some(Mark { setup: "lab".into(), main: "next".into(), term: 2, seq: 8, check: main.check }));
+        // The old one, back as a member, is where the others were.
+        write_main(&peer, &MainMark { setup: "lab".into(), term: 1, seq: 7, ready: true, check: "checked".into() }).unwrap();
+        let taken = take_steps(&peer, "lab", "next", &[Diff { at: None, items: Vec::new(), check: "other".into() }]).unwrap();
+        assert!(matches!(taken, Took::Not(_)));
     }
 
     #[test]
     fn a_change_from_the_main_moves_an_item_between_queues_and_takes_one_out() {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
-        let mark = |seq| Mark { setup: "lab".into(), main: "new".into(), term: 2, seq };
+        let mark = |seq| Mark { setup: "lab".into(), main: "new".into(), term: 2, seq, check: String::new() };
         replace_marked(&store, mark(1), vec![row("usr_you", "a", 1, "Before"), row("usr_you", "b", 3, "Second")]).unwrap();
         let moved = row("ses_other", "a", 2, "After");
         let gone = row("usr_you", "b", 3, "Second").id().unwrap().to_owned();
@@ -444,11 +704,8 @@ mod tests {
 
     fn row(owner: &str, letter: &str, at: u64, title: &str) -> Row {
         let stamp = json!({"at":at,"by":{"user":true}});
-        Row {
-            owner: owner.into(),
-            item: json!({"id":format!("wqi_{}", letter.repeat(20)),"title":title,"status":"todo",
-                "created":stamp,"updated":stamp}),
-        }
+        Row::new(owner, json!({"id":format!("wqi_{}", letter.repeat(20)),"owner":owner,"title":title,"status":"todo",
+            "created":stamp,"updated":stamp}))
     }
 
     fn titles(rows: &[Row]) -> Vec<(String, String)> {
@@ -474,12 +731,12 @@ mod tests {
             [("usr_you".into(), "Caught up".into()), ("usr_you".into(), "Own newer".into()), ("usr_you".into(), "Own only".into())]
         );
         assert!(copy_rows(&store).unwrap().is_empty() && read_mark(&store).is_none());
-        let mark = Mark { setup: "set".into(), main: "key".into(), term: 2, seq: 7 };
-        write_main(&store, &MainMark { setup: "set".into(), term: 2, seq: 7, ready: true, known: None }).unwrap();
-        step_down(&store, mark.clone(), 3, Some("own".into())).unwrap();
+        write_main(&store, &MainMark { setup: "set".into(), term: 2, seq: 7, ready: true, check: String::new() }).unwrap();
+        let was = read_main(&store).unwrap();
+        step_down(&store, "set".into(), "key".into(), was.position()).unwrap();
         assert!(own_rows(&store).unwrap().is_empty());
         assert_eq!(copy_rows(&store).unwrap().len(), 3);
-        assert_eq!(read_mark(&store), Some(mark));
+        assert_eq!(read_mark(&store), Some(Mark { setup: "set".into(), main: "key".into(), term: 2, seq: 7, check: was.check }));
         assert_eq!(read_main(&store), None);
     }
 
@@ -488,19 +745,99 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
         put_own(&store, vec![row("usr_you", "a", 9, "Edited alone"), row("usr_you", "b", 5, "Added alone")]);
-        write_main(&store, &MainMark { setup: "lab".into(), term: 2, seq: 7, ready: true, known: None }).unwrap();
-        let theirs = Mark { setup: "lab".into(), main: "theirs".into(), term: 2, seq: 7 };
-        step_down(&store, theirs.clone(), 2, Some("own".into())).unwrap();
-        replace_marked(&store, Mark { seq: 8, ..theirs.clone() }, vec![row("usr_you", "a", 3, "Before"), row("usr_you", "c", 6, "Theirs")]).unwrap();
+        write_main(&store, &MainMark { setup: "lab".into(), term: 2, seq: 7, ready: true, check: String::new() }).unwrap();
+        step_down(&store, "lab".into(), "own".into(), (2, 7)).unwrap();
+        let theirs = Mark { setup: "lab".into(), main: "theirs".into(), term: 2, seq: 8, check: "theirs".into() };
+        let changed = [Diff { at: None, items: Vec::new(), check: "theirs".into() }];
+        assert!(matches!(take_steps(&store, "lab", "theirs", &changed).unwrap(), Took::Not(_)), "nothing of its own leads there");
+        replace_marked(&store, theirs.clone(), vec![row("usr_you", "a", 3, "Before"), row("usr_you", "c", 6, "Theirs")]).unwrap();
         assert_eq!(titles(&pending_merges(&store, "lab").unwrap()), [("usr_you".into(), "Added alone".into()), ("usr_you".into(), "Edited alone".into())]);
-        // The same main's next whole copy brings nothing of an earlier one of its back.
-        replace_marked(&store, Mark { seq: 9, ..theirs }, vec![row("usr_you", "a", 9, "Edited alone"), row("usr_you", "b", 5, "Added alone")]).unwrap();
-        assert!(pending_merges(&store, "lab").unwrap().is_empty());
+        // The same main's next whole queue has them, and lacks one: the main is asked about that, too.
+        replace_marked(&store, Mark { seq: 9, check: "later".into(), ..theirs }, vec![row("usr_you", "a", 9, "Edited alone"), row("usr_you", "b", 5, "Added alone")]).unwrap();
+        assert_eq!(titles(&pending_merges(&store, "lab").unwrap()), [("usr_you".into(), "Theirs".into())]);
     }
 
-    fn deliver(catching: &mut super::super::CatchUp, key: [u8; 32], at: (u64, u64), rows: Vec<Row>) {
-        let (copy, digest) = Replica::new(at, rows).unwrap().identified().unwrap();
-        catching.receive(key, copy, digest);
+    /// The main's database was put back to an earlier day: a copy that went on from there takes the main's
+    /// queue, and what it has of later goes to the main, whether the main went on by itself or not.
+    #[test]
+    fn a_main_put_back_to_an_earlier_day_gets_what_a_copy_has_of_later() {
+        for went_on_first in [false, true] {
+            let (home, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let (main, copy) = (Store::new(home.path()), Store::new(other.path()));
+            write_main(&main, &MainMark { setup: "lab".into(), term: 3, seq: 100, ready: true, check: String::new() }).unwrap();
+            put_own(&main, vec![row("usr_you", "a", 1, "Sow"), row("usr_you", "b", 1, "Reap")]);
+            let earlier = read_main(&main).unwrap();
+            let copied = Mark { setup: "lab".into(), main: "main".into(), term: 3, seq: earlier.seq, check: earlier.check.clone() };
+            replace_marked(&copy, copied.clone(), own_rows(&main).unwrap()).unwrap();
+            // Twenty changes that only the copy has now.
+            let mut check = earlier.check.clone();
+            for n in 0..20u64 {
+                let was = copy.view().unwrap().items(&Place::Copy);
+                let mut now = own_rows(&copy).unwrap();
+                now.extend(copy_rows(&copy).unwrap());
+                let id = |letter: &str| row("usr_you", letter, 0, "").id().unwrap().to_owned();
+                now.retain(|row| row.id() != Some(&id("a")) && row.id() != Some(&id("c")));
+                now.extend([row("usr_you", "a", 10 + n, &format!("Sown {n}")), row("usr_you", "c", 10 + n, "Rest")]);
+                let items = Arc::new(now.iter().map(|row| Arc::new(store::Item::read(&row.owner, &row.item).unwrap())).collect::<Vec<_>>());
+                let seq = earlier.seq + n;
+                let diff = steps::between(&was, &items, &Default::default(), &check, (3, seq), (3, seq + 1)).unwrap();
+                check = diff.check.clone();
+                assert_eq!(take_steps(&copy, "lab", "main", &[diff]).unwrap(), Took::In);
+            }
+            if went_on_first { merge_own(&main, vec![row("usr_you", "b", 50, "Reaped")]).unwrap(); }
+            let now = read_main(&main).unwrap();
+            assert!(changes_since(&main, "lab", &check).unwrap().is_none(), "the main can't know it");
+            // An answer to where the copy was before that comes late says nothing, and one that asks for a
+            // change to be held is answered. Where the main says it is there now, the copy asks.
+            for late in [Said::Whole("before".into()), Said::Hold] {
+                assert_eq!(as_it_is(&copy, "lab", "main", &earlier.check, &late).unwrap(), Some(Took::In));
+            }
+            assert_eq!(as_it_is(&copy, "lab", "main", &earlier.check, &Said::At).unwrap(), Some(Took::Not(check.clone())));
+            assert!(replaces(&copy, "lab", &now.check, &check).unwrap());
+            assert_eq!(as_it_is(&copy, "lab", "main", &now.check, &Said::Whole(check.clone())).unwrap(), None);
+            replace_marked(&copy, Mark { seq: now.seq, check: now.check.clone(), ..copied }, own_rows(&main).unwrap()).unwrap();
+            assert_eq!(copy.copy_items().unwrap().iter().filter(|item| item.title == "Sown 19" || item.title == "Rest").count(), 2, "never gone from its list");
+            merge_own(&main, merges_for_main(&copy, "lab").unwrap()).unwrap();
+            let (steps, _) = changes_since(&main, "lab", &now.check).unwrap().unwrap();
+            let diffs: Vec<Diff> = steps.into_iter().map(|step| serde_json::from_value(step).unwrap()).collect();
+            assert_eq!(take_steps(&copy, "lab", "main", &diffs).unwrap(), Took::In);
+            let all = [("usr_you".into(), if went_on_first { "Reaped" } else { "Reap" }.into()), ("usr_you".into(), "Rest".into()), ("usr_you".into(), "Sown 19".into())];
+            assert_eq!(titles(&own_rows(&main).unwrap()), all);
+            assert_eq!(copy_rows(&copy).unwrap(), own_rows(&main).unwrap());
+            assert!(pending_merges(&copy, "lab").unwrap().is_empty());
+        }
+    }
+
+    /// A main that was put back gives the numbers after that day once more: of two items with the same
+    /// one, the one made first keeps it, whichever of them comes in.
+    #[test]
+    fn of_two_items_with_a_number_the_one_made_first_keeps_it() {
+        let numbered = |letter: &str, at: u64, number: u64| { let mut row = row("usr_you", letter, at, letter); row.item["number"] = number.into(); row };
+        let (first, later, alone) = (numbered("a", 5, 3), numbered("b", 9, 3), numbered("c", 7, 4));
+        for (here, comes) in [(&first, &later), (&later, &first)] {
+            let home = tempfile::tempdir().unwrap();
+            let store = Store::new(home.path());
+            put_own(&store, vec![here.clone(), alone.clone()]);
+            merge_own(&store, vec![comes.clone()]).unwrap();
+            let rows = own_rows(&store).unwrap();
+            assert_eq!([&rows[0], &rows[2]], [&first, &alone]);
+            assert!(rows[1].item.get("number").is_none(), "{}", rows[1].item);
+            assert_eq!(rows[1].item["notes"].as_array().unwrap().len(), 1);
+            // The same again, as the computer that has it asks until it's told: nothing more changes.
+            merge_own(&store, vec![comes.clone()]).unwrap();
+            assert_eq!(own_rows(&store).unwrap(), rows);
+        }
+    }
+
+    use super::super::{CatchUp, Holds};
+
+    fn holds(at: (u64, u64), check: &str) -> Holds {
+        Holds { at, check: check.into() }
+    }
+
+    fn deliver(catching: &mut CatchUp, at: (u64, u64), rows: Vec<Row>, check: &str) {
+        catching.receive(Replica::new(at, rows).unwrap(), check.into());
+        catching.giver = None;
     }
 
     #[test]
@@ -509,23 +846,22 @@ mod tests {
         let b = tempfile::tempdir().unwrap();
         let next = Store::new(a.path());
         let peer = Store::new(b.path());
-        let old = Mark { setup: "lab".into(), main: "lost".into(), term: 1, seq: 7 };
+        let old = Mark { setup: "lab".into(), main: "lost".into(), term: 1, seq: 7, check: String::new() };
         let stale = row("usr_you", "a", 8, "Stale");
         let confirmed = row("usr_you", "a", 9, "Confirmed");
         replace_marked(&next, old.clone(), vec![stale]).unwrap();
         replace_marked(&peer, old, vec![confirmed]).unwrap();
-        let own = super::super::Copies::held_position(&next, "lab");
-        let other = super::super::Copies::held_position(&peer, "lab");
-        assert_eq!(own, other);
+        let own = held(&next, "lab").unwrap().map(|(at, check)| holds(at, &check)).unwrap();
+        let other = held(&peer, "lab").unwrap().map(|(at, check)| holds(at, &check)).unwrap();
+        assert_eq!(own.at, other.at);
+        assert_ne!(own.check, other.check);
         let key = [2; 32];
-        let mut catching = super::super::CatchUp::new("lab", 2, [key].into_iter());
-        catching.answers.insert(key, other);
-        if let Some(giver) = catching.next_giver(own) {
-            deliver(&mut catching, giver, other, copy_rows(&peer).unwrap());
-        }
-        assert_eq!(catching.next_giver(own), None);
-        let given = catching.given.map(std::sync::Arc::unwrap_or_clone);
-        take_over(&next, &MainMark { setup: "lab".into(), term: 2, seq: 0, ready: true, known: None }, given).unwrap();
+        let mut catching = CatchUp::new("lab", 2);
+        catching.answers.insert(key, other.clone());
+        assert_eq!(catching.next_giver(&own), Some(key));
+        deliver(&mut catching, other.at, copy_rows(&peer).unwrap(), &other.check);
+        assert_eq!(catching.next_giver(&own), None);
+        take_over(&next, &MainMark { setup: "lab".into(), term: 2, seq: 0, ready: true, check: String::new() }, catching.given).unwrap();
         // The next main accepts an unrelated priority edit before its first whole copy arrives.
         let mut edit = own_rows(&next).unwrap();
         edit[0].item["updated"]["at"] = json!(10);
@@ -534,7 +870,7 @@ mod tests {
         let whole = own_rows(&next).unwrap();
         let later = newer_than(copy_rows(&peer).unwrap(), &whole);
         keep_merges(&peer, "lab", later).unwrap();
-        replace_marked(&peer, Mark { setup: "lab".into(), main: "new".into(), term: 2, seq: 2 }, whole).unwrap();
+        replace_marked(&peer, Mark { setup: "lab".into(), main: "new".into(), term: 2, seq: 2, check: String::new() }, whole).unwrap();
         merge_own(&next, pending_merges(&peer, "lab").unwrap()).unwrap();
         assert_eq!(own_rows(&next).unwrap()[0].item["title"], "Confirmed");
     }
@@ -544,16 +880,16 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
         let key = [2; 32];
-        let mut catching = super::super::CatchUp::new("lab", 2, [key].into_iter());
-        catching.answers.insert(key, (1, 7));
-        assert_eq!(catching.next_giver((1, 6)), Some(key));
-        deliver(&mut catching, key, (1, 7), vec![row("usr_you", "a", 9, "Confirmed")]);
+        let mut catching = CatchUp::new("lab", 2);
+        catching.answers.insert(key, holds((1, 7), "theirs"));
+        assert_eq!(catching.next_giver(&holds((1, 7), "own")), Some(key));
+        deliver(&mut catching, (1, 7), vec![row("usr_you", "a", 9, "Confirmed")], "theirs");
         let now = tokio::time::Instant::now();
-        let mark = MainMark { setup: "lab".into(), term: 2, seq: 0, ready: true, known: None };
+        let mark = MainMark { setup: "lab".into(), term: 2, seq: 0, ready: true, check: String::new() };
         store.put_state(state::COPY, &json!("not a mark")).unwrap();
         let mut attempt = |at| -> Result<_, std::time::Duration> {
             let input = catching.begin_takeover(at)?;
-            Ok(take_over(&store, &mark, input.as_deref().cloned()))
+            Ok(take_over(&store, &mark, input))
         };
         let seconds = std::time::Duration::from_secs;
         assert!(attempt(now).unwrap().is_err());
@@ -566,80 +902,41 @@ mod tests {
         assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "Confirmed".into())]);
     }
 
+    /// Only what this computer lacks is asked for, once from each: a copy that's checked the same is
+    /// the same, and one that didn't come or doesn't say its check covers no other.
     #[test]
-    fn a_local_match_avoids_delivery_but_pending_edits_and_older_peers_still_count() {
-        let home = tempfile::tempdir().unwrap();
-        let store = Store::new(home.path());
-        let mark = Mark { setup: "lab".into(), main: "lost".into(), term: 1, seq: 7 };
-        let at = mark.position();
-        let a = row("usr_you", "a", 8, "First");
-        let b = row("usr_you", "b", 9, "Second");
-        replace_marked(&store, mark, vec![b.clone(), a.clone()]).unwrap();
-        let mut catching = super::super::CatchUp::new("lab", 2, [[1; 32], [2; 32], [3; 32]].into_iter());
-        let (_, same) = Replica::new(at, vec![a, b]).unwrap().identified().unwrap();
-        for key in [[1; 32], [2; 32]] {
-            catching.answer(key, at, Some(&kuvo_wire::keys::encode(&same)));
-        }
-        let (copy, local) = Replica::held(&store, "lab").unwrap().identified().unwrap();
-        let giver = catching.next_giver(at).unwrap();
-        assert!(catching.use_local(giver, copy, local));
-        assert_eq!(catching.next_giver(at), None);
-
-        keep_merges(&store, "lab", vec![row("usr_you", "a", 10, "Confirmed")]).unwrap();
-        let (changed, other) = Replica::held(&store, "lab").unwrap().identified().unwrap();
-        assert_ne!(same, other);
-        catching.answer([2; 32], at, Some(&kuvo_wire::keys::encode(&other)));
-        assert_eq!(catching.next_giver(at), Some([2; 32]));
-        catching.receive([2; 32], changed, other);
-        catching.answer([3; 32], at, None);
-        assert_eq!(catching.next_giver(at), Some([3; 32]));
-    }
-
-    #[test]
-    fn a_silent_or_changed_giver_does_not_cover_a_matching_peer() {
+    fn a_copy_is_asked_for_only_where_it_has_something_else() {
         let at = (2, 7);
-        let mut catching = super::super::CatchUp::new("lab", 3, [[1; 32], [2; 32], [3; 32]].into_iter());
-        let (_, digest) = Replica::new(at, vec![row("usr_you", "a", 9, "Promised")]).unwrap().identified().unwrap();
-        for key in [[1; 32], [2; 32], [3; 32]] {
-            catching.answer(key, at, Some(&kuvo_wire::keys::encode(&digest)));
-        }
-        assert_eq!(catching.next_giver((1, 9)), Some([1; 32]));
+        let mut catching = CatchUp::new("lab", 3);
+        catching.answers.extend([([1; 32], holds(at, "same")), ([2; 32], holds((2, 6), "older")), ([3; 32], holds(at, "same"))]);
+        assert_eq!(catching.next_giver(&holds(at, "same")), None);
+        assert_eq!(catching.next_giver(&holds((1, 9), "own")), Some([1; 32]));
         catching.giver = None; // timed out without delivering
-        assert_eq!(catching.next_giver((1, 9)), Some([2; 32]));
-        deliver(&mut catching, [2; 32], at, vec![row("usr_you", "a", 9, "Different")]);
-        assert_eq!(catching.next_giver((1, 9)), Some([3; 32]));
-    }
-
-    #[test]
-    fn identical_tied_peers_need_only_one_complete_delivery() {
-        let mut catching = super::super::CatchUp::new("lab", 3, [[1; 32], [2; 32], [3; 32]].into_iter());
-        let at = (2, 7);
-        let rows = vec![row("usr_you", "a", 3, "First"), row("usr_you", "b", 1, "Old")];
-        let digest = kuvo_wire::keys::encode(&Replica::new(at, rows.clone()).unwrap().identified().unwrap().1);
-        catching.answer([1; 32], at, Some(&digest));
-        catching.answer([2; 32], at, Some(&digest));
-        catching.answer([3; 32], at, None);
-        assert_eq!(catching.next_giver((1, 9)), Some([1; 32]));
-        deliver(&mut catching, [1; 32], at, rows);
-        assert_eq!(catching.next_giver((1, 9)), Some([3; 32]));
+        assert_eq!(catching.next_giver(&holds((1, 9), "own")), Some([3; 32]));
+        deliver(&mut catching, at, vec![row("usr_you", "a", 9, "Same")], "same");
+        catching.answers.extend([([4; 32], holds(at, "same")), ([5; 32], holds(at, "")), ([6; 32], holds(at, "other"))]);
+        assert_eq!(catching.next_giver(&holds((1, 9), "own")), Some([5; 32]));
+        assert_eq!(catching.next_giver(&holds((1, 9), "own")), Some([6; 32]));
+        assert_eq!(catching.next_giver(&holds((1, 9), "own")), None);
+        assert_eq!(CatchUp::new("lab", 3).next_giver(&holds((0, 0), "")), None);
     }
 
     #[test]
     fn every_peer_tied_for_furthest_contributes_its_latest_items() {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
-        let mut catching = super::super::CatchUp::new("lab", 3, [[1; 32], [2; 32], [3; 32]].into_iter());
+        let mut catching = CatchUp::new("lab", 3);
         let at = (2, 7);
-        catching.answers.extend([([1; 32], at), ([2; 32], at), ([3; 32], (2, 6))]);
-        while let Some(giver) = catching.next_giver((1, 9)) {
+        catching.answers.extend([([1; 32], holds(at, "one")), ([2; 32], holds(at, "two")), ([3; 32], holds((2, 6), "older"))]);
+        while let Some(giver) = catching.next_giver(&holds((1, 9), "own")) {
             let rows = match giver[0] {
                 1 => vec![row("usr_you", "a", 3, "First"), row("usr_you", "b", 1, "Old")],
                 2 => vec![row("usr_you", "a", 1, "Old"), row("usr_you", "b", 4, "Second")],
                 _ => panic!("an older copy could bring back deleted items"),
             };
-            deliver(&mut catching, giver, at, rows);
+            deliver(&mut catching, at, rows, ["", "one", "two"][giver[0] as usize]);
         }
-        take_over(&store, &MainMark { setup: "lab".into(), term: 3, seq: 0, ready: true, known: None }, catching.given.map(std::sync::Arc::unwrap_or_clone)).unwrap();
+        take_over(&store, &MainMark { setup: "lab".into(), term: 3, seq: 0, ready: true, check: String::new() }, catching.given).unwrap();
         assert_eq!(titles(&own_rows(&store).unwrap()), [("usr_you".into(), "First".into()), ("usr_you".into(), "Second".into())]);
     }
 
@@ -648,9 +945,9 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let store = Store::new(home.path());
         let later = row("usr_you", "a", 9, "Confirmed later");
-        let mark = Mark { setup: "lab".into(), main: "new".into(), term: 2, seq: 1 };
+        let mark = Mark { setup: "lab".into(), main: "new".into(), term: 2, seq: 1, check: String::new() };
         replace(&store, Place::Copy, vec![later.clone()]).unwrap();
-        store.put_state(state::COPY, &Mark { setup: "lab".into(), main: "old".into(), term: 1, seq: 10 }).unwrap();
+        store.put_state(state::COPY, &Mark { setup: "lab".into(), main: "old".into(), term: 1, seq: 10, check: String::new() }).unwrap();
         keep_merges(&store, "lab", vec![later.clone()]).unwrap();
         replace_marked(&store, mark.clone(), vec![row("usr_you", "a", 1, "Older")]).unwrap();
         // A former main can crash, or the copyMerge mail can be lost entirely.

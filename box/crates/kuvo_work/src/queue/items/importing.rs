@@ -50,8 +50,13 @@ impl Writer {
                 })
                 .await
                 .map_err(internal)??;
-                let answer = writer.import(owner, parsed, json!({"user":true})).await?;
-                writer.copies.confirm().await;
+                let once = call.extension::<super::tools::Once>();
+                let mut answer = writer.import(owner, parsed, json!({"user":true}), once.cloned(), |answer| answer).await?;
+                // (Made by the main before this one, which alone knew what it answered.)
+                if answer["added"].is_null() {
+                    answer = json!({"added":0,"byStatus":{},"waiting":0,"skipped":[],"said":answer["text"]});
+                }
+                writer.confirm(once).await;
                 typed(answer)
             }
         });
@@ -62,6 +67,7 @@ impl Writer {
         owner: String,
         given: Value,
         actor: Value,
+        once: Option<super::tools::Once>,
     ) -> Result<Value, Refusal> {
         self.admit_async(&owner).await?;
         let store = self.store.clone();
@@ -72,12 +78,16 @@ impl Writer {
         })
         .await
         .map_err(internal)??;
-        self.import(owner, parsed, actor).await
+        self.import(owner, parsed, actor, once, |answer| super::tools::said(answer["said"].as_str().unwrap_or_default())).await
     }
 
-    async fn import(&self, owner: String, backlog: Backlog, who: Value) -> Result<Value, Refusal> {
+    /// `words`: the answer as this caller gets it, now and when it asks for the same import again.
+    async fn import(&self, owner: String, backlog: Backlog, who: Value, once: Option<super::tools::Once>, words: fn(Value) -> Value) -> Result<Value, Refusal> {
         let mut numbers = self.numbers.turn().await.map_err(storage_refusal)?;
         self.in_turn(move |writer| {
+            if let Some(kept) = super::tools::answered(&writer.store, once.as_ref())? {
+                return Ok(kept);
+            }
             writer.admit(&owner)?;
             let now = kuvo_store::now_ms();
             let used = numbers.used().map_err(storage_refusal)?;
@@ -94,6 +104,7 @@ impl Writer {
                 &elsewhere,
                 now,
                 &who,
+                once.as_ref(),
             )?;
             let numberable = writer.numberable(&book.items);
             let high = highest(&book.items);
@@ -117,10 +128,13 @@ impl Writer {
             for (index, number) in waiting.into_iter().zip(allocated) {
                 assign(book.mark(index), number);
             }
-            let answer = plan.answer(&book, backlog.skipped);
-            book.save(writer)?;
-            compaction.finish(writer)?;
-            Ok(answer)
+            let made = plan.new.iter().chain(&plan.fresh).chain(&plan.back).map(|change| change.index).next().or(plan.there);
+            let answer = words(plan.answer(&book, backlog.skipped));
+            writer.store.change(|| {
+                book.save(writer, once.as_ref(), made, &answer)?;
+                compaction.finish(writer)?;
+                Ok(answer)
+            })
         })
         .await
     }
@@ -135,6 +149,8 @@ struct Change {
 struct Plan {
     statuses: Vec<(&'static str, usize)>,
     already: Vec<u64>,
+    /// The first of those that are here already.
+    there: Option<usize>,
     skipped: Vec<String>,
     new: Vec<Change>,
     fresh: Vec<Change>,
@@ -150,6 +166,7 @@ impl Plan {
         elsewhere: &BTreeMap<u64, String>,
         now: i64,
         by: &Value,
+        once: Option<&super::tools::Once>,
     ) -> Result<Self, Refusal> {
         let mut plan = Self::default();
         let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
@@ -159,21 +176,27 @@ impl Plan {
                 holders.entry(held).or_default().push(index);
             }
         }
-        for task in backlog {
+        for (nth, task) in (0..).zip(backlog) {
             let requested = task.number;
             let here = holders.get(&requested).map_or(&[][..], Vec::as_slice);
             let earlier = book.items.iter().position(|item| {
                 imported_as(item) == Some(requested) && same(&item.title, &task.title)
             });
-            if here
+            // (By its place in the call: two entries can ask for the same number.)
+            let id = super::tools::Once::new_item(once, nth)?;
+            let there = here
                 .iter()
-                .any(|index| same(&book.items[*index].title, &task.title))
-                || earlier.is_some_and(|index| {
-                    let item = &book.items[index];
+                .copied()
+                .find(|index| same(&book.items[*index].title, &task.title))
+                .or(earlier.filter(|index| {
+                    let item = &book.items[*index];
                     item.removed.is_some() || number(item).is_none() || wanted(item).is_some()
-                })
-            {
+                }))
+                // (This very entry, imported before: whatever it was changed to since.)
+                .or_else(|| book.items.iter().position(|item| item.id == id));
+            if let Some(index) = there {
                 plan.already.push(requested);
+                plan.there.get_or_insert(index);
                 continue;
             }
             if let Some(item) = earlier
@@ -214,9 +237,6 @@ impl Plan {
                 continue;
             }
             let known = !here.is_empty() || far.is_some() || gone;
-            let mut bytes = [0; 15];
-            getrandom::fill(&mut bytes).map_err(internal)?;
-            let id = format!("wqi_{}", kuvo_wire::keys::encode(&bytes));
             let stamp = json!({"at":now,"by":by});
             let order = place(&book.items, None, task.status, false);
             let mut row = json!({

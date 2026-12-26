@@ -8,6 +8,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - What a project's own files would start by themselves, like hooks, tool servers and sign-in helpers, waits until you've said yes to it, in Claude Code, OpenCode, Codex and Grok Build. Until then the agent works there without it, and still has the project's instructions, skills, commands and agents. When any of it changes, you're asked again.
+- Storage can put away a worktree while checking what deleting its session would remove. That check could make Git say the worktree was busy or had changed.
+- Opening the model picker no longer starts Codex a second time to check a version Kuvo already knows.
+- After an update, new Codex conversations use the new permission checks even while another is waiting for your answer. If a conversation needs to switch Codex processes while it still has background work, Kuvo asks you to retry after that work ends.
 - If you put your main computer back from a backup, what you changed since then stays: passwords, logins you removed, who may use one, pauses and your setup’s settings. Your other computers give it all back. Before, the older ones could come back on every computer.
 - A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.
 - Your sign-in code keeps working for its ten minutes even if another code is sent. After the usual limit, a new network can still request a code up to the daily inbox limit.
@@ -119,6 +122,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A Linux computer you had already worked on joins with the number you compared in **Add a Computer**. It used to join with another key than the one you approved.
 - A change to the Work Queue saves sooner on a very busy computer: it no longer waits behind another change that’s itself waiting for the computer.
 - The Work Queue is saved more safely and with less work for your disk. A change to an item, with its links and history, is saved whole or not at all, even if your computer goes off in the middle of it, and it’s never made twice.
+- Your computers send each other far less about the Work Queue. For a change goes only what changed, however long the item’s history is and however many items there are, and only to computers that are there. One that was away gets what it missed instead of the whole list.
+- If your main computer is put back from a backup, what was changed in the Work Queue since then comes back from your other computers. Before, it was gone on them too. If a new item got the number of one that comes back, the one made first keeps it and the other gets a new one.
+- An agent's import into the Work Queue isn't made twice, and keeps every item, also where Kuvo stopped in the middle of it or two items ask for the same number.
+- An item shows In progress while a session on it works and Needs you while it asks, without being changed for it: its history has only what you and your agents did, and your computers send nothing for it.
 - What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.
 - A bot’s work can be read again while the bot itself is at work.
 - The skills of a bot you bring over from another app work with every coding agent, stay that bot’s own and move with it.

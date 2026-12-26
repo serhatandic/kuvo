@@ -7,14 +7,17 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { inflateRawSync } from "node:zlib";
 import { readJSON, relayAddress, until } from "./adapter.mjs";
 
 export const wireFixture = releasedFixture("kuvo-link.js");
 
 export const hasWire = () => fs.existsSync(wireFixture);
 
-/** Mail as JSON alone: a newer box sends a long base64 text in it as bytes after the JSON (PROTOCOL.md, `line.mail-bytes`). */
+/** Mail as JSON alone: a newer box packs it (PROTOCOL.md, `line.mail-packed`), and sends a long base64 text in it as bytes
+ * after the JSON (`line.mail-bytes`). */
 function asText(payload) {
+  if (payload[0] === 1) payload = inflateRawSync(payload.subarray(1));
   if (payload[0] !== 0) return payload;
   const end = 5 + payload.readUInt32BE(1);
   const { mail, bytes } = JSON.parse(payload.subarray(5, end));

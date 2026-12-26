@@ -254,7 +254,7 @@ With `line.activity-revisions`, the minute heartbeat can also confirm unchanged 
 (`activity.same`), archives (`archiveAt`), notices (`noticeAt`) and merged bell decisions
 (`noticeMarksAt`). A receiver missing a revision asks for copies. The same heartbeat can
 check a signed document inventory (`docs.same`) and the main computer’s Work Queue
-position (`workQueue.copyAt` with `check`). Older readers keep their separate exchanges.
+(`workQueue.check`). Older readers keep their separate exchanges.
 Client topics are unchanged.
 
 With `models.told`, a computer's models travel apart from its lists, whose `catalog` stays empty.
@@ -383,7 +383,8 @@ every older one. The inventory is in [stored formats](../docs/architecture/store
   `{mail, bytes: [[pointer, alphabet, length], …]}` and the bytes, one after the other. `mail` is
   the envelope with those texts empty, `pointer` a JSON pointer into it, `alphabet` 0 for base64
   and 1 for base64url without padding. Read back it's the same envelope to the letter, and what
-  fits is measured without it.
+  fits is measured without it. To a peer with `line.mail-packed`, that envelope (with bytes or
+  without) may go deflated behind a byte 1, where that's less.
 - Routes: the desktop sends `x-kuvo-route-version: 1`, and replies say `routeVersion`. A request
   with no version gets the original shapes. A request for an unknown version gets
   `400 {code: "unsupportedFormatVersion"}`, and an unknown stored format found before the reply
@@ -862,7 +863,8 @@ every client, and with no client connected.
   ending; a letter, a wake-up or a note doesn't. Steer into a run that goes on, its queue held
   without a Stop, sends that one message and leaves the rest held.
 - **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
-  id the box gives with `running` and in `session.execution.started`. Once another has begun, that
+  id the box gives with `running` and in `session.execution.started` (with `at`, when it began, in
+  milliseconds). Once another has begun, that
   one goes on and only the queue is held. Without `turn`, whatever runs is stopped.
 - **A restart isn't a Stop.** A run cut short by a restart ends `interrupted` with
   `reason: "restart"`, and neither holds nor pauses the queue.
@@ -2209,7 +2211,11 @@ What a client must know that the routes don't say.
   until it has, the others show them as it last told them (`told`, unchangeable). The statuses are
   fixed (open:
   `needs-you`, `in-review`, `in-progress`, `waiting`, `todo`, `backlog`; closed: `done`,
-  `canceled`), set by you or an agent, never worked out from activity. The box decides what may be
+  `canceled`), set by you or an agent. A session that took an item up shows it as `in-progress`
+  while it works and as `needs-you` while it waits for you, in every answer and list. Nothing is saved
+  or sent for that: each box works it out from the session lists, and the item's own status is back
+  once nobody's at it. `needs-you`, `in-review` and the closed ones always show as they were set, and
+  so does one set during a turn, until that session's next. The box decides what may be
   done (`can`, `why`), counts, filters and searches. Each item has one `#n` in its setup, given by
   the main. In a message, `#243` is an item when it starts a word outside code and links, not after
   "PR", "issue" or "step"; `gh:owner/repo#12` is GitHub's, read and never written. A hand-off is a

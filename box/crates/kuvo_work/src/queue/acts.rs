@@ -121,7 +121,8 @@ impl Acts {
     }
 
     /// A write made on the main (#5340): the app's request or an agent's tool call (`item`), with
-    /// its id kept for each resend. The main's answer, whatever it says.
+    /// its id kept for each resend. The main's answer, whatever it says, and the check of the queue
+    /// with what was asked for in it, where the main says one (`Copies::reply`).
     pub(crate) async fn main_call(
         &self,
         main: ComputerKey,
@@ -129,7 +130,7 @@ impl Acts {
         item: &str,
         body: Value,
         id: String,
-    ) -> Result<Reply, Refusal> {
+    ) -> Result<(Reply, Option<String>), Refusal> {
         self.request_answer(
             main,
             computer,
@@ -223,7 +224,7 @@ impl Acts {
         computer: Value,
         outgoing: Outgoing,
     ) -> Result<Value, Refusal> {
-        Ok(self.request_answer(peer, computer, outgoing).await?.value)
+        Ok(self.request_answer(peer, computer, outgoing).await?.0.value)
     }
 
     async fn request_answer(
@@ -231,7 +232,7 @@ impl Acts {
         peer: ComputerKey,
         computer: Value,
         outgoing: Outgoing,
-    ) -> Result<Reply, Refusal> {
+    ) -> Result<(Reply, Option<String>), Refusal> {
         let Outgoing {
             item,
             named,
@@ -351,7 +352,14 @@ impl Acts {
         // once the device lost access here. Each send is new mail, as the keeper may not have taken
         // the last one in yet (it was still checking the device).
         let (mails, scoped) = match &device {
-            None => (work_queue_mails(json!({"act":spool.act}), at).ok_or_else(too_big)?, None),
+            None => {
+                let act = if view.advertises(&peer, super::copies::STEPS) {
+                    spool.act.mailed()
+                } else {
+                    serde_json::to_value(&spool.act)
+                };
+                (work_queue_mails(json!({"act":act.map_err(internal)?}), at).ok_or_else(too_big)?, None)
+            }
             Some(device) => {
                 let scoped = |replay: bool| json!({"scopedAct":{
                     "act":spool.act,"grant":device.grant(&id),"owner":spool.to,"replayOnly":replay,
@@ -413,7 +421,8 @@ impl Acts {
                             return Err(unsure(format!("{display} stopped answering, so {here} can't tell whether it was done there. Look again once it's back.")));
                         }
                         RelayEvent::Mail { key, envelope, .. } if key == &peer => {
-                            let Some(value) = envelope.0.get("workQueue").and_then(|value| value.get("acted")) else { continue; };
+                            let Some(queue) = envelope.0.get("workQueue") else { continue; };
+                            let Some(value) = queue.get("acted") else { continue; };
                             if value["id"] != id { continue; }
                             if self.destination(peer, released).ok().is_none_or(|(_, current, _)| current != setup) { return Err(away()); }
                             let Ok(reply) = serde_json::from_value::<Reply>(value.clone()) else { continue; };
@@ -422,14 +431,14 @@ impl Acts {
                                 tokio::task::spawn_blocking(move || records::keep_answer(&store, &sender, &value, kept)).await.map_err(internal)?.map_err(storage_refusal)?;
                             }
                             if matches!(feature, "marketplace" | "library") || feature == super::copies::FEATURE || session_write {
-                                return Ok(reply);
+                                return Ok((reply, super::copies::last_check(queue)));
                             }
                             if reply.status != 200 {
                                 let mut value = if reply.value.is_object() { reply.value } else { json!({}) };
                                 value["computer"] = computer;
                                 return Err(Refusal::json(StatusCode::from_u16(reply.status).unwrap_or(StatusCode::BAD_GATEWAY), value));
                             }
-                            return Ok(reply);
+                            return Ok((reply, None));
                         }
                         _ => {}
                     }
@@ -478,7 +487,7 @@ impl MarketplaceForward {
             )
             .await;
         match result {
-            Ok(answer) => (answer.status, answer.value),
+            Ok((answer, _)) => (answer.status, answer.value),
             Err(error) => {
                 let reply = error.reply();
                 let status = reply.status.as_u16();
@@ -525,7 +534,7 @@ impl LibraryForward {
             )
             .await;
         match result {
-            Ok(answer) => Ok((answer.status, answer.value)),
+            Ok((answer, _)) => Ok((answer.status, answer.value)),
             Err(error) => {
                 let reply = error.reply();
                 let status = reply.status.as_u16();
@@ -732,7 +741,7 @@ impl kuvo_engine::SessionWriteForward for Acts {
                     })
                 }
             };
-            let answer = self
+            let (answer, _) = self
                 .request_answer(
                     peer,
                     computer,

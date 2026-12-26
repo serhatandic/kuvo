@@ -551,6 +551,24 @@ test("Storage puts away the worktrees you're done with, and one comes back whole
   assert.ok(here.agents.prompts().some(prompt=>prompt.includes("node_modules")),"the agent is told what isn't there");
 });
 
+test("Storage's deletion preview leaves a worktree's Git index alone", {timeout:60000}, async t=>{
+  const {env,ask,make}=await roomy(t,"worktree-preview");
+  const root=await make("ses_preview");
+  const file=path.join(root,"file");
+  const index=path.join(git(env,root,"rev-parse","--absolute-git-dir"),"index");
+  // Same contents, different timestamp. An ordinary git status will refresh the
+  // index, making Put Away see a change between its two checks.
+  const earlier=new Date(Date.now()-60000);
+  fs.utimesSync(file,earlier,earlier);
+  const before=fs.readFileSync(index);
+  const preview=await ask("POST","kuvo/sessions/deletes",{sessions:["ses_preview"],each:true});
+  assert.equal(preview.status,200,preview.text);
+  assert.ok(preview.json.each.ses_preview);
+  assert.deepEqual(fs.readFileSync(index),before);
+  git({...env,GIT_OPTIONAL_LOCKS:"1"},root,"status","--porcelain");
+  assert.notDeepEqual(fs.readFileSync(index),before);
+});
+
 test("a worktree put away whose session was deleted comes back whole from Storage", {timeout:120000}, async t=>{
   const {here,project,ask,page,row,make}=await roomy(t,"worktree-alone");
   const root=await make("ses_alone",{created:Date.now(),updated:Date.now()});

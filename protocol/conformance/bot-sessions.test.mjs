@@ -286,6 +286,29 @@ const usageLimit = seconds => result(["$UUID"], "error_during_execution", {
   errors: ["Claude AI usage limit reached"],
 });
 
+// Use a bot of its own so the two starts don't count against the other bot's ten-minute limit.
+describe("a bot's approval mode", () => {
+  const h = botHarness();
+
+  test("a session it starts is made with its lead and its mode, and is listed as the bot's", async () => {
+    const { ask, bot, claude, start, tool } = h;
+    const route = `kuvo/sessions/${bot.session}/approval`;
+    const check = async (lead, mode) => {
+      assert.equal(lead.status, 200, lead.text);
+      assert.equal(lead.json.approval, mode);
+      const session = await start(`Made with its lead in ${mode}`, [say("Ok."), result(["$UUID"])]);
+      const record = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "session.json"), "utf8"));
+      assert.equal(record.metadata.kuvo.startedBy, bot.session);
+      assert.deepEqual(record.metadata.kuvo.by, { bot: bot.id, name: "Foreman" });
+      assert.equal(record.metadata.kuvo.approval, lead.json.approval);
+      const listed = await tool("list_sessions", {});
+      assert.match(listed.text, new RegExp(session));
+    };
+    await check(await ask("GET", route), "fullAccess");
+    await check(await ask("PUT", route, { approval: "askFirst" }), "askFirst");
+  });
+});
+
 describe("a bot and the sessions it starts", () => {
   const h = botHarness();
   const { ask, tool, said, wakes, start, answerReaches, heardSoFar } = h;
@@ -726,16 +749,6 @@ describe("a bot and the sessions it starts", () => {
     assert.doesNotMatch(sent.text, /There's no agent called/);
     claude.go("long-work-goes");
     await claude.idles(session, 1);
-  });
-
-  test("a session it starts is made with its lead and its mode, and is listed as the bot's", async () => {
-    const session = await start("Made with its lead", [say("Ok."), result(["$UUID"])]);
-    const record = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "session.json"), "utf8"));
-    assert.equal(record.metadata.kuvo.startedBy, bot.session);
-    assert.deepEqual(record.metadata.kuvo.by, { bot: bot.id, name: "Foreman" });
-    assert.ok(["askFirst", "auto", "allow"].includes(record.metadata.kuvo.approval), JSON.stringify(record.metadata.kuvo));
-    const listed = await tool("list_sessions", {});
-    assert.match(listed.text, new RegExp(session));
   });
 
   test("its message to the bot isn't delivered: it's told its report reaches it; to another agent it goes, and it's told so in its own instructions", async () => {

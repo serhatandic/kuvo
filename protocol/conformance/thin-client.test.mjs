@@ -167,10 +167,10 @@ describe("a client with no rules of its own", () => {
 
   test("offers Steer, Send Now or Send on each waiting message as the box says, and its refusals in the box's words", { timeout: 90000 }, async () => {
     const session = await start();
+    const before = codex.heard().length;
     codex.script("Hold on", [
       { names: true }, words("h1", "Working on it."),
-      { untilTold: true }, { reads: true }, { untilTold: true }, { reads: true },
-      { until: "thin-queue-go" }, words("h2", "Finished.")]);
+      { untilTold: true }, { reads: true }, { untilTold: true }]);
     await send(session, "msg_thinHold", "Hold on");
     const { running } = await opened(session, open => open.running === true, "its turn running");
     await send(session, "msg_thinQueued", "After this one", "queue");
@@ -193,12 +193,14 @@ describe("a client with no rules of its own", () => {
     const next = draw.queue(more, running).items.find(each => each.id === "msg_thinNow");
     const now = await client.queueAction(session, next.offered.menu.find(action => action.id === "now"), next.id);
     assert.equal(now.status, 200, now.text);
-    // (Codex takes it into the running turn: the box steers it there, as it does a steered one.)
-    await until(() => codex.sent("turn/steer").some(each => JSON.stringify(each.params.input).includes("Do this now")),
-      "Codex never heard the message sent now.");
-    await queued(session, queue => !queue.items?.some(each => each.id === "msg_thinNow"), "the message sent now gone");
-    codex.go("thin-queue-go");
+    await queued(session, queue => queue.items && !queue.items.some(each => each.id === "msg_thinNow"), "the message sent now gone");
     const open = await turnEnded(session);
+    const turns = codex.heard().slice(before).map(row => row.message).filter(call => call?.method?.startsWith("turn/"));
+    assert.deepEqual(turns.map(call => call.method), ["turn/start", "turn/steer", "turn/interrupt", "turn/start"]);
+    assert.match(JSON.stringify(turns[1].params.input), /After this one/);
+    assert.deepEqual(turns.filter(call => JSON.stringify(call.params).includes("Do this now")), [turns[3]]);
+    assert.deepEqual(open.data.filter(row => row.type === "idle").map(row => row.outcome), ["succeeded", "interrupted"]);
+    assert.deepEqual(open.data.filter(row => row.type === "user").map(row => row.id), ["msg_thinNow", "msg_thinQueued", "msg_thinHold"]);
     assert.ok(says(open, "Do this now"));
     // Edit, as it was offered, once it's gone to the agent: the box says no, in its words.
     const late = await client.queueAction(session, edit, "msg_thinQueued");

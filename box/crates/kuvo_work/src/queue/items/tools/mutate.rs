@@ -1,16 +1,15 @@
 //! Create ordinary queue items and apply the fields that agents can submit.
 use super::*;
-use crate::queue::items::session_links::{
-    Activity, activity_status, automatic_asks, last_word, mark_first_turn, mark_on_it, named_sessions, put_down,
-    record_new_work, record_turn, remember_start, unlink_sessions,
-};
+use crate::queue::{view::on_it, items::session_links::{
+    last_word, mark_on_it, named_sessions, put_down, unlink_sessions,
+}};
 
 impl Writer {
     pub(super) async fn remove_words(
         &self,
         args: Value,
         caller: ActiveTool,
-        operation: Option<String>,
+        operation: Option<Once>,
     ) -> Result<Value, Refusal> {
         self.tool_owner(&caller, false)?;
         let removal = if args["undo"] == true {
@@ -25,13 +24,13 @@ impl Writer {
             return Err(not_yet_on_main(target));
         }
         let id = target["id"].as_str().expect("queue item id").to_owned();
-        self.change_as(id, removal, actor(&caller), operation, None).await
+        self.change_as(id, removal, actor(&caller), operation).await
     }
     pub(super) async fn update_words(
         &self,
         args: Value,
         caller: ActiveTool,
-        operation: Option<String>,
+        operation: Option<Once>,
         links: relate::LinkChange,
     ) -> Result<Value, Refusal> {
         self.tool_owner(&caller, false)?;
@@ -49,7 +48,7 @@ impl Writer {
         id: String,
         args: Value,
         caller: ActiveTool,
-        operation: Option<String>,
+        operation: Option<Once>,
         links: relate::LinkChange,
     ) -> Result<Value, Refusal> {
         let linked = if let Some(given) = args.get("issue") {
@@ -95,34 +94,12 @@ impl Writer {
         let people = self.assignees().await?;
         let prepare = edit::can_prepare(&args, &staged) && linked.is_none() && links.is_empty();
         let writer = self.clone();
-        tokio::task::spawn_blocking(move || writer.edit_existing(prepare, |all, changes| writer.store.change(|| {
+        tokio::task::spawn_blocking(move || writer.edit_existing(prepare, |all, mut changes| writer.store.change(|| {
             let now = kuvo_store::now_ms();
-            if let Some(answer) = operation.as_deref().map(|operation| receipt::kept_answer(&writer.store, all, operation)).transpose()?.flatten() {
+            if let Some(answer) = answered(&writer.store, operation.as_ref())? {
                 return Ok(answer);
             }
             let item = all.iter().find(|item| item.id == id).ok_or_else(|| bad("There's no item like that."))?;
-            // The main may have a newer status or link than the running computer.
-            // Never overwrite an agent's or user's intervening change.
-            let mut args = args.clone();
-            let activity = Activity::from_args(&args);
-            if args["_kuvoLifecycle"].is_string() {
-                let expected = activity.filter(|_| args.get("_kuvoTurnComputer").is_none()
-                    || writer.turn_from_owner(&caller.root, &args["_kuvoTurnComputer"]))
-                    .and_then(|activity| activity_status(item, &caller.root, activity,
-                        &args, writer.other_work(item, Some(&caller.root))));
-                let home = writer.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
-                if !kuvo_store::queue_preferences::read_use_work_queue(home).unwrap_or(false)
-                    || expected.is_none()
-                {
-                    return Ok(said("The item's status or link has already changed."));
-                }
-                let expected = expected.expect("checked");
-                if expected != item.status || matches!(activity, Some(Activity::Asked | Activity::Answered)) {
-                    args["status"] = expected.into();
-                } else {
-                    args.as_object_mut().expect("tool args").remove("status");
-                }
-            }
             writer.admit(&item.owner)?;
             if item.removed.is_some() {
                 return Err(deleted(item));
@@ -133,52 +110,20 @@ impl Writer {
                 writer.attach_issue(item, issue, &actor, now)?
             } else { Value::Object((*item.saved).clone()) };
             let mut result = None;
-            writer.edit_row(item, &args, &staged, ChangeContext { all, people: &people, now, who: &actor }, initial, changes, |row| {
+            writer.edit_row(item, &args, &staged, ChangeContext { all, people: &people, now, who: &actor }, initial, changes.as_deref_mut(), |row| {
                 fields(row, &args, now, &actor)?;
-                match activity {
-                    Some(Activity::Started | Activity::LegacyStarted) => {
-                        mark_first_turn(row, &caller.root);
-                        if matches!(activity, Some(Activity::Started)) {
-                            record_turn(row, &caller.root, &args, true, now);
-                            if matches!(item.status.as_str(), "todo" | "backlog" | "waiting") {
-                                remember_start(row, &item.status, &actor["session"], now);
-                            }
-                        }
-                    }
-                    Some(Activity::Idle) => record_turn(row, &caller.root, &args, false, now),
-                    Some(Activity::Asked | Activity::Answered) => {
-                        let mut asking = automatic_asks(item);
-                        if matches!(activity, Some(Activity::Asked)) {
-                            asking.push(caller.root.clone());
-                        } else {
-                            asking.retain(|session| session != &caller.root);
-                        }
-                        if !asking.is_empty() {
-                            row["needsYouAutomatically"] = json!(asking);
-                        }
-                    }
-                    None => {}
-                }
-                if row["status"] != item.status && row.get("automaticProgress").is_some() {
-                    row["automaticProgress"]["lastMove"] = json!({
-                        "at":now,"session":actor["session"],"from":item.status,"to":row["status"]
-                    });
-                }
                 let status = row["status"].as_str().unwrap_or_default().to_owned();
                 if !status::closed(&status) {
                     if args["working"] == true && !caller.seat {
                         let joined = writer.link_session(row, &caller.root, now);
                         mark_on_it(row, &caller.root);
-                        if args.get("_kuvoTurnComputer").is_some() {
-                            record_turn(row, &caller.root, &args, true, now);
-                        }
-                        if args.get("status").is_none() && matches!(status.as_str(), "todo" | "backlog" | "waiting") {
+                        // (Its turns show it In progress, where the user lets sessions follow the queue.)
+                        if args.get("status").is_none() && matches!(status.as_str(), "todo" | "backlog" | "waiting")
+                            && !writer.store.follows_turns()
+                        {
                             row["status"] = "in-progress".into();
                             row["order"] = json!(place(all, Some(&id), "in-progress", false));
                             append_event(row, json!({"at":now,"by":actor,"kind":"moved","from":status,"to":"in-progress"}));
-                            if args.get("_kuvoTurnComputer").is_some() {
-                                remember_start(row, &status, &actor["session"], now);
-                            }
                         }
                         if joined || last_word(row, &caller.root) != Some("started") {
                             append_event(row, json!({"at":now,"by":actor,"kind":"started"}));
@@ -190,14 +135,22 @@ impl Writer {
                     }
                 }
                 // (Sent for review or to wait, it's put down: linked, no longer at work, #812.)
-                if activity.is_none() && args["working"] != true && args.get("status").is_some()
+                if args["working"] != true && args.get("status").is_some()
                     && matches!(row["status"].as_str(), Some("in-review" | "waiting"))
                 {
                     put_down(row, &caller.root);
                 }
-                unlink_sessions(&item.owner, row, &args, &actor, now, all, |remaining| {
-                    writer.other_work(remaining, None)
-                });
+                // (The one at work on it stops, and what it did so far leaves the item in progress, as it
+                // showed. Another one that wasn't on it says nothing of the item.)
+                if args["working"] == false && args.get("status").is_none() && status != "in-progress"
+                    && item.sessions.iter().any(|link| link["session"] == *caller.root && on_it(item, link))
+                    && writer.store.as_shown(item, Some(&caller.root)).status == "in-progress"
+                {
+                    row["status"] = "in-progress".into();
+                    row["order"] = json!(place(all, Some(&id), "in-progress", false));
+                    append_event(row, json!({"at":now,"by":actor,"kind":"moved","from":status,"to":"in-progress"}));
+                }
+                unlink_sessions(row, &args, &actor, now);
                 // COMPAT(2027-03-11): Legacy rows can omit the empty lists and default values that
                 // a write fills in. Those are not changes made by this agent.
                 // Goes when supported upgrades, restores and rollbacks no longer need the old records.
@@ -208,8 +161,7 @@ impl Writer {
                     let mut link = link.clone();
                     if let Some(fields) = link.as_object_mut() {
                         fields.remove("onIt");
-                        fields.remove("activeTurn");
-                        fields.remove("firstTurn");
+                        fields.remove(crate::queue::turns::HELD);
                     }
                     link
                 }).collect::<Vec<_>>();
@@ -230,7 +182,9 @@ impl Writer {
                 }
                 writer.observe_known(row, &item.id);
                 let display = writer.current_name(row)?;
-                let where_ = row["status"].as_str().unwrap_or_default();
+                let parsed = Item::read(&item.owner, row).expect("edited item");
+                let shown = writer.store.as_shown(&parsed, Some(&caller.root));
+                let where_ = shown.status.as_str();
                 let sessions = store::array(row.get("sessions")).len();
                 let linked_sessions = match sessions {
                     0 => String::new(),
@@ -250,11 +204,15 @@ impl Writer {
                         _ => format!("Changed {display} ({}{linked_sessions}).", status_name(where_)),
                     })
                 };
-                keep_reply(row, operation.clone(), &answer);
                 result = Some(answer);
                 Ok(())
             })?;
-            writer.link_with(&id, &links, operation.as_deref(), result.expect("saved tool answer"))
+            let answer = result.expect("saved tool answer");
+            match changes {
+                Some(changes) => changes.made(operation.as_ref(), &id, Some(&answer)),
+                None => writer.made(operation.as_ref(), &id, &answer)?,
+            }
+            writer.link_with(&id, &links, operation.as_ref(), answer)
         }))).await.map_err(internal)?
     }
     /// The other computer a conversation is on, where it isn't on this one.
@@ -268,7 +226,7 @@ impl Writer {
         &self,
         args: Value,
         caller: ActiveTool,
-        operation: Option<String>,
+        operation: Option<Once>,
         engine: &Engine,
     ) -> Result<Value, Refusal> {
         self.tool_owner(&caller, false)?;
@@ -354,10 +312,7 @@ impl Writer {
         self.in_turn(move |writer| {
             let now = kuvo_store::now_ms();
             let (all, compaction) = writer.changes()?;
-            if let Some(answer) = operation
-                .as_deref()
-                .map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten()
-            {
+            if let Some(answer) = answered(&writer.store, operation.as_ref())? {
                 compaction.finish(&writer)?;
                 return Ok(answer);
             }
@@ -407,8 +362,8 @@ impl Writer {
             let answer = said(format!(
                 "Handed {display} to {name}: it's in its queue now{linked}, and stays in your view."
             ));
-            keep_reply(&mut row, operation, &answer);
             let mut changes = replace::Changes::default();
+            changes.made(operation.as_ref(), &item.id, Some(&answer));
             changes.put(&owner, row);
             writer.save(changes, compaction)?;
             Ok(answer)
@@ -421,7 +376,7 @@ impl Writer {
         &self,
         mut args: Value,
         caller: ActiveTool,
-        operation: Option<String>,
+        operation: Option<Once>,
         links: relate::LinkChange,
     ) -> Result<Value, Refusal> {
         let role = self.copies.role();
@@ -430,8 +385,7 @@ impl Writer {
         let now = kuvo_store::now_ms();
         let who = actor(&caller);
         let working = args["working"] == true && !caller.seat;
-        let auto_start = working && args.get("status").is_none() && args.get("_kuvoTurnComputer").is_some();
-        if working && args.get("status").is_none() {
+        if working && args.get("status").is_none() && !self.store.follows_turns() {
             args["status"] = "in-progress".into();
         }
         let writer = self.clone();
@@ -445,18 +399,13 @@ impl Writer {
         })
         .await
         .map_err(internal)??;
-        let mut bytes = [0; 15];
-        getrandom::fill(&mut bytes).map_err(internal)?;
-        let id = format!("wqi_{}", kuvo_wire::keys::encode(&bytes));
+        let id = Once::new_item(operation.as_ref(), 0)?;
         let people = self.assignees().await?;
         let top = args["top"].as_bool() == Some(true);
-        let writer = self.clone();
+        let (writer, caller_session) = (self.clone(), caller.root.clone());
         let prepared = tokio::task::spawn_blocking(move || {
             let all = writer.own_items()?;
-            if let Some(kept) = operation
-                .as_deref()
-                .map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten()
-            {
+            if let Some(kept) = answered(&writer.store, operation.as_ref())? {
                 return Ok(AgentAdd::Replay(kept));
             }
             writer.admit(&owner)?;
@@ -474,7 +423,6 @@ impl Writer {
             if working && !status::closed(row["status"].as_str().expect("item status")) {
                 writer.link_session(&mut row, &caller.root, now);
                 mark_on_it(&mut row, &caller.root);
-                record_new_work(&mut row, &args, &who, auto_start, now);
                 append_event(&mut row, json!({"at":now,"by":who,"kind":"started"}));
             }
             fields(&mut row, &args, now, &who)?;
@@ -504,10 +452,7 @@ impl Writer {
         let high = highest(&before);
         let added = self.add_in_turn(role, high, now, move |writer, number| {
             let (all, mut compaction) = writer.changes()?;
-            if let Some(kept) = operation
-                .as_deref()
-                .map(|operation| receipt::kept_answer(&writer.store, &all, operation)).transpose()?.flatten()
-            {
+            if let Some(kept) = answered(&writer.store, operation.as_ref())?.or_else(|| there(&all, row["id"].as_str()?)) {
                 return Ok(kept);
             }
             writer.admit(&owner)?;
@@ -522,7 +467,7 @@ impl Writer {
             let published = writer.files.publish(&writer.store, &mut row, &staged, true, now)?;
             let item = Item::read(&owner, &row).expect("new Work Queue item");
             row["mentionIndex"] = json!(Index::rebuild(&writer.refs.mentions, &item, &all, None));
-            let where_ = status_name(&item.status);
+            let where_ = status_name(&writer.store.as_shown(&item, Some(&caller_session)).status).to_owned();
             let mut answer = said(if let Some(number) = item.number {
                 let linked = if working { ", linked to you" } else { "" };
                 format!("Added #{number} \"{}\" as {where_}{linked}. Refer to it as #{number}.", item.title)
@@ -533,13 +478,13 @@ impl Writer {
             if let Some(number) = number {
                 answer["queueNumber"] = number.into();
             }
-            keep_reply(&mut row, operation.clone(), &answer);
             published.commit();
             let mut changes = replace::Changes::default();
+            changes.made(operation.as_ref(), &item.id, Some(&answer));
             changes.put(&owner, row);
             writer.store.change(|| {
                 writer.save(changes, compaction)?;
-                writer.link_added(&item.id, &links, operation.as_deref(), answer)
+                writer.link_added(&item.id, &links, operation.as_ref(), answer)
             })
         }).await?;
         kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed {
@@ -556,7 +501,7 @@ enum AgentAdd {
         owner: String,
         row: Value,
         staged: Staged,
-        operation: Option<String>,
+        operation: Option<Once>,
     },
 }
 
@@ -683,16 +628,15 @@ pub(in crate::queue::items) fn deleted(item: &Item) -> Refusal {
     }
 }
 
-pub(in crate::queue::items) fn keep_reply(
-    row: &mut Value,
-    operation: Option<String>,
-    result: &Value,
-) {
-    if let Some(operation) = operation {
-        if !row["toolReplies"].is_object() {
-            row["toolReplies"] = json!({});
-        }
-        row["toolReplies"][operation] = result.clone();
+/// What a call answered before. None: it's to be made.
+pub(in crate::queue::items) fn answered(store: &Store, once: Option<&Once>) -> Result<Option<Value>, Refusal> {
+    once.map_or(Ok(None), |once| once.answered(store))
+}
+
+impl Writer {
+    /// Keeps what a call answers, in the change it made.
+    pub(super) fn made(&self, once: Option<&Once>, item: &str, answer: &Value) -> Result<(), Refusal> {
+        once.map_or(Ok(()), |once| once.record(&self.store, item, Some(answer))).map_err(storage_refusal)
     }
 }
 

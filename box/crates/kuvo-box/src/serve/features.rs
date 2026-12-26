@@ -281,7 +281,6 @@ pub(super) fn advertised(
         "work-queue.counts",
         "work-queue.edit",
         "work-queue.preferences",
-        "work-queue.lifecycle",
         "work-queue.notes.edit",
         "work-queue.badge",
     ]);

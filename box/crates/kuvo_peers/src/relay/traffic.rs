@@ -13,6 +13,14 @@ const ABOUT: [&str; 15] = [
     "report", "memory", "posted", "note", "drop",
 ];
 
+/// What a message in `workQueue` says, the first of these it has: the ones about the queue itself.
+const QUEUE: [&str; 12] = [
+    "part", "steps", "queue", "check", "ask", "held", "copyState", "copyHas", "copyGive", "copyGiven",
+    "copyMerge", "copyMerged",
+];
+/// What an `act` in it asks for: `work-queue-main` is the queue, the others only travel the same way.
+const AREAS: [&str; 5] = ["work-queue-main", "ownership", "computers", "marketplace", "library"];
+
 /// A frame's name in the line: its field, and for peer mail what it's about, whole or in parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Kind(&'static str, Option<&'static str>);
@@ -30,6 +38,13 @@ impl fmt::Display for Kind {
 
 pub(super) fn kind(mail: &Envelope) -> Kind {
     let field = field(mail);
+    if field == "workQueue" {
+        let said = &mail.0[field];
+        let area = said["act"]["area"].as_str();
+        let about = QUEUE.into_iter().find(|name| said.get(name).is_some())
+            .or_else(|| AREAS.into_iter().find(|known| Some(*known) == area));
+        return Kind(field, about);
+    }
     let about = match field {
         PEER_MAIL => mail.0[field].get("kind"),
         PEER_MAIL_PART => mail.0[field].get(PART_KIND),
@@ -177,6 +192,10 @@ mod tests {
         let parts = names(json!({"kind":"insights", "records":long}));
         assert!(parts.len() > 1);
         assert!(parts.iter().all(|name| name == "seatPart.insights"), "{parts:?}");
+        let queue = |said: serde_json::Value| kind(&crate::work_queue_mails(said, 42).unwrap()[0]).to_string();
+        assert_eq!(queue(json!({"steps":[], "hold":true})), "workQueue.steps");
+        assert_eq!(queue(json!({"act":{"area":"work-queue-main"}})), "workQueue.work-queue-main");
+        assert_eq!(queue(json!({"act":{"area":"private"}})), "workQueue");
         // Another computer's own word is never logged, and an earlier release names no kind.
         assert!(names(json!({"kind":"private", "text":long})).iter().all(|name| name == "seatPart"));
         assert!(names(json!({"text":long})).iter().all(|name| name == "seatPart"));

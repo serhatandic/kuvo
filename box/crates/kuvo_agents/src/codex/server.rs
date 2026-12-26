@@ -477,11 +477,11 @@ impl Shared {
     ) -> io::Result<Arc<Server>> {
         let mut halted = self.shutdowns.subscribe();
         let program = self.program.clone();
-        let (mut launch, _staged) = {
+        let (mut launch, _staged, version) = {
             let compaction = compaction.to_owned();
             tokio::task::spawn_blocking(move || program.launch(&compaction)).await??
         };
-        self.program.with_hook(&mut launch).await;
+        self.program.with_hook(&mut launch, version).await;
         // Keep the evidence with the holder, not the resident. A later resident
         // must never assume the running process re-read auth.json during handover.
         launch.meta.insert(
@@ -552,8 +552,8 @@ impl Shared {
 
     /// An app-server an earlier resident left held, this resident's own again as it is
     /// (initialized already: Codex refuses a second time). One running an older staged version
-    /// (or beside an active one) is adopted as retired so its turns finish while new turns use
-    /// the current version.
+    /// or with different launch settings keeps only its existing work. A new conversation must
+    /// get today's permission hook even while an old one is waiting for an answer.
     pub async fn adopt(
         self: &Arc<Self>,
         controller: Controller,
@@ -611,7 +611,7 @@ impl Shared {
                 .await;
         }
         // COMPAT(2027-03-11): Check whether a predecessor Codex holder may be reused. Goes once no supported old holder can remain or be resumed.
-        let outdated = legacy_holder
+        let outdated = settings_changed || legacy_holder
             || crate::program_updates::store::is_outdated_executable(
                 self.program.home.root(),
                 "codex",
@@ -623,15 +623,18 @@ impl Shared {
             .as_ref()
             .is_some_and(|running| !running.closed());
         if outdated || has_active {
+            if settings_changed {
+                eprintln!("Retiring Codex app-server: launch settings changed");
+            }
             slot.retired.push(server.clone());
         } else {
             slot.server = Some(server.clone());
             slot.release_at = None;
-            if settings_changed {
-                mark(&mut slot, server.id, "launch settings");
-            }
         }
         drop(slot);
+        if settings_changed && !has_active {
+            self.account.forget_models();
+        }
         if !outdated {
             self.refresh_catalog(server.clone());
         }

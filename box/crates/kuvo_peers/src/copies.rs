@@ -1,16 +1,16 @@
 //! What a computer that keeps a copy of the main computer's list and that main share, whatever the
-//! list is of: the changes the main still has, the whole list in pages, when to ask and send again,
-//! and mail that goes in the order it's posted (`outbox`). A place in the list is the main's term
-//! and its count of changes in it. What a row is, who may write it and what a copy is worth are the
-//! list's own.
+//! list is of: what changed in a record (`patch`), the whole list in pages, when to ask and send
+//! again, and mail that goes in the order it's posted (`outbox`). What a row is, who may write it and
+//! what a copy is worth are the list's own.
 
 mod outbox;
+pub mod patch;
 
 pub use outbox::{Outbox, Post, Whole};
 
 use crate::directory::ComputerKey;
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::BTreeMap,
     sync::{Arc, OnceLock},
     time::Duration,
 };
@@ -25,51 +25,9 @@ const OFFER_AGAIN: Duration = Duration::from_secs(30);
 const OFFER_LOST: Duration = Duration::from_secs(600);
 /// A page of a whole list, in mail.
 pub const PAGE_BYTES: usize = 2_500_000;
-/// Changes the main keeps to send a member that missed a few.
-const HISTORY: usize = 200;
-
-/// A change, from `base` to `seq`.
-#[derive(Clone)]
-pub struct Delta<R> {
-    pub seq: u64,
-    pub base: u64,
-    pub rows: Vec<R>,
-    pub gone: Vec<String>,
-}
-
-/// The main's last changes, oldest first.
-pub struct History<R>(VecDeque<Delta<R>>);
-
-impl<R> Default for History<R> {
-    fn default() -> Self {
-        Self(VecDeque::new())
-    }
-}
-
-impl<R> History<R> {
-    pub fn push(&mut self, delta: Delta<R>) {
-        self.0.push_back(delta);
-        while self.0.len() > HISTORY {
-            self.0.pop_front();
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
-
-    /// The changes a copy at `seq` lacks, where all of them are still here.
-    pub fn since(&self, seq: u64) -> Option<impl Iterator<Item = &Delta<R>>> {
-        let first = self.0.iter().position(|delta| delta.base == seq)?;
-        Some(self.0.iter().skip(first))
-    }
-}
-
-/// The whole list posted to a member that asked from `base`.
+/// The whole list posted to a member that asked from `from`.
 pub struct Offer {
-    base: (u64, u64),
-    /// Where the list it was posted stands.
-    pub whole: (u64, u64),
+    from: String,
     posted: Instant,
     /// When its last page went.
     sent: Arc<OnceLock<Instant>>,
@@ -77,9 +35,9 @@ pub struct Offer {
 
 impl Offer {
     /// The offer, and what's to be set once its last page has gone.
-    pub fn new(base: (u64, u64), whole: (u64, u64)) -> (Self, Arc<OnceLock<Instant>>) {
+    pub fn new(from: &str) -> (Self, Arc<OnceLock<Instant>>) {
         let sent = Arc::new(OnceLock::new());
-        (Self { base, whole, posted: Instant::now(), sent: sent.clone() }, sent)
+        (Self { from: from.into(), posted: Instant::now(), sent: sent.clone() }, sent)
     }
 
     /// Its pages are still being sent.
@@ -88,8 +46,8 @@ impl Offer {
     }
 
     /// An ask from the same place is answered by it: still being sent, or sent a moment ago.
-    pub fn answers(&self, base: (u64, u64)) -> bool {
-        self.base == base && (self.sending() || self.sent.get().is_some_and(|sent| sent.elapsed() < OFFER_AGAIN))
+    pub fn answers(&self, from: &str) -> bool {
+        self.from == from && (self.sending() || self.sent.get().is_some_and(|sent| sent.elapsed() < OFFER_AGAIN))
     }
 }
 
@@ -120,49 +78,46 @@ impl<R> Pages<R> {
     }
 }
 
-/// When a member asks its main for what it lacks.
+/// When a member asks its main for what it lacks: once on each connection, since it can't know what
+/// it missed, and again until that's answered.
 #[derive(Default)]
 pub struct Asking {
-    /// The main we've checked our position with on this connection.
+    /// The main it asked on this connection.
     contacted: Option<ComputerKey>,
+    /// When, while that's still to be answered.
     asked: Option<Instant>,
-    /// Where the main said it is while an ask was still to be answered. That ask was from before it
-    /// moved on, and may bring nothing: where the copy isn't there once the ask's while is over, it
-    /// asks again, rather than when the main next says where it is.
-    told: Option<(u64, u64)>,
 }
 
 impl Asking {
-    /// Whether it asked `main` on this connection.
-    pub fn with(&self, main: &ComputerKey) -> bool {
-        self.contacted.as_ref() == Some(main)
-    }
-
     /// The main is out of reach.
     pub fn gone(&mut self) {
-        (self.contacted, self.asked) = (None, None);
+        *self = Self::default();
     }
 
-    /// The whole list came in.
-    pub fn answered(&mut self) {
-        self.asked = None;
+    /// It has what it asked for, or the main said it lacks nothing.
+    pub fn answered(&mut self, main: ComputerKey) {
+        *self = Self { contacted: Some(main), asked: None };
     }
 
-    /// Whether to ask `main` now, having heard it's at `told`. Not while an ask is still to be
-    /// answered: `again` says when.
-    pub fn asks(&mut self, main: ComputerKey, told: Option<(u64, u64)>, now: Instant) -> bool {
+    /// A part of a long answer came in.
+    pub fn arriving(&mut self, now: Instant) {
+        if self.asked.is_some() { self.asked = Some(now); }
+    }
+
+    /// Whether to ask `main` now that something is missing. Not while an ask is still to be answered.
+    pub fn asks(&mut self, main: ComputerKey, now: Instant) -> bool {
         if self.contacted == Some(main) && self.asked.is_some_and(|asked| now.duration_since(asked) < ASKING_AGAIN) {
-            self.told = self.told.max(told);
             return false;
         }
-        (self.contacted, self.asked, self.told) = (Some(main), Some(now), None);
+        *self = Self { contacted: Some(main), asked: Some(now) };
         true
     }
 
-    /// How long until a copy at `at` asks for what it was told of and hasn't got yet.
-    pub fn again(&self, at: (u64, u64), now: Instant) -> Option<Duration> {
-        self.told.filter(|told| at < *told)?;
-        Some(self.asked.map_or(Duration::ZERO, |asked| ASKING_AGAIN.saturating_sub(now.duration_since(asked))))
+    /// How long until `main` is to be asked with nothing else said: it wasn't on this connection yet,
+    /// or didn't answer.
+    pub fn due(&self, main: ComputerKey, now: Instant) -> Option<Duration> {
+        if self.contacted != Some(main) { return Some(Duration::ZERO); }
+        self.asked.map(|asked| ASKING_AGAIN.saturating_sub(now.duration_since(asked)))
     }
 }
 
@@ -188,41 +143,25 @@ pub fn page_ends(sizes: impl IntoIterator<Item = usize>, bytes: usize) -> Vec<us
 mod tests {
     use super::*;
 
-    /// The main moves on just after a member asked it: what it says then isn't lost, though that ask
-    /// is still to be answered.
     #[test]
-    fn a_member_told_of_more_while_it_waits_for_an_answer_asks_again() {
-        let main = [1; 32];
+    fn a_member_asks_once_on_each_connection_and_again_until_its_answered() {
+        let (main, next) = ([1; 32], [2; 32]);
         let start = Instant::now();
         let after = |seconds| start + Duration::from_secs(seconds);
         let mut member = Asking::default();
-        assert!(member.asks(main, None, start), "as it connects");
-        assert_eq!(member.again((3, 7), after(1)), None, "told of nothing more");
-        assert!(!member.asks(main, Some((3, 9)), after(2)));
-        assert!(!member.asks(main, Some((3, 8)), after(3)));
-        // Where it has that by then, there's nothing to ask.
-        assert_eq!(member.again((3, 9), after(4)), None);
-        assert_eq!(member.again((3, 8), after(4)), Some(Duration::from_secs(6)));
-        assert_eq!(member.again((3, 8), after(10)), Some(Duration::ZERO));
-        assert!(member.asks(main, None, after(10)));
-        assert_eq!(member.again((3, 8), after(11)), None, "asked once for what it was told");
-    }
-
-    /// A copy that isn't at the start of one of the changes kept gets the whole list.
-    #[test]
-    fn the_changes_a_copy_lacks_are_all_there_or_none_are_given() {
-        let mut history = History::default();
-        for seq in 1..=HISTORY as u64 + 5 {
-            history.push(Delta { seq, base: seq - 1, rows: vec![seq], gone: Vec::new() });
-        }
-        let last = HISTORY as u64 + 5;
-        let since = |history: &History<u64>, seq| history.since(seq).map(|deltas| deltas.map(|delta| delta.seq).collect::<Vec<_>>());
-        assert_eq!(since(&history, last - 2), Some(vec![last - 1, last]));
-        assert_eq!(since(&history, 5).map(|all| all.len()), Some(HISTORY));
-        assert_eq!(since(&history, 4), None, "the first it lacks is no longer kept");
-        assert_eq!(since(&history, last), None);
-        history.clear();
-        assert_eq!(since(&history, last - 1), None);
+        assert_eq!(member.due(main, start), Some(Duration::ZERO));
+        assert!(member.asks(main, start), "as it connects");
+        assert!(!member.asks(main, after(4)));
+        assert_eq!(member.due(main, after(4)), Some(Duration::from_secs(6)));
+        member.arriving(after(8));
+        assert_eq!(member.due(main, after(10)), Some(Duration::from_secs(8)), "a long answer is on its way");
+        assert!(member.asks(main, after(18)));
+        member.answered(main);
+        assert_eq!(member.due(main, after(19)), None);
+        assert!(member.asks(main, after(20)), "it missed something later");
+        assert_eq!(member.due(next, after(21)), Some(Duration::ZERO), "another computer is the main");
+        member.gone();
+        assert_eq!(member.due(main, after(22)), Some(Duration::ZERO));
     }
 
     #[test]
