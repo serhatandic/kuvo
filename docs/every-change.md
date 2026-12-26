@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.
 - Kuvo keeps updating when it can’t read or save the last update check.
 - Kuvo can open and update while macOS asks about moving saved sign-ins.
 - If a Work Queue or Vault list is too large to sync, Kuvo tells you once and waits for the list to change before asking for it again.
