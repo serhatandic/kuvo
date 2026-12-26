@@ -1,11 +1,13 @@
 //! What still runs for a conversation besides its own turn, as the coding agents say it: the
 //! commands an agent left running (and those its turn waits on, `foreground`, which end with their
 //! tool call), each with what it has printed so far and a way to stop it; and the other tasks an
-//! agent keeps going, including its subagents. The agent that started each says when it ends. The resident publishes what's here as its place in
-//! `run/work/background.json`, which the work routes read.
+//! agent keeps going, including its subagents. The agent that started each says when it ends. The resident keeps what's here as its place in
+//! `run/work/background/` (`kuvo_store::background`), which the work routes read.
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    fs, io,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -639,10 +641,10 @@ impl Background {
 }
 
 impl Background {
-    /// Keep `file` (`run/work/background.json`) saying what runs here, as its `bridge` place,
-    /// what clients list (commands its turns wait on too): now, and as it changes. Other places
-    /// there stay as they are.
-    pub fn publish(&self, file: std::path::PathBuf) -> tokio::task::JoinHandle<()> {
+    /// Keep `folder` (`kuvo_store::background`) saying what runs here, as its `bridge` place, what
+    /// clients list (commands its turns wait on too): now, and as it changes, each session's by
+    /// itself. Other places there stay as they are.
+    pub fn publish(&self, folder: PathBuf) -> tokio::task::JoinHandle<()> {
         let background = self.clone();
         let mut changes = self.changes();
         tokio::spawn(async move {
@@ -651,14 +653,15 @@ impl Background {
                 let work = background.work(true);
                 let mut again = false;
                 if written.as_ref() != Some(&work) {
-                    let place = serde_json::json!({ "sessions": &work, "folders": [] });
-                    let file = file.clone();
-                    let saved =
-                        tokio::task::spawn_blocking(move || write_place(&file, "bridge", place))
-                            .await;
-                    match saved {
-                        Ok(Ok(())) => written = Some(work),
-                        Ok(Err(error)) => {
+                    let folder = folder.clone();
+                    let saved = tokio::task::spawn_blocking(move || {
+                        let saved = save(&folder, written.as_ref(), &work);
+                        (saved, written, work)
+                    });
+                    match saved.await {
+                        Ok((Ok(()), _, work)) => written = Some(work),
+                        Ok((Err(error), before, _)) => {
+                            written = before;
                             again = true;
                             eprintln!("Kuvo could not say what its agents keep going: {error}")
                         }
@@ -677,37 +680,41 @@ impl Background {
 /// How long until what couldn't be saved is tried again, where nothing changes sooner.
 const SAID_AGAIN: Duration = Duration::from_secs(5);
 
-/// `place`'s part of the work file, the others' as they are.
-fn write_place(
-    file: &std::path::Path,
-    from: &str,
-    place: serde_json::Value,
-) -> std::io::Result<()> {
-    // (Only `publish` writes the file, one at a time.) No work directory for an empty pristine place.
-    let empty = place["sessions"]
-        .as_object()
-        .is_some_and(|rows| rows.is_empty())
-        && place["folders"]
-            .as_array()
-            .is_some_and(|rows| rows.is_empty());
-    if empty && !file.exists() {
-        return Ok(());
+/// The place in the folder that's the coding agents'.
+const PLACE: &str = "bridge";
+
+/// Writes each session whose `work` isn't as `before`, and removes those nothing runs for any more;
+/// at the start (no `before`), whatever a Kuvo that crashed left. (Only `publish` calls it, one at
+/// a time.)
+fn save(folder: &Path, before: Option<&BTreeMap<String, Work>>, work: &BTreeMap<String, Work>) -> io::Result<()> {
+    let ended: Vec<String> = match before {
+        Some(before) => before.keys().filter(|session| !work.contains_key(*session)).cloned().collect(),
+        None => match fs::read_dir(folder) {
+            Ok(entries) => entries.filter_map(|entry| {
+                let name = entry.ok()?.file_name();
+                let (place, session) = kuvo_store::background::named(name.to_str()?)?;
+                (place == PLACE && !work.contains_key(session)).then(|| session.to_owned())
+            }).collect(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(error) => return Err(error),
+        },
+    };
+    let file = |session: &str| folder.join(format!("{PLACE}.{session}.json"));
+    for session in ended {
+        match fs::remove_file(file(&session)) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
     }
-    let mut all = std::fs::read(file)
-        .ok()
-        .and_then(|bytes| {
-            serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(&bytes).ok()
-        })
-        .unwrap_or_default();
-    if all.get(from) == Some(&place) || empty && !all.contains_key(from) {
-        return Ok(());
+    for (session, work) in work {
+        if before.and_then(|before| before.get(session)) == Some(work) {
+            continue;
+        }
+        fs::create_dir_all(folder)?;
+        // (True only while this computer is up: a power cut ends what runs, and it's said anew at the start.)
+        kuvo_store::files::write_atomic_unflushed(&file(session), &serde_json::to_vec(work)?)?;
     }
-    all.insert(from.to_owned(), place);
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder)?;
-    }
-    // (True only while this computer is up: a power cut ends what runs, and it's said anew at the start.)
-    kuvo_store::files::write_atomic_unflushed(file, &serde_json::to_vec(&all)?)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -733,16 +740,52 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn what_runs_is_saved_later_where_it_couldnt_be() {
         let run = tempfile::tempdir().unwrap();
-        let file = run.path().join("work/background.json");
+        let folder = run.path().join(kuvo_store::background::FOLDER);
         // (A folder that can't be made yet.)
         std::fs::write(run.path().join("work"), "").unwrap();
         let background = Background::default();
         background.add("ses_a", "/work", "npm run dev", Arc::new(Printing("", 0)), 10, WorkOrder::next(), false);
-        let _saying = background.publish(file.clone());
+        let _saying = background.publish(folder.clone());
         tokio::time::sleep(SAID_AGAIN / 2).await;
         std::fs::remove_file(run.path().join("work")).unwrap();
         tokio::time::sleep(SAID_AGAIN * 2).await;
-        assert!(std::fs::read_to_string(&file).unwrap().contains("npm run dev"));
+        assert!(std::fs::read_to_string(folder.join("bridge.ses_a.json")).unwrap().contains("npm run dev"));
+    }
+
+    /// What runs for one session changing writes that session's file and no other's; it's gone
+    /// with the last of its work, and so is what a Kuvo that crashed left.
+    #[test]
+    fn a_session_at_work_has_a_file_of_its_own_while_something_runs() {
+        let run = tempfile::tempdir().unwrap();
+        let folder = run.path().join(kuvo_store::background::FOLDER);
+        let work = |sessions: &[(&str, &str)]| sessions.iter().map(|(session, command)| {
+            let command = Running { command: (*command).to_owned(), ..serde_json::from_value(serde_json::json!({"id": "cmd", "command": "", "started": 1})).unwrap() };
+            ((*session).to_owned(), Work { commands: vec![command], ..Work::default() })
+        }).collect::<BTreeMap<_, _>>();
+        let names = || {
+            let mut names: Vec<_> = fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().file_name().into_string().unwrap()).collect();
+            names.sort();
+            names
+        };
+        save(&folder, None, &BTreeMap::new()).unwrap();
+        assert!(!folder.exists());
+
+        fs::create_dir_all(&folder).unwrap();
+        for left in ["bridge.ses_old.json", "bridge.ses_a.json", "other.ses_old.json"] {
+            fs::write(folder.join(left), "{}").unwrap();
+        }
+        let first = work(&[("ses_a", "make"), ("ses_b", "npm run dev")]);
+        save(&folder, None, &first).unwrap();
+        assert_eq!(names(), ["bridge.ses_a.json", "bridge.ses_b.json", "other.ses_old.json"]);
+
+        fs::write(folder.join("bridge.ses_b.json"), "not written again").unwrap();
+        let second = work(&[("ses_a", "make test"), ("ses_b", "npm run dev")]);
+        save(&folder, Some(&first), &second).unwrap();
+        assert!(fs::read_to_string(folder.join("bridge.ses_a.json")).unwrap().contains("make test"));
+        assert_eq!(fs::read_to_string(folder.join("bridge.ses_b.json")).unwrap(), "not written again");
+
+        save(&folder, Some(&second), &work(&[("ses_b", "npm run dev")])).unwrap();
+        assert_eq!(names(), ["bridge.ses_b.json", "other.ses_old.json"]);
     }
 
     #[tokio::test]

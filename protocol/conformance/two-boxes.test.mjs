@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { provider as codexProvider, seedCodexSession } from "./codex.mjs";
 import { changesFiles, claudeEnvironment, result, seedSession as seedClaudeSession, streams, toolResult } from "./claude.mjs";
 import { savedState, saveState } from "./queue-store.mjs";
+import { savedCopy } from "./peer-copies.mjs";
 import { undoNoted } from "./undo-store.mjs";
 
 // (A container can have no number of its own, so no note.)
@@ -533,8 +534,9 @@ test("a missing conversation chunk fails the reply and keeps the previous comple
   const pair = await conversationPair(t);
   await livePage(pair.read);
   const { main, other, member, desktop, session, lab, read } = pair;
-  const cached = path.join(main.home, "run/peers", lab, "conversations", session + ".json");
-  const before = fs.readFileSync(cached);
+  const cached = () => savedCopy(main.home, lab, `conversation/${session}`);
+  const before = cached();
+  assert.ok(before);
   const output = "New page, not the old one. ".repeat(40000);
   other.agents.script("new turn", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: output } } }]);
   const prompt = await member("POST", `kuvo/agents/api/session/${session}/prompt`, { id: "msg_new", text: "new turn" }, desktop);
@@ -555,7 +557,7 @@ test("a missing conversation chunk fails the reply and keeps the previous comple
     assert.equal(cut.status, 503, cut.text);
     assert.deepEqual(cut.json, { message: "The conversation’s computer isn’t answering." });
     assert.ok(dropped, "the relay must have dropped a body part after the first");
-    assert.deepEqual(fs.readFileSync(cached), before);
+    assert.deepEqual(cached(), before);
   } finally { unwatch(); }
   assert.deepEqual((await read("messages?limit=10")).json, own.json);
 });

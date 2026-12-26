@@ -108,6 +108,15 @@ fn on(engine: Engine, home: &Path) -> Owner {
 }
 
 impl Here {
+    /// The records as they're kept, and as a test makes them.
+    fn kept(&self) -> Value {
+        work::WORKTREES.read(&self.home.path().join("run")).unwrap().unwrap()
+    }
+
+    fn keep(&self, records: &Value) {
+        work::WORKTREES.change(&self.home.path().join("run"), |kept| { *kept = Some(records.clone()); Ok::<_, work::Error>(()) }).unwrap();
+    }
+
     pub(super) async fn new() -> Self {
         Self::on_disk(tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()).await
     }
@@ -458,6 +467,20 @@ async fn what_cant_be_kept_stays_with_the_reason() {
     std::fs::rename(&here.project, here.project.with_file_name("moved")).unwrap();
     assert_eq!(here.away().await.unwrap_err(), "Its project can’t be read.");
     assert!(here.root.join("code.txt").exists());
+}
+
+/// The version an update goes back to knows nothing of one put away by this one.
+#[tokio::test]
+async fn none_is_put_away_while_an_update_can_still_go_back() {
+    let here = Here::new().await;
+    let trial = here.home.path().join("run/test-storage-trial");
+    std::fs::create_dir_all(trial.parent().unwrap()).unwrap();
+    std::fs::write(&trial, "").unwrap();
+    assert!(here.away().await.unwrap_err().contains("still checking its update"));
+    assert!(here.root.exists());
+    std::fs::remove_file(&trial).unwrap();
+    here.away().await.unwrap();
+    assert!(!here.root.exists());
 }
 
 #[tokio::test]
@@ -940,18 +963,19 @@ async fn one_thats_back_but_not_yet_recorded_is_taken_as_it_is() {
     work(&here.root);
     let before = whole(&here.root);
     here.away().await.unwrap();
-    let records = here.home.path().join("box");
-    let only = |mode| std::fs::set_permissions(&records, std::fs::Permissions::from_mode(mode)).unwrap();
-    let closed = records.clone();
+    let (records, aside) = (here.home.path().join("run/work"), here.home.path().join("aside"));
+    let (from, to) = (records.clone(), aside.clone());
     *here.owner.steps.0.lock().unwrap() = Some(Box::new(move |now| {
         if now == Step::Moved {
-            std::fs::set_permissions(&closed, std::fs::Permissions::from_mode(0o500)).unwrap();
+            std::fs::rename(&from, &to).unwrap();
+            std::fs::write(&from, "").unwrap();
         }
         false
     }));
     let said = here.go_on(&here.root).await.unwrap_err();
     assert!(said.contains("couldn’t write down"), "{said}");
-    only(0o700);
+    std::fs::remove_file(&records).unwrap();
+    std::fs::rename(&aside, &records).unwrap();
     *here.owner.steps.0.lock().unwrap() = None;
     here.go_on(&here.root).await.unwrap();
     assert_eq!(whole(&here.root), before);
@@ -1026,12 +1050,12 @@ async fn a_session_is_found_by_any_name_of_its_folder() {
 async fn records_that_cant_be_read_stay_as_they_are() {
     let here = Here::new().await;
     let file = here.home.path().join("box/worktrees.json");
-    let mut kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let mut kept = here.kept();
     kept["worktrees"].as_array_mut().unwrap().push(json!({"root":7}));
     kept["later"] = json!({"a":1});
-    std::fs::write(&file, kept.to_string()).unwrap();
+    here.keep(&kept);
     here.away().await.unwrap();
-    let after: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let after = here.kept();
     assert_eq!((&after["worktrees"], &after["later"]), (&json!([{"root":7}]), &json!({"a":1})));
     std::fs::write(&file, "{\"worktrees\": [").unwrap();
     assert!(change(here.home.path(), |records| records.worktrees.clear()).await.is_err());
@@ -1324,16 +1348,15 @@ async fn whats_kept_stays_while_its_row_cant_be_read() {
     work(&here.root);
     let before = whole(&here.root);
     at_step(&here, Step::Deleted, async |_| {}).await;
-    let file = here.home.path().join("box/worktrees.json");
-    let good = std::fs::read(&file).unwrap();
-    let mut bad: Value = serde_json::from_slice(&good).unwrap();
+    let good = here.kept();
+    let mut bad = good.clone();
     bad["restorable"][0]["head"] = json!(7);
-    std::fs::write(&file, bad.to_string()).unwrap();
+    here.keep(&bad);
     here.restarted();
     here.owner.recover().await;
     assert!(here.refs().contains("refs/kuvo/worktrees/one-"));
     // An older or newer Kuvo that can read it has all of it.
-    std::fs::write(&file, good).unwrap();
+    here.keep(&good);
     here.restarted();
     here.go_on(&here.root).await.unwrap();
     assert_eq!(whole(&here.root), before);
@@ -1351,18 +1374,17 @@ async fn a_folder_half_deleted_is_never_taken_for_the_whole_worktree() {
     let aside = here.records().moving[0].aside.clone();
     std::fs::remove_file(aside.join(".env")).unwrap();
     std::fs::remove_dir_all(aside.join("notes")).unwrap();
-    let file = here.home.path().join("box/worktrees.json");
-    let good = std::fs::read(&file).unwrap();
-    let mut bad: Value = serde_json::from_slice(&good).unwrap();
+    let good = here.kept();
+    let mut bad = good.clone();
     bad["restorable"][0]["head"] = json!(7);
-    std::fs::write(&file, bad.to_string()).unwrap();
+    here.keep(&bad);
     here.restarted();
     here.owner.recover().await;
     assert!(!here.root.exists(), "half of it isn't it");
     assert!(here.refs().contains("refs/kuvo/worktrees/one-"));
     assert_eq!(kuvo_store::files::list_of(&here.home.path().join("box/put-away")).len(), 1);
 
-    std::fs::write(&file, good).unwrap();
+    here.keep(&good);
     here.restarted();
     here.go_on(&here.root).await.unwrap();
     assert_eq!(whole(&here.root), before);

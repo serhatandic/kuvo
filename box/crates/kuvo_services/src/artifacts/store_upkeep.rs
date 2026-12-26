@@ -38,18 +38,17 @@ impl StoreInner {
     }
 
     /// Keep since when each file was seen gone, or that it's back. Those gone for long enough.
-    pub(super) fn note_gone(&mut self, seen: Vec<(String, bool, Option<String>)>) -> Result<Vec<Due>, StoreError> {
-        let (now, long_ago, mut due, mut told) = (stamp(self.now()), self.kept_since(), Vec::new(), Vec::new());
+    pub(super) fn note_gone(&mut self, seen: &[(String, bool, Option<String>)]) -> Result<Vec<Due>, StoreError> {
+        let (now, mut due, mut told) = (stamp(self.now()), Vec::new(), Vec::new());
         self.artifacts.write(|database| {
-            for (id, gone, since) in seen {
-                if gone == since.is_some() && since.is_none_or(|since| since > long_ago) { continue; }
-                let Some(mut artifact) = database.get(&id)? else { continue };
-                if gone != artifact.gone.is_some() {
+            for (id, gone, _) in seen {
+                let Some(mut artifact) = database.get(id)? else { continue };
+                if *gone != artifact.gone.is_some() {
                     artifact.gone = gone.then(|| now.clone());
                     database.put(&artifact.header)?;
                     told.push(artifact);
-                } else if gone {
-                    due.push(Due { id, path: artifact.header.path, sessions: artifact.header.where_.sessions });
+                } else if *gone {
+                    due.push(Due { id: id.clone(), path: artifact.header.path, sessions: artifact.header.where_.sessions });
                 }
             }
             Ok(())
@@ -59,20 +58,35 @@ impl StoreInner {
     }
 
     /// What's kept of a file that went before this is due to go.
-    fn kept_since(&self) -> String { stamp(self.now() - SignedDuration::from_hours(24 * gone::KEPT_FOR_DAYS)) }
+    pub(super) fn kept_since(&self) -> String { stamp(self.now() - SignedDuration::from_hours(24 * gone::KEPT_FOR_DAYS)) }
 
-    /// Clear every copy of a file that's still gone, or keep them for good where it was `shown`.
-    pub(super) fn clear_gone(&mut self, id: &str, shown: bool) -> Result<(), StoreError> {
-        let Some(mut artifact) = self.artifacts.get(id)? else { return Ok(()) };
-        let since = self.kept_since();
-        if !goes_with_its_file(&artifact) || artifact.gone.as_ref().is_none_or(|gone| *gone > since) || !is_gone(Path::new(&artifact.path)) {
-            return Ok(());
+    /// Forget files that are still gone, or keep them for good where they're `named`.
+    pub(super) fn clear_gone(&mut self, files: &[Due], named: &BTreeSet<String>) -> Result<(), StoreError> {
+        if self.root.join("restore-intent.json").try_exists()? {
+            return Err(io::Error::other("An interrupted restore must be finished before another write").into());
         }
-        if shown {
-            artifact.shown = Some(stamp(self.now()));
-            return self.write_entry(&artifact, None);
+        let (now, since) = (stamp(self.now()), self.kept_since());
+        let copies = self.artifacts.write(|database| {
+            let mut copies = BTreeSet::new();
+            for Due { id, .. } in files {
+                let Some(mut artifact) = database.get(id)? else { continue };
+                if !goes_with_its_file(&artifact) || artifact.gone.as_ref().is_none_or(|gone| *gone > since) || !is_gone(Path::new(&artifact.path)) {
+                    continue;
+                }
+                if named.contains(id) {
+                    artifact.shown = Some(now.clone());
+                    database.put(&artifact.header)?;
+                } else {
+                    copies.extend(database.remove(id)?);
+                }
+            }
+            Ok(copies)
+        })?;
+        for copy in copies {
+            if valid_copy_hash(&copy) && !self.artifacts.uses(&copy)? {
+                let _ = kuvo_store::files::remove_file_synced(&self.copy_path(&copy));
+            }
         }
-        for version in artifact.versions.iter().filter(|version| version.kept) { self.clear_version(id, version.n, NoCopy::Cleared)?; }
         Ok(())
     }
 

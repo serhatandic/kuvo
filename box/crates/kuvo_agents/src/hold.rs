@@ -11,7 +11,7 @@ pub use client::{
     TurnNote,
 };
 pub(crate) use client::Attachment;
-pub use protocol::{Exit, HoldKind, Metadata, Output, Record, Welcome, line_digest};
+pub use protocol::{Exit, HoldKind, INSTRUCTIONS, Metadata, Output, Record, Welcome, line_digest};
 #[cfg(all(test, unix))]
 pub(crate) use worker::stand_in;
 
@@ -124,10 +124,7 @@ pub fn run(args: &[OsString]) -> io::Result<()> {
         .ok_or_else(|| invalid("Invalid holder kind"))?
         .parse()?;
     let mut bytes = Vec::new();
-    io::stdin().take(2_000_001).read_to_end(&mut bytes)?;
-    if bytes.len() > 2_000_000 {
-        return Err(invalid("Holder launch details are too large"));
-    }
+    io::stdin().read_to_end(&mut bytes)?;
     let boot: protocol::Launch =
         serde_json::from_slice(&bytes).map_err(|_| invalid("Invalid holder launch details"))?;
     if boot.key.len() < 16 || boot.spec.command.is_empty() || !folder.is_absolute() {

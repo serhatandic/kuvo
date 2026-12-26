@@ -14,11 +14,11 @@ const opts={timeout:45000};
 async function fixture(t,name) {
   const {computer}=await bench(t);
   const here=await computer(name);
-  const doc=path.join(here.home,"notes.md"), v1="The first version.\n",v2="The second version, longer.\n";
+  const project=path.dirname(here.home), doc=path.join(project,"notes.md"), v1="The first version.\n",v2="The second version, longer.\n";
   const root=path.join(here.home,"artifacts"), id="art_"+sha(doc).slice(0,24);
   write(doc,v2);
   const a={id,path:doc,name:"notes.md",kind:"document",type:"text/markdown",
-    where:{bots:[],project:here.home,sessions:["ses_code"],groups:[]},pinned:null,gone:null,updated:"2026-10-26T10:01:00.000Z"};
+    where:{bots:[],project,sessions:["ses_code"],groups:[]},pinned:null,gone:null,updated:"2026-10-26T10:01:00.000Z"};
   const version=(n,text,at)=>({n,at,by:{kind:"agent",session:"ses_code",agent:"engine"},turn:{session:"ses_code",message:"m"+n},via:["write"],
     status:n===1?"added":"modified",edits:1,lines:{added:1,removed:n-1},size:Buffer.byteLength(text),hash:"sha256:"+sha(text),kept:true});
   const copy=text=>path.join(root,"copies",sha(text).slice(0,2),sha(text));

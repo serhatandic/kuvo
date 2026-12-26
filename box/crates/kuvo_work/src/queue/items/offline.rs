@@ -237,15 +237,7 @@ impl Writer {
         let owner = id.here.clone();
         let stage = blocking(move || saved.stage(&setup, &here, owner, edit, submitter)).await?;
         let StageResult::Saved(entry) = stage else {
-            return Err(match stage {
-                StageResult::Conflict => {
-                    Refusal::new(StatusCode::CONFLICT, "That operation id is already in use.")
-                }
-                _ => Refusal::new(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "The owner could not be identified or too many edits are waiting.",
-                ),
-            });
+            return Err(Refusal::new(StatusCode::CONFLICT, "That operation id is already in use."));
         };
         let mut receipt = entry.receipt;
         if entry.owner == id.here

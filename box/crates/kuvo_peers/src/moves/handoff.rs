@@ -7,7 +7,7 @@ use kuvo_store::{files, locks::try_file_lock};
 use serde_json::Value;
 
 use super::{
-    Activation, DEPARTURE, Departure, Journal, Kind, Role, Stage, departures, journal_file,
+    Activation, DEPARTED_FOR, DEPARTURE, Departure, Journal, Kind, Role, Stage, departures, journal_file,
     journals,
     receipt::{Decided, Decision, Receipts},
 };
@@ -158,7 +158,7 @@ fn write_owners<'a>(
     if add.is_empty() {
         return Ok(());
     }
-    rows.retain(|row| !changed.contains(row.session.as_str()));
+    rows.retain(|row| !changed.contains(row.session.as_str()) && at.saturating_sub(row.at) < DEPARTED_FOR);
     rows.extend(add);
     let encoded = rows
         .into_iter()
@@ -183,5 +183,40 @@ fn no_activation() -> io::Error {
 impl Journal {
     pub(super) fn covers(&self, id: &str) -> bool {
         self.thing == id || self.sessions.iter().any(|session| session == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn where_conversations_went_is_forgotten_a_month_later_and_their_decisions_a_year_later() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let day: Millis = 24 * 3_600_000;
+        let went = |id: &str, at| write_owners(&run, [id], "other", at * day, false).unwrap();
+        let known = || departures(&run).unwrap().into_iter().map(|row| row.session).collect::<Vec<_>>();
+        went("ses_a", 100);
+        went("ses_b", 129);
+        assert_eq!(known(), ["ses_a", "ses_b"]);
+        went("ses_c", 131);
+        assert_eq!(known(), ["ses_b", "ses_c"]);
+
+        let decided = |id: &str| Receipts::open(&run).record(id, &Decision {
+            decided: Decided::Switched, at: 1, last: None, peer: None, bundle: Default::default(), payloads: None,
+        }, &["ses_a".into()]).unwrap();
+        let of = |folder: &str, id: &str| run.join("moves").join(folder).join(format!("{id}.json"));
+        for (id, days) in [("mov_old", 366), ("mov_later", 364)] {
+            decided(id);
+            for folder in ["decisions", "decision-hints"] {
+                let at = std::time::SystemTime::now() - std::time::Duration::from_secs(days * 24 * 3600);
+                std::fs::File::options().write(true).open(of(folder, id)).unwrap().set_modified(at).unwrap();
+            }
+        }
+        decided("mov_new");
+        for folder in ["decisions", "decision-hints"] {
+            assert_eq!(["mov_old", "mov_later", "mov_new"].map(|id| of(folder, id).exists()), [false, true, true]);
+        }
     }
 }

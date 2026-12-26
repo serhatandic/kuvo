@@ -40,7 +40,7 @@ Kuvo runs coding agents, with any model, on all of a user's computers. Every com
 Before you start: `docs/architecture/how-kuvo-works.md` (the boxes, and where new code goes), `docs/working-here.md` (reporting, designing UI), `docs/testing.md` before writing a test, `CONTRIBUTING.md` (setup and builds: `scripts/cargo-locked.sh` for the app, `scripts/cargo-box.sh` for the box).
 
 Before changing one of these, read its page in `docs/architecture/`:
-- **Stored files and messages:** `stored-formats.md` (every format's version rule; a test reads it). Routes: their definition in `box/crates/kuvo_protocol/schema`, and `protocol/PROTOCOL.md`.
+- **Stored files and messages:** `stored-formats.md` (every format's version rule; a test reads it), `kept-files.md` (how each file grows and what ends it, from `kuvo_store/src/declarations/kept/places.rs`: a test build refuses a file or a table that isn't there). Routes: their definition in `box/crates/kuvo_protocol/schema`, and `protocol/PROTOCOL.md`.
 - **Box and relay:** `rust-box.md`, `message-delivery.md`, `one-client-process.md`, `small-computer.md`, `relay-traffic.md`
 - **Computers and updates:** `updates-unstoppable.md`, `membership-lifecycle.md`, `verified-removal-and-recovery.md`, `windows-app.md`, `linux-app.md`, `mac-permissions.md`
 - **Agents and bots:** `agent-accounts.md`, `opencode-agent.md`, `usage-readings.md`, `bot-memory.md`, `bot-import.md`, `bots-by-agents.md`, `skills.md`, `session-prs.md`, `project-starts.md`, `undo-snapshots.md`

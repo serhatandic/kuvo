@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -46,8 +46,6 @@ use crate::{
 pub(crate) mod files;
 mod owner_queue;
 
-/// The most that wait for one computer.
-const MAX_PENDING: usize = 200;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
@@ -1371,16 +1369,13 @@ impl Delivery {
                 "The conversation’s owner changed.",
             ));
         }
-        let rows = pending(&self.store).await.map_err(store_error)?;
-        if rows.iter().filter(|(_, op)| op.owner == owner).count() >= MAX_PENDING {
-            return Err(Refusal::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Too many messages are waiting for that computer.",
-            ));
+        // (Only the first here reads those that wait.)
+        let mut last = engine.last_waiting.load(Ordering::Relaxed);
+        if last == 0 {
+            last = pending(&self.store).await.map_err(store_error)?.last().map_or(0, |(prior, _)| prior.at);
         }
-        let at = rows.last().map_or(disk::now(), |(prior, _)| {
-            disk::now().max(prior.at.saturating_add(1))
-        });
+        let at = disk::now().max(last.saturating_add(1));
+        engine.last_waiting.store(at, Ordering::Relaxed);
         let receipt = Receipt {
             operation: key.clone(),
             owner: owner.clone(),

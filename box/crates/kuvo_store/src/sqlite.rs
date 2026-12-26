@@ -373,6 +373,7 @@ fn open_for_schema(
             mode,
         });
     }
+    crate::declarations::kept::opened(path, &connection)?;
     // WAL mode was verified above; do not depend on a build-time default.
     let synchronous: i64 = connection.pragma_query_value(None, "synchronous", |row| row.get(0))?;
     if synchronous < 2 {
@@ -448,6 +449,7 @@ fn derived(path: &Path, busy: Duration, version: u32, schema: &str) -> Result<Op
         made.commit()?;
     }
     empty_log(&db)?;
+    crate::declarations::kept::opened(path, &db)?;
     Ok(Some(db))
 }
 

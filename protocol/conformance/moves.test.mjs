@@ -1,4 +1,5 @@
 // Both residents read the same move journals and outcomes through the client routes.
+import { saveRunning } from "./running-work.mjs";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
@@ -3257,14 +3258,10 @@ test("a conversation stays home while its background work is running", { timeout
   here.agents.seed(child, { directory, parent: id });
   const [source] = await Promise.all([here.start().ready(), there.start().ready()]);
   await readyToMove(source, id, member);
-  const working = path.join(here.home, "run/work/background.json");
-  // A second background publisher owns this fixture part; the engine may independently
-  // finish its initial scan and rewrite only its own part.
   const running = (session, started) => ({
-    fixture: { sessions: { [session]: { commands: [{ id: "cmd_background", command: "npm run dev", started }],
-      subagents: [], tasks: [] } }, folders: [] },
+    [session]: { commands: [{ id: "cmd_background", command: "npm run dev", started }], subagents: [], tasks: [] },
   });
-  write(working, JSON.stringify(running(id, Date.now())));
+  saveRunning(here.home, running(id, Date.now()));
   const why = "“Trip plans” has a command running. Wait for it to finish, or stop it, then move “Trip plans”.";
   const places = await until(async () => {
     const reply = await request(source, "GET", "kuvo/moves/places?kind=chat&id=" + id);
@@ -3282,9 +3279,7 @@ test("a conversation stays home while its background work is running", { timeout
   const moves = path.join(here.home, "run/moves");
   assert.ok(!fs.existsSync(moves) || !fs.readdirSync(moves).some(name => /^mov_/.test(name)));
 
-  const rootOld = running(id, Date.now() - 7 * 3600_000);
-  Object.assign(rootOld.fixture.sessions, running(child, Date.now()).fixture.sessions);
-  write(working, JSON.stringify({ ...readJSON(working), ...rootOld }));
+  saveRunning(here.home, { ...running(id, Date.now() - 7 * 3600_000), ...running(child, Date.now()) });
   const started = await move();
   assert.equal(started.status, 202, started.text);
   const file = path.join(moves, started.json.move.id + ".outcome.json");
