@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-use kuvo_store::messages::{Messages, damaged, done::{self, ANSWERED, CALL, Claim}};
+use kuvo_store::{age, messages::{Messages, damaged, done::{self, ANSWERED, CALL, Claim, Made}}};
 use kuvo_wire::{
     keys::{decode_exact, encode},
     mail::{Envelope, MAX_PLAINTEXT},
@@ -862,8 +862,8 @@ impl Calls {
             }
             _ => {}
         }
-        if call.request.tool != Tool::ListSessions && now.saturating_sub(call.made) > 31 * DAY {
-            return no("It's too old to deliver.", false);
+        if call.request.tool != Tool::ListSessions && let Some(why) = age::refusal(call.made, now) {
+            return no(why, false);
         }
         if matches!(call.request.tool, Tool::StartSession | Tool::Bots | Tool::Computers | Tool::Settings) && now.abs_diff(call.made) > DAY as u64 {
             return no("It's too old to start now.", false);
@@ -915,7 +915,7 @@ impl Calls {
         let (kept, digest, answer) = (id.as_str().to_owned(), between(&key, &done.lead), serde_json::to_value(&done)?);
         let waits = done.answer.is_some();
         self.messages.change(move |db| {
-            done::answer(db, CALL, &kept, Some(&digest), &answer, now)?;
+            done::answer(db, CALL, &kept, Some(&digest), &answer, now, Made::Lately)?;
             if waits { Ok(()) } else { done::let_answer_go(db, CALL, &kept) }
         }).await?;
         if waits {
@@ -1093,7 +1093,7 @@ impl Calls {
 
     pub(crate) async fn accept_answer(&mut self, key: ComputerKey, call: &Id, lead: &str) -> io::Result<()> {
         let (id, digest) = (call.as_str().to_owned(), between(&key, lead));
-        self.messages.change(move |db| done::claim(db, ANSWERED, &id, Some(&digest)).map(drop)).await?;
+        self.messages.change(move |db| done::claim(db, ANSWERED, &id, Some(&digest), Made::Lately).map(drop)).await?;
         self.remove(call)
     }
 }
@@ -1207,11 +1207,12 @@ impl Taken {
     async fn claim(&self) -> Result<bool, NotDone> {
         let (id, digest, made) = (self.id.as_str().to_owned(), between(&self.key, &self.call.from), self.call.made);
         let tool = self.call.request.tool;
-        self.messages.change(move |db| Ok(match done::claim(db, CALL, &id, Some(&digest))? {
+        self.messages.change(move |db| Ok(match done::claim(db, CALL, &id, Some(&digest), Made::Lately)? {
             // (Made before a damaged database was replaced, it may be one that was lost with it.)
-            Claim::New => matches!(tool, Tool::StopSession | Tool::StopWork) || damaged(db)?.is_none_or(|at| made > at),
+            Claim::New => matches!(tool, Tool::StopSession | Tool::StopWork) || !age::lost(Some(made), damaged(db)?),
             Claim::Known(row) => tool.goes_on() && row.at.is_none(),
-            Claim::Other => false,
+            // (Its age was asked as it came in: `take`.)
+            Claim::Other | Claim::Refused(_) => false,
         })).await.map_err(|error| NotDone {
             why: not_kept(&error),
             // (A full disk can stay full for long: the one who asked hears of it now.)

@@ -5,7 +5,7 @@ use kuvo_store::{
     files,
     format::{Fields, ObjectFormat},
     locks::file_lock_within,
-    messages::{Messages, done::{self, Claim, OWNER}},
+    messages::{Messages, done::{self, Claim, Made, OWNER}},
     work_queue::{self, change},
 };
 use serde::{Deserialize, Serialize};
@@ -365,6 +365,7 @@ pub(in crate::queue) struct Mutation {
     messages: Arc<Messages>,
     key: String,
     digest: String,
+    made: Made,
 }
 
 impl Mutation {
@@ -380,17 +381,19 @@ impl Mutation {
             messages: Messages::of(run.parent().unwrap_or(run)),
             key: fingerprint(&json!([setup, operation])),
             digest: fingerprint(&json!({"path":path,"method":"POST","value":value})),
+            made: Made::of(operation),
         }
     }
 
     /// On disk before anything is done. None: it's this caller's to do.
     pub fn claim(&self) -> Result<Option<Reply>, Error> {
-        let (key, digest) = (self.key.clone(), self.digest.clone());
-        let claimed = self.messages.change_blocking(move |db| done::claim(db, OWNER, &key, Some(&digest)))
+        let (key, digest, made) = (self.key.clone(), self.digest.clone(), self.made);
+        let claimed = self.messages.change_blocking(move |db| done::claim(db, OWNER, &key, Some(&digest), made))
             .map_err(|error| io::Error::new(error.kind(), format!("Nothing was changed: {}", done::not_begun(&error))))?;
         Ok(match claimed {
             Claim::New => None,
             Claim::Other => Some(Reply::refused("That operation id is already in use.")),
+            Claim::Refused(why) => Some(Reply::refused(why)),
             Claim::Known(row) => Some(match row.answer {
                 Some(answer) => serde_json::from_value(answer).map_err(io::Error::other)?,
                 None => Reply::refused(
@@ -401,9 +404,9 @@ impl Mutation {
     }
 
     pub fn decide(&self, answer: &Reply, now: i64) -> Result<(), Error> {
-        let (key, digest) = (self.key.clone(), self.digest.clone());
+        let (key, digest, made) = (self.key.clone(), self.digest.clone(), self.made);
         let answer = serde_json::to_value(answer).map_err(io::Error::other)?;
-        Ok(self.messages.change_blocking(move |db| done::answer(db, OWNER, &key, Some(&digest), &answer, now))?)
+        Ok(self.messages.change_blocking(move |db| done::answer(db, OWNER, &key, Some(&digest), &answer, now, made))?)
     }
 }
 
@@ -458,6 +461,19 @@ mod tests {
             assert!(matches!(Spool { to: "peer".into(), act }.write(&store), Err(Error::Starting)));
             assert!(matches!(receipt(&store, "peer", &given, 1_000, None), Err(Error::Starting)));
         }
+    }
+
+    #[test]
+    fn a_change_too_old_to_know_of_is_refused_and_says_so() {
+        let home = tempfile::tempdir().unwrap();
+        let change = |days: i64| {
+            let made = kuvo_store::now_ms() - days * 86_400_000;
+            let operation = format!("msg_{:012x}ABCDEFGHIJKLMN", (made << 12) & 0xffff_ffff_ffff);
+            Mutation::new(&home.path().join("run"), "setup", &operation, "kuvo/sessions/ses_a/queue/hold", &json!({}))
+        };
+        assert!(change(29).claim().unwrap().is_none(), "it's done");
+        let refused = change(31).claim().unwrap().unwrap();
+        assert_eq!((refused.status, refused.value["message"].as_str()), (409, Some(kuvo_store::age::TOO_OLD)));
     }
 
     #[test]

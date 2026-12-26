@@ -2,7 +2,7 @@
 //! an update that goes back, and gone once the update stays.
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use kuvo_store::messages::{Messages, done::{self, ANSWERED, CALL, Claim, Row, TOOL, old_files}};
+use kuvo_store::messages::{Messages, done::{self, ANSWERED, CALL, Claim, Made, Row, TOOL, old_files}};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, io, path::Path, time::{Duration, Instant}};
 
@@ -75,10 +75,10 @@ fn each_record_an_earlier_kuvo_kept_comes_along_and_its_files_stay_as_they_were(
     trial(home, true);
     let before = files(home);
     // Until they're in, nothing is said to be new.
-    let early = Messages::of(home).change_blocking(|db| done::claim(db, TOOL, "answered", Some("d1"))).unwrap_err();
+    let early = Messages::of(home).change_blocking(|db| done::claim(db, TOOL, "answered", Some("d1"), Made::Lately)).unwrap_err();
     assert_eq!(early.kind(), io::ErrorKind::WouldBlock);
     // Only the kinds that were in them wait.
-    assert_eq!(Messages::of(home).change_blocking(|db| done::claim(db, "send", "msg_1", None)).unwrap(), Claim::New);
+    assert_eq!(Messages::of(home).change_blocking(|db| done::claim(db, "send", "msg_1", None, Made::Lately)).unwrap(), Claim::New);
     old_files::bring(home).unwrap();
     old_files::bring(home).unwrap();
     assert_eq!(files(home), before);
@@ -139,14 +139,14 @@ fn an_update_that_goes_back_leaves_what_was_done_meanwhile_and_takes_it_up_again
     old_files::bring(home).unwrap();
     let messages = Messages::of(home);
     messages.change_blocking(|db| {
-        assert_eq!(done::claim(db, TOOL, "new", Some("d3"))?, Claim::New);
+        assert_eq!(done::claim(db, TOOL, "new", Some("d3"), Made::Lately)?, Claim::New);
         done::progress(db, TOOL, "new", &json!({ "message": "msg_2" }))?;
-        done::answer(db, TOOL, "cut", Some("d2"), &json!({ "text": "Went on." }), 9)?;
+        done::answer(db, TOOL, "cut", Some("d2"), &json!({ "text": "Went on." }), 9, Made::Lately)?;
         let who = between();
-        done::claim(db, CALL, "cal_new", Some(&who))?;
+        done::claim(db, CALL, "cal_new", Some(&who), Made::Lately)?;
         done::progress(db, CALL, "cal_new", &json!({ "making": { "session": "ses_c" } }))?;
         done::let_answer_go(db, CALL, "cal_waits")?;
-        done::claim(db, ANSWERED, "cal_mine2", Some(&who)).map(drop)
+        done::claim(db, ANSWERED, "cal_mine2", Some(&who), Made::Lately).map(drop)
     }).unwrap();
     // As the Kuvo before reads them.
     assert_eq!(read(home, "run/tool-calls/new.receipt.json"), Some(json!({ "digest": "d3" })));
@@ -180,9 +180,9 @@ fn the_files_go_once_the_update_stays_and_what_they_said_is_still_known() {
         assert!(Instant::now() < late, "the old files never went");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let known = Messages::of(home).change_blocking(|db| done::claim(db, TOOL, "answered", Some("d1"))).unwrap();
+    let known = Messages::of(home).change_blocking(|db| done::claim(db, TOOL, "answered", Some("d1"), Made::Lately)).unwrap();
     assert!(matches!(known, Claim::Known(Row { answer: Some(_), .. })));
-    assert_eq!(Messages::of(home).change_blocking(|db| done::claim(db, TOOL, "new", Some("d"))).unwrap(), Claim::New);
+    assert_eq!(Messages::of(home).change_blocking(|db| done::claim(db, TOOL, "new", Some("d"), Made::Lately)).unwrap(), Claim::New);
     // No update is on trial: nothing is written for the Kuvo before.
     assert!(files(home).is_empty());
 }
@@ -190,7 +190,21 @@ fn the_files_go_once_the_update_stays_and_what_they_said_is_still_known() {
 #[test]
 fn the_kuvo_that_runs_as_the_next_update_begins_goes_on_with_its_records() {
     let home = tempfile::tempdir().unwrap();
-    let home = home.path();
+    goes_on_with_its_records(home.path());
+}
+
+/// SQLite tells the database's real path, which isn't the one Kuvo was given.
+#[cfg(unix)]
+#[test]
+fn it_does_where_its_folder_is_reached_through_a_link() {
+    let folder = tempfile::tempdir().unwrap();
+    fs::create_dir(folder.path().join("real")).unwrap();
+    let home = folder.path().join("linked");
+    std::os::unix::fs::symlink("real", &home).unwrap();
+    goes_on_with_its_records(&home);
+}
+
+fn goes_on_with_its_records(home: &Path) {
     // An ordinary start: nothing to bring along.
     old_files::start(home);
     let messages = Messages::of(home);
@@ -200,12 +214,12 @@ fn the_kuvo_that_runs_as_the_next_update_begins_goes_on_with_its_records() {
         assert!(Instant::now() < late, "it was never marked");
         std::thread::sleep(Duration::from_millis(10));
     }
-    let claim = |id: &'static str| messages.change_blocking(move |db| done::claim(db, TOOL, id, Some("d"))).unwrap();
+    let claim = |id: &'static str| messages.change_blocking(move |db| done::claim(db, TOOL, id, Some("d"), Made::Lately)).unwrap();
     assert_eq!(claim("before"), Claim::New);
     trial(home, true);
     assert_eq!(claim("one"), Claim::New);
     assert_eq!(claim("two"), Claim::New);
-    messages.change_blocking(|db| done::answer(db, TOOL, "one", Some("d"), &json!({ "text": "Done." }), 5)).unwrap();
+    messages.change_blocking(|db| done::answer(db, TOOL, "one", Some("d"), &json!({ "text": "Done." }), 5, Made::Lately)).unwrap();
     assert_eq!(row(home, TOOL, "one").unwrap().at, Some(5));
     // The Kuvo that trial may go back to is this one, which has them in its database.
     assert!(files(home).is_empty());
@@ -218,7 +232,7 @@ fn what_cant_be_written_for_the_kuvo_before_isnt_begun() {
     trial(home, true);
     old_files::bring(home).unwrap();
     fs::write(home.join("run/tool-calls"), "in the way").unwrap();
-    assert!(Messages::of(home).change_blocking(|db| done::claim(db, TOOL, "one", Some("d"))).is_err());
+    assert!(Messages::of(home).change_blocking(|db| done::claim(db, TOOL, "one", Some("d"), Made::Lately)).is_err());
     assert_eq!(row(home, TOOL, "one"), None);
 }
 

@@ -1,7 +1,8 @@
 //! The messages' database, in real files.
 
 use kuvo_store::{
-    messages::{FILE, FOLDER, Messages, damaged, done::{self, Claim, Row}},
+    messages::{FILE, FOLDER, Messages, damaged, done::{self, Claim, Made, Row}},
+    age,
     sqlite::Error,
 };
 use rusqlite::Connection;
@@ -70,7 +71,7 @@ async fn changes_asked_at_once_are_done_one_after_another() {
     let home = tempfile::tempdir().unwrap();
     let all = (0..40).map(|_| {
         let messages = Messages::of(home.path());
-        tokio::spawn(async move { messages.change(|db| done::claim(db, "tool", "same", Some("asked"))).await.unwrap() })
+        tokio::spawn(async move { messages.change(|db| done::claim(db, "tool", "same", Some("asked"), Made::Lately)).await.unwrap() })
     }).collect::<Vec<_>>();
     let mut new = 0;
     for claim in all {
@@ -107,7 +108,7 @@ fn a_damaged_database_goes_on_with_what_can_still_be_read() {
         for number in 0..400 {
             put(db, &format!("m{number:03}"), &"words ".repeat(100))?;
         }
-        done::answer(db, "tool", "a", Some("asked"), &json!("Done."), 5)
+        done::answer(db, "tool", "a", Some("asked"), &json!("Done."), 5, Made::Lately)
     }).unwrap();
     assert_eq!(messages.read_blocking(damaged).unwrap(), None);
     let path = close(messages, home.path());
@@ -171,7 +172,7 @@ fn a_thing_is_begun_once_and_keeps_its_answer_across_a_restart() {
     let home = tempfile::tempdir().unwrap();
     let messages = Messages::of(home.path());
     let claim = |messages: &Messages, kind: &'static str, digest: &'static str| {
-        messages.change_blocking(move |db| done::claim(db, kind, "a", Some(digest))).unwrap()
+        messages.change_blocking(move |db| done::claim(db, kind, "a", Some(digest), Made::Lately)).unwrap()
     };
     assert_eq!(claim(&messages, "tool", "asked"), Claim::New);
     messages.change_blocking(|db| done::progress(db, "tool", "a", &json!({ "making": "w1" }))).unwrap();
@@ -183,25 +184,118 @@ fn a_thing_is_begun_once_and_keeps_its_answer_across_a_restart() {
     assert_eq!(claim(&messages, "tool", "something else"), Claim::Other);
     assert_eq!(claim(&messages, "answer", "asked"), Claim::New, "another kind's ID is its own");
     messages.change_blocking(|db| {
-        done::answer(db, "tool", "a", Some("asked"), &json!("Done."), 5)?;
+        done::answer(db, "tool", "a", Some("asked"), &json!("Done."), 5, Made::Lately)?;
         done::progress(db, "tool", "a", &json!("too late"))
     }).unwrap();
     let answered = Row { digest: Some("asked".into()), answer: Some(json!("Done.")), at: Some(5), ..Row::default() };
     assert_eq!(claim(&messages, "tool", "asked"), Claim::Known(answered.clone()));
 
-    messages.change_blocking(|db| done::let_answers_go(db, "tool", 5)).unwrap();
-    assert_eq!(claim(&messages, "tool", "asked"), Claim::Known(answered.clone()));
-    messages.change_blocking(|db| done::let_answers_go(db, "tool", 6)).unwrap();
+    messages.change_blocking(|db| done::let_answer_go(db, "tool", "a")).unwrap();
     assert_eq!(claim(&messages, "tool", "asked"), Claim::Known(Row { answer: None, ..answered }));
     assert_eq!(claim(&messages, "tool", "something else"), Claim::Other);
     messages.change_blocking(|db| {
-        done::answer(db, "tool", "b", None, &json!("Kept."), 7)?;
-        done::answer(db, "tool", "c", None, &json!("Gone."), 7)?;
-        done::claim(db, "tool", "d", None)?;
+        done::answer(db, "tool", "b", None, &json!("Kept."), 7, Made::Lately)?;
+        done::answer(db, "tool", "c", None, &json!("Gone."), 7, Made::Lately)?;
+        done::claim(db, "tool", "d", None, Made::Lately)?;
         done::let_answer_go(db, "tool", "c")
     }).unwrap();
     assert_eq!(messages.read_blocking(|db| done::answers(db, "tool")).unwrap(), [("b".to_owned(), json!("Kept."))]);
     assert_eq!(messages.read_blocking(|db| done::find(db, "tool", "c")).unwrap(), Some(Row { at: Some(7), ..Row::default() }));
     messages.change_blocking(|db| done::forget(db, "tool", "a")).unwrap();
     assert_eq!(claim(&messages, "tool", "asked"), Claim::New);
+}
+
+const DAY: i64 = 86_400_000;
+
+/// A row of each kind goes a month after it was begun, or answered where that was later. What it
+/// was for is refused by its age from then on, so it's never done again.
+#[test]
+fn what_was_done_is_forgotten_only_once_its_too_old_to_be_done_again() {
+    let home = tempfile::tempdir().unwrap();
+    let messages = Messages::of(home.path());
+    let now = kuvo_store::now_ms();
+    let kinds = [done::TOOL, done::CALL, done::ANSWERED, done::TOLD, done::OWNER, done::VAULT, done::DRAFT, done::SEND];
+    messages.change_blocking(move |db| {
+        for kind in kinds {
+            assert_eq!(done::claim(db, kind, "begun", Some("asked"), Made::At(now))?, Claim::New);
+            done::claim(db, kind, "answered late", Some("asked"), Made::At(now))?;
+            done::answer(db, kind, "answered late", Some("asked"), &json!("Done."), now + 5 * DAY, Made::Lately)?;
+        }
+        // (As one from a beta's files is.)
+        db.execute("INSERT INTO done (kind, id, digest, answer, at) VALUES ('tool', 'old', 'asked', '1', ?1)", [now - 40 * DAY])?;
+        db.execute("INSERT INTO done (kind, id, digest) VALUES ('tool', 'old and cut short', 'asked')", [])?;
+        Ok(())
+    }).unwrap();
+    let left = |after: i64| messages.change_blocking(move |db| {
+        done::end(db, now + after)?;
+        Ok(db.query_row("SELECT count(*) FROM done", [], |row| row.get::<_, usize>(0))?)
+    }).unwrap();
+    let all = 2 * kinds.len() + 1;
+    assert_eq!(left(0), all, "the one from 40 days ago");
+    assert_eq!(left(31 * DAY - 60_000), all);
+    assert_eq!(left(31 * DAY + 60_000), kinds.len(), "those answered later stay");
+    assert_eq!(left(36 * DAY + 60_000), 0);
+
+    let claim = |made: Made| messages.change_blocking(move |db| done::claim(db, "tool", "again", Some("asked"), made)).unwrap();
+    assert_eq!(claim(Made::At(now - 31 * DAY)), Claim::Refused(age::TOO_OLD));
+    assert_eq!(claim(Made::At(now + 2 * DAY)), Claim::Refused(age::AHEAD));
+    assert_eq!(messages.read_blocking(|db| done::find(db, "tool", "again")).unwrap(), None, "nothing is begun");
+    assert_eq!(claim(Made::At(now - 29 * DAY)), Claim::New);
+    assert!(matches!(claim(Made::At(now - 31 * DAY)), Claim::Known(_)), "one that's still known gets its answer");
+}
+
+/// An ID that doesn't say when it was made, like an earlier Kuvo's, is taken as new where it isn't
+/// known, so its row never goes: however late it comes again, it isn't done twice.
+#[test]
+fn an_id_without_a_time_is_taken_as_new_once_and_known_for_good() {
+    let home = tempfile::tempdir().unwrap();
+    let messages = Messages::of(home.path());
+    for id in ["0191e2f0-1c2d-4abc-8def-0123456789ab", "op-1"] {
+        assert_eq!(Made::of(id), Made::Unknown);
+        let claim = |asked: &'static str| messages.change_blocking(move |db| done::claim(db, "tool", id, Some(asked), Made::of(id))).unwrap();
+        assert_eq!(claim("asked"), Claim::New);
+        messages.change_blocking(move |db| {
+            done::answer(db, "tool", id, Some("asked"), &json!("Done."), kuvo_store::now_ms(), Made::of(id))?;
+            done::end(db, kuvo_store::now_ms() + 400 * DAY)
+        }).unwrap();
+        assert!(matches!(claim("asked"), Claim::Known(Row { answer: None, at: Some(_), .. })), "only its words went");
+        assert_eq!(claim("something else"), Claim::Other);
+    }
+}
+
+/// What a repair may have lost isn't done again: what was asked for before it, or doesn't say when.
+#[test]
+fn after_a_repair_only_what_was_asked_for_since_is_new() {
+    let home = tempfile::tempdir().unwrap();
+    let messages = Messages::of(home.path());
+    messages.change_blocking(|db| done::claim(db, "vault", "kept", Some("asked"), Made::Unknown)).unwrap();
+    let path = close(messages, home.path());
+    std::fs::write(&path, [7u8; 9000]).unwrap();
+    let messages = Messages::of(home.path());
+    let repaired = messages.read_blocking(damaged).unwrap().unwrap();
+    for kind in [done::TOOL, done::VAULT, done::OWNER] {
+        let claim = |made: Made| messages.change_blocking(move |db| done::claim(db, kind, "kept", Some("asked"), made)).unwrap();
+        assert_eq!(claim(Made::Unknown), Claim::Refused(age::LOST));
+        assert_eq!(claim(Made::At(repaired - DAY)), Claim::Refused(age::LOST));
+        assert_eq!(claim(Made::At(repaired - 31 * DAY)), Claim::Refused(age::TOO_OLD));
+        assert_eq!(claim(Made::At(repaired + 1)), Claim::New);
+    }
+}
+
+/// The marks of what the betas' files brought along aren't something done.
+#[test]
+fn a_database_from_before_rows_had_an_end_gets_it() {
+    let home = tempfile::tempdir().unwrap();
+    let messages = Messages::of(home.path());
+    messages.change_blocking(|db| {
+        done::answer(db, "tool", "a", Some("asked"), &json!("Done."), 5, Made::Lately)?;
+        Ok(db.execute("INSERT INTO done (kind, id, at) VALUES ('old-files', 'run', 5)", []).map(drop)?)
+    }).unwrap();
+    let path = close(messages, home.path());
+    Connection::open(&path).unwrap().execute_batch("ALTER TABLE done DROP COLUMN ends").unwrap();
+    let messages = Messages::of(home.path());
+    let known = messages.read_blocking(|db| done::find(db, "tool", "a")).unwrap().unwrap();
+    assert_eq!(known.answer, Some(json!("Done.")));
+    assert_eq!(messages.change_blocking(|db| done::end(db, kuvo_store::now_ms())).unwrap(), 1);
+    assert!(messages.read_blocking(|db| done::find(db, "old-files", "run")).unwrap().is_some());
 }

@@ -145,7 +145,7 @@ async fn a_file_a_message_that_waits_has_stays_until_the_message_left() {
     messages.change(move |db| {
         line::set_messages(db, Of::Queue, "ses_a", &[queued], &[])?;
         line::set_messages(db, Of::Line, "ses_a", &[lined], &[])?;
-        done::begin(db, "send", "one", None, &begun)
+        done::begin(db, "send", "one", None, &begun, done::Made::Lately)
     }).await.unwrap();
     here.engine().reconcile_attachments().await.unwrap();
     assert_eq!([&kept, &waiting, &sending, &orphan].map(|file| file.exists()), [true, true, true, false]);
@@ -153,7 +153,7 @@ async fn a_file_a_message_that_waits_has_stays_until_the_message_left() {
     messages.change(|db| {
         line::set_messages(db, Of::Queue, "ses_a", &[], &[])?;
         line::set_messages(db, Of::Line, "ses_a", &[], &["msg_2".into()])?;
-        done::answer(db, "send", "one", None, &json!({}), 1)
+        done::answer(db, "send", "one", None, &json!({}), 1, done::Made::Lately)
     }).await.unwrap();
     here.engine().reconcile_attachments().await.unwrap();
     assert_eq!([&kept, &waiting, &sending].map(|file| file.exists()), [false; 3]);
