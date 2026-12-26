@@ -210,6 +210,9 @@ pub const KEPT: &[Kept] = &[
 
     // Updates.
     theirs("updates/", "The next version"),
+    whole("updates/start-fresh", 4, "The fresh home is whole"),
+    whole("updates/rehome/never-up", 1, "The Kuvo the move made has come up"),
+    whole("updates/put-back.json", 4 * MB, "All of it is back, the earlier app's folder is gone, or 30 days"),
 
     // What's going on now.
     each("run/.*", 4, LOCK),
