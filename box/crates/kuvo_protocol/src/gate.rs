@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub use crate::REQUIRED;
 
-use crate::BASELINE;
+use crate::{BASELINE, release_version::order};
 
 /// Judge the features served by this computer. Missing baseline capabilities hold the gate.
 pub fn compatibility(features: &[&str]) -> Compatibility {
@@ -20,6 +20,20 @@ pub fn compatibility(features: &[&str]) -> Compatibility {
     } else {
         Compatibility::Behind { missing }
     }
+}
+
+/// The same for another computer, which runs `runs`, by a Kuvo of version `by`: the names are `by`'s, and a
+/// newer release may have retired one, so what a newer computer lacks doesn't make it behind.
+pub fn compatibility_of(features: &[&str], runs: Option<&str>, by: &str) -> Compatibility {
+    match compatibility(features) {
+        Compatibility::Behind { .. } if runs.is_some_and(|runs| newer(runs, by)) => Compatibility::Open,
+        judged => judged,
+    }
+}
+
+/// Whether version `one` is newer than `other`; not where either can't be read.
+pub fn newer(one: &str, other: &str) -> bool {
+    matches!((order(one), order(other)), (Some(one), Some(other)) if one > other)
 }
 
 /// How the box says it stands with this client (`compatibility`): every client draws it as it is,

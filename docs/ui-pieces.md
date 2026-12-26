@@ -18,7 +18,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `Segmented`, `Segment`: a few choices side by side, one raised.
 - `Switch`: a setting that applies at once.
 - `Stepper`: a small whole number picked with − and + between a least and a most (how many computers to buy). `.large()` beside a large button.
-- `Checkbox`: a choice confirmed later (a form, things to include).
+- `Checkbox`: a choice confirmed later (a form, things to include). Under the pointer its box answers, never its words.
 - `OptionCard`, `option_list`, `radio`: choices on cards or in rows, one picked. `.one_line()` keeps cards one height, their words cut and whole under the pointer.
 - `Dropdown`: a field that opens a list to pick one value.
 - `TextInput` puts a frame around a `TextField`; `.line(AnswerLine)` keeps a line under it for its hint, its wait and what went wrong. `TextField::grouped(4)` holds a code in capitals and groups (XXXX-XXXX-XXXX) as it's typed or pasted.

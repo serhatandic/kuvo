@@ -110,6 +110,10 @@ pub enum InstallVerb {
     /// an update.
     #[cfg(target_os = "linux")]
     Again,
+    /// Laid out, nothing started: a rented computer joins its owner's setup next, and systemd starts
+    /// its keeper (`account/boat-template/run`).
+    #[cfg(target_os = "linux")]
+    Hold,
 }
 
 #[derive(Debug)]
@@ -332,6 +336,8 @@ impl<'a> Command<'a> {
                     "join" => InstallVerb::Join,
                     #[cfg(target_os = "linux")]
                     "again" => InstallVerb::Again,
+                    #[cfg(target_os = "linux")]
+                    "hold" => InstallVerb::Hold,
                     _ => return Err(Refusal::Plain(USAGE.into())),
                 },
                 source: &args[2],

@@ -854,7 +854,7 @@ fn computers(
     local.wsl = destinations.wsl.and_then(|wsl| serde_json::from_value(json!(wsl)).ok());
     local.fleet_update = view.local_update_row().cloned();
     let features = view.features();
-    local.compatibility = computer_compatibility(&features);
+    local.compatibility = computer_compatibility(gate::compatibility(&features));
     local.features = Some(features.into_iter().map(str::to_owned).collect());
     let mut active = view.at_work();
     local.working = Some(active.len().into());
@@ -890,7 +890,9 @@ fn computers(
             .and_then(|said| said.features.as_ref());
         if let Some(features) = features {
             let names: Vec<_> = features.iter().map(String::as_str).collect();
-            row.compatibility = computer_compatibility(&names);
+            // (Judged by this computer's own list: one that's newer may have retired a name on it.)
+            let runs = said.and_then(|said| said.computer.as_ref()?.kuvo.as_deref());
+            row.compatibility = computer_compatibility(gate::compatibility_of(&names, runs, view.local_running_version().unwrap_or_default()));
             row.features = Some(features.clone());
         }
         if let Some(facts) = said.and_then(|said| said.computer.as_ref()) {
@@ -1189,11 +1191,11 @@ fn system_type(value: &str) -> Option<GetKuvoComputersStatus200ComputersItemSyst
 }
 
 fn computer_compatibility(
-    features: &[&str],
+    judged: Compatibility,
 ) -> Option<GetKuvoComputersStatus200ComputersItemCompatibility> {
     use GetKuvoComputersStatus200ComputersItemCompatibility as Answer;
     use GetKuvoComputersStatus200ComputersItemCompatibilityObjectState as State;
-    let (state, missing) = match gate::compatibility(features) {
+    let (state, missing) = match judged {
         Compatibility::Open => {
             return Some(Answer::Open(
                 GetKuvoComputersStatus200ComputersItemCompatibilityOpen {

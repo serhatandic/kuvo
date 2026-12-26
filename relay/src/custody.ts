@@ -5,6 +5,7 @@ import { chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import { readBody } from './body.ts';
 import type { SetupLeases } from './leases.ts';
 
 export type WakeRental = (setup: string, recipient: string) => Promise<boolean>;
@@ -112,16 +113,11 @@ export class Custody {
       'content-type': 'application/json', 'cache-control': 'no-store',
     }).end(JSON.stringify(body));
     if (request.method !== 'POST') return reply(405);
-    if (Number(request.headers['content-length'] ?? 0) > MAX_REQUEST) return reply(413);
     let envelope: unknown;
     try {
-      const chunks: Buffer[] = []; let length = 0;
-      for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-        length += chunk.length;
-        if (length > MAX_REQUEST) return reply(413);
-        chunks.push(chunk);
-      }
-      envelope = JSON.parse(Buffer.concat(chunks).toString());
+      const sent = await readBody(request, MAX_REQUEST);
+      if (!sent) return reply(413);
+      envelope = JSON.parse(sent.toString());
     } catch { return reply(400); }
     if (!object(envelope)) return reply(400);
     const data = decode(envelope.data, MAX_REQUEST * 3 / 4);

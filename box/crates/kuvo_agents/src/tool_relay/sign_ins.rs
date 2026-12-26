@@ -42,11 +42,10 @@ pub fn mark_turned_down(home: &Path, integration: &str) {
     let mut kept = turned_down(home);
     kept.insert(integration.to_owned(), now().into());
     let file = home.join(FILE);
-    if let Some(folder) = file.parent()
-        && kuvo_store::files::create_private_dirs(folder).is_ok()
-        && let Ok(bytes) = serde_json::to_vec(&Value::Object(kept))
+    if let Err(error) = kuvo_store::files::create_private_dirs(&home.join("run"))
+        .and_then(|()| kuvo_store::files::write_atomic(&file, Value::Object(kept).to_string().as_bytes()))
     {
-        let _ = kuvo_store::files::write_atomic(&file, &bytes);
+        eprintln!("Kuvo couldn't note that an MCP server turned its sign-in down: {error}");
     }
 }
 

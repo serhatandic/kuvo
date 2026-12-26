@@ -193,6 +193,11 @@ pub(crate) struct Mutation {
 }
 
 impl Mutation {
+    /// This computer's own request to take these out.
+    pub(super) fn revoking(grants: Vec<ManagedDeviceGrant>) -> Result<Self, Error> {
+        Ok(Self { operation: encode(&random::<16>()?), submitter: Submitter::Computer, change: ManagedDeviceChange::Revoke { grants } })
+    }
+
     fn validate(&self) -> Result<(), Error> {
         let key = |key: &str| safe_token(key, 43, 43) && decode_exact::<32>(key).is_some();
         if !safe_token(&self.operation, 22, 43) {
@@ -409,7 +414,7 @@ impl Owner {
         Ok(())
     }
 
-    async fn apply_device_change(
+    pub(super) async fn apply_device_change(
         &mut self,
         mutation: &Mutation,
         member: Option<&str>,

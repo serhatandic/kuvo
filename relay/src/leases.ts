@@ -16,6 +16,7 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, r
 import { open, rename, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
+import { readBody } from './body.ts';
 import { NOTE_BYTES, Removals } from './removals.ts';
 
 const KEY = /^[\w-]{43}$/;
@@ -341,14 +342,9 @@ export class SetupLeases {
     if (request.method !== 'POST') return reply(405, {});
     let envelope: unknown;
     try {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      for await (const chunk of request.iterator({ destroyOnReturn: false })) {
-        size += chunk.length;
-        if (size > MAX_REQUEST) return reply(413, {});
-        chunks.push(chunk);
-      }
-      envelope = JSON.parse(Buffer.concat(chunks).toString());
+      const sent = await readBody(request, MAX_REQUEST);
+      if (!sent) return reply(413, {});
+      envelope = JSON.parse(sent.toString());
     } catch { return reply(400, {}); }
 
     if (object(envelope) && object(envelope.done)) return reply(...await this.finishRemoval(envelope.done));
