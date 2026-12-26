@@ -20,6 +20,7 @@ const areas = new Map([
   ["adding-work", "./adding-work.test.mjs"],
   ["joining-approved", "./joining-approved.test.mjs"],
   ["two-boxes", "./two-boxes.test.mjs"],
+  ["mail-numbers", "./mail-numbers.test.mjs"],
   ["long-lists", "./long-lists.test.mjs"],
   ["moves", "./moves.test.mjs"],
   ["moves-side-chats", "./moves-side-chats.test.mjs"],

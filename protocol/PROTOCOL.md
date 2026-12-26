@@ -381,22 +381,23 @@ every older one. The inventory is in [stored formats](../docs/architecture/store
 - Peer mail keeps the Noise prologue. The JSON inside carries `formatVersion: 1`; with none, it's
   the original body, same shape. A box drops mail of a version it doesn't know before dispatch,
   without acknowledging it, and logs it.
-- Mail counts once. Every ordinary envelope carries `n`, a number always higher than its computer's
-  one before: the time in microseconds, or one more than the last. A box takes only mail whose `n`
-  is higher than the last from that computer, and takes `n` out before anything reads the rest. The
-  sender keeps its own number ahead of what it used, so it never falls behind after a crash or with
-  its clock set back. Of a computer it never heard, a box takes nothing numbered more than a day
-  ago. So honest numbered mail is refused only from a clock a day behind, or where the sender's own
-  number was lost while it was ahead of its clock (up to a day for each crash, or after the clock
-  was set back): then the box answers `heardUpTo` with the number it knows, at most every 30
-  seconds, and the sender goes on above it. What was refused isn't sent again for it. That answer is
-  read whatever its own number. Mail without `n` comes from an earlier version, and is taken until
-  that computer first sends one with it. Once such a computer sends `agents` or `activity` without
-  `n`, with an `at` later than any it numbered (one far ahead counts as a day from now, one without
-  `at` as when it came), it went back to that version, and its mail without `n` is taken again until
-  it numbers one. What it sent before that is refused, and where its clock had been far ahead, up to
-  a day's mail.
-  Pieces of an update (`release`) have no `n`: they're signed, and beta 103 takes them only as they are.
+- Each ordinary envelope carries `n`, the sender's time in microseconds or one above its last
+  number, whichever is higher. The sender saves a day ahead for a crash and saves its last number
+  on a clean stop. The receiver takes only a higher `n` than it remembers for that sender. With
+  no record it requires `n` newer than a day ago. It strips `n` before dispatch. Even a status
+  report schedules a save if it starts or resumes numbering. See [message delivery](../docs/architecture/message-delivery.md#mail-between-computers).
+- For a number at or below that floor the receiver can answer `heardUpTo` at most once per sender
+  in 30 seconds, giving its last number or the current time if unknown. The sender reads this
+  answer regardless of its own envelope number. It only raises its counter. For a proposed value
+  `h` and the sender's clock `t` in microseconds, require `h + max(1, h − t) + 86,400,000,000 ≤ 2⁵³ − 1`
+  so it can keep sending and reserve a day ahead. The refused envelope isn't automatically retried.
+- Beta 104 and earlier send no `n`. Once a receiver has heard a number, only an unnumbered
+  `agents` or `activity` report dated later than the latest recorded date of numbered mail signals
+  a rollback. Dates (`at`, milliseconds) on numbered mail count at most a day ahead of receipt.
+  For undated numbered mail use the earlier of receipt and the time given by `n`. During rollback
+  that cutoff still applies to dated mail. Undated mail, including `vaultCopies`, is accepted
+  and can repeat. The next accepted number ends the exception. Signed pieces of an update
+  (`release`) travel unnumbered regardless of rollback because beta 103 requires that exact shape.
 - To a peer with `line.mail-bytes`, an envelope with base64 texts of 512 characters or more may carry
   them as bytes: a zero byte, the length of the JSON (4 bytes, big endian), the JSON
   `{mail, bytes: [[pointer, alphabet, length], …]}` and the bytes, one after the other. `mail` is
@@ -428,8 +429,8 @@ session 0), sealed with **Noise_K_25519_AESGCM_SHA256** (both static keys known)
 `kuvo-link mail v1`, in one handshake message. A sealed frame is at most 65,600 bytes; text is cut
 to fit, and big payloads go in parts (about 6 MB in all). A request to another computer that's
 larger is refused where it's made. An answer that's larger goes without what's large in it: `413`
-for a read, and its own status for a change that was made. Every mail carries `at` (ms). A box
-opens mail only from computers in its setup.
+for a read, and its own status for a change that was made. Most mail carries `at` (ms).
+`vaultCopies` is undated. A box opens ordinary mail only from computers in its setup.
 
 ### Documents
 
