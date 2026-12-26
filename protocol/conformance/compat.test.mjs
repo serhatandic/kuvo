@@ -16,6 +16,7 @@ import { generateCurrent, generateRelease } from "./compat/generate.mjs";
 import { fixed, runSync, tags, withTag, taggedCommand } from "./compat/tagged.mjs";
 import { announcedAgents, publicKey } from "./peer-fixture.mjs";
 import { saveItems, savedItems } from "./queue-store.mjs";
+import { chosen, save } from "./settings-store.mjs";
 import { wakesOf } from "./wakes.mjs";
 import { savedQueue } from "./line.mjs";
 import { bench } from "./bench.mjs";
@@ -489,6 +490,8 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     write(path.join(wakeFolder, "session"), "ses_golden");
     renameSync(path.join(wakeFolder, "wakes/1760604800-3e5c1f7281e20bca-1w"), path.join(wakeFolder, "wakes", wakeFile));
     const wake = [wakeFile, readFileSync(path.join(wakeFolder, "wakes", wakeFile), "utf8"), readFileSync(path.join(wakeFolder, "summaries/3e5c1f7281e20bca"), "utf8")];
+    const pins = { bot_golden: 0, bot_gone: false, later_kind: "kept" };
+    save(home, "pins", pins);
     const families = currentChecks(root);
     const durable = [
       "folder-version.json", "box/projects.json", "box/opencode.json", "box/time-zone.json",
@@ -579,6 +582,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     }
     assert.deepEqual(savedItems(workQueue, "usr_you"), queueItems);
     assert.deepEqual(wakesOf(home, "ses_golden").wakes.map(({ name, note, summary }) => [name, note, summary]), [wake]);
+    assert.deepEqual(chosen(home, "pins"), pins);
     for (const { family, result, entries } of families) {
       if (!result.startsWith("Preserved")) continue;
       for (const { file, bytes } of entries) assert.deepEqual(readFileSync(path.join(root, file)), bytes, family + " · " + file);

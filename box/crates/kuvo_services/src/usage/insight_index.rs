@@ -47,11 +47,6 @@ impl Index {
     pub(super) fn is_at(&self, path: &Path) -> bool {
         self.db.as_ref().is_some_and(|open| open.is_at(path))
     }
-
-    /// Closes it: its file is about to go.
-    pub(super) fn close(mut self) {
-        self.db = None;
-    }
 }
 
 impl std::ops::Deref for Index {
