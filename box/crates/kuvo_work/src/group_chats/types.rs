@@ -56,7 +56,8 @@ pub struct Miss {
     pub member: Option<MemberId>,
     pub how: Settlement,
     pub message: u64,
-    /// It answered and Kuvo couldn't post that: it can be asked again at once.
+    /// It can be asked again at once: Kuvo couldn't post its answer, its turn was cut off, or the
+    /// leader took the point up again from a turn of its own.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub again: bool,
 }
@@ -228,6 +229,19 @@ pub struct Rest {
     pub reason: RestReason,
     pub at: u64,
     pub member: Option<MemberId>,
+    /// That turn didn't end by itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+}
+
+/// Why the leader has another turn though nothing new came in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Again {
+    /// Its turn was cut off halfway, and nobody meant to stop it.
+    Cut,
+    /// It ended without a decision. This one is the last by itself.
+    Undecided,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -427,6 +441,9 @@ pub struct GroupChat {
     /// question is still open isn't counted.
     #[serde(default)]
     pub alone: u32,
+    /// The leader's turn, due or live, is another go at the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub again: Option<Again>,
     pub grant: Option<Grant>,
     /// The live turn's conversation stopped at a usage limit.
     pub limited: Option<Limited>,
