@@ -114,6 +114,9 @@ shown (each view keeps its last state), and a read that failed because the link 
   pieces follow), `{t: "res", id, s, h, end}` with the body's first piece, `{t: "data", id, end}`,
   `{t: "cancel", id}` from either side, and `{t: "ping"}`/`{t: "pong"}`. Event streams go on until
   they're cancelled.
+- A request's body is at most 16 MB, all its pieces together. A client refuses a larger one before
+  it sends any of it. A box answers every request it doesn't take: `413` for one over that, `400`
+  for one it can't read. (Boxes up to beta.104 drop both without an answer.)
 - A client pings while a request waits with nothing back. With no answer, it ends the session
   after 15 s, plus 1 s for each 64 KB it sent that hasn't been answered yet. A ping is answered at
   once.
@@ -407,8 +410,10 @@ computer is behind without them, and a client draws them only from a computer th
 Boxes send each other mail through the relay. Each mail is a relay `send` of a mail frame (kind 5,
 session 0), sealed with **Noise_K_25519_AESGCM_SHA256** (both static keys known), prologue
 `kuvo-link mail v1`, in one handshake message. A sealed frame is at most 65,600 bytes; text is cut
-to fit, and big payloads go in parts. Every mail carries `at` (ms). A box opens mail only from
-computers in its setup.
+to fit, and big payloads go in parts (about 6 MB in all). A request to another computer that's
+larger is refused where it's made. An answer that's larger goes without what's large in it: `413`
+for a read, and its own status for a change that was made. Every mail carries `at` (ms). A box
+opens mail only from computers in its setup.
 
 ### Documents
 
