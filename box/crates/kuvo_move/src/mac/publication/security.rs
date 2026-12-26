@@ -14,8 +14,12 @@ use zeroize::Zeroizing;
 use super::{GenericPassword, KeychainItems, super::bounded::Working};
 use kuvo_store::home::Home;
 
+/// What `security` ends with where nothing has the name.
+const NOT_FOUND: i32 = 44;
+
 pub struct ClaudeKeychain {
     file: Option<PathBuf>,
+    tool: PathBuf,
 }
 
 impl ClaudeKeychain {
@@ -23,12 +27,16 @@ impl ClaudeKeychain {
         if !file.is_absolute() || !file.is_file() {
             return Err(io::Error::other("The test Keychain file is missing."));
         }
-        Ok(Self { file: Some(file) })
+        Ok(Self::with(Some(file)))
+    }
+
+    fn with(file: Option<PathBuf>) -> Self {
+        Self { file, tool: "/usr/bin/security".into() }
     }
 
     pub(super) fn for_move(home: &Home, system_account: &Path) -> io::Result<Option<Self>> {
         if super::is_account_home(home, system_account).unwrap_or(false) {
-            return Ok(Some(Self { file: None }));
+            return Ok(Some(Self::with(None)));
         }
         env::var_os("KUVO_TEST_REHOME_KEYCHAIN")
             .filter(|file| !file.is_empty())
@@ -36,26 +44,29 @@ impl ClaudeKeychain {
             .transpose()
     }
 
-    fn command(&self, args: &[&str]) -> io::Result<(bool, Zeroizing<Vec<u8>>, bool)> {
+    fn command(&self, args: &[&str]) -> io::Result<(Option<i32>, Zeroizing<Vec<u8>>, bool)> {
         let mut args: Vec<_> = args.iter().map(Into::into).collect();
         args.extend(self.file.iter().map(|file| file.as_os_str().to_owned()));
-        run(args, None)
+        run(&self.tool, args, None)
     }
 }
 
 impl KeychainItems for ClaudeKeychain {
     fn read(&self, service: &str) -> io::Result<Option<GenericPassword>> {
-        let (found, details, _) = self.command(&["find-generic-password", "-s", service])?;
-        if !found {
-            return Ok(None);
+        let (ended, details, _) = self.command(&["find-generic-password", "-s", service])?;
+        match ended {
+            Some(0) => {}
+            Some(NOT_FOUND) => return Ok(None),
+            // (Locked, or not to be searched: that isn't an empty one.)
+            _ => return Err(read_error()),
         }
         let account = std::str::from_utf8(&details)
             .ok()
             .and_then(|details| details.lines().find_map(account))
             .ok_or_else(read_error)?;
-        let (found, mut value, _) =
+        let (ended, mut value, _) =
             self.command(&["find-generic-password", "-s", service, "-a", &account, "-w"])?;
-        if !found {
+        if ended != Some(0) {
             return Err(read_error());
         }
         if value.last() == Some(&b'\n') {
@@ -84,8 +95,8 @@ impl KeychainItems for ClaudeKeychain {
             )?;
         }
         line.push('\n');
-        let (written, _, refused) = run(vec!["-i".into()], Some(line))?;
-        if !written || refused {
+        let (ended, _, refused) = run(&self.tool, vec!["-i".into()], Some(line))?;
+        if ended != Some(0) || refused {
             return Err(io::Error::other(
                 "Claude Code's sign-in couldn't be written.",
             ));
@@ -139,11 +150,13 @@ fn quoted(out: &mut String, text: &str) -> io::Result<()> {
     Ok(())
 }
 
+/// How it ended, what it printed and whether it said something was wrong.
 fn run(
+    tool: &Path,
     args: Vec<std::ffi::OsString>,
     input: Option<Zeroizing<String>>,
-) -> io::Result<(bool, Zeroizing<Vec<u8>>, bool)> {
-    let mut command = Spawn::new("/usr/bin/security", env::vars_os().collect());
+) -> io::Result<(Option<i32>, Zeroizing<Vec<u8>>, bool)> {
+    let mut command = Spawn::new(tool, env::vars_os().collect());
     command.args = args;
     command.stdout = Stdio::Pipe;
     command.stderr = Stdio::Pipe;
@@ -172,7 +185,7 @@ fn run(
         }
         thread::sleep(Duration::from_millis(10));
     }
-    let success = child.wait()?.success();
+    let ended = child.wait()?.code();
     if let Some(writer) = writer {
         writer
             .join()
@@ -183,11 +196,32 @@ fn run(
     let refused = errors
         .windows(5)
         .any(|word| word.eq_ignore_ascii_case(b"error") || word.eq_ignore_ascii_case(b"usage"));
-    Ok((success, output, refused))
+    Ok((ended, output, refused))
 }
 
 fn read(mut pipe: impl io::Read) -> io::Result<Zeroizing<Vec<u8>>> {
     let mut bytes = Zeroizing::new(Vec::new());
     pipe.read_to_end(&mut bytes)?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn a_keychain_that_cannot_be_searched_is_not_an_empty_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let tool = folder.path().join("security");
+        let read = |ends: &str| {
+            std::fs::write(&tool, format!("#!/bin/sh\n{ends}\n")).unwrap();
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+            ClaudeKeychain { file: None, tool: tool.clone() }.read("Claude Code-credentials-1").map(|item| item.is_some())
+        };
+        assert!(!read("exit 44").unwrap());
+        for refused in ["exit 36", "exit 51", "exit 1", "kill -KILL $$"] {
+            assert!(read(refused).is_err(), "{refused}");
+        }
+    }
 }
