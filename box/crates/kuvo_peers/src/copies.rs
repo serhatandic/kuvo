@@ -49,7 +49,13 @@ impl Offer {
 
     /// An ask from the same place is answered by it: still being sent, or sent a moment ago.
     pub fn answers(&self, from: &str, at: (u64, u64)) -> bool {
-        self.from == from && self.at == at && (self.sending() || self.sent.get().is_some_and(|sent| sent.elapsed() < OFFER_AGAIN))
+        self.from == from && self.recent(at)
+    }
+
+    /// This position is still on the way or just went, regardless of the
+    /// requesting computer's starting point.
+    pub fn recent(&self, at: (u64, u64)) -> bool {
+        self.at == at && (self.sending() || self.sent.get().is_some_and(|sent| sent.elapsed() < OFFER_AGAIN))
     }
 }
 

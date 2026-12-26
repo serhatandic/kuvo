@@ -1261,10 +1261,14 @@ impl Copies {
                 return Ok(());
             }
         }
-        if main.offers.get(&from).is_some_and(|offer| offer.answers(at, mark.position())) {
+        let deletions_checked = self.compare_before_steps(setup, from, deleted, &[]).await?;
+        // A withheld row changes the member's starting check. While the
+        // receipts still differ, repeat only that exchange. Resending the
+        // same rows cannot make the member accept the deleted item.
+        if main.offers.get(&from).is_some_and(|offer| offer.answers(at, mark.position())
+            || deleted.is_string() && !deletions_checked && offer.recent(mark.position())) {
             return Ok(());
         }
-        let deletions_checked = self.compare_before_steps(setup, from, deleted, &[]).await?;
         // (The queue and what was asked for in it of one moment. Where it has moved on since, the next
         // `publish` sends the change it moved on by.)
         let (mark, now, items, made) = match self.blocking(files::main_queue).await? {

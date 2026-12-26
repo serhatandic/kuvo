@@ -529,5 +529,8 @@ test("a lost deletion answer is requested again after the whole copy arrives", {
   await level();
   t.diagnostic("Lost deletion answer " + JSON.stringify(queueSaid));
   assert.equal(answers().length, 2);
+  const retry = queueSaid.lastIndexOf(answers()[1]);
+  assert.equal(queueSaid.slice(0, retry).filter(row => row.kind === "queue").length, 1,
+    "Retrying a deletion repeated the same whole queue");
   assert.ok(!rows().some(row => row.id === old.id));
 });

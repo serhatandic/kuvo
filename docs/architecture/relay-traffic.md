@@ -263,16 +263,17 @@ the existing `ask` or `copyState`. The extra JSON costs 13 bytes with no deletio
 25 plus the decimal digits in the count. Matching checks need no further messages.
 On takeover one `copyState` per reachable holder took 180–183 bytes. An `ask` took
 163–164 bytes with no deletions and 177–179 with one. Recovering that one missing deletion
-among 2,002 items took two `copyDeletes` frames, 174–176 bytes for the shorter list's
-check and 187–188 for the missing ID and date. A positive answer adds 15 JSON bytes
+among 2,002 items took two `copyDeletes` frames, 172–176 bytes for the shorter list's
+check and 185–188 for the missing ID and date. A positive answer adds 15 JSON bytes
 (`,"deleted":true`) to the check, step answer or final page. The ordinary copy and
 takeover pages already name their check, so binding them to it adds no bytes.
 When two branches delete different items they compare short keys (11 characters each)
 before requesting the missing pairs.
 
-When the first 187-byte answer was lost, the member kept the deletion through a
-479-byte whole copy. The retry used a 177-byte ask, a 175-byte prefix, a 156-byte
-check and a 188-byte answer. The main then sent a 208-byte removal step.
+When the first 185-byte answer was lost, the member kept the deletion through a
+483-byte whole copy and recomputed its own check. The retry used a 178-byte ask,
+a 174-byte prefix and a 187-byte answer. The main then sent a 209-byte removal
+step. The changed check did not trigger another copy during the receipt exchange.
 
 With 150,000 missing entries, each of `rows`, `keys` and `want` needs ten pages.
 The largest page of 16,384 entries, with a three-byte setup ID and 13-digit times,
