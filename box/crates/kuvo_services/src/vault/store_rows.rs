@@ -25,6 +25,9 @@ struct UnderWay {
     remember: Vec<Remember>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     activity: Vec<Entry>,
+    /// It takes away an item or a password: what's left of that in the file goes with it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    takes_away: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -103,14 +106,30 @@ impl Vault {
         {
             rows.push(Rows { kind: Kind::Grants, before: None, after: 0, change: Change::default() });
         }
-        let change = UnderWay { rows, pause: transaction.pause, values: transaction.values, remember: Vec::new(), activity: transaction.activity };
+        let mut takes_away = rows.iter().any(|rows| rows.kind == Kind::Items && !rows.change.gone.is_empty());
+        takes_away |= match &transaction.values {
+            None => false,
+            Some(ValueChange::Remove { .. }) => true,
+            Some(ValueChange::Put { id, .. }) => self.signed.rows.has(Kind::Items, [id.as_str()]).map_err(unread)?,
+            Some(ValueChange::PutMany(all)) => self.signed.rows.has(Kind::Items, all.iter().map(|put| put.id.as_str())).map_err(unread)?,
+        };
+        let change = UnderWay { rows, pause: transaction.pause, values: transaction.values, remember: Vec::new(), activity: transaction.activity, takes_away };
         let outside = change.starts_outside();
         if outside {
             self.commit(&[], &change)?;
             crate::vault::cut("intent kept")?;
         }
-        let done = self.go_on(change, outside);
-        self.say_changed();
+        self.finish(change, outside)
+    }
+
+    /// Goes on with a change, and says so where that got it any further: whoever hears of it reads
+    /// the vault again, which tries what's still to do once more.
+    fn finish(&mut self, change: UnderWay, kept: bool) -> Result<()> {
+        let mut further = false;
+        let done = self.go_on(change, kept, &mut further);
+        if further || done.is_ok() {
+            self.say_changed();
+        }
         done
     }
 
@@ -131,7 +150,7 @@ impl Vault {
     }
 
     /// Does what's left of a change. `kept`: whether the file says it's under way.
-    fn go_on(&mut self, mut change: UnderWay, mut kept: bool) -> Result<()> {
+    fn go_on(&mut self, mut change: UnderWay, mut kept: bool, further: &mut bool) -> Result<()> {
         // Everything it's made for is checked before anything is touched.
         for rows in &change.rows {
             let here = self.signed.rows.head(rows.kind).map_err(unread)?;
@@ -164,6 +183,7 @@ impl Vault {
                 change.remember.extend(rows.iter().filter(|rows| rows.after > 0).map(|rows| Remember { kind: rows.kind, number: rows.after, first: rows.first() }));
             }
             self.commit(&rows, &change)?;
+            *further = true;
             kept = !change.is_empty();
             for rows in &rows {
                 self.signed.remember(File::of(rows.kind), rows.after);
@@ -188,6 +208,9 @@ impl Vault {
         }
         crate::vault::cut("activity")?;
         self.say_moved()?;
+        if change.takes_away {
+            self.signed.rows.forget();
+        }
         if kept {
             self.signed.rows.done().map_err(unwritten)?;
         }
@@ -240,9 +263,7 @@ impl Vault {
         if !change.activity.is_empty() {
             Activity::new(&self.home).check(&change.activity)?;
         }
-        let done = self.go_on(change, true);
-        self.say_changed();
-        done
+        self.finish(change, true)
     }
 
     /// Whether a change waits to be finished.

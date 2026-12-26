@@ -21,7 +21,10 @@ use std::{
     collections::{BTreeSet, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Mutex, PoisonError},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -201,11 +204,13 @@ type Identity = (u64, u128);
 pub struct VaultRows {
     path: PathBuf,
     kept: Mutex<Option<(Identity, Connection)>>,
+    /// The log still has something that was taken away.
+    leftovers: AtomicBool,
 }
 
 impl VaultRows {
     pub fn of(home: &Path) -> Self {
-        Self { path: home.join(FILE), kept: Mutex::new(None) }
+        Self { path: home.join(FILE), kept: Mutex::new(None), leftovers: AtomicBool::new(false) }
     }
 
     /// Also whether it's empty: nothing was ever kept in it, or all of it is lost.
@@ -276,6 +281,19 @@ impl VaultRows {
         }).map(Option::flatten)
     }
 
+    /// Whether any of these is there.
+    pub fn has<'a>(&self, kind: Kind, ids: impl IntoIterator<Item = &'a str>) -> Result<bool, Error> {
+        self.with(false, |connection| {
+            let mut query = connection.prepare_cached("SELECT 1 FROM row WHERE kind = ?1 AND part = ?2 AND id = ?3")?;
+            for id in ids {
+                if query.exists(params![kind as u8, row_groups::group_of(id), id])? {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        }).map(Option::unwrap_or_default)
+    }
+
     /// The change that's under way.
     pub fn pending(&self) -> Result<Option<String>, Error> {
         self.with(false, |connection| {
@@ -317,15 +335,24 @@ impl VaultRows {
     pub fn done(&self) -> Result<(), Error> {
         self.with(false, |connection| {
             crate::fence::check()?;
-            // (It's sealed, so what's left of it in a freed page needn't be written over.)
-            connection.query_row("PRAGMA secure_delete=FAST", [], |_| Ok(()))?;
             connection.pragma_update(None, "synchronous", "NORMAL")?;
             let done = connection.execute("DELETE FROM pending", []);
             // (Also where that failed: the next change is one the disk must have.)
             connection.pragma_update(None, "synchronous", "FULL")?;
-            connection.query_row("PRAGMA secure_delete=ON", [], |_| Ok(()))?;
             Ok(done.map(drop)?)
-        }).map(|_| ())
+        }).map(|_| ())?;
+        if self.leftovers.load(Ordering::Relaxed) {
+            self.forget();
+        }
+        Ok(())
+    }
+
+    /// Nothing that was taken away stays in the log: neither a name nor a sealed password. Where
+    /// that can't be done now, it's done with a later change. (In the file itself it's written over
+    /// as it goes: `secure_delete`.)
+    pub fn forget(&self) {
+        let forgot = self.with(false, |connection| Ok(sqlite::empty_log(connection)?));
+        self.leftovers.store(!matches!(forgot, Ok(Some(true) | None)), Ordering::Relaxed);
     }
 
     /// Lets go of all of it, for what's kept elsewhere to be taken in from the start.

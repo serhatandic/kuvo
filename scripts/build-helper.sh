@@ -130,6 +130,7 @@ fi
 for bundle in "$NEW" "$NEW_IN_APP"; do
     codesign "$@" --identifier "$HELPER_ID" --entitlements "$PACKAGE/KuvoHelper.entitlements" "$bundle"
     codesign --verify --strict --deep "$bundle"
+    scripts/check-helper.sh "$bundle"
 done
 # kuvo-keys is Kuvo itself to the Keychain: its identifier, and no entitlements.
 codesign "$@" --identifier "$APP_ID" "$NEW_KEYS"

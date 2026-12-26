@@ -277,6 +277,7 @@ fn a_keychain_that_refuses_at_any_call_loses_nothing() {
                         assert!(vault.items().is_err(), "{name}: {call}");
                     }
                     keychain.lock().unwrap().refuses = None;
+                    vault.unfinished = None;
                 }
                 let after = seen(&mut vault);
                 assert!(vault.signed.rows.pending().unwrap().is_none(), "{name}: {call}");
@@ -297,6 +298,140 @@ fn a_keychain_that_refuses_at_any_call_loses_nothing() {
         }
     }
     assert!(refused >= 50, "{refused}");
+}
+
+/// Whoever hears that the vault changed reads it again, and a read tries what's still to do once
+/// more: while the Keychain refuses, neither says anything new nor asks it again and again.
+#[test]
+fn a_change_that_cant_be_finished_is_tried_again_seldom_and_quietly() {
+    let home = tempfile::tempdir().unwrap();
+    let keychain = helper(home.path());
+    let mut vault = on_mac(home.path());
+    with_two(&mut vault);
+    let calls = || keychain.lock().unwrap().calls;
+    let from = calls();
+    keychain.lock().unwrap().refuses = Some((from, false));
+    let mut told = vault.changes.subscribe();
+    assert!(vault.add_for(login("Third", "third-secret"), 5, Some("mac".into()), None).is_err());
+    assert!(vault.under_way().unwrap() && !told.has_changed().unwrap(), "nothing of it is there yet");
+    let mut last = calls();
+    for wait in [2, 4, 8, 16, 32, 60, 60] {
+        for read in 0..10 {
+            assert_eq!(vault.items().err().unwrap().status, 503);
+            assert!(vault.values("v_0000000000").is_err() && vault.check_fleet_health().is_err());
+            assert_eq!(calls() - last, 1, "{wait}: {read}");
+        }
+        last = calls();
+        assert!(!told.has_changed().unwrap(), "{wait}: news without anything new");
+        let unfinished = vault.unfinished.as_mut().unwrap();
+        assert_eq!(unfinished.wait, Duration::from_secs(wait));
+        unfinished.since -= unfinished.wait;
+    }
+    // What the person does next is tried at once, with what waited, and so is a read in time.
+    assert!(vault.items().is_err());
+    keychain.lock().unwrap().refuses = None;
+    assert!(vault.items().is_err(), "it isn't asked before its time");
+    vault.add_for(login("Fourth", "fourth-secret"), 6, Some("mac".into()), None).unwrap();
+    assert!(told.has_changed().unwrap() && vault.unfinished.is_none());
+    told.mark_unchanged();
+    assert_eq!(seen(&mut vault).items.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["First", "Second", "Third", "Fourth"]);
+
+    // One whose rows are in, with only the Keychain's memory of them left, is news once.
+    let id = vault.named("First").unwrap().unwrap().id;
+    let from = calls();
+    keychain.lock().unwrap().refuses = Some((from, false));
+    assert!(vault.change_logged(&id, given(json!({"name":"Renamed"})), 7, Some("mac".into())).is_err());
+    assert!(told.has_changed().unwrap());
+    told.mark_unchanged();
+    for _ in 0..10 { assert!(vault.items().is_err()); }
+    assert!(!told.has_changed().unwrap());
+    keychain.lock().unwrap().refuses = None;
+    vault.unfinished.as_mut().unwrap().since -= Duration::from_secs(2);
+    assert_eq!(vault.items().unwrap()[0].name, "Renamed");
+    assert!(told.has_changed().unwrap(), "that it's finished is news");
+}
+
+/// A login of the setup's the main lost is given back from here, and one that isn't here is
+/// another computer's to bring. Where that can't be told now, neither is said.
+#[test]
+fn a_login_to_give_back_isnt_given_up_while_the_vault_cant_say_what_it_has() {
+    let home = tempfile::tempdir().unwrap();
+    let keychain = helper(home.path());
+    let mut vault = on_mac(home.path());
+    let own = vault.add_for(login("Own", "own-secret"), 1, Some("mac".into()), None).unwrap();
+    let mut item = own.clone();
+    item.id = "v_0000000001".into();
+    item.name = "Shared".into();
+    item.fleet_setup = Some("setup".into());
+    item.revision = Some("AAAAAAAAAAAAAAAAAAAAAA".into());
+    let values = vault.values(&own.id).unwrap();
+    vault.install_many(vec![(item.clone(), values)], &Catalogue::default(), Vec::new(), &BTreeSet::new(), "studio").unwrap();
+    let gives = |vault: &mut Vault| {
+        let mut other = item.clone();
+        other.id = "v_0000000002".into();
+        let lost = [item.clone(), other].map(|item| Returned { item, grants: Vec::new(), paused: None, changed: None });
+        vault.prepare_fleet_returns("setup", "lab", lost.into(), None, None, 1 << 20).map(|(made, without)| (made.into_iter().map(|made| made.id).collect::<Vec<_>>(), without))
+    };
+    let whole = (vec!["v_0000000001".to_owned()], vec!["v_0000000002".to_owned()]);
+    assert_eq!(gives(&mut vault).unwrap(), whole);
+    let from = keychain.lock().unwrap().calls;
+    keychain.lock().unwrap().refuses = Some((from, false));
+    assert_eq!(gives(&mut vault).err().unwrap().status, 503, "the Keychain refuses");
+    keychain.lock().unwrap().refuses = None;
+    assert_eq!(gives(&mut vault).unwrap(), whole);
+    drop(vault);
+    let file = home.path().join(vault_rows::FILE);
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::write(&file, vec![b'x'; 9_000]).unwrap();
+    assert_eq!(gives(&mut on_mac(home.path())).err().unwrap().status, 409, "the database is damaged");
+    std::fs::write(&file, bytes).unwrap();
+    assert_eq!(gives(&mut on_mac(home.path())).unwrap(), whole);
+}
+
+/// Once a password is changed or an item removed, neither the sealed password there was nor the
+/// item's name is in any of the database's files, wherever that was stopped.
+#[test]
+fn nothing_taken_away_stays_in_the_databases_files() {
+    let kept = |home: &Path, what: &str| {
+        ["", "-wal", "-shm"].iter().filter(|end| {
+            let bytes = std::fs::read(home.join(format!("{}{end}", vault_rows::FILE))).unwrap_or_default();
+            bytes.windows(what.len()).any(|bytes| bytes == what.as_bytes())
+        }).count()
+    };
+    // (A middle piece: a long one is split over pages.)
+    let sealed = |vault: &Vault| { let sealed = vault.signed.rows.pending().unwrap().unwrap(); sealed[100..160].to_owned() };
+    for step in [None, Some("items"), Some("value removed"), Some("activity")] {
+        let home = tempfile::tempdir().unwrap();
+        let mut vault = fixture(home.path());
+        vault.make().unwrap();
+        with_two(&mut vault);
+        cut_at(Some("intent kept"));
+        assert!(vault.add_for(login("Quarterly Fixture Bank", &"first-secret".repeat(400)), 3, Some("mac".into()), None).is_err());
+        let first = sealed(&vault);
+        assert_eq!(kept(home.path(), &first), 1);
+        let id = vault.named("Quarterly Fixture Bank").unwrap().unwrap().id;
+        let password = |vault: &mut Vault, password: &str, at| vault.change_logged(&id, given(json!({"values":{"password":password}})), at, Some("mac".into()));
+        cut_at(Some("intent kept"));
+        assert!(password(&mut vault, "second-secret", 4).is_err());
+        let second = sealed(&vault);
+        vault.items().unwrap();
+        assert_eq!(kept(home.path(), &first), 0, "the password before");
+        password(&mut vault, "third-secret", 5).unwrap();
+        assert_eq!(kept(home.path(), &second), 0, "the one after it");
+        assert!(kept(home.path(), "Quarterly Fixture Bank") > 0);
+        cut_at(step);
+        let removed = vault.remove_logged(&id, Some("mac".into()), 6);
+        cut_at(None);
+        assert_eq!(removed.is_err(), step.is_some(), "{step:?}");
+        if step.is_some() {
+            drop(vault);
+            vault = fixture(home.path());
+            vault.items().unwrap();
+        }
+        assert_eq!(kept(home.path(), "Quarterly Fixture Bank"), 0, "{step:?}: its name");
+        assert_eq!(kept(home.path(), &id), 0, "{step:?}: its ID");
+        assert_eq!(vault.items().unwrap().len(), 2);
+    }
 }
 
 /// The Keychain knows which number was the last: an older `vault.db` put back whole counts for
@@ -341,6 +476,13 @@ fn refuses(vault: &mut Vault, what: &str) {
     assert!(matches!(refused.status, 409 | 503), "{what}: {refused}");
     assert!(vault.add_many_for(vec![(login("New", "new-secret"), None)], 9, "mac").is_err(), "{what}");
     assert!(vault.make().is_err(), "{what}");
+    let file = vault.home.join(vault_rows::FILE);
+    let there = file.exists();
+    for (target, bot) in [("all", None), ("a bot", Some("bot_one"))] {
+        let entry = Entry::client(Action::Paused, None, bot.map(Into::into), None, "mac".into(), 9).unwrap();
+        assert!(vault.set_paused(true, bot, "Wait", entry).is_err(), "{what}: paused {target}");
+    }
+    assert_eq!(file.exists(), there, "{what}: no new one is made in its place");
 }
 
 #[test]
