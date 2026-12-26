@@ -360,12 +360,12 @@ reply. Earlier receivers can still answer directly.
 ## The settings' database
 
 `box/settings.db` has one table, `setting`: an area, a name and its JSON. The areas are `settings`,
-`new-sessions`, `approval`, `work`, `pins`, `agent-updates`, `browser`, `updates`, `setup-choices` and
-`choices-before` (`kuvo_store::settings_store`). A change is one transaction from any program, and
-several can be one (`together`); the running Kuvo tells its readers after each, also after
-another program's (`kuvo-box settings`, a setup over SSH). Reading
-never makes the file. One that can't be read, or has a newer `user_version`, is left as it is:
-nothing is taken for chosen or allowed, and a change is refused.
+`new-sessions`, `approval`, `work`, `pins`, `agent-updates`, `browser`, `updates`, `setup-choices`,
+`choices-before` and [`project-starts`](project-starts.md#the-answers)
+(`kuvo_store::settings_store`). A change is one transaction from any program, and several can be one
+(`together`); the running Kuvo tells its readers after each, also after another program's (`kuvo-box
+settings`, a setup over SSH). Reading never makes the file. One that can't be read, or has a newer
+`user_version`, is left as it is: nothing is taken for chosen or allowed, and a change is refused.
 
 Settings then offers to start over (`setup_choices::start_over`), but not while an update can still be
 taken back. A new database is made whole as `box/settings-next.db`, with what this computer's copy of the

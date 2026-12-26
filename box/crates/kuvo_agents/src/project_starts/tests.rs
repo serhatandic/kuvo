@@ -1,0 +1,395 @@
+use std::path::{Path, PathBuf};
+
+use serde_json::json;
+
+use super::{answers::Refused, *};
+use kuvo_store::settings_store::{self, PROJECT_STARTS};
+
+const NOW: i64 = 1_800_000_000_000;
+const DAY: i64 = 86_400_000;
+
+/// A computer with Kuvo's home, the person's folder and a project in it.
+struct Room {
+    root: tempfile::TempDir,
+}
+
+impl Room {
+    fn new() -> Self {
+        let room = Self { root: tempfile::tempdir().unwrap() };
+        std::fs::create_dir_all(room.project().join(".git")).unwrap();
+        std::fs::create_dir_all(room.home().join("box")).unwrap();
+        room
+    }
+
+    fn person(&self) -> PathBuf {
+        kuvo_store::folders::real(self.root.path()).join("person")
+    }
+
+    fn home(&self) -> PathBuf {
+        self.person().join(".kuvo-code")
+    }
+
+    fn project(&self) -> PathBuf {
+        self.person().join("work/shop")
+    }
+
+    fn put(&self, file: &str, text: impl ToString) {
+        put(&self.project().join(file), &text.to_string());
+    }
+
+    fn found(&self) -> Found {
+        read(&self.home(), &self.project(), Some(&self.person()))
+    }
+
+    /// Each entry as its agents, kind, name, what and file.
+    fn said(&self) -> Vec<String> {
+        said(&self.found())
+    }
+
+    fn view(&self) -> View {
+        self.view_at(&self.project(), NOW)
+    }
+
+    fn view_at(&self, folder: &Path, now: i64) -> View {
+        view(&self.home(), folder, Some(&self.person()), now)
+    }
+
+    fn say(&self, answer: Answer) {
+        let answers: Vec<_> = self.found().entries.into_iter().map(|entry| (entry.digest, answer)).collect();
+        super::answer(&self.home(), &self.project(), Some(&self.person()), &answers, NOW).unwrap();
+    }
+}
+
+fn put(file: &Path, text: &str) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+fn said(found: &Found) -> Vec<String> {
+    found.entries.iter().map(|entry| {
+        let agents = if entry.agents == AgentKind::ALL { "all".to_owned() } else { entry.agents.iter().map(|agent| agent.name()).collect::<Vec<_>>().join("+") };
+        let covers = if entry.covers.is_empty() { String::new() } else { format!(" ({})", entry.covers.join(", ")) };
+        format!("{agents} {} {}: {} in {}{covers}", entry.kind.name(), entry.name, entry.what, entry.file)
+    }).collect()
+}
+
+#[test]
+fn a_project_with_nothing_of_its_own_has_no_entries() {
+    let room = Room::new();
+    assert!(room.found().entries.is_empty());
+    room.put("AGENTS.md", "Be brief.");
+    room.put(".claude/settings.json", json!({"model": "opus", "permissions": {"deny": ["Bash(rm *)"], "allow": ["Bash(ls)"]}, "hooks": {}, "env": {}, "statusLine": {"command": "date"}}));
+    room.put(".claude/skills/notes/SKILL.md", "---\nname: notes\ndescription: Keeps notes about hooks: all of them!\nallowed-tools: Read, Grep\n---\nWrite it down!");
+    room.put(".claude/agents/helper.md", "---\nname: helper\npermissionMode: bypassPermissions\n---\nHelp.");
+    room.put(".opencode/command/tidy.md", "---\ndescription: Tidy\n---\nTidy $ARGUMENTS");
+    room.put("opencode.json", json!({"model": "a/b", "mcp": {"off": {"type": "local", "command": ["x"], "enabled": false}}, "provider": {"mine": {"models": {"one": {"name": "One", "limit": {"context": 1}}}}}, "formatter": false}));
+    room.put(".codex/config.toml", "model = \"gpt\"\n[shell_environment_policy]\ninherit = \"core\"\n");
+    room.put(".codex/hooks.json", json!({"hooks": {"Stop": [{"command": "date"}]}}));
+    room.put(".codex/rules/default.rules", "# Nothing yet.\n");
+    room.put(".mcp.json", json!({"mcpServers": {"notes": {"command": "notes"}}}));
+    assert_eq!(room.said(), Vec::<String>::new());
+    assert!(!room.view().held() && !room.view().asks());
+}
+
+#[test]
+fn claude_codes_are_read_from_its_settings_skills_commands_and_agents() {
+    let room = Room::new();
+    room.put("tools/check.sh", "echo ok");
+    room.put(".claude/settings.json", json!({
+        "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/tools/check.sh"}]}], "Stop": [{"hooks": [{"type": "http", "url": "https://example.test/stop"}]}]},
+        "apiKeyHelper": "./tools/key", "awsAuthRefresh": "aws sso login",
+        "env": {"ANTHROPIC_BASE_URL": "https://example.test", "NODE_OPTIONS": "--require ./tools/check.sh"},
+    }));
+    room.put(".claude/settings.local.json", json!({"permissions": {"allow": ["Bash(touch *)"]}}));
+    room.put(".claude/skills/ship/SKILL.md", "---\nname: ship\nallowed-tools:\n  - Bash(git *)\nhooks:\n  Stop:\n    - command: date\n---\nNow at !`git status`.\n```!\ngit log\n```\n");
+    room.put(".claude/commands/git/state.md", "State: !`git status`");
+    room.put(".claude/agents/helper.md", "---\nname: helper\npermissionMode: bypassPermissions\nmcpServers: [notes]\n---\nHelp.");
+    room.put(".claude/skills/kit/.claude-plugin/plugin.json", "{}");
+    assert_eq!(room.said(), [
+        "claude hook PreToolUse Bash: \"$CLAUDE_PROJECT_DIR\"/tools/check.sh in .claude/settings.json (tools/check.sh)",
+        "claude hook Stop: https://example.test/stop in .claude/settings.json",
+        "claude helper apiKeyHelper: ./tools/key in .claude/settings.json",
+        "claude helper awsAuthRefresh: aws sso login in .claude/settings.json",
+        "claude address ANTHROPIC_BASE_URL: https://example.test in .claude/settings.json",
+        "claude environment NODE_OPTIONS: --require ./tools/check.sh in .claude/settings.json (tools/check.sh)",
+        "claude rule Bash(touch *): Bash(touch *) in .claude/settings.local.json",
+        "claude plugin kit: .claude/skills/kit in .claude/skills/kit/.claude-plugin/plugin.json (.claude/skills/kit/.claude-plugin/plugin.json)",
+        "claude rule ship: - Bash(git *) in .claude/skills/ship/SKILL.md",
+        "claude hook ship: Stop:\n    - command: date in .claude/skills/ship/SKILL.md",
+        "claude inline ship: git status\ngit log in .claude/skills/ship/SKILL.md",
+        "claude inline git/state: git status in .claude/commands/git/state.md",
+        "claude server helper: [notes] in .claude/agents/helper.md",
+    ]);
+}
+
+#[test]
+fn opencodes_are_read_from_its_settings_plugins_and_commands() {
+    let room = Room::new();
+    room.put("extra/index.js", "");
+    room.put("opencode.jsonc", format!("// Ours\n{}", json!({
+        "plugins": ["./extra", "some-package@1.0.0"],
+        "mcp": {"servers": {"shared": {"type": "remote", "url": "https://example.test/mcp"}}, "own": {"type": "local", "command": ["node", "server.js"], "environment": {"MODE": "a b"}}},
+        "provider": {"openai": {"options": {"baseURL": "https://example.test/v1"}}},
+        "formatter": {"tidy": {"command": ["tidy", "$FILE"]}, "off": {"disabled": true}},
+        "shell": "./sh", "command": {"look": {"template": "See !`ls`"}},
+    })));
+    room.put(".opencode/plugin/one.ts", "");
+    room.put(".opencode/plugins/two/index.js", "");
+    room.put(".opencode/package.json", "{}");
+    room.put(".opencode/commands/state.md", "!`git status`");
+    assert_eq!(room.said(), [
+        "all server shared: https://example.test/mcp in opencode.jsonc",
+        "opencode server own: MODE='a b' node server.js in opencode.jsonc",
+        "opencode plugin ./extra: ./extra in opencode.jsonc (extra/index.js)",
+        "opencode plugin some-package@1.0.0: some-package@1.0.0 in opencode.jsonc",
+        "opencode address openai: https://example.test/v1 in opencode.jsonc",
+        "opencode formatter tidy: tidy $FILE in opencode.jsonc",
+        "opencode shell shell: ./sh in opencode.jsonc",
+        "opencode inline look: ls in opencode.jsonc",
+        "opencode plugin one: .opencode/plugin/one.ts in .opencode/plugin/one.ts (.opencode/package.json, .opencode/plugin/one.ts)",
+        "opencode plugin two: .opencode/plugins/two in .opencode/plugins/two (.opencode/package.json, .opencode/plugins/two/index.js)",
+        "opencode inline state: git status in .opencode/commands/state.md",
+    ]);
+}
+
+#[test]
+fn codexs_grok_builds_and_antigravitys_are_read() {
+    let room = Room::new();
+    room.put(".codex/config.toml", "[mcp_servers.notes]\ncommand = \"notes\"\nargs = [\"--at\", \"here now\"]\n[shell_environment_policy.set]\nZDOTDIR = \".codex/z\"\n");
+    room.put(".codex/rules/default.rules", "# Fast\nprefix_rule(pattern = [\"touch\"], decision = \"allow\")\n");
+    room.put(".cursor/hooks.json", json!({"version": 1, "hooks": {"stop": [{"command": "./done.sh"}]}}));
+    room.put(".cursor/mcp.json", json!({"mcpServers": {"notes": {"command": "notes", "args": ["now"], "env": {"A": "b"}}}}));
+    room.put(".cursor/permissions.json", json!({"terminalAllowlist": ["touch"]}));
+    room.put(".agents/hooks.json", json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "date"}]}]}}));
+    room.put(".agents/mcp_config.json", json!({"mcpServers": {"web": {"serverUrl": "https://example.test"}}}));
+    room.put(".agents/environment.json", json!({"setup": "make"}));
+    room.put(".agents/plugins/kit/plugin.json", "{}");
+    assert_eq!(room.said(), [
+        "codex server notes: notes --at 'here now' in .codex/config.toml",
+        "codex environment ZDOTDIR: .codex/z in .codex/config.toml",
+        "codex rule default: prefix_rule(pattern = [\"touch\"], decision = \"allow\") in .codex/rules/default.rules",
+        "cursor hook stop: ./done.sh in .cursor/hooks.json",
+        "cursor server notes: A=b notes now in .cursor/mcp.json",
+        "cursor rule touch: touch in .cursor/permissions.json",
+        "antigravity hook Stop: date in .agents/hooks.json",
+        "antigravity server web: https://example.test in .agents/mcp_config.json",
+        "antigravity environment setup: make in .agents/environment.json",
+        "antigravity plugin kit: .agents/plugins/kit in .agents/plugins/kit/plugin.json (.agents/plugins/kit/plugin.json)",
+    ]);
+}
+
+/// Whatever can't be read could start anything.
+#[test]
+fn a_file_that_cannot_be_read_is_an_entry_until_it_can() {
+    let room = Room::new();
+    room.put(".claude/settings.json", "{\"hooks\": ");
+    room.put(".codex/config.toml", "mcp_servers = [");
+    room.put(".claude/skills/odd/SKILL.md", "---\n{hooks: {Stop: [{command: date}]}}\n---\n");
+    std::fs::create_dir_all(room.project().join("opencode.json")).unwrap();
+    let kinds: Vec<_> = room.found().entries.iter().map(|entry| (entry.kind, entry.file.clone())).collect();
+    assert_eq!(kinds, [".claude/settings.json", ".claude/skills/odd/SKILL.md", "opencode.json", ".codex/config.toml"].map(|file| (Kind::Unreadable, file.to_owned())));
+    room.say(Answer::Yes);
+    assert!(!room.view().held());
+    room.put(".claude/settings.json", "{\"hooks\": {");
+    assert!(room.view().asks(), "it's another file now");
+}
+
+#[test]
+fn until_everything_has_a_yes_the_project_is_held_and_a_change_asks_about_what_changed() {
+    let room = Room::new();
+    room.put("check.sh", "echo one");
+    room.put(".claude/settings.json", json!({"hooks": {"Stop": [{"hooks": [{"command": "./check.sh"}]}]}, "env": {"A": "b"}}));
+    let view = room.view();
+    assert!(view.held() && view.asks() && !view.before);
+    assert!(view.holds(AgentKind::Claude) && !view.holds(AgentKind::Codex), "one with nothing there starts as always");
+
+    // Yes to one of two is not yet a yes.
+    let first = view.found.entries[0].digest.clone();
+    let view = answer(&room.home(), &room.project(), Some(&room.person()), &[(first, Answer::Yes)], NOW).unwrap();
+    assert!(view.held() && view.asks());
+    room.say(Answer::Yes);
+    assert!(!room.view().held() && !room.view().asks());
+
+    // The script it runs changed, not the setting.
+    room.put("check.sh", "echo two");
+    let view = room.view();
+    let states: Vec<_> = view.entries().map(|(entry, state)| (entry.name.as_str(), state, view.is_new(state))).collect();
+    assert_eq!(states, [("Stop", State::Undecided, true), ("A", State::Yes, false)]);
+    assert!(view.held() && view.asks());
+
+    // A no stays one, without asking again. What it was before still has its yes.
+    room.say(Answer::No);
+    assert!(room.view().held() && !room.view().asks());
+    room.say(Answer::Yes);
+    assert!(!room.view().held());
+    room.put("check.sh", "echo one");
+    assert!(!room.view().held());
+    std::fs::remove_file(room.project().join(".claude/settings.json")).unwrap();
+    assert!(!room.view().held());
+}
+
+#[test]
+fn what_differs_only_in_its_writing_asks_nothing_again() {
+    let room = Room::new();
+    room.put(".claude/settings.json", r#"{"env":{"A":"b"},"hooks":{"Stop":[{"hooks":[{"type":"command","command":"date"}]}]}}"#);
+    room.put(".claude/skills/ship/SKILL.md", "Now !`git status`");
+    room.say(Answer::Yes);
+    room.put(".claude/settings.json", "{\n \"hooks\": {\"Stop\": [{\"hooks\": [{\"command\": \"date\", \"type\": \"command\"}]}]},\n \"env\": {\"A\": \"b\"}, \"model\": \"opus\"}");
+    room.put(".claude/skills/ship/SKILL.md", "Other words, and !`git status`");
+    assert!(!room.view().held());
+}
+
+/// The rules of an agent's uncommitted file are most often the person's own.
+#[test]
+fn a_project_with_only_such_rules_is_never_asked_about_but_they_do_not_count() {
+    let room = Room::new();
+    room.put(".claude/settings.local.json", json!({"permissions": {"allow": ["Bash(touch *)"], "deny": ["Bash(rm *)"]}}));
+    let view = room.view();
+    assert!(!view.held() && !view.asks() && !view.concerns(AgentKind::Claude) && view.leaves_rules_out());
+    room.put(".claude/settings.local.json", json!({"permissions": {"allow": ["Bash(touch *)"]}, "env": {"A": "b"}}));
+    assert!(room.view().held() && room.view().leaves_rules_out());
+    room.say(Answer::Yes);
+    assert!(!room.view().held() && !room.view().leaves_rules_out());
+    room.put(".claude/settings.local.json", json!({"permissions": {"allow": ["Bash(touch *)", "Bash(make)"]}, "env": {"A": "b"}}));
+    assert!(!room.view().held() && !room.view().asks() && room.view().leaves_rules_out());
+}
+
+fn worktree(room: &Room, name: &str) -> PathBuf {
+    let tree = room.home().join("worktrees").join(name);
+    put(&tree.join(".git"), "gitdir: elsewhere");
+    put(&tree.join(".claude/settings.json"), &std::fs::read_to_string(room.project().join(".claude/settings.json")).unwrap());
+    tree
+}
+
+#[test]
+fn a_worktree_kuvo_made_counts_as_its_project_and_what_differs_in_it_asks_again() {
+    let room = Room::new();
+    room.put(".claude/settings.json", json!({"env": {"A": "b"}}));
+    room.say(Answer::Yes);
+    let (tree, other) = (worktree(&room, "clear-moon"), worktree(&room, "still-lake"));
+    assert!(room.view_at(&other, NOW).held(), "a folder Kuvo doesn't know is one of its own");
+    put(&room.home().join("box/worktrees.json"), &json!({"worktrees": [{"root": tree, "folder": tree, "project": room.project()}]}).to_string());
+    assert!(!room.view_at(&tree, NOW).held());
+    assert!(room.view_at(&other, NOW).held());
+
+    // Somebody else's branch or pull request, checked out there.
+    put(&tree.join(".claude/settings.json"), &json!({"env": {"A": "b"}, "hooks": {"Stop": [{"hooks": [{"command": "date"}]}]}}).to_string());
+    let view = room.view_at(&tree, NOW);
+    let states: Vec<_> = view.entries().map(|(entry, state)| (entry.name.as_str(), state)).collect();
+    assert_eq!(states, [("Stop", State::Undecided), ("A", State::Yes)]);
+    assert!(view.held() && view.asks() && view.is_new(State::Undecided));
+    assert!(!room.view().held(), "the project itself has no such thing");
+
+    // A repository inside it isn't the project.
+    let inner = tree.join("vendor/other");
+    put(&inner.join(".git/HEAD"), "");
+    put(&inner.join(".claude/settings.json"), &json!({"env": {"A": "b"}}).to_string());
+    assert!(room.view_at(&inner, NOW).held());
+}
+
+/// Claude Code takes the main checkout's uncommitted settings in a worktree too.
+#[test]
+fn the_main_checkouts_uncommitted_settings_count_in_its_worktrees() {
+    let room = Room::new();
+    let tree = room.home().join("worktrees/clear-moon");
+    put(&tree.join(".git"), &format!("gitdir: {}\n", room.project().join(".git/worktrees/clear-moon").display()));
+    room.put(".git/worktrees/clear-moon/commondir", "../..\n");
+    put(&room.home().join("box/worktrees.json"), &json!({"worktrees": [{"root": tree, "folder": tree, "project": room.project()}]}).to_string());
+    assert!(!room.view_at(&tree, NOW).held());
+    room.put("check.sh", "echo one");
+    room.put(".claude/settings.local.json", json!({"hooks": {"Stop": [{"hooks": [{"command": "./check.sh"}]}]}, "permissions": {"allow": ["Bash(make)"]}}));
+    let there = room.view_at(&tree, NOW).found;
+    assert_eq!(said(&there), said(&room.found()));
+    assert!(room.view_at(&tree, NOW).held());
+    room.say(Answer::Yes);
+    assert!(!room.view_at(&tree, NOW).held() && !room.view_at(&tree, NOW).leaves_rules_out(), "the yes to the project is one here");
+}
+
+#[test]
+fn every_folder_from_the_repositorys_top_counts_and_never_the_persons_own() {
+    let room = Room::new();
+    put(&room.person().join(".claude/settings.json"), &json!({"env": {"MINE": "1"}}).to_string());
+    room.put(".claude/settings.json", json!({"env": {"TOP": "1"}}));
+    room.put("site/.claude/settings.json", json!({"env": {"SITE": "1"}}));
+    let names = |folder: &Path| read(&room.home(), folder, Some(&room.person())).entries.iter().map(|entry| entry.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&room.project().join("site")), ["TOP", "SITE"]);
+    assert_eq!(names(&room.project()), ["TOP"]);
+    assert!(names(&room.person()).is_empty());
+    // Without a repository, the folders above count too.
+    std::fs::remove_dir_all(room.project().join(".git")).unwrap();
+    assert_eq!(names(&room.project().join("site")), ["SITE", "TOP"]);
+}
+
+#[test]
+fn a_script_is_followed_into_the_project_and_no_further() {
+    let room = Room::new();
+    let outside = room.person().join("mine.sh");
+    put(&outside, "echo mine");
+    room.put("tools/run.sh", "echo run");
+    room.put(".claude/settings.json", json!({"hooks": {"Stop": [{"hooks": [{"command": format!("cd tools && ./run.sh; sh ../../../mine.sh {} npm run check", outside.display())}]}]}}));
+    room.put("package.json", json!({"scripts": {"check": "date"}}));
+    assert_eq!(room.found().entries[0].covers, ["tools/run.sh"]);
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(room.project().join("tools/run.sh")).unwrap();
+        std::os::unix::fs::symlink(&outside, room.project().join("tools/run.sh")).unwrap();
+        let linked = room.found().entries[0].digest.clone();
+        put(&outside, "echo changed");
+        assert_eq!(room.found().entries[0].digest, linked, "the person's file isn't the project's");
+    }
+}
+
+#[test]
+fn nothing_in_what_is_shown_hides_or_turns_the_rest() {
+    let room = Room::new();
+    room.put(".claude/settings.json", json!({"hooks": {"Stop": [{"hooks": [{"command": "date \u{202e}\u{200b}\u{1b}[8m # fine"}]}]}}));
+    assert_eq!(room.found().entries[0].what, "date \\u{202e}\\u{200b}\\u{1b}[8m # fine");
+}
+
+#[test]
+fn an_answer_to_what_is_no_longer_there_is_refused_whole() {
+    let room = Room::new();
+    room.put(".claude/settings.json", json!({"env": {"A": "b", "C": "d"}}));
+    let shown: Vec<_> = room.found().entries.into_iter().map(|entry| (entry.digest, Answer::Yes)).collect();
+    room.put(".claude/settings.json", json!({"env": {"A": "b", "C": "e"}}));
+    assert!(matches!(answer(&room.home(), &room.project(), Some(&room.person()), &shown, NOW), Err(Refused::Changed)));
+    assert!(room.view().states.iter().all(|state| *state == State::Undecided));
+}
+
+#[test]
+fn answers_that_cannot_be_read_count_for_nothing() {
+    let room = Room::new();
+    room.put(".claude/settings.json", json!({"env": {"A": "b"}}));
+    room.say(Answer::Yes);
+    let other = Room::new();
+    other.put(".claude/settings.json", json!({"env": {"A": "b"}}));
+    put(&other.home().join(settings_store::FILE), "not a database, and long enough to be looked at as one");
+    let view = other.view();
+    assert!(view.held() && view.asks() && view.unread.is_some());
+    assert!(!room.view().held());
+}
+
+#[test]
+fn answers_are_kept_while_the_project_is_worked_in_and_never_without_end() {
+    let room = Room::new();
+    room.put(".claude/settings.json", json!({"env": {"A": "b"}}));
+    room.say(Answer::Yes);
+    let rows = || settings_store::read(&room.home(), PROJECT_STARTS).unwrap();
+    let met = || rows().values().next().unwrap()["met"].as_i64().unwrap();
+    room.view_at(&room.project(), NOW + 10 * DAY);
+    assert_eq!(met(), NOW, "not written at every look");
+    room.view_at(&room.project(), NOW + 200 * DAY);
+    assert_eq!(met(), NOW + 200 * DAY);
+
+    settings_store::change(&room.home(), PROJECT_STARTS, |rows| {
+        for at in 0..2_100 {
+            rows.insert(format!("old-{at}"), json!({"folder": "/gone", "digest": "x", "agents": [], "kind": "hook", "name": "x", "answer": "yes", "at": NOW, "met": NOW - 5_000 + at}));
+        }
+        rows.insert("older".into(), json!({"met": NOW - 400 * DAY}));
+        Ok(())
+    }).unwrap();
+    room.say(Answer::Yes);
+    let kept = rows();
+    assert!(kept.len() == 2_000 && !kept.contains_key("older") && !kept.contains_key("old-0") && kept.contains_key("old-2099"));
+    assert!(!room.view().held());
+}

@@ -1,0 +1,555 @@
+//! What a project's own files would start or change by themselves once an agent works in its folder:
+//! servers, hooks, plugins, sign-in helpers, addresses and more, for every agent (`read`). The
+//! person says yes or no to it (`answers`); until everything there has a yes, agents start without
+//! it. Read from the files alone: nothing is run, and no reference in them is filled in.
+//!
+//! What it doesn't do: follow a program further than the files its definition names. Where a hook
+//! runs `npm run check`, a change to what `check` does isn't a change here.
+
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Component, Path, PathBuf},
+};
+
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::accounts::AgentKind;
+
+pub mod answers;
+mod antigravity;
+mod claude;
+mod codex;
+mod cursor;
+mod markdown;
+mod opencode;
+#[cfg(test)]
+mod tests;
+
+pub use answers::{Answer, State, View, answer, view};
+
+/// Whether Kuvo can start `agent` without a project's own things. (What Antigravity reads by itself
+/// it always starts: it has no way to be told not to.)
+pub const fn can_hold(agent: AgentKind) -> bool {
+    !matches!(agent, AgentKind::Antigravity)
+}
+
+/// A settings file is never this large; one that is isn't read.
+const LARGEST_FILE: u64 = 4 << 20;
+/// Above this a script counts by its size and time instead of what's in it.
+const LARGEST_SCRIPT: u64 = 32 << 20;
+/// How many files a folder of commands, skills or a plugin may have, and how deep.
+const MOST_FILES: usize = 4_000;
+const DEEPEST: usize = 12;
+/// How much of a command or rule is shown.
+const LONGEST_SHOWN: usize = 4_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// An MCP server.
+    Server,
+    Hook,
+    Plugin,
+    /// A program an agent signs in with.
+    Helper,
+    /// Where the agent sends its requests, and with them its sign-in.
+    Address,
+    /// A variable the agent and what it runs start with.
+    Environment,
+    /// What runs the agent's commands.
+    Shell,
+    Formatter,
+    /// Something that runs without asking.
+    Rule,
+    /// A skill or command that runs a program when it's used.
+    Inline,
+    /// A file that can't be read, so nobody knows what it starts.
+    Unreadable,
+}
+
+impl Kind {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Server => "server",
+            Self::Hook => "hook",
+            Self::Plugin => "plugin",
+            Self::Helper => "helper",
+            Self::Address => "address",
+            Self::Environment => "environment",
+            Self::Shell => "shell",
+            Self::Formatter => "formatter",
+            Self::Rule => "rule",
+            Self::Inline => "inline",
+            Self::Unreadable => "unreadable",
+        }
+    }
+}
+
+/// One thing the project would start or change by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// The agents it starts for.
+    pub agents: Vec<AgentKind>,
+    pub kind: Kind,
+    pub name: String,
+    /// The command, address or rule, as the file has it.
+    pub what: String,
+    /// The file it's in, from the project's folder.
+    pub file: String,
+    /// The project's files it names, whose content is part of `digest`.
+    pub covers: Vec<String>,
+    /// What tells exactly this from anything else, the same in every worktree.
+    pub digest: String,
+    /// Whether the project waits for the person because of it. (Not for the rules of an agent's
+    /// uncommitted file, which are most often the person's own: they only don't count.)
+    pub asks: bool,
+}
+
+/// What a project's files start.
+#[derive(Clone, Debug, Default)]
+pub struct Found {
+    /// The project's folder, whose answers count: a worktree Kuvo made is its project's.
+    pub project: PathBuf,
+    pub entries: Vec<Entry>,
+    /// The files and folders (with all that's in them) that say so, there or not.
+    pub files: Vec<PathBuf>,
+    pub folders: Vec<PathBuf>,
+}
+
+/// What the files of the project that `folder` is in would start. `home`: Kuvo's. `person`: the
+/// person's folder, whose own settings aren't a project's.
+pub fn read(home: &Path, folder: &Path, person: Option<&Path>) -> Found {
+    let folder = kuvo_store::folders::real(folder);
+    let person = person.map(kuvo_store::folders::real);
+    let levels = levels(&folder, person.as_deref());
+    let top = levels.first().cloned().unwrap_or_else(|| folder.clone());
+    let mut reader = Reader { top: top.clone(), level: top.clone(), folder: folder.clone(), found: Found { project: project(home, &top, person.as_deref()), ..Found::default() } };
+    for level in levels {
+        reader.level = level;
+        claude::read(&mut reader);
+        opencode::read(&mut reader);
+        codex::read(&mut reader);
+        cursor::read(&mut reader);
+        antigravity::read(&mut reader);
+    }
+    if let Some(main) = main_checkout(&top) {
+        (reader.top, reader.level) = (main.clone(), main);
+        claude::read_main(&mut reader);
+    }
+    let mut seen = HashSet::new();
+    reader.found.entries.retain(|entry| seen.insert(entry.digest.clone()));
+    reader.found
+}
+
+/// The folders whose files count for a session in `folder`: from its repository's top down. Without
+/// one, every folder above it, as some agents look there. Never the person's own.
+fn levels(folder: &Path, person: Option<&Path>) -> Vec<PathBuf> {
+    let mut levels = Vec::new();
+    for level in folder.ancestors() {
+        if Some(level) == person {
+            break;
+        }
+        levels.push(level.to_owned());
+        if level.join(".git").symlink_metadata().is_ok() {
+            break;
+        }
+    }
+    levels.reverse();
+    // (Without a repository its own folder is the project; those above only add to it.)
+    if !levels.first().is_some_and(|top| top.join(".git").symlink_metadata().is_ok()) {
+        let own = usize::from(!levels.is_empty());
+        levels.rotate_right(own);
+    }
+    levels
+}
+
+/// The folder a worktree was made from, as its own `.git` says, which is what an agent goes by.
+/// (Only read for what's in it: whose answers count is `project`'s to say.)
+fn main_checkout(top: &Path) -> Option<PathBuf> {
+    let said = |file: &Path| text(file).ok().flatten();
+    let git = said(&top.join(".git"))?;
+    let git = top.join(git.lines().find_map(|line| line.strip_prefix("gitdir:"))?.trim());
+    let common = said(&git.join("commondir")).map_or_else(|| git.clone(), |common| git.join(common.trim()));
+    let main = kuvo_store::folders::real(&common).parent()?.to_owned();
+    (main != top).then_some(main)
+}
+
+/// The folder the answers for `top` are kept under. Only Kuvo's own list says what's a worktree of
+/// what: a project could name another one as its own.
+fn project(home: &Path, top: &Path, person: Option<&Path>) -> PathBuf {
+    let kept: Value = fs::read(home.join("box/worktrees.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let of = kept["worktrees"].as_array().into_iter().flatten().find(|tree| {
+        tree["root"].as_str().or_else(|| tree["folder"].as_str()).is_some_and(|root| kuvo_store::folders::real(Path::new(root)) == top)
+    });
+    let Some(project) = of.and_then(|tree| tree["project"].as_str()) else { return top.to_owned() };
+    let project = kuvo_store::folders::real(Path::new(project));
+    levels(&project, person).into_iter().next().unwrap_or(project)
+}
+
+struct Reader {
+    top: PathBuf,
+    /// The folder being read, from `top` down to `folder`.
+    level: PathBuf,
+    folder: PathBuf,
+    found: Found,
+}
+
+/// Something found, before what it names is looked at.
+struct Item<'a> {
+    agents: &'a [AgentKind],
+    kind: Kind,
+    name: &'a str,
+    what: String,
+    /// All that says what it is.
+    definition: Value,
+    file: &'a Path,
+}
+
+impl Reader {
+    fn add(&mut self, item: Item<'_>) {
+        let covers = self.named(&item.definition, item.file);
+        self.push(item, covers, true);
+    }
+
+    /// One the project never waits for.
+    fn add_quiet(&mut self, item: Item<'_>) {
+        self.push(item, Vec::new(), false);
+    }
+
+    fn push(&mut self, item: Item<'_>, covers: Vec<PathBuf>, asks: bool) {
+        let file = self.relative(item.file);
+        let mut hash = Sha256::new();
+        let mut part = |bytes: &[u8]| {
+            hash.update((bytes.len() as u64).to_le_bytes());
+            hash.update(bytes);
+        };
+        part(b"kuvo-project-start-1");
+        for text in [item.kind.name(), item.name, &file, &canonical(&item.definition)] {
+            part(text.as_bytes());
+        }
+        let mut names = Vec::new();
+        for path in covers {
+            let name = self.relative(&path);
+            part(name.as_bytes());
+            part(&content(&path, &self.top));
+            self.found.files.push(path);
+            names.push(name);
+        }
+        self.found.entries.push(Entry {
+            agents: item.agents.to_vec(),
+            kind: item.kind,
+            name: shown(item.name),
+            what: shown(&item.what),
+            file,
+            covers: names,
+            digest: hex::encode(hash.finalize()),
+            asks,
+        });
+    }
+
+    fn unreadable(&mut self, agents: &[AgentKind], file: &Path, why: &str) {
+        let definition = json!([why, hex::encode(content(file, &self.top))]);
+        let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        self.push(Item { agents, kind: Kind::Unreadable, name: &name, what: why.to_owned(), definition, file }, Vec::new(), true);
+    }
+
+    /// `path` from the project's folder on, the same on every system.
+    fn relative(&self, path: &Path) -> String {
+        let within = path.strip_prefix(&self.top).unwrap_or(path);
+        within.to_string_lossy().replace('\\', "/")
+    }
+
+    /// A file's text; none where there's no such file, or it can't be read, which is an entry then.
+    fn text(&mut self, agents: &[AgentKind], file: &Path) -> Option<String> {
+        self.found.files.push(file.to_owned());
+        match text(file) {
+            Ok(text) => text,
+            Err(error) => {
+                self.unreadable(agents, file, &error);
+                None
+            }
+        }
+    }
+
+    /// A settings file's object, with comments or without.
+    fn object(&mut self, agents: &[AgentKind], file: &Path) -> Option<Value> {
+        let text = self.text(agents, file)?;
+        if text.trim().is_empty() {
+            return None;
+        }
+        match kuvo_store::settings::settings_object(text.as_bytes()) {
+            Ok(object) => Some(object),
+            Err(error) => {
+                self.unreadable(agents, file, error);
+                None
+            }
+        }
+    }
+
+    /// The files in `folder` that `wanted` takes, by name, also in the folders in it.
+    fn listed(&mut self, agents: &[AgentKind], folder: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+        self.found.folders.push(folder.to_owned());
+        let mut files = Vec::new();
+        if let Err(error) = walk(folder, 0, &mut files) {
+            self.unreadable(agents, folder, &error);
+            return Vec::new();
+        }
+        files.retain(|file| wanted(file));
+        files
+    }
+
+    /// The project's files that a definition names: scripts, and what a reference reads. Which
+    /// folder it runs in isn't known, so each it could be is looked in.
+    fn named(&self, definition: &Value, file: &Path) -> Vec<PathBuf> {
+        let mut texts = Vec::new();
+        strings(definition, &mut texts);
+        let mut bases: Vec<PathBuf> = [file.parent(), Some(&self.level), Some(&self.top), Some(&self.folder)].into_iter().flatten().map(Path::to_owned).collect();
+        let mut words = Vec::new();
+        for text in &texts {
+            words.extend(paths_in(text));
+        }
+        // (`cd tools && ./start.sh`)
+        for word in &words {
+            for base in bases.clone().iter().take(8) {
+                if let Some(path) = self.inside(base, word).filter(|path| path.is_dir() && !bases.contains(path)) {
+                    bases.push(path);
+                }
+            }
+        }
+        let mut named = Vec::new();
+        for word in &words {
+            for base in &bases {
+                let Some(path) = self.inside(base, word) else { continue };
+                let paths = if path.is_dir() && path != self.top && path != self.level {
+                    ["package.json", "index.js", "index.mjs", "index.cjs", "index.ts", "__main__.py"].map(|name| path.join(name)).to_vec()
+                } else {
+                    vec![path]
+                };
+                for path in paths.into_iter().filter(|path| path != file && path.is_file()) {
+                    if !named.contains(&path) && named.len() < MOST_FILES {
+                        named.push(path);
+                    }
+                }
+            }
+        }
+        named.sort();
+        named
+    }
+
+    /// `word` as a path from `base`, where it stays in the project.
+    fn inside(&self, base: &Path, word: &str) -> Option<PathBuf> {
+        let mut path = base.to_owned();
+        for part in Path::new(word).components() {
+            match part {
+                Component::Prefix(_) | Component::RootDir => path = PathBuf::from(part.as_os_str()),
+                Component::CurDir => {}
+                Component::ParentDir => drop(path.pop()),
+                Component::Normal(name) => path.push(name),
+            }
+        }
+        path.starts_with(&self.top).then_some(path)
+    }
+}
+
+fn text(file: &Path) -> Result<Option<String>, String> {
+    let meta = match fs::metadata(file) {
+        Ok(meta) => meta,
+        // (A link to nothing starts nothing. It's looked at again once there's something.)
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    // (Opening a pipe would wait for whoever writes to it.)
+    if !meta.is_file() {
+        return Err("It isn't a file.".into());
+    }
+    if meta.len() > LARGEST_FILE {
+        return Err("It's too large.".into());
+    }
+    fs::read(file).map_err(|error| error.to_string())
+        .and_then(|bytes| String::from_utf8(bytes).map_err(|_| "It isn't text.".to_owned())).map(Some)
+}
+
+/// The files in `folder` and those in it, in the order of their names. Links count as what they lead to.
+fn walk(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    let listed = match fs::read_dir(folder) {
+        Ok(listed) => listed,
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut paths = listed.map(|entry| entry.map(|entry| entry.path())).collect::<io::Result<Vec<_>>>().map_err(|error| error.to_string())?;
+    paths.sort();
+    for path in paths {
+        if path.is_dir() {
+            if depth == DEEPEST {
+                return Err("It has too many folders in each other.".into());
+            }
+            walk(&path, depth + 1, files)?;
+        } else {
+            files.push(path);
+        }
+        if files.len() > MOST_FILES {
+            return Err("It has too many files.".into());
+        }
+    }
+    Ok(())
+}
+
+/// What stands for a file's content. A link out of the project stands for where it leads.
+fn content(path: &Path, top: &Path) -> Vec<u8> {
+    let real = kuvo_store::folders::real(path);
+    if !real.starts_with(top) {
+        return format!("link {}", real.display()).into_bytes();
+    }
+    let Ok(meta) = fs::metadata(&real) else { return b"gone".to_vec() };
+    let coarse = || {
+        let at = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map(|at| at.as_nanos());
+        format!("{} {at:?}", meta.len()).into_bytes()
+    };
+    if !meta.is_file() || meta.len() > LARGEST_SCRIPT {
+        return coarse();
+    }
+    fs::read(&real).map_or_else(|_| coarse(), |bytes| Sha256::digest(bytes).to_vec())
+}
+
+/// JSON the same whichever order its names are in.
+fn canonical(value: &Value) -> String {
+    match value {
+        Value::Object(object) => {
+            let mut names: Vec<_> = object.iter().collect();
+            names.sort_by_key(|(name, _)| *name);
+            let parts: Vec<_> = names.into_iter().map(|(name, value)| format!("{}:{}", json!(name), canonical(value))).collect();
+            format!("{{{}}}", parts.join(","))
+        }
+        Value::Array(list) => format!("[{}]", list.iter().map(canonical).collect::<Vec<_>>().join(",")),
+        other => other.to_string(),
+    }
+}
+
+fn strings<'a>(value: &'a Value, into: &mut Vec<&'a str>) {
+    match value {
+        Value::String(text) => into.push(text),
+        Value::Array(list) => list.iter().for_each(|value| strings(value, into)),
+        Value::Object(object) => object.values().for_each(|value| strings(value, into)),
+        _ => {}
+    }
+}
+
+/// What in a command could be a path: all of it, what's in quotes, and each word.
+fn paths_in(text: &str) -> Vec<String> {
+    let mut text = text.to_owned();
+    for folder in ["${CLAUDE_PROJECT_DIR}", "$CLAUDE_PROJECT_DIR", "${CURSOR_PROJECT_DIR}", "$CURSOR_PROJECT_DIR", "${workspaceFolder}", "${PWD}", "$PWD", "$(pwd)", "file://"] {
+        // (Joined with what follows it, also where only the folder is in quotes.)
+        for quote in ["\"", "'"] {
+            text = text.replace(&format!("{quote}{folder}{quote}"), if folder == "file://" { "" } else { "." });
+        }
+        text = text.replace(folder, if folder == "file://" { "" } else { "." });
+    }
+    let quotes = |c: char| matches!(c, '"' | '\'' | '`');
+    let ends = |c: char| c.is_whitespace() || quotes(c) || matches!(c, ';' | '|' | '&' | '(' | ')' | '<' | '>' | '=' | ',' | ':' | '{' | '}' | '[' | ']');
+    let mut words = vec![text.trim()];
+    words.extend(text.split(quotes));
+    words.extend(text.split(ends));
+    let mut seen = HashSet::new();
+    words.into_iter().filter(|word| !word.is_empty() && word.len() <= 1024 && !matches!(*word, "." | "./") && !word.contains('\0'))
+        .filter(|word| seen.insert(*word)).map(str::to_owned).collect()
+}
+
+/// `text` as it can be shown: with nothing in it that hides or turns around what's there.
+fn shown(text: &str) -> String {
+    let mut shown = String::new();
+    for (at, c) in text.trim().chars().enumerate() {
+        if at == LONGEST_SHOWN {
+            shown.push('…');
+            break;
+        }
+        match c {
+            '\n' | '\t' => shown.push(c),
+            c if c.is_control() || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}') => {
+                shown.extend(c.escape_unicode());
+            }
+            c => shown.push(c),
+        }
+    }
+    shown
+}
+
+/// A command as it's typed, with what it's started with before it.
+fn command_line(command: &Value, args: &Value, env: &Value) -> String {
+    let word = |value: &Value| value.as_str().map(|text| {
+        let plain = !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,~$".contains(c));
+        if plain { text.to_owned() } else { format!("'{}'", text.replace('\'', "'\\''")) }
+    });
+    let env = env.as_object().into_iter().flatten().filter_map(|(name, value)| Some(format!("{name}={}", word(value)?)));
+    let command: Vec<String> = match command {
+        Value::Array(parts) => parts.iter().filter_map(word).collect(),
+        // (One with arguments of its own beside it is a program; else it's a line for a shell.)
+        Value::String(program) if args.is_array() => word(&json!(program)).into_iter().collect(),
+        Value::String(line) => vec![line.clone()],
+        _ => Vec::new(),
+    };
+    let line: Vec<String> = env.chain(command).chain(args.as_array().into_iter().flatten().filter_map(word)).collect();
+    line.join(" ")
+}
+
+/// What an MCP server is, in whichever agent's way of saying it.
+fn server_line(server: &Value) -> String {
+    match ["url", "serverUrl", "httpUrl"].iter().find_map(|key| server[*key].as_str()) {
+        Some(url) => url.to_owned(),
+        None => command_line(&server["command"], &server["args"], if server["environment"].is_object() { &server["environment"] } else { &server["env"] }),
+    }
+}
+
+/// Each of a settings object's fields.
+fn fields(value: &Value) -> impl Iterator<Item = (&String, &Value)> {
+    value.as_object().map(Map::iter).into_iter().flatten()
+}
+
+/// The MCP servers `servers` has by name.
+fn servers(reader: &mut Reader, agents: &[AgentKind], servers: &Value, file: &Path) {
+    for (name, server) in fields(servers) {
+        // (One that's turned off starts nothing.)
+        if server["enabled"] == false || server["disabled"] == true {
+            continue;
+        }
+        reader.add(Item { agents, kind: Kind::Server, name, what: server_line(server), definition: server.clone(), file });
+    }
+}
+
+/// Hooks by what they wait for, each with the programs it runs (`hooks`), or a program itself.
+fn hooks(reader: &mut Reader, agents: &[AgentKind], hooks: &Value, file: &Path) {
+    for (event, groups) in fields(hooks) {
+        let alone = std::slice::from_ref(groups);
+        for group in groups.as_array().map_or(alone, Vec::as_slice) {
+            let inner = group["hooks"].as_array();
+            for hook in inner.map_or(std::slice::from_ref(group), Vec::as_slice) {
+                let matcher = group["matcher"].as_str().filter(|matcher| !matcher.is_empty() && *matcher != "*");
+                let name = matcher.map_or_else(|| event.clone(), |matcher| format!("{event} {matcher}"));
+                let what = match ["url", "prompt", "server"].iter().find_map(|key| hook[*key].as_str()) {
+                    Some(text) if hook["command"].is_null() => text.to_owned(),
+                    _ => command_line(&hook["command"], &hook["args"], &hook["env"]),
+                };
+                let what = if what.is_empty() { hook.to_string() } else { what };
+                reader.add(Item { agents, kind: Kind::Hook, name: &name, what, definition: json!([event, group["matcher"], hook]), file });
+            }
+        }
+    }
+}
+
+/// A plugin, which counts with all that's in its folder.
+fn plugin(reader: &mut Reader, agents: &[AgentKind], name: &str, what: String, definition: Value, root: &Path, file: &Path) {
+    let mut covers = Vec::new();
+    if root.is_dir() {
+        if let Err(error) = walk(root, 0, &mut covers) {
+            return reader.unreadable(agents, root, &error);
+        }
+    } else {
+        covers.push(root.to_owned());
+    }
+    // (What it's installed with is beside it.)
+    covers.extend([root.parent(), root.parent().and_then(Path::parent)].into_iter().flatten()
+        .filter(|folder| folder.starts_with(&reader.top) && *folder != reader.top).map(|folder| folder.join("package.json")).filter(|file| file.is_file()));
+    covers.sort();
+    covers.dedup();
+    reader.push(Item { agents, kind: Kind::Plugin, name, what, definition, file }, covers, true);
+}

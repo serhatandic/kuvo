@@ -1047,6 +1047,7 @@ pub async fn run(
         sessions.clone(),
     );
     approvals.register(&mut routes);
+    agents::project_starts::register(home, &account, &mut routes);
     let approvals_kept = approvals.keep();
     let kept_awake = work_settings.keep_awake(sessions.clone());
     let engine_reader = usage::engine_reader(home, &account);

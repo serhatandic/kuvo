@@ -24,6 +24,7 @@ mod installed_app;
 mod pins;
 mod project_place;
 mod project_removal;
+mod project_starts;
 mod project_remote;
 mod remove_kuvo;
 mod conversation_find;
@@ -354,6 +355,7 @@ fn build() -> Result<(), Box<dyn Error>> {
     project_removal::extend(&mut answers)?;
     project_remote::extend(&mut answers)?;
     project_place::extend(&mut answers)?;
+    project_starts::extend(&mut answers)?;
     remove_kuvo::extend(&mut answers)?;
     installed_app::extend(&mut answers)?;
     queue_edit::extend(&mut answers)?;

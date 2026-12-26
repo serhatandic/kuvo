@@ -49,7 +49,9 @@ pub const UPDATES: &str = "updates";
 pub const SETUP_CHOICES: &str = "setup-choices";
 /// What was chosen here before the setup's own counted here too, for the person to look up.
 pub const CHOICES_BEFORE: &str = "choices-before";
-pub const AREAS: &[&str] = &[SETTINGS, NEW_SESSIONS, APPROVAL, WORK, PINS, AGENT_UPDATES, BROWSER, UPDATES, SETUP_CHOICES, CHOICES_BEFORE];
+/// The person's yes or no to what a project's own files start (`kuvo_agents::project_starts`).
+pub const PROJECT_STARTS: &str = "project-starts";
+pub const AREAS: &[&str] = &[SETTINGS, NEW_SESSIONS, APPROVAL, WORK, PINS, AGENT_UPDATES, BROWSER, UPDATES, SETUP_CHOICES, CHOICES_BEFORE, PROJECT_STARTS];
 
 const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
     db.execute_batch(
@@ -506,6 +508,7 @@ mod tests {
             { "betas": false },
             { "setup": "s", "agreed": { "model": "a" }, "taking": { "model": "b" }, "later": 1 },
             { "model": "mine" },
+            {},
         ]);
         assert_eq!(all(home.path()), said, "read before it's brought in");
         assert!(!home.path().join(FILE).exists(), "reading makes nothing");

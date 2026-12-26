@@ -1706,6 +1706,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
+ "url",
 ]
 
 [[package]]
@@ -1741,6 +1742,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
+ "toml_edit",
  "url",
  "uuid",
  "zip",

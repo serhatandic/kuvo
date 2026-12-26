@@ -27,6 +27,7 @@ pub(crate) mod output_tail;
 pub mod permissions;
 mod pictures;
 pub mod program_updates;
+pub mod project_starts;
 pub mod removed;
 mod process_users;
 pub mod resident;
