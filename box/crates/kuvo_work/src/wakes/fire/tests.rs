@@ -719,8 +719,8 @@ async fn what_is_allowed_during_a_round_stays() {
     let round = home.round(&engine, NOW);
     tokio::join!(round.watches(&env), meanwhile);
     let (one, two) = (kept("Wt1").reading, kept("Wt2").reading);
-    assert_eq!((one.last, one.consent.as_deref()), (Some(check::sum("done")), Some("a later yes")));
     assert_eq!((two.last, two.consent, two.waits), (Some(check::sum("two")), second.clone(), None));
+    assert_eq!((one.last, one.consent.as_deref()), (Some(check::sum("done")), Some("a later yes")));
     assert!(engine.sent.lock().unwrap().is_empty(), "nothing waits");
 
     home.places.database.write(|tables| tables.remove_watch("bot_ada", "Wt1")).unwrap();

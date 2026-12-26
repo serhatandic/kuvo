@@ -14,6 +14,8 @@ pub mod listing;
 mod places;
 mod watch_policy;
 mod routes;
+#[cfg(test)]
+mod stand_in;
 mod undone;
 pub mod verbs;
 

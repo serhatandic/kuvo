@@ -381,8 +381,7 @@ test("a watch typed in a session that asks first is asked about by its own check
   const here = await computer("watch-typed");
   const session = "ses_watchTyped", free = "ses_watchFree";
   write(path.join(here.home, "box/approval.json"), JSON.stringify({ fullAccess: true, last: "askFirst", since: 10 }));
-  here.agents.seed(session, { title: "Asks first", directory: here.home });
-  here.agents.seed(free, { title: "Full Access", directory: here.home });
+  for (const id of [session, free]) here.agents.seed(id, { title: id, directory: here.home, created: 1000, updated: 1000 });
   const typed = commandOf(here.home, here.env);
   const child = here.start(), box = await child.ready();
   const full = await request(box, "PUT", `kuvo/sessions/${free}/approval`, { approval: "fullAccess" }, headers);

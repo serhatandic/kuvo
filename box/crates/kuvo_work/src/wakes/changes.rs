@@ -426,10 +426,11 @@ mod tests {
         let bot = home.path().join("bots/bot_a");
         std::fs::create_dir_all(&bot).unwrap();
         std::fs::write(bot.join("session"), "ses_a").unwrap();
-        let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let (engine, agents) = super::super::stand_in::engine(home.path());
         let wakes = Wakes::new(home.path(), engine, Taken::No.go_on(home.path()).unwrap());
         let check = format!("make {}", "x".repeat(400));
         let letters = wakes.add_watch("ses_a", "1h", &check, None, "Say so.", By::Shell).await.unwrap();
+        assert_eq!(*agents.asked.lock().unwrap(), [check.as_str()], "typed in the conversation, they're asked about the check itself");
         let kept = || wakes.places().database.read(|tables| tables.watch("bot_a", &letters)).unwrap().unwrap();
         let waits = |why: Waits| {
             let mut watch = kept();
@@ -465,14 +466,15 @@ mod tests {
         assert_eq!(wakes.allow_watch("ses_a", "Nope", "make", || Ok(())).await.unwrap_err().status, StatusCode::NOT_FOUND);
     }
 
-    /// A conversation that's being deleted has no watch to ask about: it's gone, not one that asks first.
+    /// A conversation that's being deleted has no watch to ask about: it's gone, not one that asks
+    /// first, also while its agent still has it.
     #[tokio::test]
     async fn one_being_deleted_is_not_found_before_its_rules_are_looked_at() {
         let home = tempfile::tempdir().unwrap();
         let bot = home.path().join("bots/bot_a");
         std::fs::create_dir_all(&bot).unwrap();
         std::fs::write(bot.join("session"), "ses_a").unwrap();
-        let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let (engine, _) = super::super::stand_in::engine(home.path());
         let wakes = Wakes::new(home.path(), engine, Taken::No.go_on(home.path()).unwrap());
         let rules = serde_json::json!({"permissions": [{"action": "shell", "resource": "make *", "effect": "ask"}]});
         kuvo_store::settings::save(home.path(), rules.as_object().unwrap()).unwrap();
