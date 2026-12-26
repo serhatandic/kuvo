@@ -1,4 +1,6 @@
 // Node's directory entry for `node --test protocol/conformance`.
+import { scenarioParts } from "./scenario-parts.mjs";
+
 const areas = new Map([
   ["app-routes", "./app-routes.test.mjs"],
   ["account-plans", "./account-plans.test.mjs"],
@@ -138,5 +140,6 @@ const area = process.env.KUVO_CONFORMANCE_AREA;
 if (!area) {
   for (const file of areas.values()) await import(file);
 }
-if (!areas.has(area)) await import("./routes.test.mjs");
-else await import(areas.get(area));
+if (areas.has(area)) {
+  for (const part of scenarioParts(area)) await import(areas.get(part));
+} else await import("./routes.test.mjs");

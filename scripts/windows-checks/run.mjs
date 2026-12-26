@@ -20,7 +20,8 @@ if (kind !== "conformance") throw new Error("Only native conformance checks are 
   for (const name of fs.readdirSync(runner).sort()) {
     if (name.endsWith(".test.mjs") && !indexed.has(name)) files.set(name.slice(0, -9), name);
   }
-  const selected = filters.length ? filters : [...files.keys()];
+  const { scenarioParts } = await import(pathToFileURL(path.join(runner, "scenario-parts.mjs")).href);
+  const selected = filters.length ? filters.flatMap(scenarioParts) : [...files.keys()];
   const areas = [];
   const seen = new Set();
   for (const area of selected) {

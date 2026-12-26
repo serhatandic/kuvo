@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { relayStandIn } from "./stand-ins/relay-stand-in.mjs";
 import { watchTestProcesses } from "./stand-ins/test-home-processes.mjs";
+import { scenarioParts } from "./scenario-parts.mjs";
 import { createHash, createHmac } from "node:crypto";
 
 const scratchFolders = new Set();
@@ -141,7 +142,7 @@ export const tied = (env) => tiedLifetime()?.env(env) ?? env;
 // A runner can select an area or pass the scenario file straight to node --test.
 const area = process.env.KUVO_CONFORMANCE_AREA;
 const isolatedAccounts = area === "engine-sessions"
-  || ["usage", "usage-accounts", "usage-insights"].includes(area ?? path.basename(process.argv[1] ?? "", ".test.mjs"));
+  || scenarioParts("usage").includes(area ?? path.basename(process.argv[1] ?? "", ".test.mjs"));
 
 export function isolatedEnv(root) {
   const env = {};

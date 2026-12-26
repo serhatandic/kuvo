@@ -173,7 +173,7 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/b
 
 Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KUVO_CONFORMANCE_AREA=holder`; see [fixture generation and reproduction](../protocol/conformance/compat/README.md).
 
-The full Linux round schedules each scenario file separately. Usage spans `usage`, `usage-accounts` and `usage-insights`. Updates span `updates`, `updates-switch` and `updates-install`. Each part uses its own homes, so the parts can run side by side.
+The full Linux round schedules each scenario file separately. Usage spans `usage`, `usage-accounts` and `usage-insights`. Updates span `updates`, `updates-switch` and `updates-install`. Each part uses its own homes, so the parts can run side by side. Selecting `usage` or `updates` through the directory entry or the Windows runner still runs the whole area.
 
 For a release switch, run the live-turn continuity scenarios for all five coding agents (`protocol/conformance/agents-*.test.mjs`) with the previous released executable (`KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`) and the candidate (`KUVO_BOX_BIN`), both copied to scratch folders: two installs of the same executable can't show backward compatibility of holder records.
 
