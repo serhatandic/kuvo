@@ -263,12 +263,12 @@ impl Bots {
         let Some(kit) = kit else {
             return;
         };
-        if here.described.contains_key("offlineJob") && let Err(error) = project_saved_job(&here.folder) {
+        if let Err(error) = super::job::repair_job(&here) {
             eprintln!("Kuvo could not reconcile the bot's job: {error}");
             return;
         }
         let Some(here) = BotHere::read(&self.inner.bots, &here.id) else { return };
-        if let Err(error) = super::edit::project_edited(&here) {
+        if let Err(error) = super::edit::repair_edited(&here) {
             eprintln!("Kuvo could not reconcile bot edit times: {error}");
             return;
         }
@@ -369,5 +369,52 @@ impl Bots {
             ));
         }
         Ok(json!({ "bot": self.listed_one(id) }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BotHere, json};
+    use crate::bots::{edit::repair_edited, job::repair_job};
+    use std::fs;
+
+    #[test]
+    fn startup_keeps_matching_bot_files_and_repairs_only_stale_copies() {
+        let root = tempfile::tempdir().unwrap();
+        let id = "bot_local";
+        let folder = root.path().join(id);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("session"), "ses_a").unwrap();
+        let (bot, job, edited) = (folder.join("bot.json"), folder.join("job.json"), folder.join("edited.json"));
+        let saved = json!({"line":"Review","details":"Look for missing changes"});
+        let at = kuvo_store::now_ms() - 1000;
+        let times = json!({"name":at});
+        let description = json!({"kuvo":1,"id":id,"name":"Reader","offlineJob":saved,"jobProjected":saved,"edited":times});
+        fs::write(&bot, description.to_string()).unwrap();
+        fs::write(&job, saved.to_string()).unwrap();
+        fs::write(&edited, times.to_string()).unwrap();
+        let here = || BotHere::read(root.path(), id).unwrap();
+        let stamps = || [&bot, &job, &edited].map(|p| kuvo_store::files::file_stamp(p).unwrap().unwrap());
+        let first = stamps();
+        repair_job(&here()).unwrap();
+        repair_edited(&here()).unwrap();
+        assert_eq!(stamps(), first);
+
+        fs::remove_file(&job).unwrap();
+        repair_job(&here()).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(&job).unwrap()).unwrap()["line"], "Review");
+        fs::write(&edited, json!({"name":at+1,"look":1}).to_string()).unwrap();
+        repair_edited(&here()).unwrap();
+        assert_eq!(here().described["edited"], json!({"name":at+1}));
+
+        // A later outside change wins only after the previous job was confirmed.
+        fs::write(&job, json!({"line":"Read","details":""}).to_string()).unwrap();
+        repair_job(&here()).unwrap();
+        assert_eq!(here().described["offlineJob"]["line"], "Read");
+        assert_eq!(here().described["jobPending"], true);
+        fs::write(&job, saved.to_string()).unwrap();
+        repair_job(&here()).unwrap();
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&fs::read(&job).unwrap()).unwrap()["line"], "Read");
+        assert_eq!(here().described["jobPending"], true);
     }
 }

@@ -11,6 +11,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A computer that was off or restarted gets only what changed meanwhile. Before, it could be sent every archived conversation again, more than once.
 - After an interrupted move, an empty folder left on the receiving computer no longer blocks another attempt.
 - Moving a conversation with many subagents takes fewer disk writes on the receiving computer.
+- Restarting Kuvo skips disk writes for unchanged bot files and an up-to-date conversation list.
+
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.
 - If you press Stop or Send Now while an agent is starting, your next message brings along the one it missed, including the paths to its files.
 - Storage can put away a worktree while checking what deleting its session would remove. That check could make Git say the worktree was busy or had changed.
