@@ -16,6 +16,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When a bot works by itself, its chat stays quiet: its face and its row in the sidebar say that it’s at work. The working line shows once you write or answer, until you have your answer.
 - A bot no longer shows Done for a moment when its session stops at a usage limit or an error.
 - A bot moved to another computer can change its own memory there straight away, without being asked for permission first or Kuvo restarting.
+- A bot that moves to another computer no longer jumps back to its old one for a moment in your other computers’ lists.
+- A chat that moves to another computer stays in the list the whole time.
 - Opening, closing or resizing a side panel keeps your place in the chat, even halfway through a long paragraph.
 - A long bot job scrolls beside the chat without its paragraphs overlapping.
 - In Settings › Sessions, “Archive sessions nobody used” shows just the title and your choice.

@@ -850,6 +850,7 @@ impl Resident {
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),
             local: Arc::new(local),
+            left: Arc::default(),
             queue_waiting: None,
             reach: Arc::new(Reach::load(&run)),
             lists,
@@ -944,6 +945,7 @@ impl Resident {
         let mut expiry_retry: Option<tokio::time::Instant> = None;
         loop {
             let mut beat = false;
+            self.view.forget_left(clock());
             let expiry = self
                 .view
                 .move_notices
@@ -987,7 +989,12 @@ impl Resident {
                         // (Only its rows changed since are made again, #5346.)
                         let before = self.view.local_lists.as_deref().map(|lists| (self.view.local.as_ref(), lists));
                         self.view.local_lists = local.publication_after(before).map(Arc::new);
-                        self.view.local = local;
+                        let before = std::mem::replace(&mut self.view.local, local);
+                        // (Where its move is told of only as its files are read again.)
+                        if before.a_moved_one_left(&self.view.local) && let Err(error) = self.refresh_move_ownership().await {
+                            eprintln!("Refreshing move ownership: {error}");
+                        }
+                        self.view.note_left(&before, clock());
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::None);
                         }
