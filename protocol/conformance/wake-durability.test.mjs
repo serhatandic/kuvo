@@ -411,7 +411,7 @@ test("a watch typed in a session that asks first is asked about by its own check
   const allowed = await set("once");
   assert.equal(allowed.code, 0, allowed.err);
   const [kept] = wakesOf(here.home, session).watches;
-  assert.deepEqual([kept.checks, Boolean(kept.reading.consent)], [[check], true]);
+  assert.deepEqual([kept.checks, Boolean(kept.reading.consent)], [check, true]);
 
   // One in Full Access isn't asked.
   assert.equal((await typed(free, "watch", "1h", check, "Say what changed.")).code, 0);
