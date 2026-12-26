@@ -8,8 +8,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - One question in the conversation shows what a project wants to run and where it would send requests. If a project can both run programs and redirect requests, the question explains both. Keep Off and Allow take effect from the next turn. You can change your mind in Settings › Permissions › Project Tools.
-- What a project's own files would start by themselves, like hooks, tool servers and sign-in helpers, waits until you've said yes to it, in Claude Code, OpenCode, Codex and Grok Build. Until then the agent works there without it, and still has the project's instructions, skills, commands and agents. When any of it changes, you're asked again.
-- In Full Access a project's own programs start without asking, unless you turned them off. Settings › Permissions › Project Tools lists what started, with Turn Off. In every mode a project's tool server no longer takes the place of your own server with the same name.
+- What a project's own files would start by themselves, like hooks, tool servers and sign-in helpers, waits until you've said yes to it, in Claude Code, OpenCode, Codex and Grok Build. Until then the agent works there without it, and still has the project's instructions, skills, commands and agents. When any of it changes, you're asked again. A file agents could read in different ways waits for your answer too.
+- In Full Access a project's own programs start without asking, unless you turned them off. Settings › Permissions › Project Tools lists what started, with Turn Off. In every mode a project's tool server no longer takes the place of your own server with the same name. If your answers were lost, or a project you turned off was moved or renamed, Kuvo asks again, in Full Access too.
 - Kuvo offers older saved logins on the same host and asks before using one on a different port. A login saved for that port takes priority.
 - Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.
 - Kuvo keeps updating when it can’t read or save the last update check.

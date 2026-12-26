@@ -379,7 +379,10 @@ reply. Earlier receivers can still answer directly.
 settings`, a setup over SSH). Reading never makes the file. One that can't be read, or has a newer
 `user_version`, is left as it is: nothing is taken for chosen or allowed, and a change is refused.
 
-In `project-starts`, a row without an `answer` notes what started unasked in Full Access. An answer's
+In `project-starts`, the row `answers` is a text: the id of these answers. `box/project-starts.json`
+(`{"kuvo":1,"answers":id}`) has the same, so that a computer whose settings are gone knows there were answers
+([more](project-starts.md#the-answers)). A file that can't be read counts as one with another id. Older readers pass over the row, as it has no `folder`.
+A row without an `answer` notes what started unasked in Full Access. An answer's
 optional `source` names the folder where the person answered if it differs from the project root. Readers fall back to `folder`. Older readers ignore the extra field.
 Each field is read by itself: a row whose `answer` can't be read counts as a no, whatever else is in it.
 The key is still the project folder and entry digest on that computer.

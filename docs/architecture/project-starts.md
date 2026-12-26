@@ -14,8 +14,32 @@ person's own folder and settings are never a project's.
 
 Each thing found is an entry: the agents it starts for, its kind, name, what it is as the file has it,
 and its file. Its digest covers all of that and the content of the project's files it names, so a
-hook's script that changes makes it another entry. A settings file that can't be read is an entry too:
-nobody knows what it starts.
+hook's script that changes makes it another entry. An entry's names, commands and file names are shown
+on one line each, with every hidden sign written out.
+
+### A file is plain, or it can't be read
+
+Each agent has a parser of its own, and they don't agree on everything a file can hold. So there's one
+rule for every file (`plain.rs`): **where the reader and an agent could read it differently, it's an entry
+"Can't read …"**, which holds the project like any other. It's never an empty result. That goes for:
+
+- settings with a reference (`{env:…}`, `{file:…}`) anywhere but whole in one text or after `//`: OpenCode
+  fills those in before it reads the file, so one can open or close a comment;
+- a name that's there twice, or that JavaScript takes for something else;
+- line breaks and control signs only some take for a line's end;
+- a header that doesn't begin with the file's first line, has no end, or has a `---` that isn't a line of
+  its own.
+
+Names of files and fields count in any case (`skill.md`, `Allowed-Tools`), as a disk may not tell them apart.
+A new kind of file is read through `plain` too.
+
+**What Kuvo hands on itself is what was read.** The tool relay starts the servers of a project's
+`opencode.json` for every agent. It takes them from the same result the card is made from
+(`Found::handed`), and never reads the file again. References are filled in within a text's own value,
+so what they bring can't become another setting.
+
+The files that were read in two ways are a table, `protocol/conformance/fixtures/project-starts-odd.json`.
+The reader's tests, the relay's and a scenario with the real OpenCode all go through it. Add a row for a new one.
 
 ### Each agent's own way of reading them
 
@@ -30,12 +54,18 @@ agent gets a new setting that's harmless, add it there.
 | Claude Code (2.1.358) | – (Kuvo hands on its servers) | – | the hooks and plugins of its settings are Grok Build's too |
 | Codex (0.180.0) | `enabled = false` only | `command` before `url` | files an agent names in `config_file` |
 | Grok Build (SDK 1.6.0, 1.7.0) | nothing: `disabled` and `enabled` say nothing to it | `command` before `url` | `.claude/settings.json`, `settings.local.json` |
-| OpenCode (2.2.6, 2.4.4), and Kuvo's relay | `disabled: true` in `mcp.servers`, `enabled: false` in `mcp.<name>` | `type` | `references`, and addresses in `instructions` and `skills` |
-| Antigravity | `disabled: true` | `command` before `url` | |
+| OpenCode (2.2.6, 2.4.4, 2.6.7), and Kuvo's relay | `disabled: true` in `mcp.servers`, `enabled: false` in `mcp.<name>` | `type` | `references`, and addresses in `instructions` and `skills` |
+| Antigravity | `disabled: true` | `command` before `url` | its folder by any of its names (`.agents`, `.agent`, `_agents`, `_agent`), and the folders `plugins.json` names |
 
 - An entry says what runs first, then every other field that could matter on a line of its own: the
   folder, headers, a provider's package. Up to 40,000 characters are shown. If there are more, it says how many.
 - One Codex settings file can turn on a server another file turned off. It's then an entry with both.
+- Whether an entry is a program or an address comes from the field it's in (`connects`), never from how
+  the text begins: a program can be called `https://…`.
+- A project that turns off the person's own hooks (`disableAllHooks`) is an entry, and so is a skill that
+  allows itself tools, whichever they are.
+- Grok Build fetches the plugins `.cursor/settings.json` names and starts what's in them. Each is an entry
+  with its address.
 - A skill's inline commands are looked for in all of its text. Claude Code ends a header at any `---`, also
   in the middle of a line, so what looks like the header can be text that runs.
 - Codex ignores a project's addresses, providers and `notify`. They're entries all the same, as an older
@@ -80,6 +110,10 @@ allow doesn't count. A read that's for no conversation in particular goes by the
 - **A no wins,** also once something changed or came since: while the last answer to the project, or to
   something of a name that's there, was no, it stays held in Full Access.
 - While the answers can't be read there may be a no, so the project is held.
+- **A no that's lost is never a yes** (`View::doubt`). Until the person answers, everything asks, in Full
+  Access too, where a no could be meant: the answers were there and are gone (below), nobody can say
+  whose worktree this is (`worktrees.json` is damaged), the same thing has a no in another folder, or a
+  project with a no is gone from its folder and this one has its name or something of the same name.
 - A conversation from before there were modes, which runs without asking because nobody ever chose, isn't
   in Full Access here. It asks.
 - **A change of mode counts from the next turn.** The agent then starts again with or without the
@@ -117,6 +151,11 @@ to go at the limit. Forgotten, it would let what changed since start in Full Acc
 read counts as a no. Where it doesn't say whose it is, it keeps every project off in Full Access until the
 person says yes to all that's there. An older version ignores the area and starts agents as it did. While the
 answers can't be read, nothing counts as answered.
+
+The first answer puts a row `answers` with a made-up id in the area, and the same id in
+`box/project-starts.json`. If the file is there and the row isn't, or has another id, the answers were
+lost, and every project asks until it's answered again. The file is written after the answer is kept, so an answer that couldn't be
+saved leaves nothing in doubt.
 
 Only the person's click writes them: `POST kuvo/project-starts` answers the app and paired computers,
 and no agent's tool leads there. An answer names the digests that were shown. If one of them is no
@@ -215,6 +254,8 @@ go too.
 
 - The project's instructions and the rules that always apply go with Kuvo's instructions. So does a list
   of its other rules, its skills and Kuvo's, each with its file for the agent to read.
+- It starts without `"plugins"` as well: the SDK's word for the person's own plugins from their account takes
+  the project's too. So those are off in a held project.
 - Its agents are handed over as Kuvo's are, without their servers and hooks. One with a model Grok Build
   doesn't have takes the conversation's.
 - When the answer changes, its worker starts again and resumes the same agent.
