@@ -248,9 +248,10 @@ test("a beta's list that nobody changes moves by itself once every computer read
   for (const each of all) await has(each, ["By hand"], "it never came");
   for (const each of all) await each.process.stop();
   asInTheDocument(all);
-  // As far as the main knows, the other one can't read it yet.
+  // As far as the main knows, the other one can't read it yet: what it last said is older.
   const kept = path.join(all[0].computer.home, "run/peer-agents.json"), known = announcedAgents(all[0].computer.home);
   known[all[1].key].features = known[all[1].key].features.filter(feature => feature !== "vault.list");
+  known[all[1].key].at -= 60_000;
   fs.writeFileSync(kept, JSON.stringify(known));
   fs.rmSync(path.join(all[0].computer.home, "run/peer-agents-changes.jsonl"), { force: true });
   const main = await starts(all[0].computer);
