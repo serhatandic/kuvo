@@ -182,7 +182,12 @@ pub fn write_out(path: &Path, folder: bool) -> io::Result<()> {
     if folder {
         return Ok(());
     }
-    open_for_sync(path)?.sync_all()
+    write_out_file(&open_for_sync(path)?)
+}
+
+/// Like `write_out`, retaining the writer's handle for delayed write errors.
+pub fn write_out_file(file: &File) -> io::Result<()> {
+    file.sync_all()
 }
 
 /// Nothing left to wait for, as with `sync_dir`.

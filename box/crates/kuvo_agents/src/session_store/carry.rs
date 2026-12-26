@@ -1382,49 +1382,48 @@ fn place_now(
         files::private_folder(&destination)?;
         placed.sessions.push(session.id.clone());
         placed.save(keep)?;
+        #[cfg(test)]
+        tests::at_cut("claim");
         store.kept_lines.arrives(&session.id, &mut agent)?;
-        files::write_new(
-            &destination.join("agent.json"),
-            &serde_json::to_vec(&agent)?,
-        )?;
+        #[cfg(test)]
+        tests::at_cut("waiting");
+        let stage = tempfile::tempdir_in(&destination)?;
+        files::private_folder(stage.path())?;
+        let record = files::NewPayload::create(&stage, "agent.json")?;
+        record.file().write_all(&serde_json::to_vec(&agent)?)?;
+        #[cfg(test)]
+        tests::at_cut("agent");
+        let mut drafts = vec![record];
         let proof = manifest
             .records
             .iter()
             .find(|proof| proof.path == format!("sessions/{}/messages.json", session.id))
             .ok_or(ErrorKind::InvalidData)?;
+        let array = stage.path().join("messages.json");
+        let legacy = files::NewPayload::create(&stage, "messages.json")?;
+        let mut out = io::BufWriter::new(legacy.file());
         if let Some(messages) = rewritten.get(&session.id) {
-            files::write_generated_new(&destination.join("messages.json"), |out| {
-                serde_json::to_writer(out, messages).map_err(io::Error::other)
-            })?;
+            serde_json::to_writer(&mut out, messages)?;
+            out.flush()?;
         } else {
-            files::write_generated_new(&destination.join("messages.json"), |out| {
-                io::copy(
-                    &mut files::open_payload(&under(from, &clean(&proof.path)?)?)?,
-                    out,
-                )
-                .map(|_| ())
-            })?;
-        }
-        // COMPAT(2027-03-11): It comes as an array, and is kept as its database. (The array stays
-        // while an update is on trial, or where the database can't be made now: it's read as before
-        // then, and settled later.)
-        // Goes with `arrays`.
-        let attachments = store.attachments();
-        let settled = arrays::take_in(&destination, &session.id, attachments.as_deref()).and_then(|()| {
-            if store.home().is_some_and(|home| kuvo_store::kuvo_updates::on_trial(&home)) {
-                return Ok(None);
+            io::copy(&mut files::open_payload(&under(from, &clean(&proof.path)?)?)?, &mut out)?;
+            out.flush()?;
+            if file_hash(&array)? != proof.sha256 {
+                return Err(invalid("Its conversation didn't come whole."));
             }
-            arrays::settle(&destination, &session.id, attachments.as_deref())
-        });
-        if let Err(error) = settled {
-            eprintln!("Kuvo couldn't take in the transcript of {}: {error}", session.id);
         }
-        // Its header last: that's what lists it, and only a change to it wakes the session list.
-        // Listed before its messages, it stayed at the time it was made, not when it was last used.
-        files::write_new(
-            &destination.join("session.json"),
-            &serde_json::to_vec(&FORMAT.encode(header))?,
+        drop(out);
+        #[cfg(test)]
+        tests::at_cut("array");
+        stage_transcript(store, &session.id, &stage, legacy, &mut drafts)?;
+        // Only the header wakes the list. It must find the agent and all the messages already there.
+        #[cfg(test)]
+        tests::at_cut("verified");
+        files::publish_new_with_header(
+            stage, drafts, &destination.join("session.json"), &serde_json::to_vec(&FORMAT.encode(header))?,
         )?;
+        #[cfg(test)]
+        tests::at_cut("listed");
     }
     Ok(Placement {
         sessions: manifest
@@ -1436,6 +1435,33 @@ fn place_now(
         came,
         model: final_model,
     })
+}
+
+fn stage_transcript(
+    store: &SessionStore,
+    id: &str,
+    stage: &tempfile::TempDir,
+    legacy: files::NewPayload,
+    drafts: &mut Vec<files::NewPayload>,
+) -> io::Result<()> {
+    // Match only an empty array, without loading a nonempty transcript into memory.
+    let array = io::BufReader::new(fs::File::open(stage.path().join("messages.json"))?);
+    if serde_json::from_reader::<_, [Value; 0]>(array).is_ok() {
+        return Ok(());
+    }
+    // COMPAT(2027-03-11): keep the array for rollback, or when conversion failed.
+    // A partial database is never one of the published names. Goes with `arrays`.
+    match arrays::stage_move(stage, id, store.attachments().as_deref()) {
+        Ok(database) => {
+            drafts.push(database);
+            if !store.home().is_some_and(|home| kuvo_store::kuvo_updates::on_trial(&home)) {
+                return Ok(());
+            }
+        }
+        Err(error) => eprintln!("Kuvo couldn't take in the transcript of {id}: {error}"),
+    }
+    drafts.push(legacy);
+    Ok(())
 }
 
 fn in_use(store: &SessionStore, roster: &Roster) -> io::Result<Vec<PathBuf>> {
@@ -1593,9 +1619,79 @@ fn undo_now(store: &SessionStore, keep: &Path) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::session_store::MessageOrder;
+
+    const CUT: &str = "KUVO_TEST_PLACEMENT_STEP";
+
+    pub(in crate::session_store) fn at_cut(step: &str) {
+        if std::env::var(CUT).as_deref() == Ok(step) {
+            println!("stop at {step}");
+            io::stdin().read_line(&mut String::new()).unwrap();
+            panic!("the parent did not stop placement");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_import_can_be_undone_at_every_step() {
+        use std::{io::{BufRead, BufReader}, process::{Command, Stdio}};
+        let id = "ses_brought";
+        let roster = Roster::default();
+        if std::env::var_os(CUT).is_some() {
+            let root = std::env::current_dir().unwrap();
+            let target = SessionStore::new(root.join("agents/sessions"));
+            let source = root.join("bundle");
+            let verified = manifest(&source, id).unwrap();
+            blocking(|| place_now(
+                &target, &roster, &BTreeMap::new(), &verified, &source, &root.join("keep"),
+                &root.join("work"), &BTreeMap::new(), &BTreeSet::new(), true,
+            )).unwrap();
+            panic!("missed cut");
+        }
+        let home = tempfile::tempdir().unwrap();
+        let source = SessionStore::new(home.path().join("source"));
+        let header = json!({"id":id,"location":{"directory":home.path()}});
+        source.create(header.as_object().unwrap().clone()).await.unwrap();
+        let rows = vec![json!({"type":"user","id":"msg_first","text":"Stay"}), json!({"type":"idle","id":"msg_end"})];
+        source.write_messages(id, rows.clone()).await.unwrap();
+        let input = crate::inbox::Input::new("msg_next".into(), "Next".into(), Vec::new(), crate::inbox::Delivery::Queue);
+        files::write_new(&source.folder(id).unwrap().join("agent.json"), &serde_json::to_vec(&json!({"inbox":[input]})).unwrap()).unwrap();
+        let bundle = home.path().join("bundle");
+        files::private_folder(&bundle).unwrap();
+        let (packed, _) = blocking(|| read(&source, &roster, id, &[id.into()], false, Some(&bundle), u64::MAX)).unwrap();
+        files::write_new(&bundle.join("carry.json"), &serde_json::to_vec(&packed).unwrap()).unwrap();
+        for step in ["claim", "waiting", "agent", "array", "imported", "closed", "verified", "listed"] {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .args(["an_interrupted_import_can_be_undone_at_every_step", "--nocapture"])
+                .current_dir(home.path()).env(CUT, step)
+                .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            let output = child.stdout.take().unwrap();
+            let (sent, event) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                let stopped = BufReader::new(output).lines().any(|line| line.unwrap().contains(&format!("stop at {step}")));
+                let _ = sent.send(stopped);
+            });
+            let stopped = event.recv_timeout(std::time::Duration::from_secs(30));
+            if !matches!(stopped, Ok(false)) {
+                let _ = child.kill();
+            }
+            let status = child.wait().unwrap();
+            reader.join().unwrap();
+            assert!(stopped.expect("placement stalled") && !status.success(), "{step}");
+            let target = SessionStore::new(home.path().join("agents/sessions"));
+            if step == "listed" {
+                assert_eq!(target.message_page(id, None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap().messages, rows);
+                assert_eq!(target.line(id).await.unwrap().unwrap()[0].id, "msg_next");
+            } else {
+                assert!(target.listing().await.unwrap().is_empty(), "{step}");
+            }
+            let keep = home.path().join("keep");
+            blocking(|| undo_now(&target, &keep)).unwrap();
+            assert!(!target.folder(id).unwrap().exists());
+            fs::remove_dir_all(keep).unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn a_taken_back_placement_waits_for_its_blocking_writer_before_undo() {
@@ -1734,6 +1830,88 @@ mod tests {
         assert!(source.read(&ids[0]).await.unwrap().is_some());
         fs::write(stage.join("sessions/ses_root/messages.json"), "[]").unwrap();
         assert!(manifest(&stage, &ids[0]).is_err());
+    }
+
+    #[test]
+    fn a_trial_keeps_the_array_and_a_failed_conversion_keeps_only_the_array() {
+        let id = "ses_brought";
+        let rows = br#"[{"type":"user","id":"msg_a","text":"Keep me"}]"#;
+        for trial in [false, true] {
+            let home = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(home.path().join("agents/sessions"));
+            let folder = store.folder(id).unwrap();
+            files::private_folder(&folder).unwrap();
+            let stage = tempfile::tempdir_in(&folder).unwrap();
+            let legacy = files::NewPayload::create(&stage, "messages.json").unwrap();
+            legacy.file().write_all(rows).unwrap();
+            if trial {
+                files::write_new(&home.path().join("run/previous"), b"previous").unwrap();
+            } else {
+                // No database can be made under this name.
+                fs::create_dir(stage.path().join(TRANSCRIPT)).unwrap();
+            }
+            let mut drafts = Vec::new();
+            stage_transcript(&store, id, &stage, legacy, &mut drafts).unwrap();
+            files::publish_new_with_header(stage, drafts, &folder.join("session.json"), b"{}").unwrap();
+            assert_eq!(fs::read(folder.join("messages.json")).unwrap(), rows);
+            assert_eq!(folder.join(TRANSCRIPT).is_file(), trial);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_damaged_picture_here_never_replaces_the_bytes_of_an_arriving_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = SessionStore::new(temp.path().join("source"));
+        let target = SessionStore::new(temp.path().join("target/agents/sessions"));
+        let id = "ses_picture";
+        let roster = Roster::default();
+        let header = json!({"id":id,"location":{"directory":temp.path()}});
+        source.create(header.as_object().unwrap().clone()).await.unwrap();
+        let rows = vec![json!({"type":"user","id":"msg_1","files":[{"mime":"image/png","data":"YWJj"}]})];
+        source.write_messages(id, rows.clone()).await.unwrap();
+        let bundle = temp.path().join("bundle");
+        files::private_folder(&bundle).unwrap();
+        let (packed, _) = blocking(|| read(&source, &roster, id, &[id.into()], false, Some(&bundle), u64::MAX)).unwrap();
+        files::write_new(&bundle.join("carry.json"), &serde_json::to_vec(&packed).unwrap()).unwrap();
+        let verified = manifest(&bundle, id).unwrap();
+        let pictures = target.attachments().unwrap().join(id).join(kuvo_store::once::TRANSCRIPT_PICTURES);
+        files::private_folder(&pictures).unwrap();
+        let picture = pictures.join(format!("{:x}.png", Sha256::digest(b"abc")));
+        fs::write(&picture, b"ab").unwrap();
+        blocking(|| place_now(
+            &target, &roster, &BTreeMap::new(), &verified, &bundle, &temp.path().join("keep"),
+            &temp.path().join("work"), &BTreeMap::new(), &BTreeSet::new(), true,
+        )).unwrap();
+        let page = target.message_page(id, None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap();
+        assert_eq!(page.messages, rows);
+        assert_eq!(fs::read(picture).unwrap(), b"ab");
+    }
+
+    #[tokio::test]
+    async fn moving_an_empty_conversation_keeps_it_empty_until_its_first_message() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = SessionStore::new(temp.path().join("source"));
+        let target = SessionStore::new(temp.path().join("target/agents/sessions"));
+        let roster = Roster::default();
+        let id = "ses_empty";
+        let header = json!({"id":id,"location":{"directory":temp.path().join("old")}});
+        source.create(header.as_object().unwrap().clone()).await.unwrap();
+        let stage = temp.path().join("stage");
+        files::private_folder(&stage).unwrap();
+        let (packed, _) = blocking(|| read(&source, &roster, id, &[id.to_owned()], false, Some(&stage), u64::MAX)).unwrap();
+        files::write_new(&stage.join("carry.json"), &serde_json::to_vec(&packed).unwrap()).unwrap();
+        let checked = manifest(&stage, id).unwrap();
+        blocking(|| place_now(
+            &target, &roster, &BTreeMap::new(), &checked, &stage, &temp.path().join("keep"),
+            &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true,
+        )).unwrap();
+        let folder = target.folder(id).unwrap();
+        assert!(target.message_page(id, None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap().messages.is_empty());
+        assert!(!folder.join("messages.json").exists());
+        assert!(!folder.join(TRANSCRIPT).exists(), "a blank conversation needs no database");
+        let row = json!({"id":"msg_first","type":"user","text":"Hello"});
+        target.write_messages(id, vec![row.clone()]).await.unwrap();
+        assert_eq!(target.message_page(id, None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap().messages, [row]);
     }
 
     #[tokio::test]

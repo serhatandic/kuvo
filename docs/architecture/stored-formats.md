@@ -409,6 +409,16 @@ values, and tell those as new. Once the update is kept (`settled`), the files ne
 
 ## Managed files in backups and moves
 
+### Publishing a moved conversation
+
+The portable transcript is an array. A verified empty array needs no transcript file, just as for a new conversation. For other arrays, `session_store/carry.rs` builds the database in a private directory under the claimed destination. Only this disposable database skips intermediate flushes. The source, received bundle, placement journal and waiting messages keep their usual guarantees. The writer closes the database with no rows left in a side file, then a new reader compares every row in order, including retained pictures. If a picture here has the expected name but different bytes, its original stays inline. A trial keeps the array for rollback. If conversion or verification fails, only the array is published as the transcript.
+
+`files::publish_new_with_header` flushes the finished files together, installs each under a new name and seals the directory and its ancestry. It keeps each file handle open from creation through the flush so delayed write errors reach the caller. **Only then** may it publish and seal `session.json`, which makes the conversation visible. A crash can keep the header rename even before the last directory flush. Combining the two directory flushes could leave a listed conversation without its messages. Until placement is accepted the journal can retire exactly the claimed directories, including any abandoned private drafts. Arrival and ownership still require the usual receipts.
+
+On Linux, each file and directory gets an `fsync`. macOS hands those writes to the filesystem with `fsync` and waits with `F_FULLFSYNC` once per writable volume at each batch boundary. On Windows the store flushes file handles with `FlushFileBuffers` before installing each name with `MoveFileExW(MOVEFILE_WRITE_THROUGH)`. Windows has no separate directory flush here.
+
+### Other managed files
+
 - The session attachment store owns the regular files under the box and Mac attachment roots; expiry and deletion stay with it. A Work Queue item's file list defines its promised files and sizes.
 - Attachments are opaque bytes whatever their name.
 - A move inventories both attachment roots for the root session and carried children, plus managed references in exports and waiting prompts. Each file has its own identity, size and SHA-256, and a missing managed reference blocks the move. Installation assigns an absolute path under the destination session's attachment folder and rewrites known paths in engine exports, bridge transcripts, session metadata and the waiting queue: in generated notes only absolute-path lines of the final attachment block change; bare prose paths and provider-private native files keep their text. Moved payloads are exempt from the 14-day upload cleanup.

@@ -267,9 +267,13 @@ pub fn sync_file_system(path: &Path) -> io::Result<bool> {
 /// cache until `settle_disks`, which waits once for all of them: asking it to empty that cache
 /// for every file of a large tree takes many minutes. Elsewhere this is the whole flush.
 pub fn write_out(path: &Path, _folder: bool) -> io::Result<()> {
-    let file = File::open(path)?;
+    write_out_file(&File::open(path)?)
+}
+
+/// Like `write_out`, retaining the writer's handle for delayed write errors.
+pub fn write_out_file(file: &File) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    return Ok(rustix::fs::fsync(&file)?);
+    return Ok(rustix::fs::fsync(file)?);
     #[cfg(not(target_os = "macos"))]
     file.sync_all()
 }

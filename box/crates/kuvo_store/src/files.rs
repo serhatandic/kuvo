@@ -305,6 +305,69 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, bytes, None, platform::publish_new).map_err(|error| at("publishing", path, error))
 }
 
+/// A file being built in a private directory. Keep the original handle through
+/// write-out so an error reported after a successful write cannot go unnoticed.
+pub struct NewPayload {
+    path: PathBuf,
+    file: fs::File,
+}
+
+impl NewPayload {
+    pub fn create(stage: &tempfile::TempDir, name: &str) -> io::Result<Self> {
+        if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let path = stage.path().join(name);
+        let file = fs::File::create_new(&path)?;
+        platform::private_file(&file)?;
+        Ok(Self { path, file })
+    }
+
+    pub fn file(&self) -> &fs::File {
+        &self.file
+    }
+}
+
+/// Install finished files in a newly claimed folder. The header makes the set visible, so
+/// even a cut during its rename must leave every file it describes whole. Only the caller's
+/// journal may undo a partial set. No name in the destination can be overwritten.
+pub fn publish_new_with_header(
+    staging: tempfile::TempDir,
+    drafts: Vec<NewPayload>,
+    header: &Path,
+    bytes: &[u8],
+) -> io::Result<()> {
+    crate::fence::check()?;
+    let folder = parent(header)?;
+    if parent(staging.path())? != folder {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for NewPayload { path, file } in &drafts {
+        if parent(path)? != staging.path() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        cut("file", path)?;
+        platform::write_out_file(file).map_err(|error| at("syncing", path, error))?;
+        #[cfg(test)]
+        power::note(|| power::Step::Bytes(path.clone(), fs::read(path).unwrap()));
+    }
+    settle([folder])?;
+    // One attachment inventory change spans the whole publication. Taking
+    // the read guard a second time could deadlock behind a waiting sweep.
+    let _change = crate::attachment_changes::begin();
+    for NewPayload { path, file } in drafts {
+        crate::fence::check()?;
+        drop(file);
+        let to = folder.join(path.file_name().unwrap());
+        cut("rename", &to)?;
+        platform::publish_new_alone(&path, &to)?;
+        renamed(&path, &to);
+    }
+    staging.close()?;
+    sync_ancestry(folder)?;
+    publish_prepared(header, None, platform::publish_new, platform::private_file, |file| file.write_all(bytes))
+}
+
 /// `write_new` for a file that must only ever have one name (the vault's key file, which is
 /// refused with a second): moved into place rather than linked, so no draft is left beside it
 /// holding the same file.
@@ -377,10 +440,20 @@ pub(crate) fn write_like(path: &Path, bytes: &[u8], like: impl Iterator<Item = P
     .map_err(|error| at("replacing", path, error))
 }
 
-fn holds(file: &mut fs::File, bytes: &[u8]) -> io::Result<bool> {
-    let mut found = Vec::with_capacity(bytes.len() + 1);
-    file.take(bytes.len() as u64 + 1).read_to_end(&mut found)?;
-    Ok(found == bytes)
+/// Compare from the current position through the end, without a second full copy.
+pub fn holds(file: &mut fs::File, bytes: &[u8]) -> io::Result<bool> {
+    if file.metadata()?.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let mut buffer = [0; 8192];
+    for part in bytes.chunks(buffer.len()) {
+        let read = &mut buffer[..part.len()];
+        file.read_exact(read)?;
+        if read != part {
+            return Ok(false);
+        }
+    }
+    Ok(file.read(&mut buffer[..1])? == 0)
 }
 
 fn draft() -> tempfile::Builder<'static, 'static> {

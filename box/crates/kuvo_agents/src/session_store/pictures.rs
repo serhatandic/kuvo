@@ -154,7 +154,14 @@ fn retain_uri(attachments: &Path, session: &str, uri: &str, mime: &str) -> Optio
         .join(session)
         .join(FOLDER)
         .join(format!("{hash}.{}", extension(mime)));
-    if !file.exists() {
+    if file.exists() {
+        // A previous import may have left damaged bytes at the expected name.
+        // Keep the original inline if we can't prove it's the same picture.
+        let mut existing = kuvo_store::files::open_payload(&file).ok()?;
+        if !kuvo_store::files::holds(&mut existing, &data).ok()? {
+            return None;
+        }
+    } else {
         // A full disk must leave the original picture readable.
         let folder = file.parent()?;
         std::fs::create_dir_all(folder).ok()?;
