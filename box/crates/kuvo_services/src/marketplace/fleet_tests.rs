@@ -715,6 +715,48 @@ async fn each_run_has_its_own_marketplace_address_and_the_tools_move_to_it() {
     last.stop().await;
 }
 
+/// A start writes only what changed. Where nothing can be saved, integrations work all the same, at
+/// the new address, and it's saved once it can be.
+#[cfg(unix)]
+#[tokio::test]
+async fn marketplace_connections_work_while_nothing_can_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (service, _, relay) = computer(
+        root.path(), "Studio", older_skills::network(false), reqwest::Client::new(), None,
+    ).await;
+    let folder = root.path().join("Studio/box/marketplace");
+    let (record, index) = (folder.join("mcp-relay-v1.json"), folder.join("mcp-tools-v1.json"));
+    let read = |path: &Path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap();
+    let port = service.connections.relay_port().unwrap();
+    let off = json!({"marketplace-off": {"disabled": true, "off": "It's off."}});
+    kuvo_store::files::write_atomic(&index, &serde_json::to_vec(&off).unwrap()).unwrap();
+    relay.stop().await;
+    let stamps = || [&record, &index].map(|path| kuvo_store::files::file_stamp(path).unwrap());
+    let before = stamps();
+    service.connections.start_relay().await.unwrap().stop().await;
+    assert_eq!(stamps(), before, "nothing changed, so nothing is written");
+
+    let tool = |port: u16| json!({"marketplace-one": {"type": "remote", "url": format!("http://127.0.0.1:{port}/marketplace/mcp/one")}});
+    kuvo_store::files::write_atomic(&index, &serde_json::to_vec(&tool(port)).unwrap()).unwrap();
+    std::fs::remove_file(&record).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let again = service.connections.start_relay().await.expect("it listens all the same");
+    let now = service.connections.relay_port().expect("signing in works");
+    assert_eq!(read(&index), tool(now));
+    assert!(!record.exists());
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for _ in 0..200 {
+        if record.exists() { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(read(&record)["port"], now);
+    let key = read(&record)["key"].clone();
+    again.stop().await;
+    service.connections.start_relay().await.unwrap().stop().await;
+    assert_eq!(read(&record)["key"], key, "the next run has the same key");
+}
+
 #[tokio::test]
 async fn marketplace_add_reaches_cloudflare_sign_in_after_a_failed_connection() {
     let root = tempfile::tempdir().unwrap();

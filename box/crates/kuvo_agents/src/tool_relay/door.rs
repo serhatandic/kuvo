@@ -5,7 +5,7 @@
 
 use super::{Inner, ToolRelay, serve};
 use kuvo_os::ipc::{Channel, Endpoint, Listener};
-use std::{io, path::{Path, PathBuf}, sync::{OnceLock, Weak}, time::Duration};
+use std::{io, path::{Path, PathBuf}, sync::{Arc, Mutex, OnceLock, PoisonError, Weak}, time::Duration};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -16,12 +16,14 @@ pub(super) struct Door {
     folder: PathBuf,
     endpoint: OnceLock<Endpoint>,
     accepting: OnceLock<JoinHandle<()>>,
+    /// Why it can't be opened, while that's so.
+    closed: Arc<Mutex<Option<String>>>,
 }
 
 impl Door {
     /// The one beside the relay's `record`.
     pub(super) fn beside(record: &Path) -> Option<Self> {
-        Some(Self { folder: record.parent()?.to_owned(), endpoint: OnceLock::new(), accepting: OnceLock::new() })
+        Some(Self { folder: record.parent()?.to_owned(), endpoint: OnceLock::new(), accepting: OnceLock::new(), closed: Arc::default() })
     }
 
     pub(super) fn endpoint(&self) -> io::Result<&Endpoint> {
@@ -34,15 +36,26 @@ impl Door {
 
     /// Opens it (or has it already: `reserved`), and answers there for `relay` until `stop`. A box that's still going has it a
     /// moment longer: the callers wait too, and nothing is said anywhere else meanwhile.
-    pub(super) fn open(&self, mut reserved: Option<Listener>, relay: Weak<Inner>, stop: CancellationToken) {
+    pub(super) fn open(&self, reserved: Option<Listener>, relay: Weak<Inner>, stop: CancellationToken) {
         let endpoint = match self.endpoint() {
             Ok(endpoint) => endpoint.clone(),
             Err(error) => return eprintln!("The tools' socket can't be opened: {error}"),
         };
+        let closed = self.closed.clone();
+        let bind = move || {
+            let bound = endpoint.bind();
+            // (One another box still has is free in a moment. Windows calls that a refusal.)
+            let taken = if cfg!(windows) { io::ErrorKind::PermissionDenied } else { io::ErrorKind::AddrInUse };
+            let why = bound.as_ref().err().filter(|error| error.kind() != taken).map(io::Error::to_string);
+            *closed.lock().unwrap_or_else(PoisonError::into_inner) = why;
+            bound
+        };
+        // (Tried before anyone is given it.)
+        let mut first = Some(reserved.map_or_else(&bind, Ok));
         let accepting = tokio::spawn(async move {
             let mut said = false;
             let mut listener = loop {
-                match reserved.take().map_or_else(|| endpoint.bind(), Ok) {
+                match first.take().unwrap_or_else(&bind) {
                     Ok(listener) => break listener,
                     Err(error) if !said => {
                         eprintln!("The tools' socket isn't open yet: {error}");
@@ -72,6 +85,11 @@ impl Door {
             }
         });
         let _ = self.accepting.set(accepting);
+    }
+
+    /// Why nobody can reach the relay by it now, where that's known.
+    pub(super) fn problem(&self) -> Option<String> {
+        self.closed.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     pub(super) fn is_closed(&self) -> bool {

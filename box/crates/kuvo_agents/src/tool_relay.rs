@@ -580,8 +580,10 @@ impl ToolRelay {
                 timeout: relayed.timeout,
             }));
         };
+        // (Told apart, so an agent whose tools couldn't be reached is given them again once they can.)
+        let reached = if env.iter().any(|(name, _)| *name == crate::tool_forwarder::PROBLEM) { "unreached" } else { "forward" };
         Ok(Some(AgentTools::Stdio {
-            key: format!("forward:{key}"),
+            key: format!("{reached}:{key}"),
             command,
             args: vec!["mcp".into()],
             env: env
@@ -593,17 +595,19 @@ impl ToolRelay {
     }
 
     /// What the program that forwards to the relay (`kuvo-box mcp`) is given: where to reach it, the
-    /// key and the longest a tool may take. None where the relay keeps nothing on disk, and so has
+    /// key, the longest a tool may take, and why it can't be reached where that's known. None where the relay keeps nothing on disk, and so has
     /// no socket.
-    pub fn forwarder_env(&self, authorization: &str, timeout: Duration) -> io::Result<Option<[(&'static str, String); 3]>> {
+    pub fn forwarder_env(&self, authorization: &str, timeout: Duration) -> io::Result<Option<Vec<(&'static str, String)>>> {
         let Some(door) = &self.0.door else { return Ok(None) };
         let path = door.endpoint()?.path().to_owned().into_os_string().into_string()
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "The tools' socket has a name that isn't text."))?;
-        Ok(Some([
+        let mut env = vec![
             (crate::tool_forwarder::SOCKET, path),
             (crate::tool_forwarder::KEY, authorization.to_owned()),
             (crate::tool_forwarder::TIMEOUT, timeout.as_millis().to_string()),
-        ]))
+        ];
+        env.extend(door.problem().map(|why| (crate::tool_forwarder::PROBLEM, why)));
+        Ok(Some(env))
     }
 
     /// Kuvo's tools for a conversation straight from the relay, over HTTP (an agent with

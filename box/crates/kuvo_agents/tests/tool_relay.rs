@@ -293,6 +293,49 @@ async fn a_call_during_a_restart_waits_for_kuvo_and_is_never_said_to_whoever_has
     }
 }
 
+/// Where the tools' socket can't be made, an agent is told why at once, of Kuvo's tools and of the
+/// computer's servers, and has them once it can be.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_is_told_at_once_why_its_tools_cant_be_reached() {
+    use kuvo_agents::{tool_forwarder::{KEY, PROBLEM, Relay, SOCKET, forward}, tool_relay::AgentTools};
+    let scratch = tempfile::tempdir().unwrap();
+    let record = run_folder(scratch.path());
+    let in_the_way = record.with_file_name("tools.sock");
+    std::fs::write(&in_the_way, "not a socket").unwrap();
+    let relay = ToolRelay::new(Some(record), program("said", None)).unwrap();
+    relay.set_forwarder(Some("kuvo-box".into()));
+    let Some(AgentTools::Stdio { env, key: unreached, .. }) = relay.agent_tools("ses_one", 1, true).await.unwrap() else { panic!("the forwarder") };
+    let given = |name: &str| env[std::ffi::OsStr::new(name)].to_str().unwrap().to_owned();
+    assert!(given(PROBLEM).contains("private socket"), "{}", given(PROBLEM));
+    let start = || Relay::socket(Path::new(&given(SOCKET)), given(KEY), Duration::from_secs(5)).unwrap().with_problem(given(PROBLEM));
+    let mut agents = Vec::new();
+    for (relay, who) in [(start(), "Kuvo's tools"), (start().for_server("notes".into()), "This server")] {
+        let (mut send, input) = tokio::io::duplex(1 << 16);
+        let (output, replies) = tokio::io::duplex(1 << 16);
+        tokio::spawn(forward(relay, BufReader::new(input), output));
+        let mut replies = BufReader::new(replies).lines();
+        send.write_all(format!("{}\n", initialize()).as_bytes()).await.unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(5), replies.next_line()).await.expect("told at once").unwrap().unwrap();
+        let why = serde_json::from_str::<Value>(&line).unwrap()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(why.starts_with(who) && why.contains(&given(PROBLEM)), "{why}");
+        agents.push((send, replies));
+    }
+    std::fs::remove_file(&in_the_way).unwrap();
+    for _ in 0..500 {
+        if in_the_way.exists() { break; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (send, replies) = &mut agents[0];
+    send.write_all(format!("{}\n", tool_call(1)).as_bytes()).await.unwrap();
+    let line = tokio::time::timeout(Duration::from_secs(20), replies.next_line()).await.expect("no answer").unwrap().unwrap();
+    assert_eq!(said(&serde_json::from_str(&line).unwrap()), "ses_one");
+    let Some(AgentTools::Stdio { env, key, .. }) = relay.agent_tools("ses_one", 1, true).await.unwrap() else { panic!("the forwarder") };
+    assert!(!env.contains_key(std::ffi::OsStr::new(PROBLEM)));
+    assert_ne!(key, unreached, "its agent is given them again");
+    relay.shutdown().await;
+}
+
 /// What a resident reads of a conversation whose agent was at work when it started.
 struct AtWork(PathBuf, ComputerServers);
 

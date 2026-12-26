@@ -32,7 +32,7 @@ use super::OpenCodeProgram;
 
 /// Kuvo's tools for its one server: what the program that forwards them is given, and how long a
 /// tool may take.
-async fn engine_forwarder(relay: &crate::tool_relay::ToolRelay) -> Option<([(&'static str, String); 3], Duration)> {
+async fn engine_forwarder(relay: &crate::tool_relay::ToolRelay) -> Option<(Vec<(&'static str, String)>, Duration)> {
     let tools = relay.engine_tools().await.ok().flatten()?;
     match relay.forwarder_env(&tools.authorization, tools.timeout) {
         Ok(env) => env.map(|env| (env, tools.timeout)),

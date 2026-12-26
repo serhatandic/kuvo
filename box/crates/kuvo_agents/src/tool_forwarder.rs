@@ -36,11 +36,15 @@ use tokio_util::sync::CancellationToken;
 /// How long a call keeps trying to reach a relay that's restarting.
 const RETRY_FOR: Duration = Duration::from_secs(80);
 const NOTIFY_WAIT: Duration = Duration::from_secs(5);
+const TOOLS: &str = "Kuvo's tools";
 
 /// What it's given: the relay's socket, this session's key, and the longest a tool may take.
 pub const SOCKET: &str = "KUVO_TOOL_SOCKET";
 pub const KEY: &str = "KUVO_TOOL_RELAY_KEY";
 pub const TIMEOUT: &str = "KUVO_TOOL_TIMEOUT";
+/// Why the socket couldn't be opened, where that was known as the agent was given it: it isn't
+/// waited for then.
+pub const PROBLEM: &str = "KUVO_TOOL_PROBLEM";
 /// Which of the computer's servers it is: the end of its path at the relay. None: Kuvo's tools.
 pub const SERVER: &str = "KUVO_TOOL_SERVER";
 
@@ -52,6 +56,15 @@ pub struct Relay {
     /// The longest one tool may take.
     timeout: Duration,
     server: Option<String>,
+    unreached: Arc<Mutex<Unreached>>,
+}
+
+/// Why the relay wasn't reached the last time it was tried. Nothing once it is.
+#[derive(Default)]
+struct Unreached {
+    why: Option<String>,
+    /// Waiting for it doesn't help.
+    known: bool,
 }
 
 #[derive(Clone)]
@@ -64,19 +77,37 @@ enum At {
 
 impl Relay {
     pub fn socket(path: &Path, key: String, timeout: Duration) -> io::Result<Self> {
-        Ok(Self { at: At::Socket(Endpoint::told(path, Channel::Tools)?), key, timeout, server: None })
+        Ok(Self { at: At::Socket(Endpoint::told(path, Channel::Tools)?), key, timeout, server: None, unreached: Arc::default() })
     }
 
     pub fn address(url: &str, key: String, timeout: Duration) -> io::Result<Self> {
         let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "KUVO_TOOL_RELAY isn't an address.");
         let url: Uri = url.parse().map_err(|_| invalid())?;
         let host = url.authority().ok_or_else(invalid)?.to_string();
-        Ok(Self { at: At::Address { host, path: url.path().to_owned() }, key, timeout, server: None })
+        Ok(Self { at: At::Address { host, path: url.path().to_owned() }, key, timeout, server: None, unreached: Arc::default() })
     }
 
     /// One of the computer's servers there, by the end of its path.
     pub fn for_server(self, server: String) -> Self {
         Self { server: Some(server), ..self }
+    }
+
+    /// Kuvo knows why it can't be reached.
+    pub fn with_problem(self, why: String) -> Self {
+        *self.unreached() = Unreached { why: Some(why), known: true };
+        self
+    }
+
+    fn unreached(&self) -> std::sync::MutexGuard<'_, Unreached> {
+        self.unreached.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Why `who` (Kuvo's tools, or a server) gave no answer.
+    fn no_answer(&self, who: &str) -> String {
+        match &self.unreached().why {
+            Some(why) => format!("{who} can't be reached: Kuvo's private connection for them isn't open on this computer ({why})."),
+            None => format!("{who} didn't answer."),
+        }
     }
 
     /// The relay as the agent's environment gives it.
@@ -93,6 +124,10 @@ impl Relay {
             Some(path) => Self::socket(Path::new(&path), read(KEY)?, timeout),
             None => Self::address(&read("KUVO_TOOL_RELAY")?, read(KEY)?, timeout),
         }?;
+        let relay = match std::env::var(PROBLEM) {
+            Ok(why) => relay.with_problem(why),
+            Err(_) => relay,
+        };
         Ok(match std::env::var(SERVER) {
             Ok(server) => relay.for_server(server),
             Err(_) => relay,
@@ -128,7 +163,20 @@ impl Relay {
     /// One request on a connection of its own, and its answer's beginning.
     async fn ask(&self, request: http::request::Builder, body: String) -> Result<Response<Incoming>, Failed> {
         let request = request.body(Full::new(Bytes::from(body))).map_err(|_| Failed::Sent)?;
-        let stream = self.connect().await.map_err(|_| Failed::Unreached)?;
+        let stream = match self.connect().await {
+            Ok(stream) => {
+                *self.unreached() = Unreached::default();
+                stream
+            }
+            Err(error) => {
+                let mut unreached = self.unreached();
+                if unreached.known {
+                    return Err(Failed::Known);
+                }
+                unreached.why = Some(error.to_string());
+                return Err(Failed::Unreached);
+            }
+        };
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(|_| Failed::Unreached)?;
         // (It ends with the answer, or once nobody waits for that.)
         tokio::spawn(connection);
@@ -140,6 +188,8 @@ impl Relay {
 enum Failed {
     /// Nobody was there: nothing was said.
     Unreached,
+    /// As that, and it's known why: it isn't tried again.
+    Known,
     /// It may have been heard.
     Sent,
 }
@@ -291,7 +341,7 @@ impl Shared {
         let outcome = tokio::select! {
             outcome = self.call(&body, replay, initialize) => Some(outcome),
             () = cancel.cancelled() => None,
-            () = tokio::time::sleep_until(deadline), if !waits => Some(Err(didnt_answer())),
+            () = tokio::time::sleep_until(deadline), if !waits => Some(Err(self.relay.no_answer(TOOLS))),
         };
         self.calls
             .lock()
@@ -373,11 +423,9 @@ impl Shared {
                         break;
                     }
                 }
-                Err(error) => {
-                    if !replay && matches!(error, Failed::Sent) {
-                        break;
-                    }
-                }
+                Err(Failed::Known) => break,
+                Err(Failed::Sent) if !replay => break,
+                Err(_) => {}
             }
             let by = *retry_by.get_or_insert_with(|| Instant::now() + RETRY_FOR);
             if Instant::now() >= by {
@@ -385,7 +433,7 @@ impl Shared {
             }
             sleep(Duration::from_millis(200)).await;
         }
-        Err(didnt_answer())
+        Err(self.relay.no_answer(TOOLS))
     }
 
     /// POST one message. Answers its status and, for a success, its JSON.
@@ -475,10 +523,6 @@ fn truthy(value: &Value) -> bool {
         Value::String(text) => !text.is_empty(),
         _ => true,
     }
-}
-
-fn didnt_answer() -> String {
-    "Kuvo's tools didn't answer.".into()
 }
 
 #[cfg(test)]

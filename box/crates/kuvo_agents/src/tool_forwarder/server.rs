@@ -100,9 +100,7 @@ fn failure(id: &Value, why: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":why}})
 }
 
-fn didnt_answer() -> String {
-    "This server didn't answer.".into()
-}
+const SERVER: &str = "This server";
 
 impl Server {
     async fn say(&self, message: Value) {
@@ -142,7 +140,7 @@ impl Server {
         let mut unanswered = None;
         loop {
             let asked = tokio::time::timeout_at(until, self.exchange(&Connection::default(), start)).await;
-            match asked.map_err(|_| didnt_answer())? {
+            match asked.map_err(|_| self.relay.no_answer(SERVER))? {
                 Ok(Answered { session, answer: Some(answer), .. }) => {
                     if answer.get("error").is_none() {
                         let mut connection = held(&self.connection);
@@ -157,11 +155,12 @@ impl Server {
                 Ok(Answered { status, .. }) if status != 502 && status != 503 => {
                     return Err(format!("This server couldn't start (HTTP {status})."));
                 }
+                Err(Failed::Known) => return Err(self.relay.no_answer(SERVER)),
                 _ => {}
             }
             // (Starting it twice is no harm: one nobody is connected to is let go of.)
             if Instant::now() >= *unanswered.get_or_insert_with(|| Instant::now() + RETRY_FOR) {
-                return Err(didnt_answer());
+                return Err(self.relay.no_answer(SERVER));
             }
             sleep(AGAIN).await;
         }
@@ -190,7 +189,7 @@ impl Server {
             answer = self.ask(&message) => Some(answer),
             // (The agent no longer waits for it.)
             () = cancel.cancelled() => None,
-            () = sleep(self.relay.timeout + RETRY_FOR) => Some(Err(didnt_answer())),
+            () = sleep(self.relay.timeout + RETRY_FOR) => Some(Err(self.relay.no_answer(SERVER))),
         };
         held(&self.calls).remove(&key_of(&id));
         if let Some(answer) = answer {
@@ -216,10 +215,11 @@ impl Server {
                 Err(Failed::Sent) if call => {
                     return Err("Kuvo restarted before this call was answered. It may have been done: check before you make it again.".into());
                 }
+                Err(Failed::Known) => return Err(self.relay.no_answer(SERVER)),
                 Err(Failed::Sent) => {}
             }
             if Instant::now() >= *until.get_or_insert_with(|| Instant::now() + RETRY_FOR) {
-                return Err(didnt_answer());
+                return Err(self.relay.no_answer(SERVER));
             }
             sleep(AGAIN).await;
         }
