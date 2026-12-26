@@ -133,8 +133,10 @@ An app open here or there changes none of this, nor does an agent at work that n
   says nothing. Each change ends in a check of eight bytes made of the one before it: two computers
   with the same check have the same queue, so that check is all that's compared, in `activity` and
   after a reconnect. A computer that was away gets what it lacks out of the last 2,000 changes (4 MB)
-  kept, and only behind those the whole queue in pages. `work-queue-traffic.test.mjs` holds these
-  rules, and counts the whole queues sent: none for any change, turn, lost answer, restart or short
+  kept, and only behind those the whole queue in pages of 2.5 MB, however many. A page is never less
+  than an item, so one of an item with 200 notes at their longest is up to 45 MB: that goes only to a
+  computer with `line.long-lists`, and only where the item goes whole: in a whole
+  queue, or as it's added or merged. `work-queue-traffic.test.mjs` holds these rules, and counts the whole queues sent: none for any change, turn, lost answer, restart or short
   absence.
 - **An app's access names its computer** in 51 bytes a row, at most 64 rows, in the list of computers
   and in the list of apps. Both go only when one of them changes (`devices_tests.rs`).

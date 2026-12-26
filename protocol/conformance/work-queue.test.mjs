@@ -159,7 +159,7 @@ test("a Work Queue saved by a later version is left as it is, and the computer s
   saveItems(queueRoot(studio), "usr_you", [{ id: "wqi_abcdefghijklmnopqrst", title: "From a later version", status: "todo" }]);
   const file = path.join(queueRoot(studio), "queue.db");
   const db = new DatabaseSync(file);
-  db.exec("PRAGMA user_version = 2; PRAGMA wal_checkpoint(TRUNCATE);");
+  db.exec("PRAGMA user_version = 3; PRAGMA wal_checkpoint(TRUNCATE);");
   db.close();
   const bytes = readFileSync(file);
   const ask = studio.connect(await studio.start().ready());
@@ -168,7 +168,7 @@ test("a Work Queue saved by a later version is left as it is, and the computer s
     return !queueOpening(answer) && answer;
   }, "The queue never left the opening state", 20000);
   assert.equal(refused.status, 409, refused.text);
-  assert.match(refused.json.message, /Work Queue format version 2 is unsupported/);
+  assert.match(refused.json.message, /Work Queue format version 3 is unsupported/);
   assert.equal((await ask("GET", "kuvo/setup")).status, 200);
   assert.deepEqual(readFileSync(file), bytes);
 });
@@ -1837,7 +1837,7 @@ test("a new main keeps a confirmed edit from another copy at the same count", { 
     const row = { id, owner: "usr_you", number: 1, title, status: "todo", order: 1, created: stamp(8), updated: stamp(at) };
     const mark = { setup: setup.id, main: main.key, term: 1, seq: 7 };
     if (peer === spare && process.env.KUVO_LEAD_BIN) {
-      saveOlderItems(queueRoot(peer), "usr_you", [row], { place: "copy", mark });
+      saveOlderItems(queueRoot(peer), "usr_you", [row], process.env.KUVO_LEAD_BIN, { place: "copy", mark });
     } else {
       saveItems(queueRoot(peer), "usr_you", [row], "copy");
       saveState(queueRoot(peer), "copy", mark);
@@ -3016,7 +3016,8 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   assert.equal(joined.code, 0, joined.log);
   await first.stop();
   for (const each of [studio, lab]) rmSync(queueRoot(each), { recursive: true, force: true });
-  (older === "main" ? saveOlderItems : saveItems)(queueRoot(studio), "usr_you", [own, far, shared]);
+  if (older === "main") saveOlderItems(queueRoot(studio), "usr_you", [own, far, shared], released);
+  else saveItems(queueRoot(studio), "usr_you", [own, far, shared]);
   const mainRecord = await studio.start(older === "main" ? released : undefined).ready(), main = await connectQueue(studio, mainRecord);
   const member = await connectQueue(lab, await lab.start(older === "member" ? released : undefined).ready());
   const status = async (ask, row) => (await ask("GET", "kuvo/work-queue/items/" + row.id)).json?.item?.status;

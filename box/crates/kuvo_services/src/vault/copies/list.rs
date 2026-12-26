@@ -454,8 +454,7 @@ impl List {
         let result = if page.of > MOST_PAGES {
             Err(Error::refused(413, "This computer can’t take a Vault list over 64 pages. Shorten the list on the main computer to sync it again."))
         } else {
-            pages.add((page.at.0, page.at.1), page.page, page.of, rows_in(page.rows))
-                .map_err(|error| Error::refused(413, error.to_string()))
+            Ok(pages.add((page.at.0, page.at.1), page.page, page.of, rows_in(page.rows)))
         };
         let rows = match result {
             Ok(Some(rows)) => rows,
