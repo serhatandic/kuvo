@@ -12,8 +12,8 @@ VPS beside the relay. It does:
   chargebacks and the billing portal;
 - **the work licence**: $12 a month or $120 a year per person, included with Medium and Large (`includesLicence` in `src/plans.ts`; a Small bought while it included one keeps it until its plan changes);
 - **the waitlist**: sign-ups from the website or the app, mailed in order when room opens;
-- **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
-  release is out, with a one-click unsubscribe;
+- **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when Kuvo is
+  out, which the owner sends from the panel, with a one-click unsubscribe;
 - **anonymous analytics ingest**: a catalog-checked, rate-limited route to our self-hosted OpenPanel;
 - **[the owner panel](owner-panel.md)** at `/admin` for counts, sales, rentals and service health. New paid rentals and the work licence each have a switch, both off by default. Grants still start.
 - **an admin API**: capacity, pauses, flags, alerts, grants and the numbers;
@@ -80,6 +80,8 @@ the service rejects all webhook events. The owner can still sign in to see why n
 | `SPIKE_NEW_ACCOUNTS_PER_HOUR`, `SPIKE_CHECKOUTS_PER_HOUR` | Alert lines (20, 10) |
 | `SPIKE_ACCOUNTS_PER_IP_PER_DAY` | Flags an IP and its accounts (3) |
 | `DISPUTES_PAUSE_PER_DAY` | Pauses sales (3) |
+| `RELEASE_MAIL_PER_MINUTE` | How fast the [release email](#the-release-email) goes (60, at most 300: half of Resend's 10 requests a second) |
+| `RELEASE_MAIL_PER_DAY`, `RELEASE_MAIL_PER_MONTH` | It waits once this many emails went out since midnight UTC (50) or in 31 days (1500), by Resend's count of the whole account too. The defaults are half of Resend's free plan |
 | `TRUST_PROXY` | `1` behind nginx: the client's address is in `X-Real-IP` |
 | `PORT`, `HOST`, `DATA_DIR` | `8791`, `0.0.0.0`, `./data` |
 | `BACKUP_AGE_RECIPIENT`, `BACKUP_DIR`, `BACKUP_KEEP` | For the backup command: the age public key, where backups go (`./backups`), how many to keep (14) |
@@ -112,7 +114,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `POST /signin/recover` | email code | `{challengeId, code, label?, setupId, holder, token}` replaces the active setup session for the verified account atomically. The computer first saves the new random 256-bit token. No account is created. |
 | `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. A website join to a release list also answers with an `answerToken` (for any address, new or not). Signed in: `{plan}` or `{list}`. The website's pages call it and the next route (CORS for `WEBSITE_ORIGINS`) |
 | `POST /waitlist/answers` | a join's `answerToken` | `{answerToken, system?, sandboxes?}`: the two optional questions the website asks after a launch-list join, `system` one of `mac`, `windows`, `linux` (or `null` to take it back) and `sandboxes` true or false. Only the token of a join that added the address saves, for a day; any other gets the same `{saved: true}` |
-| `GET /unsubscribe?token=` | the link in a release list's mail | Takes that address off that list and redirects to `WEBSITE_URL/unsubscribed/` |
+| `GET /unsubscribe?token=` | the link in the release email | Takes that address off the release lists and redirects to `WEBSITE_URL/unsubscribed/` |
 | `POST /unsubscribe?token=` | the mail app | The same, as RFC 8058's one-click unsubscribe (`List-Unsubscribe-Post`) |
 | `GET /sandbox/paid` | anyone | The page Creem sends the buyer's browser to after paying (`CHECKOUT_SUCCESS_URL`'s default): says the sandbox is getting ready in Kuvo. Plain HTML, no scripts, `noindex`; it reads nothing from the request |
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
@@ -274,19 +276,50 @@ Installed boxes read these answers and drop fields they don't know, so add field
   asks which system the person uses and whether sandboxes interest them too, both optional. The
   join's answer token says whose answers they are, so they need no second human check; only a join
   that added the address keeps the token's hash (for a day), so joining with someone else's address
-  can't change their answers, and every join gets a token alike. Unsubscribing from the launch list
-  deletes them.
+  can't change their answers, and every join gets a token alike. Unsubscribing deletes them.
 - **Release lists** (`src/release-lists.ts`): the same checks and limits as the waitlist's website
-  joins, one entry per address and list, never mailed when room opens. Each list gets one mail when
-  its release is out (`releaseOutMail` in `src/mail.ts` renders it; sending it to a list is not
-  built yet), with an unsubscribe link and `List-Unsubscribe` headers. The link's token is the
-  address (base64url, so readable) and list signed with `SIGNIN_SECRET` (nothing stored; changing
-  that secret ends old links; nginx keeps no log of it), and opening it takes the address off at once: each list gets one mail, so a mail scanner
-  opening it after delivery takes off nothing still to come.
+  joins, one entry per address and list, never mailed when room opens. Each person gets one mail
+  when Kuvo is out ([the release email](#the-release-email)), with an unsubscribe link and
+  `List-Unsubscribe` headers. The link's token is the address (base64url, so readable) and list
+  signed with `SIGNIN_SECRET` (nothing stored; changing that secret ends old links; nginx keeps no
+  log of it), and opening it takes the address off every release list at once: they share one mail,
+  so a mail scanner opening it after delivery takes off nothing still to come.
 - **The minute job** (`everyMinute` in `src/app.ts`, on a timer in `src/server.ts`): holds that
   ran out, the waitlist, subscriptions to read back, boat's alarms, and old rows.
 - **Storage** (`src/db.ts`): one SQLite file (`DATA_DIR/account.sqlite`) through Node's
   `node:sqlite`, WAL mode, `migrations/` applied in order at start.
+
+## The release email
+
+`src/release-mail.ts` sends "Kuvo is out", and only when the owner presses for it: **Release email**
+in [the owner panel](owner-panel.md). Nothing else starts it.
+
+- **One press means everyone who hasn't had it**, one email each. Someone on one list gets that
+  list's (Kuvo, Kuvo for Windows, Kuvo for Linux, each with its own download page); someone on two or
+  three gets Kuvo's, whose page has every system. The launch list's answers aren't used for it.
+- **A test comes first**: all three emails, to `OWNER_EMAIL` alone. If a deploy or a setting
+  changes the email, it needs a new test, also halfway: sending pauses until then. The confirm step says how many people get it, and a press reaches nobody who
+  signed up after that number was counted. They stay on the list, the panel counts them, and the
+  same steps send it to them alone.
+- **Never twice.** `release_mail` notes an address, on the disk, before Resend is asked. Each
+  address has one idempotency key, which Resend remembers for
+  [24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys), so after a crash or a lost
+  answer it's asked again with the same key and nothing new is sent. With no clear answer for 23
+  hours it's never asked again, and the panel counts it as never confirmed.
+- **Failures.** An address Resend refuses is given up; the owner can have those tried
+  again. Three in a row pause everything, and so does a refused key, domain or account (401, 403).
+  No answer, a 5xx or a rate limit waits 1, 5, 15, then 30 minutes. A used-up quota waits for
+  midnight UTC.
+- **Limits.** Resend allows
+  [10 requests a second per team, and on the free plan 100 emails a day (UTC) and 3,000 a month](https://resend.com/docs/knowledge-base/account-quotas-and-limits),
+  received ones included; paid plans have no daily limit. `RELEASE_MAIL_*` keep it to half of that
+  by default, so sign-in codes keep the rest. On a paid plan, raise the day and the month, never to
+  the plan's full quota, and restart: it goes on where it stopped.
+- **Sent means Resend took it.** Bounces show only in Resend's dashboard. Resend may pause an account
+  above 4% bounces or 0.08% spam reports, and sign-in codes with it: watch its Metrics page and press
+  **Pause** if they climb.
+- **Restoring a backup.** It doesn't know who got the email since. One taken while it ran comes back
+  paused, and the panel warns in any case: sending from there reaches those people again.
 
 ## Deploy it beside the relay
 
@@ -514,7 +547,9 @@ rm account.sqlite
 Emails; account ids; hashed sessions; Creem customer and subscription ids, products and states;
 plan and sandbox states; HMACs of networks (rate counters, checkouts and flags for a day, plus a
 recipient-specific digest kept with each sign-in challenge for a day); waitlist emails until they buy or leave; release list emails, and the launch list's answers (a system, sandboxes or not), until they
-unsubscribe or 12 months after launch (that clean-up is not built yet: it's done by hand). No card
+unsubscribe or 365 days after the release email was first sent, when the minute job deletes them
+(`eraseReleaseLists`); only the counts of emails sent stay. To take someone off by hand, delete their
+address from `release_lists`, `waitlist_answers` and `release_mail`. No card
 data (Creem holds it), no conversations or files.
 
 

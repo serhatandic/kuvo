@@ -9,13 +9,23 @@
 - Set `TURNSTILE_SITE_KEY` and the matching `TURNSTILE_SECRET`. Allow `api.kuvo.run` on the existing widget and keep the website hostnames for the waitlist. The browser sign-in page requires both keys and Resend. The [widget CSP](https://developers.cloudflare.com/turnstile/reference/content-security-policy/) applies only to the first step.
 - Keep `OWNER_TEST_RENTALS=0`. With `CREEM_MODE=test` the server refuses to open either switch. Setting `OWNER_TEST_RENTALS=1` explicitly allows the owner to open them **only for that account**. The override itself opens nothing. Test checkout stays closed to everyone else. Grants skip checkout entirely. Even with payments in test mode and the override off, a grant holder can start a real machine for testing. The provider bills Kuvo for that machine. Switching payment modes or removing the override in test mode closes both switches at startup. Losing the provider configuration closes only rentals.
 - Keep the broker and provider environment configured for existing computers. `BOAT_LIVE` controls the provider. The rentals switch closes new sandbox checkouts and never the licence. A checkout given out before it closed can still be paid and gets its sandbox; you’re told by mail each time. The licence switch needs Creem’s live key, its webhook secret and the two licence products, and no provider. An owner-issued grant still works within provider and capacity limits. Only a grant covering the entire request can start a rental while paid sales are off.
-- Back up the database before upgrading. Migration 0023 adds `owner_settings`, 0025 the licence’s switch (it starts off), 0026 which Small keeps the licence it was bought with, 0027 a hold’s network and whether its checkout was given out, and 0028 when a failed waitlist mail is tried again. Take the backup right before the deploy. Earlier account builds refuse a newer SQLite user version. Use the matching backup for a rollback before taking writes. After the first sale a restore would lose it: fix forward instead. Never lower the version by hand.
+- Back up the database before upgrading. Migration 0023 adds `owner_settings`, 0025 the licence’s switch (it starts off), 0026 which Small keeps the licence it was bought with, 0027 a hold’s network and whether its checkout was given out, 0028 when a failed waitlist mail is tried again, and 0029 where the release email stands (nothing is sent by it). Take the backup right before the deploy. Earlier account builds refuse a newer SQLite user version. Use the matching backup for a rollback before taking writes. After the first sale a restore would lose it: fix forward instead. Never lower the version by hand.
 
 ## Reopening after failures
 
 The paid rentals switch keeps its setting during a failure pause. If it is on, **Turn off paid rentals** keeps sales closed even after someone ends the pause through the admin API. Turning the switch off leaves the pause in place.
 
 When paid rentals fail for two different accounts within 24 hours, the service pauses new rental sales across providers. Sales shows the reason and start time in UTC, each recorded failure and its refund status. Confirm the cause is fixed before using **Reopen paid rentals**. This opens the switch and ends only that failure run across providers. Other pauses still apply, including separate provider refusals. The licence stays on sale through all of this. Enough payment disputes, or a pause from the admin API, stop both. A stale form cannot end a later run. The test payment restrictions still apply. The panel never requests a refund.
+
+## Release email
+
+**Release email** sends "Kuvo is out" to everyone who signed up for it. How it works and its settings are in [README.md](README.md#the-release-email).
+
+1. In Resend, check the plan, this month's usage and that the sending domain is verified. Set `RELEASE_MAIL_PER_DAY` and `RELEASE_MAIL_PER_MONTH` to fit and restart. The defaults suit the free plan: 50 emails a day.
+2. Put the release and the website's download pages online first.
+3. **Send me a test** mails all three versions to `OWNER_EMAIL`. Press the button in each: it must lead to a download.
+4. **Send to … people…** shows the number, who gets which email and how long it takes, and asks once more.
+5. While it runs the page shows sent, left and failed. **Pause** and **Go on** work at any time. It goes on by itself after a restart.
 
 ## Edge
 

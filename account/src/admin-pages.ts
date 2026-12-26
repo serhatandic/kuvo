@@ -2,8 +2,11 @@ import { DAY, iso } from "./clock.ts";
 import type { Deps } from "./deps.ts";
 import { html } from "./html.ts";
 import { failureRun, openingProblem, salesOpen } from "./owner-settings.ts";
+import { downloadLink } from "./mail.ts";
 import { listPauses, listProviderPauses } from "./pauses.ts";
 import { PLAN_IDS, PLANS, type PlanId } from "./plans.ts";
+import { RELEASE_LISTS, type ReleaseList } from "./release-lists.ts";
+import { releaseMailState, type ReleaseMailState } from "./release-mail.ts";
 import { overview, salesState } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
 import { activeAlerts } from "./spikes.ts";
@@ -31,6 +34,8 @@ h2{font-size:1.15rem;letter-spacing:-.02em;margin:0}
 .switch p{font-weight:400;overflow-wrap:anywhere}
 .switch>div{min-width:0;flex:1 1 20rem}
 .switch form{display:grid;gap:.75rem}
+.switch form a{font-size:1rem;text-align:center}
+.switch form a:not(.button){font-weight:400}
 .summary{margin-bottom:1.6rem;font-size:1.35rem;font-weight:600}
 p,small,footer,th{color:var(--fg-2);font-size:.93rem}
 p{margin:.35rem 0 0}
@@ -42,7 +47,8 @@ dl>div:last-child{padding-bottom:0}
 dd{margin:0;font-weight:600}
 button,input{font:inherit}
 button{font-size:1rem;border:none;border-radius:2rem;font-weight:600;background:#0066e0;color:#fff;padding:.65rem 1.15rem;cursor:pointer}
-button:hover{filter:brightness(.92)}
+a.button{display:inline-block;border-radius:2rem;font-weight:600;background:#0066e0;color:#fff;padding:.65rem 1.15rem;text-decoration:none}
+button:hover,a.button:hover{filter:brightness(.92);color:#fff;text-decoration:none}
 button.link{font-weight:400;padding:0;background:none}
 :focus-visible{outline:3px solid var(--accent);outline-offset:3px}
 footer{margin-top:2rem}
@@ -188,13 +194,77 @@ function health(): string {
   return rows("Account service", [["Uptime", uptime], ["Node.js", process.version]]);
 }
 
-export function panel(deps: Deps, owner: Signedin, csrf: string, tab: "Overview" | "Sales" | "Health",
-  page: string | null = null, status = 200): Response {
+const count = (n: number) => n.toLocaleString("en-US");
+const people = (n: number) => `${count(n)} ${n === 1 ? "person" : "people"}`;
+
+function releaseMail(deps: Deps, owner: Signedin, hidden: string, confirming: boolean, problem: string): string {
+  const state = releaseMailState(deps);
+  const { phase, nextTotal, testedAt } = state;
+  const { perMinute, perDay, perMonth } = deps.config.releaseMail;
+  const act = (what: string, label: string, style = "") => `<button name="do" value="${what}"${style}>${label}</button>`;
+  const quiet = ' class="link"';
+  const head = (title: string, lines: string[], controls = "") => `<section class="summary switch"><div><h2>${title}</h2>
+    ${lines.map(line => `<p>${line}</p>`).join("")}</div>
+    ${controls ? `<form method="post" action="/admin/release">${hidden}${controls}</form>` : ""}</section>`;
+  const alert = problem ? `<section class="summary" role="alert"><p>${escape(problem)}</p></section>` : "";
+
+  const limits: [string, string][] = [
+    ["Today (UTC)", `${count(state.used.day)} of ${count(perDay)}`],
+    ["Last 31 days", `${count(state.used.month)} of ${count(perMonth)}`],
+    ["A minute", `up to ${count(perMinute)}`],
+  ];
+  const pace = rows("Pace", limits, "The rest of Resend’s limits stays free for sign-in codes. RELEASE_MAIL_PER_DAY and RELEASE_MAIL_PER_MONTH set these.");
+  const who = rows("Who gets which", (Object.keys(RELEASE_LISTS) as ReleaseList[]).map((version) =>
+    [`${RELEASE_LISTS[version]} is out<br><small>${escape(downloadLink(version, deps.config.websiteUrl))}</small>`, count(state.next[version])]),
+    "One email each, also for people on more than one list.");
+
+  // Before a send: to everyone, or later to those who signed up since.
+  const test = act("test", testedAt || state.testStale ? "Send another test" : "Send me a test", testedAt ? quiet : "");
+  const testLine = testedAt ? `Test sent to ${escape(owner.email)} at ${utc(testedAt)} UTC. Press the button in each email first: the downloads must be on the website.`
+    : `${state.testStale ? "The email changed after your last test. " : ""}The test is all three emails, only to ${escape(owner.email)}.`;
+  const send = testedAt ? `<a class="button" href="/admin/release?page=send">Send to ${people(nextTotal)}…</a>` : "";
+
+  const note = state.note ? [escape(state.note)] : [];
+  if (confirming && nextTotal && testedAt && (phase === "ready" || phase === "sent")) {
+    return `${alert}${head(`Send the release email to ${people(nextTotal)} now?`, [...note, "It can’t be taken back.", takes(state)],
+      `<input type="hidden" name="until" value="${state.countedAt}">${act("send", `Yes, send to ${people(nextTotal)}`)}<a href="/admin/release">Cancel</a>`)}
+      <div class="grid">${who}${pace}</div>`;
+  }
+  if (phase === "ready") {
+    return `${alert}${head(nextTotal ? `${people(nextTotal)} ${nextTotal === 1 ? "is" : "are"} waiting for this email` : "Nobody is waiting for this email",
+      [...note, "Nothing goes out until you send it.", testLine], (nextTotal ? send : "") + test)}<div class="grid">${who}${pace}</div>`;
+  }
+
+  const failed = state.refused + state.unconfirmed;
+  const progress = rows("Progress", [["Sent", count(state.sent)], ["Left", count(state.left)], ["Failed", count(failed)]]);
+  const failures = failed ? head(`${count(failed)} failed`, [
+    ...(state.refused ? [`Resend refused ${people(state.refused)}. Nothing was sent to them.`] : []),
+    ...(state.unconfirmed ? [`Resend never confirmed ${people(state.unconfirmed)}. The email may have arrived, so it isn’t sent again.`] : []),
+  ], state.canRetry ? act("retry", `Try ${count(state.canRetry)} again`) : "") : "";
+  if (phase === "sent") {
+    const since = nextTotal ? head(`${people(nextTotal)} signed up since`, [...note, "They get it only if you send it to them.", testLine], send + test) : "";
+    return `${alert}${head(`Sent to ${people(state.sent)}`, [`Finished at ${utc(state.finishedAt!)} UTC.`])}${failures}${since}<div class="grid">${progress}${pace}</div>`;
+  }
+  const paused = phase === "paused";
+  const lines = paused ? [...note, testedAt ? "Nothing goes out until you go on." : testLine]
+    : state.waiting ? [escape(state.waiting.why), `Goes on by itself at ${utc(state.waiting.until)} UTC.`] : ["It keeps going when you close this page."];
+  return `${alert}${head(paused ? "Paused" : state.waiting ? "Waiting to go on" : "Sending", lines, !paused ? act("pause", "Pause") : testedAt ? act("go-on", "Go on") : test)}
+    ${failures}<div class="grid">${progress}${pace}</div>`;
+}
+
+function takes({ takes, nextTotal }: ReleaseMailState): string {
+  if ("minutes" in takes) return `At this pace ${nextTotal === 1 ? "it goes" : "they all go"} out within ${takes.minutes === 1 ? "a minute" : `${takes.minutes} minutes`}.`;
+  return `At this pace it takes about ${takes.days === 1 ? "a day" : `${count(takes.days)} days`}.`;
+}
+
+export function panel(deps: Deps, owner: Signedin, csrf: string, tab: "Overview" | "Sales" | "Release email" | "Health",
+  page: string | null = null, status = 200, problem = ""): Response {
   const hidden = `<input type="hidden" name="csrf" value="${csrf}">`;
-  const tabs = { Overview: "/admin", Sales: "/admin/rentals", Health: "/admin/health" };
+  const tabs = { Overview: "/admin", Sales: "/admin/rentals", "Release email": "/admin/release", Health: "/admin/health" };
   const navigation = Object.entries(tabs).map(([name, path]) =>
     `<a href="${path}"${name === tab ? ' aria-current="page"' : ""}>${name}</a>`).join("");
   const content = tab === "Overview" ? summary(deps) : tab === "Health" ? health()
+    : tab === "Release email" ? releaseMail(deps, owner, hidden, page === "send", problem)
     : rentals(deps, owner, hidden, page && /^\d{1,7}$/.test(page) ? Number(page) : 0);
   return html(`<main><header><b>Kuvo Admin</b><nav>${navigation}</nav>
     <form method="post" action="/admin/signout">${hidden}<button class="link">Sign out</button></form></header>
