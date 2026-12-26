@@ -255,6 +255,16 @@ impl Service {
                 }
                 if human {
                     body["human"] = json!(true);
+                    // A prompt has no model of its own. The header is a fallback
+                    // for its first reading, never evidence to move it later.
+                    if let Some((provider, account)) = tx.prepare_cached(
+                        "SELECT provider,account FROM event WHERE key=? AND computer=? AND human=1"
+                    )?.query_row(params![key, computer], |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))).optional()? {
+                        body["provider"] = json!(provider);
+                        if !message["time"]["usageAccount"].is_string() {
+                            body["account"] = json!(account);
+                        }
+                    }
                 } else {
                     put("model", model_id);
                     put("agent", message["agent"].as_str());
@@ -445,7 +455,7 @@ impl Service {
     }
 }
 
-const CHECKPOINTS: &str = "scan/rust-transcript-v1/";
+pub(super) const CHECKPOINTS: &str = "scan/rust-transcript-v1/";
 
 fn checkpoint_key(id: &str) -> String {
     format!("{CHECKPOINTS}{id}")

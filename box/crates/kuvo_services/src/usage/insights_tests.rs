@@ -183,6 +183,35 @@ mod more_coverage {
         serde_json::from_value(json!({"key":hash(&json!([session,call])),"at":at,"session":session,"call":call,"computer":computer,"provider":"claude-code","model":"fixture-peer-price","bot":"bot_demo","botName":"Demo","attributed":attributed,"tokens":{"input":100,"output":50,"cacheRead":500,"cacheWrite5m":2,"cacheWrite1h":0}})).unwrap()
     }
     #[test]
+    fn a_moved_conversations_new_title_survives_usage_arriving_late() {
+        let temp = tempfile::tempdir().unwrap();
+        let service = Service::new(temp.path().into(), "Studio".into(), "first".into(), "fixture");
+        service.peer_roster(Scope {
+            setup: Some("fixture-setup".into()), own: Some("first".into()),
+            peers: BTreeMap::from([("second".into(), "Lab".into())]),
+            connected: BTreeSet::from(["second".into()]), ..Default::default()
+        }).unwrap();
+        let at = kuvo_store::now_ms() - 1000;
+        let folder = temp.path().join("agents/sessions/ses_moved");
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut db = service.open().unwrap();
+        for title in ["Earlier", "Here"] {
+            std::fs::write(folder.join("session.json"), json!({"id":"ses_moved","title":title,
+                "time":{"created":at,"updated":at}}).to_string()).unwrap();
+            service.scan(&mut db, at).unwrap();
+        }
+        let mut earlier = record(at, "ses_moved", "msg_call", "second", true);
+        earlier.title = Some("Earlier".into());
+        assert!(service.take_page("second", Mail::Page {
+            after:0, next:1, more:false, epoch:"fixture-epoch".into(), reset:false,
+            scanned:Some(at), issues:vec![], records:vec![earlier],
+        }).unwrap().is_some());
+        assert_eq!(db.query_row("SELECT count(*) FROM event WHERE session='ses_moved'", [], |r| r.get::<_,u32>(0)).unwrap(), 1);
+        let titles = newest::titles(&db, ["ses_moved"].into_iter(), &["second".into()], true).unwrap();
+        assert_eq!(titles["ses_moved"], "Here");
+    }
+
+    #[test]
     pub(super) fn incoming_pages_wait_for_a_complete_peer_copy_and_price_locally_without_reassigning_origin() {
         let temp = tempfile::tempdir().unwrap();
         let service = Service::new(
@@ -1762,6 +1791,26 @@ mod transcripts_opened {
         computer.look(None);
         assert_eq!(computer.sequence(), before + 1);
         assert_eq!(computer.asked(View::Sessions)["sessions"][0]["title"], "Bear");
+    }
+
+    #[tokio::test]
+    async fn a_full_reread_leaves_an_earlier_prompt_with_its_provider() {
+        let computer = Computer::with(1).await;
+        let session = id(0);
+        let store = SessionStore::new(computer.temp.path().join("agents/sessions"));
+        let choose = |provider: &str| json!({"providerID":provider,"id":"one"});
+        store.select_model(&session, choose("codex-cli"), None, true).await.unwrap().unwrap();
+        computer.write(&session, vec![json!({"type":"user","id":"msg_first_prompt","time":{"created":computer.now - 5000}})]).await;
+        computer.look(None);
+        let db = computer.service.open().unwrap();
+        let attribution = || db.query_row("SELECT provider,account FROM event WHERE human=1", [],
+            |row| Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?))).unwrap();
+        let first = attribution();
+        assert_eq!(first.0, "codex");
+        store.select_model(&session, choose("claude-code"), None, true).await.unwrap().unwrap();
+        db.execute("DELETE FROM state WHERE key=?", [format!("scan/rust-transcript-v1/{session}")]).unwrap();
+        assert_eq!(computer.look(None), 1);
+        assert_eq!(attribution(), first);
     }
 
     #[tokio::test]

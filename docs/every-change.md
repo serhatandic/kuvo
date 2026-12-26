@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Insights keeps the new title when usage arrives after you move and rename a conversation. Rechecking the conversation leaves earlier prompts with the provider that handled them.
 - If Kuvo stops again while restoring a conversation, it keeps finished tool results and later steps, even those it hasn’t replayed yet.
 - Changing models after a turn ends no longer hides its outcome if Kuvo stopped before saving it in the conversation list.
 - Renaming a conversation updates its title in Insights without reading its messages again. Choosing a different model leaves earlier usage with the model that produced it.
