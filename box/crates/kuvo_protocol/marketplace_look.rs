@@ -54,6 +54,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     // The page in the order it's drawn: Yours and Browse, each row whole (`needs`: someone has to
     // act; `state`: its word at the end; `find`: what typed words are looked for in). A row's
     // details are its item's, by id, in `areas`.
+    // (`catalogLate`: Kuvo's own list couldn't be checked, so what's offered is the last good one.)
     let row = json!({"object":{
         "id":"string","kind":"string","title":"string","by?":"string","place?":"string","line":"string","needs?":"bool","picture?":"string","icon?":"string",
         // `look`: the text pressing it looks at. A `wait`'s line has `{time}` where `until` goes.
@@ -61,7 +62,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "state?":"string","action?":{"object":{"id":"string","title":"string"}},"on?":"bool","onWhy?":"string","find":"string"
     }});
     let sections = json!({"list":{"object":{"id":"string","title":"string","line":"string","rows":{"list":row}}}});
-    let page = json!({"object":{"line":"string","late?":"string","yours":sections,"browse":sections}});
+    let page = json!({"object":{"line":"string","late?":"string","catalogLate?":"string","yours":sections,"browse":sections}});
     let market = answers.routes.iter_mut().find(|r| r.route == "GET kuvo/marketplace").ok_or("Missing Marketplace page shape")?;
     let Some(Shape::Compound(Compound::Object(fields))) = market.answers.get_mut(&200) else { return Err("Changed Marketplace page shape".into()); };
     fields.0.to_mut().push(Field { name: "page".into(), optional: true, shape: serde_json::from_value(page)? });

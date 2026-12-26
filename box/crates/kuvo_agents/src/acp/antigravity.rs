@@ -287,7 +287,7 @@ impl Antigravity {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             != Some(saved.clone());
-        if changed && kuvo_store::files::write_atomic(&file, saved.to_string().as_bytes()).is_ok() {
+        if changed && kuvo_store::files::write_atomic_unflushed(&file, saved.to_string().as_bytes()).is_ok() {
             self.told("model.updated");
         }
         true
@@ -1332,6 +1332,20 @@ fn retire(root: &Path, profiles: &[PathBuf]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cut_model_cache_offers_no_catalog() {
+        let folder = tempfile::tempdir().unwrap();
+        let home = Home::new(folder.path().to_owned()).unwrap();
+        let agent = Antigravity::new(home, "antigravity".into(), None, PathBuf::new(), None);
+        let file = agent.models_file();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        assert!(agent.saved_models().is_none());
+        for bytes in ["", r#"{"credential":"one","models":["#] {
+            std::fs::write(&file, bytes).unwrap();
+            assert!(agent.saved_models().is_none());
+        }
+    }
 
     #[test]
     fn an_account_only_on_the_earlier_agent_is_signed_out_and_its_install_goes() {

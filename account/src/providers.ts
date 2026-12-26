@@ -14,11 +14,6 @@ export type MachineState = "provisioning" | "running" | "stopping" | "stopped" |
 export interface ProviderMachine {
   id: string;
   state: MachineState;
-  /**
-   * The provider ran the machine's first-start setup and it failed, so nothing on it will claim
-   * the rental (a template's machine has none). Matters only before the machine joins.
-   */
-  setupFailed?: boolean;
 }
 
 /** What a provider can do; rentals skip what it can't. */

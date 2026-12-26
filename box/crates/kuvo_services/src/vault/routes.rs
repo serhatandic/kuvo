@@ -68,9 +68,25 @@ pub(super) struct Local {
     pub(super) activity: Activity,
     pub(super) clients: Clients,
     pub(super) bots: PathBuf,
+    // Shared by every client and item. Only mismatches take a place, for one minute.
+    mismatches: std::collections::VecDeque<std::time::Instant>,
 }
 
 impl Resident {
+    /// Only the resident's Keychain move calls this, on its own worker. No client
+    /// or route can choose to use the move's comparison instead of the limited one.
+    pub fn matches_moved_login(&self, id: &str, password: &str) -> Result<bool> {
+        self.with(|local| {
+            local.require_unlocked()?;
+            let item = local.vault.item(id)?.ok_or_else(missing)?;
+            if item.kind != super::Kind::Login { return Ok(false); }
+            let values = local.vault.values_for_use(&item)?;
+            Ok(values.get("password").is_some_and(|value| {
+                bool::from(value.expose().as_bytes().ct_eq(password.as_bytes()))
+            }))
+        })
+    }
+
     pub fn attach_computers(&self, peers: kuvo_peers::setup_lists::Reader) {
         let _ = self.peers.set(peers);
     }
@@ -174,6 +190,7 @@ impl Resident {
                 vault,
                 activity: Activity::new(home),
                 clients: Clients::new(home),
+                mismatches: Default::default(),
                 bots,
             }),
             broker,
@@ -584,6 +601,13 @@ impl Resident {
                     .and_then(Value::as_object)
                     .filter(|asked| !asked.is_empty() && asked.values().all(Value::is_string))
                     .ok_or_else(|| Error::refused(400, "Send {\"values\": {…}}."))?;
+                let now = std::time::Instant::now();
+                while local.mismatches.front().is_some_and(|at| now.duration_since(*at).as_secs() >= 60) {
+                    local.mismatches.pop_front();
+                }
+                if local.mismatches.len() >= 10 {
+                    return Err(Error::refused(429, "Too many unsuccessful comparisons. Try again in a minute."));
+                }
                 let values = local.vault.values(id)?;
                 let same = asked.iter().all(|(field, asked)| {
                     values.get(field).is_some_and(|value| {
@@ -595,6 +619,9 @@ impl Resident {
                         )
                     })
                 });
+                if !same {
+                    local.mismatches.push_back(now);
+                }
                 Ok(json!({ "same": same }))
             },
         );

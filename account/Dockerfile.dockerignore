@@ -5,14 +5,6 @@
 !account/migrations/**
 !account/src/**
 !relay/src/address.ts
-!account/boat-template/setup-script.ts
-!account/boat-template/prepare
-!account/boat-template/kuvo-install
-!account/boat-template/tools.sh
-!account/boat-template/run
-!account/boat-template/firewall.nft
-!account/boat-template/kuvo-rental.service
-!account/boat-template/kuvo-firewall.service
 !docs/telemetry.md
 !box/resources/usage/pricing/pricing_litellm_snapshot.json
 !box/resources/usage/pricing/pricing_models_dev_snapshot.json

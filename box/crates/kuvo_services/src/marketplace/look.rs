@@ -197,13 +197,13 @@ impl MarketplaceService {
         let site = |address: &str| Url::parse(address).ok().and_then(|a| a.host_str().map(str::to_owned)).is_some_and(|a| {
             a == host || (url.path() == "/" && a.strip_suffix(host).is_some_and(|rest| rest.ends_with('.')))
         });
-        let app = installed.clone().find(|a| duplicates::same_endpoint(&a.url, url.as_str())).cloned()
+        let (app, listed) = installed.clone().find(|a| duplicates::same_endpoint(&a.url, url.as_str())).map(|a| (a.clone(), None))
             .or_else(|| self.catalog.offered_apps().into_iter().find(|a| site(&a.url)).and_then(|a| {
-                installed.clone().find(|i| i.id == a.id).cloned().or_else(|| self.catalog_app(&a.id))
+                installed.clone().find(|i| i.id == a.id).map(|i| (i.clone(), None)).or_else(|| self.listed_app(&a.id).map(|(a, digest)| (a, Some(digest))))
             }))?;
         let has = state.as_ref().is_some_and(|s| s.apps.iter().any(|a| a.id == app.id));
         let line = if has { "This is a service, not a skill. You have it." } else { "This is a service, not a skill. Kuvo knows it." };
-        Some(json!({ "kind": "service", "line": line, "app": self.app_card(&app, has, true).await }))
+        Some(json!({ "kind": "service", "line": line, "app": self.app_card(&app, has, true, listed.as_deref()).await }))
     }
 
     /// An address that answers as a service does, and what adding it needs.

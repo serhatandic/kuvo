@@ -6,6 +6,9 @@ const GROUP_CHATS: Location = Location { snapshot: Snapshot::Sqlite, ..Location:
 
 pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
     DataDeclaration {
+        // The accepted setup supplies the signed records even after the
+        // storage move. Never restore the local setup database or its keys
+        // as someone else's authority.
         kind: "setupLeadership",
         owner: Authority::Fixed(Owner::Primary),
         conflict: Conflict::OwnerOrder,

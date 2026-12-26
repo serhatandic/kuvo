@@ -817,6 +817,14 @@ pub enum TurnEvent {
     /// What the turn cost besides its steps' own costs, in dollars: an agent
     /// that says what it spent once per turn.
     Cost(f64),
+    /// A running total for one native conversation. The counter advances
+    /// only when the corresponding charge is committed.
+    CumulativeCost {
+        counter: String,
+        previous: f64,
+        total: f64,
+        bill: bool,
+    },
     /// Where the plan's limits stand, as the agent heard in this turn: for
     /// the account the turn runs on (the plan limits' ring, 5.4).
     PlanLimit(PlanLimitReading),

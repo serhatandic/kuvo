@@ -242,12 +242,12 @@ Installed boxes read these answers and drop fields they don't know, so add field
   code. One only the admin ends is mailed each time it opens. A self-ending pause is
   mailed at most hourly per cause on opening, with a daily reminder while it lasts.
   After a restart, an uncertain create is looked up by label until it appears or the
-  claim and its one-hour recovery window expire. The service never resends the old key
-  with changed settings. An unregistered machine whose claim expired or was superseded
+  claim (30 minutes) and its one-hour recovery window expire. The service never resends the
+  old key with changed settings. An unregistered machine whose claim expired or was superseded
   counts as a failed start. A registered guest waiting for its owner keeps its disk.
   Passing refusals (rate limits, capacity, funds, outages, timeouts) keep their backoff. One
-  getting ready for longer than its claim's 30 minutes is listed with `slow: true`, and its owner's
-  app says it's taking longer than expected.
+  getting ready for longer than five minutes is listed with `slow: true`, and its owner's app says
+  it's taking longer than expected (a start from the image should take two or three).
 - **Waitlist** (`src/waitlist.ts`): single opt-in. Website joins pass Turnstile (when
   `TURNSTILE_SECRET` is set) and count at once. A website join only adds an address that isn't on
   the list (even one already mailed stays as it is: only the signed-in app changes a plan or joins
@@ -292,6 +292,22 @@ docker network connect edge-kuvoaccount <the edge proxy's container>   # or add 
 ```
 
 The edge project provisions the `edge-kuvoaccount` network in `scripts/create-networks.sh`.
+Roll out the edge changes in this order.
+
+1. Check the edge's `cloudflare-aop.conf`. Enable Cloudflare's client certificates for
+   Authenticated Origin Pulls on `link.kuvo.run` and `sandbox-broker.kuvo.run`, then on
+   `kuvolink.porigam.com.tr` in its separate zone. Verify that `api.kuvo.run` already has
+   them enabled and leave that setting in place.
+2. Back up the account database, then deploy the account service.
+3. Install all five nginx files together. They are `01-kuvo-common.conf`, `kuvo-link.conf`,
+   `kuvo-link-proxy.conf`, `kuvo-account.conf` and `kuvo-sandbox-broker.conf`.
+   Run `nginx -t`, then reload nginx once it passes. Check both relay names and the broker.
+
+Rolling back nginx alone is safe. Before turning off Authenticated Origin Pulls for the
+three names, remove the `cloudflare-aop.conf` includes from `kuvo-link-proxy.conf` and
+`kuvo-sandbox-broker.conf`. Run `nginx -t` and reload nginx after it passes. Only then
+turn off the Cloudflare settings. Leave the account host's setting in place.
+
 The server blocks in `nginx/kuvo-account.conf` use the shared http-level settings in
 `../relay/nginx/01-kuvo-common.conf`, the edge listen and TLS includes, and Let’s Encrypt
 certificates (the edge mounts `data/letsencrypt` at `/etc/letsencrypt`). HTTP serves ACME
@@ -317,8 +333,9 @@ docker compose build account && docker compose up -d --no-deps --force-recreate 
 
 ### Marketplace list
 
-Every Kuvo can read `https://api.kuvo.run/v1/marketplace` without an account. nginx serves
-the file `/root/projects/edge-proxy/nginx/marketplace/index.json` on the VPS directly (the
+Every Kuvo can read `https://api.kuvo.run/v1/marketplace/signed` without an account, and takes the
+list only with a good signature by the Marketplace key (or the offline update key). nginx serves
+the file `/root/projects/edge-proxy/nginx/marketplace/signed.json` on the VPS directly (the
 edge mounts the directory read-only at `/opt/edge/nginx/marketplace`). It uses ETags, a
 five-minute cache, noindex and no request address logging. A missing file answers 404.
 Install `nginx/kuvo-account.conf` and the `$kuvoaccount_log_limited` map from
@@ -326,21 +343,60 @@ Install `nginx/kuvo-account.conf` and the `$kuvoaccount_log_limited` map from
 the access log. Validate the edge configuration and reload as usual. Publishing the list
 needs no reload or account service rebuild.
 
-From the repository checkout on the VPS, install the publish command and make the catalog
-available:
+**The key.** Its owner makes it once, in Terminal on the Mac they sit at, with one command that needs
+no checkout (`<commit>` is a reviewed one on main):
 
 ```sh
-git sparse-checkout add catalog
-install -m 755 account/scripts/kuvo-marketplace /usr/local/sbin/kuvo-marketplace
-kuvo-marketplace check catalog/index.json     # validate without publishing
-kuvo-marketplace publish catalog/index.json   # save the current file and publish the new one
-kuvo-marketplace status                       # current and previous files, HTTP status and ETag
-kuvo-marketplace rollback                     # restore the previous file (again to swap back)
-kuvo-marketplace unpublish                    # return 404, keeping the removed file for rollback
+bash <(curl -fsSL https://raw.githubusercontent.com/serhatandic/kuvo/<commit>/scripts/make-marketplace-key.sh)
 ```
 
+The private half goes from the clipboard into the owner's Vault, as the API key `KUVO_MARKETPLACE_KEY`;
+the command prints the public half, which is pinned as `MARKETPLACE_KEY` in
+`box/crates/kuvo_keeper/src/marketplace_key.rs`. The pin counts only once
+`node scripts/marketplace-list.mjs check-key` passed through `vault_run`: that shows the Vault holds
+the other half. While a test key is pinned, or the pinned key hasn't signed the list in
+`~/.kuvo-code-build/marketplace/signed.json`, no release can be built, signed or published. Once the
+public half is handed over, the command isn't run again and the Vault's item isn't deleted.
+
+**Signing.** Only from reviewed main: what's signed is offered on every computer. On a computer that
+has the Vault item, from a clean checkout of main as it was reviewed, run
+through Kuvo's `vault_run` with `variables: { KUVO_MARKETPLACE_KEY: "KUVO_MARKETPLACE_KEY" }`:
+
+```sh
+node scripts/marketplace-list.mjs sign   # catalog/index.json, into ~/.kuvo-code-build/marketplace/signed.json
+```
+
+It refuses a key that isn't pinned, changes that aren't committed, a snapshot `catalog/build.ts`
+wouldn't make, an ID listed twice, and a revision that isn't above the published one or is more than
+100 above it. The published list says its revision only with a good signature by a pinned key (while
+the test key is pinned: the offline key); a 404 means none is published yet, and counts as 0. After
+replacing the Marketplace key, publish a list signed with the offline key first, then pin the new
+one. It adds the day
+it was signed to the list (`signed`): no Kuvo judges it yet, but one can later. The key is never on
+the VPS: copy `signed.json` there. On another computer that makes a release, put the published file
+in that same place.
+
+**Publishing.** From the repository checkout on the VPS, install the publish command, then:
+
+```sh
+install -m 755 account/scripts/kuvo-marketplace /usr/local/sbin/kuvo-marketplace
+kuvo-marketplace check signed.json     # validate without publishing
+kuvo-marketplace publish signed.json   # save the current file and publish the new one
+kuvo-marketplace status                # current and previous files, HTTP status and ETag
+kuvo-marketplace rollback              # restore the previous file (again to swap back)
+kuvo-marketplace unpublish             # return 404, keeping the removed file for rollback
+```
+
+A Kuvo never goes back to a lower revision: to take back an entry, sign and publish a list
+with a higher one.
+
+COMPAT(2027-03-11): Kuvo up to 0.8.0-beta.104 reads the list without its signature at
+`https://api.kuvo.run/v1/marketplace`. The publish command writes that file (`index.json`) from
+the signed one each time. It goes with the other code for those betas: `plain` in the command, its
+nginx location and log line, and the file.
+
 On the VPS the command uses Python 3, `flock`, standard Linux file utilities and `curl`.
-It checks JSON up to 2 MiB, format 1, a positive 64-bit revision and the three arrays
+It checks a list of up to 2 MiB, format 1, a positive 64-bit revision and the three arrays
 (`apps`, `agents` and `skills`). Each can hold up to 100 entries with distinct IDs.
 Any one can be empty, but the catalog must contain at least one entry. Check the
 [contents and revision order](../catalog/CONTRIBUTING.md) before publishing.
@@ -478,7 +534,8 @@ or `limit_reached` and `503 no_ready_machine` also pause new sales, until the ad
 (grants go on regardless). A create boat refuses outright (a wrong template, no funds) makes
 nothing, so the next try starts over with a fresh claim; so does one whose answer was lost and
 that hasn't appeared an hour after its claim ran out. A machine in `error` before it joined is
-deleted and made again; one that had joined is never silently replaced (the log says so).
+deleted and made again, at most three in a row (`FAILED_MAKES` in `src/rentals.ts`): then the
+rental couldn't be made, its owner sees so and the admin is mailed. One that had joined is never silently replaced (the log says so).
 
 Worth knowing about boat:
 
@@ -526,11 +583,7 @@ one `Rentals are off: …` line (or, with another provider still on, `Some renta
 | `BOAT_API_BASE` | `https://boat.dev/api/v1` |
 | `BOAT_API_KEY` | A boat key (`boat_…`) for this service's sandbox calls only, scoped to `sandbox.create`, `sandbox.read`, `sandbox.update`, `sandbox.stop`, `sandbox.resume`, `sandbox.delete`, `snapshot.read` and `network.write` (a create asks for inbound only from boat unless `BOAT_INBOUND=open`; without it boat refuses every create, `403 api_key_action_forbidden`): no `account.*`, `exec`, `file.*`, `ssh` or `agent.prompt`. It's never used for the account's reads, and boat refusing it there is expected. Rotate it through this file |
 | `BOAT_ACCOUNT_KEY` | A boat key that can read the account (`account.read`): `GET /limits` (the funds, start and capacity checks each minute), `GET /me`, and at start `GET /api-keys` (whether `BOAT_API_KEY` has `network.write`). Only ever read calls, and never a sandbox call. On the server it's the Vault item `BOAT_SUPER_KEY`. Unset: those checks are off, nothing is paused for it, and the admin gets one alert, `boat account key not set: limits unchecked` |
-| `BOAT_TEMPLATE` | The saved snapshot rentals start from (`kuvo-rental`, made by `boat-template/build.mjs`). The production path: when it's set, the `BOAT_SETUP_*` below are ignored |
-| `BOAT_SETUP_PACK_URL` | **Interim, testing only**, read only while `BOAT_TEMPLATE` is unset ([below](#interim-rentals-without-a-template-testing-only)): the published Linux pack's https address, `https://sandbox-broker.kuvo.run/v1/rental-pack/<its name>`, named as in the release |
-| `BOAT_SETUP_PACK_SHA256` | Interim, with the one above: the pack's SHA-256 (hex), as the release names it |
-| `BOAT_SETUP_PACK_SIZE` | Interim, with the one above: the pack's size in bytes, as the release names it |
-| `BOAT_SETUP_RELEASE` | Interim, with the one above: the signed release the pack comes from (its `boxes.json`), base64 on one line. Its Linux pack must be the one the three above name, or boat stays off and the log says why |
+| `BOAT_TEMPLATE` | The saved image every rental starts from (`kuvo-rental`, made by `boat-template/build.mjs`). Without it rentals are off, and the log says so |
 | `BOAT_INBOUND` | Optional. Unset or `boat-only`: creates ask boat to take inbound connections only from boat itself (`network: {mode: "open", inbound: "boat-only"}`), outbound open. `open`: no network field, boat's default (open both ways); set it only if `GET /limits?include=features` shows our plan has no host limits. The old `BOAT_NETWORK_ALLOW` is no longer read |
 | `BOAT_EXPORT_HOSTS` | Comma-separated exact host names or shard patterns for boat's HTTPS snapshot downloads. If unset, the service refuses exports and logs the first refused host |
 
@@ -579,18 +632,14 @@ release (running ones update themselves):
 
 ```sh
 BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs            # --name kuvo-rental by default
+BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs --feed https://github.com/serhatandic/kuvo/releases/download/beta/boxes.json   # the newest beta
 node account/boat-template/build.mjs --print-script                    # only check the feed and print the script
-BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs --feed http://127.0.0.1:8790/boxes.json   # a beta from this Mac's private feed
 ```
 
-`--feed` takes an https address, a file, or a server on this machine's loopback. A feed the
-builder can't reach (`scripts/private-feed.sh`'s is on loopback and the tailnet only) is read
-here: its pack from beside `boxes.json`, checked against the signed SHA-256 and size, then sent
-to the builder through boat's file API (`PUT /sandboxes/{id}/files`, base64, in parts under its
-5 MiB limit); the setup script waits for the parts and checks the SHA-256 and size again. A file
-feed does this with `--upload`; without it the builder downloads the pack from its https address.
-The build key then needs `file.write` too. Nothing in the rental reaches a feed at its first start:
-it installs from the template's release; its keeper only checks for updates later.
+`--feed` takes the https address of a release's `boxes.json`, or a file with one; without it, the
+latest full release's. The builder downloads the pack from the https address the release names.
+Nothing in the rental reaches a feed at its first start: it installs from the
+template's release; its keeper only checks for updates later.
 
 It reads Kuvo's public release feed and checks it against the update keys pinned in the box, then
 makes a builder sandbox (no account secrets) whose one-time setup script installs the baseline
@@ -600,21 +649,18 @@ pack, checks its SHA-256 and size, installs the outbound rules (`firewall.nft`, 
 helpers, all enabled. The builder starts the rules and checks rootless Docker and Compose.
 The script stops the builder, saves its disk under the name and deletes the builder.
 `BOAT_BUILD_KEY` is a separate, short-lived key (a day) with sandbox create, read,
-stop and delete and snapshot read and write (and `file.write` for a feed on this machine); it
-never goes in the template or the service.
+stop and delete and snapshot read and write; it never goes in the template or the service.
 
-**Baseline packages** (`BASELINE_PACKAGES` at the top of `setup-script.ts`, the script `build.mjs` runs; proposed, the owner
-confirms): `ca-certificates curl git unzip xz-utils build-essential pkg-config libssl-dev`, plus
-`nftables` for the rules. Use `kuvo-install <package> ...` for extra Ubuntu build packages.
-rustup and Node install into kuvo's home without root.
+**Baseline packages** are `BASELINE_PACKAGES` at the top of `setup-script.ts` (the script
+`build.mjs` runs), beside the ones the rules and Docker need (`REQUIRED_PACKAGES`). Use
+`kuvo-install <package> ...` for extra Ubuntu build packages. rustup and Node install
+into kuvo's home without root.
 
-**Coding agents.** Both the template builder and the interim setup remove Boat's copies of
-`claude`, `codex`, `opencode` and `agy` under `/opt` and `/usr/local/bin`. The setup runs
-the stable vendor installers as `kuvo`, except for OpenCode, which Kuvo installs and checks
-after the rental joins. A failed vendor install leaves Install available in Accounts.
+**Coding agents.** The template's setup removes Boat's copies of `claude`, `codex`, `opencode`
+and `agy` under `/opt` and `/usr/local/bin`. It runs the stable vendor installers as
+`kuvo`, except for OpenCode, which Kuvo installs and checks after the rental joins. A failed vendor install leaves Install available in Accounts.
 Kuvo puts these directories first even when Boat restores tools on resume. Grok Build uses
 Kuvo's pinned SDK, so the setup leaves both Cursor commands alone.
-
 
 The template holds the verified release and the service, and nothing of any computer: no Kuvo
 home, identity, sign-in, key or user data. At a rental's first start, `prepare` (root) keeps the
@@ -630,75 +676,10 @@ See [sandbox security](../docs/architecture/sandboxes-boat.md) for the network a
 Cron is masked on rented computers: its rescue jobs would start a second keeper outside the
 service.
 
-### Interim: rentals without a template (testing only)
-
-**Not for production.** boat won't save a template while its plan is in its trial (`403
-trial_saved_snapshots_not_allowed`), so for testing a rental can start without one: leave
-`BOAT_TEMPLATE` unset and set the four `BOAT_SETUP_*`. Each create then starts from boat's default
-image with a setup script instead of `from` (boat: at most 64 KB; it runs in the background
-after the machine is made). It's the template's own script (`boat-template/setup-script.ts`,
-shared with `build.mjs`): the baseline packages, the `kuvo` user, the outbound rules, Kuvo's
-service with `prepare` and `run`, and the signed release from `BOAT_SETUP_RELEASE`. It downloads
-the pack from `BOAT_SETUP_PACK_URL` as `kuvo` (User-Agent `Kuvo`), checks its SHA-256 and size
-before installing anything from it, and then starts Kuvo's service, which claims the rental as
-usual. The claim still goes only in boat's file; the script holds nothing of one rental.
-
-boat keeps a machine whose script failed and calls it ready (`setupStatus: "failed"`, with
-`setupError`), but it will never claim. So the service deletes it and makes another with a fresh
-claim, as it does for a machine in error before joining, at most three in a row for a rental
-(`FAILED_MAKES` in `src/rentals.ts`); after that it makes none until the service restarts: the
-rental is `failed`, its owner sees it couldn't be made, and the admin is mailed. Both apt lines wait up to ten minutes for apt's lock (Ubuntu's own updates at
-first boot) and retry a mirror's file.
-
-The pack is published by the edge proxy itself: `nginx/kuvo-sandbox-broker.conf` serves
-`GET /v1/rental-pack/box-<version>-x86_64-unknown-linux-musl.tar.gz` from `/opt/edge/nginx/rental-pack/` (GET and HEAD only, no
-access log, cached for good, at most 20 open connections per address). The service never sees
-those requests. A name is never reused for other bytes: a new release is a new file.
-
-What it costs, and why production goes back to the template: every rental spends several minutes
-on `apt` and the download before it claims (its claim lasts 30 minutes, the owner's main computer
-renews the invitation until it joins, so nothing gives up sooner); each one depends on the pack's
-host and Ubuntu's mirrors at its first start; and it starts on whatever release the settings name,
-not on one a builder has already installed once. To go back: build the template, set
-`BOAT_TEMPLATE`, remove the four `BOAT_SETUP_*`, and remove the `rental-pack` location and its
-`kuvobroker_pack_net` zone.
-
-**Acceptance, the VPS Manager** (instead of the template's name in step 2 below):
-
-1. Fetch the release from the Mac mini's private feed (`scripts/private-feed.sh`, over Tailscale):
-   its `boxes.json` and its Linux pack, `packs["x86_64-unknown-linux-musl"]` in the manifest
-   (`box-<version>-x86_64-unknown-linux-musl.tar.gz`). **It must be a release built with the
-   rental's own fixes** (its idle check, the updater off on a rental, the User-Agent): an older
-   one runs on the rental and never sleeps, its keeper's own waiting counting as work, so every
-   heartbeat renews boat's lease. 0.8.0-beta.66 and earlier are too old. Check the pack's size and
-   `sha256sum` against the manifest.
-2. Put the pack, under the same name, in the edge proxy's `/opt/edge/nginx/rental-pack/`, readable
-   by nginx. Install the updated `nginx/kuvo-sandbox-broker.conf` and
-   `relay/nginx/01-kuvo-common.conf`; `nginx -t`; reload.
-3. From outside: `curl -sI https://sandbox-broker.kuvo.run/v1/rental-pack/<name>` answers 200 with
-   the pack's `content-length`, `content-type: application/gzip` and `cache-control: public,
-   max-age=31536000, immutable`; a download's `sha256sum` matches; `curl -X POST` on it answers
-   403; another name answers 404, and so do `/v1/rental-pack/` and `/v1/admin/overview`.
-4. In `account/.env`: no `BOAT_TEMPLATE`, and
-   ```sh
-   BOAT_SETUP_PACK_URL=https://sandbox-broker.kuvo.run/v1/rental-pack/box-<version>-x86_64-unknown-linux-musl.tar.gz
-   BOAT_SETUP_PACK_SHA256=<the manifest's sha256 for that pack>
-   BOAT_SETUP_PACK_SIZE=<the manifest's size for that pack, in bytes>
-   BOAT_SETUP_RELEASE=<base64 -w0 of that same boxes.json>
-   ```
-   Recreate the container: the log says `rental providers configured (boat)` and no `Rentals are off` line (a
-   mismatch between the four names what's wrong).
-5. In the owner's acceptance below, "Getting ready…" lasts longer: allow about fifteen minutes
-   for it to join. If it doesn't, boat's sandbox shows the script's outcome (`setupStatus`,
-   `setupError`), and the account log names each machine made again; after three in a row the
-   rental shows "Couldn’t be made", and it's refunded (a grant waits for the cause to be fixed and
-   the service to restart).
-
 ### The broker host and the relay's wake
 
 - `nginx/kuvo-sandbox-broker.conf`: `sandbox-broker.kuvo.run` passes `POST /v1/rentals/sbx_…/claim`
-  and `…/heartbeat` to the service and answers 404 to everything else (but, for the interim
-  rentals without a template, the published packs it serves itself: above). The service applies the
+  and `…/heartbeat` to the service and answers 404 to everything else. The service applies the
   same rule to requests with that Host. `nginx/kuvo-account.conf` refuses those two routes on
   `api.kuvo.run`, and `POST /v1/rentals/wake-from-relay` everywhere.
 - The relay wakes a sleeping rental when it holds a message for it, over the internal Docker
@@ -760,7 +741,7 @@ unless it says root):
 
 **The owner:**
 
-1. On boat: the $20 plan, wallet auto top-up, EU location. Make the service key (scopes above,
+1. On boat: a paid plan (its trial saves no image), wallet auto top-up, EU location. Make the service key (scopes above,
    a year) and a build key (a day).
 2. Build the template: `BOAT_BUILD_KEY=… node account/boat-template/build.mjs`. Give the VPS
    Manager the service key, the account key (the Vault item `BOAT_SUPER_KEY`) and the template's name.
@@ -788,8 +769,12 @@ unless it says root):
 
 9. Plans shows Small on sale (the rest not on sale). Renting it opens the after-payment page
    and the sheet moves on; Computers shows the new computer "Getting ready…".
-10. **It joins**: within about five minutes it's a computer in the setup, Ready (`GET
-    /v1/admin/grants` shows its phase `ready`; `boat ls` one sandbox labelled `kuvo-rental`).
+10. **It joins**: within two or three minutes it's a computer in the setup, Ready (`GET
+    /v1/admin/grants` shows its phase `ready`; `boat ls` one sandbox labelled `kuvo-rental`). Time
+    it from Rent to Ready, here and for two more made after step 14's erase: each has to be under
+    three minutes, and "Taking longer than expected…" must never show. If one takes longer, find
+    out what it waited for before changing `SLOW_AFTER` (`src/rentals.ts`, five minutes). On it,
+    `/opt/kuvo-rental/media` holds the release the build named.
     Run the isolation checks above from a terminal on it (`sudo -iu kuvo` from boat's shell).
 11. **Idle-stop**: close its terminals and conversations. An hour (and up to two minutes more) later
     boat shows it `archived`; Computers still lists it, not Offline.
@@ -800,7 +785,8 @@ unless it says root):
     and the owner gets the "has ended" mail; `GET /v1/admin/grants` shows phase `export`. Computers
     lists it "Ended · 3 days to export" ("Deletes in 1 day" on its last day); its page's Export Data saves it to a file and says
     "✓ Saved (…, verified)". Also check the export by `boat` (`GET /sandboxes/<id>/snapshots/latest`
-    is `completed` and every download host matches `BOAT_EXPORT_HOSTS`). Then revoke
+    is `completed` and every download host matches `BOAT_EXPORT_HOSTS`; a refused host is named in
+    the account log). Then revoke
     again with `{"erase": true}`: within a minute boat no longer lists it, the phase is `deleted`,
     and the computer leaves the setup.
 
@@ -830,9 +816,8 @@ window) gives the files the owner's box downloads, whatever provider holds the d
 bytes in order, every chunk checked by its size and lowercase SHA-256, `url` a signed, time-limited
 https link. The service checks every provider's manifest whole before passing it on
 (`src/export-manifest.ts`: plain unique names, never `README.txt`, sizes that add up, at most 8192
-files, 8192 chunks and 1 TiB) and never fetches the bytes. Without `format` it answers in the shape
-boxes released before chunks-v1 read (interim, for them only). A box that asks for chunks-v1 refuses
-any other answer, so this service is deployed before such a box is released.
+files, 8192 chunks and 1 TiB) and never fetches the bytes. The format is always named: without it, or with
+another, the answer is 400 `invalid_request`.
 
 `GET /v1/rentals/:id`, `POST .../bind`, `POST .../joined`, `POST .../wake` and `GET .../export`
 need the owning account's session. The main binds a paid rental to its setup before the machine is

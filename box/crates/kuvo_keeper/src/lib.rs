@@ -19,6 +19,7 @@ pub mod left_running;
 #[cfg(target_os = "macos")]
 pub mod mac_helper;
 pub mod manifest;
+pub mod marketplace_key;
 pub mod prepare_command;
 mod readiness;
 mod release;

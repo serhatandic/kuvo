@@ -41,6 +41,8 @@ struct Said {
     agent: Option<&'static str>,
     /// The steps the turn has finished; none where its start wasn't heard.
     steps: Option<u32>,
+    /// A bot is at it by itself: the person waits for nothing it says.
+    unasked: bool,
     order: u64,
 }
 
@@ -69,6 +71,9 @@ impl Said {
         }
         if let Some(steps) = self.steps {
             said["steps"] = json!(steps);
+        }
+        if self.unasked {
+            said["unasked"] = json!(true);
         }
         said
     }
@@ -103,13 +108,16 @@ struct Turn {
     prompt: Option<Arc<str>>,
     evidence: Evidence,
     pace: Pace,
+    /// A bot's, and one it's at by itself.
+    bot: bool,
+    unasked: bool,
     said: Option<Said>,
 }
 
 impl Turn {
     /// `whole`: heard from its start, so its steps can be counted.
     fn new(whole: bool, now: Instant) -> Self {
-        Self { prompt: None, pace: Pace::default(), evidence: Evidence::new(whole, now), said: None }
+        Self { prompt: None, pace: Pace::default(), evidence: Evidence::new(whole, now), bot: false, unasked: false, said: None }
     }
 
     /// The agent read a message partway: what it does from here on is a turn of its own in the
@@ -125,7 +133,7 @@ impl Turn {
         self.pace.step(&mut self.evidence, now);
         let line = self.pace.line(&self.evidence, now);
         let steps = self.evidence.whole.then_some(line.steps);
-        let mut next = Said { prompt: self.prompt.clone(), line, agent: self.evidence.agent, steps, order: self.said.as_ref().map_or(0, |said| said.order) };
+        let mut next = Said { prompt: self.prompt.clone(), line, agent: self.evidence.agent, steps, unasked: self.unasked, order: self.said.as_ref().map_or(0, |said| said.order) };
         if self.said.as_ref() == Some(&next) {
             return None;
         }
@@ -169,6 +177,7 @@ impl Turns {
                     if let Some(previous) = self.0.get(session) {
                         turn.evidence.agent = previous.evidence.agent;
                         turn.evidence.asks = previous.evidence.asks;
+                        turn.bot = previous.bot;
                     }
                     turn.prompt = prompt;
                     self.0.insert(session.to_owned(), turn);
@@ -263,7 +272,7 @@ impl Said {
         if let Some(time) = &mut line.timed {
             time.from = pace::LONG;
         }
-        let public = Said { prompt: None, line, steps: None, agent: None, order: self.order };
+        let public = Said { prompt: None, line, steps: None, agent: None, unasked: false, order: self.order };
         GroupActivity::Answers(public.json(Instant::now()))
     }
 }
@@ -279,7 +288,7 @@ impl GroupActivity {
         if !asks {
             line = Line { group: ("Working", ""), look: pace::Look::Work, timed: None, ..line };
         }
-        Said { prompt: None, line, steps: None, agent: None, order: 0 }.public()
+        Said { prompt: None, line, steps: None, agent: None, unasked: false, order: 0 }.public()
     }
 }
 
@@ -335,6 +344,7 @@ impl Activities {
                                     && let Ok(Some(header)) = source.session(&event.session).await
                                     && let Some(turn) = turns.0.get_mut(&event.session)
                                 {
+                                    turn.bot = kuvo_store::bot_note::is_bot(&Value::Object(header.clone()));
                                     turn.evidence.agent = header.get("model")
                                         .and_then(|model| model["providerID"].as_str())
                                         .and_then(super::turn_words::agent_title);
@@ -342,6 +352,9 @@ impl Activities {
                                 if let Some(asks) = &mut asks {
                                     turns.asks(&asks.borrow_and_update(), Instant::now());
                                 }
+                            }
+                            if !known || matches!(event.kind, "session.execution.started" | "session.inbox.delivered") {
+                                whose(&mut turns, &event.session, &source).await;
                             }
                             // (Its turn goes on after its agent finished speaking: for what it left running.)
                             held(&mut turns, &event.session, &source).await;
@@ -381,6 +394,16 @@ impl Activities {
                 lines.tell(&mut turns, streamed, Instant::now());
             }
         });
+    }
+}
+
+/// Whether a bot's turn is one it's at by itself, as what its chat shows says ([`super::bot_turns`]).
+async fn whose(turns: &mut Turns, session: &str, source: &std::sync::Weak<dyn AgentSessionSource>) {
+    let Some(turn) = turns.0.get_mut(session).filter(|turn| turn.bot) else { return };
+    if let Some(source) = source.upgrade()
+        && let Ok(live) = super::bot_turns::live_turn(&*source, session).await
+    {
+        turn.unasked = !live.theirs;
     }
 }
 

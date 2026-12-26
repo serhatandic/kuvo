@@ -312,6 +312,8 @@ struct Inner {
     began_off_text: bool,
     order: Order,
     laid: Vec<Laid>,
+    /// Only while measuring a single row at a new width, before prepaint.
+    measuring: Option<(UnitId, Option<(LayoutId, TextLayout)>)>,
     matches: HashMap<UnitId, Vec<Range<usize>>>,
     active: Option<Spot>,
     reveal: Option<(Spot, Pixels, Pixels)>,
@@ -474,6 +476,40 @@ impl SelectionState {
         let laid = inner.laid.iter().find(|laid| laid.unit == *unit)?;
         let at = laid.layout.position_for_index(offset.min(laid.text.len()))?;
         Some(point(at.x + px(1.), at.y + laid.layout.line_height() / 2.))
+    }
+
+    /// The character pressed, or the first one on the top visible line, and that line's top.
+    pub(crate) fn reading_line(&self, top: Pixels, press: Option<Point<Pixels>>) -> Option<(Spot, Pixels)> {
+        let inner = self.0.borrow();
+        let line = inner.laid.iter()
+            .filter(|line| line.visible.bottom() > top && press.is_none_or(|p| line.visible.contains(&p)))
+            .min_by(|a, b| a.visible.top().partial_cmp(&b.visible.top()).unwrap_or(Ordering::Equal))?;
+        let at = press.unwrap_or_else(|| point(line.visible.left(), top.max(line.visible.top())));
+        let mut offset = index_at(&line.layout, at)?;
+        // A wrap boundary is also the previous line's end. Stay inside the first character.
+        if press.is_none() && let Some(ch) = line.text.get(offset..)?.chars().next() {
+            offset += ch.len_utf8();
+        }
+        let y = line.layout.position_for_index(offset)?.y;
+        Some((Spot::new(line.unit.clone(), offset), y))
+    }
+
+    /// Find the same text in the new layout without drawing a trial frame or installing hitboxes.
+    pub(crate) fn measure_line(&self, spot: &Spot, window: &mut Window, layout: impl FnOnce(&mut Window)) -> Option<Pixels> {
+        self.0.borrow_mut().measuring = Some((spot.unit.clone(), None));
+        layout(window);
+        let (_, Some((id, text))) = self.0.borrow_mut().measuring.take()? else { return None };
+        let mut y = window.layout_bounds(id).top() - window.element_offset().y;
+        let mut offset = spot.offset;
+        let height = text.line_height();
+        for line in text.line_layouts() {
+            if offset <= line.len() {
+                return Some(y + line.position_for_index(offset, height)?.y);
+            }
+            y += line.size(height).height;
+            offset -= line.len() + 1;
+        }
+        None
     }
 
     /// Find paints independently of the mouse selection, including on rows drawn later.
@@ -961,8 +997,16 @@ impl Element for SelectableText {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let (element, _) = self.build();
-        (element.request_layout(window, cx), ())
+        let (element, layout) = self.build();
+        let id = element.request_layout(window, cx);
+        let layout = layout.clone();
+        if let Some((state, unit)) = &self.unit
+            && let Some((wanted, measured)) = &mut state.0.borrow_mut().measuring
+            && unit == wanted
+        {
+            *measured = Some((id, layout));
+        }
+        (id, ())
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Option<Hitbox> {

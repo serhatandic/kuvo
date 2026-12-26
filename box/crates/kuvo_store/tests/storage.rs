@@ -865,7 +865,8 @@ fn a_dangling_record_is_not_an_absent_record() {
 fn a_link_owner_merges_an_independent_change_and_refuses_a_stale_or_unreadable_record() {
     use kuvo_store::link::{self, Link};
     let home = tempfile::tempdir().unwrap();
-    let path = home.path().join("link.json");
+    let path = home.path().join(link::PATH);
+    fs::create_dir(home.path().join("run")).unwrap();
     let before: Link = serde_json::from_value(json!({"formatVersion":1,"name":"Before","other":0})).unwrap();
     let mut after = before.clone();
     after.name = Some("Renamed".into());

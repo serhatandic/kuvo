@@ -1,4 +1,5 @@
 // Account purchase scenarios: a private service, never a real payment or account.
+import { readSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createHash } from "node:crypto";
@@ -274,7 +275,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   service.pauseSales(false);
   assert.equal((await call(ask, "POST", "billing/portal")).url, "https://creem.io/my-orders/login/fixture");
   const current = (await ask("GET", "kuvo/setup")).json;
-  await until(() => JSON.parse(fs.readFileSync(path.join(b.home,"run","link.json"))).leadership?.[current.epoch], "new main knows the leadership certificate");
+  await until(() => readSetup(path.join(b.home,"run","link.json")).leadership?.[current.epoch], "new main knows the leadership certificate");
   const moved = await ask("POST", "kuvo/setup/handover", { primary: bKey, epoch: current.epoch }, { "x-kuvo-from": "mac" }, 30000);
   assert.equal(moved.status, 202, moved.text);
   for (const client of [ask, other]) await until(async () => (await client("GET", "kuvo/setup")).json?.primary?.key === bKey, "main changed");
