@@ -512,7 +512,7 @@ dry_run() {
     # run never starts a box; the Mac's is an Apple silicon program, as the app's check asks), and
     # the TypeScript bridge, a release signed with the box releases' key and shared.
     mkdir "$test_dir/stand-in"
-    stamp=$(git rev-parse --short=12 HEAD)
+    stamp="$(git rev-parse --short=12 HEAD) $(./scripts/marketplace-pin.sh)"
     printf 'static volatile char stamp[] = "%s"; int main(void) { return stamp[0] == 0; }\n' "$stamp" >"$test_dir/stand-in/main.c"
     cc -arch arm64 -o "$test_dir/stand-in/kuvo-box" "$test_dir/stand-in/main.c"
     BRIDGE=0.8.0-beta.900

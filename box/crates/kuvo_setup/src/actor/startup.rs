@@ -38,7 +38,8 @@ impl Opening {
         read_welcome(&self.files)?;
         if let Some(mut link) = self.files.link::<Link>()? {
             if self.kind == ComputerKind::Mac && link.setup.is_some() {
-                self.overlay = mac_host::inspect(&self.files, &self.name, self.relay.clone()).await?;
+                let key = link.extra.get("keyNow").and_then(Value::as_str);
+                self.overlay = mac_host::inspect(&self.files, &self.name, self.relay.clone(), key).await?;
                 if let Some(overlay) = &self.overlay {
                     if predecessor::inspect(&link, overlay)?.is_some() {
                         return Ok(());
@@ -287,6 +288,8 @@ impl PreparedSetup {
             unlink_tries: 0,
             unlink_back: None,
             unlink_heard: false,
+            untold: Default::default(),
+            changed_alone: Default::default(),
             unlink_answers: None,
             looked_at_removals: None,
             looked_for_removal: None,
@@ -394,6 +397,23 @@ pub(super) fn open(
     overlay: Option<mac_host::Overlay>,
 ) -> Result<(Link, Option<Identity>), Error> {
     let _lock = files.lock_link()?;
+    let opened = open_locked(home, files, name, kind, relay, overlay)?;
+    // Import only what the owner could open, still under the same lock.
+    // This includes a previously empty home acquiring its first setup.
+    kuvo_store::link::prepare(home).map_err(|source| Error::File {
+        action: "prepare", path: files.path(kuvo_store::link::FILE), source,
+    })?;
+    Ok(opened)
+}
+
+fn open_locked(
+    home: &Path,
+    files: &Files,
+    name: &str,
+    kind: ComputerKind,
+    relay: Option<String>,
+    overlay: Option<mac_host::Overlay>,
+) -> Result<(Link, Option<Identity>), Error> {
     validate_disk(files)?;
     let saved = files.link::<Link>()?;
     let fresh = saved.is_none() && !read_welcome(files)?
@@ -603,8 +623,8 @@ pub(crate) fn update_link(files: &Files, before: &Link, next: &mut Link, kind: C
             if let Some(relay) = &after.relay { current.insert("relay".into(), json!(relay)); }
         }
     }).or_else(|source| {
-        // A directory sync can fail after the atomic rename. The public
-        // key has already selected the new Keychain item at that point.
+        // Publishing the Helper's selection can fail after the commit.
+        // The saved public key already selects the new Keychain item.
         // Follow that exact replacement in memory too, under the lock.
         // The join re-seals the link before claiming the code.
         if installer::desktop::returning(&after)
@@ -655,7 +675,7 @@ pub(super) fn peer_roster(link: &Link, identity: Option<&Identity>) -> Option<Ro
     let named = link.value(SharedKind::SetupNames);
     let mut name = link.name.clone().unwrap_or_default();
     let mut members = Vec::new();
-    for peer in roster.boxes.into_iter().filter(|_| listed) {
+    for peer in roster.boxes.into_iter().filter(|peer| listed && !super::removal::untold::computer(link, &peer.key)) {
         let title = named
             .and_then(|names| names.get(&peer.key))
             .and_then(Value::as_str)
@@ -704,7 +724,7 @@ pub(super) fn relay_config(
         url: url.into(),
         secret: identity.secret,
         key: identity.key,
-        peers: roster.hosts(&identity.public).filter(|_| listed).collect(),
+        peers: if listed { super::removal::untold::hosts(link, &roster, &identity.public) } else { Vec::new() },
         legacy_enrollers: vec![],
         grants: grants
             .into_iter()

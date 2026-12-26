@@ -158,6 +158,7 @@ impl Conversation {
                 native: native.clone(),
                 server: None,
                 busy: busy.clone(),
+                background: tokio::sync::watch::Sender::new(None),
                 events: events_in,
             },
         );
@@ -740,7 +741,13 @@ impl Actor {
         let mut routes = self.shared.routes();
         if let Some(route) = routes.get_mut(&self.session) {
             route.native = self.native.clone();
-            route.server = self.server.as_ref().map(|server| server.id);
+            let server = self.server.as_ref().map(|server| server.id);
+            if route.server != server {
+                route.server = server;
+                // The wait belonged to the old server even when the new
+                // one happens to list the same work.
+                route.background.send_replace(None);
+            }
         }
         drop(routes);
         if let (Some(server), Some(parent), Some(known)) = (
@@ -906,22 +913,29 @@ impl Actor {
         let _used = self.shared.using();
         // A failed replacement startup must not borrow death proof from the
         // previous process. Keep only the server actually used by this attempt.
-        if self.server.as_ref().is_some_and(|old| old.closed()) {
+        if let Some(old) = self.server.as_ref().filter(|old| old.closed()) {
+            // Retiring stops the holder asynchronously. Its rollout must
+            // actually be free before a replacement resumes it.
+            if !old.rpc.is_closed() && !old.rpc.ended(STOP).await {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "Codex is still stopping."));
+            }
             self.server = None;
             self.loaded = false;
             self.terminals.reset();
             self.route();
         }
         let server = self.shared.server_cancellable(cancel).await?;
-        if self.server.as_ref().is_some_and(|old| old.id != server.id && !old.closed())
-            && (self.terminals.keeps_working() || !self.children.is_empty())
-        {
-            // Moving this route would release the old server with work still
-            // on it. The old server can't take new turns under the new rules.
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "Codex needs to restart. Let the background work in this conversation finish or stop it, then try again.",
-            ));
+        if let Some(old) = self.server.as_ref().filter(|old| old.id != server.id && !old.closed()) {
+            // The line waits before starting a turn. If credentials changed
+            // during the start itself, never detach a newly busy thread.
+            if self.terminals.keeps_working() || !self.children.is_empty() {
+                return Err(stopped());
+            }
+            // Other threads can keep the old process alive.
+            if self.loaded && let Some(native) = &self.native {
+                old.rpc.request("thread/unsubscribe", Some(json!({"threadId": native})), Some(STOP)).await?;
+                self.loaded = false;
+            }
         }
         if self.server.as_ref().is_none_or(|old| old.id != server.id) {
             self.server = Some(server.clone());
@@ -1269,6 +1283,9 @@ impl Actor {
             prompt
         });
         self.active = Some(active);
+        // Retire the previous turn's stop offer even if this turn has
+        // no terminal events and leaves the same processes running.
+        self.set_busy();
         self.native_turn(message.map(|prompt| (prompt.text, prompt.files, Some(prompt.id))), Vec::new(), false)
             .await
     }
@@ -1591,6 +1608,7 @@ impl Actor {
             took_prompt: true,
             told: None,
         });
+        self.set_busy();
         self.emit_all(events).await?;
         server.ready(&native);
         Ok(())
@@ -1661,6 +1679,7 @@ impl Actor {
                 for (_, child) in self.children.drain() {
                     child.handle.finish(Outcome::Interrupted).await?;
                 }
+                self.set_busy();
                 self.route();
                 if self.active.as_ref().is_some_and(|active| active.stopping) {
                     return self.finish(Outcome::Interrupted).await;
@@ -3544,6 +3563,20 @@ impl Actor {
         let working = self.active.is_some()
             || open && (self.terminals.keeps_working() || !self.children.is_empty());
         self.shared.set_busy(&self.busy, working);
+        let mut wait = (working && self.active.is_none())
+            .then(|| self.terminals.turn_wait(!self.children.is_empty()));
+        if let Some(route) = self.shared.routes().get(&self.session) {
+            route.background.send_if_modified(|previous| {
+                if let (Some(old), Some(next)) = (previous.as_ref(), wait.as_mut()) {
+                    next.turn.clone_from(&old.turn);
+                }
+                if *previous == wait {
+                    return false;
+                }
+                *previous = wait;
+                true
+            });
+        }
     }
 
     /// Lists what it left running again (after a turn, `initial`: never during one otherwise); while

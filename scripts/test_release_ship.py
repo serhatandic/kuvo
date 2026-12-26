@@ -1,4 +1,5 @@
-"""Run on Apple silicon. Only the compilers, PC, Apple services and GitHub are stand-ins."""
+"""Run on Apple silicon: python3 -m unittest discover -s scripts -p test_release_ship.py. Only the compilers, PC, Apple services and GitHub are stand-ins."""
+import base64
 import functools
 import http.server
 import json
@@ -10,6 +11,8 @@ import subprocess
 import tempfile
 import threading
 import unittest
+
+import marketplace_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.8.0-beta.101"
@@ -35,13 +38,33 @@ class Ship(unittest.TestCase):
         (self.repo/"CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\n## 0.8.0\n\nNothing you’d notice.\n")
         (repo/"box").mkdir()
         shutil.copy(ROOT/"box/rust-toolchain.toml", repo/"box")
+        # A made-up Marketplace key: the real one's pinned only once its owner has made it.
+        marketplace_fixture.pin_marketplace_key(repo, home)
         executable(repo/"scripts/sparkle.sh", 'echo "$HOME"')
         (home/"bin").mkdir()
         executable(home/"bin/sign_update", 'echo sensitive-output; exit 4')
+        # Waiting takes no time here: each wait is noted, and what a test has happen meanwhile happens.
+        executable(home/"bin/sleep", 'echo "$1" >> "$HOME/waits"; [[ ! -x "$HOME/meanwhile" ]] || exec "$HOME/meanwhile" "$1" "$PPID"')
 
     def call(self, *args, stdin="", **env):
         return subprocess.run(args, cwd=self.repo, env={**self.env, **env}, input=stdin, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_a_marketplace_key_nobody_is_known_to_have_stops_every_step_of_a_release(self):
+        def stops(why):
+            for step in ("build", "sign", "publish", "ship"):
+                result = self.call("scripts/release.sh", step, VERSION)
+                self.assertNotEqual(result.returncode, 0, step)
+                self.assertIn(why, result.stdout, step)
+            self.assertFalse((self.home/"releases").exists(), "nothing was begun")
+        marketplace_fixture.sign(self.home)
+        stops("isn't signed with the Marketplace key")
+        marketplace_fixture.signed_list(self.home).unlink()
+        stops("no list signed with the pinned key")
+        marketplace_fixture.pin(self.repo, marketplace_fixture.PLACEHOLDER)
+        stops("still the test key")
+        marketplace_fixture.pin_marketplace_key(self.repo, self.home)
+        self.assertNotIn("Marketplace", self.call("scripts/release.sh", "publish", VERSION).stdout)
 
     def test_appcast_failure(self):
         for key in ["", "bad"]:
@@ -92,7 +115,7 @@ exec "$TEST_SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.
 """)
         keys = json.loads((home/"keys/keys.json").read_text())
         manifest = repo/"box/crates/kuvo_keeper/src/manifest.rs"
-        manifest.parent.mkdir(parents=True)
+        manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(f'pub const RELEASE_UPDATE_KEY: &str = "{keys["release"]}";\npub const UPDATE_KEYS: &[&str] = &[RELEASE_UPDATE_KEY];\n')
         (repo/"scripts/build-desktop-app.sh").write_text(f'REAL_UPDATE_PUBLIC_KEY="{keys["sparkle"]}"\n')
         # Both old Mac clients read this shared feed, including when they allow betas.
@@ -178,7 +201,7 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
         # Interrupt each step in the scratch checkout, after the previous step's real work.
         driver = repo/"scripts/release.sh"
         driver.write_text(driver.read_text().replace('    PHASE=$1', '''    PHASE=$1
-    if [[ $PHASE == "${FAIL:-}" && $PHASE != release-target && $PHASE != publish-plan && $PHASE != publish ]]; then exit 17; fi'''))
+    if [[ $PHASE == "${FAIL:-}" && $PHASE != release-target && $PHASE != publish-plan ]]; then exit 17; fi'''))
         self.ok("git", "init", "-q")
         self.ok("git", "add", ".")
         self.ok("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
@@ -207,11 +230,25 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
         home = self.home
         self.serve()
         ship = ["scripts/release.sh", "ship", "0.8.0", "--test", str(home/"keys"), "--trial", str(home)]
-        self.assertEqual(self.ok(*ship, stdin="0.8.0\n").count("Type the version"), 1)
+        # A stable release only where the command says so in words.
+        unsaid = self.call(*ship)
+        self.assertNotEqual(unsaid.returncode, 0)
+        self.assertIn("0.8.0 is a stable release, which goes to everyone, and the command doesn't say so. Add --stable", unsaid.stdout)
+        self.assertFalse((home/"test-releases/0.8.0").exists())
+        ship.append("--stable")
+        # (Every address is behind too, those of Latest among them.)
+        addresses = ["latest/download/"+name for name in ["boxes.json", "appcast.xml", "boxes-current.json", "appcast-current.xml"]]
+        self.behind({address: b"an older file" for address in addresses})
+        self.catches_up_one_by_one()
+        published = self.ok(*ship)
+        self.assertIn("GitHub's Latest becomes v0.8.0 instead of v0.7.2", published)
+        for address in addresses:
+            self.assertIn(f"/{address}: still an older file", published)
+        self.assertFalse(json.loads((home/"releases.json").read_text())["v0.8.0"]["prerelease"])
         self.assertTrue((home/"keys/release-gateway.json").exists())
         self.assertEqual((home/"site/download/v0.7.2/appcast.xml").read_bytes(), (home/"appcast.xml").read_bytes())
         self.assertFalse((home/"test-releases/0.8.0/done/latest-appcast").exists())
-        beta = self.call(*ship[:2], VERSION, *ship[3:])
+        beta = self.call(*ship[:2], VERSION, *ship[3:-1])
         self.assertIn("Stopped at preflight", beta.stdout)
         self.assertIn("Latest", beta.stdout)
         address = (home/"keys/address").read_text().strip()
@@ -224,12 +261,36 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
             self.assertEqual((home/"site/latest/download"/feed).read_bytes(),
                              (home/"site/download/beta"/feed).read_bytes())
 
+    def behind(self, files):
+        """What these public addresses still give, whatever is in place there (None: nothing yet)."""
+        for address, old in files.items():
+            file = self.home/"cache"/address
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(b"404" if old is None else old)
+
+    def catches_up_one_by_one(self):
+        # One address at each wait, once everything is published.
+        executable(self.home/"meanwhile", """
+ls "$HOME"/test-releases/*/done/upload > /dev/null 2>&1 || exit 0
+find "$HOME/cache" -type f | sort | head -n 1 | while read -r one; do rm "$one"; done""")
+
     def serve(self):
+        home = self.home
+
         class Server(http.server.SimpleHTTPRequestHandler):
             def log_message(self, *args):
                 pass
 
-        home = self.home
+            def do_GET(self):
+                old = home/"cache"/self.path.lstrip("/")
+                if not old.is_file():
+                    return super().do_GET()
+                body = old.read_bytes()
+                self.send_response(404 if body == b"404" else 200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0),
                  functools.partial(Server, directory=str(home/"site")))
         self.addCleanup(server.server_close)
@@ -265,8 +326,9 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
         for step in ["rust", "mac", "packs", "sign-box", "carried", "pc-windows-x64", "pc-windows-arm64",
                      "pc-linux-x64", "pc-linux-arm64", "install-sh", "pc-checked", "sign-apps", "assemble", "release-check",
                      "release-target", "publish-plan", "publish", "upload", "latest-appcast", "interrupted", "check"]:
-            result = self.call(*ship, FAIL=step, stdin="incorrect\n" if step == "publish" else VERSION+"\n")
+            result = self.call(*ship, FAIL=step)
             if step == "publish":
+                self.assertIn("A beta: a pre-release, on the beta channel. GitHub's Latest stays v0.7.2.", result.stdout)
                 self.assertEqual((home/"releases.json").read_bytes(), previous)
             self.assertNotEqual(result.returncode, 0, result.stdout)
             phase = {"upload": "publish", "interrupted": "latest-appcast"}.get(step, step)
@@ -277,13 +339,11 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
                 self.assertFalse(latest.exists())
                 self.assertTrue(latest.with_suffix(".xml.next").is_file())
                 self.assertFalse((stage/"done/upload").exists())
-            if step in ("upload", "check"):
-                self.assertEqual(result.stdout.count("Type the version"), 1)
             self.assertFalse((stage/"done"/step).exists())
             self.assertFalse((stage/"done/publish").exists())
             for marker in (stage/"done").iterdir():
                 self.assertEqual(times.setdefault(marker, marker.stat().st_mtime_ns), marker.stat().st_mtime_ns)
-        self.assertNotIn("Type the version", self.ok(*ship))
+        self.ok(*ship)
         self.assertTrue((stage/"done/publish").exists())
         self.assertTrue(json.loads((home/"releases.json").read_text())["v"+VERSION]["prerelease"])
         self.assertTrue((stage/"done/latest-appcast").exists())
@@ -294,5 +354,237 @@ fs.writeFileSync(base+"/boxes.json",JSON.stringify({manifest:bytes.toString("bas
         self.assertEqual([item.split("</item>")[0] for item in items], [
             file.read_text().split("<item>")[1].split("</item>")[0]
             for file in [stage/"release/appcast.xml", home/"0.7.2"]])
-        self.assertNotIn("Type the version", self.ok(*ship))
+        self.assertIn("Nothing to do", self.ok(*ship))
         self.ok("scripts/test_release_mac.sh", str(stage))
+
+    def staged(self):
+        """The beta staged and ready to publish, on a channel that has an earlier one. The command that publishes it."""
+        self.serve()
+        home = self.home
+        to = ["--test", str(home/"keys"), "--trial", str(home)]
+        result = self.call("scripts/release.sh", "ship", VERSION, *to, FAIL="release-check")
+        self.assertIn("Stopped at release-check", result.stdout, result.stdout)
+        self.stage = home/"test-releases"/VERSION
+        gh = str(home/"gh")
+        self.ok(gh, "release", "create", "beta", "--prerelease", "--target", "main")
+        older = home/"older"
+        older.mkdir()
+        self.channel = ["Kuvo.dmg", "KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe", "appcast.xml", "boxes.json", "install.ps1", "install.sh"]
+        for name in self.channel:
+            (older/name).write_text(f"the older {name}")
+        manifest = base64.b64encode(json.dumps(dict(version="0.8.0-beta.100")).encode()).decode()
+        (older/"boxes.json").write_text(json.dumps(dict(manifest=manifest)))
+        shutil.copy(home/"0.8.0-beta.1", older/"appcast.xml")
+        for name in self.channel:
+            self.ok(gh, "release", "upload", "beta", str(older/name))
+        (home/"changes").unlink()
+        self.own = sorted([file.name for file in (self.stage/"release").iterdir()])
+        return ["scripts/release.sh", "publish", VERSION, *to]
+
+    def releases(self):
+        return json.loads((self.home/"releases.json").read_text())
+
+    def changes(self):
+        file = self.home/"changes"
+        return file.read_text().splitlines() if file.exists() else []
+
+    def whole_publication(self):
+        """Every change a publication makes, in order: nothing more, and none twice."""
+        def put(tag, name):
+            return [f"release upload {tag} {name}.next", f"release delete-asset {tag} {name}", f"api PATCH name={name}"]
+
+        planned = subprocess.check_output(["node", "scripts/release-lanes.mjs", "entries", str(self.stage/"tmp/plan.json"), "own"],
+                                          cwd=self.repo, text=True)
+        tag = "v"+VERSION
+        return [f"release create {tag} kuvo", *[f"release upload {tag} {line.split()[0]}" for line in planned.splitlines()],
+                f"release edit {tag} kuvo", *[change for name in self.channel for change in put("beta", name)], *put("v0.7.2", "appcast.xml")]
+
+    def made(self):
+        # (Without the id a rename names, and what follows the file's name.)
+        return [" ".join(["api", "PATCH", words[-1]] if words[0] == "api" else words[:4]) for words in map(str.split, self.changes())]
+
+    def published(self):
+        """It's all there: by the record, the files and what the plan said of the release."""
+        site, releases = self.home/"site", self.releases()
+        self.assertEqual(sorted(a["name"] for a in releases["v"+VERSION]["assets"]), self.own)
+        self.assertEqual(sorted(a["name"] for a in releases["beta"]["assets"]), sorted(self.channel))
+        for folder, tag in [("own", "v"+VERSION), ("channel", "beta"), ("latest", "v0.7.2")]:
+            for file in (self.stage/"out"/folder).iterdir():
+                self.assertEqual(file.read_bytes(), (site/"download"/tag/file.name).read_bytes(), file)
+        self.assertTrue(releases["v"+VERSION]["prerelease"])
+        self.assertFalse(releases["v"+VERSION]["draft"])
+        self.assertEqual((site/"latest/download").resolve().name, "v0.7.2")
+
+    def test_a_reason_stops_it_before_anything_is_public(self):
+        publish, home = self.staged(), self.home
+        before = self.releases()
+        head = self.ok("git", "rev-parse", "HEAD").strip()
+        other = "a"*40
+
+        def stops(why, *more, changed=False, **env):
+            result = self.call(*publish, *more, **env)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertIn(why, result.stdout, result.stdout)
+            self.assertNotIn("Type the version", result.stdout)
+            if not changed:
+                self.assertEqual(self.changes(), [], why)
+                self.assertEqual(self.releases(), before, why)
+
+        stops("is a beta, and the command says --stable. Nothing was done.", "--stable")
+        # The commit of the files, of the checkout and of the tag.
+        tags = home/"tags.json"
+        tags.write_text(json.dumps({"v"+VERSION: other}))
+        stops("already exists and doesn't point directly to "+head, "--target", head)
+        tags.unlink()
+        meta = (self.stage/"meta.json").read_text()
+        (self.stage/"meta.json").write_text(meta.replace(VERSION, "0.8.0-beta.99"))
+        stops("0.8.0-beta.99")
+        (self.stage/"meta.json").write_text(meta)
+        source = self.repo/"scripts/appcast.sh"
+        text = source.read_text()
+        source.write_text(text+"# changed\n")
+        stops("This checkout has changes not committed")
+        self.ok("git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qam", "Another build input")
+        stops(f"is built from {head}, and this checkout is at ")
+        self.ok("git", "reset", "-q", "--hard", head)
+        (self.stage/"published").mkdir()
+        (self.stage/"published/target").write_text(other)
+        stops("started with a different target", "--target", head)
+        (self.stage/"published/target").unlink()
+        # The channel and Latest.
+        stops("Couldn't read which release is GitHub's Latest", FAIL="latest-access")
+        stops("GitHub's list of releases can't be read", FAIL="publish-plan")
+        latest = home/"site/latest/download"
+        old = os.readlink(latest)
+        latest.unlink()
+        latest.symlink_to(home/"site/download/beta")
+        stops("Before 0.8.0, gh needs access to the editable appcast.xml on v0.7.2 as Latest")
+        latest.unlink()
+        latest.symlink_to(old)
+        for change, why in [(dict(prerelease=False), "The beta tag's release isn't a pre-release"), (dict(draft=True), "the beta tag's release is a draft")]:
+            (home/"releases.json").write_text(json.dumps({**before, "beta": {**before["beta"], **change}}))
+            result = self.call(*publish)
+            self.assertIn(why, result.stdout)
+            self.assertEqual(self.changes(), [])
+        (home/"releases.json").write_text(json.dumps(before))
+        newer = home/"site/download/beta/boxes.json"
+        text = newer.read_text()
+        newer.write_text(json.dumps(dict(manifest=base64.b64encode(b'{"version":"0.8.0-beta.102"}').decode())))
+        stops("boxes.json on beta has a newer release than "+VERSION)
+        newer.write_text(text)
+        # A dry run says the same plan, and does nothing.
+        self.assertIn("GitHub's Latest stays v0.7.2.", self.ok(*publish, "--dry-run"))
+        self.assertEqual(self.releases(), before)
+
+        # Another file in GitHub's record than the one uploaded: still a draft, and the channel as it was.
+        stops("install.sh on v"+VERSION+" isn't the file that was uploaded, by GitHub's own record", changed=True, FAIL="wrong:install.sh")
+        self.assertTrue(self.releases()["v"+VERSION]["draft"])
+        self.assertEqual(self.releases()["beta"], before["beta"])
+        draft = (home/"releases.json").read_text()
+        moved = json.loads(draft)
+        moved["v"+VERSION]["target_commitish"] = other
+        (home/"releases.json").write_text(json.dumps(moved))
+        stops(f"The existing draft targets {other} instead of {head}", changed=True)
+        self.assertEqual(self.releases(), moved)
+        (home/"releases.json").write_text(draft)
+
+    def test_what_went_public_is_what_the_plan_said_before_the_channel_changes(self):
+        publish, home = self.staged(), self.home
+        before = self.releases()["beta"]
+        for failure, why in [("latest-moves", f"GitHub's Latest is v{VERSION}, and it should be v0.7.2"),
+                             ("stable-after-all", "should be out as a beta, and GitHub has it as a stable release")]:
+            kept = (home/"releases.json").read_bytes(), os.readlink(home/"site/latest/download")
+            result = self.call(*publish, FAIL=failure)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(why, result.stdout, result.stdout)
+            self.assertIn("The beta channel wasn't changed.", result.stdout)
+            self.assertEqual(self.releases()["beta"], before)
+            (home/"releases.json").write_bytes(kept[0])
+            shutil.rmtree(home/"site/download"/("v"+VERSION))
+            (home/"site/latest/download").unlink()
+            (home/"site/latest/download").symlink_to(kept[1])
+        # A file of the channel that isn't the one uploaded: the one there stays.
+        result = self.call(*publish, FAIL="wrong:install.sh.next")
+        self.assertIn("The install.sh there is as it was", result.stdout, result.stdout)
+        self.assertIn("the older install.sh", (home/"site/download/beta/install.sh").read_text())
+        # GitHub's record is a moment behind each change: it's read again, and nothing is done twice.
+        (home/"changes").unlink()
+        self.ok(*publish, FAIL="late")
+        self.published()
+        self.assertEqual(self.made(), ["release delete-asset beta install.sh.next", *self.whole_publication()[-6:]])
+
+    def test_a_file_whose_sum_github_does_not_give_is_downloaded_to_check(self):
+        publish = self.staged()
+        self.ok(*publish, FAIL="unsummed")
+        self.published()
+        self.assertEqual(self.made(), self.whole_publication())
+
+    def test_every_cut_off_goes_on_without_doing_anything_twice(self):
+        publish, home = self.staged(), self.home
+        # The whole time, people are given what was there before.
+        site = home/"site"
+        self.behind({f"download/v{VERSION}/{name}": None for name in self.own})
+        self.behind({"download/beta/"+name: b"an older file" for name in self.channel})
+        cuts = 0
+        while not (self.stage/"done/upload").exists():
+            # Cut just after a change, before this computer knows of it; the next time just before the one after.
+            (self.home/"changes-of-run").unlink(missing_ok=True)
+            made = len(self.changes())
+            result = self.call(*publish, CUT="before:2" if cuts % 2 else "after:1", FAIL="check")
+            # (The last run finds every change made.)
+            self.assertEqual(len(self.changes()), made + (0 if (self.stage/"done/upload").exists() else 1), result.stdout)
+            cuts += 1
+        self.published()
+        self.assertEqual(self.made(), self.whole_publication())
+        self.assertEqual(cuts, len(self.whole_publication())+1)
+        shutil.rmtree(home/"cache")
+        self.ok(*publish)
+        self.assertEqual(self.made(), self.whole_publication())
+        self.assertTrue((self.stage/"done/publish").exists())
+
+    def test_a_cache_that_is_behind(self):
+        publish, home = self.staged(), self.home
+        addresses = {f"download/v{VERSION}/{name}": None for name in self.own}
+        addresses.update({"download/beta/"+name: (home/"older"/name).read_bytes() for name in self.channel})
+        addresses["latest/download/appcast.xml"] = (home/"appcast.xml").read_bytes()
+        self.behind(addresses)
+        # Closed while it looks: everything is published all the same.
+        executable(home/"meanwhile", '[[ ! -e "$HOME/test-releases/%s/done/upload" ]] || kill -TERM "$2"' % VERSION)
+        closed = self.call(*publish)
+        self.assertEqual(closed.returncode, 130, closed.stdout)
+        self.assertIn(f"All of {VERSION} is published; the same command only looks again", closed.stdout)
+        for address, old in addresses.items():
+            self.assertIn(f"/{address}: "+("not there yet (HTTP 404)" if old is None else "still an older file"), closed.stdout)
+        self.published()
+        self.assertEqual(self.made(), self.whole_publication())
+        self.assertFalse((self.stage/"done/publish").exists())
+        # Run again it only looks, until the last address is through. It waits for a connection too.
+        self.catches_up_one_by_one()
+        catches_up = (home/"meanwhile").read_text()
+        (home/"offline").touch()
+        executable(home/"meanwhile", '[[ "$1" != 60 ]] || rm -f "$HOME/offline"; [[ ! -f "$HOME/offline" ]] || exit 0')
+        with (home/"meanwhile").open("a") as meanwhile:
+            meanwhile.write(catches_up)
+        (home/"waits").unlink()
+        before = (home/"releases.json").read_bytes()
+        looked = self.ok(*publish)
+        self.assertNotIn("release-check", looked)
+        self.assertIn("GitHub doesn't answer.", looked)
+        self.assertEqual((home/"waits").read_text().split().count("60"), len(addresses))
+        said = looked.split("GitHub doesn't give people these yet")[1:]
+        self.assertEqual([part.count("/download/") for part in said][:3], [len(addresses)-1, len(addresses)-2, len(addresses)-3])
+        self.assertIn(f"people get every file of {VERSION}", looked)
+        self.assertEqual((home/"releases.json").read_bytes(), before)
+        self.assertEqual(self.made(), self.whole_publication())
+        self.assertTrue((self.stage/"done/publish").exists())
+        self.assertIn("Nothing to do", self.ok(*publish))
+        # A later release has the channel, or Latest: this one is no longer waited for.
+        (self.stage/"done/publish").unlink()
+        later = json.loads(before)
+        next(a for a in later["beta"]["assets"] if a["name"] == "install.sh")["digest"] = "sha256:"+"0"*64
+        (home/"releases.json").write_text(json.dumps(later))
+        self.assertIn("beta has another install.sh now", self.call(*publish).stdout)
+        (home/"releases.json").write_bytes(before)
+        (home/"site/latest/download").unlink()
+        (home/"site/latest/download").symlink_to(home/"site/download/beta")
+        self.assertIn("GitHub's Latest is beta now, not v0.7.2", self.call(*publish).stdout)

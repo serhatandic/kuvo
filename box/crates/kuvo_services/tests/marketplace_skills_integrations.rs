@@ -69,8 +69,21 @@ fn own_agent_folders() {
             // SAFETY: set once, under the lock, before any of these tests reads the environment.
             unsafe { std::env::set_var(var, folder.path().join(name)) };
         }
+        // SAFETY: as above. (The public half of `signed_list`'s key.)
+        unsafe { std::env::set_var("KUVO_TEST_MARKETPLACE_KEY", "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=") };
         folder
     });
+}
+
+/// A Marketplace list as it's kept, signed with a key of these tests' own.
+fn signed_list(list: &Value) -> String {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    use ed25519_dalek::{Signer, SigningKey};
+    let (key, list) = (SigningKey::from_bytes(&[7; 32]), list.to_string());
+    json!({
+        "list": STANDARD.encode(&list), "key": STANDARD.encode(key.verifying_key().to_bytes()),
+        "signature": STANDARD.encode(key.sign(format!("kuvo-marketplace v1\n{list}").as_bytes()).to_bytes()),
+    }).to_string()
 }
 
 async fn make_marketplace_box(root: &Path) -> (Dispatcher, ResidentMarketplace, ResidentSkills, Arc<VaultResident>) {
@@ -183,7 +196,7 @@ async fn a_ready_made_bots_look_is_in_the_list_and_its_details_only_where_the_ca
     catalog["agents"] = json!([with_look, without]);
     let kept = tmp.path().join("box/box/marketplace");
     fs::create_dir_all(&kept).unwrap();
-    fs::write(kept.join("catalog-v1.json"), catalog.to_string()).unwrap();
+    fs::write(kept.join("catalog-signed-v1.json"), signed_list(&catalog)).unwrap();
     let (disp, mp, skills, _vault) = make_marketplace_box(tmp.path()).await;
 
     let (status, listed) = dispatch_json(&disp, Method::GET, "kuvo/marketplace", None).await;

@@ -35,7 +35,18 @@ pub fn update_keys(test_key: Option<&str>) -> Vec<String> {
     }
 }
 
+/// The keys a Marketplace list is taken from: its own, and the offline one. The release key signs
+/// no list. A scratch installation may use its own fixture key instead.
+pub fn marketplace_keys(test_key: Option<&str>) -> Vec<String> {
+    match test_key {
+        Some(key) => vec![key.to_owned()],
+        None => vec![crate::marketplace_key::MARKETPLACE_KEY.to_owned(), OFFLINE_UPDATE_KEY.to_owned()],
+    }
+}
+
 const DOMAIN: &[u8] = b"kuvo-box v1\n";
+/// What a Marketplace list's signature starts with, so it's never one of a release.
+pub const MARKETPLACE_DOMAIN: &[u8] = b"kuvo-marketplace v1\n";
 /// The format every release up to 0.8.0 is signed in, and every reader before 0.8.0 reads.
 pub const BOX1: &str = "box/1";
 /// The format of every release after 0.8.0: box/1 with a signed `requires`.
@@ -166,6 +177,25 @@ impl ReleaseRef {
     }
 }
 
+/// The bytes in `payload` (base64), signed for `domain` by the one of `keys` the envelope names.
+pub fn signed_bytes(domain: &[u8], payload: &str, signature: &str, key: &str, keys: &[String]) -> io::Result<Vec<u8>> {
+    let claimed = decode_base64(key);
+    let key = keys
+        .iter()
+        .filter_map(|key| <[u8; 32]>::try_from(decode_base64(key)).ok())
+        .find(|key| key.as_slice() == claimed)
+        .ok_or_else(|| denied("It isn't signed with a key this machine trusts."))?;
+    let mismatch = || denied("Its signature doesn't match.");
+    let key = VerifyingKey::from_bytes(&key).map_err(|_| mismatch())?;
+    let signature = Signature::from_slice(&decode_base64(signature)).map_err(|_| mismatch())?;
+    let decoded = decode_base64(payload);
+    let mut signed = Vec::with_capacity(domain.len() + decoded.len());
+    signed.extend_from_slice(domain);
+    signed.extend_from_slice(&decoded);
+    key.verify(&signed, &signature).map_err(|_| mismatch())?;
+    Ok(decoded)
+}
+
 /// Only signature verification can create this value.
 #[derive(Clone, Debug)]
 pub struct SignedRelease {
@@ -187,21 +217,7 @@ impl SignedRelease {
             key: String,
         }
         let envelope: Envelope = serde_json::from_slice(envelope).map_err(|_| invalid())?;
-        let claimed = decode_base64(&envelope.key);
-        let key = keys
-            .iter()
-            .filter_map(|key| <[u8; 32]>::try_from(decode_base64(key)).ok())
-            .find(|key| key.as_slice() == claimed)
-            .ok_or_else(|| denied("It isn't signed with a key this machine trusts."))?;
-        let mismatch = || denied("Its signature doesn't match.");
-        let key = VerifyingKey::from_bytes(&key).map_err(|_| mismatch())?;
-        let signature =
-            Signature::from_slice(&decode_base64(&envelope.signature)).map_err(|_| mismatch())?;
-        let decoded = decode_base64(&envelope.manifest);
-        let mut signed = Vec::with_capacity(DOMAIN.len() + decoded.len());
-        signed.extend_from_slice(DOMAIN);
-        signed.extend_from_slice(&decoded);
-        key.verify(&signed, &signature).map_err(|_| mismatch())?;
+        let decoded = signed_bytes(DOMAIN, &envelope.manifest, &envelope.signature, &envelope.key, keys)?;
 
         let value: Value = serde_json::from_slice(&decoded).map_err(|_| invalid())?;
         let integer = |field: &str, minimum: f64| {

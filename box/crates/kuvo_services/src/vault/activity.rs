@@ -182,11 +182,12 @@ impl Activity {
 
     /// Refuse malformed complete rows before publishing any mutation intent.
     pub(super) fn check(&self, pending: &[Entry]) -> Result<()> {
-        let lines = self.read()?;
+        let mut by_id = std::collections::HashMap::<&str, Vec<&Entry>>::new();
         for entry in pending {
-            if lines.iter().any(|saved| saved.id == entry.id && saved != entry) {
-                return Err(Error::refused(409, "The vault's kept activity conflicts with its transaction."));
-            }
+            by_id.entry(&entry.id).or_default().push(entry);
+        }
+        if self.read()?.iter().any(|saved| by_id.get(saved.id.as_str()).is_some_and(|given| given.iter().any(|entry| **entry != *saved))) {
+            return Err(Error::refused(409, "The vault's kept activity conflicts with its transaction."));
         }
         Ok(())
     }

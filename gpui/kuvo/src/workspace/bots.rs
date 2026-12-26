@@ -27,11 +27,11 @@ impl Workspace {
         let (client, computer) = self.bot_client(bot, session, cx);
         // Keep the owner's client for the lifetime of this chat: it resolves the current
         // connection when the computer becomes reachable again, without rebuilding the view.
-        let client = self.bot_chat.as_ref()
+        let client = self.newest_bot_chat()
             .filter(|chat| chat.session == session && chat.computer == computer)
             .map(|chat| chat.view.read(cx).client().clone()).unwrap_or(client);
         let composer = self.composer_on(session, client.clone(), computer.clone(), window, cx);
-        if self.bot_chat.as_ref().is_none_or(|chat| chat.session != session || !chat.view.read(cx).client().same_connection(&client)) {
+        if self.newest_bot_chat().is_none_or(|chat| chat.session != session || !chat.view.read(cx).client().same_connection(&client)) {
             let live = self.live;
             let view = cx.new(|cx| ConversationView::new(client, &self.client, computer.as_deref(), session.to_owned(), composer.clone(), live, cx));
             self.wire_bars(&view, Some(bot.to_owned()), cx);
@@ -42,7 +42,9 @@ impl Workspace {
             if !self.live {
                 self.read_conversation_at_once(&view, session, cx);
             }
-            self.bot_chat = Some(BotChat { bot: bot.to_owned(), session: session.to_owned(), computer, view });
+            self.show_or_await(BotChat { bot: bot.to_owned(), session: session.to_owned(), computer, view }, window, cx);
+        } else if self.newest_bot_chat().is_some_and(|chat| chat.view.read(cx).has_answered()) {
+            self.moved_chat_came();
         }
         if let Some(draft) = draft
             && composer.read(cx).field().read(cx).text().is_empty()
@@ -449,7 +451,7 @@ impl Workspace {
         }
         self.restore_bot(window, cx);
         self.name_computers_again(cx);
-        let Some(chat) = &self.bot_chat else { return };
+        let Some(chat) = self.newest_bot_chat() else { return };
         let (bot, session) = (chat.bot.clone(), chat.session.clone());
         let owner = self.elsewhere_bot(&bot, cx).map(|there| there.computer_key);
         let owner_changed = chat.computer != owner;
@@ -459,6 +461,7 @@ impl Workspace {
                     self.open_bot_chat(&bot, &now, None, window, cx);
                 } else {
                     // (Not on screen: made again the next time it's opened.)
+                    self.moved_chat = None;
                     self.bot_chat = None;
                 }
             }
@@ -511,6 +514,45 @@ impl Workspace {
         }
         if self.area == Area::Bots && let Some(area) = self.area_view(Area::Bots) {
             area.update(cx, |_, cx| cx.notify());
+        }
+    }
+
+    /// The conversation opened last, on screen already or still being read from the computer its
+    /// bot moved to.
+    fn newest_bot_chat(&self) -> Option<&BotChat> {
+        self.moved_chat.as_ref().map(|moved| &moved.chat).or(self.bot_chat.as_ref())
+    }
+
+    /// Shows `chat`; one on screen whose bot just moved stays as it is until `chat` was read.
+    fn show_or_await(&mut self, chat: BotChat, window: &mut Window, cx: &mut Context<Self>) {
+        self.moved_chat = None;
+        let before = self.bot_chat.as_ref().filter(|before| {
+            before.session == chat.session && before.computer != chat.computer && before.view.read(cx).is_read()
+        });
+        let Some(before) = before.filter(|_| !chat.view.read(cx).has_answered()) else {
+            self.bot_chat = Some(chat);
+            return;
+        };
+        before.view.clone().update(cx, |view, _| view.stay_as_shown());
+        let came = cx.observe_in(&chat.view, window, |this, view, _, cx| {
+            if view.read(cx).has_answered() {
+                let read = this.bot_chat.as_ref().and_then(|before| before.view.read(cx).read_at());
+                this.moved_chat_came();
+                if let Some(read) = read {
+                    view.update(cx, |view, cx| view.read_from(&read, cx));
+                }
+                this.show_chief_guide(cx);
+                this.refresh_bot_chat_reminder(cx);
+                this.place_panel(cx);
+                cx.notify();
+            }
+        });
+        self.moved_chat = Some(MovedChat { chat, _came: came });
+    }
+
+    fn moved_chat_came(&mut self) {
+        if let Some(moved) = self.moved_chat.take() {
+            self.bot_chat = Some(moved.chat);
         }
     }
 

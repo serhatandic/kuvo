@@ -1,6 +1,7 @@
 // The main computer lets in only a computer somebody approved: with a setup code or
 // as a sandbox of this setup. The test switch that hands out whole invitations is off on every main
 // here.
+import { readSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { createServer } from "node:http";
@@ -8,7 +9,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { SetupCodes } from "../../relay/src/setup-code.ts";
 import { accountStandIn } from "./account-stand-in.mjs";
-import { readJSON, until, write } from "./adapter.mjs";
+import { until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 
 const app = { "x-kuvo-from": "app" };
@@ -19,7 +20,7 @@ const listening = async (t, handle) => {
   t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
   return server.address().port;
 };
-const linkOf = box => readJSON(path.join(box.home, "run", "link.json"));
+const linkOf = box => readSetup(path.join(box.home, "run", "link.json"));
 
 async function approving(t, options) {
   const codes = new SetupCodes();

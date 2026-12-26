@@ -530,6 +530,13 @@ impl Local {
             .is_some_and(|row| row.facts.away != Some(true))
     }
 
+    /// Whether a conversation that lived elsewhere for a move isn't in `now`'s list any more.
+    pub(crate) fn a_moved_one_left(&self, now: &Self) -> bool {
+        let (Some(was), Some(list)) = (&self.list, &now.list) else { return false };
+        list.sessions.changed_since(&was.sessions, std::sync::Arc::ptr_eq).1.into_iter()
+            .any(|id| was.sessions.get(id).is_some_and(|row| row.facts.away == Some(true)))
+    }
+
     /// What this computer tells your others of its lists.
     pub fn publication(&self) -> Option<Lists> {
         self.publication_after(None)
@@ -1153,6 +1160,7 @@ impl View {
         let mut sessions: BTreeMap<_, _> = local_list
             .iter()
             .flat_map(|list| list.sessions.iter())
+            .chain(self.still_left(now))
             .map(|(id, row)| {
                 let mut facts = row.facts.clone();
                 facts.computer = Some(local.clone());

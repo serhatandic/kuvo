@@ -4,13 +4,29 @@ use super::{Record, valid_id};
 use std::{
     collections::BTreeSet,
     fs, io,
-    io::Write,
+    io::{Read, Seek, SeekFrom, Write},
     path::Path,
     time::{Duration, SystemTime},
 };
 
 const MAX_BYTES: u64 = 128_000_000;
 const MAX_JOURNALS: usize = 16;
+
+#[test]
+fn a_cut_journal_is_only_evidence_after_its_holder_dies() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let id = "a0f7f8ca58ab";
+    let name = format!("{id}.journal");
+    assert!(!retain(dir, id).unwrap());
+    for bytes in ["", r#"{"seq":1,"data":"par"#] {
+        fs::write(dir.join(&name), bytes).unwrap();
+        assert_eq!(retain(dir, id).unwrap(), !bytes.is_empty());
+        if !bytes.is_empty() {
+            assert_eq!(fs::read_to_string(dir.join("evidence").join(&name)).unwrap(), bytes);
+        }
+    }
+}
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// The sessions currently named by a holder; lifecycle events remember changes
@@ -55,10 +71,14 @@ pub(super) fn report(
             .extend(fields.clone());
     }
     if !lifecycle.exists() {
-        let _ = kuvo_store::files::write_new(lifecycle, b"");
+        let _ = kuvo_store::files::create_empty_unflushed(lifecycle);
     }
-    if let Ok(mut file) = fs::OpenOptions::new().append(true).open(lifecycle) {
-        let _ = file.write_all(format!("{line}\n").as_bytes());
+    if let Ok(mut file) = fs::OpenOptions::new().read(true).append(true).open(lifecycle) {
+        // Several holders append here. Leave a torn diagnostic on a line of its own.
+        let mut end = [0];
+        let cut = file.seek(SeekFrom::End(-1)).is_ok() && file.read_exact(&mut end).is_ok() && end != [b'\n'];
+        let separator = if cut { "\n" } else { "" };
+        let _ = file.write_all(format!("{separator}{line}\n").as_bytes());
     }
 }
 

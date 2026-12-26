@@ -15,12 +15,12 @@ pub struct FeedEvent {
 }
 
 #[derive(Clone)]
-pub struct Feed(broadcast::Sender<FeedEvent>);
+pub struct Feed(broadcast::Sender<FeedEvent>, tokio::sync::watch::Sender<()>);
 
 impl Default for Feed {
     fn default() -> Self {
         // (Subagents' words stream here too, piece by piece.)
-        Self(broadcast::channel(1024).0)
+        Self(broadcast::channel(1024).0, tokio::sync::watch::Sender::new(()))
     }
 }
 
@@ -40,6 +40,7 @@ impl Feed {
 
     /// An account's sign-in, name or place on this computer changed.
     pub(crate) fn account_changed(&self, provider: &crate::accounts::Provider) {
+        self.1.send_replace(());
         self.emit(
             "kuvo.agent.account.changed",
             serde_json::json!({"integrationID": provider.to_string()}),
@@ -58,5 +59,9 @@ impl Feed {
 
     pub fn subscribe(&self) -> broadcast::Receiver<FeedEvent> {
         self.0.subscribe()
+    }
+
+    pub(crate) fn account_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.1.subscribe()
     }
 }

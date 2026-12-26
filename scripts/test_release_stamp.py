@@ -6,19 +6,45 @@ that separately.
 """
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
 import unittest
+
+import marketplace_fixture
 
 ROOT = Path(__file__).resolve().parent.parent
 RELEASE = ROOT / "scripts/rust-release.sh"
 FEED = ROOT / "scripts/private-feed.sh"
 TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin", "x86_64-unknown-linux-musl",
            "aarch64-unknown-linux-musl", "x86_64-pc-windows-gnullvm", "aarch64-pc-windows-gnullvm"]
+PIN = "A" * 43 + "="
 
 
 class Stamp(unittest.TestCase):
+    def test_a_release_doesnt_compile_with_the_marketplace_test_key(self):
+        with tempfile.TemporaryDirectory(prefix="kuvo-marketplace-key.") as scratch:
+            home = Path(scratch)
+            env = {"HOME": scratch, "TMPDIR": scratch, "PATH": os.environ["PATH"]}
+            rustc = shutil.which("rustc") or os.environ.get("RUSTC")
+            self.assertIsNotNone(rustc, "Rust compiler needed for the release key test")
+            text = (ROOT / "box/crates/kuvo_keeper/src/marketplace_key.rs").read_text()
+            placeholder = re.search(r'TEST_MARKETPLACE_KEY: &str = "(.*)"', text)[1]
+
+            def compiles(pinned, version):
+                source = home / "key.rs"
+                source.write_text(re.sub(r'(?m)^(pub const MARKETPLACE_KEY: &str = )".*"', rf'\1"{pinned}"', text))
+                return subprocess.run([rustc, "--edition=2024", "--crate-type=lib", source, "--out-dir", home],
+                                      env={**env, **version}, capture_output=True, text=True)
+
+            release = {"KUVO_APP_VERSION": "0.8.0"}
+            self.assertEqual(compiles(placeholder, {}).returncode, 0, "a developer's build")
+            refused = compiles(placeholder, release)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("still the test key", refused.stderr)
+            self.assertEqual(compiles(PIN, release).returncode, 0)
+
     def test_commit_survives_release_linking_without_any_analytics_or_printing(self):
         with tempfile.TemporaryDirectory(prefix="kuvo-linked-stamp.") as scratch:
             home = Path(scratch)
@@ -62,8 +88,21 @@ class Stamp(unittest.TestCase):
                 path.mkdir(parents=True)
                 for program in ["kuvo-box", "kuvo-keeper"]:
                     name = program + (".exe" if "windows" in target else "")
-                    (path / name).write_text(commit[:12])
-            subprocess.run([str(RELEASE), "check-stamp", str(programs), commit], env=env, check=True)
+                    (path / name).write_text(commit[:12] + PIN)
+            # (Checked in a copy with a made-up Marketplace key pinned: the real one's its owner's to make.)
+            (home / "copy/scripts").mkdir(parents=True)
+            marketplace_fixture.pin(home / "copy", PIN)
+            for script in ["rust-release.sh", "marketplace-pin.sh"]:
+                shutil.copy2(RELEASE.with_name(script), home / "copy/scripts" / script)
+            check = [str(home / "copy/scripts/rust-release.sh"), "check-stamp", str(programs), commit]
+            subprocess.run(check, env=env, check=True)
+            linux = programs / "rust-program-x86_64-unknown-linux-musl/kuvo-box"
+            for held, why in [(PIN + marketplace_fixture.PLACEHOLDER, "signed with the test key"), ("", "with the pinned key")]:
+                linux.write_text(commit[:12] + held)
+                refused = subprocess.run(check, env=env, capture_output=True, text=True)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(why, refused.stderr)
+            linux.write_text(commit[:12] + PIN)
             (programs / "rust-program-x86_64-unknown-linux-musl/kuvo-keeper").write_text("unstamped")
             (home / "root/feed").mkdir(parents=True)
             (home / "root/feed-url").write_text("http://127.0.0.1:8791/appcast.xml")

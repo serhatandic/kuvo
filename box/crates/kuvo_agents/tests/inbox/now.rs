@@ -84,6 +84,11 @@ async fn stopped_during_startup(stop_first: bool) {
     case.with(|script| script.starting = Some(starting.clone()));
     case.send(&id, "The first message", Delivery::Steer).await;
     tokio::time::timeout(Duration::from_secs(5), starting.notified()).await.unwrap();
+    // Reading a model limit while startup is stuck must neither advance the
+    // delivery cursor nor require its own save. The interrupted outcome keeps it.
+    let header = case.store.read(&id).await.unwrap().unwrap().into_fields();
+    case.store.remember_listed_window(&id, &header, 8192);
+    assert!(case.store.read(&id).await.unwrap().unwrap().shared_fields().get("contextWindow").is_none());
     if stop_first {
         assert!(case.runs.interrupt(id.clone()).await.unwrap());
         case.settled(&id, 2).await;
@@ -91,6 +96,7 @@ async fn stopped_during_startup(stop_first: bool) {
     case.sent_now(&id, "The second message").await;
     case.settled(&id, 3).await;
     assert_eq!(case.ends(&id).await[1].0, "interrupted");
+    assert_eq!(case.store.read(&id).await.unwrap().unwrap().shared_fields()["contextWindow"], 8192);
     case.send(&id, "Carry on", Delivery::Steer).await;
     case.settled(&id, 4).await;
     let prompts = case.runs();

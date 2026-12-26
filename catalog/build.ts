@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-const root = import.meta.dir;
+const root = import.meta.dirname;
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
 function snapshot(area: string, manifest: string) {
@@ -29,7 +29,7 @@ const text = JSON.stringify({
 }, null, 2) + "\n";
 const index = join(root, "index.json");
 if (process.argv.includes("--check")) {
-  if (readFileSync(index, "utf8") !== text) throw new Error("Run bun catalog/build.ts to update the snapshot.");
+  if (readFileSync(index, "utf8") !== text) throw new Error("Run catalog/build.ts to update the snapshot.");
 } else {
   writeFileSync(index, text);
 }

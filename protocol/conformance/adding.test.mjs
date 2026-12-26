@@ -1,5 +1,6 @@
 // Installer codes run through two real residents and a private relay. The same
 // scenario can pair two different box binaries during the switch-over.
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -133,7 +134,7 @@ test("a desktop joins through approval without replacing another setup", { timeo
   const ready = await join();
   assert.equal(ready.state, "ready", ready.message);
   const link = path.join(homes.Workshop, "run", "link.json");
-  const standalone = readJSON(link);
+  const standalone = readSetup(link);
   const kept = path.join(homes.Workshop, "attachments", "local.txt");
   write(kept, "already here");
   assert.equal((await app("POST", route, {action: "status"})).status, 403);
@@ -189,14 +190,14 @@ test("a desktop joins through approval without replacing another setup", { timeo
     { operation: Buffer.alloc(16, 43).toString("base64url") }, { "x-kuvo-from": "app" });
   assert.equal(removed.status, 200, removed.text);
   await until(() => {
-    const state = readJSON(link);
+    const state = readSetup(link);
     return state.departedKey === key && state.setup?.role === "primary" && !state.localUnlink;
   }, "Workshop did not finish unlinking", 30000);
   const next = await issue();
   const count = requests;
   const again = await join("status");
   assert.equal(again.state, "ready", JSON.stringify(again));
-  const retired = readJSON(link);
+  const retired = readSetup(link);
   assert.equal((await join("request", "K7QF-2MXD-AB2H")).state, "invalid");
   assert.equal((await setup(app)).you.key, key);
 
@@ -220,7 +221,7 @@ test("a desktop joins through approval without replacing another setup", { timeo
     await join("request", next.code);
     await waitFor("blocked");
     assert.equal((await setup(app)).you.key, key);
-    const unchanged = readJSON(link);
+    const unchanged = readSetup(link);
     for (const field of ["key", "sign", "secret", "setup", "keyNow"]) {
       assert.deepEqual(unchanged[field], retired[field], field);
     }
@@ -236,7 +237,7 @@ test("a desktop joins through approval without replacing another setup", { timeo
   assert.equal((await setup(app)).you.key, key);
   await join("request", next.code);
   const comparing = await waitFor("waiting");
-  const renewed = readJSON(link);
+  const renewed = readSetup(link);
   for (const field of ["key", "sign", "secret", "keyNow"]) {
     assert.notEqual(renewed[field], retired[field], field);
   }
@@ -258,7 +259,7 @@ test("a desktop joins through approval without replacing another setup", { timeo
   assert.equal((await setup(app)).setup, original.setup);
   assert.equal((await setup(app)).you.key, renewed.keyNow);
   // The main uses this origin to restore Work Queue links to local sessions.
-  const members = readJSON(path.join(homes.Studio, "run", "link.json")).shared.membershipAndAccess.value;
+  const members = readSetup(path.join(homes.Studio, "run", "link.json")).shared.membershipAndAccess.value;
   const returned = members.boxes.find(peer => peer.key === renewed.keyNow);
   assert.equal(returned.joinedWork.previous, key);
   assert.equal(returned.joinedWork.setup, retired.setup.id);
@@ -269,7 +270,7 @@ test("a desktop joins through approval without replacing another setup", { timeo
     { operation: Buffer.alloc(16, 44).toString("base64url") }, { "x-kuvo-from": "app" });
   assert.equal(secondRemoval.status, 200, secondRemoval.text);
   await until(() => {
-    const state = readJSON(link);
+    const state = readSetup(link);
     return state.departedKey === renewed.keyNow && state.setup?.role === "primary" && !state.localUnlink;
   }, "Workshop did not receive mail on its new identity", 30000);
   await recovered.stop();
@@ -277,7 +278,7 @@ test("a desktop joins through approval without replacing another setup", { timeo
   // A restored standalone copy predating removal cannot know its key was
   // retired. The main rejects that key after the local reservation.
   const restored = await issue();
-  write(link, JSON.stringify(standalone));
+  seedEarlierSetup(link, standalone);
   app = box.connect(await box.start().ready());
   await join("request", restored.code);
   await waitFor("waiting");
@@ -286,7 +287,7 @@ test("a desktop joins through approval without replacing another setup", { timeo
   await pair("approve", pending.request);
   const rejection = await waitFor("blocked");
   assert.match(rejection.message, /new identity/);
-  const after = readJSON(link);
+  const after = readSetup(link);
   assert.equal(after.setup.id, standalone.setup.id);
   assert.ok(!after.installerClaim && !after.joinWork, "An unsuccessful enrollment must release the reservation");
   assert.equal((await join("reset")).state, "ready");
@@ -330,11 +331,11 @@ test("an installer code binds one computer, survives a retry, and keeps its iden
   assert.equal(scope.setup, original.json.setup);
   assert.equal(scope.primary, original.json.you.key);
   const id = createHash("sha256").update(token).digest("base64url");
-  const mainLink = () => readJSON(path.join(main.home, "run", "link.json"));
+  const mainLink = () => readSetup(path.join(main.home, "run", "link.json"));
   assert.deepEqual(mainLink().installerInvites[id], { setup: scope.setup, epoch: 1, expires });
   assert.equal(JSON.stringify(mainLink()).includes(token), false);
 
-  const applicant = () => readJSON(path.join(newComputer.home, "run", "link.json"));
+  const applicant = () => readSetup(path.join(newComputer.home, "run", "link.json"));
   // Drop only the installer reply after the signed roster has been saved. The
   // applicant never sees the result and is stopped while its claim is on disk.
   const prefix = Buffer.from("kuvo installer v1\0");
@@ -402,7 +403,7 @@ async function startIndependently(applicant) {
   const own = await ready("GET", "kuvo/setup");
   assert.equal(own.json.you.role, "primary", own.text);
   const key = own.json.you.key;
-  await until(() => readJSON(path.join(applicant.home, "run", "link.json"))
+  await until(() => readSetup(path.join(applicant.home, "run", "link.json"))
     .shared?.setupChoices?.value?.["otherComputers:" + key],
     "The independent computer never reported its own settings.");
   await independent.stop();
@@ -422,11 +423,11 @@ test("an expired installer code is refused and leaves the computer out, and a fr
   expired.expires = Date.now() - 1;
   const code = "kuvo-add-1." + Buffer.from(JSON.stringify(expired)).toString("base64url");
   const standalone = await startIndependently(applicant);
-  const before = readJSON(path.join(applicant.home, "run", "link.json"));
+  const before = readSetup(path.join(applicant.home, "run", "link.json"));
   const refused = await applicant.join(code);
   assert.equal(refused.code, 1, refused.log);
   assert.match(refused.log, /This installer code has expired/);
-  assert.deepEqual(readJSON(path.join(applicant.home, "run", "link.json")), before);
+  assert.deepEqual(readSetup(path.join(applicant.home, "run", "link.json")), before);
   assert.equal((await ask("GET", "kuvo/setup")).json.computers.length, 1);
   const fresh = await applicant.join(invite.json.code);
   assert.equal(fresh.code, 0, fresh.log);
@@ -451,17 +452,17 @@ test("the main refuses a code whose stored invitation has expired even when the 
   // carries its future `expires`.
   await running.stop();
   const mainLink = path.join(main.home, "run", "link.json");
-  const link = readJSON(mainLink);
+  const link = readSetup(mainLink);
   const id = createHash("sha256").update(token).digest("base64url");
   assert.ok(link.installerInvites[id], "the main stored the invitation by its token’s hash");
   link.installerInvites[id].expires = Date.now() - 1;
-  write(mainLink, JSON.stringify(link));
+  seedEarlierSetup(mainLink, link);
   const restarted = main.start();
   const askAgain = main.connect(await restarted.ready());
   const refused = await applicant.join(invite.json.code);
   assert.equal(refused.code, 1, refused.log);
   assert.match(refused.log, /This installer code is no longer available/);
-  assert.equal(readJSON(path.join(applicant.home, "run", "link.json")).setup, undefined);
+  assert.equal(readSetup(path.join(applicant.home, "run", "link.json")).setup, undefined);
   assert.equal((await askAgain("GET", "kuvo/setup")).json.computers.length, 1);
 });
 
@@ -512,7 +513,7 @@ test("ordinary installer enrollment keeps a used independent computer’s work",
 
   const result = await independent.command(["install", "--join"], invite.json.code + "\n");
   assert.equal(result.code, 0, result.log);
-  assert.equal(readJSON(link).setup.id, original.json.setup);
+  assert.equal(readSetup(link).setup.id, original.json.setup);
   assert.equal(fs.readFileSync(work, "utf8"), session);
   assert.ok((await ask("GET", "kuvo/setup")).json.computers.some(row => row.name === "Independent"));
 });
@@ -556,7 +557,7 @@ test("the main retires only the provisional computer named by an installer cance
   const code = JSON.parse(Buffer.from(invite.json.code.split(".")[1], "base64url"));
   const issuer = Buffer.from(code.address, "base64url");
   const prefix = Buffer.from("kuvo installer v1\0");
-  const mainLink = () => readJSON(path.join(main.home, "run", "link.json"));
+  const mainLink = () => readSetup(path.join(main.home, "run", "link.json"));
   const roster = () => mainLink().shared.membershipAndAccess.value;
   const saved = () => roster().boxes.length === 2;
   let releaseReply;
@@ -570,7 +571,7 @@ test("the main retires only the provisional computer named by an installer cance
   try {
     await applicant.join(invite.json.code, { afterStart: async child => {
       await until(saved, "The main computer did not save the provisional entry.");
-      const state = readJSON(path.join(applicant.home, "run", "link.json"));
+      const state = readSetup(path.join(applicant.home, "run", "link.json"));
       const { setup, invite, recovery } = state.installerClaim;
       issued = { setup, invite, ...recovery };
       assert.equal(typeof issued.secret, "string");
@@ -582,13 +583,13 @@ test("the main retires only the provisional computer named by an installer cance
   }
   const receipt = value => "kuvo-cancel-1." + Buffer.from(JSON.stringify(value)).toString("base64url");
   const applicantLink = path.join(applicant.home, "run", "link.json");
-  const stopped = readJSON(applicantLink);
+  const stopped = readSetup(applicantLink);
   stopped.installerClaim.until = Date.now() - 1;
-  write(applicantLink, JSON.stringify(stopped));
+  seedEarlierSetup(applicantLink, stopped);
   const prepared = await applicant.command(["installer-recovery", "issue"]);
   assert.equal(prepared.code, 0, prepared.log);
   assert.equal(prepared.text.trim(), receipt(issued));
-  assert.equal(readJSON(applicantLink).installerClaim.cancelPending, true);
+  assert.equal(readSetup(applicantLink).installerClaim.cancelPending, true);
   const apply = (value, from = headers) => ask("POST", "kuvo/setup/installer-recovery", { receipt: receipt(value) }, from);
   const previous = mainLink().shared.membershipAndAccess.sequence;
   const remote = await apply(issued, {});
@@ -614,7 +615,7 @@ test("the main retires only the provisional computer named by an installer cance
   assert.equal(clean.status, 201, clean.text);
   const joined = await applicant.join(clean.json.code);
   assert.equal(joined.code, 0, joined.log);
-  assert.notEqual(readJSON(applicantLink).key, stopped.key);
+  assert.notEqual(readSetup(applicantLink).key, stopped.key);
   const archived = await applicant.command(["installer-recovery", "issue"]);
   assert.equal(archived.code, 0, archived.log);
   assert.equal(archived.text, prepared.text);
@@ -736,7 +737,7 @@ test("installer enrollment copies only the sign-ins and keys selected for that c
   const issued = await ask("POST", "kuvo/computers/add/code", { credentials: chosen }, headers);
   assert.equal(issued.status, 201, issued.text);
   await until(() => leases.leaseFor(setup), "The main computer did not claim a relay lease.");
-  const mainLink = () => readJSON(path.join(main.home, "run", "link.json"));
+  const mainLink = () => readSetup(path.join(main.home, "run", "link.json"));
   const invite = () => Object.values(mainLink().installerInvites)[0];
   assert.equal(typeof invite().credentialSeed, "string");
   assert.doesNotMatch(JSON.stringify(mainLink()), /selected-test-key|selected-test-credential/);
@@ -744,7 +745,7 @@ test("installer enrollment copies only the sign-ins and keys selected for that c
   const interrupted = await remote.join(issued.json.code);
   assert.equal(interrupted.code, 1, interrupted.log);
   assert.match(interrupted.log, /couldn’t finish copying/);
-  assert.equal(readJSON(path.join(remote.home, "run", "link.json")).installerClaim.credentialsPending, true);
+  assert.equal(readSetup(path.join(remote.home, "run", "link.json")).installerClaim.credentialsPending, true);
   assert.equal(typeof invite().credentialSeed, "string");
   main.engine.credentials[0].value.key = "source-key-rotated-after-consent";
   nativeSignIns(main.home, main.engine);
@@ -769,7 +770,7 @@ test("installer enrollment copies only the sign-ins and keys selected for that c
         installer.child.kill("SIGTERM");
       }});
       assert.equal(cut.signal, "SIGTERM", cut.log);
-      assert.equal(readJSON(path.join(remote.home, "run", "link.json")).installerClaim.credentialsAckPending, true);
+      assert.equal(readSetup(path.join(remote.home, "run", "link.json")).installerClaim.credentialsAckPending, true);
     } finally {
       watch();
       for (const resume of replies.values()) resume();
@@ -788,7 +789,7 @@ test("installer enrollment copies only the sign-ins and keys selected for that c
   assert.deepEqual(remote.engine.credentials, [], "the retired engine is never asked");
   await until(() => invite().credentialsCompleted && invite().credentialSeed === undefined,
     "The main computer did not acknowledge credential completion.");
-  assert.equal(readJSON(path.join(remote.home, "run", "link.json")).installerClaim.credentialsAckPending, undefined);
+  assert.equal(readSetup(path.join(remote.home, "run", "link.json")).installerClaim.credentialsAckPending, undefined);
   assert.equal((await remote.join(issued.json.code)).code, 0);
   assert.equal(openCodeSignIns(remote.home).length, 2);
 });
@@ -816,7 +817,7 @@ test("a member lists the main computer’s keys and issues an installer code thr
     if (answer.status === 200) throw new Error("The member answered with its own checklist.");
   }, "The main computer did not answer the member’s checklist.", 25000);
   assert.deepEqual(checklist.items.map(item => item.label), [key]);
-  const mainLink = () => readJSON(path.join(main.home, "run", "link.json"));
+  const mainLink = () => readSetup(path.join(main.home, "run", "link.json"));
   const roster = mainLink().shared.membershipAndAccess.value.boxes;
   const studio = roster.find(computer => computer.name === "Studio");
   const workshop = roster.find(computer => computer.name === "Workshop");
@@ -841,7 +842,7 @@ test("a member lists the main computer’s keys and issues an installer code thr
   const token = JSON.parse(Buffer.from(granted.json.code.split('.')[1], "base64url")).token;
   assert.ok(recorded[createHash("sha256").update(token).digest("base64url")]);
   assert.ok(!JSON.stringify(mainLink()).includes(token));
-  assert.equal(Object.keys(readJSON(path.join(member.home, "run", "link.json")).installerInvites ?? {}).length, 0);
+  assert.equal(Object.keys(readSetup(path.join(member.home, "run", "link.json")).installerInvites ?? {}).length, 0);
   const adopted = await applicant.join(granted.json.code);
   assert.equal(adopted.code, 0, adopted.log);
   assert.equal(fs.readFileSync(path.join(applicant.home, "box", "keys", key), "utf8"), "studio-test-key");
@@ -866,8 +867,8 @@ for (const confirmed of [false, true]) {
     const id = createHash("sha256").update(ticket.token).digest("base64url");
     const issuer = Buffer.from(ticket.address, "base64url");
     const prefix = Buffer.from("kuvo installer v1\0");
-    const mainLink = () => readJSON(path.join(main.home, "run", "link.json"));
-    const applicantLink = () => readJSON(path.join(applicant.home, "run", "link.json"));
+    const mainLink = () => readSetup(path.join(main.home, "run", "link.json"));
+    const applicantLink = () => readSetup(path.join(applicant.home, "run", "link.json"));
     const roster = () => mainLink().shared.membershipAndAccess.value;
     let delayed, releaseReply;
     const releaseRequest = relay.intercept(null, issuer, packet => {
@@ -956,7 +957,7 @@ test("a new main can retire a provisional installer computer from its replicated
   const observer = await computer("Observer");
   const applicant = await computer("Workshop");
   const stateFile = box => path.join(box.home, "run", "link.json");
-  const state = box => readJSON(stateFile(box));
+  const state = box => readSetup(stateFile(box));
   const clock = (box, offset) => write(path.join(box.home, "run", "test-setup-clock.json"), JSON.stringify({ offset }));
   for (const box of [issuer, successor, observer]) clock(box, 0);
   write(path.join(successor.home, "setup-takeover.json"), '{"alwaysOn":true}');
@@ -1033,7 +1034,7 @@ test("a new main can retire a provisional installer computer from its replicated
   assert.equal(unchanged.code, 1, unchanged.log);
   const expired = state(applicant);
   expired.installerClaim.until = Date.now() - 1;
-  write(stateFile(applicant), JSON.stringify(expired));
+  seedEarlierSetup(stateFile(applicant), expired);
   const issued = await applicant.command(["installer-recovery", "issue"]);
   assert.equal(issued.code, 0, issued.log);
   assert.match(issued.text, /^kuvo-cancel-1\./);

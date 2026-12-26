@@ -195,7 +195,7 @@ impl MarketplaceView {
 
     /// What's under the title: the page's line, and what of it is late.
     pub fn line_words(&self) -> Option<(String, Option<String>)> {
-        self.page().map(|page| (page.line.clone(), page.late.clone()))
+        self.page().map(|page| (page.line.clone(), page.behind()))
     }
 
     // ---- The field ----
@@ -446,7 +446,7 @@ impl MarketplaceView {
     fn home_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let (line, late) = match self.page() {
-            Some(page) => (page.line.clone(), page.late.clone()),
+            Some(page) => (page.line.clone(), page.behind()),
             None => ("For every agent, on all your computers.".to_owned(), None),
         };
         let line = PageLine::new("market-line", line)

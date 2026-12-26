@@ -65,6 +65,8 @@ struct MadeFrom {
     roster: Arc<crate::directory::Roster>,
     move_notices: Arc<crate::moves::Notices>,
     ownership: Ownership,
+    /// Those that moved away and aren't listed there yet.
+    left: Vec<String>,
     copies: Vec<(ComputerKey, Arc<ListCopy<Lists>>)>,
     /// The rows those copies list, by id (looked up once a copy is new, not on every change).
     listed_elsewhere: BTreeSet<String>,
@@ -84,6 +86,7 @@ impl MadeFrom {
             roster: Arc::clone(&view.roster),
             move_notices: Arc::clone(&view.move_notices),
             ownership: view.local.ownership.clone(),
+            left: view.still_left(now).map(|(id, _)| id.clone()).collect(),
             copies,
             listed_elsewhere,
             origins: origins(view, now),
@@ -101,6 +104,7 @@ impl MadeFrom {
             && self.list.as_ref().map(|list| &list.epoch) == list.map(|list| &list.epoch)
             && self.local == view.roster.local()
             && self.ownership == view.local.ownership
+            && view.still_left(now).map(|(id, _)| id).eq(&self.left)
             && {
                 let copies = copies(view);
                 copies.len() == self.copies.len()

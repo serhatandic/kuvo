@@ -163,6 +163,8 @@ plus `duplicates` and `uncheckedComputers`.
 - Duplicates compare the normalized endpoint including its path, not just the origin; catalog adds
   check too. No addition happens on an unresolved duplicate (409, same list). If the setup authority
   finds a shared entry changed meanwhile, recheck before offering the replacement again.
+- A catalog add names its card's `digest`. Where the list has another entry by that ID now, nothing is
+  added: 409 with `app`, its card as it is, to be looked at again. (An app from before sends none.)
 - The caller chooses `duplicateAction:"use-existing", existing:<id>` (returns that entry unchanged;
   a legacy local entry stays on its computer, only replacement installs across the setup) or
   `"replace", duplicates:<the returned list>` with the original fields. Shared old entries are

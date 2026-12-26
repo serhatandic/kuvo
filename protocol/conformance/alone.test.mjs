@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { boxBinary, readJSON, relayAddress, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
 
 const fromApp = { "x-kuvo-from": "app" }, fromMac = { "x-kuvo-from": "mac" };
 const earlier = process.env.KUVO_LEAD_BIN && boxBinary(process.env.KUVO_LEAD_BIN);
@@ -21,19 +22,26 @@ async function silent(relay, leases, why, ms = 6000) {
   assert.deepEqual([relay.connections().open, relay.connections().dialed - before, leases.calls.length - calls], [0, 0, 0], why);
 }
 
-/** Two computers in one setup: `Studio`, the main, and `Lab`. */
-async function pair(t, { studio: onStudio, lab: onLab } = {}) {
+/** Two computers in one setup: `Studio`, the main, and `Lab`. `on`: an earlier release both are on,
+ *  in one setup already (one is only added as it's on the current one). */
+async function pair(t, on) {
   const { computer, relay, leases } = await bench(t);
-  const studio = await computer("Studio", onStudio), lab = await computer("Lab", onLab);
+  const studio = await computer("Studio", on), lab = await computer("Lab", on);
   const runs = {}, ask = {};
-  const start = async (name, one) => { runs[name] = one.start(undefined, quick); ask[name] = one.connect(await runs[name].ready()); };
+  const start = async (name, one, release = on) => { runs[name] = one.start(release, quick); ask[name] = one.connect(await runs[name].ready()); };
+  if (on) {
+    const { main, rows } = [studio, lab].map((one, n) => seedPeerSetup(one.home, relay.url, n + 1, 2))[0];
+    leases.seed({ id: link(studio).setup.id, primary: main.key, sign: main.sign }, Object.fromEntries(rows.map(each => [each.key, each.sign])), 1);
+  }
   await start("studio", studio);
-  if (!onStudio) await silent(relay, leases, "a computer alone reached for the relay");
-  const code = await ask.studio("POST", "kuvo/computers/add/code", {}, fromMac);
-  assert.equal(code.status, 201, code.text);
-  await until(() => relay.has(address(studio)), "it never connected for the code", 10000);
-  const joined = await lab.join(code.json.code);
-  assert.equal(joined.code, 0, joined.log);
+  if (!on) {
+    await silent(relay, leases, "a computer alone reached for the relay");
+    const code = await ask.studio("POST", "kuvo/computers/add/code", {}, fromMac);
+    assert.equal(code.status, 201, code.text);
+    await until(() => relay.has(address(studio)), "it never connected for the code", 10000);
+    const joined = await lab.join(code.json.code);
+    assert.equal(joined.code, 0, joined.log);
+  }
   await start("lab", lab);
   const theirs = (await ask.lab("GET", "kuvo/setup")).json;
   assert.equal(theirs.you.role, "member");
@@ -117,9 +125,15 @@ test("a removed computer that didn't hear its main knows it's done finds it agai
 
 for (const older of ["studio", "lab"]) test(`the ${older === "lab" ? "removed computer" : "main"} is on an earlier release`,
   { timeout: 180000, skip: !earlier && "no earlier box (KUVO_LEAD_BIN)" }, async t => {
-    const both = await pair(t, { [older]: earlier });
-    const { relay, studio, lab, runs, start } = both;
-    const newer = older === "lab" ? studio : lab;
+    // (Both were on it as they met, and one is updated since.)
+    const both = await pair(t, earlier);
+    const { relay, studio, lab, runs, ask, key } = both;
+    const start = (name, one) => both.start(name, one, name === older ? earlier : boxBinary());
+    const [name, newer] = older === "lab" ? ["studio", studio] : ["lab", lab];
+    await runs[name].stop();
+    await start(name, newer);
+    await until(async () => (await ask.studio("GET", "kuvo/computers", undefined, fromApp)).json.computers.find(row => row.key === key)?.reach === "connected",
+      "they never met again", 30000);
     // (One on an earlier release that's away hears it from a main that's alone once it's updated.)
     if (older === "studio") await runs.lab.stop();
     await remove(both);

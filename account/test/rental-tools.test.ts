@@ -3,32 +3,30 @@ import { spawnSync } from "node:child_process";
 import { it } from "node:test";
 import { setupScript } from "../boat-template/setup-script.ts";
 
-function setup(purpose: "template" | "rental") {
+function setup() {
   return setupScript({
     version: "1", envelope: Buffer.from("release"),
     pack: { url: "https://example.com/test.tar.gz", name: "test.tar.gz", size: 1, sha256: "a".repeat(64) },
-  }, { arch: "x86_64", unconfined: false, fetchPack: "true", purpose });
+  }, { arch: "x86_64", unconfined: false });
 }
 
-for (const purpose of ["template", "rental"] as const) {
-  it(`${purpose} runs Docker under kuvo behind the same outbound rules`, () => {
-    const script = setup(purpose);
-    assert.ok(script.includes("uidmap slirp4netns"));
-    for (const word of ["/etc/subuid", "/etc/subgid", "docker-compose-v2", "docker-compose-plugin",
-      "loginctl enable-linger kuvo", "systemctl --user enable --now docker.service",
-      "DOCKER_HOST=unix:///run/user/", "Environment=KUVO_RENTAL_TOOLS=1",
-      "sudo -u kuvo test -w /run/docker.sock", "docker compose version", "name=rootless",
-      "meta skuid != \"kuvo\" accept", "user@$uid.service.d", "/usr/local/bin/kuvo-install"]) {
-      assert.ok(script.includes(word), word);
-    }
-    assert.match(script, /^ExecStart=\/usr\/bin\/rootlesskit .*--net=slirp4netns .*--disable-host-loopback/m);
-    assert.ok(script.indexOf("sudo systemctl start kuvo-firewall.service") < script.indexOf("loginctl enable-linger"));
-    assert.ok(!script.includes("usermod -aG"));
-  });
-}
+it("the template runs Docker under kuvo behind the same outbound rules", () => {
+  const script = setup();
+  assert.ok(script.includes("uidmap slirp4netns"));
+  for (const word of ["/etc/subuid", "/etc/subgid", "docker-compose-v2", "docker-compose-plugin",
+    "loginctl enable-linger kuvo", "systemctl --user enable --now docker.service",
+    "DOCKER_HOST=unix:///run/user/", "Environment=KUVO_RENTAL_TOOLS=1",
+    "sudo -u kuvo test -w /run/docker.sock", "docker compose version", "name=rootless",
+    "meta skuid != \"kuvo\" accept", "user@$uid.service.d", "/usr/local/bin/kuvo-install"]) {
+    assert.ok(script.includes(word), word);
+  }
+  assert.match(script, /^ExecStart=\/usr\/bin\/rootlesskit .*--net=slirp4netns .*--disable-host-loopback/m);
+  assert.ok(script.indexOf("sudo systemctl start kuvo-firewall.service") < script.indexOf("loginctl enable-linger"));
+  assert.ok(!script.includes("usermod -aG"));
+});
 
 it("setup requires a rootless daemon with its network process running as kuvo", () => {
-  const script = setup("template");
+  const script = setup();
   const docker = script.slice(script.indexOf("as_kuvo()"), script.indexOf("# The installer's sources"));
   const run = (mode: string) => spawnSync("bash", ["-c", `
 set -euo pipefail
@@ -52,7 +50,7 @@ ${docker}
 });
 
 it("the same outbound rules apply to every mapped UID, including outside Docker", () => {
-  const script = setup("template");
+  const script = setup();
   const ranges = script.slice(script.indexOf("for map in /etc/subuid"), script.indexOf("M=/opt/kuvo-rental/media"));
   const rules = script.split("<<'FIREWALL'\n")[1]!.split("\nFIREWALL")[0]!;
   const transform = script.split("\n").find(line => line.startsWith("sudo sed -e "))!;
@@ -75,7 +73,7 @@ ${transform.slice(5, transform.indexOf(" /opt/"))} <<< "$RULES"`;
 });
 
 it("setup accepts only the exact installer grant and fails closed on a failed sudo listing", () => {
-  const check = /# Check kuvo's sudo rights\n([\s\S]+?)\n# End sudo check/.exec(setup("template"));
+  const check = /# Check kuvo's sudo rights\n([\s\S]+?)\n# End sudo check/.exec(setup());
   assert.ok(check);
   const grant = "    (root) NOPASSWD: /usr/local/bin/kuvo-install";
   function run(grants: string[], code = 0) {
@@ -98,7 +96,7 @@ ${check![1]}`;
 
 // Execute the installed helper, standing in only for root and the VM's apt commands.
 function install(...args: string[]) {
-  const helper = /<<'INSTALLER'\n([\s\S]*?)\nINSTALLER/.exec(setup("rental"));
+  const helper = /<<'INSTALLER'\n([\s\S]*?)\nINSTALLER/.exec(setup());
   assert.ok(helper);
   const input = `import os, subprocess, sys, json
 os.geteuid = lambda: 0
@@ -140,11 +138,11 @@ it("the installer gives apt only the named packages and fixed Ubuntu sources and
     assert.ok(call.includes("Dir::Etc::sourcelist=/opt/kuvo-rental/ubuntu.list"));
     assert.ok(call.includes("Dir::Etc::sourceparts=-"));
   }
-  assert.match(setup("template"), /signed-by=\/usr\/share\/keyrings\/ubuntu-archive-keyring.gpg\] https:\/\/\$archive noble/);
+  assert.match(setup(), /signed-by=\/usr\/share\/keyrings\/ubuntu-archive-keyring.gpg\] https:\/\/\$archive noble/);
 });
 
 it("even dependencies can't ship a privileged tool, new archive or a proxy as a system service", () => {
-  const hook = /<<'CHECK_DEBS'\n([\s\S]*?)\nCHECK_DEBS/.exec(setup("template"));
+  const hook = /<<'CHECK_DEBS'\n([\s\S]*?)\nCHECK_DEBS/.exec(setup());
   assert.ok(hook);
   const run = (entry: string) => spawnSync("bash", ["-c", `
 dpkg-deb() {

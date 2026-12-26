@@ -60,6 +60,10 @@ pub struct NewBotPage {
     shuffles: u64,
     /// The suggestion it started from.
     template: Option<String>,
+    /// That suggestion as it was when it filled this in: made only from the same one.
+    picked: Option<Template>,
+    /// The name and words it filled in again once it changed.
+    filled: Option<(String, String)>,
     /// This one's own id: made again after a lost answer, it's still one bot.
     request: String,
     making: bool,
@@ -86,7 +90,7 @@ impl NewBotPage {
                 // (With nothing to do yet, on to what it should do.)
                 TextFieldEvent::Submit(_) if this.is_blank(cx) => this.focus_composer(cx),
                 TextFieldEvent::Submit(_) => this.composer.update(cx, |composer, cx| composer.send(cx)),
-                TextFieldEvent::Changed => this.set_error(None, cx),
+                TextFieldEvent::Changed => this.typed(cx),
                 TextFieldEvent::Cancel => {}
             }),
             cx.subscribe(&field, |this: &mut Self, _, event: &TextFieldEvent, cx| {
@@ -111,6 +115,8 @@ impl NewBotPage {
             look: None,
             shuffles: 0,
             template: None,
+            picked: None,
+            filled: None,
             request: super::new_request(),
             making: false,
             error: None,
@@ -131,6 +137,11 @@ impl NewBotPage {
 
     pub fn composer(&self) -> &Entity<Composer> {
         &self.composer
+    }
+
+    /// What's wrong, as it's said under its box.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     /// The look it shows and is made with. None until its computer says which there are.
@@ -209,6 +220,7 @@ impl NewBotPage {
         {
             self.template = None;
         }
+        self.follow_suggestion(cx);
         self.first_look(cx);
         cx.notify();
     }
@@ -277,10 +289,20 @@ impl NewBotPage {
         }
     }
 
+    /// Something was typed: what was wrong isn't said any more. (Not for what a changed suggestion
+    /// filled in by itself: that's what it's about.)
+    fn typed(&mut self, cx: &mut Context<Self>) {
+        let filled = self.filled.as_ref().is_some_and(|(name, words)| self.name.read(cx).text() == name && self.composer.read(cx).text(cx) == *words);
+        if !filled {
+            self.filled = None;
+            self.set_error(None, cx);
+        }
+    }
+
     /// Emptied, it's no suggestion's any more: the suggestions are back, and its name goes unless
     /// it's yours.
     fn words_changed(&mut self, cx: &mut Context<Self>) {
-        self.set_error(None, cx);
+        self.typed(cx);
         if self.making || self.template.is_none() || !self.composer.read(cx).text(cx).trim().is_empty() {
             return;
         }
@@ -298,11 +320,39 @@ impl NewBotPage {
         self.name.update(cx, |field, cx| field.set_text(picked.name.clone(), cx));
         self.composer.read(cx).field().clone().update(cx, |field, cx| field.set_text(picked.instructions.trim().to_owned(), cx));
         if picked.look.is_some() {
-            self.look = picked.look;
+            self.look.clone_from(&picked.look);
         }
+        self.picked = Some(picked.clone());
         self.template = Some(picked.id);
         self.set_error(None, cx);
         self.focus_composer(cx);
+    }
+
+    /// The suggestion it started from changed. Untouched, it's filled in again as it is now; with
+    /// words of yours it's no suggestion's any more. Either way that's said in place of any other
+    /// problem, so the next press is for what's here now.
+    fn follow_suggestion(&mut self, cx: &mut Context<Self>) {
+        let (Some(now), Some(was)) = (self.picked_template().cloned(), self.picked.clone()) else { return };
+        if now.digest == was.digest || self.making {
+            return;
+        }
+        let what = if self.composer.read(cx).text(cx).trim() != was.instructions.trim() {
+            self.template = None;
+            "Your words stay, and the bot is made from them alone."
+        } else {
+            let name = self.name.read(cx).text().to_owned();
+            self.pick_template(&now.id, cx);
+            if name != was.name {
+                self.name.update(cx, |field, cx| field.set_text(name, cx));
+            }
+            self.filled = Some((self.name.read(cx).text().to_owned(), self.composer.read(cx).text(cx).to_owned()));
+            if (&now.name, now.instructions.trim()) == (&was.name, was.instructions.trim()) {
+                "See what it comes with in Marketplace first."
+            } else {
+                "Its new words are filled in: read them first."
+            }
+        };
+        self.set_error(Some(format!("“{}” changed since you picked it. {what}", was.name)), cx);
     }
 
     /// Makes the bot from what's written, which stays until it's made.
@@ -326,6 +376,7 @@ impl NewBotPage {
             // (A bot gets a folder of its own: where it works is changed later, not here.)
             project: None,
             template: self.template.clone(),
+            digest: self.picked.as_ref().filter(|picked| self.template.as_ref() == Some(&picked.id)).and_then(|picked| picked.digest.clone()),
             // (A suggestion's words, untouched, keep its own short line.)
             job: (template.is_some() || !details.is_empty()).then(|| (template.filter(|template| template.instructions.trim() == details).map(|template| template.job.clone()), details)),
             request: self.request.clone(),
@@ -353,6 +404,10 @@ impl NewBotPage {
                 Err(why) => {
                     this.set_error(Some(why), cx);
                     this.focus_composer(cx);
+                    // (It may be the suggestion that changed.)
+                    if this.template.is_some() {
+                        this.read(cx);
+                    }
                 }
             }
             cx.notify();

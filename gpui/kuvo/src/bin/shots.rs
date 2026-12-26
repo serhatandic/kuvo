@@ -1283,6 +1283,14 @@ const SCREENS: &[Screen] = &[
     // #5694: the open items without a label, a row of their own under Labels, and its list.
     Screen { slug: "queue-no-label-5694", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_no_label) },
     Screen { slug: "bot-move-moving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
+    // A bot in its place before, during and after its move, in the list and among the pins.
+    Screen { slug: "bot-move-place-before", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-moving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-there", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-pinned-before", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-pinned-moving", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
+    Screen { slug: "bot-move-place-pinned-there", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_place) },
     Screen { slug: "bot-move-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-move-done", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_move_result) },
     Screen { slug: "bot-quiet", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_quiet) },
@@ -2675,6 +2683,11 @@ fn chats_folded(workspace: &mut Workspace, _window: &mut Window, cx: &mut Contex
 
 fn bots(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
+}
+
+fn bot_move_place(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    workspace.show_area(Area::Bots, window, cx);
+    workspace.open_bot_chat("bot_mira", "ses_mira", None, window, cx);
 }
 
 fn bot_move_menu(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -8194,12 +8207,20 @@ fn main() -> anyhow::Result<()> {
             "settings-a-unreached" => stand_in.forget_peers(),
             _ if screen.slug.starts_with("bot-move-") => {
                 stand_in.set_move_scenario(match screen.slug {
-                    "bot-move-moving" => MoveScenario::Copying,
+                    "bot-move-moving" | "bot-move-place-moving" | "bot-move-place-pinned-moving" => MoveScenario::Copying,
                     "bot-move-menu-busy" => MoveScenario::Busy,
                     "bot-move-failed" | "bot-move-failed-notifications" => MoveScenario::Failed,
                     "bot-move-sides-confirm-5645" | "bot-move-sides-menu-5645" => MoveScenario::SideChats,
                     _ => MoveScenario::Ready,
                 });
+                if screen.slug.starts_with("bot-move-place-pinned") {
+                    stand_in.change_bots(|bots| bots.pins = Some(vec!["bot_mira".into(), "bot_docs".into()]));
+                }
+                if matches!(screen.slug, "bot-move-place-there" | "bot-move-place-pinned-there") {
+                    let owner = stand_in.peer_box("key_devbox").expect("devbox");
+                    owner.add_bot("bot_mira", "Mira", serde_json::json!({ "color": "sky", "shape": "round", "face": "calm" }));
+                    stand_in.move_bot("bot_mira", "devbox");
+                }
             },
             _ if screen.slug.starts_with("bot-page-there-") => {
                 use serde_json::json;

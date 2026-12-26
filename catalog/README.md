@@ -12,12 +12,13 @@ and skills. New Bot and Marketplace use the same bot list.
 [build.ts](build.ts) combines these entries into [index.json](index.json).
 This directory is the source; the published file is not served from GitHub or
 the website. Every Kuvo reads the Marketplace list from
-`https://api.kuvo.run/v1/marketplace`, checking once a day and whenever
+`https://api.kuvo.run/v1/marketplace/signed`, checking once a day and whenever
 Marketplace opens, so new entries appear without a Kuvo update. The snapshot
 built into each release is only a fallback used when the server cannot be
-reached. A downloaded list is used only when its `revision` is higher than the
-built-in one and higher than the saved copy; a broken or older answer changes
-nothing.
+reached. A downloaded list is used only when it's signed with the Marketplace key
+and its `revision` is higher than the built-in one and the saved copy; a broken,
+unsigned or older answer changes nothing. An add names the entry as it was shown,
+so one that changed meanwhile is looked at again first.
 
 See [Contributing to the catalog](CONTRIBUTING.md) to suggest an entry or
 prepare, check and publish a new revision.

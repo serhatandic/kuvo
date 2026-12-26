@@ -190,6 +190,138 @@ fn a_turn_of_its_own_has_its_line_and_leaves_nothing(cx: &mut TestAppContext) {
     assert!(!shown(cx, "entry-working") && shown(cx, "words-answer"));
 }
 
+fn hear(conversation: &mut Conversation, kind: &str, data: Value) {
+    let mut all = json!({ "sessionID": BOT });
+    all.as_object_mut().unwrap().extend(data.as_object().unwrap().clone());
+    conversation.apply(&json!({ "type": kind, "data": all }));
+}
+
+/// What its box says a turn is doing: `unasked`, one it's at by itself.
+fn doing(conversation: &mut Conversation, order: u64, unasked: bool, look: &str) {
+    let mut activity = json!({ "phase": "running", "mark": "make", "title": "Reading", "steps": 1, "order": order,
+        "line": { "step": format!("s{order}"), "verb": "Reading", "object": "the build", "running": true, "look": look, "nods": 1 } });
+    if unasked { activity["unasked"] = json!(true); }
+    hear(conversation, "session.activity.updated", json!({ "activity": activity }));
+}
+
+/// Its chat, open, and the turn it starts by itself, as its box tells it: whether you wait for it is
+/// known before the first frame of it.
+fn by_itself(cx: &mut TestAppContext) -> (Conversation, Entity<ConversationView>, &mut VisualTestContext) {
+    let (view, cx) = open(BOT, &two_turns()[..3], false, cx);
+    let mut talk = conversation(BOT, &two_turns()[..3], false);
+    hear(&mut talk, "session.execution.started", json!({ "turn": "t1", "unasked": true }));
+    (talk, view, cx)
+}
+
+/// At work by itself, it has no line in its chat, and nothing moves as it starts, works, waits on you
+/// or is done.
+#[gpui::test]
+fn at_work_by_itself_its_chat_stays_as_it_was(cx: &mut TestAppContext) {
+    let (mut talk, view, cx) = by_itself(cx);
+    let places = |cx: &mut VisualTestContext| (at(cx, "entry-answer#1"), at(cx, "window-title"), at(cx, "window-context"));
+    let still = places(cx);
+    take(&view, talk.clone(), cx);
+    for order in 1..4 {
+        assert!(!shown(cx, "entry-working"), "{order}");
+        assert_eq!(places(cx), still, "{order}");
+        doing(&mut talk, order, true, "work");
+        take(&view, talk.clone(), cx);
+    }
+    // A card of its waits on you: the card says so.
+    let mut permission = kuvo::stand_in::redis_permission();
+    permission["session"] = json!(BOT);
+    view.update(cx, |view, cx| view.take_asks(serde_json::from_value(json!({ "asks": [permission] })).unwrap(), cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "ask-card") && !shown(cx, "entry-working"));
+    view.update(cx, |view, cx| view.take_asks(Default::default(), cx));
+    cx.run_until_parked();
+
+    // Its card is on its way here still.
+    doing(&mut talk, 5, true, "you");
+    take(&view, talk.clone(), cx);
+    assert!(!shown(cx, "entry-working"));
+    doing(&mut talk, 6, true, "work");
+    take(&view, talk.clone(), cx);
+
+    // Its computer goes offline: the message box says so, and there's still no line.
+    let mut away = talk.clone();
+    away.away = Some(serde_json::from_value(json!({ "computer": { "id": "cmp_mini", "name": "studio-mini" } })).unwrap());
+    take(&view, away, cx);
+    assert!(!shown(cx, "entry-working"));
+    take(&view, talk.clone(), cx);
+
+    hear(&mut talk, "session.execution.succeeded", json!({}));
+    take(&view, talk, cx);
+    assert!(!shown(cx, "entry-working"));
+    assert_eq!(places(cx), still);
+}
+
+/// Its chat opened while it's at work by itself has no line from the start; a box
+/// from before says nothing of whose the turn is, and its line stays.
+#[gpui::test]
+fn opened_while_at_work_by_itself(cx: &mut TestAppContext) {
+    let (view, cx) = open(BOT, &two_turns()[..3], false, cx);
+    for (unasked, line) in [(true, false), (false, true)] {
+        let mut read = Conversation::new(BOT, Where::Agents);
+        let mut activity = json!({ "phase": "running", "mark": "make", "title": "Reading", "order": 5, "line": { "verb": "Reading", "running": true } });
+        if unasked { activity["unasked"] = json!(true); }
+        let run: kuvo_box::messages::Run = serde_json::from_value(json!({ "running": true, "turn": "t1", "activity": activity })).unwrap();
+        read.catch_up(two_turns()[..3].iter().rev().map(|row| serde_json::from_value(row.clone()).unwrap()).collect(), None, &[], Some(run));
+        take(&view, read, cx);
+        assert_eq!(shown(cx, "entry-working"), line);
+    }
+}
+
+fn next_frame(cx: &mut VisualTestContext) {
+    cx.executor().advance_clock(std::time::Duration::from_millis(16));
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
+}
+
+/// You write while it's at work by itself: from the frame your message is in, its line is right under
+/// it and stays there, through what was said just before and still comes, up to its answer.
+#[gpui::test]
+fn every_frame_as_its_own_turn_becomes_yours(cx: &mut TestAppContext) {
+    let (mut talk, view, cx) = by_itself(cx);
+    doing(&mut talk, 1, true, "work");
+    take(&view, talk.clone(), cx);
+    assert!(!shown(cx, "entry-working"));
+
+    hear(&mut talk, "session.inbox.delivered", json!({ "inboxID": "again", "unasked": false, "message": you("again", 500.) }));
+    take(&view, talk.clone(), cx);
+    let places = |cx: &mut VisualTestContext| (at(cx, "entry-again"), at(cx, "working-row"));
+    let still = places(cx);
+    assert!(still.0.bottom() <= still.1.top());
+    for frame in 0..30 {
+        // (Said before your message came, and heard after it.)
+        if frame == 3 { doing(&mut talk, 2, true, "work"); }
+        if frame == 9 { doing(&mut talk, 3, false, "work"); }
+        take(&view, talk.clone(), cx);
+        next_frame(cx);
+        assert_eq!(places(cx), still, "frame {frame}");
+    }
+    // Its next turn, by itself again, is quiet again.
+    hear(&mut talk, "session.execution.succeeded", json!({}));
+    hear(&mut talk, "session.execution.started", json!({ "turn": "t2", "unasked": true }));
+    take(&view, talk, cx);
+    assert!(!shown(cx, "entry-working"));
+}
+
+/// Sent from here, your message has the line under it at once, before the bot has read it.
+#[gpui::test]
+fn what_you_send_brings_its_line_at_once(cx: &mut TestAppContext) {
+    let (mut talk, view, cx) = by_itself(cx);
+    doing(&mut talk, 1, true, "work");
+    take(&view, talk, cx);
+    let composer = view.read_with(cx, |view, _| view.composer().clone());
+    cx.update(|window, cx| window.focus(&gpui::Focusable::focus_handle(composer.read(cx), cx), cx));
+    cx.simulate_input("How far is it?");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    let sent = view.read_with(cx, |view, _| view.entries().iter().any(|entry| matches!(entry, Entry::Outgoing { failed: None, .. })));
+    assert!(sent && shown(cx, "entry-working"));
+}
+
 #[gpui::test]
 fn while_it_works_there_is_one_line_with_its_face_and_nothing_to_open(cx: &mut TestAppContext) {
     let mut messages = two_turns();
@@ -405,4 +537,145 @@ fn a_held_queue_with_nothing_of_yours_says_so(cx: &mut TestAppContext) {
     assert!(!shown(cx, "queue-line"), "once");
     click(cx, "queue-resume");
     assert_eq!(stand_in.seen_at("POST", &format!("kuvo/sessions/{BOT}/queue/resume")).len(), 1);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reading {
+    Job,
+    Middle,
+    Paragraph,
+    End,
+}
+
+fn watch_width(session: &str, reading: Reading, cx: &mut TestAppContext) {
+    use kuvo::panel::Kind;
+    let end = reading == Reading::End;
+    let long = "The reports include where the problem first appeared and how to check it. Try this in a wide window and again in a narrow one. ".repeat(9);
+    let change = kuvo::stand_in::proposals::job_line("prp_job", ("bot_mira", "Mira"), "Job changed", Some("Send a short summary"), NOW - 60_000., &[("Send a ", "full", "short", " summary.")]);
+    let mut messages = vec![
+        you("first", 100_000.),
+        said_with("earlier", 95_000., json!([words(&long)])), over("done", 90_000.),
+        you("question", 80_000.),
+        said_with("above", 70_000., json!([words(&long)])),
+        said_with("change", 60_000., json!([{ "type":"tool", "id":"job", "name":"kuvo_set_job",
+            "state":{ "status":"completed", "input":{}, "content":[words("ok")] }, "changed":[change] }])),
+    ];
+    if !end {
+        messages.push(said_with("below", 50_000., json!([words(&long.repeat(5))])));
+    }
+    if reading == Reading::Paragraph {
+        messages[4] = said_with("above", 70_000., json!([words(&long.repeat(5))]));
+    }
+    let (view, cx) = open(session, &messages, true, cx);
+    let workspace = cx.update(|window, _| window.root::<Workspace>().flatten().unwrap());
+    let (list, text) = view.read_with(cx, |view, _| (view.list().clone(), view.selection().clone()));
+    if !end {
+        let above = view.read_with(cx, |view, _| view.entries().iter().position(|e| e.key() == "above").unwrap());
+        let offset = match reading {
+            Reading::Paragraph => px(580.),
+            Reading::Middle => px(100.),
+            _ => px(44.),
+        };
+        list.list_state().scroll_to(gpui::ListOffset { item_ix: above, offset_in_item: offset });
+        view.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+    }
+    let viewport = list.list_state().viewport_bounds();
+    let spot = matches!(reading, Reading::Paragraph | Reading::Middle).then(|| {
+        let mut at = text.spot_at(gpui::point(viewport.left(), viewport.top() + px(0.5))).unwrap();
+        assert_eq!(at.unit.row.as_ref(), "above");
+        assert!(at.offset > if reading == Reading::Paragraph { 500 } else { 20 });
+        // Just inside the word, away from the boundary shared by two lines.
+        at.offset += 1;
+        at
+    });
+    let position = |cx: &mut VisualTestContext| {
+        assert_eq!(list.is_following(), end);
+        match &spot {
+            Some(at) => text.point_for(&at.unit, at.offset).unwrap().y,
+            None if end => at(cx, "working-row").top(),
+            None => at(cx, "changed-prp_job").top(),
+        }
+    };
+    let before = position(cx);
+    let check = |cx: &mut VisualTestContext, stage: &str, frame: usize| {
+        cx.run_until_parked();
+        for next in [false, true] {
+            if next {
+                cx.executor().advance_clock(std::time::Duration::from_millis(16));
+                cx.update(|window, cx| window.simulate_next_frame(cx));
+                cx.run_until_parked();
+            }
+            let y = position(cx);
+            assert!((y - before).abs() <= px(1.), "{session} {reading:?}, {stage} {frame}: {before:?} to {y:?}");
+        }
+    };
+    if reading == Reading::Paragraph {
+        workspace.update_in(cx, |workspace, window, cx| workspace.preview_file("/project/README.md", window, cx));
+    } else if reading == Reading::Middle {
+        workspace.update(cx, |workspace, cx| workspace.show_panel(Kind::New, cx));
+    } else {
+        click(cx, "changed-prp_job");
+        assert!(shown(cx, "job-text"));
+    }
+    check(cx, "open", 0);
+    assert!(list.list_state().viewport_bounds().size.width < viewport.size.width);
+    workspace.update(cx, |workspace, cx| workspace.start_resize(px(600.), cx));
+    for (frame, i) in (1..=20).chain((0..20).rev()).enumerate() {
+        workspace.update(cx, |workspace, cx| workspace.resize_to(px(600. + i as f32 * 8.), px(1080.), cx));
+        if frame == 12 {
+            messages.push(said_with("later", 40_000., json!([words(&long)])));
+            take(&view, conversation(session, &messages, true), cx);
+        }
+        check(cx, "drag", frame);
+    }
+    workspace.update(cx, |workspace, cx| workspace.end_resize(cx));
+    for (frame, i) in (1..=20).chain((0..20).rev()).enumerate() {
+        cx.simulate_resize(size(px(1080. + i as f32 * 12.), px(900.)));
+        check(cx, "resize", frame);
+    }
+    for frame in 0..3 {
+        workspace.update(cx, |workspace, cx| workspace.toggle_panel(cx));
+        check(cx, "toggle", frame);
+    }
+}
+
+#[gpui::test]
+fn every_frame_opening_a_job_in_bot_history(cx: &mut TestAppContext) {
+    watch_width(BOT, Reading::Job, cx);
+}
+
+#[gpui::test]
+fn every_frame_opening_a_job_in_session_history(cx: &mut TestAppContext) {
+    watch_width(SESSION, Reading::Job, cx);
+}
+
+#[gpui::test]
+fn every_frame_opening_a_job_at_the_end_of_a_bot_chat(cx: &mut TestAppContext) {
+    watch_width(BOT, Reading::End, cx);
+}
+
+#[gpui::test]
+fn every_frame_opening_a_job_at_the_end_of_a_session(cx: &mut TestAppContext) {
+    watch_width(SESSION, Reading::End, cx);
+}
+
+#[gpui::test]
+fn every_frame_opening_a_tab_in_bot_history(cx: &mut TestAppContext) {
+    watch_width(BOT, Reading::Middle, cx);
+}
+
+#[gpui::test]
+fn every_frame_opening_a_tab_in_session_history(cx: &mut TestAppContext) {
+    watch_width(SESSION, Reading::Middle, cx);
+}
+
+#[gpui::test]
+fn every_frame_reading_a_paragraph_in_a_bot_chat(cx: &mut TestAppContext) {
+    watch_width(BOT, Reading::Paragraph, cx);
+}
+
+#[gpui::test]
+fn every_frame_reading_a_paragraph_in_a_session(cx: &mut TestAppContext) {
+    watch_width(SESSION, Reading::Paragraph, cx);
 }

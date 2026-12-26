@@ -99,7 +99,7 @@ try {
     $broken = $null
     $null = [Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$broken)
     if ($broken) { throw "PowerShell $($PSVersionTable.PSVersion) doesn't read it: $($broken[0].Message)" }
-    if ($text -match '[^\x00-\x7f]') { throw 'It isn''t all ASCII' }
+    if ($text -cmatch '[^\x00-\x7f]') { throw 'It isn''t all ASCII' }
     'ok   PowerShell reads it, and it''s all ASCII'
 
     $x64 = "KuvoSetup-x64.exe $(Sum $files['KuvoSetup-x64.exe'])"; $arm64 = "KuvoSetup-arm64.exe $(Sum $files['KuvoSetup-arm64.exe'])"

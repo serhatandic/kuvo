@@ -102,6 +102,56 @@ fn archived_chats_are_one_group_for_each_computer() {
     assert_eq!(said(&view), json!([group("here", 9), group("there", 8)]));
 }
 
+/// A chat that moved leaves this computer's list as its move ends, which can be before its new
+/// computer's list is heard with it: it stays here until then, and is never in neither.
+#[test]
+fn a_chat_that_moved_stays_listed_until_its_new_computer_lists_it() {
+    use crate::directory::{MoveLocation, RecordScope};
+    let run = tempfile::tempdir().unwrap();
+    let member = Member { id: None, key: PEER, address: None, name: "Other".into(), kind: ComputerKind::Machine };
+    let roster = Roster { here: Some([1; 32]), main: Some([1; 32]), name: "Here".into(), members: vec![member] };
+    let bridge = BridgeAdmission { release: PreparedRelease { version: "0.8.0".into(), sha256: "fixture".into() }, local_trial: false };
+    let (reader, _published) = controlled_reader(run.path().to_owned(), roster, bridge, NOW);
+    let mut view = (*reader.view()).clone();
+    let mut list = LocalList { epoch: "fixture".into(), seq: 1, needs_you: Some(vec![]), ..LocalList::default() };
+    for id in ["ses_moves", "ses_deleted"] {
+        list.sessions.insert(id.into(), here("chat", "Chat", json!({"away": id == "ses_moves"})));
+    }
+    let (mut merged, mut told) = (MergedList::default(), BTreeMap::new());
+    let mut said = |view: &View, now: Millis| {
+        let next = merged.next(view, now);
+        take(&mut told, &merged, next);
+        assert_eq!(merged.line().unwrap(), &view.sidebar(now).unwrap());
+        told.iter().map(|(id, row)| (id.clone(), row.computer.as_ref().unwrap().name.clone())).collect::<Vec<_>>()
+    };
+    let on = |id: &str, name: &str| (id.to_owned(), name.to_owned());
+    let mut local = Local { list: Some(list.clone()), ..(*view.local).clone() };
+    local.ownership.journal.insert((RecordScope::Session, "ses_moves".into()), MoveLocation { key: PEER, departed_at: Some(NOW), retiring: false });
+    view.local = Arc::new(local.clone());
+    assert_eq!(said(&view, NOW), [on("ses_deleted", "Here"), on("ses_moves", "Here")]);
+
+    list.sessions.remove("ses_moves");
+    list.sessions.remove("ses_deleted");
+    list.seq += 1;
+    let before = std::mem::replace(&mut view.local, Arc::new(Local { list: Some(list), ..local }));
+    assert!(before.a_moved_one_left(&view.local));
+    view.note_left(&before, NOW);
+    assert_eq!(said(&view, NOW), [on("ses_moves", "Here")]);
+    // Its new computer isn't heard with it: not kept for good.
+    assert!(said(&view, NOW + 30_000).is_empty());
+
+    let copy = |sessions| Arc::new(ListCopy::new(NOW, NOW, Lists {
+        sessions, projects: vec![], waiting: vec![], queues: vec![], catalog: Catalog::default(),
+        agent_signed_in: None, accounts: None, asked: None, bots: None, pull_reason: None,
+    }));
+    view.lists.insert(PEER, copy(vec![there("ses_moves", "Chat", json!({}))]));
+    assert_eq!(said(&view, NOW), [on("ses_moves", "Other")]);
+    // Deleted there: gone here too.
+    view.forget_left(NOW);
+    view.lists.insert(PEER, copy(vec![]));
+    assert!(said(&view, NOW).is_empty());
+}
+
 #[test]
 fn a_merged_list_kept_row_by_row_is_the_list_made_whole() {
     let run = tempfile::tempdir().unwrap();

@@ -128,7 +128,9 @@ fn upgrade(source: &Path, identity: &OsStr, hold: bool) -> Result<Outcome, Box<d
     ] {
         regular(&folder, true)?;
     }
-    regular(&home.run().join(kuvo_store::link::NAME), false)?;
+    for file in [kuvo_store::link::PATH, kuvo_store::link::FILE, kuvo_store::link::RECEIPT] {
+        regular(&home.root().join(file), false)?;
+    }
     regular(&home.root().join(layout::FILE), false)?;
     if kuvo_os::mac_box::mac_home(home.root())
         || home.run().join("off").exists()

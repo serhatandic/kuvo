@@ -152,6 +152,9 @@ An app open here or there changes none of this, nor does an agent at work that n
   between numbered and unnumbered mail schedule a save. After that, no writes at rest or while a quiet
   conversation is followed, and at most one in ten seconds while mail changes something. Two computers with an agent
   at work in a followed conversation wrote four times in 30 seconds together (December 26).
+- Following a conversation's queue adds eight bytes (`?stops=1`) once when the app can return a
+  command offer. Only a message waiting for commands gets a stop value. The wait ID adds 33
+  bytes including the separator to each such action, independent of the transcript length.
 - **A rented computer asks for held messages when told**, and once a minute. One on an earlier
   version anywhere in the setup keeps it at every five seconds.
 - **Reconnects are spread** over a few seconds, so a restarted relay isn't met by all at once.
@@ -232,6 +235,12 @@ A checkpoint carries the signed lists that named an added computer: about 1 KB f
 0.3 KB more for each further one, 32 KB at most, and only as part of a checkpoint that's sent anyway. A
 computer that can't place a later main isn't sent that checkpoint with each of its heartbeats: 13 times
 on the first day, 3 a day after that, and again when it starts or connects again (`tip_again` in `kuvo_setup/src/actor/replication.rs`, held by its test).
+
+What the new main never heard of, because it took over from an older copy, it's asked for by each computer that
+knows it: about 0.3 KB for a removed computer, 0.2 KB for a removed phone and 0.1 KB for each further one
+(`removal/untold.rs`, held by its test), once as a rule and less and less often where it isn't taken. Any
+other setting goes as a change of it made there now: its field, or for labels and subagents their list, as those are always
+sent. Where it knows everything, which is always so but for that, nothing goes.
 
 ## A computer removed while it's off
 

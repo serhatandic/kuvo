@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod edit_sent;
 mod find;
@@ -44,13 +44,43 @@ use crate::entries::{self, BotRow, Entry, Fold};
 use crate::work_bars::WorkBars;
 
 const QUEUE_ROW_HEIGHT: gpui::Pixels = kuvo_ui::on_box::ROW;
+
+/// Flex gives this just the space left after the message, clip and actions. Never
+/// show a fragment of a file name, or too little of a long reason to recognise it.
+fn queue_details(file: Option<AnyElement>, reason: Option<AnyElement>) -> impl IntoElement {
+    use gpui::{AvailableSpace, canvas, point, size};
+    use kuvo_ui::theme::scaled;
+
+    canvas(move |bounds, window, cx| {
+        let mut left = bounds.left();
+        let mut drawn = Vec::new();
+        for (label, gap, is_reason) in [(file, space::S1, false), (reason, space::S2, true)] {
+            let Some(mut label) = label else { continue };
+            let room = bounds.right() - left - gap;
+            if room <= px(0.) { break; }
+            let mut extent = label.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MinContent), window, cx);
+            if extent.width.ceil() > room {
+                if !is_reason || room < scaled(px(120.)) { continue; }
+                extent = label.layout_as_root(size(AvailableSpace::Definite(room), AvailableSpace::MinContent), window, cx);
+            }
+            let x = if is_reason { bounds.right() - extent.width.ceil() } else { left + gap };
+            label.prepaint_at(point(x, bounds.top() + ((bounds.size.height - extent.height) / 2.).round()), window, cx);
+            left = x + extent.width.ceil();
+            drawn.push(label);
+        }
+        drawn
+    }, |_, labels, window, cx| {
+        for mut label in labels {
+            label.paint(window, cx);
+        }
+    }).flex_1().min_w_0().h(QUEUE_ROW_HEIGHT)
+}
+
 /// How often, at most, a conversation with a command printing is drawn again as it prints.
 pub const PRINTING_EVERY: Duration = Duration::from_millis(100);
 
 /// How long its computer goes unheard before its working line says it's being checked.
 const CHECKING_AFTER: Duration = Duration::from_secs(1);
-/// How long the room a working line left takes to close.
-const SETTLE: Duration = Duration::from_millis(240);
 
 /// The bot whose chat it is, as the bots' list has it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -278,6 +308,10 @@ pub struct ConversationView {
     /// Whether a run is under way, as its box last said: one of yours its box took waits for the
     /// agent's next step meanwhile.
     running: bool,
+    /// The run is one the bot is at by itself: nobody waits for what it says. Its line stands aside
+    /// then, and is there again once something of yours is on its way.
+    unasked: bool,
+    aside: Option<(Entry, u64)>,
     /// The bot whose conversation it is, by its look (none: a session's, drawn as its model's
     /// provider), and its computer's name: what its working line is drawn as and names.
     bot: Option<Whose>,
@@ -286,8 +320,7 @@ pub struct ConversationView {
     /// that it does.
     unheard: Option<Task<()>>,
     checking: bool,
-    /// The room its working line left at the end, closing: since when, once it's drawn so.
-    settling: Option<Option<Instant>>,
+    working_room: entries::WorkingRoom,
     /// Whether a command under way is printing, as its box last said: it's drawn again at most
     /// once every [`PRINTING_EVERY`] meanwhile.
     printing: bool,
@@ -485,7 +518,9 @@ impl ConversationView {
             computer_name: None,
             unheard: None,
             checking: false,
-            settling: None,
+            working_room: Default::default(),
+            unasked: false,
+            aside: None,
             failed_integrations: HashMap::new(),
             edit_sent: None,
             edit_sent_keys: None,
@@ -833,6 +868,14 @@ impl ConversationView {
             self.list.changed(self.entries.len() - 1);
             cx.notify();
         }
+    }
+
+    /// The line taken from the end of `rows` while the bot is at work by itself and nothing of
+    /// yours is on its way to it.
+    fn set_aside(&mut self, rows: &mut Vec<Entry>, revisions: &mut Vec<u64>) {
+        let alone = self.bot.is_some() && self.unasked && matches!(rows.last(), Some(Entry::Working(_)))
+            && !rows.iter().any(|row| matches!(row, Entry::Outgoing { failed: None, .. }));
+        self.aside = if alone { rows.pop().zip(revisions.pop()) } else { None };
     }
 
     /// Its computer not heard while its turn runs: said once it has lasted, as a moment of it (it's
@@ -1489,8 +1532,10 @@ impl ConversationView {
             cx.notify();
             return;
         }
-        let (rows, revisions): (Vec<Entry>, Vec<u64>) = self.entries.iter().zip(&self.revisions).filter(|(entry, _)| !matches!(entry, Entry::Outgoing { .. })).map(|(entry, revision)| (entry.clone(), *revision)).unzip();
-        let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
+        let kept = self.entries.iter().zip(&self.revisions).filter(|(entry, _)| !matches!(entry, Entry::Outgoing { .. })).map(|(entry, revision)| (entry.clone(), *revision));
+        let (rows, revisions): (Vec<Entry>, Vec<u64>) = kept.chain(self.aside.clone()).unzip();
+        let (mut rows, mut revisions) = self.with_outgoing(rows, revisions, cx);
+        self.set_aside(&mut rows, &mut revisions);
         self.show(rows, revisions, cx);
         self.tell_has_queue(cx);
         // (Yours on their way show the pictures they carry.)
@@ -1658,13 +1703,15 @@ impl ConversationView {
     }
 
     /// Send Now: a waiting message to the agent right away, the step under way stopped for it.
-    pub fn send_queued_now(&mut self, item: String, cx: &mut Context<Self>) {
+    pub fn send_queued_now(&mut self, item: String, stop: Option<String>, cx: &mut Context<Self>) {
         let (client, session) = (self.client.clone(), self.session.clone());
         let delivery = self.composer.read(cx).delivery_box().clone();
         self.queue_change(move || {
-            let outcome = delivery.change(&session, &item, true);
-            if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
-            client.send_queued_now(&session, &item)
+            if stop.is_none() {
+                let outcome = delivery.change(&session, &item, true);
+                if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
+            }
+            client.send_queued_with_stop(&session, &item, stop.as_deref())
         }, "It couldn’t be sent now", cx);
     }
 
@@ -1990,6 +2037,7 @@ impl ConversationView {
                     self.tell_has_queue(cx);
                 }
                 self.running = running;
+                self.unasked = conversation.unasked();
                 self.note_unheard(cx);
                 self.show_conversation(conversation, cx);
                 self.composer.update(cx, |composer, cx| {
@@ -2055,7 +2103,8 @@ impl ConversationView {
         self.message_ids = conversation.messages.iter().map(|message| message.id().to_owned()).collect();
         self.settled = find::settled(&conversation);
         let (rows, revisions) = if self.bot.is_some() { entries::bot_entries(conversation) } else { entries::entries(conversation) };
-        let (rows, revisions) = self.with_outgoing(rows, revisions, cx);
+        let (mut rows, mut revisions) = self.with_outgoing(rows, revisions, cx);
+        self.set_aside(&mut rows, &mut revisions);
         self.show(rows, revisions, cx);
         self.failed_integrations.clear();
         for entry in &self.entries {
@@ -2094,6 +2143,24 @@ impl ConversationView {
         self.list.request_reveal(message.to_owned(), px(0.));
         self.reveal_now(cx);
         cx.notify();
+    }
+
+    pub(crate) fn is_read(&self) -> bool {
+        self.read
+    }
+
+    /// Whether it was read, or says why it can't be.
+    pub(crate) fn has_answered(&self) -> bool {
+        self.read || self.problem.is_some() || self.away.is_some()
+    }
+
+    /// Follows its computer no more: what's drawn stays, while it's read from another.
+    pub(crate) fn stay_as_shown(&mut self) {
+        self.follow = None;
+        self._follow_task = None;
+        self._queue_follow = None;
+        self._asks_follow = None;
+        self._asks_task = None;
     }
 
     /// Where it's read up to (none: at its latest, following it), as the window keeps it to open
@@ -2153,10 +2220,10 @@ impl ConversationView {
                 }
             }
         }
-        // Its line goes with nothing in its place (a turn that took no step): its room closes.
-        let went = matches!(self.entries.last(), Some(Entry::Working(_)))
-            && (matches!(new.last(), Some(Entry::Words { .. } | Entry::Sent { .. })) || self.bot.is_some());
-        self.settling = went.then_some(None);
+        // A finished turn's count occupies the very same line.
+        let was_working = matches!(self.entries.last(), Some(Entry::Working(_)));
+        let occupied = matches!(new.last(), Some(Entry::Working(_) | Entry::Count(_)));
+        self.working_room.update(was_working, occupied);
         let old = std::mem::replace(&mut self.entries, new);
         let old_revisions = std::mem::replace(&mut self.revisions, revisions);
         if let Some(search) = &mut self.search { search.invalidate(); }
@@ -2805,7 +2872,7 @@ impl ConversationView {
             .child(div().debug_selector(move || now_selector).child(Button::new(SharedString::from(format!("now-waiting-{id}")), "Send Now").ghost().size(ButtonSize::Small)
                 .tooltip("Send Now: stops the agent's current step and gives it this")
                 .on_click(move |_, _, cx| {
-                    now.update(cx, |this, cx| this.send_queued_now(now_id.clone(), cx));
+                    now.update(cx, |this, cx| this.send_queued_now(now_id.clone(), None, cx));
                 })))
             .child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-waiting-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
                 edit.update(cx, |this, cx| {
@@ -2946,20 +3013,29 @@ impl ConversationView {
             let go_label = SharedString::from(offered.go.as_ref().map(|go| go.title.clone()).unwrap_or_default());
             let go = offered.go.clone().map(|go_action| {
                 let go_selector = format!("go-{}", item.id);
-                div().debug_selector(move || go_selector).child(
+                div().flex_none().debug_selector(move || go_selector).child(
                     Button::new(SharedString::from(format!("go-{}", item.id)), go_label.clone())
                         .ghost()
                         .quiet()
                         .when(go_steers, |button| button.icon(IconName::Steer).icon_size(IconSize::Nav))
                         .size(ButtonSize::Small)
                         .when_some(go_action.tooltip, |button, tooltip| button.tooltip(tooltip))
-                        .on_click(cx.listener(move |this, _, _, cx| if go_steers { this.steer_queued(go_id.clone(), cx) } else { this.send_queued_now(go_id.clone(), cx) })),
+                        .on_click(cx.listener(move |this, _, _, cx| if go_steers { this.steer_queued(go_id.clone(), cx) } else { this.send_queued_now(go_id.clone(), go_action.stop.clone(), cx) })),
                 )
             });
-            let next_step = offered.line.clone().map(|line| {
+            let reason = offered.line.as_ref().filter(|_| !editing_here);
+            let previous = index.checked_sub(1).map(|i| &items[i]).filter(|above| editing.as_ref() != Some(&above.id));
+            let above = previous.and_then(|item| item.actions.as_ref()).and_then(|actions| actions.now(running).line.as_ref());
+            let next_step = reason.filter(|line| Some(*line) != above).map(|line| {
                 let selector = format!("next-step-{}", item.id);
-                div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line)
+                div().debug_selector(move || selector).truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line.clone()).into_any_element()
             });
+            let files = match item.files.as_slice() {
+                [] => None,
+                [one] => Some(one.clone()),
+                many => Some(format!("{} files", many.len())),
+            };
+            let name = files.clone().map(|text| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(text).into_any_element());
             // A right-click offers what its box offers (as 0.7's did: Steer while it runs, Send
             // Now, Edit on yours, and Remove, apart).
             let view = cx.entity();
@@ -2972,7 +3048,7 @@ impl ConversationView {
                         let (view, item) = (view.clone(), item.clone());
                         menu = match action.id.as_str() {
                             "steer" => menu.entry(MenuEntry::new(action.title).on_select(move |_, cx| view.update(cx, |this, cx| this.steer_queued(item.clone(), cx)))),
-                            "now" => menu.entry(MenuEntry::new(action.title).on_select(move |_, cx| view.update(cx, |this, cx| this.send_queued_now(item.clone(), cx)))),
+                            "now" => menu.entry(MenuEntry::new(action.title).on_select(move |_, cx| view.update(cx, |this, cx| this.send_queued_now(item.clone(), action.stop.clone(), cx)))),
                             "edit" => menu.entry(MenuEntry::new(action.title).on_select(move |window, cx| {
                                 view.update(cx, |this, cx| {
                                     this.edit_waiting(item.clone(), true, cx);
@@ -3003,6 +3079,7 @@ impl ConversationView {
                 .debug_selector(move || selector)
                 .h(QUEUE_ROW_HEIGHT)
                 .hover(|s| s.bg(c.hover))
+                .when_some(reason.cloned(), |row, line| row.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(line.clone()).build(cx)))
                 .when(item.can_reorder(), |d| d.tab_index(0).focus_visible(|d| kuvo_ui::button::line_focus(d, c.accent, c.hover)))
                 .when(draggable, |d| d
                     .cursor_grab()
@@ -3024,18 +3101,18 @@ impl ConversationView {
                     }))
                 .when(dragging_here, |d| d.opacity(0.))
                 .child(lead)
-                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(item.words.lines().next().unwrap_or("").to_owned()))
-                .children((!item.files.is_empty()).then(|| {
-                    let files = if item.files.len() == 1 { item.files[0].clone() } else { format!("{} files", item.files.len()) };
-                    div().flex().flex_none().items_center().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(Icon::new(IconName::Paperclip).size(IconSize::Nav).color(c.text_faint)).child(div().max_w(px(90.)).truncate().child(files))
-                }))
+                .child(div().flex().flex_1().min_w_0().items_center()
+                    .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(item.words.lines().next().unwrap_or("").to_owned()))
+                    .children(files.map(|files| div().id(SharedString::from(format!("queued-files-{}", item.id))).flex_none().ml(space::S2)
+                        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(files.clone()).build(cx))
+                        .child(Icon::new(IconName::Paperclip).size(IconSize::Nav).color(c.text_faint))))
+                    .child(queue_details(name, next_step)))
                 // In the composer to change in place: it says so, and nothing else is done with it meanwhile.
                 .children(editing_here.then(|| {
                     let selector = format!("editing-{}", item.id);
                     div().debug_selector(move || selector).flex_none().pr(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child("Editing…")
                 }))
                 .when(!editing_here, |row| row
-                .children(next_step)
                 // (Yours on its way too: what's done with one acts by its id, and its box settles it.)
                 .children(go)
                 .child({
@@ -3147,18 +3224,6 @@ impl ConversationView {
     fn units_of(&self, entry: &Entry, open: &HashSet<Fold>, items: Option<&crate::queue::chat_references::Items>) -> Vec<selection::Unit> {
         if self.bot.is_some() && matches!(entry, Entry::Working(_)) { return Vec::new(); }
         entries::units(entry, open, items)
-    }
-
-    /// How much of the room its working line left is still open.
-    fn settled_room(&mut self, cx: &App) -> gpui::Pixels {
-        let Some(since) = &mut self.settling else { return px(0.) };
-        let now = cx.background_executor().now();
-        let through = now.saturating_duration_since(*since.get_or_insert(now)).as_secs_f32() / SETTLE.as_secs_f32();
-        if through >= 1. || cx.reduce_motion() {
-            self.settling = None;
-            return px(0.);
-        }
-        entries::working_room() * (1. - through).powi(3)
     }
 }
 
@@ -3440,13 +3505,10 @@ impl Render for ConversationView {
                     None => row,
                 }
             });
-            let left = self.settled_room(cx);
-            if left > px(0.) {
-                window.request_animation_frame();
-            }
+            let left = self.working_room.left(window, cx);
             // (A little more than the gap between messages, so the last one's Copy and Quote, drawn in
             // that gap, stay clear of the composer.)
-            let list = list.bottom_space(left + space::S2);
+            let list = list.track_text(&self.selection).bottom_space(left + space::S2);
             // One selection over all its messages: drag, double and triple click, shift-click, ⌘A
             // and ⌘C, and a right-click's Copy.
             let list = if find.is_some() { list.top_space(find::inset()) } else { list };
