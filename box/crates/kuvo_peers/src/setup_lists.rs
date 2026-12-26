@@ -55,6 +55,7 @@ pub use view::*;
 pub use announced::CHANGES as ANNOUNCED_CHANGES;
 mod publish;
 mod delta;
+mod word;
 #[cfg(test)]
 mod later_tests;
 pub const LIST_DELTA_FEATURE: &str = delta::FEATURE;
@@ -762,39 +763,14 @@ impl ResidentPeers {
     }
 }
 
-/// An announcement as it came, without its `at`.
-struct AgentsTold {
-    at: Option<Millis>,
-    bytes: Vec<u8>,
-}
-
-impl AgentsTold {
-    fn of(value: &Value) -> Self {
-        let mut value = value.clone();
-        let at = value.as_object_mut().and_then(|fields| fields.shift_remove("at")).and_then(|at| at.as_i64());
-        Self { at, bytes: serde_json::to_vec(&value).expect("announcement serializes") }
-    }
-
-    /// The announcement that `change` makes of this one, if it was made from it.
-    fn changed(&self, mut change: Value) -> Option<Value> {
-        if self.at.is_none() || change["base"].as_i64() != self.at {
-            return None;
-        }
-        let bytes = crate::copy_delta::apply(&self.bytes, change["delta"].take())?;
-        let mut whole = serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object)?;
-        whole["at"] = change["at"].take();
-        Some(whole)
-    }
-}
-
 struct Resident {
     run: PathBuf,
     /// Told which computers read files as bytes, before anything answers them.
     told_by: Option<relay::RelayHandle>,
     move_files: Option<FileStamp>,
     view: View,
-    /// The others' announcements as they came, for what changes in one. Not kept over a restart.
-    agents_told: BTreeMap<ComputerKey, AgentsTold>,
+    /// The others' announcements as they came, for what changes in one.
+    agents_told: BTreeMap<ComputerKey, word::Word>,
     announced_kept: announced::Kept,
     list_parts: BTreeMap<ComputerKey, Parts>,
     list_journals: delta::Journals,
@@ -846,6 +822,9 @@ impl Resident {
             ..Local::load(&run)
         };
         let (announced, announced_kept) = announced::read(&run);
+        let agents_told = roster.members.iter()
+            .map(|peer| (peer.key, word::Word::read(&copy_path(&run, &peer.key, word::FILE))))
+            .collect();
         let view = View {
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),
@@ -887,7 +866,7 @@ impl Resident {
             told_by: None,
             move_files: None,
             view,
-            agents_told: BTreeMap::new(),
+            agents_told,
             announced_kept,
             list_parts: BTreeMap::new(),
             list_journals,
@@ -1382,15 +1361,19 @@ impl Resident {
                 // take: that one asks for it whole.
                 let mut missed_agents = agents_at.is_some() && !confirmed;
                 if let Some(change) = payload.remove("agentsDelta") {
-                    match self.agents_told.get(&key).and_then(|told| told.changed(change)) {
+                    match self.agents_told.get(&key).and_then(|told| told.changed(&id, change)) {
                         Some(whole) => { payload.insert("agents".into(), whole); }
                         None => missed_agents = true,
                     }
                 }
                 let announced = payload.remove("agents").and_then(|value| {
-                    let told = AgentsTold::of(&value);
+                    let (at, bytes) = word::split(&value);
                     let entry = self.view.incoming_announcement(peer, value, now)?;
-                    self.agents_told.insert(key, told);
+                    let told = self.agents_told.entry(key).or_default();
+                    let to = at.map(|at| (id.clone(), at)).into_iter().collect();
+                    if let Err(error) = told.say(&copy_path(&self.run, &key, word::FILE), bytes, to) {
+                        eprintln!("Keeping what {} told of its agents: {error}", peer.name);
+                    }
                     Some(entry)
                 });
                 if let Some(says) = announced.as_ref().or(before.filter(|_| confirmed))

@@ -379,6 +379,49 @@ async fn a_restart_sends_only_what_changed_meanwhile() {
     two.arrived(&[(0, &studio), (1, &lab)]).await;
 }
 
+#[tokio::test]
+async fn a_restart_tells_what_changed_among_the_agents_not_all_of_them() {
+    let (mut two, studio, lab) = both().await;
+    let agents = |said: &[(usize, String, usize)], by: usize| kinds(said, by, "agents").len();
+    // The one that starts again: while it still reads its own list, and once it has.
+    two.stops(0).await;
+    two.starts(0).await;
+    let mut said = two.minutes(1).await;
+    two.at(0).local(studio.clone()).await;
+    said.extend(two.arrived(&[(0, &studio), (1, &lab)]).await);
+    assert_eq!((agents(&said, 0), agents(&said, 1)), (0, 0), "{said:?}");
+
+    // One conversation renamed while it was off goes by itself.
+    two.stops(0).await;
+    let studio = lists("studio", 2, &[(5, Some("Renamed while it was off"))]);
+    two.starts(0).await;
+    two.at(0).local(studio.clone()).await;
+    let said = two.arrived(&[(0, &studio), (1, &lab)]).await;
+    assert_eq!((agents(&said, 0), agents(&said, 1)), (0, 0), "{said:?}");
+    assert!(!kinds(&said, 0, "agentsDelta").is_empty(), "{said:?}");
+
+    // The one that hears it starts again, and knows what the change was made from.
+    two.stops(1).await;
+    two.starts(1).await;
+    two.at(1).local(lab.clone()).await;
+    two.arrived(&[(0, &studio), (1, &lab)]).await;
+    let studio = lists("studio", 3, &[(5, Some("Renamed once more"))]);
+    two.at(0).local(studio.clone()).await;
+    let said = two.arrived(&[(0, &studio), (1, &lab)]).await;
+    assert_eq!((agents(&said, 0), agents(&said, 1)), (0, 0), "{said:?}");
+    assert!(!said.iter().any(|(_, about, _)| about == "agentsFull"), "{said:?}");
+
+    // What it kept is gone: it gets all of them again.
+    two.stops(1).await;
+    two.until(|| std::fs::remove_dir_all(two.whole_lists(1)).map_err(|error| format!("Lab's copies are still there: {error}"))).await;
+    two.starts(1).await;
+    two.at(1).local(lab.clone()).await;
+    let studio = lists("studio", 4, &[(5, Some("Renamed a last time"))]);
+    two.at(0).local(studio.clone()).await;
+    two.minutes(2).await;
+    two.arrived(&[(0, &studio), (1, &lab)]).await;
+}
+
 /// `lists`, its first session at work, made of what a turn changes one after another.
 fn at_work(name: &str, seq: usize, updated: usize) -> Local {
     let mut local = lists(name, seq, &[]);

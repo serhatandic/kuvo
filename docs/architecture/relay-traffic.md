@@ -109,7 +109,10 @@ An app open here or there changes none of this, nor does an agent at work that n
 - **The main's word counts.** A member that hears `lease-changed` from its main doesn't read the
   lease from the relay for a minute. It never leads by that word (`lease.rs`, `vouch`).
 - **What changed, never the whole.** Lists and the announcement go as changes. After a restart the two
-  compare digests first (`setupListsCheck`). A change is cut at each field, and of a long text only
+  compare digests first (`setupListsCheck`), and the announcement goes as what changed since the one
+  told last: both sides keep that one word for word (`setup_lists/word.rs`). While a computer still reads
+  its own list, it announces the agents it told last. After an update the announcement goes whole, as
+  calls held during a trial go by it. A change is cut at each field, and of a long text only
   the place that changed goes (`copy_delta.rs`). Of the bots and projects, only those that changed.
 - **A computer that comes back gets what it lacks.** What it asks for names what it has
   (`has`, in `setup_lists.rs`), so a list that is the same there only gets its new revision, and one that
