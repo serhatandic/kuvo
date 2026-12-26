@@ -140,8 +140,9 @@ for (const step of ["old-files-read", "old-files-in", "old-files-going"])
     assert.deepEqual((await tool("schedule_wake_up", WAKE, "wake-old")).json, said.json);
   });
 
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-test("an update that goes back finds its files, and what was done meanwhile isn't done again by either", { timeout: 180000, skip: !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to a released kuvo-box from before the database." }, async t => {
+// (0.8.0-beta.103: the last that keeps what was done in files.)
+const previous = process.env.KUVO_CONFORMANCE_BETA103_BOX_BIN;
+test("an update that goes back finds its files, and what was done meanwhile isn't done again by either", { timeout: 180000, skip: !previous && "Set KUVO_CONFORMANCE_BETA103_BOX_BIN to 0.8.0-beta.103's kuvo-box, from before the database." }, async t => {
   const lab = await labWith(t), older = boxBinary(previous), mark = path.join(lab.home, "run/test-storage-trial");
   const send = nonce => ["send_message", { to: "ses_target", text: `Look at ${nonce}.` }, nonce];
   const said = {};
