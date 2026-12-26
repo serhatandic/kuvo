@@ -549,6 +549,8 @@ fn publish_draft(
     // draft if publishing fails, or unlinks the source of a new hard link.
     let temp = temp.into_temp_path();
     cut("rename", path)?;
+    #[cfg(debug_assertions)]
+    crate::sqlite::stop_for_test(&folder.to_string_lossy(), "draft");
     operation(&temp, path)?;
     renamed(&temp, path);
     drop(temp);

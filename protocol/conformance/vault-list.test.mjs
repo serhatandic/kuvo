@@ -36,8 +36,8 @@ function noPassword(each) {
   assert.ok(!each.process.log().includes("vault-list-fixture"), "a password in the log");
 }
 
-async function starts(computer) {
-  const process = computer.start();
+async function starts(computer, env) {
+  const process = computer.start(undefined, env);
   const ask = computer.connect(await process.ready());
   return { computer, process, ask, key: (await ask("GET", "kuvo/setup")).json.you.key };
 }
@@ -55,7 +55,7 @@ async function joined(fixture, count = 2) {
   const { setup } = readSetup(path.join(computers[0].home, "run/link.json"));
   const { rows } = row;
   fixture.leases.seed({ id: setup.id, primary: row.main.key, sign: row.main.sign }, Object.fromEntries(rows.map(each => [each.key, each.sign])), 1);
-  const all = await Promise.all(computers.map(starts));
+  const all = await Promise.all(computers.map(computer => starts(computer)));
   await hear(all);
   return all;
 }
@@ -273,28 +273,25 @@ test("an import that's killed halfway ends with every login whole or not there, 
   }
 });
 
-test("a box killed as it writes an import leaves nothing of that file, and brings all of it or none", { timeout: LONG }, async t => {
+test("a box killed as it writes an import leaves nothing of that file, and none of the import", { timeout: LONG }, async t => {
   const fixture = await bench(t);
   let [main, desk] = await joined(fixture);
   const folder = () => { try { return fs.readdirSync(path.join(main.computer.home, "box/vault/copy-batches-v1")); } catch { return []; } };
-  let left;
-  for (let round = 0; round < 12 && !left; round++) {
-    const brought = brings(main, named(`Round ${round}`, 400)).catch(() => {});
-    await until(() => folder().length, "it never wrote one", 30_000, 1);
-    main.process.child.kill("SIGKILL");
-    await main.process.exited;
-    left = folder().find(name => name.startsWith(".kuvo-write-"));
-    await brought;
-    main = await starts(main.computer);
-    await hear([main, desk]);
-  }
-  assert.ok(left, "it was never killed within the write");
+  assert.equal((await brings(main, named("Whole", 400))).status, 200);
+  await until(() => !folder().length, () => `the first is still under way: ${folder()}`, 60_000, 500);
+  await main.process.stop();
+  main = await starts(main.computer, { KUVO_TEST_DATABASE_STOP: "copy-batches-v1:draft:0" });
+  await hear([main, desk]);
+  await brings(main, named("Cut", 400)).catch(() => {});
+  await main.process.exited;
+  assert.ok(folder().some(name => name.startsWith(".kuvo-write-")), "it wasn't stopped within the write");
+  main = await starts(main.computer);
+  await hear([main, desk]);
   await until(() => !folder().length, () => `still there: ${folder()}`, 60_000, 500);
   await until(async () => JSON.stringify(await names(main)) === JSON.stringify(await names(desk)), "they differ", 60_000, 500);
   const there = await names(main);
-  assert.equal(there.length % 400, 0);
-  // (The folder comes with the first password.)
-  if (there.length) assert.equal(values(main).length, there.length);
+  assert.deepEqual(there.toSorted(), named("Whole", 400).toSorted());
+  assert.equal(values(main).length, there.length);
 });
 
 // Neither computer's list has two logins any more, and nothing says they were removed: what a
@@ -457,7 +454,7 @@ test("a computer that joins with hundreds of logins brings them all, renamed onl
   fixture.leases.seed({ id: setup.id, primary: rows[0].main.key, sign: rows[0].main.sign },
     { [rows[0].main.key]: rows[0].main.sign, [rows[0].member.key]: rows[0].member.sign }, 1);
   const began = Date.now();
-  let all = await Promise.all(computers.map(starts));
+  let all = await Promise.all(computers.map(computer => starts(computer)));
   await new Promise(done => setTimeout(done, 1500));
   all[1].process.child.kill("SIGKILL");
   await all[1].process.exited;
