@@ -123,7 +123,6 @@ struct CatchUp {
     /// The checks of the furthest copies that are in already.
     taken: HashSet<String>,
     requested: HashSet<ComputerKey>,
-    refused: HashMap<ComputerKey, Holds>,
     /// Copies as far as this computer's own that have something else.
     given: Option<files::Replica>,
     // Once discovery ends, retry only the local transition. A failed
@@ -144,7 +143,6 @@ impl CatchUp {
             answers: HashMap::new(),
             taken: HashSet::new(),
             requested: HashSet::new(),
-            refused: HashMap::new(),
             given: None,
             giver: None,
             pages: Pages::default(),
@@ -182,28 +180,8 @@ impl CatchUp {
         Some(key)
     }
 
-    // Never replace a newer list with this computer's older one just because
-    // its pages didn't fit. Another member can still supply the missing changes.
-    fn missing_refused(&self, own: &Holds) -> bool {
-        self.refused.values().any(|held| held.at >= own.at
-            && (held.check.is_empty() || (held.check != own.check && !self.taken.contains(&held.check))))
-    }
-
     fn discover<T>(&mut self, online: Vec<(ComputerKey, T)>) -> Vec<T> {
-        // Recheck just the position when a refused giver comes back. Keep its
-        // previous answer and request until a changed position is advertised.
-        for key in self.refused.keys() {
-            if !online.iter().any(|(peer, _)| peer == key) { self.asked.remove(key); }
-        }
         online.into_iter().filter_map(|(key, host)| self.asked.insert(key).then_some(host)).collect()
-    }
-
-    fn offered(&mut self, from: ComputerKey, held: Holds) {
-        if self.refused.get(&from).is_some_and(|previous| *previous != held) {
-            self.refused.remove(&from);
-            self.requested.remove(&from);
-        }
-        self.answers.insert(from, held);
     }
 
     /// A copy as far as this computer's own, or as another one given: each has each item as it
@@ -217,56 +195,11 @@ impl CatchUp {
     }
 }
 
-#[cfg(test)]
-#[test]
-fn refusing_an_oversize_queue_ends_the_request_until_the_queue_changes() {
-    let mut member = MemberSide::default();
-    let main = [1; 32];
-    let now = Instant::now();
-    assert!(member.asking.asks(main, now));
-    let held = Holds { at: (1, 7), check: "a".into() };
-    assert!(member.page(main, held.clone(), 0, 129, Vec::new()).is_err());
-    assert_eq!(member.asking.due(main, now + ASKING_AGAIN), None);
-    assert!(member.page(main, held, 1, 129, Vec::new()).unwrap().is_none());
-    assert!(member.skip(main, Some("a"), None));
-    assert!(member.skip(main, None, Some((1, 7))));
-    assert!(!member.skip([2; 32], Some("a"), None));
-    assert!(!member.skip(main, Some("b"), None));
-    assert!(member.asking.asks(main, now + ASKING_AGAIN));
-    assert!(member.page(main, Holds { at: (1, 8), check: "b".into() }, 0, 1, Vec::new()).unwrap().is_some());
-    assert!(!member.skip(main, Some("a"), None));
-}
-
-#[cfg(test)]
-#[test]
-fn a_new_main_waits_for_a_changed_copy_after_a_refusal() {
-    let mut catching = CatchUp::new("setup", 3);
-    let own = Holds { at: (2, 1), check: "old".into() };
-    let larger = Holds { at: (2, 2), check: "large".into() };
-    let peer = [2; 32];
-    assert_eq!(catching.discover(vec![(peer, 1)]), [1]);
-    catching.offered(peer, larger.clone());
-    assert_eq!(catching.next_giver(&own), Some(peer));
-    catching.refused.insert(peer, larger.clone());
-    catching.giver = None;
-    assert!(catching.discover(vec![(peer, 1)]).is_empty());
-    assert!(catching.discover::<usize>(vec![]).is_empty());
-    assert_eq!(catching.discover(vec![(peer, 2)]), [2]);
-    catching.offered(peer, larger);
-    assert_eq!(catching.next_giver(&own), None);
-    assert!(catching.missing_refused(&own));
-    assert!(catching.discover::<usize>(vec![]).is_empty());
-    assert_eq!(catching.discover(vec![(peer, 3)]), [3]);
-    catching.offered(peer, Holds { at: (2, 3), check: "shorter".into() });
-    assert_eq!(catching.next_giver(&own), Some(peer));
-}
-
 #[derive(Default)]
 struct MemberSide {
     asking: Asking,
     merge_sent: Option<Instant>,
     pages: Pages<Row>,
-    refused: Option<(ComputerKey, Holds)>,
     setup: String,
 }
 
@@ -277,25 +210,9 @@ impl MemberSide {
         }
     }
 
-    // Today's main advertises a check, the older release advertises a position.
-    fn skip(&self, main: ComputerKey, check: Option<&str>, at: Option<Position>) -> bool {
-        self.refused.as_ref().is_some_and(|(by, held)| {
-            *by == main && check.map_or_else(|| at.is_none_or(|at| at == held.at), |check| check == held.check)
-        })
-    }
-
-    fn page(&mut self, main: ComputerKey, held: Holds, page: usize, of: usize, rows: Vec<Row>) -> io::Result<Option<Vec<Row>>> {
-        if self.skip(main, (!held.check.is_empty()).then_some(&held.check), Some(held.at)) { return Ok(None); }
-        if self.refused.take().is_some() { self.pages = Pages::default(); }
+    fn page(&mut self, at: Position, page: usize, of: usize, rows: Vec<Row>) -> Option<Vec<Row>> {
         self.asking.arriving(Instant::now());
-        match self.pages.add(held.at, page, of, rows) {
-            Ok(rows) => Ok(rows),
-            Err(error) => {
-                self.asking.answered(main);
-                self.refused = Some((main, held));
-                Err(error)
-            }
-        }
+        self.pages.add(at, page, of, rows)
     }
 }
 
@@ -368,7 +285,7 @@ impl Copies {
             store,
             setup,
             peers,
-            outbox: Outbox::new(relay, "Work Queue copy", kuvo_peers::work_queue_mails),
+            outbox: Outbox::new(relay, "Work Queue copy", kuvo_peers::queue_copy_mails),
             lock: Box::new(lock),
             main: Default::default(),
             member: Default::default(),
@@ -431,18 +348,6 @@ impl Copies {
         }
     }
 
-    fn list_limit(&self, error: io::Error) -> Error {
-        if let Some(home) = self.0.store.root.parent().and_then(std::path::Path::parent) {
-            crate::notices::Notices::new(home).tell_apart(crate::notices::Notice {
-                title: "The Work Queue couldn’t sync".into(),
-                body: Some(error.to_string()),
-                category: "work-queue".into(),
-                ..Default::default()
-            });
-        }
-        error.into()
-    }
-
     /// Whether this computer is the main and caught up: it takes writes. Where it's the main and
     /// still catching up: the refusal to give.
     pub fn refusal(&self) -> Option<String> {
@@ -451,11 +356,6 @@ impl Copies {
         };
         if self.ready(&setup, term) {
             return None;
-        }
-        if let Ok(main) = self.0.main.try_lock()
-            && main.catching.as_ref().is_some_and(|catching| !catching.refused.is_empty())
-        {
-            return Some("The Work Queue is too large to sync. Make the computer with the complete list the main one, then shorten the list there.".into());
         }
         let here = self.0.peers.view().roster.name.clone();
         Some(format!(
@@ -597,8 +497,7 @@ impl Copies {
         }
         let view = self.0.peers.view();
         if !view.relay_connected || view.away(&main) || !view.advertises(&main, FEATURE) {
-            let mut member = self.0.member.lock().await;
-            if !member.skip(main, None, None) { member.asking.gone(); }
+            self.0.member.lock().await.asking.gone();
             return Ok(None);
         }
         let held_setup = setup.clone();
@@ -891,7 +790,6 @@ impl Copies {
             self.send_to(&giver, json!({"copyGive":{"setup":setup,"term":term,"from":own.check}}));
             return Ok(Some(kuvo_store::now_ms() + 1_000));
         }
-        if catching.missing_refused(&own) { return Ok(None); }
         self.commit_takeover(setup, term, main).await
     }
 
@@ -973,7 +871,7 @@ impl Copies {
             })
                 && let Some(at) = position(&has["has"])
             {
-                catching.offered(from, Holds { at, check: has["check"].as_str().unwrap_or_default().into() });
+                catching.answers.insert(from, Holds { at, check: has["check"].as_str().unwrap_or_default().into() });
             } else if let Role::Main { term, .. } = role && let Some(at) = position(&has["has"]) {
                 drop(main);
                 self.older_ahead(&setup, term, from, at).await?;
@@ -1024,16 +922,13 @@ impl Copies {
         let mut member = self.0.member.lock().await;
         member.in_setup(setup);
         let whole = if page.is_null() {
-            if member.skip(main, last.as_deref(), None) { return Ok(()); }
-            member.refused = None;
             None
         } else {
             let Ok(at) = serde_json::from_value::<Position>(page["at"].clone()) else { return Ok(()) };
             let (Some(check), Some(number), Some(of)) = (page["check"].as_str(), page["page"].as_u64(), page["of"].as_u64()) else { return Ok(()) };
-            let held = Holds { at, check: check.into() };
             // A page in transit changes no local file. Only the completed
             // queue needs the writer lock.
-            let Some(rows) = member.page(main, held, number as usize, of as usize, rows_of(&page["rows"])?).map_err(|error| self.list_limit(error))? else { return Ok(()) };
+            let Some(rows) = member.page(at, number as usize, of as usize, rows_of(&page["rows"])?) else { return Ok(()) };
             let from = page["from"].as_str().unwrap_or_default().to_owned();
             Some((Mark { setup: setup.into(), main: kuvo_wire::keys::encode(&main), term: at.0, seq: at.1, check: check.into() }, rows, from))
         };
@@ -1110,7 +1005,7 @@ impl Copies {
         {
             let mut member = self.0.member.lock().await;
             member.in_setup(setup);
-            if member.skip(main, None, None) || !member.asking.asks(main, Instant::now()) {
+            if !member.asking.asks(main, Instant::now()) {
                 return Ok(());
             }
         }
@@ -1229,17 +1124,7 @@ impl Copies {
                 return Ok(());
             }
             let (page, of) = (given["page"].as_u64().unwrap_or(0) as usize, given["of"].as_u64().unwrap_or(1) as usize);
-            let rows = match catching.pages.add(at, page, of, rows_of(&given["rows"])?) {
-                Ok(Some(rows)) => rows,
-                Ok(None) => return Ok(()),
-                Err(error) => {
-                    // The giver stays in requested. Don't retry it or treat missing rows as a copy.
-                    catching.giver = None;
-                    catching.refused.insert(from, catching.answers[&from].clone());
-                    let reason = format!("{error} If needed, first make the computer with the complete list the main one.");
-                    return Err(self.list_limit(io::Error::new(error.kind(), reason)));
-                }
-            };
+            let Some(rows) = catching.pages.add(at, page, of, rows_of(&given["rows"])?) else { return Ok(()) };
             let check = given["check"].as_str().unwrap_or_default().to_owned();
             let copy = files::Replica::new(at, rows)?;
             let own = { let held = held.clone(); self.blocking(move |store| files::held(store, &held)).await? };

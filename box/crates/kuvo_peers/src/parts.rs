@@ -135,13 +135,20 @@ fn split_up_to(bytes: &[u8], most: usize) -> Option<Arc<[Part]>> {
 /// Work Queue mail uses the same part spelling and digest as documents. The
 /// whole is the compact JSON before the enclosing mail's version and clock.
 pub fn work_queue_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
-    queue_mails(payload, at, false)
+    queue_mails(payload, at, false, MAX_PARTS)
+}
+
+/// For the copies of the queue: an item with as many long notes as it can have, and an offline
+/// client's history of them, is more than `MAX_PARTS`. (A release before `LONG_FEATURE` takes in no
+/// more of it than when it wasn't sent.)
+pub fn queue_copy_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
+    queue_mails(payload, at, false, LONG_PARTS)
 }
 
 /// Quiet Work Queue reads mark every frame, including a one-frame reply.
 /// The marker is outside the assembled JSON and its digest.
 pub(crate) fn memory_work_queue_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
-    queue_mails(payload, at, true)
+    queue_mails(payload, at, true, MAX_PARTS)
 }
 
 /// What a computer answered another's request with, on its way back.
@@ -167,10 +174,10 @@ pub(crate) fn memory_answer_mails(answer: Answered, at: i64, payload: impl Fn(u1
 }
 
 fn answered(answer: Answered, at: i64, memory: bool, payload: impl Fn(u16, Value) -> Value) -> Vec<Envelope> {
-    queue_mails(payload(answer.status, answer.value.clone()), at, memory)
+    queue_mails(payload(answer.status, answer.value.clone()), at, memory, MAX_PARTS)
         .or_else(|| {
             let (status, value) = answer.shortened();
-            queue_mails(payload(status, value), at, memory)
+            queue_mails(payload(status, value), at, memory, MAX_PARTS)
         })
         .unwrap_or_default()
 }
@@ -205,7 +212,7 @@ impl Answered<'_> {
     }
 }
 
-fn queue_mails(payload: Value, at: i64, memory: bool) -> Option<Vec<Envelope>> {
+fn queue_mails(payload: Value, at: i64, memory: bool, most: usize) -> Option<Vec<Envelope>> {
     if !payload.is_object() {
         return None;
     }
@@ -225,7 +232,7 @@ fn queue_mails(payload: Value, at: i64, memory: bool) -> Option<Vec<Envelope>> {
         return Some(vec![one]);
     }
     let payload = unmarked.unwrap_or_else(|| ordinary(&one.0["workQueue"]));
-    let parts = split(payload.as_bytes())?;
+    let parts = split_up_to(payload.as_bytes(), most)?;
     Some(
         parts
             .iter()
@@ -353,6 +360,23 @@ mod tests {
             received.take_with_id("peer_a", &frame),
             Some((small, Some("letter_one".into())))
         );
+    }
+
+    /// The largest item there can be: 200 notes of 20,000 characters, three bytes each, said again in
+    /// its history. It was never sent, and nobody was told.
+    #[test]
+    fn the_largest_item_goes_to_the_other_computers() {
+        let item = json!({"notes":vec!["\u{8a9e}".repeat(20_000); 200],"offlineEdits":vec!["\u{8a9e}".repeat(20_000); 200]});
+        let queue = json!({"queue":{"page":0,"of":1,"rows":[item]}});
+        let mails = queue_copy_mails(queue.clone(), 42).unwrap();
+        assert!(work_queue_mails(queue.clone(), 42).is_none());
+        let mut receiver = WorkQueueParts::default();
+        let mut taken = None;
+        for mut mail in mails {
+            receiver.receive([1; 32], &mut mail);
+            taken = mail.0.get("workQueue").cloned().or(taken);
+        }
+        assert!(taken == Some(queue));
     }
 
     #[test]

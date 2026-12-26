@@ -26,7 +26,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.
 - Kuvo keeps updating when it can’t read or save the last update check.
 - Kuvo can open and update while macOS asks about moving saved sign-ins.
-- When a Work Queue or Vault list is too large, Kuvo tells you once and waits for a change before asking that computer again. The Vault can still get the list from another computer.
+- When a Vault list is too large, Kuvo tells you once and waits for a change before asking that computer again. It can still get the list from another computer.
 - Project copies explain the size limit and how to fit. Bring Back uses the available disk space if your work has grown past that limit.
 - Bringing over saved sign-ins from Kuvo 0.7 continues past conflicting passwords and leaves the originals in Keychain.
 - Grok Build can still use an earlier copy of the same SDK while its update is unavailable.
@@ -2484,3 +2484,4 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A bot being moved to another computer stays in its place in the sidebar, among your pins and in its open conversation the whole time, on every computer, and its row says where it’s going. Before, it was gone from the lists until the move was over. Bots are now in the order you made them, Chief first, whichever computer each is on.
 - After a bot moved to another computer, what it’s told about its memory there comes with the memory itself. Before, it could read as if its memory were empty. Its watches run in its own folder there at once.
 - A change in the Work Queue saves only what changed. A new note on a long item is one short entry on the disk; before, the whole item was written again, with all its notes and history.
+- A Work Queue of any size reaches your other computers. Before, a list over 128 MB stopped syncing until it was shortened.
