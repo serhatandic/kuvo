@@ -255,6 +255,64 @@ fn idle_bots_draw_nothing_between_their_one_shots(cx: &mut TestAppContext) {
     assert!(longest >= 120, "two seconds or more with nothing drawn (longest: {longest} ticks)");
 }
 
+/// A window of one large face, as the app's first minutes draw Chief.
+struct UpClose(&'static str);
+
+impl gpui::Render for UpClose {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        let look = kuvo_box::areas::Look { color: "indigo".into(), shape: "round".into(), face: "bright".into() };
+        kuvo::bot_face::bot_face(self.0, &look, px(120.))
+    }
+}
+
+/// Up close a bot looks where it's told to, and draws nothing more once it does. It can take
+/// another's place without a jump: how it moves and where it looks go on.
+#[gpui::test]
+fn a_bot_up_close_looks_where_its_told_and_goes_on_as_another(cx: &mut TestAppContext) {
+    use kuvo::bot_face::{Sight, becomes, look, pose_of, tell};
+    cx.update(|cx| Theme::init(Appearance::Light, cx));
+    let window = cx.add_window(|_, _| UpClose("opening:chief"));
+    let root = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    let up_close = |cx: &mut VisualTestContext, id: &str| cx.update(|_, cx| pose_of(id, 120., cx)).expect("drawn");
+    let right = Sight::At([60., 60.], [600., 60.]);
+    run_for(cx, 0.5);
+    cx.update(|_, cx| look("opening:chief", "bright", right, cx));
+    run_for(cx, 0.6);
+    let there = up_close(cx, "opening:chief");
+    assert!((there.gx - 0.36).abs() < 0.01 && there.gy.abs() < 0.01, "{} {}", there.gx, there.gy);
+    // (Said again at every frame, as the opening does, it's nothing new.)
+    cx.update(|_, cx| look("opening:chief", "bright", right, cx));
+    run_for(cx, 60.);
+    let (drew, _) = run_for(cx, 60.);
+    assert!(drew < 60 * 60 / 4, "it only blinks: {drew} of 3600 ticks");
+
+    // The box says what Chief does while the opening still draws him under its own name.
+    cx.update(|_, cx| tell("bot_chief", State::Idle, Duration::ZERO, false, cx));
+    cx.update(|_, cx| look("opening:chief", "bright", Sight::At([60., 60.], [60., 600.]), cx));
+    run_for(cx, 0.1);
+    let before = up_close(cx, "opening:chief");
+    root.update_in(cx, |root, _, cx| {
+        becomes("opening:chief", "bot_chief", cx);
+        root.0 = "bot_chief";
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let after = up_close(cx, "bot_chief");
+    assert!((after.gy - before.gy).abs() < 0.02 && (after.lean - before.lean).abs() < 0.02, "it goes on from where it was");
+    run_for(cx, 0.6);
+    assert!((up_close(cx, "bot_chief").gy - 0.3).abs() < 0.01, "and gets where it was looking");
+    assert!(cx.update(|_, cx| pose_of("opening:chief", 120., cx)).is_none(), "there's one of him");
+
+    // With Reduce Motion it looks there at once.
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    run_for(cx, 0.1);
+    cx.update(|_, cx| look("bot_chief", "bright", Sight::Along([0.1, -0.2]), cx));
+    let (drew, _) = run_for(cx, 0.2);
+    let at_once = up_close(cx, "bot_chief");
+    assert_eq!([at_once.gx, at_once.gy, drew as f32], [0.1, -0.2, 0.]);
+}
+
 /// With Reduce Motion on, each bot shows its state's still pose: nothing is ever scheduled, and a
 /// change swaps the pose at once.
 #[gpui::test]

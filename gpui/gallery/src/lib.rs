@@ -42,6 +42,8 @@ pub enum Block {
     SmallPieces,
     /// Loading, couldn't load, and nothing there.
     States,
+    /// Work one can see into, and the plans someone may pay for.
+    FirstMinutes,
 }
 
 impl Block {
@@ -61,6 +63,7 @@ impl Block {
         Block::Tables,
         Block::SmallPieces,
         Block::States,
+        Block::FirstMinutes,
     ];
 
     pub fn title(self) -> &'static str {
@@ -80,6 +83,7 @@ impl Block {
             Block::Tables => "Tables",
             Block::SmallPieces => "Small pieces",
             Block::States => "Data states",
+            Block::FirstMinutes => "Work and plans",
         }
     }
 
@@ -101,6 +105,7 @@ impl Block {
             Block::Tables => "tables",
             Block::SmallPieces => "small-pieces",
             Block::States => "states",
+            Block::FirstMinutes => "first-minutes",
         }
     }
 
@@ -121,6 +126,7 @@ impl Block {
             Block::Tables => IconName::List,
             Block::SmallPieces => IconName::Sliders,
             Block::States => IconName::Refresh,
+            Block::FirstMinutes => IconName::Grid,
         }
     }
 
