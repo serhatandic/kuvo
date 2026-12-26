@@ -1020,13 +1020,17 @@ impl Actor {
             }
             // The computer's MCP servers, through the relay, which keeps their keys.
             for server in wired.servers {
-                config.insert(
-                    format!("mcp_servers.{}", server.name),
-                    json!({
+                let entry = match server.program {
+                    Some(program) => json!({
+                        "command": program.command, "args": program.args, "env": program.env,
+                        "tool_timeout_sec": program.timeout.as_secs_f64().ceil() as u64, "startup_timeout_sec": 120,
+                    }),
+                    None => json!({
                         "url": server.url, "http_headers": {"Authorization": server.authorization},
                         "tool_timeout_sec": server.timeout.as_secs_f64().ceil() as u64, "startup_timeout_sec": 120,
                     }),
-                );
+                };
+                config.insert(format!("mcp_servers.{}", server.name), entry);
             }
         }
         // (With no tools of Kuvo's there's no one its hook could ask.)

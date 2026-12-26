@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench as benchOf } from "./bench.mjs";
+import { toolDoor } from "./tool-door.mjs";
 import { chosen, saveSettings } from "./settings-store.mjs";
 
 // A conversation here as the box keeps one: a coding agent's.
@@ -130,7 +131,7 @@ test("the tool server lists browser and show tools and answers an attributed sho
   assert.equal((await resident("GET","kuvo/info")).status,200);
   let client;
   const record = JSON.parse(readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
-  client = launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TOOL_RELAY:`http://127.0.0.1:${record.port}/mcp`,KUVO_TOOL_RELAY_KEY:`Bearer ${record.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
+  client = launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,...toolDoor(box.home,record),KUVO_TOOL_RELAY_KEY:`Bearer ${record.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
   t.after(()=>client.stop());
   const lines = createInterface({input:client.child.stdout})[Symbol.asyncIterator]();
   let id = 0;
@@ -311,7 +312,7 @@ async function browserMcp(box, session = "ses_browser", key = "@engine") {
   const fs = await import("node:fs");
   const binary=boxBinary();
   const tools=JSON.parse(fs.readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
-  const client=launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TOOL_RELAY:`http://127.0.0.1:${tools.port}/mcp`,KUVO_TOOL_RELAY_KEY:`Bearer ${tools.keys[key]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
+  const client=launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,...toolDoor(box.home,tools),KUVO_TOOL_RELAY_KEY:`Bearer ${tools.keys[key]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
   const lines=createInterface({input:client.child.stdout})[Symbol.asyncIterator]();let next=0;
   async function mcp(method,params={},onProgress){const id=++next;client.child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");for(;;){const line=await lines.next();assert.ok(!line.done,client.log());const answer=JSON.parse(line.value);if(answer.method==="notifications/progress"){assert.ok(onProgress,line.value);onProgress(answer.params);continue;}assert.equal(answer.id,id,line.value);assert.ok(answer.result,line.value);return answer.result;}}
   await mcp("initialize",{protocolVersion:"2025-06-18"});
