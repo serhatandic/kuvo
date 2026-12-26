@@ -669,6 +669,22 @@ fn where_nothing_says_when_a_field_changed_the_row_changed_later_wins() {
         assert_eq!(kept.item["due"], new.item["due"]);
         assert!(kept.item["notes"].to_string().contains(old.item["due"].as_str().unwrap()));
     }
+    // And where the rows have the same date too, the main's does, whatever the IDs and the words are.
+    for n in 0..16 {
+        let mut main = base();
+        main.item["id"] = json!(format!("wqi_{n:020}"));
+        let mut copy = main.clone();
+        copy.item["title"] = "Never on the main".into();
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        put_own(&store, vec![main.clone()]);
+        let back = newer_than(vec![copy], std::slice::from_ref(&main));
+        merge_own(&store, back.clone()).unwrap();
+        let kept = own_rows(&store).unwrap().remove(0);
+        assert_eq!(kept.item["title"], "Sow");
+        assert!(kept.item["notes"].to_string().contains("Never on the main"));
+        assert!(newer_than(back, &[kept]).is_empty());
+    }
     // No history ever tells of progress, however full it is.
     let mut copy = base();
     copy.item["progress"] = json!({"value":0.9});

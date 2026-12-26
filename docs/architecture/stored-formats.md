@@ -137,7 +137,8 @@ Without a stamp (`copies/reconcile.rs`, `takes_other`):
 - A full history (50) with no event for a field can have lost it. The field then counts as
   changed at an unknown time up to the oldest event. It wins against an earlier date and
   loses to a later one.
-- Where neither side has a date, the row that was changed later wins. Chance never decides.
+- Where neither side has a date, the row that was changed later wins. Where the rows have the
+  same date too, the main's wins. Chance never decides.
 
 With two mains editing at once and more than 50 later events, the true order can't be known.
 The rule above falls back, and the other value can be read. A value that lost is recorded

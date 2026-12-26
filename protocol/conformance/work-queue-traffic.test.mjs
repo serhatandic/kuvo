@@ -543,6 +543,7 @@ test("the whole queue comes once from a beta 104 main that has an item permanent
   const old = item(2, { sessions: [], removed: stamp });
   const { boxes, ask, start, runs, rows, level, logs } = await setUp(t, [item(1, { sessions: [] }), old, item(3, { sessions: [] })]);
   const main = root(boxes.Studio), copy = root(boxes.Lab), app = { "x-kuvo-from": "app" };
+  const again = () => `The whole queue came again: ${queueSaid.map(row => `${row.from} ${row.kind} ${row.bytes}`).join(", ")}\n${logs()}`;
   const edit = async fields => {
     const answer = await ask.Studio("PATCH", "kuvo/work-queue/items/1", fields, app);
     assert.equal(answer.status, 200, answer.text);
@@ -555,7 +556,7 @@ test("the whole queue comes once from a beta 104 main that has an item permanent
   forgetDeletion(main, old.id);
   const { removed, ...live } = old;
   saveItems(main, "usr_you", [...rows(), live]);
-  wholes.length = 0;
+  wholes.length = queueSaid.length = 0;
   await start("Studio", beta104);
   await start("Lab");
   await level();
@@ -564,14 +565,14 @@ test("the whole queue comes once from a beta 104 main that has an item permanent
     await level();
     await delay(15000);
   }
-  assert.ok(wholes.length <= 1, "The whole queue came again: " + wholes);
+  assert.ok(wholes.length <= 1, again());
   // Once the main can be told, the item goes there too.
   await runs.Studio.stop();
   await start("Studio");
   await until(() => !rows().some(row => row.id === old.id), () => "The deletion never got there. " + logs(), 60000);
   await level();
   await delay(20000);
-  assert.ok(wholes.length <= 2, "The whole queue came again: " + wholes);
+  assert.ok(wholes.length <= 2, again());
 });
 
 test("a permanent deletion from another setup hides nothing here, and the whole queue comes once", { timeout: 200000 }, async t => {

@@ -1283,7 +1283,7 @@ async fn wait_exchange(at: Option<i64>) {
 pub(super) fn queue_routing_changed(before: &View, after: &View, now: i64) -> bool {
     let roster = |view: &View| {
         view.roster.members.iter().map(|member| {
-            let caps = [told::FEATURE, super::copies::FEATURE, MOVE_FEATURE].map(|feature| view.advertises(&member.key, feature));
+            let caps = [told::FEATURE, super::copies::FEATURE, MOVE_FEATURE, kuvo_peers::WORK_QUEUE_RECOVERY].map(|feature| view.advertises(&member.key, feature));
             (member.key, member.address, member.name.clone(), member.kind,
                 view.away(&member.key), view.standing(member.key, now),
                 view.peer_updates(&member.key, now).0, caps)

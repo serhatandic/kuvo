@@ -679,26 +679,33 @@ impl Merge<'_> {
     }
 }
 
-/// Two copies of an item, with nothing else of the queues they're from.
+/// Two copies of an item, with nothing else of the queues they're from. (`a` as in `join_in`.)
 pub(in crate::queue) fn join(a: &Row, b: &Row) -> Row {
     let links = [a, b].map(|row| Links::of_rows(std::slice::from_ref(row)));
     join_in((a, &links[0]), (b, &links[1]))
 }
 
-/// Two copies of an item, each with the links of the queue it's from.
+/// Two copies of an item, each with the links of the queue it's from. `a` is of the main's queue, or
+/// what this computer goes on with: it wins where nothing at all says which one is later.
 pub(in crate::queue) fn join_in(a: (&Row, &Links), b: (&Row, &Links)) -> Row {
     if a.0.item == b.0.item && a.0.owner == b.0.owner && b.0.made.is_empty() {
         return a.0.clone();
     }
-    let rank = |row: &Row| (row.changed_at() as i64, clock(&row.item), check(&row.item));
+    let rank = |row: &Row| (row.changed_at() as i64, clock(&row.item));
     let (later, earlier) = if rank(a.0) >= rank(b.0) { (a, b) } else { (b, a) };
     let (first, other) = (later.0, earlier.0);
     let sides = (Side::new(first, later.1), Side::new(other, earlier.1));
+    // (Where each has all of the other's and the same date, neither went on: they differ in what
+    // no history tells of.)
+    let follows = match (sides.0.follows(sides.1), sides.1.follows(sides.0)) {
+        (true, true) if rank(first) == rank(other) => (false, false),
+        one => one,
+    };
     let mut merge = Merge {
         first: &first.item,
         other: &other.item,
         sides,
-        follows: (sides.0.follows(sides.1), sides.1.follows(sides.0)),
+        follows,
         result: first.item.clone(),
         conflicts: Default::default(),
     };
