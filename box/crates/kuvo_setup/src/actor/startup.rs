@@ -38,7 +38,8 @@ impl Opening {
         read_welcome(&self.files)?;
         if let Some(mut link) = self.files.link::<Link>()? {
             if self.kind == ComputerKind::Mac && link.setup.is_some() {
-                self.overlay = mac_host::inspect(&self.files, &self.name, self.relay.clone()).await?;
+                let key = link.extra.get("keyNow").and_then(Value::as_str);
+                self.overlay = mac_host::inspect(&self.files, &self.name, self.relay.clone(), key).await?;
                 if let Some(overlay) = &self.overlay {
                     if predecessor::inspect(&link, overlay)?.is_some() {
                         return Ok(());

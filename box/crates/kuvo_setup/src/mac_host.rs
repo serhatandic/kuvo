@@ -106,7 +106,7 @@ pub(crate) async fn read(
     relay: Option<String>,
 ) -> Result<Option<Overlay>, Error> {
     migrate_saved_relay(files)?;
-    identity(files, name, relay, "/link/identity").await
+    identity(files, name, relay, "/link/identity", None).await
 }
 
 /// Ask the local Helper for the identity, without changing what's on disk.
@@ -114,8 +114,9 @@ pub(crate) async fn inspect(
     files: &Files,
     name: &str,
     relay: Option<String>,
+    committed: Option<&str>,
 ) -> Result<Option<Overlay>, Error> {
-    identity(files, name, relay, "/link/inspect").await
+    identity(files, name, relay, "/link/inspect", committed).await
 }
 
 async fn identity(
@@ -123,6 +124,7 @@ async fn identity(
     name: &str,
     relay: Option<String>,
     route: &str,
+    committed: Option<&str>,
 ) -> Result<Option<Overlay>, Error> {
     let Some(host) = Session::connect(files).await? else {
         return Ok(None);
@@ -146,7 +148,10 @@ async fn identity(
     let name = configured
         .and_then(|configuration| configuration.name.clone())
         .unwrap_or_else(|| name.into());
-    let keys: Keys = host.ask(route, json!({})).await?;
+    // Inspection cannot repair the selection file before admission. Use
+    // the public key read with the membership from the same commit.
+    let request = committed.map_or_else(|| json!({}), |key| json!({"keyNow":key}));
+    let keys: Keys = host.ask(route, request).await?;
     Ok(Some(Overlay {
         keys,
         relay,
