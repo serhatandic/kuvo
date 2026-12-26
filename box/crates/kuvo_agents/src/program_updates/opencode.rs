@@ -10,7 +10,7 @@ pub(super) fn definition(home: &Path) -> Option<Definition> {
     let executable = if kuvo_os::rental::rented(home) && managed.is_file() {
         managed
     } else {
-        which("opencode")?
+        on_this_computer()?
     };
     Some(Definition {
         name: "OpenCode".into(),
@@ -23,6 +23,16 @@ pub(super) fn definition(home: &Path) -> Option<Definition> {
         }),
         early: None,
     })
+}
+
+/// On your PATH, else where its maker's installer puts it. That one adds its folder only to the settings
+/// of a shell it knows, and those needn't be the ones a login reads (bash on a Mac).
+fn on_this_computer() -> Option<PathBuf> {
+    use kuvo_os::platform::{Account, Platform};
+    let env = crate::login_path::environment();
+    let home = Account::current().and_then(|account| account.home_folder(Platform::current(), &env));
+    let folders: Vec<_> = home.ok().map(|home| home.join(".opencode/bin")).into_iter().collect();
+    kuvo_os::platform::which("opencode".as_ref(), &env, &folders).map(|found| found.path().to_owned())
 }
 
 pub(super) fn is_computer(definition: &Definition) -> bool {

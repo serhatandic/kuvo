@@ -886,6 +886,8 @@ fn download_stalled(ran: &Ran) -> bool {
 
 fn update_output(ran: &Ran) -> String {
     let text = versions::plain(&format!("{}\n{}", ran.stderr, ran.stdout));
+    // (A progress bar writes over its own line: only how it stood last.)
+    let text = text.lines().map(|line| line.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default()).collect::<Vec<_>>().join("\n");
     crate::claude::diagnostic::redact(text.trim())
 }
 

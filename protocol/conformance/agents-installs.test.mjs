@@ -92,7 +92,7 @@ async function installers(t, scripts) {
   t.after(() => box.close());
   const local = path.join(box.root, ".local/bin"), said = name => path.join(box.root, name);
   write(path.join(local, "curl"), `#!/bin/sh
-case "$2" in *claude.ai*) name=claude ;; *antigravity*) name=agy ;; *) exit 2 ;; esac
+case "$2" in *claude.ai*) name=claude ;; *antigravity*) name=agy ;; *opencode*) name=opencode ;; *) exit 2 ;; esac
 cat <<INSTALL
 echo \\$\\$ >>"$HOME/$name-runs"
 . "$HOME/$name-installer"
@@ -167,4 +167,25 @@ test("an install Kuvo was restarted in the middle of starts again once, and then
   write(said("claude-ends"), "");
   assert.equal((await install("claude-code")).installed, true);
   assert.equal(fs.existsSync(marker), false);
+});
+
+test("OpenCode is found where its installer puts it, on no PATH too, and a failed one's details leave out its progress", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { box, said, install, standing, row } = await installers(t, () => ({ opencode: "" }));
+  const bin = path.join(box.root, ".opencode/bin");
+  write(said("opencode-program"), `#!/bin/sh
+case "$1" in --version) echo 2.6.7 ;; serve) echo "--hostname --port" ;; api) echo "GET an operation" ;; esac
+`);
+  // As its installer loads it with a bar, and says it knows no settings of this shell's.
+  const loads = `printf '##  10%%\\r####  60%%\\r######  100%%\\n' >&2; echo "No config file found for this shell."`;
+  write(said("opencode-installer"), `${loads}; exit 1\n`);
+  const failed = await install("opencode-agent");
+  assert.equal(failed.message, "OpenCode’s installer reported an error. Try again.");
+  assert.ok(failed.details.endsWith("terminal.\n\n######  100%\n\nNo config file found for this shell."), JSON.stringify(failed.details));
+  write(said("opencode-installer"), `${loads}; mkdir -p "${bin}"; cp "$HOME/opencode-program" "${bin}/opencode"; chmod 700 "${bin}/opencode"; exit 0\n`);
+  const done = await install("opencode-agent");
+  assert.deepEqual([done.installed, done.version, done.message], [true, "2.6.7", undefined], JSON.stringify(done));
+  assert.equal(await standing("opencode-agent"), undefined);
+  assert.notEqual((await row("opencode-agent")).state, "notInstalled");
 });

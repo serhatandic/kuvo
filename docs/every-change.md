@@ -25,6 +25,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Signing in to Grok Build the first time no longer runs out of time while Kuvo gets what it needs. The sign-in says it’s downloading, and its page opens when it’s ready. If the connection breaks, it goes on from what was loaded.
 - If an agent doesn’t open its sign-in page, Kuvo says so after a minute and a half, also when you sign in on another computer.
 - Cancel and Try Again work at any moment of an install or a sign-in, also after Kuvo was restarted in the middle. An install that was under way then goes on by itself.
+- OpenCode is found right after its install also where its installer doesn’t add it to your terminal’s settings, as with bash on a Mac. Before, Kuvo called that a failed install.
 - Installing, updating or signing in to an agent yourself is no longer slowed down or held up while the computer is busy.
 - Kuvo keeps its normal priority when an agent updates or restarts it, so it stays quick while the computer is busy. On Windows it no longer runs below normal priority.
 - When a command an agent runs on a Mac wants to control another app, macOS asks you once for each app. Before, it could refuse without asking.
