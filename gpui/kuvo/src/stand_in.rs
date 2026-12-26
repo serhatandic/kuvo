@@ -189,6 +189,7 @@ struct State {
     feedback_draft: Option<Value>,
     feedback_offline: bool,
     feedback_unread: bool,
+    feedback_versionless: bool,
     /// Conversations its list knows as the coding agents' (`place: agents`), not its engine's.
     agent_sessions: BTreeSet<String>,
     /// It's from before Find looked through a conversation on its computer.
@@ -2727,6 +2728,16 @@ impl StandIn {
 
     pub fn feedback_offline(&self, offline: bool) {
         self.state().feedback_offline = offline;
+    }
+
+    /// It has a feedback draft, kept without the version and system.
+    pub fn feedback_kept(&self, message: &str) {
+        self.state().feedback_draft = Some(json!({"message": message}));
+    }
+
+    /// Its own version can't be read.
+    pub fn feedback_versionless(&self, versionless: bool) {
+        self.state().feedback_versionless = versionless;
     }
 
     /// Its feedback draft can't be read.
@@ -5361,10 +5372,14 @@ impl StandIn {
                 answer(200, json!({}))
             }
             ("GET", ["kuvo", "feedback"]) if state.feedback_unread => answer(500, json!({"message": "The draft couldn’t be read."})),
-            ("GET", ["kuvo", "feedback"]) => answer(200, json!({
-                "version": "0.8.0", "os": "macOS",
-                "draft": state.feedback_draft.clone().unwrap_or_else(|| json!({"message": ""})),
-            })),
+            ("GET", ["kuvo", "feedback"]) => {
+                let mut form = json!({"draft": state.feedback_draft.clone().unwrap_or_else(|| json!({"message": ""}))});
+                if !state.feedback_versionless {
+                    form["version"] = json!("0.8.0");
+                    form["os"] = json!("macOS");
+                }
+                answer(200, form)
+            }
             ("POST", ["kuvo", "feedback"]) => {
                 let body = request.body.as_ref().unwrap();
                 state.feedback_draft = Some(body["draft"].clone());
