@@ -167,7 +167,7 @@ async fn a_prompts_place_and_its_receipt_are_both_kept() {
         let computer = Computer::with(json!({
             "missedPrompts": ["msg_1"], "threads": {"codex-cli": {"state": {}, "seen": "msg_2"}},
         })).await;
-        computer.trial(trial);
+        if trial { computer.trial(true) }
         computer.store.handover(ID, "codex-cli", "msg_3", false, None).await.unwrap();
         let place = read(&computer.folder(), |undo| undo.place("codex-cli", "msg_3")).unwrap();
         assert_eq!(place, Some(json!({"seen": "msg_2", "seenSteers": []})), "on trial: {trial}");
