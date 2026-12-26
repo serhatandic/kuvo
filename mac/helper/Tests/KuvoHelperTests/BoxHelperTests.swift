@@ -892,7 +892,7 @@ private final class InTheTests {}
         addOriginals()
         try move.copy(trusting: helperInApp)
         #expect(try helper(["keep"]).status == 0)
-        #expect(text(run.appending(path: "helper-trouble")).contains("didn’t finish"))
+        #expect(text(run.appending(path: "helper-trouble")).contains("hasn’t finished moving them"))
         #expect(!FileManager.default.fileExists(atPath: home.appending(path: "serve.stdin").path))
     }
 
@@ -1066,7 +1066,7 @@ private final class InTheTests {}
         try write(helperInApp.appending(path: "Contents/Resources/extra"), "changed")
         let ran = try helper(["keep"])
         #expect(ran.status == 0, "cleanly, so launchd doesn't start it again and again")
-        #expect(text(run.appending(path: "helper-trouble")).contains("was changed since it was installed"))
+        #expect(text(run.appending(path: "helper-trouble")).contains("has changed since installation"))
         #expect(!FileManager.default.fileExists(atPath: run.appending(path: "box.pid").path))
         #expect(!FileManager.default.fileExists(atPath: home.appending(path: "serve.stdin").path))
         #expect(!FileManager.default.fileExists(atPath: run.appending(path: "host.json").path))
