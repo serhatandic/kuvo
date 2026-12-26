@@ -8,6 +8,8 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, io, path::Path};
 
+mod choices;
+
 pub const FILE: &str = "run/setup.db";
 pub const RECEIPT: &str = "run/setup.head";
 pub struct Setup;
@@ -19,18 +21,26 @@ impl sqlite::Schema for Setup {
     // A receipt, a sequence number and a signature each touch a separate
     // page. Keep those pages small even when the setup has years of history.
     const PAGE_SIZE: Option<u32> = Some(512);
-    const STEPS: &'static [sqlite::Step] = &[|db| {
-        db.execute_batch(
-            "CREATE TABLE field (name TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
-             CREATE TABLE shared (kind TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
-             CREATE TABLE outcome (operation TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
-             CREATE TABLE leader (term TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
-             CREATE TABLE piece (id INTEGER PRIMARY KEY, digest BLOB UNIQUE NOT NULL, bytes BLOB NOT NULL);
-             CREATE TABLE replica (id INTEGER PRIMARY KEY CHECK(id=1), envelope TEXT NOT NULL, pieces TEXT NOT NULL);
-             CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), brought BLOB, prior BLOB,
-                                 revision BLOB NOT NULL, confirmed INTEGER NOT NULL);"
-        )
-    }];
+    const STEPS: &'static [sqlite::Step] = &[
+        |db| {
+            db.execute_batch(
+                "CREATE TABLE field (name TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
+                 CREATE TABLE shared (kind TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
+                 CREATE TABLE outcome (operation TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
+                 CREATE TABLE leader (term TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
+                 CREATE TABLE piece (id INTEGER PRIMARY KEY, digest BLOB UNIQUE NOT NULL, bytes BLOB NOT NULL);
+                 CREATE TABLE replica (id INTEGER PRIMARY KEY CHECK(id=1), envelope TEXT NOT NULL, pieces TEXT NOT NULL);
+                 CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), brought BLOB, prior BLOB,
+                                     revision BLOB NOT NULL, confirmed INTEGER NOT NULL);"
+            )
+        },
+        |db| {
+            db.execute_batch(
+                "CREATE TABLE choice (id TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
+                 CREATE TABLE edit (id TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;",
+            )
+        },
+    ];
     type Tables<'a> = &'a Connection;
     fn tables(db: &Connection) -> &Connection {
         db
@@ -40,16 +50,20 @@ impl sqlite::Schema for Setup {
 type Record = Map<String, Value>;
 type Digest32 = [u8; 32];
 type Group = BTreeMap<String, String>;
-const COLUMNS: [(&str, &str, &str); 4] = [
+const FIELDS: usize = 4;
+const EDITS: usize = 5;
+const COLUMNS: [(&str, &str, &str); 6] = [
     ("field", "name", ""),
     ("shared", "kind", "shared"),
     ("outcome", "operation", "sharedOutcomes"),
     ("leader", "term", "leadership"),
+    ("choice", "id", ""),
+    ("edit", "id", ""),
 ];
 
 #[derive(Default, PartialEq)]
 struct Rows {
-    groups: [Group; 4],
+    groups: [Group; COLUMNS.len()],
     replica: Option<Value>,
 }
 
@@ -61,7 +75,7 @@ fn invalid(why: &str) -> io::Error {
 }
 
 impl Rows {
-    fn split(record: &Record) -> Self {
+    fn split(record: &Record, previous: &Self) -> Self {
         let mut rows = Self::default();
         for (key, value) in record {
             if key == "setupReplica" {
@@ -73,10 +87,20 @@ impl Rows {
             {
                 // Preserve the distinction between absent and present but empty.
                 rows.groups[0].insert(key.clone(), "{}".into());
-                rows.groups[i].extend(
-                    map.iter()
-                        .map(|(key, value)| (key.clone(), value.to_string())),
-                );
+                for (name, item) in map {
+                    let json = if key == "shared"
+                        && name == "setupChoices"
+                        && let Some((header, fields, edits)) =
+                            choices::split(item, &previous.groups[FIELDS], &previous.groups[EDITS])
+                    {
+                        rows.groups[FIELDS] = fields;
+                        rows.groups[EDITS] = edits;
+                        header
+                    } else {
+                        item.to_string()
+                    };
+                    rows.groups[i].insert(name.clone(), json);
+                }
             } else {
                 rows.groups[0].insert(key.clone(), value.to_string());
             }
@@ -87,7 +111,7 @@ impl Rows {
     fn join(&self, small: bool) -> io::Result<Record> {
         let mut record = Record::new();
         for (key, json) in &self.groups[0] {
-            if small && COLUMNS[1..].iter().any(|&(_, _, name)| name == key) {
+            if small && COLUMNS[1..FIELDS].iter().any(|&(_, _, name)| name == key) {
                 continue;
             }
             record.insert(key.clone(), serde_json::from_str(json)?);
@@ -95,7 +119,7 @@ impl Rows {
         if small {
             record.insert("formatVersion".into(), Value::from(2));
         } else {
-            for (group, &(_, _, name)) in self.groups.iter().zip(&COLUMNS).skip(1) {
+            for (group, &(_, _, name)) in self.groups.iter().zip(&COLUMNS[..FIELDS]).skip(1) {
                 if group.is_empty() {
                     continue;
                 }
@@ -107,6 +131,13 @@ impl Rows {
                     target.insert(key.clone(), serde_json::from_str(json)?);
                 }
             }
+            if self.has_choices() {
+                let header = record
+                    .get_mut("shared")
+                    .and_then(|map| map.get_mut("setupChoices"))
+                    .ok_or_else(|| invalid("is missing the saved choices"))?;
+                choices::join(header, &self.groups[FIELDS], &self.groups[EDITS])?;
+            }
             if let Some(value) = &self.replica {
                 record.insert("setupReplica".into(), value.clone());
             }
@@ -114,9 +145,22 @@ impl Rows {
         Ok(record)
     }
 
+    fn has_choices(&self) -> bool {
+        !self.groups[FIELDS].is_empty() || !self.groups[EDITS].is_empty()
+    }
+
     fn load(db: &Connection) -> io::Result<Self> {
         let mut rows = Self::default();
-        for (group, &(table, key, _)) in rows.groups.iter_mut().zip(&COLUMNS) {
+        // A read-only look before admission must not upgrade the database.
+        let version: u32 = db
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(sqlite::Error::from)?;
+        let columns = if version == 1 {
+            &COLUMNS[..FIELDS]
+        } else {
+            &COLUMNS[..]
+        };
+        for (group, &(table, key, _)) in rows.groups.iter_mut().zip(columns) {
             let mut query = db
                 .prepare(&format!("SELECT {key},json FROM {table}"))
                 .map_err(sqlite::Error::from)?;
@@ -169,7 +213,14 @@ impl Rows {
         hash.update([confirmed as u8]);
         hash.update(prior.unwrap_or_default());
         hash.update(brought.unwrap_or_default());
-        for group in &self.groups {
+        // The original digest covers four groups. Include the additional
+        // groups only once the choices have actually been separated.
+        let groups = if self.has_choices() {
+            &self.groups[..]
+        } else {
+            &self.groups[..FIELDS]
+        };
+        for group in groups {
             hash.update((group.len() as u64).to_le_bytes());
             for (name, json) in group {
                 for text in [name, json] {
@@ -307,7 +358,7 @@ impl Saved {
         brought: Option<Digest32>,
         confirmed: bool,
     ) -> io::Result<Self> {
-        let rows = Rows::split(record);
+        let rows = Rows::split(record, &self.rows);
         let brought = if confirmed { None } else { brought };
         if !self.damaged_mirror
             && self.rows == rows

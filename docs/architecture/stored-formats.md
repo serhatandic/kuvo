@@ -91,11 +91,17 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 
 The setup owner keeps the keys for this computer, its roster, the main computer and its signed records
 in a single SQLite transaction in `run/setup.db` (WAL, synchronous FULL). Each field has a row. Shared
-values, receipts and leadership records have a row per kind, operation and term respectively. A choice
-still includes its offline edits. The Mac Helper keeps the private keys in the Keychain.
+values, receipts and leadership records have a row per kind, operation and term respectively.
+The Mac Helper keeps the private keys in the Keychain.
 
-For forwarding, a member saves the exact bytes the main signed in pieces split at values and receipts.
-The order and signature travel with the saved copy. Only changed pieces are added, and unused ones are
+Schema 2 stores each distinct field of `setupChoices` in `choice` and each retained version, conflict
+or receipt in `edit`. The current value and earlier versions share unchanged fields. Ordered lists of
+local row numbers preserve the field order and the history order. Unused rows go away in the same
+transaction. A read-only check of schema 1 still reads the whole record. The first save separates it.
+The link file's version and the signed document format stay the same.
+
+For forwarding, a member saves the exact bytes the main signed in pieces split at values, receipts,
+individual choices and history entries. The order and signature travel with the saved copy. Only changed pieces are added, and unused ones are
 deleted in the same transaction. Missing or damaged pieces invalidate that copy. The member checks the
 signature and origin before forwarding it. The accepted values and membership stand on their own.
 

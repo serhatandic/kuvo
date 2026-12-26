@@ -11,13 +11,29 @@ export function readSetup(file) {
   const db = new DatabaseSync(location, { readOnly: true, timeout: 10000 });
   try {
     db.exec("BEGIN");
-    if (!db.prepare("PRAGMA user_version").get().user_version ||
+    const version = db.prepare("PRAGMA user_version").get().user_version;
+    if (!version ||
         !db.prepare("SELECT confirmed FROM state").get()?.confirmed) return earlier();
     const group = (table, key) => Object.fromEntries(db.prepare(`SELECT ${key} AS name,json FROM ${table} ORDER BY ${key}`).all()
       .map(row => [row.name, JSON.parse(row.json)]));
     const link = group("field", "name");
     for (const [field, table, key] of [["shared", "shared", "kind"], ["sharedOutcomes", "outcome", "operation"], ["leadership", "leader", "term"]]) {
       if (Object.hasOwn(link, field)) link[field] = group(table, key);
+    }
+    const choices = link.shared?.setupChoices;
+    if (version >= 2 && choices && db.prepare("SELECT 1 FROM choice UNION ALL SELECT 1 FROM edit LIMIT 1").get()) {
+      const fields = group("choice", "id"), edits = group("edit", "id");
+      const expand = ids => Object.fromEntries(ids.map(id => fields[id]));
+      choices.value = expand(choices.value);
+      const history = choices.offlineEdits;
+      if (history?.additions) history.additions = expand(history.additions);
+      for (const list of ["versions", "choices", "receipts"]) {
+        if (!history?.[list]) continue;
+        history[list] = history[list].map(id => {
+          const item = edits[id];
+          return list === "versions" && item?.fields ? { ...item, fields: expand(item.fields) } : item;
+        });
+      }
     }
     const replica = db.prepare("SELECT envelope,pieces FROM replica").get();
     if (replica) {

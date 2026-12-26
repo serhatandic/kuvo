@@ -22,6 +22,51 @@ struct Body<'a> {
     outcomes: BTreeMap<String, &'a RawValue>,
 }
 
+// Borrow the exact spelling of the choices and the retained edits. A
+// separator or a change of position must not make an old edit a new piece.
+fn choice_boundaries(raw: &RawValue, bytes: &[u8], ends: &mut Vec<usize>) {
+    fn object(raw: &RawValue) -> BTreeMap<String, &RawValue> {
+        serde_json::from_str(raw.get()).unwrap_or_default()
+    }
+    let mut separate = |part: &RawValue| {
+        let start = part.get().as_ptr() as usize - bytes.as_ptr() as usize;
+        ends.extend([start, start + part.get().len()]);
+    };
+    let entry = object(raw);
+    if let Some(value) = entry.get("value") {
+        for field in object(value).values() {
+            separate(field);
+        }
+    }
+    let Some(edits) = entry.get("offlineEdits") else {
+        return;
+    };
+    let history = object(edits);
+    if let Some(extra) = history.get("additions") {
+        for field in object(extra).values() {
+            separate(field);
+        }
+    }
+    for list in ["versions", "choices", "receipts"] {
+        let Some(items) = history.get(list) else {
+            continue;
+        };
+        let Ok(items) = serde_json::from_str::<Vec<&RawValue>>(items.get()) else {
+            continue;
+        };
+        for item in items {
+            separate(item);
+            if list == "versions"
+                && let Some(fields) = object(item).get("fields")
+            {
+                for field in object(fields).values() {
+                    separate(field);
+                }
+            }
+        }
+    }
+}
+
 fn pieces(bytes: &[u8]) -> Vec<&[u8]> {
     let Ok(Signed { body }) = serde_json::from_slice(bytes) else {
         return vec![bytes];
@@ -46,8 +91,12 @@ fn pieces(bytes: &[u8]) -> Vec<&[u8]> {
     {
         ends.push(first);
     }
-    ends.sort_unstable();
+    if let Some(choices) = body.replica.get("setupChoices") {
+        choice_boundaries(choices, bytes, &mut ends);
+    }
     ends.push(bytes.len());
+    ends.sort_unstable();
+    ends.dedup();
     let mut start = 0;
     ends.into_iter()
         .map(|end| {
