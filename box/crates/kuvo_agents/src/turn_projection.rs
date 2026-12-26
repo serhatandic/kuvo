@@ -1472,7 +1472,7 @@ impl TurnWriter for Projection {
             if !self.prior.is_empty() && matches!(event.event, TurnEvent::StepEnded { error: None, .. }) {
                 self.keep_unsaved(std::mem::take(&mut rows), Words::Final);
             }
-            let ended = finished.then(|| rows.last().and_then(|idle| idle["time"]["created"].as_u64())).flatten();
+            let ended_at = finished.then(|| rows.last().and_then(|idle| idle["time"]["created"].as_u64())).flatten();
             let totals = if finished {
                 let header = self.store.read(&self.session).await?.ok_or(io::ErrorKind::NotFound)?;
                 let totals = self.bills.through(header.shared_fields());
@@ -1523,7 +1523,7 @@ impl TurnWriter for Projection {
             let saved = self.write_checkpointed(rows, held).await?;
             #[cfg(test)]
             if finished { cuts::at("idle"); }
-            self.update_header(&event.event, totals, ended).await?;
+            self.update_header(&event.event, totals, ended_at).await?;
             #[cfg(test)]
             if finished { cuts::at("header"); }
             if accepted && saved {
