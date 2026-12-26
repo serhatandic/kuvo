@@ -182,9 +182,6 @@ pub async fn run(
             eprintln!("Kuvo could not bring the bots' earlier memories over: {error}");
         }
     }
-    // (What needs them says to ask again until they're in.)
-    kuvo_store::messages::done::old_files::start(home);
-    kuvo_store::messages::done::old_receipts::start(home);
     tokio::spawn({
         let home = home.to_owned();
         async move { kuvo_store::messages::done::keep_ending(&home).await }

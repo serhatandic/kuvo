@@ -350,24 +350,3 @@ fn a_repair_by_a_clock_that_ran_ahead_holds_up_nothing_new() {
     assert_eq!(claim("since", kuvo_store::now_ms() + 1000), Claim::New);
     assert!((now..=kuvo_store::now_ms()).contains(&mark(&messages, "damaged")));
 }
-
-/// The marks of what the betas' files brought along aren't something done.
-#[test]
-fn a_database_from_before_rows_had_an_end_gets_it() {
-    let home = tempfile::tempdir().unwrap();
-    let messages = Messages::of(home.path());
-    messages.change_blocking(|db| {
-        done::answer(db, "tool", "a", Some("asked"), &json!("Done."), 5, Made::Lately)?;
-        done::answer(db, "call", "b", Some("asked"), &json!("Done."), 5, Made::Lately)?;
-        Ok(db.execute("INSERT INTO done (kind, id, at) VALUES ('old-files', 'run', 5)", []).map(drop)?)
-    }).unwrap();
-    let path = close(messages, home.path());
-    Connection::open(&path).unwrap().execute_batch("ALTER TABLE done DROP COLUMN ends").unwrap();
-    let messages = Messages::of(home.path());
-    let known = messages.read_blocking(|db| done::find(db, "tool", "a")).unwrap().unwrap();
-    assert_eq!(known.answer, Some(json!("Done.")));
-    assert_eq!(messages.change_blocking(|db| done::end(db, kuvo_store::now_ms())).unwrap(), 1, "the call");
-    let known = messages.read_blocking(|db| done::find(db, "tool", "a")).unwrap().unwrap();
-    assert_eq!(known, Row { digest: Some("asked".into()), at: Some(5), ..Row::default() }, "its ID doesn't say when it was made");
-    assert!(messages.read_blocking(|db| done::find(db, "old-files", "run")).unwrap().is_some());
-}

@@ -308,10 +308,6 @@ impl Writer {
             let damage = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
             return Err(rusqlite::Error::SqliteFailure(damage, Some(said)).into());
         }
-        // BETA ONLY: goes before 0.8.0 is out. The first databases had no `ends`.
-        if !db.prepare("SELECT 1 FROM pragma_table_info('done') WHERE name = 'ends'")?.exists([])? {
-            db.execute_batch("ALTER TABLE done ADD COLUMN ends INTEGER")?;
-        }
         Ok(db)
     }
 
