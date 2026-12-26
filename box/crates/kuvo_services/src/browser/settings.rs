@@ -89,6 +89,8 @@ fn never(kept: &Map<String, Value>) -> Vec<String> {
 
 fn settings(home: &Path) -> Settings {
     let kept = kept(home).unwrap_or_default();
+    let mut never = never(&kept);
+    never.sort();
     Settings {
         search_engine: kept
             .get("searchEngine")
@@ -99,7 +101,7 @@ fn settings(home: &Path) -> Settings {
             .map(|&(id, title)| Engine { id, title })
             .collect(),
         offers_to_save: kept.get("offersToSave") != Some(&Value::Bool(false)),
-        never: never(&kept),
+        never,
     }
 }
 
@@ -229,13 +231,9 @@ fn change_site(kept: &mut Map<String, Value>, name: &str, add: bool) -> Result<(
         return Ok(());
     }
     if add {
-        if sites.len() >= MAX_NEVER {
-            return Err(invalid(format!(
-                "No more than {MAX_NEVER} sites can be listed."
-            )));
-        }
+        // (The first to come goes for it, and is offered again some day.)
+        sites.drain(..(sites.len() + 1).saturating_sub(MAX_NEVER));
         sites.push(host);
-        sites.sort();
     } else {
         sites.retain(|v| v != &host);
     }
@@ -290,4 +288,30 @@ fn decode(host: &str) -> Result<String, Refusal> {
         .decode_utf8()
         .map(|v| v.into_owned())
         .map_err(|_| invalid("Name a site by its host (example.com)."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_site_never_offered_takes_the_place_of_the_first_one_where_the_list_is_full() {
+        let home = tempfile::tempdir().unwrap();
+        let add = |site: &str| assert!(save(home.path(), |kept| change_site(kept, site, true)).is_ok());
+        // (By name the first to come is the last.)
+        let sites: Vec<_> = (0..MAX_NEVER).rev().map(|n| format!("site-{n:04}.example")).collect();
+        assert!(save(home.path(), |kept| { kept.insert("never".into(), json!(sites)); Ok(()) }).is_ok());
+        for new in ["a.example", "z.example"] {
+            add(new);
+            assert!(!offers_to_save(home.path(), &format!("https://{new}/sign-in")));
+        }
+        for (site, offered) in [("site-0999.example", true), ("site-0998.example", true), ("site-0997.example", false), ("site-0000.example", false)] {
+            assert_eq!(offers_to_save(home.path(), &format!("https://{site}")), offered, "{site}");
+        }
+        let shown = settings(home.path()).never;
+        assert_eq!(shown.len(), MAX_NEVER);
+        assert!(shown.is_sorted(), "listed by name");
+        add("a.example");
+        assert_eq!(settings(home.path()).never, shown);
+    }
 }

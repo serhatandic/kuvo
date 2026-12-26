@@ -7,6 +7,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Any number of settings you change while your main computer is away wait for it, and reach it in the order you made them. Before, no more than 200 could wait.
+- Never, when Kuvo offers to save a sign-in, works however many sites you said it to: past 1,000, the first one can be offered again. Before, it was refused.
+- When the settings your computers share take up all their room, Kuvo lets go of what they were before, and takes your change. Before, it could refuse it.
 - On a Mac that several people use, Kuvo Helper is in the lists in System Settings from the first permission you allow, also right after moving from Kuvo Code 0.7. Before, it could be missing there.
 - On a Mac that had an early beta, Kuvo takes away the old Kuvo Helper that beta left behind.
 - If Kuvo Helper is on in System Settings and Kuvo still waits, the row says how to put that right.

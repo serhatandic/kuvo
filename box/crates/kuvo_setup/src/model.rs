@@ -824,7 +824,7 @@ impl Link {
                 offline_edits: edits,
             },
         );
-        self.check_capacity(room)?;
+        self.fit(room)?;
         let proof = receipt(identity, &setup.position, operation.clone(), &outcome)?;
         self.shared_outcomes.insert(operation, StoredOutcome::Known(outcome));
         Ok(proof)
@@ -845,8 +845,25 @@ impl Link {
         if self.sizes().1 > MAX_BYTES / 3 { READ_BYTES } else { MAX_BYTES }
     }
 
+    /// Makes what's shared fit after a change (`room` is from before it): of what a preference was
+    /// before, which only an edit made offline over it needs, the oldest go first.
+    pub(crate) fn fit(&mut self, room: usize) -> Result<(), Error> {
+        while self.sizes().1 > room / 3 && self.drop_an_earlier_version() {}
+        self.check_capacity(room)
+    }
+
+    /// Drops the oldest version of the preference whose earlier ones take the most. The newest of each
+    /// stays: it's what it is now, and what the next edit is made over.
+    fn drop_an_earlier_version(&mut self) -> bool {
+        let most = self.shared.known.values_mut()
+            .filter_map(|entry| entry.offline_edits.as_mut()?.get_mut("versions")?.as_array_mut())
+            .filter(|versions| versions.len() > 1)
+            .max_by_key(|versions| versions[..versions.len() - 1].iter().map(|version| version.to_string().len()).sum::<usize>());
+        most.map(|versions| versions.remove(0)).is_some()
+    }
+
     /// Whether what's shared fits after a change; `room` is from before it.
-    pub(crate) fn check_capacity(&self, room: usize) -> Result<(), Error> {
+    fn check_capacity(&self, room: usize) -> Result<(), Error> {
         // Reserve the original setup budget for settings, revisions and membership.
         // Only the Marketplace value itself gets the extra document allowance.
         let (library, rest) = self.sizes();
