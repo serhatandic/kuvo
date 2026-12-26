@@ -95,6 +95,17 @@ pub fn read_state<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Opt
     .map(Option::flatten)
 }
 
+/// The resident recreates these two discovery hints on every start. A torn
+/// one names no process. Keep errors reading other process records strict.
+pub fn read_process<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    match path.file_name().and_then(|name| name.to_str()) {
+        // Take a single observation. During startup the name can appear
+        // between a failed open and read_record's missing-file check.
+        Some("link.pid" | "serve.json") => Ok(read(path)?.and_then(|bytes| serde_json::from_slice(&bytes).ok())),
+        _ => read_json(path),
+    }
+}
+
 pub fn read_text(path: &Path) -> io::Result<Option<String>> {
     read_record(path, |bytes| {
         std::str::from_utf8(bytes)
@@ -305,6 +316,70 @@ pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, bytes, None, platform::publish_new).map_err(|error| at("publishing", path, error))
 }
 
+/// A file being built in a private directory. Keep the original handle through
+/// write-out so an error reported after a successful write cannot go unnoticed.
+pub struct NewPayload {
+    path: PathBuf,
+    file: fs::File,
+}
+
+impl NewPayload {
+    pub fn create(stage: &tempfile::TempDir, name: &str) -> io::Result<Self> {
+        if Path::new(name).file_name() != Some(std::ffi::OsStr::new(name)) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        let path = stage.path().join(name);
+        let file = fs::File::create_new(&path)?;
+        platform::private_file(&file)?;
+        Ok(Self { path, file })
+    }
+
+    pub fn file(&self) -> &fs::File {
+        &self.file
+    }
+}
+
+/// Install finished files in a newly claimed folder. The header makes the set visible, so
+/// even a cut during its rename must leave every file it describes whole. Only the caller's
+/// journal may undo a partial set. No name in the destination can be overwritten.
+pub fn publish_new_with_header(
+    staging: tempfile::TempDir,
+    drafts: Vec<NewPayload>,
+    header: &Path,
+    bytes: &[u8],
+) -> io::Result<()> {
+    crate::fence::check()?;
+    let folder = parent(header)?;
+    if parent(staging.path())? != folder {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    for NewPayload { path, file } in &drafts {
+        if parent(path)? != staging.path() {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        cut("file", path)?;
+        platform::write_out_file(file, || {
+            #[cfg(test)]
+            power::note(|| power::Step::Bytes(path.clone(), fs::read(path).unwrap()));
+        }).map_err(|error| at("syncing", path, error))?;
+    }
+    settle([folder])?;
+    // One attachment inventory change spans the whole publication. Taking
+    // the read guard a second time could deadlock behind a waiting sweep.
+    let _change = crate::attachment_changes::begin();
+    for NewPayload { path, file } in drafts {
+        crate::fence::check()?;
+        drop(file);
+        let to = folder.join(path.file_name().unwrap());
+        cut("rename", &to)?;
+        platform::publish_new_alone(&path, &to)?;
+        renamed(&path, &to);
+    }
+    staging.close()?;
+    sync_ancestry(folder)?;
+    publish_prepared(header, None, platform::publish_new, platform::private_file, |file| file.write_all(bytes))
+}
+
 /// `write_new` for a file that must only ever have one name (the vault's key file, which is
 /// refused with a second): moved into place rather than linked, so no draft is left beside it
 /// holding the same file.
@@ -377,10 +452,20 @@ pub(crate) fn write_like(path: &Path, bytes: &[u8], like: impl Iterator<Item = P
     .map_err(|error| at("replacing", path, error))
 }
 
-fn holds(file: &mut fs::File, bytes: &[u8]) -> io::Result<bool> {
-    let mut found = Vec::with_capacity(bytes.len() + 1);
-    file.take(bytes.len() as u64 + 1).read_to_end(&mut found)?;
-    Ok(found == bytes)
+/// Compare from the current position through the end, without a second full copy.
+pub fn holds(file: &mut fs::File, bytes: &[u8]) -> io::Result<bool> {
+    if file.metadata()?.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let mut buffer = [0; 8192];
+    for part in bytes.chunks(buffer.len()) {
+        let read = &mut buffer[..part.len()];
+        file.read_exact(read)?;
+        if read != part {
+            return Ok(false);
+        }
+    }
+    Ok(file.read(&mut buffer[..1])? == 0)
 }
 
 fn draft() -> tempfile::Builder<'static, 'static> {
@@ -722,6 +807,16 @@ pub fn seal_state(path: &Path) -> io::Result<()> {
 pub fn seal_file(path: &Path) -> io::Result<()> {
     sync_file(path)?;
     sync_parent(path)
+}
+
+/// A matching payload may be left over from a save that failed after
+/// installation. Seal its name before replacing inline data with a reference.
+pub fn seal_matching_file(path: &Path, bytes: &[u8]) -> io::Result<bool> {
+    if !holds(&mut open_payload(path)?, bytes)? {
+        return Ok(false);
+    }
+    seal_file(path)?;
+    Ok(true)
 }
 
 /// Publish a hard link to a previously sealed payload, and seal its destination
@@ -1149,7 +1244,7 @@ fn cut(_: &str, _: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 thread_local! {
-    static DIRECTORY_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DIRECTORY_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CUT: std::cell::RefCell<Option<(&'static str, PathBuf)>> = const { std::cell::RefCell::new(None) };
 }
 
@@ -1394,6 +1489,18 @@ mod durability_scenarios {
         }
         write_atomic(&file, b"new").unwrap();
         assert_eq!(fs::read(file).unwrap(), b"new");
+    }
+
+    #[test]
+    fn a_reused_picture_must_survive_the_loss_of_unflushed_names() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().canonicalize().unwrap();
+        let picture = folder.join("saved.png");
+        fs::write(&picture, b"abc").unwrap();
+        fail("directory", &folder);
+        assert!(!seal_matching_file(&picture, b"abcd").unwrap());
+        assert!(seal_matching_file(&picture, b"abc").is_err());
+        assert!(seal_matching_file(&picture, b"abc").unwrap());
     }
 
     #[test]

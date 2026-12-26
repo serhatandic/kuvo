@@ -288,6 +288,7 @@ impl ToolChanges {
 #[derive(Default)]
 struct State {
     keys: HashMap<String, String>,
+    keys_unsaved: bool,
     sessions: HashMap<String, String>,
     holders: HashMap<String, HashSet<Holder>>,
     programs: HashMap<String, Arc<Program>>,
@@ -665,7 +666,7 @@ impl ToolRelay {
                     state.sessions = state.keys.iter().map(|(session, key)| (key.clone(), session.clone())).collect();
                     // An unchanged address and its keys are already durable.
                     if kept.port != Some(port) {
-                        self.keep(port, &state)?;
+                        self.keep(port, &mut state)?;
                     }
                 }
                 let relay = Arc::downgrade(&self.0);
@@ -686,7 +687,7 @@ impl ToolRelay {
         } else {
             let key = fresh(24);
             state.keys.insert(session.to_owned(), key.clone());
-            if let Err(error) = self.keep(port, &state) {
+            if let Err(error) = self.keep(port, &mut state) {
                 state.keys.remove(session);
                 return Err(error);
             }
@@ -726,6 +727,7 @@ impl ToolRelay {
     pub fn keep_keys(&self, sessions: &BTreeSet<String>) -> io::Result<()> {
         let mut state = self.state();
         let State { keys, sessions: by_key, holders, .. } = &mut *state;
+        let before = keys.len();
         keys.retain(|session, key| {
             let kept = sessions.contains(session) || holders.contains_key(session);
             if !kept {
@@ -733,8 +735,11 @@ impl ToolRelay {
             }
             kept
         });
-        if let Some((port, _)) = self.0.listening.get() {
-            self.keep(*port, &state)?;
+        // Retaining keys can only remove entries. Never skip an earlier failed save.
+        if (keys.len() != before || state.keys_unsaved)
+            && let Some((port, _)) = self.0.listening.get()
+        {
+            self.keep(*port, &mut state)?;
         }
         Ok(())
     }
@@ -758,7 +763,7 @@ impl ToolRelay {
             state.integrations.forget(session);
             let mut stopping = state.servers.forget(session);
             stopping.extend(state.programs.remove(session));
-            self.keep_changed(&state);
+            self.keep_changed(&mut state);
             stopping
         };
         stopping.iter().for_each(|program| program.stop());
@@ -812,13 +817,16 @@ impl ToolRelay {
     }
 
     /// Call with the state locked, so an older snapshot can never replace a newer one.
-    fn keep(&self, port: u16, state: &State) -> io::Result<()> {
+    fn keep(&self, port: u16, state: &mut State) -> io::Result<()> {
         let Some(path) = &self.0.record else { return Ok(()); };
+        state.keys_unsaved = true;
         let record = Record { port: Some(port), keys: state.keys.clone().into_iter().collect() };
-        files::write_secret(path, &serde_json::to_vec(&record)?)
+        files::write_secret(path, &serde_json::to_vec(&record)?)?;
+        state.keys_unsaved = false;
+        Ok(())
     }
 
-    fn keep_changed(&self, state: &State) {
+    fn keep_changed(&self, state: &mut State) {
         if let Some((port, _)) = self.0.listening.get()
             && let Err(error) = self.keep(*port, state)
         {

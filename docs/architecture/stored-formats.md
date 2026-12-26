@@ -163,6 +163,14 @@ Where the database is damaged, all that can still be read of it goes on in a new
 
 While an update is on trial, what a Kuvo before this database reads (`inbox` in `agent.json`; the betas' files) is written after each change, before it's answered. What isn't written there yet is marked `behind`, and tried again. That Kuvo's own changes are taken in once, as the next update is tried (`run/previous` tells one trial from another): Kuvo started again within the same trial goes by the database, and so does one that was up before the next was tried. Where that Kuvo went on from a file that was behind, what left the line here stays out, and what only this line has waits as not confirmed, unless the conversation has it.
 
+## Starting a resident
+
+The ownership fence in `run/resident-epoch` reaches disk before discovery. A malformed `run/link.pid` or `run/serve.json` names no resident. An I/O error still reaches the caller. Both records are flushed because a rollback can run a beta.103 or beta.104 reader before a new resident replaces them. Those readers require valid JSON even after a power cut. Discovery must still identify a live resident and pass its authenticated check. Atomic replacement suffices for the build identifier, SSH readiness marker and current stall display. The phone activity marker survives a reboot because older clients use its date.
+
+One owner keeps the wake database open across import, admission and scheduling. Each migration decision still commits separately. The additive usage tables and indexes are one schema transaction. The tools and Marketplace records keep their keys across starts and are written durably when their address or keys change.
+
+The queue migration receipt outlives both the old index and its waiting prompts. A retry seals the removals even if the names have gone. Only when both the receipts and the old files are absent can startup skip those barriers.
+
 ## Message formats
 
 The route schema in `box/crates/kuvo_protocol` is the route index; `box/test/fixtures/routes/` holds endpoint examples. The relay protocol's type byte, the encrypted link type byte and each mail discriminator are separate from schema versions.
@@ -408,6 +416,18 @@ values, and tell those as new. Once the update is kept (`settled`), the files ne
 - A move bundle with notes needs manifest v2 or later. The receiver holds it until the ownership switch, rollback removes only that bundle's note files, and the source retires its copy after the destination acknowledges.
 
 ## Managed files in backups and moves
+
+### Publishing a moved conversation
+
+The portable transcript is an array. A verified empty array needs no transcript file, just as for a new conversation. For other arrays, `session_store/carry.rs` builds the database in a private directory under the claimed destination. Only this disposable database skips intermediate flushes. The source, received bundle, placement journal and waiting messages keep their usual guarantees. The writer closes the database with no rows left in a side file, then a new reader compares every row in order, including retained pictures. Reusing an existing picture requires matching bytes and sealing its name. Otherwise the original stays inline.
+
+A trial keeps the array for rollback. If conversion or verification fails, the writer reads the array again and checks the digest of the intended rows before publishing the array alone. Failure to verify the array stops placement. If a process dies between making a directory and logging its claim, the next placement can remove the empty directory under the placement lock. A single file in it blocks that removal.
+
+`files::publish_new_with_header` flushes the finished files together, installs each under a new name and seals the directory and its ancestry. It keeps each file handle open from creation through the flush so delayed write errors reach the caller. **Only then** may it publish and seal `session.json`, which makes the conversation visible. A crash can keep the header rename even before the last directory flush. Combining the two directory flushes could leave a listed conversation without its messages. Until placement is accepted the journal can retire exactly the claimed directories, including any abandoned private drafts. Arrival and ownership still require the usual receipts.
+
+On Linux, each file and directory gets an `fsync`. macOS hands those writes to the filesystem with `fsync` and waits with `F_FULLFSYNC` once per writable volume at each batch boundary. On Windows the store flushes file handles with `FlushFileBuffers` and requests `MOVEFILE_WRITE_THROUGH` when installing each name. [Microsoft documents a flush for copy-and-delete moves](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw). Kuvo renames on one volume. There is no separate directory flush here or equivalent documented guarantee for the order in which those names survive a power loss.
+
+### Other managed files
 
 - The session attachment store owns the regular files under the box and Mac attachment roots; expiry and deletion stay with it. A Work Queue item's file list defines its promised files and sizes.
 - Attachments are opaque bytes whatever their name.

@@ -126,9 +126,13 @@ impl Taken {
 
 impl Wakes {
     pub fn new(home: &Path, engine: Engine, taken: Taken) -> Self {
+        Self::with_places(Places::of(home), engine, taken)
+    }
+
+    pub fn with_places(places: Places, engine: Engine, taken: Taken) -> Self {
         Self {
             inner: Arc::new(Inner {
-                places: Places::of(home),
+                places,
                 engine,
                 turn: Default::default(),
                 taken: watch::channel(taken).0,

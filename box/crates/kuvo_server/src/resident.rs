@@ -135,6 +135,8 @@ impl Resident {
         kuvo_store::fence::claim(&self.run, &self.record.generation.to_string())?;
         let record = serde_json::to_vec(&self.record)?;
         let pid = self.record.pid.to_string();
+        // After a power cut a rollback can run an older installer before
+        // another resident replaces discovery. It requires parseable records.
         files::write_atomic(&self.run.join("link.pid"), pid.as_bytes())?;
         files::write_atomic(&self.run.join("serve.json"), &record)
     }
@@ -246,13 +248,13 @@ impl Resident {
 impl Drop for Resident {
     fn drop(&mut self) {
         let pid = self.run.join("link.pid");
-        if fs::read_to_string(&pid).is_ok_and(|pid| pid == self.record.pid.to_string()) {
+        if files::read_process::<u32>(&pid).ok().flatten() == Some(self.record.pid) {
             let _ = fs::remove_file(pid);
         }
         let path = self.run.join("serve.json");
-        if fs::read(&path)
+        if files::read_process::<ServeRecord>(&path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<ServeRecord>(&bytes).ok())
+            .flatten()
             .is_some_and(|record| {
                 record.pid == self.record.pid && record.generation == self.record.generation
             })

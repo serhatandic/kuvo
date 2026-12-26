@@ -689,6 +689,27 @@ fn shown_words(card: &Value) -> String {
 }
 
 #[tokio::test]
+async fn a_restart_keeps_the_same_marketplace_relay_record_until_its_address_changes() {
+    let root = tempfile::tempdir().unwrap();
+    let (service, _, relay) = computer(
+        root.path(), "Studio", older_skills::network(false), reqwest::Client::new(), None,
+    ).await;
+    let path = root.path().join("Studio/box/marketplace/mcp-relay-v1.json");
+    let saved = kuvo_store::files::file_stamp(&path).unwrap().unwrap();
+    let port = service.connections.relay_port().unwrap();
+    relay.stop().await;
+    let again = service.connections.start_relay().await.unwrap();
+    assert_eq!(service.connections.relay_port(), Some(port));
+    assert_eq!(kuvo_store::files::file_stamp(&path).unwrap(), Some(saved.clone()));
+    // With the first listener still running, another has to choose a different port.
+    let changed = service.connections.start_relay().await.unwrap();
+    assert_ne!(service.connections.relay_port(), Some(port));
+    assert_ne!(kuvo_store::files::file_stamp(&path).unwrap(), Some(saved));
+    changed.stop().await;
+    again.stop().await;
+}
+
+#[tokio::test]
 async fn marketplace_add_reaches_cloudflare_sign_in_after_a_failed_connection() {
     let root = tempfile::tempdir().unwrap();
     let network = Arc::new(Network {
