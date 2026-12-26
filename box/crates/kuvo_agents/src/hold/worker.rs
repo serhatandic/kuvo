@@ -471,7 +471,8 @@ impl Controller {
 
 impl State {
     fn publish(&self) -> io::Result<()> {
-        kuvo_store::files::write_atomic(&self.files.record, &serde_json::to_vec(&self.record)?)
+        // Only this holder publishes its record. A failed publication stops it.
+        kuvo_store::files::write_atomic_changed(&self.files.record, &serde_json::to_vec(&self.record)?)
     }
 
     /// A card-answer message has one native delivery, even if controllers

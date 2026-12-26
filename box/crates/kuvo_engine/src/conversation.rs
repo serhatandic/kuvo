@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-pub(crate) use moments::{Blocked, Moments};
+pub(crate) use moments::{Blocked, Moments, Stopped};
 
 /// The moments of the coding agents' conversations here (`merged`), from their turns' events,
 /// starting from those `seed` stopped. The queue (not an old failure event) owns limit stops.
@@ -29,6 +29,8 @@ pub(crate) fn moments(
         let mut follow = moments::Follow::seeded(seed);
         let mut queue_changes = queues.limit_changes();
         let mut unkept = queues.limits_unkept();
+        // The queue knows of every limit from before this.
+        follow.limits_read(crate::disk::now());
         let mut active_limits = queues.active_limits().await.unwrap_or_default();
         // Those whose turn failed at a limit that the queue doesn't hold yet: stopped by it until
         // the queue keeps the stop (or the conversation runs again), so the row never says a
@@ -38,8 +40,12 @@ pub(crate) fn moments(
         let mut limited_since: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         loop {
             let at = crate::disk::now();
-            active_limits.retain(|_, reset| reset.is_none_or(|reset| reset > at));
-            let deadline = active_limits.values().flatten().copied().min();
+            active_limits.retain(|id, limit| {
+                let holds = limit.resets_at.is_none_or(|reset| reset > at);
+                if !holds { follow.limit_over(id, limit.stopped_at.unwrap_or(at)); }
+                holds
+            });
+            let deadline = active_limits.values().filter_map(|limit| limit.resets_at).min();
             let mut now = follow.moments();
             now.stopped.retain(|id, blocked| *blocked != Blocked::Limit || limited_since.contains(id));
             now.stopped.extend(active_limits.keys().map(|id| (id.clone(), Blocked::Limit)));
@@ -54,7 +60,12 @@ pub(crate) fn moments(
                 () = stop.cancelled() => break,
                 changed = queue_changes.changed() => {
                     if changed.is_err() { break; }
-                    if let Ok(limits) = queues.active_limits().await { active_limits = limits; }
+                    if let Ok(limits) = queues.active_limits().await {
+                        for (id, limit) in active_limits.iter().filter(|(id, _)| !limits.contains_key(*id)) {
+                            follow.limit_over(id, limit.stopped_at.unwrap_or(at));
+                        }
+                        active_limits = limits;
+                    }
                     limited_since.retain(|id| !active_limits.contains_key(id));
                 },
                 // (Missed some: those marks stay until they run again.)

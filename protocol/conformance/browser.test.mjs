@@ -1135,11 +1135,12 @@ test("a page that moves on as it loads is in history under its own title, and so
 // How the box keeps its browser's tabs, against a stand-in Chrome the test steers (Windows has no
 // executable fixture for Chrome's pipe). The box, its view socket and its tools are real.
 const tabCases = {timeout:60000,skip:process.platform==="win32"};
-async function tabsBench(t, idle = "15", failures, fields = {}) {
+// (`confirmed`: whether the person confirmed Full Access on it, as the mode a scenario gives its session needs.)
+async function tabsBench(t, idle = "15", failures, { confirmed, ...fields } = {}) {
   const {tabsBrowser}=await import("./stand-ins/browser-tabs-stand-in.mjs");
   const {computer}=await bench(t);
   const box=await computer("Tabs",undefined,()=>({KUVO_BROWSER_IDLE:idle}));
-  if (fields.metadata) await confirmModes(box);
+  if (confirmed ?? fields.metadata) await confirmModes(box);
   box.agents.seed("ses_browser", {title:"Browser",directory:box.home, ...fields});
   const chrome=tabsBrowser(box.home, failures);
   const record=await box.start().ready();
@@ -1244,7 +1245,7 @@ for(const replaced of [true,false])test(replaced
 });
 
 test("the browser opens files outside a session's folder only while the session has Full Access here",tabCases,async t=>{
-  const {box,record}=await tabsBench(t,"15",undefined,{permissions:[],metadata:{kuvo:{approval:"fullAccess",applied:"fullAccess"}}});
+  const {box,record}=await tabsBench(t,"15",undefined,{confirmed:false,permissions:[],metadata:{kuvo:{approval:"fullAccess",applied:"fullAccess"}}});
   const {pathToFileURL}=await import("node:url");
   const ask=box.connect(record),mcp=await browserMcp(box),app={"x-kuvo-from":"app"};
   const url=pathToFileURL(path.resolve("/kuvo-fixture-elsewhere/notes.html")).href;

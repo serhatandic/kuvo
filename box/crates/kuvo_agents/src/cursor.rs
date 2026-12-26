@@ -40,7 +40,7 @@ use crate::{
     tool_relay::ToolRelay,
 };
 
-pub use worker::CURSOR_SDK as SDK_VERSION;
+pub use worker::{CURSOR_SDK as SDK_VERSION, SDK_LOCK};
 use worker::{CURSOR_SDK, PREVIOUS_CURSOR_SDK};
 
 /// 2: each model with the full sets of settings the account may run it with. An earlier list has
@@ -201,6 +201,7 @@ impl Shared {
             self.home.root().join("agents/runtime"),
             self.home.root().join("agents/cache/bun"),
             Installer {
+                lock: SDK_LOCK,
                 program: resolved_bun.executable().to_owned(),
                 leading: Vec::new(),
                 env,

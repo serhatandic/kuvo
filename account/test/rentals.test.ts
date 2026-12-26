@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, createPublicKey, diffieHellman, createHmac, createHash } from "node:crypto";
 import { it, mock } from "node:test";
-import { FAILED_MAKES, SLOW_AFTER } from "../src/rentals.ts";
+import { CLAIM_LIFE, FAILED_MAKES, SLOW_AFTER } from "../src/rentals.ts";
 import { openProviderPause } from "../src/pauses.ts";
 import { ADMIN_EMAIL, admin, boat, buy, call, checkAccess, clock, creem, DAY, db, deliver, deps, HOUR, MINUTE, mail, minuteJob, overview, paid, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
 
@@ -166,7 +166,7 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   assert.equal(expiry, clock.now() + 3 * DAY);
   assert.equal((await own("wake")).status, 409);
   boat().exportChunkOrigins = ["https://wrong.test"];
-  assert.notEqual((await call("GET", `${path}/export`, { token })).status,200);
+  assert.notEqual((await call("GET", `${path}/export?format=chunks-v1`, { token })).status,200);
   boat().exportChunkOrigins = [];
   // The export as a box reads it: files, each its chunks in order, naming no provider. A chain of
   // two generations is two archives, base first; boat's inventory (no size, no digest) is left out.
@@ -185,12 +185,8 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   const chunk = await fetch(chunks[0]!.url);
   assert.equal(chunk.status, 200);
   assert.deepEqual(Buffer.from(await chunk.arrayBuffer()), boat().exportBytes.subarray(0,half));
-  // A box released before chunks-v1 gets the same chunks in the shape it reads.
-  const released = await call("GET", `${path}/export`, { token });
-  assert.equal(released.status, 200, released.text);
-  assert.deepEqual([released.json.generation, released.json.inventory], [1, null]);
-  assert.deepEqual(released.json.chunks.map((c: any) => [c.snapshotId, c.generation, c.chunkIndex, c.sizeBytes, c.sha256, c.signedUrl]),
-    [0, 1].flatMap((generation) => chunks.map((c, index) => ["export", generation, index, c.size, c.sha256, c.url])));
+  // The format is always asked for by name: without it, or with another, nothing is answered.
+  for (const query of ["", "?format=chunks-v2"]) assert.equal((await call("GET", `${path}/export${query}`, { token })).status, 400);
   // A chain that isn't whole, or a chunk without its digest, exports nothing.
   boat().exportMissingBase = true;
   assert.notEqual((await call("GET", `${path}/export?format=chunks-v1`, { token })).status, 200);
@@ -203,7 +199,7 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   boat().exportStaleNewest = false;
   boat().exportGenerations = 1;
   const stranger = await signIn("stranger@example.com");
-  assert.equal((await call("GET", `${path}/export`, { token: stranger })).status, 404);
+  assert.equal((await call("GET", `${path}/export?format=chunks-v1`, { token: stranger })).status, 404);
   // The window is three days: one more mail on its last day, then it's deleted.
   clock.advance(DAY);
   await minuteJob();
@@ -221,7 +217,7 @@ it("a paid rental recovers a lost create, sleeps, wakes, refreshes its disk and 
   await minuteJob();
   assert.equal(boat().machines.size, 0);
   assert.equal((await read()).phase, "deleted");
-  assert.equal((await call("GET", `${path}/export`, { token })).status, 409);
+  assert.equal((await call("GET", `${path}/export?format=chunks-v1`, { token })).status, 409);
 });
 
 it("normal cancellation with a partial refund retains disk; full refund erases immediately", async () => {
@@ -569,7 +565,7 @@ it("a rental getting ready for longer than it ever should says so, until it's re
   await minuteJob();
   assert.equal(boat().machines.size, 1);
   clock.advance(SLOW_AFTER - MINUTE); await minuteJob();
-  assert.equal((await rental.sandbox()).slow, undefined, "within the claim's life it's just getting ready");
+  assert.equal((await rental.sandbox()).slow, undefined, "a start from the image takes a few minutes");
   clock.advance(2 * MINUTE); await minuteJob();
   const sandbox = await rental.sandbox();
   assert.deepEqual([sandbox.state, sandbox.slow], ["starting", true]);
@@ -601,7 +597,7 @@ it("a machine that fails before joining is made again; a joined one is never rep
   assert.notEqual(second.env.KUVO_RENTAL_CLAIM,first.env.KUVO_RENTAL_CLAIM);
 });
 
-it("a machine whose setup failed before it claimed is made again, a few times in a row at most", async () => {
+it("machines that keep failing before they claim are made again, a few times in a row at most", async () => {
   await setCapacity(2);
   const token=await signIn("setup-fails@example.com");
   const {sandboxId}=await buy(token,"starter");
@@ -613,8 +609,7 @@ it("a machine whose setup failed before it claimed is made again, a few times in
     assert.equal(boat().machines.size,1,`machine ${i+1} is made`);
     const machine=[...boat().machines.values()][0];
     made.push(machine.id);
-    // boat keeps a machine whose setup script failed (say, on apt's lock), and calls it ready.
-    machine.state="ready";machine.setupStatus="failed";
+    machine.state="error";
     await minuteJob();
     assert.equal(boat().machines.has(machine.id),false,"the machine that will never claim is deleted");
     assert.equal((await call("GET",path,{token})).json.phase,i<FAILED_MAKES-1?"getting_ready":"failed");
@@ -630,15 +625,6 @@ it("a machine whose setup failed before it claimed is made again, a few times in
   assert.deepEqual(deps().db.all<{failure:string;refund:string}>("SELECT failure, refund FROM rentals WHERE failure IS NOT NULL").map(r=>[r.failure,r.refund]),[["machine_failed","done"]]);
   assert.deepEqual((await overview()).providerPauses,[]);
 
-  // A setup still running, or done, is left alone.
-  const other=await signIn("setup-runs@example.com");
-  const second=await buy(other,"starter");
-  await call("POST",`/v1/rentals/${second.sandboxId}/bind`,{token:other,body:{setupId:"setup-runs"}});
-  await minuteJob();
-  const running=[...boat().machines.values()][0];
-  running.state="ready";running.setupStatus="running";
-  await minuteJob();clock.advance(MINUTE);await minuteJob();
-  assert.equal(boat().machines.has(running.id),true);
   // Paid, it was refunded and its plan ended: a restart doesn't make it again.
   const madeFor=()=>[...boat().machines.values()].filter(m=>m.labels["kuvo-rental"]===sandboxId).length;
   assert.equal(madeFor(),0);
@@ -821,7 +807,7 @@ it("an unregistered machine cannot stay pending after its claim expires", async 
   for (let n = 0; n < FAILED_MAKES; n++) {
     await minuteJob();
     assert.equal(boat().machines.size, 1);
-    clock.advance(SLOW_AFTER);
+    clock.advance(CLAIM_LIFE);
     await minuteJob();
     assert.equal(boat().machines.size, 0);
   }

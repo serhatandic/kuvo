@@ -4,8 +4,6 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
@@ -47,7 +45,7 @@ describe("template build", () => {
   after(() => boat.stop());
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), "kuvo-template-test-"));
-    boat.machines.clear(); boat.saved.clear(); boat.calls.length = 0; boat.setupResult = "done"; boat.setupWaitsFor = null;
+    boat.machines.clear(); boat.saved.clear(); boat.calls.length = 0; boat.setupResult = "done";
   });
   const env = (key: string) => ({ HOME: folder, BOAT_API_BASE: boat.base, BOAT_BUILD_KEY: boat.key, KUVO_TEST_TEMPLATE_KEY: key, KUVO_TEST_TEMPLATE_POLL_MS: "10" });
 
@@ -64,8 +62,15 @@ describe("template build", () => {
       assert.equal(create.body.from, undefined);
       const script: string = create.body.setupScript;
       checkRentalAgents(script);
-      assert.ok(script.includes(createHash("sha256").update(PACK).digest("hex")));
-      assert.ok(script.includes(PACK_URL));
+      // The pack: downloaded, then its SHA-256 and size checked before anything opens it.
+      const name = PACK_URL.split("/").at(-1);
+      const at = (text: string) => { const i = script.indexOf(text); assert.notEqual(i, -1, text); return i; };
+      const downloaded = at(`curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$M/${name}" '${PACK_URL}'`);
+      const digest = at(`echo '${createHash("sha256").update(PACK).digest("hex")}  '"$M/${name}" | sha256sum -c -`);
+      const size = at(`[ "$(stat -c %s "$M/${name}")" = "${PACK.length}" ]`);
+      const opened = at(`tar -xzOf "$M/${name}"`);
+      assert.ok(downloaded < digest && digest < opened && downloaded < size && size < opened);
+      assert.match(script, /^set -euo pipefail$/m, "a failed check stops the script");
       assert.ok(script.includes("Environment=KUVO_RENTAL_CGROUP_CONFINED=1"));
       assert.ok(script.includes("install-linux hold"));
       assert.equal(script.includes(boat.key), false, "the build key never goes into the template");
@@ -132,77 +137,28 @@ describe("template build", () => {
       assert.equal(run.err.includes(boat.key), false);
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
-  it("takes a feed only this machine reaches, checks its pack here and hands it to the builder through boat's file API", async () => {
-    // A pack over boat's 5 MiB file limit, from a feed served on loopback that names a tailnet-only address.
-    const pack = Buffer.alloc(9 * 1024 * 1024 + 123);
-    for (let i = 0; i < pack.length; i += 32) createHash("sha256").update(String(i)).digest().copy(pack, i);
-    const url = "https://feed.example.ts.net:8443/box-1.2.3-x86_64-unknown-linux-musl.tar.gz";
-    const { file, key } = feed(folder, undefined, pack, url);
-    const served = createServer((req, res) => {
-      const body = req.url === "/boxes.json" ? readFileSync(file) : req.url === "/box-1.2.3-x86_64-unknown-linux-musl.tar.gz" ? pack : null;
-      res.writeHead(body ? 200 : 404).end(body ?? undefined);
-    });
-    await new Promise<void>((resolve) => served.listen(0, "127.0.0.1", resolve));
+
+  it("takes only a release the builder can download itself, before calling boat", async () => {
     try {
-      const feedUrl = `http://127.0.0.1:${(served.address() as AddressInfo).port}/boxes.json`;
-      boat.setupWaitsFor = "/tmp/kuvo-template-pack.complete";
-      const run = await build(env(key), ["--feed", feedUrl, "--name", "kuvo-test"]);
-      assert.equal(run.code, 0, run.err);
-      assert.equal(boat.saved.get("kuvo-test")?.status, "ready");
-      const create = boat.calls.find((c) => c.method === "POST" && c.path === "/sandboxes")!;
-      const script: string = create.body.setupScript;
-      checkRentalAgents(script);
-      assert.doesNotMatch(script, /\bcurl\b[^\n]*\$M\//, "the builder never downloads the uploaded release pack");
-      assert.equal(script.includes("ts.net"), false);
-      // The parts went in through boat's API, each under its limit, then the mark that they're all there.
-      const puts = boat.calls.filter((c) => c.method === "PUT");
-      assert.deepEqual(puts.map((c) => c.body.path), ["/tmp/kuvo-template-pack.000", "/tmp/kuvo-template-pack.001", "/tmp/kuvo-template-pack.002", "/tmp/kuvo-template-pack.complete"]);
-      const builder = puts[0]!.path.split("/")[2]!;
-      assert.ok(puts.every((c) => c.path === `/sandboxes/${builder}/files`));
-      const order = boat.calls.map((c) => `${c.method} ${c.path.replace(/bx_\d+/, "ID")}`).filter((c) => !c.startsWith("GET"));
-      assert.deepEqual(order, ["POST /sandboxes", "PUT /sandboxes/ID/files", "PUT /sandboxes/ID/files", "PUT /sandboxes/ID/files", "PUT /sandboxes/ID/files", "POST /sandboxes/ID/stop", "POST /saved-snapshots", "DELETE /sandboxes/ID"]);
-      assert.equal(run.out.includes(boat.key) || run.err.includes(boat.key), false);
-      // The builder's part of the script puts the parts it was sent back together, in order.
-      const written = boat.written(builder);
-      const box = join(folder, "builder");
-      execFileSync("mkdir", ["-p", join(box, "media")]);
-      for (const [path, bytes] of written) writeFileSync(join(box, path.replace("/tmp/", "")), bytes);
-      const start = script.indexOf("waited=0");
-      const end = script.indexOf("\n", script.indexOf("sudo rm -f /tmp/kuvo-template-pack.*"));
-      const part = script.slice(start, end).replaceAll("sudo -u kuvo ", "").replaceAll("sudo ", "").replaceAll("/tmp/kuvo-template-pack", join(box, "kuvo-template-pack"));
-      execFileSync("bash", ["-euc", `M=${JSON.stringify(join(box, "media"))}\n${part}`]);
-      const assembled = readFileSync(join(box, "media", "box-1.2.3-x86_64-unknown-linux-musl.tar.gz"));
-      assert.ok(assembled.equals(pack), "the builder gets the pack exactly");
-      // …then checks it again against the signed SHA-256 and size before anything opens it.
-      const sum = script.indexOf(`echo '${createHash("sha256").update(pack).digest("hex")}  '"$M/box-1.2.3-x86_64-unknown-linux-musl.tar.gz" | sha256sum -c -`);
-      assert.ok(sum > end && sum < script.indexOf("tar -xzOf"));
-      assert.match(script, new RegExp(`stat -c %s "\\$M/box-1\\.2\\.3-x86_64-unknown-linux-musl\\.tar\\.gz"\\)" = "${pack.length}"`));
-      // --print-script reads the same feed and calls nothing on boat.
-      boat.calls.length = 0;
-      const printed = await build(env(key), ["--feed", feedUrl, "--print-script"]);
-      assert.equal(printed.code, 0, printed.err);
-      assert.equal(printed.out, script);
+      const { file, key } = feed(folder, undefined, PACK, "http://127.0.0.1:8790/box-1.2.3-x86_64-unknown-linux-musl.tar.gz");
+      assert.match((await build(env(key), ["--feed", file])).err, /pack's address isn't a plain https one/);
+      const quoted = feed(folder, undefined, PACK, "https://feed.example.test/it's/box-1.2.3-x86_64-unknown-linux-musl.tar.gz");
+      assert.match((await build(env(quoted.key), ["--feed", quoted.file])).err, /pack's address isn't a plain https one/);
+      for (const address of ["http://127.0.0.1:8790/boxes.json", "http://feed.example.com/boxes.json"]) {
+        assert.match((await build(env(key), ["--feed", address])).err, /an https address or a file/);
+      }
       assert.equal(boat.calls.length, 0);
-    } finally { served.close(); rmSync(folder, { recursive: true, force: true }); }
+    } finally { rmSync(folder, { recursive: true, force: true }); }
   });
 
-  it("refuses a pack beside the feed that isn't the signed one, before calling boat", async () => {
+  it("--print-script prints the script a build would send and calls nothing on boat", async () => {
     try {
-      const { file, key } = feed(folder, undefined, PACK, "https://feed.example.ts.net:8443/box-1.2.3-x86_64-unknown-linux-musl.tar.gz");
-      writeFileSync(join(folder, "box-1.2.3-x86_64-unknown-linux-musl.tar.gz"), Buffer.from("not a real pacK"));
-      const changed = await build(env(key), ["--feed", file, "--upload"]);
-      assert.equal(changed.code, 1);
-      assert.match(changed.err, /doesn't match the release's SHA-256/);
-      writeFileSync(join(folder, "box-1.2.3-x86_64-unknown-linux-musl.tar.gz"), Buffer.concat([PACK, Buffer.from("!")]));
-      const longer = await build(env(key), ["--feed", file, "--upload"]);
-      assert.match(longer.err, /not the 15 the release names/);
-      rmSync(join(folder, "box-1.2.3-x86_64-unknown-linux-musl.tar.gz"));
-      const missing = await build(env(key), ["--feed", file, "--upload"]);
-      assert.match(missing.err, /no box-1\.2\.3-x86_64-unknown-linux-musl\.tar\.gz beside the feed/);
-      // A feed elsewhere on plain http isn't taken.
-      const plain = await build(env(key), ["--feed", "http://feed.example.com/boxes.json"]);
-      assert.match(plain.err, /a server on this machine/);
+      const { file, key } = feed(folder);
+      const printed = await build(env(key), ["--feed", file, "--print-script"]);
+      assert.equal(printed.code, 0, printed.err);
       assert.equal(boat.calls.length, 0);
+      await build(env(key), ["--feed", file]);
+      assert.equal(printed.out, boat.calls.find((c) => c.path === "/sandboxes")!.body.setupScript);
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
 });

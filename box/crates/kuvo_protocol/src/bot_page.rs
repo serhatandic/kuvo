@@ -353,6 +353,19 @@ mod tests {
     }
 
     #[test]
+    fn a_check_that_waits_is_asked_about_on_the_page_as_the_route_says_it() {
+        let bot = json!({"id":"bot_a","session":"ses_a","name":"Mira","look":{"color":"sky","shape":"round","face":"calm"},"job":"","jobDetails":"",
+            "paused":false,"watching":1,"agents":true,"folder":"/bots/mira","deletes":[]});
+        let allow = json!({"question":"Let this check run every hour?","about":"Watch CI. This bot asks before it runs commands.","check":"gh run list"});
+        let schedule = json!({"wakes":[],"watches":[{"letters":"ci","every":"1h","summary":"Watch CI","check":"gh run list","note":"Say so",
+            "waits":{"words":"Paused until you allow it","allow":allow}}]});
+        let page = page(&bot, &json!({"sessions":[]}), &schedule, &json!({"items":[],"statuses":[]}), 10_000.);
+        assert_eq!((&page["sections"][1]["rows"][0]["meta"], &page["sections"][1]["rows"][0]["allow"]), (&json!("Paused until you allow it"), &allow));
+        let shape = crate::route("GET", "kuvo/bots/:id/page").unwrap().answer(200).unwrap();
+        crate::check::check_shape(shape, Some(&page)).unwrap_or_else(|error| panic!("{error}"));
+    }
+
+    #[test]
     fn a_partial_session_list_distinguishes_offline_from_unanswered() {
         let work = json!({"sessions":[], "activity":{
             "pendingComputers":[{"name":"Kitchen"}],

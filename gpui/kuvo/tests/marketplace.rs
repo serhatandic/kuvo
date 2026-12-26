@@ -263,6 +263,28 @@ fn connecting_an_app_sends_its_token_and_the_app_shows_connected(cx: &mut TestAp
     assert!(shown(cx, "market-status-github"));
 }
 
+/// Its entry in Kuvo's list changed while its page was open: nothing is added, the page says so and
+/// shows what it is now, and Connect then adds that.
+#[gpui::test]
+fn an_integration_that_changed_since_it_was_shown_is_looked_at_again_first(cx: &mut TestAppContext) {
+    let (stand_in, _, cx) = open(cx, Sample::Fresh);
+    cx.dispatch_action(kuvo::area::ShowMarketplace);
+    click(cx, "market-add-github");
+    click(cx, "market-field-token");
+    cx.simulate_input("ghp_marketplace_token");
+    stand_in.marketplace_app_changes("github", "url", json!("https://elsewhere.example/mcp"));
+    click(cx, "market-page-connect");
+    assert!(shown(cx, "market-page-problem") && shown(cx, "market-page-connect"));
+    assert!(stand_in.seen_at("POST", "kuvo/marketplace/apps/github/connect").is_empty(), "the token stays here");
+    click(cx, "market-field-token");
+    cx.simulate_input("ghp_marketplace_token");
+    click(cx, "market-page-connect");
+    let sent = bodies(&stand_in, "POST", "kuvo/marketplace/apps/github/add");
+    assert_eq!(sent.len(), 2);
+    assert!(sent[0]["digest"].is_string() && sent[0]["digest"] != sent[1]["digest"], "{sent:?}");
+    assert!(shown(cx, "market-page-just-added") && !shown(cx, "market-page-problem"));
+}
+
 #[gpui::test]
 fn removing_an_app_from_every_computer_asks_first_in_the_boxs_words(cx: &mut TestAppContext) {
     let (stand_in, _, cx) = open(cx, Sample::InUse);
@@ -1526,6 +1548,17 @@ fn a_main_that_doesnt_answer_is_said_with_try_again_where_it_is_said(cx: &mut Te
     stand_in.marketplace_list_state(Some("confirmed"));
     click(cx, "market-line-retry");
     assert!(!shown(cx, "market-line-late"));
+}
+
+/// Kuvo's own list couldn't be checked: said there too, over the last good one, which stays offered.
+#[gpui::test]
+fn a_list_from_kuvo_that_couldnt_be_checked_is_said_over_the_last_good_one(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = open_listed(cx, Some("catalog"));
+    assert_eq!(late(&workspace, cx).as_deref(), Some("The catalog couldn’t be refreshed. Showing the last available copy."));
+    assert!(shown(cx, "market-status-notion") && !shown(cx, "market-line-retry"));
+    browse(cx);
+    assert!(shown(cx, "market-add-atlassian"));
+    drop(stand_in);
 }
 
 /// A computer whose Kuvo doesn't say the page yet has the same page, from what it does say; its

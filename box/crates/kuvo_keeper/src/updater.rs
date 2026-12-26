@@ -442,11 +442,20 @@ impl PreparationError {
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Channel {
     url: String,
+    /// The confirmed version only counts against a list on its own channel.
+    installed: Option<String>,
+    name: &'static str,
 }
 
 fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
+    // During a trial the previous working release still owns the channel.
+    let (version, working) = fleet::installed(home).ok()?;
+    let betas = kuvo_updates::gets_betas(kuvo_updates::betas(home.root()), version.as_deref().unwrap_or_default());
+    let name = if betas { "beta" } else { "stable" };
+    let installed = version.filter(|v| kuvo_updates::gets_betas(None, v) == betas);
     // A scratch home reads a test's feed, or picks its channel's feed under a test's stand-in
     // for the releases (KUVO_TEST_RELEASES) as it would on GitHub.
     let releases = if crate::prepare_command::is_scratch(home).ok()? {
@@ -454,6 +463,8 @@ fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
             Ok(releases) => releases,
             Err(_) => {
                 return Some(Channel {
+                    name,
+                    installed,
                     url: std::env::var("KUVO_TEST_RELEASE_FEED").ok()?,
                 });
             }
@@ -461,18 +472,15 @@ fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
     } else {
         RELEASES.to_owned()
     };
-    // During a trial the previous working release still owns the channel.
-    let (version, working) = fleet::installed(home).ok()?;
     let past = crate::stone::past(home, keys);
     let private = working
         .and_then(|release| fleet::installed_envelope(home, &release))
         .and_then(|envelope| Candidate::verify(envelope, keys).ok())
         .and_then(|candidate| candidate.private_feed(past));
     Some(Channel {
-        url: private.unwrap_or_else(|| {
-            let betas = kuvo_updates::gets_betas(kuvo_updates::betas(home.root()), version.as_deref().unwrap_or_default());
-            public_feed(&releases, betas, past)
-        }),
+        name,
+        installed,
+        url: private.unwrap_or_else(|| public_feed(&releases, betas, past)),
     })
 }
 
@@ -541,11 +549,22 @@ impl Updater {
     /// The channel's newest release, as its feed has it.
     async fn newest(&self, channel: &Channel) -> io::Result<Option<fleet::FeedRelease>> {
         let home = &self.home;
-        let installed = fleet::installed(home)?.0;
-        let offered = read_feed(home, &self.keys)
-            .filter(|offered| offered.newer_than(installed.as_deref()))
-            .map(|offered| offered.version().to_owned());
-        self.fetcher.check_newest(&channel.url, &self.keys, offered.or(installed).as_deref()).await
+        let seen = update_status::seen(home, channel.name);
+        // Older keepers only have the signed offer, which records its exact feed URL.
+        let offered = read_feed(home, &self.keys);
+        let known = [channel.installed.as_deref(), seen.as_deref(), offered.as_ref().map(Candidate::version)]
+            .into_iter().flatten().max_by_key(|version| crate::prepare_command::version_order(version));
+        let answer = self.fetcher.check_newest(&channel.url, &self.keys, known).await?;
+        if let Some(release) = &answer
+            && release.newer_than(seen.as_deref())
+            && let Err(error) = update_status::remember(home, channel.name, release.version())
+        {
+            eprintln!("Recording the signed release: {error}");
+        }
+        if answer.is_none() && known.is_some() {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "The update list wasn’t found (404)."));
+        }
+        Ok(answer)
     }
 
     /// The feed was read and verified by this very process: it's a working updater.
@@ -843,25 +862,25 @@ impl Updater {
             self.checks.notify_one();
             files::remove_file_synced(&home.run().join(CHECK_NOW))?;
         }
+        // A failed status write must not delay the next scheduled check.
+        let note = |latest: Option<&str>, at: i64, outcome| {
+            let marker = at.to_string();
+            let round = (!manual).then_some(marker.as_str());
+            if let Err(error) = update_status::note_check(home, latest, at, round, outcome) {
+                eprintln!("Recording the update check: {error}");
+            }
+        };
         let Some(_) = fleet::installed(home)?.0 else {
-            let now = kuvo_store::now_ms();
-            let marker = now.to_string();
-            update_status::note_check(
-                home,
-                None,
-                now,
-                (!manual).then_some(marker.as_str()),
-                Some(Outcome::Blocked {
-                    message: "This computer’s box version is unknown.".into(),
-                }),
-            )?;
+            note(None, kuvo_store::now_ms(), Some(Outcome::Blocked {
+                message: "This computer’s box version is unknown.".into(),
+            }));
             return Ok(());
         };
         let Some(checked_channel) = channel(home, &self.keys) else {
             return Ok(());
         };
         let result = self.newest(&checked_channel).await;
-        if channel(home, &self.keys).is_none_or(|channel| channel.url != checked_channel.url) {
+        if channel(home, &self.keys).is_none_or(|channel| channel != checked_channel) {
             return Ok(());
         }
         let now = clock_now(home);
@@ -878,8 +897,6 @@ impl Updater {
         ) {
             eprintln!("Recording feed reachability: {error}");
         }
-        let marker = now.to_string();
-        let round = (!manual).then_some(marker.as_str());
         let Some(installed) = fleet::installed(home)?.0 else {
             return Ok(());
         };
@@ -897,13 +914,8 @@ impl Updater {
                     let mut stop = false;
                     if let Err(behind) = candidate.admitted(home, &self.keys) {
                         let blocked = |message: String| {
-                            update_status::note_check(
-                                home,
-                                Some(&version),
-                                now,
-                                round,
-                                Some(Outcome::Blocked { message }),
-                            )
+                            note(Some(&version), now, Some(Outcome::Blocked { message }));
+                            Ok(())
                         };
                         let releases = releases(home);
                         candidate = match crate::stone::next_stop(home, releases.as_deref(), &candidate, &self.keys, &self.fetcher).await {
@@ -915,7 +927,7 @@ impl Updater {
                             Err(error) => return Err(error),
                         };
                         // (The stop's own record was read meanwhile.)
-                        if channel(home, &self.keys).is_none_or(|channel| channel.url != checked_channel.url)
+                        if channel(home, &self.keys).is_none_or(|channel| channel != checked_channel)
                             || candidate.admitted(home, &self.keys).is_err()
                         {
                             return Ok(());
@@ -976,28 +988,12 @@ impl Updater {
                             version: version.clone(),
                             message: None,
                         });
-                    update_status::note_check(home, Some(&version), now, round, outcome)?;
+                    note(Some(&version), now, outcome);
                 } else {
-                    update_status::note_check(
-                        home,
-                        Some(&version),
-                        now,
-                        round,
-                        Some(Outcome::Current {
-                            version: installed.to_owned(),
-                        }),
-                    )?;
+                    note(Some(&version), now, Some(Outcome::Current { version: installed.to_owned() }));
                 }
             }
-            Ok(None) => update_status::note_check(
-                home,
-                None,
-                now,
-                round,
-                Some(Outcome::Current {
-                    version: installed.to_owned(),
-                }),
-            )?,
+            Ok(None) => note(None, now, Some(Outcome::Current { version: installed.to_owned() })),
             Err(error) => return Err(error),
         }
         Ok(())
@@ -1218,14 +1214,14 @@ impl Updater {
         let mut peer_after = next;
         let jitter = u64::from(uuid::Uuid::new_v4().as_bytes()[0]) % 31;
         let mut backoff = CHECK;
-        let mut last_channel = channel(home, &self.keys).map(|channel| channel.url);
+        let mut last_channel = channel(home, &self.keys);
         let confirmed = || fleet::installed(home).ok().and_then(|(version, _)| version);
         let mut last_confirmed = confirmed();
         loop {
             if self.finished() {
                 return;
             }
-            let current_channel = channel(home, &self.keys).map(|channel| channel.url);
+            let current_channel = channel(home, &self.keys);
             // (A release that's confirmed can be a stop on the way to a newer one: looked for at once.)
             let current_confirmed = confirmed();
             if last_channel != current_channel || last_confirmed != current_confirmed {

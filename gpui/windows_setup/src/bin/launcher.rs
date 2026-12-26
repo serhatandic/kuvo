@@ -6,6 +6,7 @@
 
 #[cfg(windows)]
 fn main() {
+    kuvo_windows_setup::system::use_system_libraries();
     use std::{env, process::Command, time::Duration};
 
     use kuvo_installed_app::{App, console, links};

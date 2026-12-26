@@ -15,6 +15,12 @@ use tokio::sync::{OwnedRwLockWriteGuard, RwLock, broadcast, watch};
 use super::{CarriedWaiting, Delivery, Inbox, Prompt, Queue, Waiting, file_names, is_news, limit, owner, passed_on_by, views};
 use crate::disk;
 
+/// A limit a queue is held at: when it resets, where that's known, and when it stopped the turn.
+pub(crate) struct ActiveLimit {
+    pub resets_at: Option<u64>,
+    pub stopped_at: Option<u64>,
+}
+
 #[derive(Clone)]
 pub(crate) struct QueueStore {
     messages: Arc<Messages>,
@@ -112,11 +118,14 @@ impl QueueStore {
         self.put(session, Queue::release).await.map(drop)
     }
 
-    pub(crate) async fn active_limits(&self) -> io::Result<BTreeMap<String, Option<u64>>> {
+    pub(crate) async fn active_limits(&self) -> io::Result<BTreeMap<String, ActiveLimit>> {
         let now = disk::now();
         Ok(self.index().await?.into_iter().filter_map(|(id, queue)| {
             let paused = queue.is_paused();
-            queue.limit_stop.filter(|stop| paused && !stop.due(now)).map(|stop| (id, if stop.cap.is_some() { None } else { stop.resets_at }))
+            queue.limit_stop.filter(|stop| paused && !stop.due(now)).map(|stop| {
+                let resets_at = if stop.cap.is_some() { None } else { stop.resets_at };
+                (id, ActiveLimit { resets_at, stopped_at: stop.stopped_at })
+            })
         }).collect())
     }
 

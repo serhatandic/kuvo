@@ -205,12 +205,41 @@ pub fn wholes(db: &Connection, of: Of) -> Result<Vec<(String, String)>, Error> {
 
 pub fn set_whole(db: &Connection, of: Of, session: &str, json: Option<&str>) -> Result<(), Error> {
     let column = of.column();
+    // Most handoffs change only a message. Inserting a pair of NULLs and
+    // deleting it again dirties a page even when there was no row to clear.
+    let Some(json) = json else {
+        let other = match of { Of::Queue => Of::Line, Of::Line => Of::Queue }.column();
+        db.prepare_cached(&format!("DELETE FROM line WHERE session = ?1 AND {other} IS NULL"))?
+            .execute([session])?;
+        db.prepare_cached(&format!("UPDATE line SET {column} = NULL WHERE session = ?1 AND {column} IS NOT NULL"))?
+            .execute([session])?;
+        return Ok(());
+    };
     db.prepare_cached(&format!(
         "INSERT INTO line (session, {column}) VALUES (?1, ?2)
          ON CONFLICT (session) DO UPDATE SET {column} = excluded.{column} WHERE {column} IS NOT excluded.{column}",
     ))?.execute(params![session, json])?;
-    db.prepare_cached("DELETE FROM line WHERE session = ?1 AND queue IS NULL AND line IS NULL")?.execute([session])?;
     Ok(())
+}
+
+#[test]
+fn an_empty_line_does_not_dirty_a_page_on_each_handoff() {
+    let home = tempfile::tempdir().unwrap();
+    let db = crate::sqlite::open_wal(&home.path().join(super::FILE), super::BUSY, super::FAMILY, super::STEPS).unwrap();
+    let set = |which, json| set_whole(&db, which, "session", json).unwrap();
+    let changes = db.total_changes();
+    set(Of::Line, None);
+    set(Of::Queue, None);
+    assert_eq!(db.total_changes(), changes);
+    set(Of::Queue, Some("paused"));
+    set(Of::Line, Some("waiting"));
+    set(Of::Line, None);
+    assert_eq!(whole(&db, Of::Queue, "session").unwrap().as_deref(), Some("paused"));
+    set(Of::Line, None);
+    set(Of::Queue, Some("paused"));
+    set(Of::Queue, None);
+    assert_eq!(db.total_changes(), changes + 4);
+    assert_eq!(db.query_row("SELECT count(*) FROM line", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
 }
 
 /// The conversation goes, and all that's known of its messages with it.

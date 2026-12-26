@@ -23,6 +23,8 @@ pub struct Activity {
     pub steps: Option<usize>,
     /// The line as its parts (none from a computer that says only its title).
     pub line: Option<Line>,
+    /// A bot is at it by itself: you wait for nothing it says.
+    pub unasked: bool,
     /// Higher in what's newer.
     pub(super) order: u64,
 }
@@ -81,10 +83,12 @@ impl<'de> Deserialize<'de> for Activity {
             #[serde(default)]
             line: Option<Line>,
             #[serde(default)]
+            unasked: bool,
+            #[serde(default)]
             order: u64,
         }
-        let Said { title, mark, phase, elapsed, steps, line, order } = Said::deserialize(from)?;
-        Ok(Activity { title, mark, phase, since: ago(elapsed), steps, line, order })
+        let Said { title, mark, phase, elapsed, steps, line, unasked, order } = Said::deserialize(from)?;
+        Ok(Activity { title, mark, phase, since: ago(elapsed), steps, line, unasked, order })
     }
 }
 

@@ -28,9 +28,10 @@ pub(crate) fn instructions_note(before: Option<&str>, now: &str) -> Option<Strin
     };
     let was = paragraphs(before);
     let is = paragraphs(now);
-    let added = is
-        .iter()
-        .filter(|part| !was.contains(part))
+    let added = together(&is)
+        .into_iter()
+        .filter(|parts| parts.iter().any(|part| !was.contains(part)))
+        .flatten()
         .copied()
         .collect::<Vec<_>>();
     let dropped = dropped(&was, &is);
@@ -195,6 +196,21 @@ fn paragraphs(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// `parts` as they're said: a line that introduces what follows (it ends in a colon) goes with it,
+/// and with all of it when that's a block in tags. Alone, it would read as introducing nothing.
+fn together<'a, 'b>(mut parts: &'b [&'a str]) -> Vec<&'b [&'a str]> {
+    let mut said = Vec::new();
+    while !parts.is_empty() {
+        let next = parts.iter().position(|part| !part.ends_with(':')).unwrap_or(parts.len() - 1);
+        let tag = parts[next].strip_prefix('<').and_then(|rest| rest.split_once('>')).map(|(tag, _)| format!("</{tag}>"));
+        let end = tag.and_then(|tag| parts[next..].iter().position(|part| part.ends_with(&tag))).unwrap_or(0);
+        let (one, rest) = parts.split_at(next + end + 1);
+        said.push(one);
+        parts = rest;
+    }
+    said
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,6 +233,22 @@ mod tests {
                 .contains(&format!("{CHANGED}\n\na"))
         );
         assert_eq!(instructions_note(None, " "), None);
+    }
+
+    #[test]
+    fn a_line_that_introduces_a_block_is_said_with_it_or_not_at_all() {
+        let lead = |home: &str| format!("Your memory, {home}/MEMORY.md, as it was when this conversation started:");
+        let block = |line: &str| format!("<memory>\n# Notes\n\nSam likes:\n\n- {line}\n\n- It short.\n</memory>");
+        let all = |home: &str, line: &str, last: &str| format!("You're a bot.\n\n{}\n\n{}\n\n{last}", lead(home), block(line));
+        let old = all("/old", "Tea.", "Never push.");
+        // It moved, and nothing in it changed; or a line in it did.
+        for (home, line) in [("/new", "Tea."), ("/old", "Coffee.")] {
+            let note = instructions_note(Some(&old), &all(home, line, "Never push.")).unwrap();
+            let said = format!("({PART})\n\n{}\n\n{}\n\n{DROPPED}", lead(home), block(line));
+            assert!(note.contains(&said), "{note}");
+        }
+        let note = instructions_note(Some(&old), &all("/old", "Tea.", "Ask first.")).unwrap();
+        assert!(note.contains(&format!("({PART})\n\nAsk first.\n\n{DROPPED}")) && !note.contains("memory"), "{note}");
     }
 
     #[test]

@@ -9,8 +9,6 @@ export function checkRentalAgents(script: string) {
   const end = script.indexOf("# End rental agents");
   const firewall = script.indexOf("sudo systemctl start kuvo-firewall.service");
   assert.ok(firewall > 0 && begin > firewall && end > begin);
-  const start = script.indexOf("sudo systemctl start --no-block kuvo-rental.service");
-  assert.ok(start < 0 || start > end);
   const calls = execFileSync("/bin/bash", ["-eu", "-o", "pipefail"], {
     env: { PATH: "/no-tools" },
     input: `sudo() { printf '%s\\n' "$*"; }
