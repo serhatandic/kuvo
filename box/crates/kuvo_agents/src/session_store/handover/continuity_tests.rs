@@ -73,6 +73,77 @@ async fn continuity_on_first_use_after_restart() {
 }
 
 #[tokio::test]
+async fn missed_requests_survive_a_summary_restart_and_switch_in_order() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    store.write_messages(ID, changes()).await.unwrap();
+    let paste = format!("Beginning {} End", "ğ".repeat(17_000));
+    let note = kuvo_store::message_files::ATTACHED_HEADINGS[0];
+    let files = format!("See the picture\n\n<attached-files>\n{note}\n/photos/one.png\n</attached-files>\n\n<from-phone>On the way</from-phone>");
+    let result = TurnResult { outcome: Outcome::Interrupted, took_prompt: false, missed: vec![] };
+    for (id, text) in [("now", &paste), ("again", &files)] {
+        let idle = format!("{id}_idle");
+        store.write_messages(ID, vec![
+            json!({"type":"user","id":id,"text":text,"files":[{"name":"one.png"}]}),
+            json!({"type":"idle","id":idle,"outcome":"interrupted"}),
+        ]).await.unwrap();
+        store.note_seen(ID, "codex-cli", id, &idle, &result, None, PromptDelivery::Unsent).await.unwrap();
+    }
+    drop(store);
+    let store = SessionStore::new(home.path().to_owned());
+    let next = store.handover(ID, "cursor", "next", true, None).await.unwrap().history.unwrap();
+    assert_eq!(next.matches(&paste).count(), 1);
+    assert_eq!(next.matches("Beginning").count(), 1);
+    assert!(next.find(&paste).unwrap() < next.find("See the picture").unwrap());
+    assert!(next.contains("Open these attached files with your tools"));
+    assert!(next.contains("/photos/one.png"));
+    assert!(!next.contains("in this message already"));
+    assert!(next.contains("<from-phone>On the way</from-phone>"));
+}
+
+#[tokio::test]
+async fn a_missed_note_from_kuvo_isnt_a_request_from_the_person() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    store.write_messages(ID, vec![
+        json!({"type":"user","id":"report","text":"The build ended.","metadata":{"kuvo":{"person":false}}}),
+    ]).await.unwrap();
+    let result = TurnResult { outcome: Outcome::Interrupted, took_prompt: false, missed: vec![] };
+    store.note_seen(ID, "codex-cli", "report", "idle", &result, None, PromptDelivery::Unsent).await.unwrap();
+    let next = store.handover(ID, "cursor", "next", true, None).await.unwrap().history.unwrap();
+    assert_eq!(next.matches("The build ended.").count(), 1);
+    assert!(!next.contains("[You]\nThe build ended."));
+}
+
+#[tokio::test]
+async fn undoing_the_turn_that_carried_a_missed_request_restores_it() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    let missed = TurnResult { outcome: Outcome::Interrupted, took_prompt: false, missed: vec![] };
+    store.write_messages(ID, vec![
+        json!({"type":"user","id":"a","text":"First"}),
+        json!({"type":"user","id":"b","text":"Second"}),
+    ]).await.unwrap();
+    store.note_seen(ID, "codex-cli", "a", "idle", &missed, None, PromptDelivery::Unsent).await.unwrap();
+    let next = store.handover(ID, "cursor", "b", true, None).await.unwrap();
+    assert!(next.history.unwrap().contains("First"));
+    let heard = TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] };
+    store.note_seen(ID, "cursor", "b", "b", &heard, None, PromptDelivery::Sent).await.unwrap();
+
+    let folder = home.path().join(ID);
+    let header = read_header(&folder, ID).unwrap().unwrap();
+    let mut agent = read_agent(&folder).unwrap();
+    assert!(!agent.contains_key("missedPrompts"));
+    let cut = super::super::CutRows {
+        removed: vec![json!({"id":"b","type":"user"})],
+        kept_last: Some("a".into()),
+        legacy_provider: None,
+    };
+    super::super::cut_threads(&folder, &header, &mut agent, &cut, None).unwrap();
+    assert_eq!(agent.get("missedPrompts"), Some(&json!(["a"])));
+}
+
+#[tokio::test]
 async fn continuity_short_then_costly_return_and_retry() {
     let home = tempfile::tempdir().unwrap();
     let store = conversation(home.path()).await;
@@ -624,4 +695,41 @@ async fn an_agent_that_starts_fresh_is_given_a_very_long_conversation_as_after_a
         assert!(told.contains(kept), "{kept} isn't in it");
     }
     assert!(told.contains("Details are omitted"), "it says it isn't all of it");
+}
+
+#[tokio::test]
+async fn a_second_start_waiting_for_confirmation_holds_the_first_request_with_it() {
+    use crate::inbox::{Delivery, Input, Start, StartState};
+    for confirmed in [false, true] {
+        let home = tempfile::tempdir().unwrap();
+        let store = conversation(home.path()).await;
+        store.write_messages(ID, vec![
+            json!({"type":"user","id":"a","text":"First"}),
+            json!({"type":"user","id":"b","text":"Second"}),
+        ]).await.unwrap();
+        let missed = TurnResult { outcome: Outcome::Interrupted, took_prompt: false, missed: vec![] };
+        store.note_seen(ID, "cursor", "a", "a", &missed, None, PromptDelivery::Unsent).await.unwrap();
+        let next = store.handover(ID, "cursor", "b", false, None).await.unwrap();
+        assert!(next.history.unwrap().contains("First"));
+        store.edit_line(ID, |line| {
+            let mut input = Input::new("b".into(), "Second".into(), Vec::new(), Delivery::Steer);
+            input.start_state = Some(StartState::Handing);
+            input.starts = Some(Start { agent: "cursor".into(), handed: vec!["b".into()], heard: false });
+            line.inputs.push(input);
+            ((), true)
+        }).await.unwrap();
+        store.write_messages(ID, vec![json!({"type":"user","id":"c","text":"Third"})]).await.unwrap();
+        let third = store.handover(ID, "cursor", "c", false, None).await.unwrap().history.unwrap_or_default();
+        assert!(!third.contains("Second"));
+        assert!(!third.contains("First"));
+        let heard = TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] };
+        store.note_seen(ID, "cursor", "c", "c", &heard, None, PromptDelivery::Sent).await.unwrap();
+        if confirmed {
+            store.confirm_start(ID, "cursor", "b").await.unwrap();
+        }
+        store.edit_line(ID, |line| ((), line.take("b").is_some())).await.unwrap();
+        let after = store.handover(ID, "cursor", "d", false, None).await.unwrap().history.unwrap_or_default();
+        assert_eq!(after.contains("First"), !confirmed);
+        assert!(!after.contains("Third"));
+    }
 }

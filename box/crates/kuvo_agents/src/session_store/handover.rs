@@ -7,7 +7,7 @@ use super::{SessionStore, TRANSCRIPT, read_agent, read_header, slots};
 use crate::{
     accounts::Provider,
     roster::Roster,
-    session::{Outcome, TurnResult},
+    session::{Outcome, PromptDelivery, TurnResult},
 };
 use kuvo_store::{files, sqlite};
 use serde_json::{Value, json};
@@ -126,6 +126,16 @@ fn items(rows: &[Value], partway: bool, names: &Names) -> Vec<Item> {
                     })
                     .collect::<Vec<_>>();
                 if !names.is_empty() {
+                    // Only paths come along. A note from the phone or Kuvo
+                    // can follow the generated attachment block.
+                    use kuvo_store::message_files::ATTACHED_HEADINGS;
+                    let open = "<attached-files>\n";
+                    if let Some(start) = words.rfind(open).map(|at| at + open.len())
+                        && words[start..].starts_with(ATTACHED_HEADINGS[0])
+                        && words[start..].contains("\n</attached-files>")
+                    {
+                        words.replace_range(start..start + ATTACHED_HEADINGS[0].len(), ATTACHED_HEADINGS[1]);
+                    }
                     words.push_str(&format!("\n(Attached: {})", names.join(", ")));
                 }
                 out.push(Item(if partway { Role::Added } else { Role::User }, words));
@@ -398,6 +408,41 @@ fn saw_prompt(folder: &Path, seen: &str, prompt: &str) -> io::Result<bool> {
         .is_some_and(|(prompt, seen)| prompt <= seen))
 }
 
+// The next agent can be a different one. Keep only the IDs, until a prompt carries
+// these requests through. A steer can be reported missed before its row arrives.
+pub(super) fn remember(agent: &mut serde_json::Map<String, Value>, id: &str) {
+    let ids = agent.entry("missedPrompts").or_insert_with(|| json!([]));
+    if let Some(ids) = ids.as_array_mut() && !ids.iter().any(|kept| kept == id) {
+        ids.push(json!(id));
+    }
+}
+
+// Retire only the requests this particular prompt included. A missed steer
+// may be recorded later, or a different message may still be in the line.
+fn received(agent: &mut serde_json::Map<String, Value>, provider: &str, turn: &str) -> bool {
+    let Some(mut pending) = agent.remove("missedPrompts") else { return false };
+    let ids = pending.as_array_mut().expect("validated list of message IDs");
+    let before = ids.len();
+    let carried = agent.get("threads").and_then(|threads| threads.get(provider))
+        .and_then(|slot| slot["beforePrompts"][turn]["carried"].as_array());
+    ids.retain(|id| id != turn && !carried.is_some_and(|carried| carried.contains(id)));
+    let changed = ids.len() != before;
+    if !ids.is_empty() {
+        agent.insert("missedPrompts".into(), pending);
+    }
+    changed
+}
+
+// A Stop between attempts must not turn an earlier acceptance into a new request.
+fn already_received(folder: &Path, agent: &serde_json::Map<String, Value>, turn: &str) -> io::Result<bool> {
+    for slot in agent["threads"].as_object().into_iter().flat_map(|slots| slots.values()) {
+        if let Some(seen) = slot["seen"].as_str() && saw_prompt(folder, seen, turn)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl SessionStore {
     pub(crate) async fn handover(
         &self,
@@ -412,17 +457,33 @@ impl SessionStore {
         let prompt = prompt.to_owned();
         let session = id.to_owned();
         // (One whose start was cut short left its row, and still goes by itself.)
-        let waiting = self.line(id).await?.unwrap_or_default().into_iter()
-            .filter(|input| (input.starts.is_some() || input.start_state.is_some()) && input.id != prompt)
-            .map(|input| input.id)
-            .collect::<Vec<_>>();
-        let Some((rows, at, has_prompt, prefix)) = self
+        let mut waiting = Vec::new();
+        let mut checking = Vec::new();
+        for input in self.line(id).await?.unwrap_or_default() {
+            if input.id == prompt || input.starts.is_none() && input.start_state.is_none() {
+                continue;
+            }
+            if let Some(start) = input.starts.filter(|start| !start.handed.is_empty()) {
+                checking.push((Provider::slot(&start.agent), input.id.clone()));
+            }
+            waiting.push(input.id);
+        }
+        let Some((rows, at, has_prompt, prefix, requests, carries)) = self
             .mutate_existing_with(id, move |folder| {
                 let header = read_header(folder, &session)?.ok_or(io::ErrorKind::NotFound)?;
                 let mut agent = read_agent(folder)?;
                 let had_slots = agent.get("threads").is_some_and(Value::is_object);
+                let missed = agent.get("missedPrompts").and_then(Value::as_array).cloned().unwrap_or_default();
                 let mut changed = !had_slots;
                 let threads = slots(folder, &header, &mut agent)?;
+                // An earlier prompt waiting on a native receipt may already
+                // have delivered its whole handover. Keep them together.
+                for (name, id) in checking {
+                    if let Some(slot) = threads.get(&name) {
+                        waiting.extend(list(&slot["beforePrompts"][&id]["carried"])
+                            .filter_map(Value::as_str).map(str::to_owned));
+                    }
+                }
                 let slot = threads
                     .entry(provider)
                     .or_insert_with(|| json!({"state":{}}));
@@ -459,11 +520,13 @@ impl SessionStore {
                     }
                 }
                 let prefix = if steers.is_empty() {
-                    summary::prefix(folder, seen.as_deref(), &prompt)
+                    // Never let a cached summary swallow a request no agent received.
+                    summary::prefix(folder, seen.as_deref(), &prompt, &missed)
                 } else {
                     None
                 };
                 let start = prefix.as_ref().map(|(id, _)| id.as_str()).or(seen.as_deref());
+                let mut requests = Vec::new();
                 let mut waits = false;
                 let rows = after(folder, start)?
                     .into_iter()
@@ -472,8 +535,44 @@ impl SessionStore {
                         waits = row["id"].as_str().is_some_and(|id| waiting.iter().any(|waiting| waiting == id));
                         !its_end && !waits && !steers.contains(&row["id"])
                     })
+                    .filter_map(|row| {
+                        if row["type"] == "user" && row["id"] != prompt && missed.contains(&row["id"]) {
+                            requests.push(row);
+                            None
+                        } else {
+                            Some(row)
+                        }
+                    })
                     .collect::<Vec<_>>();
+                // The cursor can have moved past an unresolved start while
+                // its receipt was pending. If it never arrived, its requests
+                // are still owed, even though intervening replies were seen.
+                let mut earlier = Vec::new();
+                for id in missed.iter().filter_map(Value::as_str) {
+                    if id != prompt && !waiting.iter().any(|waiting| waiting == id)
+                        && !requests.iter().any(|row| row["id"] == id)
+                        && let Some(row) = super::read_row(folder, id)?
+                        && row["type"] == "user"
+                    {
+                        earlier.push(row);
+                    }
+                }
+                if !earlier.is_empty() {
+                    earlier.append(&mut requests);
+                    requests = earlier;
+                }
                 let at = rows.iter().position(|row| row["id"] == prompt);
+                let carries = !requests.is_empty() || missed.iter().any(|id| id == &prompt);
+                if !requests.is_empty()
+                    && let Some(checkpoint) = slot.get_mut("beforePrompts")
+                        .and_then(|saved| saved.get_mut(&prompt))
+                {
+                    let ids = Value::Array(requests.iter().map(|row| row["id"].clone()).collect());
+                    if checkpoint["carried"] != ids {
+                        checkpoint["carried"] = ids;
+                        changed = true;
+                    }
+                }
                 if changed {
                     files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 }
@@ -485,7 +584,7 @@ impl SessionStore {
                 } else {
                     false
                 };
-                Ok((rows, at, has_prompt, prefix))
+                Ok((rows, at, has_prompt, prefix, requests, carries))
             })
             .await?
         else {
@@ -497,13 +596,23 @@ impl SessionStore {
             at.map_or((&rows[..], &[][..]), |at| (&rows[..at], &rows[at + 1..]))
         };
         let names = names(&rows, roster).await;
+        let mut parts = Vec::new();
+        parts.extend(prefix.map(|(_, summary)| summary));
+        parts.extend(handover(before, rest, &names, &current_agent, fresh));
+        if !requests.is_empty() {
+            parts.push("Earlier messages that didn't reach an agent, in order. Messages marked [You] are the user's requests:".into());
+            for (row, item) in requests.iter().zip(items(&requests, false, &names)) {
+                parts.push(if kuvo_store::message_origin::persons_word(row) {
+                    item.render()
+                } else {
+                    format!("[From Kuvo]\n{}", item.1)
+                });
+            }
+        }
         Ok(crate::session::Handover {
-            history: match (prefix, handover(before, rest, &names, &current_agent, fresh)) {
-                (Some((_, summary)), Some(recent)) => Some(format!("{summary}\n\n{recent}")),
-                (Some((_, summary)), None) => Some(summary),
-                (None, recent) => recent,
-            },
+            history: (!parts.is_empty()).then(|| parts.join("\n\n")),
             has_prompt,
+            carries,
             ..Default::default()
         })
     }
@@ -530,6 +639,26 @@ impl SessionStore {
             .unwrap_or(false))
     }
 
+    /// A first reply or a native receipt after restart proves this prompt
+    /// arrived. Record its carried messages before retiring the start, even
+    /// if the resident won't be here to write the end of the turn.
+    pub(crate) async fn confirm_start(&self, id: &str, provider: &str, turn: &str) -> io::Result<()> {
+        let provider = Provider::slot(provider);
+        let turn = turn.to_owned();
+        self.mutate_existing_with(id, move |folder| {
+            let mut agent = read_agent(folder)?;
+            if received(&mut agent, &provider, &turn) {
+                if let Some(slot) = agent.get_mut("threads").and_then(|threads| threads.get_mut(&provider))
+                    && !slot["seen"].as_str().map(|seen| saw_prompt(folder, seen, &turn)).transpose()?.unwrap_or(false)
+                {
+                    slot["seen"] = json!(turn);
+                }
+                files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+            }
+            Ok(())
+        }).await.map(drop)
+    }
+
     pub(crate) async fn note_seen(
         &self,
         id: &str,
@@ -538,7 +667,7 @@ impl SessionStore {
         final_row: &str,
         result: &TurnResult,
         replay_from: Option<&str>,
-        began_itself: bool,
+        delivery: PromptDelivery,
     ) -> io::Result<()> {
         let provider = Provider::slot(provider);
         let session = id.to_owned();
@@ -555,13 +684,12 @@ impl SessionStore {
             let Some(slot) = slot.as_object_mut() else {
                 return Ok(());
             };
+            let began_itself = delivery == PromptDelivery::AgentStarted;
             let needs_evidence = !result.took_prompt && match result.outcome {
                 Outcome::Failed(_) | Outcome::AgentExited(_) => true,
-                // Each adapter asks for handover before sending. Stop before that point
-                // leaves this message for the next turn. After it, even a silent agent
-                // may already have the message (including in OpenCode's own inbox).
-                Outcome::Interrupted => !began_itself
-                    && slot.get("beforePrompts").and_then(|saved| saved.get(&turn)).is_none(),
+                // The undo checkpoint may predate this attempt. Only its own send
+                // counts, even when the agent is silent (e.g. OpenCode's inbox).
+                Outcome::Interrupted => delivery == PromptDelivery::Unsent,
                 Outcome::Succeeded => false,
             };
             // A turn the agent began by itself was handed nothing as it began: what came before
@@ -599,7 +727,16 @@ impl SessionStore {
                         })
                 });
                 if needs_evidence && !worked {
-                    if had_missed || !unheard.is_empty() {
+                    let missed = !began_itself
+                        && (replay_from.is_none() || !already_received(folder, &agent, &turn)?)
+                        && super::read_row(folder, &turn)?.is_some_and(|row| row["type"] == "user");
+                    if missed {
+                        remember(&mut agent, &turn);
+                    }
+                    for id in &result.missed {
+                        remember(&mut agent, id);
+                    }
+                    if missed || had_missed || !result.missed.is_empty() {
                         files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                     }
                     return Ok(());
@@ -626,7 +763,13 @@ impl SessionStore {
                 slot.insert("seen".into(), json!(seen));
                 slot.remove("seenSteers");
             }
-            if seen.is_some() || had_missed || slot.contains_key("missedSteers") {
+            if seen.is_some() || had_missed || !result.missed.is_empty() {
+                if seen.is_some() && !began_itself {
+                    received(&mut agent, &provider, &turn);
+                }
+                for id in &result.missed {
+                    remember(&mut agent, id);
+                }
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
             }
             Ok(())

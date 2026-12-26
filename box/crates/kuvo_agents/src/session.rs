@@ -442,6 +442,7 @@ pub struct Handover {
     pub history: Option<String>,
     pub has_prompt: bool,
     pub(crate) process_recovery: bool,
+    pub(crate) carries: bool,
 }
 impl Handover {
     pub fn apply(self, prompt: &mut Prompt) {
@@ -639,6 +640,14 @@ pub enum Outcome {
     Interrupted,
     /// Its native process is known gone, so a new attempt may safely resume.
     AgentExited(Option<TurnError>),
+}
+
+/// How this attempt started. A send can still be awaiting a native receipt.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PromptDelivery {
+    AgentStarted,
+    Unsent,
+    Sent,
 }
 
 #[derive(Clone, Debug)]
@@ -1142,6 +1151,16 @@ pub trait TurnSink: AskSink {
     fn handover<'a>(&'a self, _prompt: &'a str, _fresh: bool) -> AdapterCall<'a, Handover> {
         Box::pin(async { Ok(Handover::default()) })
     }
+
+    /// Commit the first prompt of this attempt, after preparation and just before
+    /// recording the native turn and sending it. No cancellation after this point.
+    fn sending(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    /// The native endpoint explicitly declined that prompt. Losing the reply
+    /// alone is not a refusal: the agent might already have the message.
+    fn refused(&self) {}
 
     fn custom_subagents(&self) -> AdapterCall<'_, crate::custom_subagents::Subagents> {
         Box::pin(async { Ok(Default::default()) })

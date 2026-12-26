@@ -9,7 +9,10 @@ use crate::{
     },
     session_store::SessionStore,
 };
-use std::{io, sync::Arc};
+use std::{
+    io,
+    sync::{Arc, OnceLock, atomic::{AtomicBool, Ordering}},
+};
 use tokio::sync::{mpsc, oneshot};
 
 #[cfg(test)]
@@ -76,6 +79,14 @@ impl EventWrite {
     }
 }
 
+/// Shared with the projection for just this native attempt. Holding the
+/// sink itself would prevent the event channel closing when the adapter dies.
+#[derive(Default)]
+pub(crate) struct Submission {
+    pub sent: AtomicBool,
+    pub carries: AtomicBool,
+}
+
 pub struct ResidentSink {
     session: String,
     /// The agent whose slot its checkpoints write.
@@ -86,6 +97,8 @@ pub struct ResidentSink {
     feed: Option<crate::feed::Feed>,
     subagents: Option<crate::custom_subagents::Source>,
     events: mpsc::Sender<EventWrite>,
+    pub(crate) startup: OnceLock<tokio_util::sync::CancellationToken>,
+    pub(crate) submission: Arc<Submission>,
     // A retry's native message ID differs from the original transcript prompt.
     // Other/steered messages retain their own native IDs.
     recovery_anchor: Option<(String, String, crate::session::Again)>,
@@ -112,6 +125,8 @@ impl ResidentSink {
             feed,
             subagents,
             events,
+            startup: Default::default(),
+            submission: Arc::default(),
             recovery_anchor: None,
         };
         (Arc::new(sink), writes)
@@ -190,6 +205,13 @@ impl TurnSink for ResidentSink {
             let anchor = self.recovery_anchor.as_ref()
                 .filter(|(retry, ..)| retry == prompt);
             let turn = anchor.map_or(prompt, |(_, original, _)| original.as_str());
+            // Exercise Stop on the retry after a prepared start lost its process.
+            #[cfg(debug_assertions)]
+            if anchor.is_some() && std::env::var("KUVO_TEST_RETRY_HANDOVER").as_deref() == Ok(turn) {
+                eprintln!("Waiting for Stop on the retry of {turn}");
+                self.startup.get().expect("running attempt").cancelled().await;
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             let mut handover = self.store.handover(
                 &self.session,
                 &self.provider,
@@ -197,12 +219,39 @@ impl TurnSink for ResidentSink {
                 fresh,
                 self.roster.as_deref(),
             ).await?;
+            self.submission.carries.store(handover.carries, Ordering::Release);
             handover.process_recovery = anchor.is_some_and(|(.., why)| *why == crate::session::Again::Process);
+            #[cfg(debug_assertions)]
+            if std::env::var("KUVO_TEST_PAUSE_HANDOVER").as_deref() == Ok(turn) {
+                eprintln!("Waiting for Stop after preparing {turn}");
+                self.startup.get().expect("running attempt").cancelled().await;
+            }
+            Ok(handover)
+        })
+    }
+
+    fn sending(&self) -> AdapterCall<'_, ()> {
+        Box::pin(async move {
+            if self.startup.get().is_some_and(|stop| stop.is_cancelled()) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let turn = self.port.asks.turn();
+            let prompt = self.recovery_anchor.as_ref().map_or(turn, |(id, ..)| id.as_str());
             self.store.start_handing(&self.session, turn, prompt).await?;
             #[cfg(debug_assertions)]
             kuvo_store::test_stop::at("start-handing");
-            Ok(handover)
+            self.submission.sent.store(true, Ordering::Release);
+            #[cfg(debug_assertions)]
+            if std::env::var("KUVO_TEST_RETRY_HANDOVER").as_deref() == Ok(turn) {
+                // Lose the process at the write. The retry mustn't inherit this send.
+                return Err(crate::session::process_lost("Process ended during startup"));
+            }
+            Ok(())
         })
+    }
+
+    fn refused(&self) {
+        self.submission.sent.store(false, Ordering::Release);
     }
 
     fn custom_subagents(&self) -> AdapterCall<'_, crate::custom_subagents::Subagents> {

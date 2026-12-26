@@ -233,7 +233,7 @@ test("Codex: messages waiting behind an interrupted turn after the agent heard t
 });
 
 // The native thread already knows the conversation. The next message can reach it
-// directly or, if stopped during startup, as context. Count the whole prompt either way.
+// directly or, if stopped during startup, alongside the next one. Count the whole prompt either way.
 for (const [name, agent] of Object.entries(agents)) for (const action of ["Send Now", "Stop"]) {
   test(`${name}: ${action} while resuming keeps the first message and its file`, { skip: agent.skip, timeout: 90000 }, async t => {
     const here = await opened(t, agent, true), { fixture } = here;
@@ -263,6 +263,67 @@ for (const [name, agent] of Object.entries(agents)) for (const action of ["Send 
     assert.deepEqual(await here.waiting(), []);
   });
 }
+
+// Hold the real adapter after history was assembled, or lose that start and hold
+// its retry. Stop must win before any native request for the first message.
+for (const [name, agent] of Object.entries(agents)) for (const retry of [false, true]) {
+  const when = retry ? "on the retry of" : "after preparing";
+  test(`${name}: Stop ${when} an unsent prompt keeps it whole`, { skip: agent.skip, timeout: 90000 }, async t => {
+    const here = await opened(t, agent), { fixture } = here;
+    fixture.env[retry ? "KUVO_TEST_RETRY_HANDOVER" : "KUVO_TEST_PAUSE_HANDOVER"] = "msg_first";
+    await fixture.start();
+    await here.send("msg_before", "Establish the conversation");
+    await here.answered("msg_before");
+    const first = "Start of paste\n" + "Ünicode\n".repeat(2400) + "End of paste";
+    const sent = await here.ask("POST", "send", { id: "msg_first", words: first, files: [
+      { name: "sample.txt", uri: "data:text/plain;base64,c2FtcGxl" },
+      { name: "pixel.png", uri: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==" },
+    ] });
+    assert.equal(sent.status, 200, sent.text);
+    await until(() => fixture.log().includes(`Waiting for Stop ${when} msg_first`), here.told, 15000);
+    const stop = await here.ask("POST", "stop", {});
+    assert.equal(stop.status, 200, stop.text);
+    await here.answered("msg_first", "interrupted");
+    assert.equal(here.heard("Start of paste"), 0);
+    await here.send("msg_second", "Now do the second part");
+    await here.answered("msg_second");
+    const next = agent.words(fixture).at(-1);
+    assert.equal(next.split(first).length, 2, "The whole paste must arrive once");
+    assert.ok(next.indexOf(first) < next.indexOf("Now do the second part"));
+    assert.ok(next.includes("[You]\n" + first));
+    assert.match(next, /Open these attached files with your tools/);
+    assert.match(next, /attachments[/\\].*[/\\]pixel\.png/);
+    assert.match(next, /attachments[/\\].*[/\\]sample\.txt/);
+    assert.doesNotMatch(next, /in this message already/);
+    await here.send("msg_third", "One more thing");
+    await here.answered("msg_third");
+    assert.equal(here.heard("Start of paste"), 1);
+  });
+}
+
+test("A confirmed start after restart also settles the earlier request it carried", {
+  skip: agents.OpenCode.skip, timeout: 90000,
+}, async t => {
+  const here = await opened(t, agents.OpenCode), { fixture } = here;
+  fixture.env.KUVO_TEST_PAUSE_HANDOVER = "msg_first";
+  fixture.env.KUVO_TEST_SEND_STOP = "start-heard";
+  await fixture.start();
+  await here.send("msg_first", "Missed at first");
+  await until(() => fixture.log().includes("Waiting for Stop after preparing msg_first"), here.told, 15000);
+  assert.equal((await here.ask("POST", "stop", {})).status, 200);
+  await here.answered("msg_first", "interrupted");
+  await here.send("msg_second", "Carrier").catch(() => undefined);
+  await until(async () => !(await here.ask("GET", "queue").then(() => true, () => false)), "Kuvo never ended.", 30000);
+  await fixture.stop();
+  assert.equal(here.heard("Missed at first"), 1);
+  delete fixture.env.KUVO_TEST_SEND_STOP;
+  await fixture.start();
+  await here.answered("msg_second", "interrupted");
+  await until(async () => !(await here.waiting()).length, here.told, 15000);
+  await here.send("msg_third", "After restart");
+  await here.answered("msg_third");
+  assert.equal(here.heard("Missed at first"), 1, here.told());
+});
 
 /** The conversation on its next start, after Kuvo ended at `step` of the message's own. */
 async function cutOff(t, agent, step, first = false) {

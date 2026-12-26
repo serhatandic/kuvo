@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If you stop a message just before it goes to your agent, even during a retry, the agent gets your full message with the next one. Long pastes stay whole and the agent knows which files to open.
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.
 - If you press Stop or Send Now while an agent is starting, your next message brings along the one it missed, including the paths to its files.
 - Storage can put away a worktree while checking what deleting its session would remove. That check could make Git say the worktree was busy or had changed.

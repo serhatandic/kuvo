@@ -74,6 +74,7 @@ struct Script {
     opening: Option<Arc<Notify>>,
     /// The next turn waits for cancellation before it can send its prompt.
     starting: Option<Arc<Notify>>,
+    refuse_after_stop: Option<Arc<Notify>>,
     /// Its turns say their first words only once this says so, and say so back once they're
     /// answered (saved, or kept to be).
     words: Option<Arc<Notify>>,
@@ -126,6 +127,7 @@ fn script() -> Shared {
         gate: None,
         opening: None,
         starting: None,
+        refuse_after_stop: None,
         words: None,
         spoke: 0,
         resolve: None,
@@ -291,6 +293,14 @@ impl Thread for StandThread {
                         sink.save_fresh_state(json!({"nativeID":"replacement"}).as_object().unwrap().clone()).await?;
                     }
                     sink.handover(&prompt.id, self.1).await?.apply(&mut prompt);
+                    sink.sending().await?;
+                    let refusal = script.lock().unwrap().refuse_after_stop.take();
+                    if let Some(sent) = refusal {
+                        sent.notify_one();
+                        input.start_cancel.cancelled().await;
+                        sink.refused();
+                        return Err(std::io::Error::other("The agent declined the request"));
+                    }
                     prompt.text
                 }
                 TurnKind::Prompt(prompt) => prompt.text.clone(),

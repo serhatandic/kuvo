@@ -2260,6 +2260,12 @@ impl Service {
                     }
                 }
                 if began {
+                    if let (Some(start), Under::None) = (&input.starts, turn)
+                        && let Err(error) = self.store.confirm_start(session, &start.agent, &input.id).await
+                    {
+                        eprintln!("Kuvo could not record what reached the agent in {session}: {error}");
+                        continue;
+                    }
                     let _ = self.leave_line(session, &input.id, input.row(), Left::Began).await;
                 }
                 continue;
