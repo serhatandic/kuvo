@@ -3,7 +3,7 @@
 
 use super::{Cancelled, Command, Compacting, Doing, Edited, LineEdit, Live, Reply, Service, State};
 use crate::{
-    inbox::{Delivery, InboxEvent, Input, Left, SavedReceipt, Start, StartState, next_in_line},
+    inbox::{Delivery, IfAbsent, InboxEvent, Input, Left, SavedReceipt, Start, StartState, next_in_line},
     session::{Steer, TurnKind},
     session_view,
     turn_runtime::{RunningTurn, SwitchWaits},
@@ -1206,7 +1206,8 @@ impl Service {
         // doesn't wait behind it, and a later round of the same wake-up takes its place, as it does
         // that of one whose turn was turned away. (The earlier is in the conversation already, with
         // how its turn ended. One given to a turn under way isn't: it stays.)
-        let left_there = |waiting: &Input| (!conversation.checking || conversation.left_to_person.contains(&waiting.id))
+        let left_there = |waiting: &Input| (!conversation.checking || conversation.left_to_person.contains(&waiting.id)
+            || waiting.starts.as_ref().is_some_and(|start| start.if_absent == IfAbsent::Wait))
             && conversation.doing.turn() != Some(waiting.id.as_str())
             && (waiting.begins_unanswered() || waiting.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed));
         let replaced: Vec<_> = line.iter().filter(|earlier| input.follows(earlier) && earlier.steer_receipt.is_none()
@@ -2104,6 +2105,9 @@ impl Service {
     }
 
     async fn start_seen(&self, session: &str, id: &str) -> io::Result<bool> {
+        if self.store.start_proven(session, id).await? {
+            return Ok(true);
+        }
         // The user row was staged before the adapter was invoked. Only a
         // response from that turn can settle a start after an interrupted handoff.
         Ok(self.store.turn_messages(session, format!("msg_{id}_")).await?
@@ -2132,6 +2136,12 @@ impl Service {
             }
             if start.handed.is_empty() {
                 return Ok(Has::No);
+            }
+            if let Some(native) = &start.thread
+                && self.store.native_thread(session, &start.agent).await?.as_ref() != Some(native)
+            {
+                // A new thread cannot speak for the one the write went to.
+                return Ok(Has::Unknown);
             }
             let thread = self.thread(session, &start.agent).await?;
             let mut has = Has::No;
@@ -2253,7 +2263,15 @@ impl Service {
                     let once = has == Has::NeverSays && matches!(seen, Ok(false)) && input.is_kuvos_own() && !input.sent_again;
                     match has {
                         Has::Yes => began = true,
-                        _ if once || has == Has::No => {
+                        Has::No if start.if_absent == IfAbsent::Carry => {
+                            let (id, saved) = (input.id.clone(), start.clone());
+                            if let Err(error) = self.store.edit_line(session, move |line| {
+                                ((), line.declined_stop(&id, &saved))
+                            }).await {
+                                eprintln!("Kuvo could not keep the stopped request in {session}: {error}");
+                            }
+                        }
+                        _ if start.if_absent == IfAbsent::Retry && (once || has == Has::No) => {
                             again.push(Again { id: input.id.clone(), start: start.clone(), once });
                         }
                         _ => {}
@@ -3241,6 +3259,8 @@ impl Service {
         {
             eprintln!("Kuvo could not keep that the start in {session} was stopped: {error}");
         }
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("start-stopped");
         let conversation = state.conversation(session);
         match std::mem::take(&mut conversation.doing) {
             Doing::Running(live) | Doing::Stopping(live) => {
@@ -3365,6 +3385,9 @@ impl Service {
                 return;
             }
         };
+        if ended.is_some() && line.iter().any(|input| input.begins_unanswered() && input.starts.is_some()) {
+            self.check_steers_soon(state, session);
+        }
         if line.iter().any(|input| stopped_answer(input) && input.steer_receipt.is_none() && input.start_state.is_none()) {
             self.check_steers_soon(state, session);
             return;
