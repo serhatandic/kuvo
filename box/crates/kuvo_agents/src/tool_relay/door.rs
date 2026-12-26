@@ -1,7 +1,6 @@
 //! The socket (on Windows, the named pipe) the programs agents start reach the relay by. Only this
 //! account can open it or take its place, so a key and a call never reach anyone else, also while
-//! Kuvo restarts. The relay's port stays for agents that speak HTTP themselves, and for those
-//! started before.
+//! Kuvo restarts.
 
 use super::{Inner, ToolRelay, serve};
 use kuvo_os::ipc::{Channel, Endpoint, Listener};
@@ -22,8 +21,8 @@ pub(super) struct Door {
 
 impl Door {
     /// The one beside the relay's `record`.
-    pub(super) fn beside(record: &Path) -> Option<Self> {
-        Some(Self { folder: record.parent()?.to_owned(), endpoint: OnceLock::new(), accepting: OnceLock::new(), closed: Arc::default() })
+    pub(super) fn beside(record: &Path) -> Self {
+        Self { folder: record.parent().unwrap_or(record).to_owned(), endpoint: OnceLock::new(), accepting: OnceLock::new(), closed: Arc::default() }
     }
 
     pub(super) fn endpoint(&self) -> io::Result<&Endpoint> {
@@ -81,7 +80,7 @@ impl Door {
                     },
                 };
                 let Some(inner) = relay.upgrade() else { return };
-                serve(ToolRelay(inner), stream, stop.clone());
+                serve(ToolRelay(inner), stream, stop.clone(), false);
             }
         });
         let _ = self.accepting.set(accepting);
