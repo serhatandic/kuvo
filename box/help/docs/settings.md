@@ -1,7 +1,7 @@
 ---
 title: Settings
 description: What's in Settings, and Kuvo's keyboard shortcuts.
-updated: 2026-12-24
+updated: 2026-12-26
 ---
 
 Open **Settings** with ⌘, or the button at the foot of the sidebar. The sidebar then lists this app's own settings first, then your computers by name. The search finds settings in both.
@@ -51,6 +51,8 @@ How the app looks, sounds and notifies belongs to each computer you use it on. A
 If the other computer is off, the agent tells you, and nothing is changed later without you. A card that's already open waits until the computer is back. The agent can't change **Permissions** on another computer, or whether that computer takes work from your others.
 
 ## Keyboard shortcuts
+
+These are a Mac's. On Windows and Linux, ⌘ and ⌃ are Ctrl, ⌥ is Alt, ⇧ is Shift, Return is Enter and ⌫ is Backspace.
 
 | Shortcut | What it does |
 |---|---|

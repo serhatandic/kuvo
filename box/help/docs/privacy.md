@@ -1,7 +1,7 @@
 ---
 title: Privacy
 description: What Kuvo keeps, where it keeps it, and what leaves your computers.
-updated: 2026-12-24
+updated: 2026-12-26
 ---
 
 You don't need an account to use Kuvo, and no server of ours keeps your work.
@@ -10,7 +10,7 @@ You don't need an account to use Kuvo, and no server of ours keeps your work.
 
 Each computer keeps its own work, in the `.kuvo-code` folder in your home folder: its sessions, bots and their memory, group chats, projects, Work Queue items, settings and logs. A session or a bot lives on the computer it runs on, and is kept only there unless you move it.
 
-The app keeps its own settings on this Mac, in `~/.kuvo-code/desktop`.
+The app keeps its own settings on the computer you use it on, in `~/.kuvo-code/desktop`.
 
 Sign-ins and keys you save in the **Vault** are kept in the Keychain on a Mac, and in encrypted files on other computers. Coding agents keep their own sign-ins where they always do.
 
