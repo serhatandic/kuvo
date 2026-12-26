@@ -2563,3 +2563,5 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Marketplace opens on its front page, where you left it, never on the last skill or integration you looked at. Only something half done there comes back as it was: a sign-in, ticked skills or words you hadn’t sent.
 - A page in Marketplace, the Library or Insights says where it belongs before its title, like “Marketplace › Release”. Press that word to go up to the front page. Back still goes to where you were.
 - A Work Queue item says the list you opened it from before its title, like “Design › Fix the sign-up form”. Press it to go back to that list with its label and filters, scrolled to where you were.
+- Keyboard shortcuts keep working after you press a button that then goes away, like Sign In on a service's page. Before, they did nothing until you clicked somewhere.
+- A long Work Queue title shows in full on the item's page in a narrow window. Before, its beginning was cut off.
