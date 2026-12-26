@@ -969,8 +969,9 @@ async fn publish_copy(
         if now.saturating_sub(*at) < 60_000 { return None; }
     }
     // After a publisher restart the other computer may still have
-    // the whole file. Offer its content hash with the new revision.
-    if same || !full && deltas && before.is_none() && copy.bytes.len() > 4096
+    // the whole file. Offer its content hash with the new revision. (A list as short as that
+    // question and its answer goes at once.)
+    if same || !full && deltas && before.is_none() && copy.bytes.len() > 1024
         && matches!(field, "archiveCopy" | "noticeCopy")
     {
         let revision = if field == "archiveCopy" { "archiveAt" } else { "noticeAt" };
