@@ -73,7 +73,7 @@ test("checking pasted SSH keys needs a client and never makes or changes a vault
   const before = await ask("GET", vault, undefined, app);
   assert.equal(before.status, 200, before.text);
   assert.equal(before.json.state.made, false);
-  assert.ok(!fs.existsSync(path.join(box.home, "box/vault/items.json")));
+  for (const file of ["items.json", "vault.db"]) assert.ok(!fs.existsSync(path.join(box.home, "box/vault", file)), file);
   const fixtures = [
     ["ed25519", {}, "Ed25519", 256],
     ["rsa", { modulusLength: 2048 }, "RSA", 2048],
@@ -104,7 +104,7 @@ test("checking pasted SSH keys needs a client and never makes or changes a vault
   assert.equal(unauthorized.status, 403, unauthorized.text);
   const after = await ask("GET", vault, undefined, app);
   assert.deepEqual(after.json, before.json);
-  assert.ok(!fs.existsSync(path.join(box.home, "box/vault/items.json")));
+  for (const file of ["items.json", "vault.db"]) assert.ok(!fs.existsSync(path.join(box.home, "box/vault", file)), file);
   const checked = await ask("POST", route, { privateKey: pasted }, app);
   const made = await ask("POST", vault + "/items", { kind: "key", name: "Checked", values: { private_key: pasted } }, app);
   assert.equal(made.status, 200, made.text);

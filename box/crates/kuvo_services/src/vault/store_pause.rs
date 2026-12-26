@@ -159,7 +159,7 @@ impl Vault {
             activity: vec![entry],
             ..Default::default()
         };
-        self.start_transaction(&transaction)
+        self.start_transaction(transaction)
     }
 
     pub fn item_paused(&mut self, id: &str) -> Result<Option<String>> {
@@ -219,7 +219,7 @@ impl Vault {
             activity: pending.activity.clone(),
             ..Default::default()
         };
-        self.start_transaction(&transaction)?;
+        self.start_transaction(transaction)?;
         files::remove_file_synced(&self.home.join(PAUSE_PENDING).join(revision))
             .map_err(|error| Error::disk("Couldn't retire the pause change.", error))
     }
@@ -244,7 +244,7 @@ impl Vault {
             pause: Some(self.plan(File::Paused, local)?),
             ..Default::default()
         };
-        self.start_transaction(&transaction)
+        self.start_transaction(transaction)
     }
 }
 
