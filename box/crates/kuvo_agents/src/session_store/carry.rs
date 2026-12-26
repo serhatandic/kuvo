@@ -1790,6 +1790,44 @@ pub(super) mod tests {
         std::thread::scope(|threads| threads.spawn(work).join().unwrap())
     }
 
+    // Every version finds how far an agent was told before each prompt in the record that arrives,
+    // wherever this one keeps it. The notes of the files stay with the files.
+    #[tokio::test]
+    async fn an_agents_places_go_along_in_its_record_and_the_notes_of_the_files_dont() {
+        use super::super::undo_rows::{self, About};
+        let home = tempfile::tempdir().unwrap();
+        let id = "ses_places";
+        let source = SessionStore::new(home.path().join("agents/sessions"));
+        source.create(json!({"id":id,"location":{"directory":home.path()}}).as_object().unwrap().clone()).await.unwrap();
+        source.write_messages(id, vec![json!({"type":"user","id":"msg_first","text":"Stay"})]).await.unwrap();
+        let folder = source.folder(id).unwrap();
+        let slot = json!({"state":{"codexThread":"thr"},"seen":"msg_first"});
+        fs::write(folder.join("agent.json"), json!({"threads":{"codex-cli":slot}}).to_string()).unwrap();
+        let told = json!({"seen":"msg_zero","seenSteers":["msg_steer"]});
+        let place = told.clone();
+        source.change_undo(id, move |undo| {
+            undo.keep_place("codex-cli", "msg_first", &place)?;
+            undo.set(About::Files, "msg_first", &super::super::snapshot_notes::Note::begun("tree".into(), 5))
+        }).await.unwrap();
+        assert_eq!(read_agent(&folder).unwrap()["threads"], json!({"codex-cli":slot}));
+        let bundle = home.path().join("bundle");
+        files::private_folder(&bundle).unwrap();
+        blocking(|| read(&source, &Roster::default(), id, &[id.into()], false, Some(&bundle), u64::MAX)).unwrap();
+        let record = read_agent(&bundle.join("sessions").join(id)).unwrap();
+        assert_eq!(record["threads"]["codex-cli"]["beforePrompts"], json!({"msg_first":told}));
+        assert!(!record.contains_key("snapshots") && !record.contains_key("memoryNotes"));
+        // Where it arrives, they're found in the record, and are rows once something changes.
+        let there = SessionStore::new(home.path().join("there/agents/sessions"));
+        there.create(json!({"id":id,"location":{"directory":home.path()}}).as_object().unwrap().clone()).await.unwrap();
+        let folder = there.folder(id).unwrap();
+        fs::write(folder.join("agent.json"), serde_json::to_vec(&record).unwrap()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(undo_rows::read(&folder, |undo| undo.place("codex-cli", "msg_first")).unwrap(), Some(told.clone()));
+            there.change_undo(id, |undo| undo.remove(About::Files, "msg_none")).await.unwrap();
+        }
+        assert_eq!(read_agent(&folder).unwrap()["threads"], json!({"codex-cli":slot}));
+    }
+
     #[tokio::test]
     async fn portable_transcript_family_and_undo_are_independent_of_sqlite_pages() {
         let temp = tempfile::tempdir().unwrap();
