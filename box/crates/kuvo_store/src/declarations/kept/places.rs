@@ -15,6 +15,8 @@ const OLD: &str = "An earlier version's: it's taken in, or removed once an updat
 const TRANSCRIPT: &[Table] = &[
     table("message", CONVERSATION),
     table("message_alias", CONVERSATION),
+    table("message_alias_build", "The new list of aliases is whole, and takes its place"),
+    table("message_alias_progress", "The new list of aliases is whole"),
     table("continuity_v1", CONVERSATION),
     table("insight_change", "Insights has read it"),
     table("insight_revision", CONVERSATION),
@@ -364,6 +366,7 @@ pub const KEPT: &[Kept] = &[
     each("run/agents/grok/**", 1024, "Replaced by the next one"),
     each("run/agents/commands/*", 64, "Replaced by the next one"),
     each("run/agents/hold/*.json", 64, "Its agent ends"),
+    each("run/agents/*/*.json", 1024, "Its agent ends"),
     lines("run/agents/*/*.journal", 64 * MB, "Its agent ends"),
     each("run/agents/hold/evidence/*", 64 * MB, "7 days"),
     lines("run/agents/hold/lifecycle.log", 64 * MB, "Past 1 MB it starts again, once a day"),

@@ -1048,6 +1048,10 @@ fn watch(owner: Owner) {
 /// that one was slow: where conversations change all the time, looking through many worktrees
 /// takes a twentieth of it.
 async fn sweep_when(owner: Owner, mut due: tokio::sync::watch::Receiver<()>) {
+    // (None is put away while an update is on trial.)
+    while kuvo_store::kuvo_updates::on_trial(&owner.home) {
+        timer_fires::sleep(Timer::WorktreesSweepRest, Duration::from_secs(5)).await;
+    }
     loop {
         let (looking, _) = owner.sweep(&mut due).await;
         timer_fires::sleep(Timer::WorktreesSweepRest, (looking * 20).clamp(Duration::from_secs(1), Duration::from_secs(600))).await;

@@ -1,7 +1,7 @@
 //! COMPAT(0.8.1): what 0.7.2 and the betas of 0.8.0 kept: the whole list in `lists/sessions.json`,
 //! and from beta 1 on what changed since it in `lists/sessions-v1.sqlite`. Read while there's no
 //! list of today's, for which sessions stopped on an error, and left as it is until the update is
-//! confirmed. Goes with `old_files.rs`.
+//! confirmed. Goes with `replaced.rs`.
 use super::{BUSY, Error};
 use rusqlite::OptionalExtension;
 use serde_json::Value;

@@ -469,6 +469,20 @@ async fn what_cant_be_kept_stays_with_the_reason() {
     assert!(here.root.join("code.txt").exists());
 }
 
+/// The version an update goes back to knows nothing of one put away by this one.
+#[tokio::test]
+async fn none_is_put_away_while_an_update_can_still_go_back() {
+    let here = Here::new().await;
+    let trial = here.home.path().join("run/test-storage-trial");
+    std::fs::create_dir_all(trial.parent().unwrap()).unwrap();
+    std::fs::write(&trial, "").unwrap();
+    assert!(here.away().await.unwrap_err().contains("still checking its update"));
+    assert!(here.root.exists());
+    std::fs::remove_file(&trial).unwrap();
+    here.away().await.unwrap();
+    assert!(!here.root.exists());
+}
+
 #[tokio::test]
 async fn a_worktree_not_made_by_kuvo_and_the_projects_own_folder_are_never_put_away() {
     let here = Here::new().await;

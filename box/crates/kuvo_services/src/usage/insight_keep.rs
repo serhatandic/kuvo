@@ -144,9 +144,9 @@ impl Service {
         if !older && let Err(error) = self.forget_older_index() {
             eprintln!("Couldn't let go of Insights' older index: {error}");
         }
-        // (Folded only once this release is confirmed: the release before it reads records only.
-        // What 0.7 kept of how far it had read goes then too: nothing reads it here.)
+        // (Folded only once this release is confirmed: the release before it reads records only.)
         let fold = !older && !self.on_trial();
+        // COMPAT(0.8.1): what 0.7 kept of how far it had read goes then too: nothing reads it here.
         if fold {
             db.execute("DELETE FROM state WHERE key IN ('prices-v1', 'scan/lineage-v1') OR key GLOB 'scan/transcript-v1/*'
                 OR key GLOB 'scan/engine-v2/*' OR key GLOB 'scan/antigravity-v1/*'", [])?;
