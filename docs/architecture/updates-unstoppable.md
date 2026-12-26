@@ -65,7 +65,9 @@ permission to start.
   Both imports stay reversible even if rollback removes the marker during a copy.
 * The setup, local identity and existing messages database are checked without conversion.
   On a Mac with a setup the local Helper answers `/link/inspect` in place of the usual
-  identity request. It neither creates keys nor promotes a pending key. The identity
+  identity request. The box includes the public `keyNow` saved with the membership, since
+  the selection file may be a commit behind. With no key in the request the Helper still
+  reads the file. It neither creates keys nor promotes a pending key. The identity
   must match the saved membership or pass the earlier setup’s local conversion checks.
   Discovery, startup progress, the build stamp and locks are local control records.
   Each start publishes its own. They contain no accepted work.

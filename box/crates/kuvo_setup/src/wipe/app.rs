@@ -734,6 +734,10 @@ mod tests {
             "setup": setup, "operation": OPERATION, "prepared": true,
         }));
         actor::write_link(&kept, &state, ComputerKind::Mac).unwrap();
+        {
+            let _lock = kept.lock_link().unwrap();
+            kuvo_store::link::prepare(kept.root()).unwrap();
+        }
         let kind = AppWipeKind::LastComputer;
         target
             .prepare(

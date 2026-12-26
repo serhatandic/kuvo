@@ -8,6 +8,7 @@
 // agent. A debug box says what it sends and saves (KUVO_TEST_RELAY_TRAFFIC, KUVO_TEST_DISK).
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
@@ -16,13 +17,14 @@ import { until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { saveItems } from "./queue-store.mjs";
+import { readSetup } from "./setup-store.mjs";
 
 const app = { "x-kuvo-from": "app" }, names = ["Studio", "Lab", "Spare"], hour = 3_600_000;
 const range = n => Array.from({ length: n }, (_, at) => at);
 const print = process.env.KUVO_CHANGE_COSTS === "print";
 
 const short = { items: 12, sessions: 14, archived: 6, bots: 2, wakes: 3, vault: 6 };
-const long = { items: 300, sessions: 100, archived: 150, bots: 4, wakes: 30, vault: 100 };
+const long = { items: 300, receipts: 200, sessions: 100, archived: 150, bots: 4, wakes: 30, vault: 100 };
 
 // What goes by the clock, whatever is done: `nothing` counts it, a change doesn't.
 const clockKinds = /^(activity|still|other)$/;
@@ -33,7 +35,6 @@ const large = 16_000;
  *  `sometimes`: it isn't seen in every run. */
 const known = [
   { why: "The Vault's list is saved whole, twice", name: /^box\/vault\/(items\.json|transaction-v1)$/ },
-  { why: "Everything signed is saved whole", name: /^run\/link\.json$/ },
   { why: "A turn's start writes its conversation's facts again", on: /^a turn starts$/, name: /^agents\/sessions\/ses_\*\/session\.json$/, sometimes: true },
   { why: "A start saves the session list whole", on: /starts again/, name: /^run\/lists\/sessions\.json$/ },
 ];
@@ -54,8 +55,10 @@ const limits = {
   "a wake-up added": [1_000, 35_000, 90],
   "a Vault item added": [7_000, 300_000, 170],
   "a Vault item renamed": [7_600, 300_000, 180],
-  "a label added": [3_400, 35_000, 45],
-  "a setting changed": [6_800, 60_000, 70],
+  // The old limits excluded the entire setup. Count its pages separately so
+  // the allowance for the other files stays exactly as tight as before.
+  "a label added": [3_400, 35_000, 45, 35_000],
+  "a setting changed": [6_800, 60_000, 70, 70_000],
   "a computer starts again": [46_000, 200_000, 330],
 };
 
@@ -85,6 +88,15 @@ async function costs(t, many) {
   for (const [index, name] of names.entries()) {
     const box = boxes[name] = await computer(name), directory = path.join(box.home, "../project"), chats = path.join(box.home, "chats");
     seedPeerSetup(box.home, relay.url, index + 1, names.length, undefined, {}, ({ boxes }) => boxes.forEach((row, n) => row.name = names[n]));
+    if (many.receipts) {
+      const file = path.join(box.home, "run/link.json");
+      const setup = JSON.parse(fs.readFileSync(file));
+      setup.sharedOutcomes = Object.fromEntries(range(many.receipts).map(i => [`op_${String(i).padStart(32, "0")}`, {
+        kind: "queueLabels", epoch: 0, sequence: i + 1, baseRevision: i, status: "committed",
+        proposal: String(i).padStart(43, "a"), mutationDigest: String(i).padStart(43, "b"),
+      }]));
+      write(file, JSON.stringify(setup));
+    }
     write(path.join(box.home, "bin/bot-words.json"), fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
     fs.mkdirSync(directory, { recursive: true }); fs.mkdirSync(chats, { recursive: true });
     // (None has said anything: text seeded in the old format is taken into its database minutes after the start.)
@@ -123,6 +135,36 @@ async function costs(t, many) {
   const quiet = async (still, most = 60_000) => { last = Date.now(); for (const begun = Date.now(); Date.now() - last < still && Date.now() - begun < most;) await delay(100); };
   await until(async () => (await Promise.all(names.map(name => ask[name]("GET", "kuvo/computers")))).every(answer => answer.json?.computers?.filter(row => row.reach === "connected").length === names.length), "They never met.", 90_000, 200);
   const Studio = (...asked) => ask.Studio(...asked), Lab = (...asked) => ask.Lab(...asked);
+  const rows = {};
+  async function changeSetting() {
+    const page = await ok(Studio("GET", "kuvo/settings/updates", undefined, app)), row = page.groups.flatMap(group => group.rows).find(row => row.choices?.length > 1);
+    await ok(Studio("PATCH", "kuvo/settings/updates", { row: row.id, value: row.choices.find(choice => choice.id !== row.value).id, was: row.revision }, app));
+  }
+  if (many.toggles) {
+    await quiet(3000);
+    // Wait for the actual save on all three, including the member's signed
+    // copy, before counting the pages and mail of the next change.
+    const stores = names.map(name => new DatabaseSync(path.join(boxes[name].home, "run/setup.db"), { readOnly: true }));
+    try {
+      const read = stores.map(db => db.prepare("SELECT json_extract(json, '$.sequence') AS n FROM shared WHERE kind='setupChoices'"));
+      for (let i = 1; i <= many.toggles; ++i) {
+        const previous = read[0].get()?.n ?? 0;
+        await measure(i, async () => {
+          await changeSetting();
+          await until(() => read.every(query => query.get()?.n > previous), "The setting never reached all three computers.");
+        }, 100);
+      }
+    } finally { for (const db of stores) db.close(); }
+    const [owner, ...members] = names.map(name => readSetup(path.join(boxes[name].home, "run/link.json")));
+    const choices = owner.shared.setupChoices;
+    assert.ok(choices.offlineEdits.versions.length > 1);
+    for (const member of members) {
+      const signed = JSON.parse(Buffer.from(member.setupReplica.d, "base64url"));
+      assert.deepEqual(member.shared.setupChoices, choices);
+      assert.deepEqual(signed.body.replica.setupChoices, choices);
+    }
+    return rows;
+  }
   // (A Vault's first item waits for each computer to say whether it has a list.)
   await until(async () => (await Studio("POST", "kuvo/vault/items", { kind: "note", name: "First", values: { text: "Made up" }, who: [], inlineKey: true }, app, 60_000)).status < 300, "The Vault takes no first item.", 90_000, 500);
   const file = path.join(boxes.Studio.home, "../passwords.json");
@@ -139,7 +181,6 @@ async function costs(t, many) {
   const pages = () => JSON.stringify(names.map(name => [...logs(boxes[name].home)]));
   await until(async () => { const before = pages(); await quiet(5000); return pages() === before; }, "It never came to rest.", 120_000);
 
-  const rows = {};
   async function measure(what, act, still = 2500) {
     const [sentBefore, savedBefore, logsBefore] = [sent.length, saved.length, Object.fromEntries(names.map(name => [name, logs(boxes[name].home)]))];
     await act();
@@ -179,10 +220,7 @@ async function costs(t, many) {
   await measureThree("a Vault item added", n => ok(Studio("POST", "kuvo/vault/items", { kind: "note", name: `One more, ${n}`, values: { text: "Made up" }, who: [], inlineKey: true }, app)));
   await measure("a Vault item renamed", () => ok(Studio("PATCH", `kuvo/vault/items/${secret}`, { name: "Renamed" }, app)));
   await measure("a label added", () => ok(Studio("POST", "kuvo/work-queue/labels", { add: "Later" }, app)));
-  await measure("a setting changed", async () => {
-    const page = await ok(Studio("GET", "kuvo/settings/updates", undefined, app)), row = page.groups.flatMap(group => group.rows).find(row => row.choices?.length > 1);
-    await ok(Studio("PATCH", "kuvo/settings/updates", { row: row.id, value: row.choices.find(choice => choice.id !== row.value).id, was: row.revision }, app));
-  });
+  await measure("a setting changed", changeSetting);
   // (Long after the start, whose first minute has more to do.)
   await measure("nothing", () => delay(62_000), 0);
   await measure("a computer starts again", async () => {
@@ -220,11 +258,32 @@ test("a change sends and saves what it changed, however long the lists are", { t
       if (bytes > before * 1.5 + room) say(on, name, `takes ${bytes} bytes, and ${before} with short lists`);
     }
     const counted = Object.entries(row.files).filter(([file]) => !known.some(row => row.name.test(file) && (!row.on || row.on.test(on)))).reduce((sum, [, bytes]) => sum + bytes, 0);
-    const [sent, saved, waits] = limits[on], cost = [total(row.kinds), counted, row.waits];
+    const [sent, saved, waits, setupLimit] = limits[on];
+    const setup = setupLimit === undefined ? 0 : (row.files["run/setup.db-wal"] ?? 0) + (row.files["run/setup.head"] ?? 0);
+    if (setupLimit !== undefined && (!setup || setup > setupLimit)) wrong.push(`${on}: setup saved ${setup}, expected 1 to ${setupLimit}`);
+    const cost = [total(row.kinds), counted - setup, row.waits];
     [["sent", sent, row.kinds], ["saved", saved, row.files], ["waits", waits, row.waited]].forEach(([what, most, parts], at) => {
       if (cost[at] > most) wrong.push(`${on}: ${what} ${cost[at]}, more than ${most}: ${Object.entries(parts).sort((a, b) => b[1] - a[1]).slice(0, 8).map(([name, count]) => `${name} ${count}`).join(", ")}`);
     });
   }
   for (const row of known) if (!print && !row.sometimes && !used.has(row)) wrong.push(`"${row.why}" is right now: take its line out of \`known\``);
   assert.deepEqual(wrong, []);
+});
+
+test("a repeated setting edit costs the same after a hundred changes with a long queue and 200 receipts", { timeout: 360000 }, async t => {
+  const edits = await costs(t, { ...short, items: 2000, receipts: 200, toggles: 100 });
+  const disk = row => (row.files["run/setup.db-wal"] ?? 0) + (row.files["run/setup.head"] ?? 0);
+  for (const i of [1, 8, 100]) {
+    const row = edits[i];
+    console.log("COST", i, disk(row), "setup bytes,", row.kinds.docs, "signed mail bytes,", row.waited["run/setup.db"], "commits");
+  }
+  // A single commit can split a page or reuse one. Compare a complete
+  // history window on either side, keeping the first edit in the sample.
+  const median = values => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  for (const cost of [disk, row => row.kinds.docs]) {
+    const values = Object.values(edits).map(cost);
+    assert.ok(values.every(n => n > 0));
+    const first = median(values.slice(0, 8)), last = median(values.slice(-8));
+    assert.ok(last <= first * 1.15, `Repeated edits grew from ${first} to ${last} bytes`);
+  }
 });

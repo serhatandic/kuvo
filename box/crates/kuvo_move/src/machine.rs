@@ -16,6 +16,8 @@ pub(crate) mod settings;
 const LINK: ObjectFormat = ObjectFormat::additive("Link state");
 const EXISTING_MACHINE: &[&str] = &[
     kuvo_store::link::PATH,
+    kuvo_store::link::FILE,
+    kuvo_store::link::RECEIPT,
     "run/engine.json",
     "run/launch.env",
     "bin/kuvo-start",

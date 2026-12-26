@@ -714,6 +714,11 @@ private final class InTheTests {}
         let bytes = try #require(keychain.read(service, "pending").data)
         let replacement = try #require(LinkIdentityRotation.read(bytes))
         let renewed = try #require(LinkIdentityRotation.publicKey(of: replacement.key))
+        // The database committed, but the selection file still names the original.
+        #expect(linkKeys(try await post(host, "/link/inspect", ["keyNow": renewed]).json) == linkKeys(candidate.json))
+        #expect(keychain.read(service, "key").data == firstKey)
+        #expect(keychain.read(service, "pending").data == bytes)
+        #expect(linkKeys(try await post(host, "/link/inspect", [:]).json) == linkKeys(first.json))
         helper.stop()
         try write(link, #"{"formatVersion":1,"keyNow":"\#(renewed)","departedKey":"\#(original)"}"#)
         try await helper.start()
