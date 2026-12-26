@@ -27,6 +27,10 @@ use tools::*;
 #[path = "page_sign_in.rs"]
 mod sign_in;
 use sign_in::*;
+#[path = "code.rs"]
+mod code;
+pub(super) use code::Codes;
+use code::Typed;
 
 fn bad(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
@@ -495,7 +499,8 @@ impl<'a> Context<'a> {
         let id = fresh();
         let args = json!({"kuvoSnapshot":id,"kuvoHandlers":if handlers.is_array(){handlers}else{json!([])}});
         let expression = format!(
-            "(async function({{kuvoSnapshot,kuvoHandlers}}){{\n{}\n}})({args})",
+            "(async function({{kuvoSnapshot,kuvoHandlers}}){{\n{}\n{}\n}})({args})",
+            self.live.config.script("hideCode"),
             self.live.config.script("snapshot")
         );
         let Ok(result) = self.live.evaluate(&self.p, &expression, true, true).await else {
@@ -574,6 +579,14 @@ impl<'a> Context<'a> {
         .map_err(|_| bad("The browser couldn't fill the field."))?;
         // Do not echo page/CDP messages from an operation containing a secret.
         Ok(if result == "ok" { result } else { "The page or field changed: nothing was filled. Take a fresh browser_snapshot and try again.".into() })
+    }
+    /// The page's words, without what the user gave through Kuvo.
+    async fn words(&self) -> io::Result<String> {
+        self.run(&self.hiding_code("text"), json!({})).await
+    }
+    /// Script `name` once every code typed here is marked as secret, wherever the page shows it now.
+    fn hiding_code(&self, name: &str) -> String {
+        format!("{}\n{}", self.live.config.script("hideCode"), self.live.config.script(name))
     }
     async fn same_page(&self, host: &str, fields: &[(i64, &str)]) -> io::Result<Option<String>> {
         if fill_site(&self.live.address(&self.p).await).as_deref() != Some(host) {
@@ -724,9 +737,13 @@ impl Browser {
             live.tabs.lock().await.tasks.insert(session.to_owned());
         }
         let result = perform(live, server, session, session_bound, rights, params, &cancel).await;
-        match result {
+        let mut said = match result {
             Ok(value) => value,
             Err(error) => text(format!("The browser ran into a problem: {error}"), true),
+        };
+        for part in said["content"].as_array_mut().into_iter().flatten().filter(|part| part["type"] == "text") {
+            part["text"] = json!(live.codes.hide(words(&part["text"])));
         }
+        said
     }
 }

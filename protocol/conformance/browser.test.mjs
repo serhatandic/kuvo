@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench as benchOf } from "./bench.mjs";
+import { browserMcp, indexOf, said } from "./browser-mcp.mjs";
 import { chosen, saveSettings } from "./settings-store.mjs";
 
 // A conversation here as the box keeps one: a coding agent's.
@@ -305,20 +306,6 @@ test("a failed first browser download reports why and observes its retry time",{
   assert.equal(downloads(source).length,count,"The download is not retried during backoff");
 });
 
-async function browserMcp(box, session = "ses_browser", key = "@engine") {
-  const { boxBinary, launch } = await import("./adapter.mjs");
-  const { createInterface } = await import("node:readline");
-  const fs = await import("node:fs");
-  const binary=boxBinary();
-  const tools=JSON.parse(fs.readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
-  const client=launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TOOL_RELAY:`http://127.0.0.1:${tools.port}/mcp`,KUVO_TOOL_RELAY_KEY:`Bearer ${tools.keys[key]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
-  const lines=createInterface({input:client.child.stdout})[Symbol.asyncIterator]();let next=0;
-  async function mcp(method,params={},onProgress){const id=++next;client.child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");for(;;){const line=await lines.next();assert.ok(!line.done,client.log());const answer=JSON.parse(line.value);if(answer.method==="notifications/progress"){assert.ok(onProgress,line.value);onProgress(answer.params);continue;}assert.equal(answer.id,id,line.value);assert.ok(answer.result,line.value);return answer.result;}}
-  await mcp("initialize",{protocolVersion:"2025-06-18"});
-  return {client,call:(name,args={},onProgress)=>mcp("tools/call",{name,arguments:args,_meta:{"ai.opencode/sessionID":session,...(onProgress?{progressToken:"browser-test"}:{})}},onProgress),close:async()=>{client.child.stdin.end();await client.exited;}};
-}
-function said(result){assert.notEqual(result.isError,true,JSON.stringify(result));return result.content.filter(c=>c.type==="text").map(c=>c.text).join("\n");}
-function indexOf(snapshot,pattern){const line=snapshot.split("\n").find(line=>pattern.test(line)&&/^\[\d+\]/.test(line));assert.ok(line,`No ${pattern} in:\n${snapshot}`);return Number(/^\[(\d+)\]/.exec(line)[1]);}
 async function webPage(t,requests=[],download, cookies=[]){
   const http=await import("node:http"),{once}=await import("node:events");
   const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+7b4kAAAAASUVORK5CYII=","base64");
@@ -676,7 +663,7 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     const code=mcp.call("browser_ask_code",{index:indexOf(page,/name="code"/),prompt:"Fixture code"});
     const codeAsk=await until(async()=>{const result=await ask("GET","kuvo/asks");return result.json?.asks?.find(a=>a.kind==="code");},"No code ask",20000);
     assert.equal((await ask("POST",`kuvo/asks/${codeAsk.id}`,{answer:"code",code:"123456"})).status,200);
-    page=said(await code);assert.match(page,/Filled the code/);assert.doesNotMatch(page,/123456/);
+    page=said(await code);assert.match(page,/Typed the code/);assert.doesNotMatch(page,/123456/);
     const closed=said(await mcp.call("browser_tabs",{action:"close",tab:loginTab}));
     assert.match(closed,/Closed tab/);
     const remaining=await until(async()=>{const tabs=said(await mcp.call("browser_tabs"));return !/Ask fixture/.test(tabs)&&tabs;},"Closed tab stayed in the list",10000);
@@ -1920,7 +1907,7 @@ const answer=async({id,method,params,sessionId})=>{
         }
       }
       if(expression.includes("return kindOf(element);")) value=expression.includes('"index":2')?"password":"text";
-      if(expression.includes("element.setAttribute('data-kuvo-secret', '')")){
+      if(expression.includes("'value').set.call(element, value)")){
         // The CDP stand-in sees only synthetic fixture inputs. Record a
         // boolean, never the value the browser's fill script received.
         const correct=expression.includes('"value":"fixture-vault-password"');
@@ -2637,9 +2624,12 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
 const stableCases={timeout:90000,skip:process.platform==="win32"};
 
 test("the final browser fill checks the port of the document that owns the field", () => {
-  const script = JSON.parse(readFileSync(new URL("../../box/resources/browser/config.json", import.meta.url), "utf8")).scripts.fill;
-  const fill = new Function("find", "index", "site", "kindOf", "wanted", "viewOf", "value", script);
+  const { scripts } = JSON.parse(readFileSync(new URL("../../box/resources/browser/config.json", import.meta.url), "utf8"));
+  const fill = new Function("find", "index", "refusal", "viewOf", "value", scripts.fill);
+  const refusal = new Function("site", "wanted", `${scripts.find}\nreturn refusal;`);
   class Input {
+    localName = "input";
+    type = "password";
     ownerDocument = { location: new URL("https://example.org:8443/login") };
     set value(value) { this.filled = value; }
     scrollIntoView() {}
@@ -2648,7 +2638,7 @@ test("the final browser fill checks the port of the document that owns the field
     setAttribute() {}
   }
   const field = new Input();
-  const run = site => fill(() => field, 1, site, () => "password", "password", () => ({HTMLInputElement:Input, Event}), "fixture");
+  const run = site => fill(() => field, 1, refusal(site, "password"), () => ({HTMLInputElement:Input, Event}), "fixture");
   assert.match(run("example.org"), /nothing was filled/);
   assert.equal(field.filled, undefined);
   assert.equal(run("example.org:8443"), "ok");

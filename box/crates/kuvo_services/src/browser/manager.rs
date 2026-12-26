@@ -230,6 +230,7 @@ struct Living {
     captures: Mutex<HashMap<view::ViewKey, std::sync::Weak<view::Capture>>>,
     _profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     icons: Mutex<HashSet<String>>,
+    codes: page::Codes,
 }
 impl Living {
     async fn launch(
@@ -400,6 +401,7 @@ impl Living {
             captures: Mutex::default(),
             _profile_lock: profile_lock,
             icons: Mutex::default(),
+            codes: page::Codes::default(),
         });
         let mut events = live.pipe.events();
         for guid in pending {

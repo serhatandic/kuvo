@@ -3,7 +3,7 @@ use super::*;
 
 impl Context<'_> {
     pub(super) async fn capture(&self) -> io::Result<String> {
-        if self.run(self.live.config.script("mask"), json!({})).await? != "ok" {
+        if self.run(&self.hiding_code("mask"), json!({})).await? != "ok" {
             return Err(bad("Couldn't hide the filled fields."));
         }
         let capture=async {
@@ -19,7 +19,7 @@ impl Context<'_> {
     }
     pub(super) async fn pdf(&self, file: &Path) -> io::Result<usize> {
         if self
-            .run(self.live.config.script("printMask"), json!({}))
+            .run(&self.hiding_code("printMask"), json!({}))
             .await?
             != "ok"
         {
