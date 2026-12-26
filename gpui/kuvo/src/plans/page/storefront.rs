@@ -14,6 +14,8 @@ use super::{Choice, PlansView};
 use crate::plans::Held;
 
 const HEADLINE: [&str; 2] = ["A second computer for", "always-on bots and heavy work."];
+/// While only the work licence is on sale.
+const LICENCE_HEADLINE: [&str; 2] = ["Use Kuvo for work, on the", "computers you already have."];
 
 fn stack() -> gpui::Div {
     div().flex().flex_col().min_w_0()
@@ -177,11 +179,14 @@ impl PlansView {
         let licence = account.me.is_some() && (!account.signed_in() || account.licence.is_some()) && account.licence_now() == Held::None;
         let rented = account.sandboxes().len();
         let narrow = self.narrow();
-        let headline = stack().debug_selector(|| "plans-headline".into()).text_display(Display::Headline).text_color(c.text).children(HEADLINE.map(|line| div().child(line)));
+        // Sandboxes aren't on sale and the licence is: it comes first, and they follow with their waitlist.
+        let paused = !offers.open();
+        let first = paused && licence && offers.licence_available();
+        let words = if first { LICENCE_HEADLINE } else { HEADLINE };
+        let headline = stack().debug_selector(|| "plans-headline".into()).text_display(Display::Headline).text_color(c.text).children(words.map(|line| div().child(line)));
         let header = div().flex().gap(space::S4).flex_wrap().justify_between().items_end().child(headline).child(self.billing_pill(offers.saving.clone(), cx));
         // Use the gap below the headline for the sales note. Measure both messages in
         // the same cell even when neither is shown, so wrapping can't move the sizes.
-        let paused = !offers.open();
         let full = !paused && offers.room == Some(0);
         let note = |show: bool, id: &'static str| {
             let line = div().col_start(1).row_start(1);
@@ -195,7 +200,7 @@ impl PlansView {
             .py(space::S2)
             .text_ui(TypeSize::Body)
             .text_color(c.text_muted)
-            .child(note(paused, "plans-not-on-sale").child("Sales are paused. Choose a plan to get an email when it’s available."))
+            .child(note(paused, "plans-not-on-sale").child("Sandboxes aren’t on sale right now. Choose a size to get an email when they are."))
             .child(note(full, "plans-full").child(format!("You have the most sandboxes an account can rent ({rented}).")));
         // Show common terms once. Annual equivalents still sit with their own rate.
         let shared = one_under(offers, self.billing).filter(|words| !words.is_empty());
@@ -216,15 +221,20 @@ impl PlansView {
             .pt(if narrow { space::S6 } else { space::S10 })
             .child(self.measure())
             .child(header)
+            .when(first, |d| {
+                d.child(div().pt(space::S8).child(self.licence_line(offers, true, cx)))
+                    .children(self.problem_line().map(|line| line.pt(space::S3)))
+                    .child(div().debug_selector(|| "plans-sandboxes".into()).pt(space::S10).text_ui(TypeSize::Title).medium().text_color(c.text).child(HEADLINE.join(" ")))
+            })
             .child(status)
             .child(
                 stack()
                     .gap(if narrow { space::S3 } else { space::S5 })
                     .child(self.columns(offers, None, shared.is_some(), cx))
-                    .children(self.problem_line())
+                    .children((!first).then(|| self.problem_line()).flatten())
                     .child(terms),
             )
-            .children(licence.then(|| div().pt(if narrow { space::S4 } else { space::S10 }).child(self.licence_line(offers, cx))))
+            .children((licence && !first).then(|| div().pt(if narrow { space::S4 } else { space::S10 }).child(self.licence_line(offers, false, cx))))
             .into_any_element()
     }
 
@@ -394,7 +404,9 @@ impl PlansView {
         let id = plan.id.clone();
         let most = plan.most.or(room).unwrap_or(1).max(1);
         let count = self.count_of(&id).min(most);
-        let style = ButtonStyle::Primary;
+        // (The licence is what can be bought: its button is the one that stands out.)
+        let licence_first = !availability.open() && self.account.read(cx).licence_on_sale();
+        let style = if licence_first { ButtonStyle::Secondary } else { ButtonStyle::Primary };
         let busy = self.changing_busy;
         let action = self.buy_now(plan, availability, room, current);
         let billed = plan.shown.as_ref().map(|shown| shown.billed(self.billing));
@@ -479,8 +491,8 @@ impl PlansView {
         (summary, button)
     }
 
-    /// The work licence alone: a quiet row, never a fourth card.
-    fn licence_line(&mut self, availability: &Availability, cx: &mut Context<Self>) -> AnyElement {
+    /// The work licence alone: a quiet row, never a fourth card. `first`: it's what's on sale.
+    fn licence_line(&mut self, availability: &Availability, first: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let can = availability.licence_available();
         let price = availability.licence_shown.as_ref().map(|shown| shown.short(self.billing).to_owned());
@@ -490,7 +502,7 @@ impl PlansView {
         } else {
             "Use Kuvo for work on computers you already have."
         };
-        ListRow::new("plans-licence", "Just the work licence")
+        ListRow::new("plans-licence", if first { "Work licence" } else { "Just the work licence" })
             .selector("plans-licence")
             .description(description)
             .end_slot(
@@ -502,7 +514,7 @@ impl PlansView {
                     .map(|d| if can {
                         d.child(
                             Button::new("plans-licence-get", "Get Work Licence")
-                                .outlined()
+                                .style(if first { ButtonStyle::Primary } else { ButtonStyle::Outlined })
                                 .size(ButtonSize::Row)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buy_licence(cx))),
                         )

@@ -7,7 +7,7 @@
 // without word, so a lost webhook only delays things.
 
 import { addressGroup } from "../../relay/src/address.ts";
-import { paidAudience, paidSalesOpen } from "./owner-settings.ts";
+import { salesAudience, salesOpen } from "./owner-settings.ts";
 import { HOUR } from "./clock.ts";
 import { productFor, productId } from "./config.ts";
 import { signatureValid, type CreemStatus, type CreemSubscription } from "./creem.ts";
@@ -17,7 +17,7 @@ import { ApiError } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
 import { PLANS, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
-import { buyerRefusal, createHold, endSandbox, planFits, recordSale, requestErase, resumable, salesState, type HoldView } from "./sales.ts";
+import { buyerRefusal, createHold, endSandbox, licenceOnSale, planFits, recordSale, requestErase, resumable, salesState, type HoldView } from "./sales.ts";
 import { requireActiveSession, type Signedin } from "./sessions.ts";
 import { cancelGrantedSubscription, grantStands, isGranted, takeGrant } from "./grants.ts";
 import { EXPORT_WINDOW, MAIN_HOLD, SLOW_AFTER } from "./rentals.ts";
@@ -79,7 +79,7 @@ export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: Plan
   const granted = takeGrant(deps, who, plan, billing, rentalSetup, resumes, quantity);
   if (granted) return granted;
   // Only a grant covering the whole request can bypass the paid sales switch.
-  if (!paidSalesOpen(deps, who.accountId)) throw new ApiError("sales_paused");
+  if (!salesOpen(deps, "rentals", who.accountId)) throw new ApiError("sales_paused");
   const ipHash = ipHashOf(deps, ip);
   const hold = createHold(deps, who, plan, billing, ipHash, rentalSetup, null, resumes, quantity);
   let checkout: { id: string; url: string };
@@ -111,7 +111,7 @@ export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: Plan
     ipHash,
   });
   await afterCheckout(deps, ipHash);
-  if (!paidSalesOpen(deps, who.accountId)) throw new ApiError("sales_paused");
+  if (!salesOpen(deps, "rentals", who.accountId)) throw new ApiError("sales_paused");
   return { ...hold, checkoutUrl: checkout.url };
 }
 
@@ -119,8 +119,7 @@ export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: Plan
 export async function startLicenceCheckout(deps: Deps, who: Signedin, billing: Billing, ip: string): Promise<{ requestId: string; checkoutUrl: string }> {
   const ipHash = ipHashOf(deps, ip);
   buyerRefusal(deps, who.accountId, ipHash);
-  // The licence takes no capacity, but a pause stops every sale, as it does a plan's.
-  if (salesState(deps).paused || !paidSalesOpen(deps, who.accountId)) throw new ApiError("sales_paused");
+  if (!licenceOnSale(deps, who.accountId)) throw new ApiError("sales_paused");
   if (licenceStatus(deps, who.accountId).active) throw new ApiError("licence_active");
   spend(deps, "licence_checkout_account", who.accountId);
   const requestId = randomId("lco");
@@ -139,7 +138,7 @@ export async function startLicenceCheckout(deps: Deps, who: Signedin, billing: B
   }
   recordCheckout(deps, { requestId, creemCheckoutId: checkout.id, accountId: who.accountId, kind: "licence", holdId: null, plan: null, billing, ipHash });
   await afterCheckout(deps, ipHash);
-  if (!paidSalesOpen(deps, who.accountId)) throw new ApiError("sales_paused");
+  if (!licenceOnSale(deps, who.accountId)) throw new ApiError("sales_paused");
   return { requestId, checkoutUrl: checkout.url };
 }
 
@@ -279,7 +278,7 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         // A link issued before closing can still be paid. Commit the subscription and
         // receipt together. Its unsold hold tells the minute job to recheck on reopening.
         if (deps.db.get("SELECT 1 FROM disputes WHERE subscription_id = ?", sub.id)) return;
-        if (!paidSalesOpen(deps, checkout.account_id)) {
+        if (!salesOpen(deps, "rentals", checkout.account_id)) {
           if (known?.status !== "active" || known.period_end !== sub.periodEnd) {
             effects.push({ kind: "deferred_sale", subscriptionId: sub.id });
           }
@@ -666,7 +665,7 @@ function resumableNow(deps: Deps, accountId: string, sandboxId: string, plan: Pl
   let grantId: string | null;
   try { grantId = resumable(deps, accountId, sandboxId, plan).grantId; } catch (error) { if (error instanceof ApiError) return false; throw error; }
   const state = salesState(deps);
-  return grantStands(deps, grantId, plan) ? PLANS[plan].units <= state.freeUnits : paidSalesOpen(deps, accountId) && planFits(state, plan);
+  return grantStands(deps, grantId, plan) ? PLANS[plan].units <= state.freeUnits : salesOpen(deps, "rentals", accountId) && planFits(state, plan);
 }
 
 function subscriptionView(deps: Deps, row: SubscriptionRow): SubscriptionView {
@@ -911,7 +910,7 @@ export async function reconcileSubscriptions(deps: Deps, limit = 20): Promise<vo
      ORDER BY s.checked_at LIMIT ?2`,
     now - HOUR,
     limit,
-    paidAudience(deps),
+    salesAudience(deps, "rentals"),
   );
   for (const { id } of due) {
     try {

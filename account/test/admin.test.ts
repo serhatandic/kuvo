@@ -33,35 +33,39 @@ async function browser() {
   const rentals = await get("/admin/rentals");
   assert.equal(rentals.status, 200);
   const csrf = field(rentals.text, "csrf");
-  const toggle = (enabled: string) => form("/admin/rentals", { csrf, enabled }, cookie);
+  const toggle = (enabled: string, sale = "rentals") => form(`/admin/${sale}`, { csrf, enabled }, cookie);
   return { cookie, get, csrf, toggle, rentals };
 }
 
 const products = testEnv().CREEM_PRODUCTS!;
-for (const [problem, settings, reason] of [
+for (const [problem, settings, reason, closed = ["rentals", "licence"]] of [
   ["a test key in live mode", { CREEM_API_KEY: "creem_test_fake" }, /live.*API key/i],
   ["a live key in owner test mode", { CREEM_MODE: "test", OWNER_TEST_RENTALS: "1", CREEM_API_KEY: "creem_fake" }, /test.*API key/i],
   ["an unrecognized key", { CREEM_API_KEY: "fake" }, /live.*API key/i],
   ["a key with only a prefix", { CREEM_API_KEY: "creem_" }, /live.*API key/i],
   ["a placeholder key", { CREEM_API_KEY: "creem_Placeholder_key" }, /API key/i],
   ["a placeholder key and unset products", { CREEM_API_KEY: "creem_placeholder", CREEM_PRODUCTS: products.replace("prod_pro_yearly", "prod_unset_4") }, /API key.*product ID/i],
-  ["an unset product", { CREEM_PRODUCTS: products.replace("prod_pro_yearly", "prod_unset_4") }, /product ID/i],
-  ["a placeholder product", { CREEM_PRODUCTS: products.replace("prod_licence_yearly", "prod_aPLACEHOLDERb") }, /product ID/i],
+  ["an unset product", { CREEM_PRODUCTS: products.replace("prod_pro_yearly", "prod_unset_4") }, /product ID/i, ["rentals"]],
+  ["a placeholder licence product", { CREEM_PRODUCTS: products.replace("prod_licence_yearly", "prod_aPLACEHOLDERb") }, /product ID/i, ["licence"]],
   ["an empty webhook secret", { CREEM_WEBHOOK_SECRET: "" }, /webhook secret/i],
   ["a blank webhook secret", { CREEM_WEBHOOK_SECRET: " ".repeat(32) }, /webhook secret/i],
   ["a placeholder webhook secret", { CREEM_WEBHOOK_SECRET: "webhook_placeholder" }, /webhook secret/i],
   ["a placeholder webhook secret with the right prefix and length", { CREEM_WEBHOOK_SECRET: "whsec_Placeholder_0123456789" }, /webhook secret/i],
-] as const) describe("Creem with " + problem, () => {
+] as [string, Record<string, string>, RegExp, string[]?][]) describe("Creem with " + problem, () => {
   useService({ ...web, ...settings }, true, true, undefined, false);
-  it("closes previously open sales and explains why the owner cannot reopen them", async () => {
-    db().run("UPDATE owner_settings SET new_rentals = ?", deps().config.creem.mode);
+  it("closes what it can't sell and explains why the owner cannot reopen it", async () => {
+    db().run("UPDATE owner_settings SET new_rentals = ?1, licence_sales = ?1", deps().config.creem.mode);
     await restart();
-    assert.ok(db().get("SELECT 1 FROM owner_settings WHERE new_rentals = 'off'"));
     const { rentals, toggle } = await browser();
     assert.match(rentals.text, reason);
-    assert.doesNotMatch(rentals.text, /name="enabled" value="on"/);
-    assert.equal((await toggle("on")).status, 409);
-    assert.equal((await call("GET", "/v1/availability")).json.sales, "paused");
+    const stored = db().get<Record<string, string>>("SELECT new_rentals AS rentals, licence_sales AS licence FROM owner_settings")!;
+    const shown = (await call("GET", "/v1/availability")).json;
+    for (const sale of ["rentals", "licence"]) {
+      const open = !closed.includes(sale);
+      assert.equal(stored[sale] !== "off", open, sale);
+      assert.equal((await toggle("on", sale)).status, open ? 303 : 409, sale);
+      assert.equal(sale === "rentals" ? shown.sales === "open" : shown.licence.onSale, open, sale);
+    }
     if ("CREEM_WEBHOOK_SECRET" in settings) {
       const response = await deliver({}, sign("{}", settings.CREEM_WEBHOOK_SECRET));
       assert.equal(response.json.error, "bad_signature");
@@ -422,6 +426,7 @@ describe("owner panel", () => {
   it("the existing overview counts plans, included licences per person and active paid licences", async () => {
     const { get, toggle } = await browser();
     await toggle("on");
+    await toggle("on", "licence");
     await setCapacity(8);
     const token = await signIn("buyer@example.test");
     await buy(token, "pro");

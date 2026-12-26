@@ -1214,7 +1214,7 @@ impl Account {
                     return Answer::me_signed_out();
                 }
             }
-            return refusal(status, &value);
+            return refusal(path, status, &value);
         }
         if path == "signin/verify" {
             let Some(token) = value
@@ -1645,10 +1645,10 @@ fn account_mail(field: &str, value: Value) -> Envelope {
 }
 
 /// The app's answer for a refusal from the service: its code, the words for it, and only the
-/// known nonsecret diagnostic fields.
-fn refusal(status: u16, value: &Value) -> Answer {
+/// known nonsecret diagnostic fields. `path` is what was asked, under `kuvo/account/`.
+fn refusal(path: &str, status: u16, value: &Value) -> Answer {
     let reason = value["error"].as_str().unwrap_or("account_unavailable");
-    let mut answer = Answer::error(status, reason, account_message(reason));
+    let mut answer = Answer::error(status, reason, account_message(path, reason));
     if let Some(seconds) = value["retryAfterSeconds"].as_u64() {
         answer.value["retryAfterSeconds"] = json!(seconds);
     }
@@ -1658,8 +1658,10 @@ fn refusal(status: u16, value: &Value) -> Answer {
     answer
 }
 
-fn account_message(reason: &str) -> &'static str {
+fn account_message(path: &str, reason: &str) -> &'static str {
     match reason {
+        // (Its waitlist is for sandboxes.)
+        "sales_paused" if path == "licence/checkout" => "The work licence isn’t on sale right now.",
         "account_mismatch" => "Use the email address for the Kuvo Account on your other computer.",
         "signed_out" => "Sign in to Kuvo Account first.",
         "sold_out" => "That plan is sold out. You can join the waitlist.",
@@ -2034,7 +2036,7 @@ mod tests {
     /// plans, and words of another type are a broken answer.
     #[test]
     fn a_plans_words_reach_the_app_as_the_service_says_them() {
-        let licence = json!({"name":"Work licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000,"available":false});
+        let licence = json!({"name":"Work licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000,"available":false,"onSale":true});
         let offer = |plans: Vec<serde_json::Value>| json!({"sales":"paused","plans":plans,"licence":licence});
         let mut pro = plan("pro");
         pro["pitch"] = json!("For running several agents at once.");
@@ -2113,20 +2115,22 @@ mod tests {
     fn a_refused_checkout_says_which_limit_stopped_it() {
         let generic = "Kuvo Account couldn’t complete that request. Try again.";
         // As the service sends them (account/src/errors.ts): `{error}` with its status.
-        let open = super::refusal(409, &json!({"error":"hold_open"}));
+        let open = super::refusal("holds", 409, &json!({"error":"hold_open"}));
         assert_eq!((open.status, &open.value["reason"]), (409, &json!("hold_open")));
         assert_eq!(open.value["message"], "You already have a checkout open. Finish it in your browser, or try again in an hour.");
-        let hourly = super::refusal(429, &json!({"error":"too_many_holds"}));
+        let hourly = super::refusal("holds", 429, &json!({"error":"too_many_holds"}));
         assert_eq!((hourly.status, &hourly.value["reason"]), (429, &json!("too_many_holds")));
         assert_eq!(hourly.value["message"], "You’ve started too many checkouts in the last hour. Try again later.");
 
-        let sold_out = super::refusal(409, &json!({"error":"sold_out"}));
+        let sold_out = super::refusal("holds", 409, &json!({"error":"sold_out"}));
         assert_eq!(sold_out.value, json!({"reason":"sold_out","message":"That plan is sold out. You can join the waitlist."}));
-        let limited = super::refusal(429, &json!({"error":"rate_limited","retryAfterSeconds":30,"secret":"x"}));
+        let licence = super::refusal("licence/checkout", 409, &json!({"error":"sales_paused"}));
+        assert_eq!(licence.value["message"], "The work licence isn’t on sale right now.");
+        let limited = super::refusal("holds", 429, &json!({"error":"rate_limited","retryAfterSeconds":30,"secret":"x"}));
         assert_eq!(limited.value, json!({"reason":"rate_limited","message":generic,"retryAfterSeconds":30}));
-        let wrong = super::refusal(400, &json!({"error":"wrong_code","attemptsLeft":2}));
+        let wrong = super::refusal("holds", 400, &json!({"error":"wrong_code","attemptsLeft":2}));
         assert_eq!(wrong.value, json!({"reason":"wrong_code","message":"That code doesn't match. Try again.","attemptsLeft":2}));
-        let unsaid = super::refusal(502, &json!({}));
+        let unsaid = super::refusal("holds", 502, &json!({}));
         assert_eq!(unsaid.value, json!({"reason":"account_unavailable","message":generic}));
     }
 

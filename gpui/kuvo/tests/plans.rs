@@ -1295,3 +1295,56 @@ fn the_licence_row_says_whether_it_is_on_sale(cx: &mut TestAppContext) {
     refresh(cx, Cloud::signed_in(Vec::new(), Licence::Own));
     assert!(!shown(cx, "plans-licence") && !shown(cx, "plans-licence-off-sale"), "held: not offered");
 }
+
+/// Sandboxes and the work licence each have a switch, and Plans, Settings and the sidebar draw each
+/// by its own: neither, one or both on sale, signed out and in. With only the licence on sale it
+/// comes first and can be bought, and every size takes a name for when it's back.
+#[gpui::test]
+fn sandboxes_and_the_licence_are_each_sold_by_their_own_switch(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let cloud = |signed_in: bool, sandboxes: bool, licence: bool| Cloud {
+        paused: !sandboxes,
+        licence_sold: Some(licence),
+        ..if signed_in { Cloud::signed_in(Vec::new(), Licence::None) } else { Cloud::signed_out() }
+    };
+    stand_in.cloud(cloud(true, true, true));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    for signed_in in [false, true] {
+        for (sandboxes, licence) in [(false, false), (false, true), (true, false), (true, true)] {
+            let now = format!("signed in {signed_in}, sandboxes {sandboxes}, licence {licence}");
+            stand_in.cloud(cloud(signed_in, sandboxes, licence));
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.account().clone().update(cx, |account, cx| account.refresh(cx));
+                workspace.show_in_computers("plans", window, cx);
+            });
+            cx.run_until_parked();
+            for size in SIZES {
+                assert_eq!(shown(cx, &format!("plans-buy-{size}")), sandboxes, "{now}");
+                assert_eq!(shown(cx, &format!("plans-waitlist-{size}")), !sandboxes, "{now}");
+            }
+            assert_eq!(shown(cx, "plans-not-on-sale"), !sandboxes, "{now}");
+            assert_eq!((shown(cx, "plans-licence-get"), shown(cx, "plans-licence-off-sale")), (licence, !licence), "{now}");
+            let above = bounds(cx, "plans-licence").unwrap().bottom() < bounds(cx, "plans-sizes").unwrap().top();
+            assert_eq!(above, licence && !sandboxes, "{now}: what's on sale comes first");
+
+            workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+            cx.run_until_parked();
+            assert_eq!(shown(cx, "account-see-plans"), sandboxes || licence, "{now}");
+            // The sidebar's card is about sandboxes alone.
+            cx.dispatch_action(kuvo::area::ShowBots);
+            cx.run_until_parked();
+            assert_eq!(shown(cx, "promo-card"), sandboxes, "{now}");
+        }
+    }
+    // Bought while sandboxes aren't on sale; and by its own switch, not from a page gone stale.
+    stand_in.cloud(cloud(true, false, true));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.account().clone().update(cx, |account, cx| account.refresh(cx));
+        workspace.show_in_computers("plans", window, cx);
+    });
+    cx.run_until_parked();
+    click(cx, "plans-licence-get");
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    assert_eq!(stand_in.cloud_now().unwrap().holds, vec!["licence".to_owned()]);
+    assert!(!shown(cx, "checkout-spot"), "nothing of it runs out");
+}

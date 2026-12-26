@@ -15,7 +15,7 @@ VPS beside the relay. It does:
 - **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
   release is out, with a one-click unsubscribe;
 - **anonymous analytics ingest**: a catalog-checked, rate-limited route to our self-hosted OpenPanel;
-- **[the owner panel](owner-panel.md)** at `/admin` for counts, rentals and service health. New paid rentals default to off, even with a configured provider. Grants still start.
+- **[the owner panel](owner-panel.md)** at `/admin` for counts, sales, rentals and service health. New paid rentals and the work licence each have a switch, both off by default. Grants still start.
 - **an admin API**: capacity, pauses, flags, alerts, grants and the numbers;
 - **rented computers on boat.dev**: making, joining, sleeping, waking and deleting them (below).
 
@@ -60,7 +60,7 @@ it; nothing reaches Creem. The backup test needs [age](https://age-encryption.or
 From the environment (`.env`; see `.env.example`). A missing or weak required value normally stops the service at
 start, with every problem listed. Missing or invalid rental settings (`RENTAL_*`, `BOAT_*`) turn rentals or the
 affected provider off ([below](#rented-computers-on-boatdev)). With an empty or placeholder Creem webhook secret,
-the service rejects all webhook events. The owner can still sign in to see why paid rentals are off.
+the service rejects all webhook events. The owner can still sign in to see why nothing can be sold.
 
 | Name | What |
 |---|---|
@@ -88,10 +88,10 @@ the service rejects all webhook events. The owner can still sign in to see why p
 yearly) and set the webhook URL to `https://api.kuvo.run/v1/webhooks/creem`.
 
 At startup the service makes one authenticated [product list request](https://docs.creem.io/skills/creem-api/REFERENCE)
-with a three-second timeout. A 401 or 403 closes paid rentals, as do a key for the wrong mode,
-placeholder keys or product IDs, and a missing or placeholder webhook secret. Other request failures
-are logged and leave the switch unchanged. After correcting the settings, restart the service and
-turn paid rentals back on in the owner panel.
+with a three-second timeout. A 401 or 403 closes paid rentals and the licence, as do a key for the wrong
+mode, a placeholder key, and a missing or placeholder webhook secret. A placeholder product ID closes
+only what it's for. Other request failures are logged and leave the switches unchanged. After correcting
+the settings, restart the service and turn each back on in the owner panel.
 
 ## Routes
 
@@ -104,7 +104,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 
 | Route | Who | What |
 |---|---|---|
-| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now (`licence.available`). Signed in, an account's granted plans show as on sale even while sales are paused, each with `most` (how many one rent takes on its grant). A plan off sale only because sales are paused says `paused` (not sold out) |
+| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sandbox sales are paused (`sales`), which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now, whatever `sales` says (`licence.onSale`; `licence.available` is for apps up to 0.8.0-beta.104, whose button works only while sandboxes are on sale). Signed in, an account's granted plans show as on sale even while sales are paused, each with `most` (how many one rent takes on its grant). A plan off sale only because sales are paused says `paused` (not sold out) |
 | `POST /feedback` | anyone | `{message, replyEmail?, environment?: {version, os}}` with `Idempotency-Key` and `Kuvo-Feedback-Install` (a random 32-digit lowercase hex token specific to feedback). 202 once accepted, including mail queued for retry. |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?, setupId?, holder?}` returns a session token, making the account if new. A setup supplies both setupId and holder. An active setup cannot be replaced here. |
@@ -189,6 +189,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
 - **Refunds** follow Creem's state, like everything else: a full refund ends the subscription
   there, and so the sandbox; a partial (goodwill) one leaves both running. The service makes one
   refund itself: a paid sandbox that can't be made (below, `src/refunds.ts`).
+- **Two switches** (`src/owner-settings.ts`): the owner sells rentals and the work licence apart, and
+  each refuses to open while its own setup is incomplete. Both need Creem's key for the mode, the
+  webhook secret and their own products; rentals also need a provider. In Creem's test mode either is
+  sold only to the owner. A full quota, a provider's trouble and a run of failed rentals never stop
+  the licence; a pause of all sales (disputes, the admin's) stops both.
 - **Spikes and pauses** (`src/spikes.ts`, `src/pauses.ts`): only checkouts created at Creem count.
   3 accounts checking out from one network in a day flag that network and those accounts for a day (their
   holds and licence checkouts are refused; nobody else is). Over 10 checkouts, or over 20 new

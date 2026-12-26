@@ -173,10 +173,14 @@ impl PlansView {
     /// Continue to Payment: signed in, to checkout; else signing in first.
     pub fn go_on(&mut self, cx: &mut Context<Self>) {
         let Some(choice) = self.choice.clone() else { return };
-        // (Nothing new is bought while sales are paused, whatever was picked before. A sandbox
+        // (Nothing new is bought while it isn't on sale, whatever was picked before. A sandbox
         // brought back isn't a new one: the box offered Resubscribe only where it can come back,
         // and the service says no itself where that's changed since.)
-        if self.resubscribing.is_none() && !self.on_sale(cx) {
+        let sold = match choice {
+            Choice::Licence => self.account.read(cx).licence_on_sale(),
+            Choice::Plan(_) => self.resubscribing.is_some() || self.on_sale(cx),
+        };
+        if !sold {
             return;
         }
         self.problem = None;
@@ -203,6 +207,7 @@ impl PlansView {
         self.checkout(cx);
     }
 
+    /// Whether sandboxes are.
     fn on_sale(&self, cx: &App) -> bool {
         self.account.read(cx).on_sale()
     }

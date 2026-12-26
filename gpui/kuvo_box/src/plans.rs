@@ -213,6 +213,9 @@ pub struct LicenceOffer {
     /// Whether it can be bought now (none from a box or service before #5586: while sales are open).
     #[serde(default)]
     pub available: Option<bool>,
+    /// The same, said apart from `sales` (none from a box or service before the licence had its own switch).
+    #[serde(default, rename = "onSale")]
+    pub on_sale: Option<bool>,
 }
 
 impl std::ops::Deref for LicenceOffer {
@@ -227,7 +230,7 @@ impl std::ops::Deref for LicenceOffer {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Availability {
-    /// `open` or `paused`.
+    /// `open` or `paused`: whether sandboxes are on sale.
     #[serde(default)]
     pub sales: String,
     #[serde(default)]
@@ -256,15 +259,16 @@ impl Availability {
         self.plans.iter().find(|plan| plan.id == id)
     }
 
+    /// Whether sandboxes are on sale. The licence says so itself.
     pub fn open(&self) -> bool {
         self.sales == "open"
     }
 
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Whether the licence on its own can be picked now, as the box says (an older box: while
-    /// sales are open).
+    /// Whether the licence on its own can be bought now, as the box says, whatever `sales` says of
+    /// sandboxes. (An older box or service sells it only while sales are open.)
     pub fn licence_available(&self) -> bool {
-        self.licence.available.unwrap_or_else(|| self.open())
+        self.licence.on_sale.unwrap_or_else(|| self.open() && self.licence.available.unwrap_or(true))
     }
 
     /// The plan Plans raises, where the box says one.

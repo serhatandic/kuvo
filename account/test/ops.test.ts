@@ -155,17 +155,17 @@ describe("settings", () => {
   it("accepts a 28-character Creem webhook secret for checkout and signed events", () => {
     const secret = "whsec_0123456789abcdef012345";
     const { creem } = parseConfig(testEnv({ CREEM_WEBHOOK_SECRET: secret }));
-    assert.equal(creemSetupProblem(creem), null);
+    assert.equal(creemSetupProblem(creem, "sandbox"), null);
     assert.ok(signatureValid("{}", sign("{}", secret), creem.webhookSecret));
   });
 
   it("requires whsec_ followed by at least 16 characters for a supplied Creem webhook secret", () => {
     const { creem } = parseConfig(testEnv({ CREEM_WEBHOOK_SECRET: "whsec_" + "a".repeat(16) }));
-    assert.equal(creemSetupProblem(creem), null);
+    assert.equal(creemSetupProblem(creem, "sandbox"), null);
     for (const value of ["short", "a".repeat(32), "whsec_" + "a".repeat(15), "whsec_01234567 89abcdef"]) {
       assert.throws(() => parseConfig(testEnv({ CREEM_WEBHOOK_SECRET: value })),
         (error: unknown) => error instanceof ConfigError && /CREEM_WEBHOOK_SECRET.*whsec_.*16/.test(error.message));
-      assert.ok(creemSetupProblem({ ...creem, webhookSecret: value }));
+      assert.ok(creemSetupProblem({ ...creem, webhookSecret: value }, "licence"));
       assert.equal(signatureValid("{}", sign("{}", value), value), false);
     }
   });

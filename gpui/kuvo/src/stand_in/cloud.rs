@@ -85,8 +85,10 @@ pub struct Cloud {
     pub sandboxes: Vec<Sandbox>,
     /// Defaults to five for the sample account.
     pub sandbox_limit: Option<u64>,
-    /// Sales paused (`sales: paused`): nothing on sale yet, the licence included.
+    /// Sandboxes not on sale (`sales: paused`), nor the licence unless `licence_sold` says so.
     pub paused: bool,
+    /// Whether the licence is on sale by its own switch (none: a service from before it had one).
+    pub licence_sold: Option<bool>,
     /// No price marked as a launch price (`launchPrice: false`).
     pub no_launch_prices: bool,
     /// Joining a waitlist is refused (the service unreachable).
@@ -202,7 +204,10 @@ impl Cloud {
         };
         let mut licence = json!({ "name": "Work Licence", "currency": "USD", "monthlyCents": 1200, "yearlyCents": 12000, "launchPrice": !self.no_launch_prices });
         if !self.no_words {
-            licence["available"] = json!(!self.paused);
+            licence["available"] = json!(!self.paused && self.licence_sold.unwrap_or(true));
+        }
+        if let Some(sold) = self.licence_sold {
+            licence["onSale"] = json!(sold);
         }
         let open = !self.paused || (self.signed_in && self.granted.is_some());
         let mut availability = json!({ "sales": if open { "open" } else { "paused" }, "sandboxLimit": self.sandbox_limit.unwrap_or(5),
@@ -367,7 +372,8 @@ impl Cloud {
                 self.resubscribed.extend(body["resubscribe"].as_str().map(str::to_owned));
                 ((201, json!({ "id": format!("hold_{}", self.holds.len()), "plan": plan, "billing": body["billing"], "units": 1, "expiresAt": "2026-12-03T12:30:00.000Z", "checkoutUrl": "https://api.kuvo.run/v1/sandbox/paid", "state": "paid" })), false)
             }
-            ("POST", "holds" | "licence/checkout") if self.paused => ((409, json!({ "reason": "sales_paused", "message": "It isn’t on sale right now. You can join the waitlist." })), false),
+            ("POST", "holds") if self.paused => ((409, json!({ "reason": "sales_paused", "message": "It isn’t on sale right now. You can join the waitlist." })), false),
+            ("POST", "licence/checkout") if !self.licence_sold.unwrap_or(!self.paused) => ((409, json!({ "reason": "sales_paused", "message": "The work licence isn’t on sale right now." })), false),
             ("POST", "holds") if self.refuse_hold.is_some() => {
                 let (status, reason, message) = self.refuse_hold.unwrap_or_default();
                 ((status, json!({ "reason": reason, "message": message })), false)

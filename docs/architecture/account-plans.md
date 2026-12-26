@@ -31,8 +31,9 @@ Deploy the account service migration and routes before enabling recovery on desk
 
 A release resident talks to the live service at `https://api.kuvo.run`. A debug resident talks to
 nothing, except a loopback service (`http://127.0.0.1` only) named by `KUVO_TEST_ACCOUNT_URL` from a
-scratch home. While the service's sales are paused (`sales: paused` in availability), nothing can be
-bought, the licence included; clients show the prices as not on sale yet and keep the waitlist.
+scratch home. Sandboxes and the work licence are sold apart. While sandbox sales are paused (`sales: paused` in
+availability), clients show their prices as not on sale yet and keep the waitlist. Whether the licence
+can be bought is `licence.onSale` alone (a service without it: `licence.available`).
 
 ## App routes
 
@@ -52,7 +53,7 @@ still a 503.
 
 | Method / path | Request | Success |
 |---|---|---|
-| GET availability | — | 200: `sales: open / paused`, `plans[]` (id, name, units, currency, monthlyCents, yearlyCents, available, includesLicence; optional cpus, memoryGb, diskGb, launchPrice, and the words Plans shows: pitch, points[], note, recommended), `licence` (name, currency, monthlyCents, yearlyCents; optional launchPrice, available), optional sandboxLimit |
+| GET availability | — | 200: `sales: open / paused`, `plans[]` (id, name, units, currency, monthlyCents, yearlyCents, available, includesLicence; optional cpus, memoryGb, diskGb, launchPrice, and the words Plans shows: pitch, points[], note, recommended), `licence` (name, currency, monthlyCents, yearlyCents; optional launchPrice, available, onSale), optional sandboxLimit |
 | POST signin/start | email, optional idempotencyKey (stable across retry of the same send) | 202: challengeId, expiresAt, resendAt |
 | POST signin/verify | challengeId, code (8 characters) | 200: account {id,email,created?}, sessionId; never token |
 | GET me | — | 200: account {id,email} and sessionId; both null if signed out |

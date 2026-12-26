@@ -1601,6 +1601,18 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "p1b-sign-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-waiting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-declined", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
+    // The two switches: neither, only the work licence, only sandboxes, and both on sale.
+    Screen { slug: "p1-sold-neither-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-neither-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-licence-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-licence-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-sandboxes-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-sandboxes-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-both-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-both-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-licence-plans-narrow", width: 760., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-licence-plans-signed-out", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-licence-account-signed-out", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
     // A checkout Kuvo Account refuses: one already open, and the hourly limit, each said in the bar.
     Screen { slug: "p1b-hold-open", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-too-many-holds", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
@@ -8128,7 +8140,12 @@ fn main() -> anyhow::Result<()> {
                     "p1b-too-many-holds" => Some((429, "too_many_holds", "You’ve started too many checkouts in the last hour. Try again later.")),
                     _ => None,
                 };
-                cloud.paused = screen.slug.starts_with("p1-paused") || (screen.slug.starts_with("c4-buy-") && screen.slug.ends_with("-paused"));
+                let sold = screen.slug.strip_prefix("p1-sold-").and_then(|slug| slug.split('-').next());
+                if let Some(sold) = sold {
+                    cloud = if screen.slug.ends_with("-signed-out") { Cloud::signed_out() } else { Cloud::signed_in(Vec::new(), Licence::None) };
+                    cloud.licence_sold = Some(matches!(sold, "licence" | "both"));
+                }
+                cloud.paused = matches!(sold, Some("neither" | "licence")) || screen.slug.starts_with("p1-paused") || (screen.slug.starts_with("c4-buy-") && screen.slug.ends_with("-paused"));
                 stand_in.cloud(cloud);
                 if screen.slug.starts_with("c2a-behind") {
                     stand_in.fleet_phase(0);

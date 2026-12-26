@@ -110,6 +110,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200) else { return Err(mismatch().into()) };
         let plans = list_in(fields.0.to_mut(), "plans").ok_or_else(mismatch)?;
         add_fields(plans, &[("paused", serde_json::json!("bool")), ("most", serde_json::json!("number"))])?;
+        // Whether the licence is sold now, apart from `sales`. (An app that knows only `available`
+        // can't sell it while sandboxes aren't on sale.)
+        add(object_in(fields.0.to_mut(), "licence").ok_or_else(mismatch)?, &[("onSale", serde_json::json!("bool"))])?;
     }
     Ok(())
 }

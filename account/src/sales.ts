@@ -3,7 +3,7 @@
 // statement so buyers at the same moment can't both take the last units. The hold names that
 // provider, and its rental is made there.
 
-import { paidSalesOpen } from "./owner-settings.ts";
+import { salesOpen } from "./owner-settings.ts";
 import { runs } from "./billing.ts";
 import type { CreemStatus } from "./creem.ts";
 import { DAY, HOUR, iso, MINUTE } from "./clock.ts";
@@ -315,6 +315,7 @@ export function endSandbox(deps: Deps, sandboxId: string, reason: EndReason = "p
 }
 
 export interface Availability {
+  /** Whether sandboxes are on sale. The licence says so itself. */
   sales: "open" | "paused";
   plans: {
     id: PlanId;
@@ -345,8 +346,16 @@ export interface Availability {
     pitch: string;
     recommended: boolean;
   }[];
-  /** `available`: whether the licence can be bought now (not while sales are paused). */
-  licence: { name: string; currency: "USD"; monthlyCents: number; yearlyCents: number; launchPrice: boolean; available: boolean };
+  /**
+   * `onSale`: whether the licence can be bought now, whatever `sales` says of sandboxes. `available` is
+   * for apps up to 0.8.0-beta.104, whose button for it does nothing while `sales` is paused.
+   */
+  licence: { name: string; currency: "USD"; monthlyCents: number; yearlyCents: number; launchPrice: boolean; available: boolean; onSale: boolean };
+}
+
+/** Whether the account can buy the licence now. It takes no capacity and no provider: only a pause of all sales stops it. */
+export function licenceOnSale(deps: Deps, accountId: string | null): boolean {
+  return salesOpen(deps, "licence", accountId) && !salesState(deps).paused;
 }
 
 /**
@@ -356,15 +365,17 @@ export interface Availability {
  */
 export function availability(deps: Deps, granted: ReadonlyMap<PlanId, number> = new Map(), accountId: string | null = null): Availability {
   const state = salesState(deps);
-  const open = paidSalesOpen(deps, accountId);
+  const open = salesOpen(deps, "rentals", accountId);
+  const licence = licenceOnSale(deps, accountId);
   const paidFits = (id: PlanId) => open && planFits(state, id);
   const grantFits = (id: PlanId) => granted.has(id) && PLANS[id].units <= state.freeUnits && typeof deps.providers.place(deps.db, id, true) === "string";
   const fits = (id: PlanId) => paidFits(id) || grantFits(id);
   // A grant takes precedence even when regular sales are open.
   const most = (id: PlanId) => grantFits(id)
     ? { most: Math.min(granted.get(id)!, Math.floor(state.freeUnits / PLANS[id].units)) } : {};
+  const sales = (!open || state.paused || state.providersPaused) && !PLAN_IDS.some(grantFits) ? "paused" : "open";
   return {
-    sales: (!open || state.paused || state.providersPaused) && !PLAN_IDS.some(grantFits) ? "paused" : "open",
+    sales,
     plans: PLAN_IDS.map((id) => {
       const plan = PLANS[id];
       return {
@@ -386,7 +397,7 @@ export function availability(deps: Deps, granted: ReadonlyMap<PlanId, number> = 
         recommended: plan.recommended,
       };
     }),
-    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly, launchPrice: LICENCE.launchPrice, available: open && !state.paused },
+    licence: { name: LICENCE.name, currency: "USD", monthlyCents: LICENCE.cents.monthly, yearlyCents: LICENCE.cents.yearly, launchPrice: LICENCE.launchPrice, available: licence && sales === "open", onSale: licence },
   };
 }
 

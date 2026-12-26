@@ -1,6 +1,6 @@
 // The lifecycle broker owns provider state, never conversation contents or account credentials on guests.
 import { createPrivateKey, createPublicKey, diffieHellman, randomBytes } from "node:crypto";
-import { paidSalesOpen, paidAudience } from "./owner-settings.ts";
+import { salesOpen, salesAudience } from "./owner-settings.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
@@ -175,10 +175,10 @@ export class Rentals {
     return hmacHex(this.deps.config.rentals!.brokerSecret, `rental-claim-v1:${row.id}:${row.claim_until}${attempt ? `:${attempt}` : ""}`);
   }
   private canStart(row: Row): boolean {
-    return row.grant_id !== null || paidSalesOpen(this.deps, row.account_id);
+    return row.grant_id !== null || salesOpen(this.deps, "rentals", row.account_id);
   }
   private syncRows() {
-    const audience = paidAudience(this.deps);
+    const audience = salesAudience(this.deps, "rentals");
     this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id,provider,making_since) SELECT s.id,h.rental_setup,COALESCE(h.provider,?1),?2
       FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL
         AND (h.grant_id IS NOT NULL OR ?3 = 'all' OR s.account_id = ?3)`,

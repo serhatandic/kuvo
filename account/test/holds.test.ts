@@ -58,7 +58,7 @@ describe("capacity holds", () => {
           recommended: false,
         },
       ],
-      licence: { name: "Work licence", currency: "USD", monthlyCents: 1200, yearlyCents: 12000, launchPrice: true, available: true },
+      licence: { name: "Work licence", currency: "USD", monthlyCents: 1200, yearlyCents: 12000, launchPrice: true, available: true, onSale: true },
     });
   });
 
@@ -360,6 +360,7 @@ describe("spikes", () => {
     assert.equal(mail.to(ADMIN_EMAIL).filter((m) => m.subject.includes("disputes")).length, 1);
     const other = await signIn("innocent@example.com");
     assert.equal((await hold(other, "starter")).json.error, "sales_paused");
+    assert.equal((await call("POST", "/v1/licence/checkout", { token: other, body: { billing: "monthly" } })).json.error, "sales_paused");
   });
 });
 
