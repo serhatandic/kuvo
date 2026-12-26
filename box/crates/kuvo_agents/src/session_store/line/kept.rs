@@ -193,7 +193,7 @@ fn load(db: &Connection, session: &str) -> Result<(Line, Whole), Error> {
     Ok((line, whole))
 }
 
-fn save(db: &Connection, session: &str, line: &Line, mut whole: Whole) -> Result<(), Error> {
+fn save(db: &Connection, session: &str, line: &Line, mut whole: Whole, arrived: Option<i64>) -> Result<(), Error> {
     let mut messages = Vec::new();
     let mut ids = HashSet::new();
     let states = line.starting.iter().map(|input| (input, State::Starting))
@@ -205,7 +205,7 @@ fn save(db: &Connection, session: &str, line: &Line, mut whole: Whole) -> Result
             messages.push(Message { id: input.id.clone(), state, input: serde_json::to_string(input).map_err(unreadable)? });
         }
     }
-    rows::set_messages(db, Of::Line, session, &messages, &line.sent)?;
+    rows::set_messages_at(db, Of::Line, session, &messages, &line.sent, arrived)?;
     for completion in &line.completions {
         rows::note(db, session, completion)?;
     }
@@ -230,7 +230,7 @@ fn file_behind(db: &Connection, session: &str, folder: &Path) -> Result<(), Erro
     write(folder, &agent)?;
     #[cfg(debug_assertions)]
     kuvo_store::test_stop::at("line-filed");
-    save(db, session, &line, Whole { filed: vec![digest(&agent)], behind: false, ..whole })
+    save(db, session, &line, Whole { filed: vec![digest(&agent)], behind: false, ..whole }, None)
 }
 
 /// The line that waits after an earlier Kuvo went on from a file that was behind: what its file
@@ -314,6 +314,7 @@ impl KeptLines {
         let (filed, files) = (id.clone(), folder.clone());
         let edited = self.messages()?.change_then_blocking(move |db| {
             let (mut line, mut whole) = load(db, &id)?;
+            let arrived = (!whole.unread).then(kuvo_store::now_ms);
             if whole.unread {
                 line = Line::take_from(&mut read_agent(&folder)?)?;
                 whole.unread = false;
@@ -333,7 +334,7 @@ impl KeptLines {
                 if whole.behind {
                     whole.completions.extend(line.completions.iter().cloned());
                 }
-                save(db, &id, &line, whole)?;
+                save(db, &id, &line, whole, arrived)?;
             }
             Ok((value, changed))
         }, move |db, _| if trial { file_behind(db, &filed, &files) } else { Ok(()) })?;
@@ -342,6 +343,24 @@ impl KeptLines {
             kuvo_store::test_stop::at("line-saved");
         }
         Ok(edited)
+    }
+
+    pub(super) async fn waiting_since(&self, session: &str, id: &str) -> io::Result<Option<u64>> {
+        let (session, id) = (session.to_owned(), id.to_owned());
+        self.database.read(move |db| rows::waiting_since(db, &session, &id)).await
+    }
+
+    /// A file that couldn't be taken in may also have something waiting.
+    pub(super) fn waiting_sessions(&self) -> io::Result<HashSet<String>> {
+        self.messages()?.read_blocking(|db| {
+            let mut sessions: HashSet<_> = rows::waiting_sessions(db)?.into_iter().collect();
+            for (id, json) in rows::wholes(db, Of::Line)? {
+                if serde_json::from_str::<Whole>(&json).map_or(true, |whole| whole.unread) {
+                    sessions.insert(id);
+                }
+            }
+            Ok(sessions)
+        })
     }
 
     /// None where its file has yet to be read.
@@ -359,7 +378,7 @@ impl KeptLines {
             if trial {
                 whole.falls_behind(&before);
             }
-            save(db, &id, &line, Whole { unread: false, ..whole })
+            save(db, &id, &line, Whole { unread: false, ..whole }, Some(kuvo_store::now_ms()))
         }, move |db, ()| if trial { file_behind(db, &filed, &folder) } else { Ok(()) })
     }
 
@@ -372,7 +391,7 @@ impl KeptLines {
             filed.push(digest(agent));
         }
         let id = session.to_owned();
-        self.messages()?.change_blocking(move |db| save(db, &id, &line, Whole { filed, ..Whole::default() }))
+        self.messages()?.change_blocking(move |db| save(db, &id, &line, Whole { filed, ..Whole::default() }, None))
     }
 
     pub(in crate::session_store) fn forget(&self, session: &str) -> io::Result<()> {
@@ -455,7 +474,7 @@ impl KeptLines {
                     line = both;
                 }
                 (whole.unread, whole.behind) = (false, false);
-                save(db, &id, &line, whole)?;
+                save(db, &id, &line, whole, None)?;
             }
             messages::set_state(db, FILES_READ, trial.as_deref().unwrap_or(ONCE))
         })
@@ -494,7 +513,7 @@ impl KeptLines {
         let id = session.to_owned();
         self.messages()?.change_blocking(move |db| {
             let (line, whole) = load(db, &id)?;
-            save(db, &id, &line, Whole { behind: whole.behind && !filed.is_empty(), filed, ..whole })
+            save(db, &id, &line, Whole { behind: whole.behind && !filed.is_empty(), filed, ..whole }, None)
         })
     }
 }

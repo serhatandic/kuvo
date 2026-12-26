@@ -120,6 +120,28 @@ fn agent(inbox: &[&str]) -> Value {
 }
 
 #[tokio::test]
+async fn restart_reads_only_waiting_or_starting_lines_and_files_that_could_not_be_read() {
+    let home = Home::new(agent(&["msg_waiting"])).await;
+    assert_eq!(home.waits().await, ["msg_waiting"]);
+    home.store.kept_lines.database.change(|db| {
+        for n in 0..350 {
+            rows::note(db, &format!("ses_quiet{n}"), "msg_old")?;
+        }
+        for (id, of, state) in [
+            ("ses_start", Of::Line, State::Starting),
+            ("ses_queue", Of::Queue, State::Kept),
+            ("ses_unread", Of::Line, State::Unread),
+        ] {
+            let message = Message { id: "msg_next".into(), state, input: json!(input("msg_next")).to_string() };
+            rows::set_messages(db, of, id, &[message], &[])?;
+        }
+        set_whole(db, "ses_file", &Whole { unread: true, ..Whole::default() })
+    }).await.unwrap();
+    let sessions = home.store.waiting_sessions().await.unwrap();
+    assert_eq!(sessions, HashSet::from([CHAT.into(), "ses_start".into(), "ses_file".into()]));
+}
+
+#[tokio::test]
 async fn what_waited_in_a_file_is_taken_in_once_and_the_file_loses_it() {
     let mut before = agent(&["msg_a", "msg_b"]);
     before["inboxHeld"] = json!(["msg_a"]);

@@ -162,6 +162,15 @@ impl Admission {
 }
 
 impl SessionStore {
+    pub(crate) async fn waiting_since(&self, session: &str, id: &str) -> io::Result<Option<u64>> {
+        self.kept_lines.waiting_since(session, id).await
+    }
+
+    pub(crate) async fn waiting_sessions(&self) -> io::Result<std::collections::HashSet<String>> {
+        let lines = self.kept_lines.clone();
+        tokio::task::spawn_blocking(move || lines.waiting_sessions()).await?
+    }
+
     /// What waits in the conversation's line, which of it the box holds, and whether the box hands
     /// what's queued over itself.
     pub(crate) async fn admitted_line(&self, session: &str) -> io::Result<Option<(Vec<Input>, Vec<String>, bool)>> {
@@ -173,7 +182,7 @@ impl SessionStore {
 
     /// Earlier residents promoted the whole line to steers on handover. Only undo
     /// that for messages with a saved queue position and no start or handoff.
-    pub(crate) async fn restore_admission(&self, session: &str) -> io::Result<Option<(Vec<Input>, Vec<String>)>> {
+    pub(crate) async fn restore_admission(&self, session: &str) -> io::Result<Option<(Vec<Input>, Vec<String>, bool)>> {
         self.edit_line(session, |line| {
             let mut changed = false;
             for input in &mut line.inputs {
@@ -186,7 +195,7 @@ impl SessionStore {
                     changed = true;
                 }
             }
-            ((line.inputs.clone(), line.queue.held(&line.inputs)), changed)
+            ((line.inputs.clone(), line.queue.held(&line.inputs), line.in_turn()), changed)
         }).await
     }
 

@@ -10,11 +10,13 @@
 // Claude Code, Codex and OpenCode, which can be asked whether they have a message, and Antigravity
 // and Grok Build, which can't.
 import assert from "node:assert/strict";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { request, until } from "./adapter.mjs";
+import { boxBinary, request, until, write } from "./adapter.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
-import { headers, scriptedClaude, transcript } from "./claude.mjs";
+import { headers, scriptedClaude, stopFixtureHolders, transcript } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { scriptedOpenCode } from "./opencode-model.mjs";
@@ -67,6 +69,162 @@ async function opened(t, { open, seed = (fixture, id) => fixture.seed(id), words
 
 const message = "msg_cutstart", words = "Cut off as it started";
 const unsure = here => async () => (await here.waiting()).some(item => item.id === message && /not confirmed/.test(item.deliveryLine ?? ""));
+
+// Two very different agent protocols. Kuvo goes away after the first reply, with two
+// messages already in the agent's line. Nobody opens the conversation after the restart.
+const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+for (const [name, working] of [
+  ["Antigravity", [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working." } } }, "hang"]],
+  ["Codex", [["item/completed", { item: { type: "agentMessage", id: "m1", text: "Working." } }], "stop"]],
+]) for (const cut of ["restart", "crash", "update", "adoption", "Stop"]) {
+  const skip = process.platform === "win32" || (cut === "update" && !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to the released kuvo-box.");
+  test(`${name}: messages waiting behind an interrupted turn after ${cut}`, { skip, timeout: 90000 }, async t => {
+    const here = await opened(t, agents[name]);
+    const { fixture } = here;
+    const waits = ["msg_first", "msg_last"];
+    // A restarted agent can get earlier words as context. Only the first
+    // turn should hang, even if the next prompt quotes the first one.
+    fixture.script("Queued msg_", [working[0]]);
+    fixture.script(words, cut === "adoption" ? [working[0], { until: "finish" }] : working);
+    await fixture.start(cut === "update" ? boxBinary(previous) : undefined);
+    assert.equal((await here.send(message, words)).status, 200);
+    await until(async () => JSON.stringify(await here.rows()).includes("Working."), here.told, 20000);
+    for (const id of waits) {
+      const answer = await here.ask("POST", "send", { id, words: "Queued " + id, delivery: "queue" });
+      assert.equal(answer.status, 200, answer.text);
+    }
+    const waiting = () => until(async () => {
+      const items = await here.waiting();
+      return items.length === waits.length && items.map(item => item.id);
+    }, here.told, 10000);
+    assert.deepEqual(await waiting(), waits);
+    if (cut === "Stop") assert.equal((await here.ask("POST", "stop", {})).status, 200);
+    if (cut === "crash" || cut === "adoption") {
+      await fixture.crash();
+      // A machine crash takes the agent with it. If only the resident
+      // crashed, its replacement must let the live turn finish first.
+      if (cut === "crash") await stopFixtureHolders(fixture.home);
+    } else await fixture.stop();
+    await fixture.start();
+    if (cut === "adoption") {
+      assert.deepEqual(await waiting(), waits);
+      assert.equal(here.heard("Queued msg_first"), 0);
+      fixture.go("finish");
+    }
+    if (cut === "Stop") {
+      const line = (await here.ask("GET", "queue?items=1")).json;
+      assert.equal(line.paused, true, JSON.stringify(line));
+      assert.deepEqual(await waiting(), waits);
+      assert.equal((await here.ask("POST", "queue/resume", {})).status, 200);
+    }
+    const prompts = () => agents[name].words(fixture).map(prompt => prompt.split("\n").at(-1));
+    await until(() => prompts().includes("Queued msg_last"), here.told, 15000);
+    const rows = await here.answered(waits.at(-1));
+    assert.equal(rows.find(row => row.type === "idle").outcome, cut === "adoption" ? "succeeded" : "interrupted");
+    assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.id), [message, ...waits]);
+    assert.deepEqual(prompts(), [words, ...waits.map(id => "Queued " + id)]);
+    await until(async () => !(await here.waiting()).length, here.told, 10000);
+  });
+}
+
+// Seed the saved line with the resident stopped. An imported inbox
+// must not inherit the importer's clock as its time of arrival.
+for (const [name, source, end, queued, recent, selection] of [
+  ["25 hours ago", "native", -25, -25, false],
+  ["in the bridge home", "bridge", -25, null, false],
+  ["with a recent bridge message", "bridge", -25, -1, true],
+  ["with a bridge message dated tomorrow", "bridge", -1, 25, false],
+  ["during handover", "bridge", -25, null, false, { held: true }],
+  ["during preparation", "bridge", -25, null, false, { held: true, startState: "preparing", starts: {} }],
+  ["before the agent took it", "bridge", -25, null, false, { held: true, startState: "handing", starts: {} }],
+  ["during Send Now", "bridge", -25, null, false, { sendNow: true }],
+  ["without a clock", "bridge", null, null, false],
+  ["in the distant future", "native", 25, -25, false],
+  ["with a recent queued message", "native", -25, -1, true],
+  ["with a recent end", "native", -1, -25, true],
+  ["with a slightly fast clock", "native", -25, 1, true],
+]) test(`Antigravity: age of a line interrupted ${name}`, {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const here = await opened(t, agents.Antigravity);
+  const { fixture } = here;
+  const at = hours => Date.now() + hours * 3600000;
+  const input = { id: "msg_queued", text: "Please continue.\nİzmir", delivery: selection ? "steer" : "queue", files: [], ...selection };
+  const inbox = [input];
+  if (selection) inbox.push({ id: "msg_after", text: "A follow-up", delivery: "queue", files: [] });
+  if (source === "native") {
+    await fixture.start();
+    await here.waiting();
+    await fixture.stop();
+    const db = new DatabaseSync(path.join(fixture.home, "run/messages/messages.db"));
+    try {
+      db.prepare("INSERT INTO message (session,id,state,place,input,at) VALUES (?,?,'waiting',0,?,?)")
+        .run(session, input.id, JSON.stringify(input), at(queued));
+    } finally { db.close(); }
+  } else {
+    // beta.49's messageID stores the clock and a counter in the first 12 digits.
+    if (queued !== null) {
+      const tick = BigInt.asUintN(48, (BigInt(at(queued)) << 12n) + 1n);
+      input.id = "msg_" + tick.toString(16).padStart(12, "0") + "ABCDEFGHIJKLMN";
+    }
+    write(path.join(fixture.home, "agents/sessions", session, "agent.json"), JSON.stringify({ inbox }));
+  }
+  const time = end === null ? {} : { created: at(end) };
+  const messages = [{ type: "user", id: "msg_work", text: "Work", time }];
+  if (source === "bridge" && end !== null) {
+    messages.push({ type: "idle", id: "msg_done", outcome: "succeeded", time });
+  }
+  fixture.seed(session, providers.agy, { messages });
+  await fixture.start();
+  if (!recent) {
+    for (let start = 0; start < 2; start++) {
+      if (start) { await fixture.stop(); await fixture.start(); }
+      const line = await until(async () => {
+        const answer = await here.ask("GET", "queue?items=1");
+        return answer.json?.items && (answer.json.paused || here.heard(input.text)) && answer.json;
+      }, here.told, 10000);
+      assert.equal(line.paused, true, JSON.stringify(line));
+      assert.equal(line.bar.idle.line, "Queue paused");
+      assert.equal(line.bar.idle.go.id, "resume");
+      assert.deepEqual(line.items.map(row => [row.id, row.words]), inbox.map(row => [row.id, row.text]));
+      for (const item of inbox) assert.equal(here.heard(item.text), 0);
+    }
+    assert.equal((await here.ask("POST", "queue/resume", {})).status, 200);
+  }
+  await here.answered(inbox.at(-1).id);
+  for (const item of inbox) assert.equal(here.heard(item.text), 1);
+  await until(async () => !(await here.waiting()).length, here.told, 10000);
+});
+
+test("Codex: messages waiting behind an interrupted turn after the agent heard the first", {
+  skip: process.platform === "win32", timeout: 90000,
+}, async t => {
+  const here = await opened(t, agents.Codex);
+  const { fixture } = here;
+  // The replacement app-server can answer from the previous one's history.
+  write(path.join(fixture.root, "codex-rewind-mode"), "legacy");
+  fixture.script("First turn", [{ until: "finish" }]);
+  fixture.env.KUVO_TEST_SEND_STOP = "start-heard#2";
+  await fixture.start();
+  assert.equal((await here.send("msg_before", "First turn")).status, 200);
+  await until(() => here.heard("First turn"), here.told, 10000);
+  for (const [id, text] of [[message, words], ["msg_last", "After the cut"]]) {
+    const answer = await here.ask("POST", "send", { id, words: text, delivery: "queue" });
+    assert.equal(answer.status, 200, answer.text);
+  }
+  await until(async () => (await here.waiting()).length === 2, here.told, 10000);
+  fixture.go("finish");
+  await until(async () => !(await here.ask("GET", "queue").then(() => true, () => false)), "Kuvo never ended.", 30000);
+  await fixture.stop();
+  await stopFixtureHolders(fixture.home);
+  delete fixture.env.KUVO_TEST_SEND_STOP;
+  await fixture.start();
+  await until(() => here.heard("After the cut"), here.told, 15000);
+  const rows = await here.answered("msg_last");
+  assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.id), ["msg_before", message, "msg_last"]);
+  assert.deepEqual(agents.Codex.words(fixture).map(prompt => prompt.split("\n").at(-1)), ["First turn", words, "After the cut"]);
+  assert.deepEqual(await here.waiting(), []);
+});
 
 /** The conversation on its next start, after Kuvo ended at `step` of the message's own. */
 async function cutOff(t, agent, step, first = false) {
