@@ -42,6 +42,8 @@ pub(super) struct Overview {
     pub woken: bool,
     pub sessions: work::AllSessions,
     pub confirm: Option<Cancel>,
+    /// The watch (its letters) it asks to allow.
+    pub allowing: Option<String>,
     /// Each bot's notes, as last read.
     pub notes: HashMap<(String, String), memory::Kept>,
     pub memory: memory::MemoryView,
@@ -381,7 +383,7 @@ impl BotsView {
         self.tasks.insert("page-again".into(), task);
     }
 
-    pub(super) fn read_overview(&mut self, cx: &mut Context<Self>) {
+    pub fn read_overview(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.page_key() else { return };
         self.tasks.remove("partial-page");
         self.tasks.remove("page-again");
@@ -456,7 +458,7 @@ impl BotsView {
         self.leave_note(cx);
         self.leave_job();
         self.selection.clear();
-        self.overview.confirm = None;
+        (self.overview.confirm, self.overview.allowing) = (None, None);
         if self.overview.tab != tab {
             // From where its views start, with who it is still over them where that's in view.
             if self.tabs_stuck()

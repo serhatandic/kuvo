@@ -139,6 +139,7 @@ impl BotsView {
             old: None,
             label: None,
             action: Some("session".into()),
+            allow: None,
         }
     }
 
@@ -236,8 +237,20 @@ impl BotsView {
     }
 
     pub(super) fn ask_to_stop(&mut self, cancel: Option<Cancel>, cx: &mut Context<Self>) {
-        self.overview.confirm = cancel;
+        (self.overview.confirm, self.overview.allowing) = (cancel, None);
         cx.notify();
+    }
+
+    /// Asks whether the watch `letters` may run its check; none: not now.
+    pub fn ask_to_allow(&mut self, letters: Option<String>, cx: &mut Context<Self>) {
+        (self.overview.confirm, self.overview.allowing) = (None, letters);
+        cx.notify();
+    }
+
+    /// Lets it run `check`, as its question showed it.
+    pub(super) fn allow_watch(&mut self, letters: String, check: String, cx: &mut Context<Self>) {
+        let Some(session) = self.bot().map(|bot| bot.session.clone()) else { return };
+        self.change_work("stop", move |client, _| client.allow_watch(&session, &letters, &check), cx);
     }
 
     pub(super) fn stop_waking(&mut self, cancel: Cancel, cx: &mut Context<Self>) {
@@ -271,7 +284,7 @@ impl BotsView {
                 if this.shown == shown {
                     // (One that couldn't be stopped is still asked about.)
                     if result.is_ok() {
-                        this.overview.confirm = None;
+                        (this.overview.confirm, this.overview.allowing) = (None, None);
                     }
                     this.problem = result.err().map(|error| edit_problem(&error, "Couldn’t save this change.", "Try again."));
                     this.read_overview(cx);

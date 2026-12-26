@@ -29,7 +29,7 @@ impl Resources {
             let desktop = kuvo_os::mac_box::mac_home_checked(&home)?;
             let loaded = kuvo_store::settings::load(&home, desktop)?;
             let mut blocks = Vec::new();
-            let yours = kuvo_store::session_rules::from_settings(loaded.as_ref(), desktop);
+            let here = kuvo_store::session_rules::Here::with(&home, kuvo_store::session_rules::from_settings(loaded.as_ref(), desktop));
             if let Some(data) = loaded {
                 settings::append_rules(&Value::Object(data), &mut blocks, "tool.use");
             }
@@ -40,7 +40,7 @@ impl Resources {
             policy.agent_rules.clear();
             policy.person_home = kuvo_os::platform::person_home();
             policy.session_rules =
-                settings::converted(kuvo_store::session_rules::said(&session, yours.as_deref()));
+                settings::converted(kuvo_store::session_rules::said(&session, &here));
             Ok(Self(policy))
         })
         .await?
