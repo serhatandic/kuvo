@@ -292,9 +292,19 @@ docker network connect edge-kuvoaccount <the edge proxy's container>   # or add 
 ```
 
 The edge project provisions the `edge-kuvoaccount` network in `scripts/create-networks.sh`.
-Before reloading the edge, enable Cloudflare Authenticated Origin Pulls on both relay
-names (`link.kuvo.run` and `kuvolink.porigam.com.tr`) and `sandbox-broker.kuvo.run`,
-as on `api.kuvo.run`. Check the edge's `cloudflare-aop.conf` on each host first.
+Roll out the edge changes in this order.
+
+1. Check the edge's `cloudflare-aop.conf` and enable Cloudflare Authenticated Origin Pulls
+   for `link.kuvo.run`, `kuvolink.porigam.com.tr` and `sandbox-broker.kuvo.run` first.
+   Leave the existing setting on `api.kuvo.run` in place.
+2. Deploy the account service. Install `01-kuvo-common.conf`, `kuvo-link.conf`,
+   `kuvo-link-proxy.conf`, `kuvo-account.conf` and `kuvo-sandbox-broker.conf` together.
+   Run `nginx -t`, then reload nginx once it passes. Check both relay names and the broker.
+
+To roll back origin authentication, remove only the `cloudflare-aop.conf` includes in
+`kuvo-link-proxy.conf` and `kuvo-sandbox-broker.conf`. Run `nginx -t`, reload nginx after
+it passes, then turn off Authenticated Origin Pulls for those three names. Leave the
+account host and shared path checks in place.
 
 The server blocks in `nginx/kuvo-account.conf` use the shared http-level settings in
 `../relay/nginx/01-kuvo-common.conf`, the edge listen and TLS includes, and Let’s Encrypt
