@@ -2764,6 +2764,8 @@ test("a conversation moves at the first try from a computer that has done much a
   const shadow = key(["typed-draft", setup, session, message]);
   const fence = { formatVersion: 1, digest: "scoped:" + "C".repeat(43), draftReplayFence: { setup, session, id: message } };
   write(path.join(store, shadow + ".json"), JSON.stringify(fence));
+  // One that's cut off could have been this conversation's: it stays behind, and the result says so.
+  write(path.join(store, key(["cut", "off"]) + ".json"), '{"formatVersion":1,"dig');
   const source = here.start();
   const destination = there.start();
   const [original] = await Promise.all([source.ready(), destination.ready()]);
@@ -2781,6 +2783,7 @@ test("a conversation moves at the first try from a computer that has done much a
   assert.equal(first.status, 202, first.text);
   const outcome = await settled(first.json.move.id);
   assert.equal(outcome.state, "done", JSON.stringify(outcome));
+  assert.match(outcome.note ?? "", /couldn’t read some of this computer’s records .* stayed behind/, JSON.stringify(outcome));
   assert.deepEqual(readJSON(path.join(there.home, "run/owned-data/mutations", shadow + ".json")), fence);
 });
 

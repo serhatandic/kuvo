@@ -7,11 +7,14 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If you put your main computer back from a backup, what you changed since then stays: passwords, logins you removed, who may use one, pauses and your setup’s settings. Your other computers give it all back. Before, the older ones could come back on every computer.
+- A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.
 - Your sign-in code keeps working for its ten minutes even if another code is sent. After the usual limit, a new network can still request a code up to the daily inbox limit.
 - Kuvo counts changing IPv6 addresses on the same network together when limiting requests.
 
 - The relay has room for 250,000 setups. Daily limits on new setups from one network leave room for others, and returning computers keep their place.
 
+- Messages you queued while an agent was working go on in order if Kuvo restarts or an update interrupts the turn. If you pressed Stop, the queue has been quiet for over a day, or Kuvo can’t tell how long it’s been, the messages wait for you to press Resume.
 - Your computers follow, and are removed or erased by, only a computer that your own setup added. Before, they took the word of Kuvo’s relay server for who the main computer is, so someone in control of that server could have taken them over.
 - The Vault holds tens of thousands of logins, and all your computers have them. Each login is saved by itself, so bringing over a whole password manager takes seconds, not minutes, and adding or changing one stays quick.
 - You can bring over a password manager’s export also where you have several computers and the Vault is still empty.
@@ -69,6 +72,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When a group chat on another computer doesn’t open, it says why: that computer isn’t connected, didn’t answer or couldn’t open it.
 - Moving a conversation works on a computer that’s in use, however much it has done before. It was refused for a minute or more with “still indexing the receipts”, and on a busy computer every time.
 - A move whose other computer has gone quiet says that it’s waiting on a busy computer too. Now and then it never said so.
+- A move says so in its result when Kuvo couldn’t read some of its records of what was sent between your computers and left them behind.
+- A computer whose clock ran ahead and is set right again doesn’t do again what an agent asked for before.
 - What you never allow counts on all your computers, however many rules there are. With over 500 on one computer, its rules weren’t shared at all, and nothing said so. The page now names the rules there’s no room for on the others.
 - Files you attach stay as long as their conversation. They used to go after 14 days, and a picture pasted into something you hadn’t sent yet after a week.
 - On a Mac, a picture that a conversation, your Library and an agent’s files all have takes its space on the disk once. Deleting it in one place leaves the others as they are.

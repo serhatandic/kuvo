@@ -102,7 +102,7 @@ Left as it is, a rare case: a power cut while an administrator's swap waits for 
 
 ## Release gates
 
-Use disposable homes and a local test-key-signed feed; no production key. The conformance harness (`protocol/conformance/updates.test.mjs`, binaries named by its `KUVO_*` env variables) stands in for the OS launcher on the Mac only, not for installer, feed check, pack verification or selection/trial.
+Use disposable homes and a local test-key-signed feed; no production key. The conformance harness (`protocol/conformance/updates*.test.mjs`, binaries named by its `KUVO_*` env variables) stands in for the OS launcher on the Mac only, not for installer, feed check, pack verification or selection/trial.
 
 Every release must still update with no app, SSH or clicks (only the signed switch time plus bounded transfer and trial) from the pre-0.8 line (0.7.2) and beta.1 through the stored signed bridge (beta.49) installed by authenticated repair, from the release people run now, and over a large older Work Queue. Work, held turns and identity survive; beta.1's direct native offer is refused without touching its data. Old holders speak a different protocol at the TypeScript-to-Rust boundary, so that one migration settles the old process instead of adopting it.
 

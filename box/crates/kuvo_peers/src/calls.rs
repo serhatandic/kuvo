@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-use kuvo_store::{age, messages::{Messages, damaged, done::{self, ANSWERED, CALL, Claim, Made}}};
+use kuvo_store::{age, messages::{Messages, done::{self, ANSWERED, CALL, Claim, Made}}};
 use kuvo_wire::{
     keys::{decode_exact, encode},
     mail::{Envelope, MAX_PLAINTEXT},
@@ -247,6 +247,14 @@ pub struct MailedCall {
     pub at: Millis,
     #[serde(flatten)]
     pub request: Request,
+}
+
+impl MailedCall {
+    /// When it was made by this computer's clock: what the other's is ahead by is taken off. (That
+    /// one is behind can't be told from a letter that was long on its way.)
+    fn made_here(&self, now: Millis) -> Millis {
+        self.made.saturating_sub(self.at.saturating_sub(now).max(0))
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -862,7 +870,7 @@ impl Calls {
             }
             _ => {}
         }
-        if call.request.tool != Tool::ListSessions && let Some(why) = age::refusal(call.made, now) {
+        if call.request.tool != Tool::ListSessions && let Some(why) = age::refusal(call.made_here(now), now) {
             return no(why, false);
         }
         if matches!(call.request.tool, Tool::StartSession | Tool::Bots | Tool::Computers | Tool::Settings) && now.abs_diff(call.made) > DAY as u64 {
@@ -1205,11 +1213,11 @@ impl Taken {
 
     /// On disk before anything is done. False: it may have been done already.
     async fn claim(&self) -> Result<bool, NotDone> {
-        let (id, digest, made) = (self.id.as_str().to_owned(), between(&self.key, &self.call.from), self.call.made);
-        let tool = self.call.request.tool;
+        let (id, digest, made) = (self.id.as_str().to_owned(), between(&self.key, &self.call.from), self.call.made_here(self.now));
+        let (tool, now) = (self.call.request.tool, self.now);
         self.messages.change(move |db| Ok(match done::claim(db, CALL, &id, Some(&digest), Made::Lately)? {
-            // (Made before a damaged database was replaced, it may be one that was lost with it.)
-            Claim::New => matches!(tool, Tool::StopSession | Tool::StopWork) || !age::lost(Some(made), damaged(db)?),
+            // (It may have been done, and its row be lost.)
+            Claim::New => matches!(tool, Tool::StopSession | Tool::StopWork) || !done::lost(db, made, now)?,
             Claim::Known(row) => tool.goes_on() && row.at.is_none(),
             // (Its age was asked as it came in: `take`.)
             Claim::Other | Claim::Refused(_) => false,

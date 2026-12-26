@@ -24,6 +24,20 @@ pub struct VaultSetup {
     pub value: Option<Arc<Value>>,
     /// What the list beside the setup comes to (`kuvo_store::vault_list`), and its own sequence.
     pub list: Option<(u64, Arc<Value>)>,
+    /// The number of a list this main signed and doesn't know of, as another computer has it. Until
+    /// it signed above that, it changes nothing.
+    pub later: Option<(u64, u64)>,
+}
+
+pub(crate) const LATER: &str = "vaultListLater";
+
+/// A list's number as it's written.
+pub(crate) fn number(at: &Value) -> Option<(u64, u64)> {
+    Some((at[0].as_u64()?, at[1].as_u64()?))
+}
+
+pub(crate) fn later(link: &Link) -> Option<(u64, u64)> {
+    number(link.extra.get(LATER)?)
 }
 
 pub(super) fn accepted(link: &Link) -> Option<VaultSetup> {
@@ -40,6 +54,7 @@ pub(super) fn accepted(link: &Link) -> Option<VaultSetup> {
             .map_or(0, |entry| entry.sequence),
         value: link.value(SharedKind::VaultCatalog).filter(|_| !link.shared.contains_key(&SharedKind::VaultList)).cloned().map(Arc::new),
         list: link.shared.get(&SharedKind::VaultList).map(|entry| (entry.sequence, Arc::new(entry.value.clone()))),
+        later: later(link).filter(|_| setup.role == Role::Primary),
     })
 }
 

@@ -158,6 +158,8 @@ enum Command {
     },
     /// What follows a turn's end (`Service::after_end`), unless a later end's replaced it.
     AfterEnd { session: String, wait: u64 },
+    /// An ask that was still open on restart has closed.
+    AfterRestart { session: String },
     /// Uncertain handoffs are due to be looked at again (`Service::check_steers_soon`).
     CheckSteers { session: String },
     /// Uncertain handoffs looked at again.
@@ -235,6 +237,7 @@ impl Command {
             | Self::RetryAnswer { session, .. }
             | Self::StepBoundary { session, .. }
             | Self::AfterEnd { session, .. }
+            | Self::AfterRestart { session, .. }
             | Self::CheckSteers { session }
             | Self::Reconciled { session, .. }
             | Self::Unsettled { session, .. }
@@ -388,6 +391,9 @@ struct Conversation {
     routine_stopped: bool,
     /// Its line couldn't be read as this resident started (`Service::restored`).
     unrestored: bool,
+    /// A waiting line whose restart decision is deferred until we can
+    /// read it, hear from the agent or finish an outstanding question.
+    recovery: line::Recovery,
     routine_timer: Option<u64>,
     routine_ready: u64,
     routine_judging: Option<Vec<routine::Candidate>>,
@@ -451,6 +457,9 @@ const STOP_GRACE: Duration = Duration::from_secs(8);
 /// waits for it.
 pub type LineGate = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// The queue owner persists an age hold for this session and its steers.
+pub type HoldOldLine = Arc<dyn Fn(String, Vec<String>) -> futures_util::future::BoxFuture<'static, io::Result<()>> + Send + Sync>;
+
 /// What the line was about to go on with as it asked the box, for when it may.
 struct Asked {
     ended: Option<bool>,
@@ -502,7 +511,7 @@ impl SessionRuns {
         location: ConfigLocation,
         update: Update,
     ) -> Self {
-        Self::start_with_limits(
+        let (runs, start) = Self::prepare_with_limits(
             agents,
             store,
             home,
@@ -510,11 +519,15 @@ impl SessionRuns {
             update,
             Arc::new(crate::turn_projection::Unheard),
             String::new(),
-        )
+            None,
+        );
+        start(runs.notice_requests());
+        runs
     }
 
-    /// The resident's usage service receives the plan readings from every live turn.
-    pub fn start_with_limits(
+    /// Attach the resident's queue, usage gate and outstanding asks before
+    /// recovery can start a turn. The returned function starts the actor.
+    pub fn prepare_with_limits(
         agents: ResidentAgents,
         store: SessionStore,
         home: PathBuf,
@@ -522,7 +535,8 @@ impl SessionRuns {
         update: Update,
         limits: Arc<dyn crate::PlanLimits>,
         computer: String,
-    ) -> Self {
+        hold_old_line: Option<HoldOldLine>,
+    ) -> (Self, impl FnOnce(NoticeRequests)) {
         let (commands, requests) = mpsc::channel(32);
         // Turns agents begin on their own come here, as line requests.
         let (offers, mut offered) = mpsc::unbounded_channel::<crate::session::OwnTurn>();
@@ -614,6 +628,7 @@ impl SessionRuns {
         let service = Service {
             computer,
             limits,
+            hold_old_line,
             line_gate: line_gate.clone(),
             folders: folders.clone(),
             person: person.clone(),
@@ -633,8 +648,10 @@ impl SessionRuns {
             commands: commands.downgrade(),
             notices: line::notices(store.clone(), agents.feed().clone()),
         };
-        tokio::spawn(service.run(requests, update));
-        Self {
+        let start = move |asks| {
+            tokio::spawn(service.run(requests, update, asks));
+        };
+        let runs = Self {
             agents,
             stop_grace: STOP_GRACE,
             asks,
@@ -650,7 +667,8 @@ impl SessionRuns {
             line_gate,
             folders,
             person,
-        }
+        };
+        (runs, start)
     }
 
     /// The box's word on what a line may start by itself, attached once the box has its queues.
@@ -1726,6 +1744,7 @@ impl SessionRuns {
 #[derive(Clone)]
 struct Service {
     computer: String,
+    hold_old_line: Option<HoldOldLine>,
     idle_close: Duration,
     limits: Arc<dyn crate::PlanLimits>,
     line_gate: Arc<std::sync::OnceLock<LineGate>>,
@@ -1763,6 +1782,7 @@ type KeptFiles = (String, FileOperation, io::Result<Value>, Reply<Value>);
 /// The actor's state: every conversation it knows of now, and the tasks it
 /// waits on.
 struct State {
+    requests: NoticeRequests,
     conversations: BTreeMap<String, Conversation>,
     /// Only conversations with open threads have deadlines; the first is the next wake.
     idle: BTreeSet<(Instant, String)>,
@@ -1819,15 +1839,16 @@ impl Service {
         })
     }
 
-    async fn run(self, commands: mpsc::Receiver<Command>, update: Update) {
+    async fn run(self, commands: mpsc::Receiver<Command>, update: Update, requests: NoticeRequests) {
         self.store.set_reads(Some(self.reads()));
         let store = self.store.clone();
-        self.run_until_closed(commands, update).await;
+        self.run_until_closed(commands, update, requests).await;
         store.set_reads(None);
     }
 
-    async fn run_until_closed(self, mut commands: mpsc::Receiver<Command>, update: Update) {
+    async fn run_until_closed(self, mut commands: mpsc::Receiver<Command>, update: Update, requests: NoticeRequests) {
         let mut state = State {
+            requests,
             conversations: BTreeMap::new(),
             idle: BTreeSet::new(),
             preparations: JoinSet::new(),
@@ -2678,6 +2699,11 @@ impl Service {
                 self.step_boundary(state, &session, &turn).await
             }
             // (One whose end was since followed, or replaced by a later end's, is let go of.)
+            Command::AfterRestart { session } => {
+                if state.conversation(&session).recovery == line::Recovery::Question {
+                    Box::pin(self.after_restart(state, &session)).await;
+                }
+            }
             Command::AfterEnd { session, wait } => {
                 if state.after_ends.get(&session).is_some_and(|(_, pending)| *pending == wait) {
                     self.follow_end(state, &session).await;
@@ -2753,6 +2779,7 @@ impl Service {
             conversation.routine_stopped = false;
         }
         conversation.asked = None;
+        conversation.recovery = line::Recovery::None;
         conversation.switching = None;
         conversation.goes_on = false;
         conversation.doing = Doing::Starting {

@@ -33,6 +33,8 @@ mod now;
 mod queue;
 #[path = "inbox/reads.rs"]
 mod reads;
+#[path = "inbox/restart.rs"]
+mod restart;
 #[path = "inbox/switch.rs"]
 mod switch;
 
@@ -654,6 +656,18 @@ async fn start_after(
     kind: AgentKind,
     update: Update,
 ) -> SessionRuns {
+    let (runs, start) = prepare_after(root, store, script, kind, update).await;
+    start(runs.notice_requests());
+    runs
+}
+
+async fn prepare_after(
+    root: &Path,
+    store: &SessionStore,
+    script: &Shared,
+    kind: AgentKind,
+    update: Update,
+) -> (SessionRuns, impl FnOnce(kuvo_agents::session_runs::NoticeRequests)) {
     let home = kuvo_store::home::Home::new(root.to_owned()).unwrap();
     let kinds = [Some(kind), script.lock().unwrap().also];
     let factories = kinds.into_iter().flatten()
@@ -663,7 +677,7 @@ async fn start_after(
         .await
         .unwrap();
     script.lock().unwrap().agents = Some(agents.clone());
-    SessionRuns::start_with_limits(
+    SessionRuns::prepare_with_limits(
         agents,
         store.clone(),
         root.to_owned(),
@@ -671,6 +685,7 @@ async fn start_after(
         update,
         Arc::new(StandLimits(script.clone())),
         String::new(),
+        None,
     )
 }
 

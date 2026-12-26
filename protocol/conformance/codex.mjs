@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  boxBinary, isolatedEnv, localRelay, privateHome, readJSON, releasedStart, request, scratch, startBox, until, write,
+  boxBinary, isolatedEnv, localRelay, privateHome, readJSON, releasedStart, request, scratch, serving, startBox, until, write,
 } from "./adapter.mjs";
 import { headers, stopFixtureHolders, transcript } from "./claude.mjs";
 
@@ -635,9 +635,9 @@ export async function scriptedCodex(fixture = {}) {
   const codex = {
     binary, home, env, root: base.HOME,
     get listener() { return listener; },
-    async start() {
-      resident = startBox({ binary, home, env, relay });
-      listener = await resident.ready();
+    async start(version = binary) {
+      resident = startBox({ binary: version, home, env, relay });
+      listener = await serving(resident);
       return listener;
     },
     async stop() {

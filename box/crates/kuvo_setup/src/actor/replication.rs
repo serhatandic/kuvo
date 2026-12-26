@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::{Owner, installer_pending, new_setup};
+use super::{Owner, installer_pending, new_setup, put_back::{HandedBack, apart, forgets}};
 use crate::{
     Error, checkpoint, document,
     lease::{self, Action},
@@ -66,9 +66,36 @@ pub(super) enum AuthoritySendError {
 
 /// Where an entry comes among those of its kind. The Vault's list has a number of its own, which goes
 /// on where its entry starts over: with a main that was away as it moved beside the setup.
-fn place(kind: SharedKind, entry: &crate::model::Entry) -> (Option<(u64, u64)>, u64) {
+pub(super) fn place(kind: SharedKind, entry: &crate::model::Entry) -> (Option<(u64, u64)>, u64) {
     let number = (kind == SharedKind::VaultList).then(|| Some((entry.value["at"][0].as_u64()?, entry.value["at"][1].as_u64()?))).flatten();
     (number, entry.sequence)
+}
+
+/// What the main's signed values come as.
+#[derive(Deserialize)]
+pub(super) struct Replica {
+    pub id: String,
+    pub epoch: u64,
+    pub replica: Shared,
+    #[serde(default)]
+    pub outcomes: Outcomes,
+}
+
+/// How many of its last changes a signed copy names, and of each kind at least: many changes to one
+/// say nothing about the others.
+const OUTCOMES: usize = 256;
+const OF_EACH_KIND: usize = 8;
+
+fn last_outcomes(all: &Outcomes) -> Outcomes {
+    let mut sorted: Vec<_> = all.iter().collect();
+    sorted.sort_by_key(|(_, outcome)| std::cmp::Reverse(outcome.position()));
+    let mut of_kind: HashMap<String, usize> = HashMap::new();
+    let (first, rest): (Vec<_>, Vec<_>) = sorted.into_iter().partition(|(_, outcome)| {
+        let count = of_kind.entry(outcome.kind().to_string()).or_default();
+        *count += 1;
+        *count <= OF_EACH_KIND
+    });
+    first.into_iter().chain(rest).take(OUTCOMES).map(|(operation, outcome)| (operation.clone(), outcome.clone())).collect()
 }
 
 /// The latest turn known of a main this computer can't place, in `run/link.json`, and how long that counts.
@@ -628,7 +655,7 @@ impl Owner {
             {
                 claim.insert("adopted".into(), json!(true));
             }
-            for field in ["leadershipPending", "peerNames", "pairing", "appPairing", "marketplaceHead"] {
+            for field in ["leadershipPending", "peerNames", "pairing", "appPairing", "marketplaceHead", super::vault_catalog::LATER] {
                 next.extra.shift_remove(field);
             }
         } else {
@@ -853,11 +880,15 @@ impl Owner {
                 .filter(|doc| doc.kind == Kind::SetupShared);
             if let Some(doc) = doc {
                 self.told_usage_in(from, &doc);
-                self.take_replica(doc).await?;
+                self.take_replica(from, doc).await?;
             } else if let Some(peer) = self.host(from) {
                 let have = document::header(&self.link, &self.exports);
                 self.send(&peer, json!({"docs":{"have":have},"at":lease::wall()})).await;
             }
+        }
+        // (The main started again, or connected again: it may be put back, or newer, only now.)
+        if (given.ask || given.have.is_some() && !given.reply) && self.link.setup()?.position.primary == from {
+            self.handed_back = None;
         }
         if let Some(mut have) = given.have {
             have.truncate(512);
@@ -1010,7 +1041,7 @@ impl Owner {
         match doc.kind {
             Kind::SetupShared => {
                 self.told_usage_in(from, &doc);
-                self.take_replica(doc).await
+                self.take_replica(from, doc).await
             }
             Kind::SetupCheckpoint => {
                 let setup = self.link.setup()?;
@@ -1100,21 +1131,13 @@ impl Owner {
         }
     }
 
-    async fn take_replica(&mut self, doc: Document) -> Result<(), Error> {
-        #[derive(Deserialize)]
-        struct Replica {
-            id: String,
-            epoch: u64,
-            replica: Shared,
-            #[serde(default)]
-            outcomes: Outcomes,
-        }
+    async fn take_replica(&mut self, from: &str, doc: Document) -> Result<(), Error> {
         let setup = self.link.setup()?;
-        if setup.role != Role::Member
-            || setup.sign != encode(&doc.origin)
-            || setup.position.epoch != doc.n
-        {
+        if setup.sign != encode(&doc.origin) || setup.position.epoch != doc.n {
             return Ok(());
+        }
+        if setup.role != Role::Member {
+            return self.take_back(doc).await;
         }
         let head = doc.body.get("marketplaceHead").and_then(Value::as_u64);
         let large_skills = document::carries_large_skills(&doc);
@@ -1136,17 +1159,26 @@ impl Owner {
         }
         // Settled apart: an older main's list can be behind or disagree for as long as it leads.
         let kept = self.link.take_marketplace(&mut replica.replica, false);
-        if replica.replica.known.keys().any(|kind| !kind.published())
-            || replica.replica.known.iter().any(|(kind, entry)| {
-                *kind != SharedKind::MarketplaceInstallations
-                    && self.link.shared.get(kind).is_some_and(|old| {
-                        place(*kind, old) > place(*kind, entry)
-                            || (place(*kind, old) == place(*kind, entry) && old.value != entry.value)
-                    })
-            })
-        {
+        if replica.replica.known.keys().any(|kind| !kind.published()) {
             return Ok(());
         }
+        let known = || replica.replica.known.iter().filter(|(kind, _)| **kind != SharedKind::MarketplaceInstallations)
+            .filter_map(|(kind, entry)| Some((*kind, self.link.shared.get(kind)?, entry)));
+        if known().any(|(kind, old, entry)| {
+            place(kind, old) > place(kind, entry) || (place(kind, old) == place(kind, entry) && old.value != entry.value)
+                || kind == SharedKind::MembershipAndAccess && forgets(&old.value, &entry.value) && !self.handed_back.as_ref().is_some_and(HandedBack::in_vain)
+        }) {
+            return self.hand_back(from).await;
+        }
+        // (It went on from before the last change here, and further since. A main that doesn't take
+        // that back is on an older version, and followed as before.)
+        if document::cached(&self.link, Kind::SetupShared).is_some()
+            && known().any(|(kind, old, entry)| old.sequence < entry.sequence && apart(&self.link.shared_outcomes, &replica.outcomes, kind, doc.n, old.sequence))
+            && !self.handed_back.as_ref().is_some_and(HandedBack::in_vain)
+        {
+            return self.hand_back(from).await;
+        }
+        self.handed_back = None;
         let mut next = self.link.clone();
         let mut changed = false;
         if let Some(n) = head.filter(|n| *n > self.link.marketplace_reported().max(self.link.marketplace_head())) {
@@ -1319,6 +1351,11 @@ impl Owner {
             if self.directory_expected && self.handle.heard.get().is_none() {
                 return Ok(());
             }
+            // (Its Vault list is to be signed above one the others have: until then they'd take the list
+            // here for what came after theirs, and nothing of theirs would be told again.)
+            if super::vault_catalog::later(&self.link).is_some() {
+                return Ok(());
+            }
             let doc = self.signed_replica(&peer, marketplace_sequence)?;
             let large = self.link.marketplace_copy_is_large(marketplace_sequence);
             let deltas = !large && self.knows_feature(&peer.key, copy_delta::FEATURE);
@@ -1353,7 +1390,7 @@ impl Owner {
     pub(super) async fn publish_inline(&self, peer: &Host, message: &Value) -> Result<(), Error> {
         let Some(n) = message["marketplaceSequence"].as_u64() else { return Ok(()) };
         let Some(entry) = self.link.shared.get(&SharedKind::MarketplaceInstallations) else { return Ok(()) };
-        if n >= entry.sequence || !crate::marketplace_data::blobs::separate(&entry.value) { return Ok(()); }
+        if n >= entry.sequence || !crate::marketplace_data::blobs::separate(&entry.value) || super::vault_catalog::later(&self.link).is_some() { return Ok(()); }
         let mut copy = entry.clone();
         copy.value = crate::marketplace_data::blobs::inline(self.files.root(), &entry.value, message["largeSkills"] == true)
             .map_err(|_| Error::Invalid("Marketplace files"))?;
@@ -1419,14 +1456,7 @@ impl Owner {
             .chain(library)
             .collect();
         let replica = Shared { known, unknown: self.link.shared.unknown.clone() };
-        let mut outcomes: Vec<_> = self.link.shared_outcomes.iter().collect();
-        outcomes.sort_by_key(|(_, outcome)| outcome.position());
-        let outcomes: Outcomes = outcomes
-            .into_iter()
-            .rev()
-            .take(256)
-            .map(|(operation, outcome)| (operation.clone(), outcome.clone()))
-            .collect();
+        let outcomes = last_outcomes(&self.link.shared_outcomes);
         let mut body = json!({
             "id": setup.position.id, "epoch": setup.position.epoch,
             "relayTerm": self.lease.seen.as_ref().map(|lease| lease.term), "replica": replica, "outcomes": outcomes,
@@ -1444,17 +1474,17 @@ impl Owner {
         ).map_err(Into::into)
     }
 
-    async fn send_doc(&self, peer: &Host, doc: documents::Envelope) {
+    /// Answers whether all of it went out.
+    pub(super) async fn send_doc(&self, peer: &Host, doc: documents::Envelope) -> bool {
         if doc.d.len() + doc.s.len() + 16 > 48_000 {
-            if let Ok(parts) = documents::split(&doc) {
-                for part in parts {
-                    self.send(peer, json!({"docs": {"part": part}, "at": lease::wall()}))
-                        .await;
-                }
+            let Ok(parts) = documents::split(&doc) else { return false };
+            let mut sent = true;
+            for part in parts {
+                sent &= self.send(peer, json!({"docs": {"part": part}, "at": lease::wall()})).await;
             }
+            sent
         } else {
-            self.send(peer, json!({"docs": {"give": [doc]}, "at": lease::wall()}))
-                .await;
+            self.send(peer, json!({"docs": {"give": [doc]}, "at": lease::wall()})).await
         }
     }
 
@@ -1553,6 +1583,27 @@ fn a_computer_that_doesnt_take_the_mains_tip_is_told_of_it_less_and_less() {
         }
     }
     assert_eq!(sent, 13);
+}
+
+#[cfg(test)]
+impl Owner {
+    async fn take_from_main(&mut self, doc: Document) -> Result<(), Error> {
+        let main = self.link.setup()?.position.primary.clone();
+        self.take_replica(&main, doc).await
+    }
+}
+
+#[test]
+fn a_signed_copy_names_the_last_changes_of_every_kind() {
+    let outcome = |kind: &str, sequence: u64| {
+        let made = json!({"kind": kind, "epoch": 1, "sequence": sequence, "baseRevision": sequence - 1, "proposal": "p", "status": "committed", "offlineEdit": null});
+        (format!("{kind:-<24}{sequence:04}"), serde_json::from_value(made).unwrap())
+    };
+    let all: Outcomes = (1..=600).map(|n| outcome("vaultList", n)).chain((1..=12).map(|n| outcome("setupInstructions", n))).collect();
+    let named = last_outcomes(&all);
+    let of = |kind: &str| named.keys().filter(|operation| operation.starts_with(kind)).count();
+    assert_eq!((named.len(), of("setupInstructions"), of("vaultList")), (256, 8, 248));
+    assert!(named.keys().any(|operation| operation.ends_with("0600")) && named.keys().any(|operation| operation.starts_with("setupInstructions") && operation.ends_with("0012")));
 }
 
 #[cfg(test)]

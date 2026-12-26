@@ -2716,6 +2716,26 @@ impl Engine {
         hold_on(self, lease.target(), session, items, how).await
     }
 
+    /// Pause a line the agents found too old to restart unattended. Save
+    /// the same hold as the queue uses when its own messages are too old.
+    /// The actor is waiting here, so don't call back into the inbox.
+    pub fn hold_old_lines(&self) -> impl Fn(String, Vec<String>) -> futures_util::future::BoxFuture<'static, io::Result<()>> + use<> {
+        let queues = self.queues.clone();
+        move |session, steers| {
+            let queues = queues.clone();
+            Box::pin(async move {
+                queues.put(&session, move |queue| {
+                    if !queue.is_paused() && !queue.has_limit_stop() && queue.order.is_empty()
+                        && queue.held.is_empty() && queue.waiting.is_empty()
+                    {
+                        queue.held_by = Some(HeldBy::Age);
+                        queue.held = steers;
+                    }
+                }).await.map(drop)
+            })
+        }
+    }
+
     /// The queue paused for the user, until they write or Resume; `if_limited`: only one a usage
     /// limit paused, so its reset doesn't set it going.
     pub async fn pause_for_user(&self, session: &str, if_limited: bool) -> Result<(), Refusal> {

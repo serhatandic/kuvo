@@ -12,13 +12,16 @@ pub const TOO_OLD: &str = "This was asked for more than 30 days ago, so it wasn'
 /// For who asked, where it's from more than a day ahead: once forgotten, it could be done again.
 pub const AHEAD: &str = "By its date this is asked for only later, so it wasn't done: a computer's clock is wrong. Have the user set it right, then ask again.";
 
-/// For who asked, where what's remembered may have gone with a damaged record.
-pub const LOST: &str = "Kuvo's record of what it already did was damaged and had to be repaired, so it can't tell whether this was done before, and it wasn't done now. Check whether it was done back then before you ask again.";
+/// For who asked, where what's remembered of it may be gone before its time.
+pub const LOST: &str = "Kuvo's record of what it already did isn't whole, so it can't tell whether this was done before, and it wasn't done now. Check whether it was done back then before you ask again.";
 
-/// Whether what isn't known here may have been done, and forgotten in the repair at `repaired`:
-/// what was asked for before that, or doesn't say when it was.
-pub fn lost(made: Option<i64>, repaired: Option<i64>) -> bool {
-    repaired.is_some_and(|repaired| made.is_none_or(|made| made <= repaired))
+/// The same, where asking again at once gets the same answer.
+pub const LOST_FOR_NOW: &str = "Kuvo's record of what it already did was damaged and has just been repaired, so it can't tell whether this was done before, and it wasn't done now. Check whether it was done. If it wasn't, ask again in an hour.";
+
+/// Whether what isn't known here may have been done, and what was remembered `until` then lost:
+/// what was asked for by then, or doesn't say when it was. That's no longer asked for a month later.
+pub fn lost(made: Option<i64>, until: Option<i64>, now: i64) -> bool {
+    until.is_some_and(|until| made.map_or(now < ends(until), |made| made <= until))
 }
 
 /// Why what was asked for at `made` isn't done where nothing here knows of it. None: it's new.
@@ -108,10 +111,11 @@ mod tests {
 
     #[test]
     fn whats_from_before_a_repair_or_doesnt_say_may_be_lost_with_it() {
-        for (made, repaired, may_be) in [
-            (Some(5), None, false), (None, None, false), (Some(5), Some(5), true), (Some(6), Some(5), false), (None, Some(5), true),
+        for (made, until, now, may_be) in [
+            (Some(5), None, 9, false), (None, None, 9, false), (Some(5), Some(5), 9, true), (Some(6), Some(5), 9, false),
+            (None, Some(5), 9, true), (None, Some(5), ends(5) - 1, true), (None, Some(5), ends(5), false), (Some(5), Some(5), ends(5), true),
         ] {
-            assert_eq!(lost(made, repaired), may_be, "{made:?} {repaired:?}");
+            assert_eq!(lost(made, until, now), may_be, "{made:?} {until:?} {now}");
         }
     }
 

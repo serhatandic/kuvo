@@ -36,7 +36,7 @@ async fn a_member_takes_more_than_it_writes_and_can_lead_with_it() {
     for part in documents::split(&doc.envelope).unwrap() {
         whole = parts.receive(signer.key, part).unwrap();
     }
-    member.take_replica(whole.unwrap()).await.unwrap();
+    member.take_from_main(whole.unwrap()).await.unwrap();
     drop(member);
     task.abort();
 
@@ -81,10 +81,10 @@ async fn the_vaults_list_moves_out_of_the_setup_on_every_computer_for_good() {
     main.link.shared.insert(SharedKind::VaultList, entry(new.clone()));
     let moved = replica(&main.link, &signer.seed);
     let (mut member, task) = member.owner(None).unwrap();
-    member.take_replica(before.clone()).await.unwrap();
+    member.take_from_main(before.clone()).await.unwrap();
     assert_eq!(member.link.value(KIND), Some(&old));
     for doc in [moved, before] {
-        member.take_replica(doc).await.unwrap();
+        member.take_from_main(doc).await.unwrap();
         assert_eq!((member.link.value(KIND), member.link.value(SharedKind::VaultList)), (None, Some(&new)));
     }
     // One that was away leads, and moves the list again: its entry starts over, its number goes on.
@@ -95,7 +95,7 @@ async fn the_vaults_list_moves_out_of_the_setup_on_every_computer_for_good() {
     for value in [again.clone(), json!({"at": [1, 11], "count": 0})] {
         main.link.shared.insert(SharedKind::VaultList, entry(value));
         let doc = replica(&main.link, &main.identity.as_ref().unwrap().seed);
-        member.take_replica(doc).await.unwrap();
+        member.take_from_main(doc).await.unwrap();
         assert_eq!(member.link.value(SharedKind::VaultList), Some(&again));
     }
     task.abort();
