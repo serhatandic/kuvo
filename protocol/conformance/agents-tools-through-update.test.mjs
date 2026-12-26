@@ -4,8 +4,9 @@
 // outlives the box, as on a computer: the test speaks MCP through it as the agent does, listing
 // again on every `list_changed`, and also asks for the list over and over while the box switches.
 // Every list it's given is its own (never every bot's tools, never one without the Work Queue or
-// the Vault); after the switch a Work Queue call and an integration call work, and an
-// integration switched off as the box switches is gone.
+// the Vault): the one it had, or what the new box lists to one that opens its tools then. After
+// the switch a Work Queue call and an integration call work, and an integration switched off as
+// the box switches is gone.
 // Real: the box (beta.62's and this one, under its keeper), the tool program, the Marketplace
 // relay. Stand-ins: the agents, the integration's service (https on localhost, trusted only by a
 // fixture-feature box in an isolated home, so it's added once this box runs: KUVO_TEST_MARKETPLACE_TLS=1).
@@ -62,6 +63,7 @@ async function integrations(t) {
 /** Kuvo's tools as the agent was given them, spoken to as it does: one tool program, kept open. */
 class Tools {
   constructor(given, env) {
+    Object.assign(this, { given, env });
     const pairs = Array.isArray(given.env) ? Object.fromEntries(given.env.map(({ name, value }) => [name, value])) : given.env ?? {};
     this.child = spawn(given.command, given.args ?? [], { env: { HOME: env.HOME, PATH: "/usr/bin:/bin", ...pairs }, stdio: ["pipe", "pipe", "pipe"] });
     this.next = 1;
@@ -287,18 +289,20 @@ for (const [name, agent] of Object.entries(agents)) {
         }
       };
       const first = await update(next);
-      // From a released box before the short list, each conversation's list changes once, to the
-      // short one; a tool it had listed before is still answered when it calls it by name.
-      const changed = !before.plain.includes("find_tools");
+      // Each conversation's list changes once, to this box's, which can list other tools than the
+      // released one did: it's what the same conversation is given that opens its tools only now.
       const was = { ...before };
-      if (changed) {
-        assert.ok(own(first.settled), `The update didn't hand the short list: ${JSON.stringify(first.settled)}`);
-        Object.assign(before, first.settled);
+      for (const [kind, client] of Object.entries(tools)) {
+        const late = new Tools(client.given, client.env);
+        open.push(late);
+        before[kind] = await late.open();
+        late.close();
       }
+      assert.ok(own(before), `The new box doesn't give the short list: ${JSON.stringify(before)}`);
       await shortList();
       for (const kind of Object.keys(tools)) {
-        ownLists(tools[kind], first.from, before[kind], [], `The ${kind} conversation`, changed ? [was[kind]] : []);
-        assert.deepEqual(first.settled[kind], before[kind], `The ${kind} conversation's tools changed with the update.`);
+        ownLists(tools[kind], first.from, before[kind], [], `The ${kind} conversation`, [was[kind]]);
+        assert.deepEqual(first.settled[kind], before[kind], `The ${kind} conversation's tools after the update.`);
         const queue = await tools[kind].call("queue_list");
         assert.equal(queue.isError, false, JSON.stringify(queue.said));
         const unlisted = await tools[kind].call("kuvo_help", { question: "What is a bot?" });
