@@ -1179,6 +1179,32 @@ fn select_everything(chat: &Entity<super::Chat>, cx: &mut VisualTestContext) {
 }
 
 #[gpui::test]
+fn every_frame_resizing_a_members_long_reply_keeps_the_same_words(cx: &mut TestAppContext) {
+    let host = Host::new();
+    let reply = "The photographs in the report show where the labels were cut off and how to check them again. ".repeat(65);
+    let (chat, cx) = talk(cx, &host, &[("question", mira(), "What was missing?"), ("speech", neon(), &reply)]);
+    let (list, text) = chat.read_with(cx, |chat, _| (chat.list.clone(), chat.selection.clone()));
+    list.list_state().scroll_to(gpui::ListOffset { item_ix: 1, offset_in_item: px(500.) });
+    chat.update(cx, |_, cx| cx.notify());
+    cx.run_until_parked();
+    let at = list.list_state().viewport_bounds().origin;
+    let spot = text.spot_at(at).unwrap();
+    assert_eq!(spot.unit.row.as_ref(), "group-chat-message-2");
+    assert!(spot.offset > 500);
+    let y = || text.point_for(&spot.unit, spot.offset + 1).unwrap().y;
+    let before = y();
+    for i in (1..=20).chain((0..20).rev()) {
+        cx.simulate_resize(size(px(1180. - 20. * i as f32), px(920.)));
+        cx.run_until_parked();
+        assert!((y() - before).abs() <= px(1.), "step {i}: {before:?} to {:?}", y());
+        cx.executor().advance_clock(std::time::Duration::from_millis(16));
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+        assert!((y() - before).abs() <= px(1.));
+    }
+}
+
+#[gpui::test]
 fn members_words_are_formatted_and_copied_as_markdown_across_messages(cx: &mut TestAppContext) {
     let host = Host::new();
     let reply = "Titles are **ready**, see [the guide](https://example.org):\n\n- run `reset`\n- then sync\n\n```rust\nreset();\n```";
