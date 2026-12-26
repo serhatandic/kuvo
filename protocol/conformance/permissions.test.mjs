@@ -90,6 +90,7 @@ test("a Mac's next permission read asks the helper to look again", { skip: proce
   const started = Math.floor(Date.now() / 1000 - process.uptime());
   let allowed = false, knows = true;
   const asked = [];
+  let copy;
   const note = () => write(path.join(home, "run/permissions.json"), JSON.stringify({ v: 1, pid: process.pid, observedAt: Date.now(), started, screenRecording: allowed, accessibility: false }));
   const host = http.createServer(async (req, res) => {
     const body = [];
@@ -102,7 +103,7 @@ test("a Mac's next permission read asks the helper to look again", { skip: proce
     }
     if (req.headers.authorization !== `Bearer ${password}`) return answer(401, {});
     if (req.url === "/permissions" && knows) { note(); return answer(200, {}); }
-    if (req.url === "/permissions/ask" && knows) { asked.push(JSON.parse(Buffer.concat(body)).permission); return answer(200, {}); }
+    if (req.url === "/permissions/ask" && knows) { asked.push(JSON.parse(Buffer.concat(body))); return answer(200, copy ? { copy } : {}); }
     answer(404, {});
   });
   await new Promise(resolve => host.listen(0, "127.0.0.1", resolve));
@@ -115,10 +116,21 @@ test("a Mac's next permission read asks the helper to look again", { skip: proce
   // macOS lists only a program that asked, so the helper asks before a client opens the list.
   assert.deepEqual(asked, [], "nothing is asked by a read");
   const answer = await ask("POST", { ask: "accessibility" });
-  assert.deepEqual(asked, ["accessibility"]);
+  assert.deepEqual(asked, [{ permission: "accessibility", app: null }]);
   assert.deepEqual(answer.list.map(({ id, allowed, asks }) => ({ id, allowed, asks })), (await ask()).list.map(({ id, allowed, asks }) => ({ id, allowed, asks })), "asking puts nothing off");
   assert.ok(answer.list.every(each => each.waitingLine.startsWith("Switch on Kuvo Helper in the list.") && each.byHand && each.byHandLine.startsWith("Drag Kuvo Helper")));
   assert.deepEqual(answer.list.map(each => /Quit & Reopen/.test(each.waitingLine)), [true, false, true]);
+  // Whether the copy of it in Kuvo.app asked too is kept beside the list, with what kept it from asking.
+  assert.deepEqual(answer.copy, { state: "unregistered" });
+  const app = "/Applications/Kuvo.app";
+  write(path.join(home, "run/app.json"), JSON.stringify({ desktop: app, at: 1 }), { mode: 0o600 });
+  for (copy of [{ state: "failed", why: "The application cannot be opened: -10810" }, { state: "private" }, { state: "asked" }]) {
+    assert.deepEqual((await ask("POST", { ask: "accessibility" })).copy, copy);
+    assert.deepEqual(asked.at(-1), { permission: "accessibility", app });
+    assert.deepEqual((await ask()).copy, copy);
+  }
+  // One that doesn't say, or says what this Kuvo doesn't know: nothing is claimed.
+  for (copy of [undefined, { state: "later" }]) assert.equal("copy" in await ask("POST", { ask: "accessibility" }), false);
   // A helper from before it could still leaves the list to be opened.
   knows = false; allowed = false;
   assert.equal((await ask("POST", { ask: "screenRecording" })).screenRecording, true);
