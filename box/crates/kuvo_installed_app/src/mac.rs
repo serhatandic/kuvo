@@ -1330,6 +1330,9 @@ fn write_whole(file: &Path, text: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead as _, Read as _};
+    use std::process::Stdio;
+
     use super::*;
 
     const PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -1716,8 +1719,16 @@ mod tests {
         fn from(bundle: &Path) -> Self {
             let program = bundle.join("Contents/MacOS/kuvo");
             fs::remove_file(&program).unwrap();
-            fs::copy("/bin/sleep", &program).unwrap();
-            let child = std::process::Command::new(&program).arg("600").spawn().unwrap();
+            // (A copy of this one: macOS holds or ends a copy of one of its own as it starts, now and then.)
+            fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+            let mut child = std::process::Command::new(&program)
+                .args(["--exact", "mac::tests::what_runs_as_the_open_app", "--ignored", "--nocapture"])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let said = io::BufReader::new(child.stdout.as_mut().unwrap()).lines().any(|line| line.unwrap().contains("open now"));
+            assert!(said, "it should have opened");
             Self(child)
         }
     }
@@ -1727,6 +1738,14 @@ mod tests {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+
+    #[test]
+    #[ignore = "only what `Open` starts"]
+    fn what_runs_as_the_open_app() {
+        println!("open now");
+        // Open for as long as the one that started it is there.
+        let _ = io::stdin().read(&mut [0]);
     }
 
     #[test]
