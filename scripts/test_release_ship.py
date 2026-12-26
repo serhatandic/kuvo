@@ -184,7 +184,8 @@ exec "$TEST_SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.
             (repo/name).parent.mkdir(parents=True, exist_ok=True)
             (repo/name).symlink_to(ROOT/name)
         (repo/"mac/helper").mkdir(parents=True)
-        shutil.copy(ROOT/"mac/helper/KuvoHelper.entitlements", repo/"mac/helper")
+        for name in ["KuvoHelper.entitlements", "Info.plist"]:
+            shutil.copy(ROOT/"mac/helper"/name, repo/"mac/helper")
         (home/"bridge").mkdir()
         self.ok("node", "-e", r"""
 const fs = require("fs"), crypto = require("crypto"), base = process.env.BRIDGE;

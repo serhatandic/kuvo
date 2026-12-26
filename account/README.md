@@ -10,12 +10,12 @@ VPS beside the relay. It does:
 - **payments through Creem**: checkouts, webhooks (signature checked, repeats ignored, the state
   always read back from Creem's API), renewals, failed payments, cancelling, plan changes,
   chargebacks and the billing portal;
-- **the work licence**: $12 a month or $120 a year per person, included with every sandbox plan;
+- **the work licence**: $12 a month or $120 a year per person, included with Medium and Large (`includesLicence` in `src/plans.ts`; a Small bought while it included one keeps it until its plan changes);
 - **the waitlist**: sign-ups from the website or the app, mailed in order when room opens;
-- **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when that
-  release is out, with a one-click unsubscribe;
+- **release lists** (launch, Windows, Linux): sign-ups from the website, for one mail when Kuvo is
+  out, which the owner sends from the panel, with a one-click unsubscribe;
 - **anonymous analytics ingest**: a catalog-checked, rate-limited route to our self-hosted OpenPanel;
-- **[the owner panel](owner-panel.md)** at `/admin` for counts, rentals and service health. New paid rentals default to off, even with a configured provider. Grants still start.
+- **[the owner panel](owner-panel.md)** at `/admin` for counts, sales, rentals and service health. New paid rentals and the work licence each have a switch, both off by default. Grants still start.
 - **an admin API**: capacity, pauses, flags, alerts, grants and the numbers;
 - **rented computers on boat.dev**: making, joining, sleeping, waking and deleting them (below).
 
@@ -60,7 +60,7 @@ it; nothing reaches Creem. The backup test needs [age](https://age-encryption.or
 From the environment (`.env`; see `.env.example`). A missing or weak required value normally stops the service at
 start, with every problem listed. Missing or invalid rental settings (`RENTAL_*`, `BOAT_*`) turn rentals or the
 affected provider off ([below](#rented-computers-on-boatdev)). With an empty or placeholder Creem webhook secret,
-the service rejects all webhook events. The owner can still sign in to see why paid rentals are off.
+the service rejects all webhook events. The owner can still sign in to see why nothing can be sold.
 
 | Name | What |
 |---|---|
@@ -80,6 +80,8 @@ the service rejects all webhook events. The owner can still sign in to see why p
 | `SPIKE_NEW_ACCOUNTS_PER_HOUR`, `SPIKE_CHECKOUTS_PER_HOUR` | Alert lines (20, 10) |
 | `SPIKE_ACCOUNTS_PER_IP_PER_DAY` | Flags an IP and its accounts (3) |
 | `DISPUTES_PAUSE_PER_DAY` | Pauses sales (3) |
+| `RELEASE_MAIL_PER_MINUTE` | How fast the [release email](#the-release-email) goes (60, at most 300: half of Resend's 10 requests a second) |
+| `RELEASE_MAIL_PER_DAY`, `RELEASE_MAIL_PER_MONTH` | It waits once this many emails went out since midnight UTC (50) or in 31 days (1500), by Resend's count of the whole account too. The defaults are half of Resend's free plan |
 | `TRUST_PROXY` | `1` behind nginx: the client's address is in `X-Real-IP` |
 | `PORT`, `HOST`, `DATA_DIR` | `8791`, `0.0.0.0`, `./data` |
 | `BACKUP_AGE_RECIPIENT`, `BACKUP_DIR`, `BACKUP_KEEP` | For the backup command: the age public key, where backups go (`./backups`), how many to keep (14) |
@@ -88,10 +90,10 @@ the service rejects all webhook events. The owner can still sign in to see why p
 yearly) and set the webhook URL to `https://api.kuvo.run/v1/webhooks/creem`.
 
 At startup the service makes one authenticated [product list request](https://docs.creem.io/skills/creem-api/REFERENCE)
-with a three-second timeout. A 401 or 403 closes paid rentals, as do a key for the wrong mode,
-placeholder keys or product IDs, and a missing or placeholder webhook secret. Other request failures
-are logged and leave the switch unchanged. After correcting the settings, restart the service and
-turn paid rentals back on in the owner panel.
+with a three-second timeout. A 401 or 403 closes paid rentals and the licence, as do a key for the wrong
+mode, a placeholder key, and a missing or placeholder webhook secret. A placeholder product ID closes
+only what it's for. Other request failures are logged and leave the switches unchanged. After correcting
+the settings, restart the service and turn each back on in the owner panel.
 
 ## Routes
 
@@ -104,7 +106,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 
 | Route | Who | What |
 |---|---|---|
-| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sales are paused, which prices are launch prices (`launchPrice`, from `src/plans.ts`: kept by whoever subscribes at it while they stay subscribed), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now (`licence.available`). Signed in, an account's granted plans show as on sale even while sales are paused, each with `most` (how many one rent takes on its grant). A plan off sale only because sales are paused says `paused` (not sold out) |
+| `GET /availability` | anyone | Plans, prices, which fit now, the licence's price, whether sandbox sales are paused (`sales`), each plan's `pitch` and `recommended` flag, and whether the licence can be bought now, whatever `sales` says (`licence.onSale`; `licence.available` is for apps up to 0.8.0-beta.104, whose button works only while sandboxes are on sale). Signed in, an account's granted plans show as on sale even while sales are paused, each with `most` (how many one rent takes on its grant). A plan off sale only because sales are paused says `paused` (not sold out) |
 | `POST /feedback` | anyone | `{message, replyEmail?, environment?: {version, os}}` with `Idempotency-Key` and `Kuvo-Feedback-Install` (a random 32-digit lowercase hex token specific to feedback). 202 once accepted, including mail queued for retry. |
 | `POST /signin/start` | anyone | `{email}` + `Idempotency-Key` header: mails a code; the same answer for every email |
 | `POST /signin/verify` | anyone | `{challengeId, code, label?, setupId?, holder?}` returns a session token, making the account if new. A setup supplies both setupId and holder. An active setup cannot be replaced here. |
@@ -112,19 +114,19 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `POST /signin/recover` | email code | `{challengeId, code, label?, setupId, holder, token}` replaces the active setup session for the verified account atomically. The computer first saves the new random 256-bit token. No account is created. |
 | `POST /waitlist` | anyone | `{plan, email, turnstileToken}` from the website (the sandbox waitlist), or `{list, email, turnstileToken}` with `list` one of `launch`, `windows`, `linux` (a release list): joined at once, nothing mailed, the same answer whether or not the address was on the list. A website join to a release list also answers with an `answerToken` (for any address, new or not). Signed in: `{plan}` or `{list}`. The website's pages call it and the next route (CORS for `WEBSITE_ORIGINS`) |
 | `POST /waitlist/answers` | a join's `answerToken` | `{answerToken, system?, sandboxes?}`: the two optional questions the website asks after a launch-list join, `system` one of `mac`, `windows`, `linux` (or `null` to take it back) and `sandboxes` true or false. Only the token of a join that added the address saves, for a day; any other gets the same `{saved: true}` |
-| `GET /unsubscribe?token=` | the link in a release list's mail | Takes that address off that list and redirects to `WEBSITE_URL/unsubscribed/` |
+| `GET /unsubscribe?token=` | the link in the release email | Takes that address off the release lists and redirects to `WEBSITE_URL/unsubscribed/` |
 | `POST /unsubscribe?token=` | the mail app | The same, as RFC 8058's one-click unsubscribe (`List-Unsubscribe-Post`) |
 | `GET /sandbox/paid` | anyone | The page Creem sends the buyer's browser to after paying (`CHECKOUT_SUCCESS_URL`'s default): says the sandbox is getting ready in Kuvo. Plain HTML, no scripts, `noindex`; it reads nothing from the request |
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
 | `GET /me` | signed in | The account. An optional `Kuvo-Account-Holder: <setupId> <holder>` registers an older session or refreshes its hint after handover. |
 | `GET /sessions`, `DELETE /sessions/:id` | signed in | The account's sessions; ending one (the current one signs out) |
-| `POST /holds` | signed in | `{plan, billing, setupId?, resubscribe?, count?}`: holds the plan's units for 60 minutes and opens its Creem checkout (`checkoutUrl`). `count` (1–10, default 1) buys that many of the plan in one checkout: the hold takes count × the plan's units (refused with `sandbox_limit` past ten live, `sold_out` past capacity), Creem bills one subscription with `units: count`, and paying it makes that many sandboxes; a grant with that many left covers them whole. With a grant for the plan: the sandbox is made at once, `state: "paid"`, and `checkoutUrl` is `CHECKOUT_SUCCESS_URL`. `resubscribe` names the account's ended sandbox: once paid (or on its own grant, if that still stands) that same sandbox comes back, with its machine, data and computer, instead of a new one. Refused with `not_resumable` once its machine is gone (past the export window, erased or charged back), while it's live, or while its old subscription isn't cancelled (an unpaid or paused one can still be collected and bring it back itself), and with `plan_change_unsupported` for another plan where the provider can't resize |
-| `GET /holds/:id` | signed in | `{id, state}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` |
-| `DELETE /holds/:id` | signed in | Releases a hold |
+| `POST /holds` | signed in | `{plan, billing, setupId?, resubscribe?, count?}`: opens the plan's Creem checkout (`checkoutUrl`) and reserves its units for 5 minutes, until `expiresAt` (`reservation`, as below; after two that ran out unpaid it reserves none and `expiresAt` is now). A new one gives up the reservation the account had open. Over 10 in 15 minutes: `too_many_holds`. `count` (1–10, default 1) buys that many of the plan in one checkout: the hold takes count × the plan's units (refused with `sandbox_limit` past ten live, `sold_out` past capacity), Creem bills one subscription with `units: count`, and paying it makes that many sandboxes; a grant with that many left covers them whole. With a grant for the plan: the sandbox is made at once, `state: "paid"`, and `checkoutUrl` is `CHECKOUT_SUCCESS_URL`. `resubscribe` names the account's ended sandbox: once paid (or on its own grant, if that still stands) that same sandbox comes back, with its machine, data and computer, instead of a new one. Refused with `not_resumable` once its machine is gone (past the export window, erased or charged back), while it's live, or while its old subscription isn't cancelled (an unpaid or paused one can still be collected and bring it back itself), and with `plan_change_unsupported` for another plan where the provider can't resize |
+| `GET /holds/:id` | signed in | `{id, state, reservation?}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` (unpaid for an hour). One that was charged always reads `paid`. A pending sandbox checkout's `reservation` is `{state, secondsLeft?, room}`: `held` with the seconds left by this server's clock, `ended`, or `none` (it never had one), and whether what it's for still fits. Without a reservation it stays `pending` and can be paid |
+| `DELETE /holds/:id` | signed in | Cancels: its reservation ends at once |
 | `DELETE /waitlist` | signed in | Leaves it |
 | `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes: `sandboxes` lists every one a subscription bills (several when one checkout bought several); `sandbox` is the first, as before. A sandbox's `state` is `starting`, `ready`, `failed` (it couldn't be made; boxes since the route's start know it) or `ended`, and one starting for longer than it should has `slow: true` |
 | `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period (a granted plan's too) |
-| `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal |
+| `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal. A bigger plan without room: `sold_out`; while sales are paused: `sales_paused` |
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
 | `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
@@ -160,10 +162,17 @@ Installed boxes read these answers and drop fields they don't know, so add field
   have separate allowances and timers, with a hard maximum of 30 codes per inbox across both
   in a rolling 24 hours. At 1,000 sends in a UTC day the service logs one warning and keeps sending.
 - **Holds** (`src/sales.ts`): one SQL statement takes a hold only if used + new units ≤ capacity,
-  no pause is open, and neither the account nor its IP is blocked or flagged. Per account: one
-  open hold, three an hour, ten live sandboxes. The decision and the insert are one statement in a
+  no pause is open and the account isn't blocked. Per account: one reservation at a time (the newest
+  checkout's), ten checkouts in 15 minutes, ten live sandboxes. The decision and the insert are one statement in a
   transaction, and SQLite runs one at a time, so two buyers can't both take the last units (the
   parallel-holds test checks it).
+- **Reservations** (`RESERVATION` in `src/sales.ts`): an unpaid checkout keeps its units for 5 minutes.
+  Once two of an account's or a network's ran out unpaid within a day (counted as reserved time, so
+  cancelling just before the end counts too, and a spot still open counts whole), neither gets another that day: checkouts open with
+  nothing reserved. A network can be an office or a mobile carrier, so this never stops anyone from
+  buying: a checkout can be paid with its reservation over or without one, and paid it always gets its
+  sandboxes, over capacity if need be, and also with the rentals switch turned off since its link was
+  given out (`holds.offered_in`; the owner is mailed).
 - **Payments** (`src/billing.ts`, `src/creem.ts`): the hold's id is the checkout's `request_id`
   and in its metadata. A webhook is checked and then only names what to read back from Creem; a
   repeat (same event id) is ignored. Read-backs of one subscription run one at a time, so events
@@ -174,7 +183,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
   `canceled`) the sandbox stops and is mailed about, and paying within the window brings it back.
   Cancelling runs to the end of the period. Upgrades run at once and Creem charges the prorated
   difference; downgrades and monthly↔yearly switch Creem's product with no proration and take
-  effect on the sandbox at the next renewal, so there's never a refund. The minute job reads back
+  effect on the sandbox at the next renewal, so there's never a refund. A bigger plan takes only the
+  units it adds (times the sandboxes it bills), by a hold's own check and before Creem is asked: with no
+  room it's refused with `sold_out`, while sales are paused with `sales_paused`, and nothing is
+  charged. One that waits for the renewal takes them at once and keeps them till then. A smaller plan or
+  another billing period always goes through. The minute job reads back
   any subscription whose period ended an hour ago without word. Payments arriving while the
   owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
   to cancel and refund if sales will stay closed. On reopening, the minute job checks the
@@ -188,9 +201,14 @@ Installed boxes read these answers and drop fields they don't know, so add field
 - **Refunds** follow Creem's state, like everything else: a full refund ends the subscription
   there, and so the sandbox; a partial (goodwill) one leaves both running. The service makes one
   refund itself: a paid sandbox that can't be made (below, `src/refunds.ts`).
+- **Two switches** (`src/owner-settings.ts`): the owner sells rentals and the work licence apart, and
+  each refuses to open while its own setup is incomplete. Both need Creem's key for the mode, the
+  webhook secret and their own products; rentals also need a provider. In Creem's test mode either is
+  sold only to the owner. A full quota, a provider's trouble and a run of failed rentals never stop
+  the licence; a pause of all sales (disputes, the admin's) stops both.
 - **Spikes and pauses** (`src/spikes.ts`, `src/pauses.ts`): only checkouts created at Creem count.
-  3 accounts checking out from one network in a day flag that network and those accounts for a day (their
-  holds and licence checkouts are refused; nobody else is). Over 10 checkouts, or over 20 new
+  3 accounts reserving from one network in a day without paying flag that network and those accounts for
+  a day: their checkouts reserve nothing, and all of them can still buy. Over 10 checkouts, or over 20 new
   accounts checking out, in an hour only alert the admin (mail at most once an hour, and on the
   overview). 3 disputes in 24 hours pause all new sales, and so does the admin's switch. A
   provider's alarms (boat: refused starts, funds under a week of compute, starts near its limits)
@@ -250,26 +268,58 @@ Installed boxes read these answers and drop fields they don't know, so add field
 - **Waitlist** (`src/waitlist.ts`): single opt-in. Website joins pass Turnstile (when
   `TURNSTILE_SECRET` is set) and count at once. A website join only adds an address that isn't on
   the list (even one already mailed stays as it is: only the signed-in app changes a plan or joins
-  again) and mails nothing, so every address gets the same answer as fast; it hears of room the
-  next time some opens. When room opens, entries are mailed in order, counting each one's plan
-  against the free units; a signed-in join while there's room is mailed at once.
+  again) and mails nothing, so every address gets the same answer as fast; it hears of room
+  within the minute. When there's room, entries are mailed in order, counting each one's plan
+  against the free units for an hour (`HEAD_START`), so a spot that short reservations take and give
+  back again and again is mailed about once, and to the next in line an hour later; a signed-in join while there's room is mailed at once.
 - **Answers** (`src/release-lists.ts`, `waitlist_answers`): after a launch-list join the website
   asks which system the person uses and whether sandboxes interest them too, both optional. The
   join's answer token says whose answers they are, so they need no second human check; only a join
   that added the address keeps the token's hash (for a day), so joining with someone else's address
-  can't change their answers, and every join gets a token alike. Unsubscribing from the launch list
-  deletes them.
+  can't change their answers, and every join gets a token alike. Unsubscribing deletes them.
 - **Release lists** (`src/release-lists.ts`): the same checks and limits as the waitlist's website
-  joins, one entry per address and list, never mailed when room opens. Each list gets one mail when
-  its release is out (`releaseOutMail` in `src/mail.ts` renders it; sending it to a list is not
-  built yet), with an unsubscribe link and `List-Unsubscribe` headers. The link's token is the
-  address (base64url, so readable) and list signed with `SIGNIN_SECRET` (nothing stored; changing
-  that secret ends old links; nginx keeps no log of it), and opening it takes the address off at once: each list gets one mail, so a mail scanner
-  opening it after delivery takes off nothing still to come.
+  joins, one entry per address and list, never mailed when room opens. Each person gets one mail
+  when Kuvo is out ([the release email](#the-release-email)), with an unsubscribe link and
+  `List-Unsubscribe` headers. The link's token is the address (base64url, so readable) and list
+  signed with `SIGNIN_SECRET` (nothing stored; changing that secret ends old links; nginx keeps no
+  log of it), and opening it takes the address off every release list at once: they share one mail,
+  so a mail scanner opening it after delivery takes off nothing still to come.
 - **The minute job** (`everyMinute` in `src/app.ts`, on a timer in `src/server.ts`): holds that
-  ran out, subscriptions to read back, boat's alarms, and old rows.
+  ran out, the waitlist, subscriptions to read back, boat's alarms, and old rows.
 - **Storage** (`src/db.ts`): one SQLite file (`DATA_DIR/account.sqlite`) through Node's
   `node:sqlite`, WAL mode, `migrations/` applied in order at start.
+
+## The release email
+
+`src/release-mail.ts` sends "Kuvo is out", and only when the owner presses for it: **Release email**
+in [the owner panel](owner-panel.md). Nothing else starts it.
+
+- **One press means everyone who hasn't had it**, one email each. Someone on one list gets that
+  list's (Kuvo, Kuvo for Windows, Kuvo for Linux, each with its own download page); someone on two or
+  three gets Kuvo's, whose page has every system. The launch list's answers aren't used for it.
+- **A test comes first**: all three emails, to `OWNER_EMAIL` alone. If a deploy or a setting
+  changes the email, it needs a new test, also halfway: sending pauses until then. The confirm step says how many people get it, and a press reaches nobody who
+  signed up after that number was counted. They stay on the list, the panel counts them, and the
+  same steps send it to them alone.
+- **Never twice.** `release_mail` notes an address, on the disk, before Resend is asked. Each
+  address has one idempotency key, which Resend remembers for
+  [24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys), so after a crash or a lost
+  answer it's asked again with the same key and nothing new is sent. With no clear answer for 23
+  hours it's never asked again, and the panel counts it as never confirmed.
+- **Failures.** An address Resend refuses is given up; the owner can have those tried
+  again. Three in a row pause everything, and so does a refused key, domain or account (401, 403).
+  No answer, a 5xx or a rate limit waits 1, 5, 15, then 30 minutes. A used-up quota waits for
+  midnight UTC.
+- **Limits.** Resend allows
+  [10 requests a second per team, and on the free plan 100 emails a day (UTC) and 3,000 a month](https://resend.com/docs/knowledge-base/account-quotas-and-limits),
+  received ones included; paid plans have no daily limit. `RELEASE_MAIL_*` keep it to half of that
+  by default, so sign-in codes keep the rest. On a paid plan, raise the day and the month, never to
+  the plan's full quota, and restart: it goes on where it stopped.
+- **Sent means Resend took it.** Bounces show only in Resend's dashboard. Resend may pause an account
+  above 4% bounces or 0.08% spam reports, and sign-in codes with it: watch its Metrics page and press
+  **Pause** if they climb.
+- **Restoring a backup.** It doesn't know who got the email since. One taken while it ran comes back
+  paused, and the panel warns in any case: sending from there reaches those people again.
 
 ## Deploy it beside the relay
 
@@ -497,7 +547,9 @@ rm account.sqlite
 Emails; account ids; hashed sessions; Creem customer and subscription ids, products and states;
 plan and sandbox states; HMACs of networks (rate counters, checkouts and flags for a day, plus a
 recipient-specific digest kept with each sign-in challenge for a day); waitlist emails until they buy or leave; release list emails, and the launch list's answers (a system, sandboxes or not), until they
-unsubscribe or 12 months after launch (that clean-up is not built yet: it's done by hand). No card
+unsubscribe or 365 days after the release email was first sent, when the minute job deletes them
+(`eraseReleaseLists`); only the counts of emails sent stay. To take someone off by hand, delete their
+address from `release_lists`, `waitlist_answers` and `release_mail`. No card
 data (Creem holds it), no conversations or files.
 
 
@@ -617,7 +669,7 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
   (`granted_plan`). Cancelling it in the app stops the renewals: it ends at its period's end as a
   revoke would, and the grant stays, so Resubscribe inside the export window brings the same
   sandbox back on it. After confirmed deletion the place becomes available on a standing grant again.
-  A granted sandbox includes the work licence, as a paid one does.
+  A granted Medium or Large includes the work licence, as a paid one does.
 - `POST /v1/admin/grants/:id/revoke` ends it as a plan ends: the machine stops, the owner is mailed,
   the disk is kept for the 3-day export window (mails when it ends and on its last day), then deleted
 (up to 7 days later if it's still the owner's main computer). `{"erase": true}` (also after a

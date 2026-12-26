@@ -15,6 +15,7 @@ import { sessionOf } from "./engine.mjs";
 import { stopFixtureHolders, stopPids } from "./claude.mjs";
 import { opencodePid, installOpenCode as installNativeOpenCode, openCodeEnv, openCodeProgram, standInOpenCode } from "./opencode-model.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
+import { withBots } from "./vault-page.mjs";
 
 const row = (page, id) => page.groups.flatMap(g => g.rows).find(r => r.id === id);
 // (The Rust box has no engine: OpenCode is a coding agent that starts on first use, and Settings
@@ -1037,7 +1038,7 @@ test("Storage says how much is free and what Kuvo takes, with only the recorded 
 });
 
 const allRows = page => page.groups.flatMap(g => g.rows.flatMap(r => [r,...(r.items ?? [])]));
-const item = (page,id) => allRows(page).find(r=>r.id===id);
+const item = (page,id) => allRows(withBots(page)).find(r=>r.id===id);
 const action = (r,id) => [...(r.actions??[]),...(r.add?[r.add,...(r.add.menu??[])]:[]),...(r.emptyActions??[]).flatMap(a=>[a,...(a.menu??[])])].find(a=>a.id===id);
 const opening = (r,id) => Object.fromEntries(action(r,id).form.fields.map(f=>[f.id,f.value??""]));
 const perform = (ask,section,r,id,values,headers,check=false) =>

@@ -1,16 +1,32 @@
 ---
 title: Get started
 description: Download Kuvo, sign in to your coding agents, and start your first session.
-updated: 2026-12-24
+updated: 2026-12-26
 ---
 
 ## Supported platforms and how to install Kuvo
 
-Kuvo runs on macOS, Windows and Linux. On the [Kuvo releases page](https://github.com/serhatandic/kuvo/releases), check which installers your version includes. Download the one for your computer.
+Kuvo runs on macOS, Windows and Linux. It's free for personal use. [Download it](https://www.kuvo.run/download/) for your computer:
 
 - **macOS 26 or later on Apple silicon** — Open `Kuvo.dmg`, drag **Kuvo** to Applications, then open it.
 - **Windows 11** — Run `KuvoSetup-x64.exe` for Intel or AMD, or `KuvoSetup-arm64.exe` for Arm. You can open Kuvo from the Start menu.
-- **Linux on x86-64 or Arm64** — Download `install.sh`. In the folder where you saved it, run `sh install.sh` as your usual user, without `sudo`. On a server without a desktop, run `sh install.sh --server` instead and follow the prompts to join your setup.
+- **Linux on x86-64 or Arm64** — Run the line below in a terminal, as your usual user, without `sudo`.
+
+### From the terminal
+
+On a Mac or on Linux, one line downloads Kuvo, checks it and installs it for you:
+
+```sh
+curl -fsSL https://kuvo.run/install.sh | sh
+```
+
+On a Mac it goes in Applications and opens. If Kuvo is already there, the line only opens it. On Linux, run the line again to update or repair Kuvo.
+
+On a Linux server without a desktop, run this instead and follow the prompts to join your setup:
+
+```sh
+curl -fsSL https://kuvo.run/install.sh | sh -s -- --server
+```
 
 ## First launch
 
@@ -34,7 +50,7 @@ Open **Settings** and click **Add a Computer…** to add a Mac, a Windows PC or 
 
 ## Uninstall
 
-Open **Settings**, pick the computer and click **Remove…** at the foot of its page, beside **Remove Kuvo from this Mac**. On Windows you can also uninstall Kuvo from **Installed apps**. On Linux you can run `sh install.sh --uninstall` from the folder where you saved the installer.
+Open **Settings**, pick the computer and click **Remove…** at the foot of its page, beside **Remove Kuvo from this Mac**. On Windows you can also uninstall Kuvo from **Installed apps**. On Linux you can also run `curl -fsSL https://kuvo.run/install.sh | sh -s -- --uninstall`.
 
 Choose **Keep my sessions and bots** to have them back when you install Kuvo again, or **Delete everything** to erase them for good, with your settings, the Vault and the worktrees Kuvo made. Check the choice before you confirm. Your own project folders, coding agents and their sign-ins stay. Kuvo stops there and no longer starts by itself, and the app goes too: on a Mac, to the Trash.
 

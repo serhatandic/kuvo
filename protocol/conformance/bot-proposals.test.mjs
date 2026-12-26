@@ -1209,6 +1209,8 @@ test("a bot is made and changed on another computer, and undone there", { timeou
   assert.equal((await there()).name, "Scout");
 
   // Another job there is asked here, and the yes puts it in place there.
+  // (Its name of before is known here once Lab's list has come.)
+  await until(async () => (await d.call("GET", "kuvo/bots", undefined, app)).json.elsewhere?.find(bot => bot.id === id)?.name === "Scout", "Its name of before never came here.", 30000);
   const [swap] = await d.agent(["bot_change", { bot: "Scout", job: "Build me a website." }]);
   assert.match(swap.text, /nothing changed yet/, swap.text);
   const change = (await d.cards()).at(-1);

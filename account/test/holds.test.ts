@@ -34,7 +34,7 @@ async function available(): Promise<Record<string, boolean>> {
 const UNITS: Record<string, number> = { starter: 1, pro: 2, max: 4 };
 
 describe("capacity holds", () => {
-  it("availability lists the plans with their prices, each marked as a launch price, with their words", async () => {
+  it("availability lists the plans with their prices and words", async () => {
     await setCapacity(4);
     const answer = await call("GET", "/v1/availability");
     for (const plan of answer.json.plans) {
@@ -46,19 +46,19 @@ describe("capacity holds", () => {
       sales: "open",
       plans: [
         {
-          id: "starter", name: "Small", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, paused: false, cpus: 2, memoryGb: 4, diskGb: 50, includesLicence: true, launchPrice: true,
+          id: "starter", name: "Small", units: 1, currency: "USD", monthlyCents: 1900, yearlyCents: 19000, available: true, paused: false, cpus: 2, memoryGb: 4, diskGb: 50, includesLicence: false,
           recommended: false,
         },
         {
-          id: "pro", name: "Medium", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, paused: false, cpus: 4, memoryGb: 8, diskGb: 50, includesLicence: true, launchPrice: true,
+          id: "pro", name: "Medium", units: 2, currency: "USD", monthlyCents: 4900, yearlyCents: 49000, available: true, paused: false, cpus: 4, memoryGb: 8, diskGb: 50, includesLicence: true,
           recommended: true,
         },
         {
-          id: "max", name: "Large", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, paused: false, cpus: 8, memoryGb: 16, diskGb: 110, includesLicence: true, launchPrice: true,
+          id: "max", name: "Large", units: 4, currency: "USD", monthlyCents: 9900, yearlyCents: 99000, available: true, paused: false, cpus: 8, memoryGb: 16, diskGb: 110, includesLicence: true,
           recommended: false,
         },
       ],
-      licence: { name: "Work licence", currency: "USD", monthlyCents: 1200, yearlyCents: 12000, launchPrice: true, available: true },
+      licence: { name: "Work licence", currency: "USD", monthlyCents: 1200, yearlyCents: 12000, available: true, onSale: true },
     });
   });
 
@@ -107,18 +107,41 @@ describe("capacity holds", () => {
     assert.equal((await hold(ben!, "pro")).status, 201);
   });
 
-  it("a hold released on expiry after 60 minutes", async () => {
+  it("a reservation ends after five minutes, by the service's clock, and its checkout can still be paid", async () => {
     await setCapacity(2);
     const [ana, ben] = await accounts(2);
     const held = await hold(ana!, "pro");
-    assert.equal(held.json.expiresAt, new Date(clock.now() + 60 * MINUTE).toISOString());
-    clock.advance(60 * MINUTE - 1);
+    const state = async () => (await call("GET", `/v1/holds/${held.json.id}`, { token: ana })).json;
+    assert.equal(held.json.expiresAt, new Date(clock.now() + 5 * MINUTE).toISOString());
+    assert.deepEqual(held.json.reservation, { state: "held", secondsLeft: 300, room: true });
+    clock.advance(4 * MINUTE + 1);
+    assert.deepEqual((await state()).reservation, { state: "held", secondsLeft: 59, room: true });
+    clock.advance(MINUTE - 2);
     matches(await available(), { starter: false });
     clock.advance(1);
     matches(await available(), { starter: true, pro: true });
+    // Apps from before reservations read only `state`: they go on waiting for the payment.
+    assert.deepEqual(await state(), { id: held.json.id, state: "pending", reservation: { state: "ended", room: true } });
     await minuteJob();
     assert.equal(db().get<{ state: string }>("SELECT state FROM holds WHERE id = ?1", held.json.id)?.state, "expired");
-    assert.equal((await hold(ben!, "pro")).status, 201);
+    assert.equal((await state()).state, "pending");
+
+    // Someone else takes the room meanwhile. Ana pays all the same, and gets her sandbox.
+    assert.equal((await hold(ben!, "starter")).status, 201);
+    assert.deepEqual((await state()).reservation, { state: "ended", room: false });
+    assert.equal((await paid(ana!, held.json)).overCapacity, true);
+    assert.deepEqual(await state(), { id: held.json.id, state: "paid" });
+  });
+
+  it("ten sandboxes in one checkout are one reservation, ended or given back together", async () => {
+    await setCapacity(10);
+    const [ana, ben] = await accounts(2);
+    const ten = { plan: "starter", billing: "monthly", count: 10 };
+    const first = await call("POST", "/v1/holds", { token: ana, body: ten });
+    assert.equal(first.json.reservation.state, "held");
+    assert.equal((await hold(ben!, "starter")).json.error, "sold_out");
+    await call("DELETE", `/v1/holds/${first.json.id}`, { token: ana });
+    assert.equal((await hold(ben!, "starter")).status, 201);
   });
 
   it("a hold whose checkout Creem can't open is let go at once", async () => {
@@ -162,30 +185,42 @@ describe("capacity holds", () => {
     matches(numbers, { liveUnits: 4, overCapacitySales: 1 });
   });
 
-  it("each account: one open hold, three an hour, ten sandboxes", async () => {
+  it("each account: one spot at a time, the newest checkout's, and ten sandboxes", async () => {
     await setCapacity(40);
     const [ana] = await accounts(1);
-    const first = await hold(ana!, "starter");
-    assert.equal((await hold(ana!, "starter")).json.error, "hold_open");
-    await call("DELETE", `/v1/holds/${first.json.id}`, { token: ana });
+    const first = await hold(ana!, "max");
+    // The app was closed, or it's another computer: nothing to wait for.
     const second = await hold(ana!, "starter");
-    await call("DELETE", `/v1/holds/${second.json.id}`, { token: ana });
-    const third = await hold(ana!, "starter");
-    await call("DELETE", `/v1/holds/${third.json.id}`, { token: ana });
-    const fourth = await hold(ana!, "starter");
-    assert.equal(fourth.status, 429);
-    assert.equal(fourth.json.error, "too_many_holds");
+    assert.equal(second.status, 201);
+    assert.equal((await overview()).heldUnits, 1);
+    assert.equal((await call("GET", `/v1/holds/${first.json.id}`, { token: ana })).json.state, "cancelled");
+    // One refused gives up nothing.
+    await setCapacity(1);
+    assert.equal((await hold(ana!, "max")).json.error, "sold_out");
+    assert.equal((await call("GET", `/v1/holds/${second.json.id}`, { token: ana })).json.reservation.state, "held");
+    await setCapacity(40);
+    // Its checkout can be paid although it gave up its spot.
+    await paid(ana!, first.json);
 
     // The tenth is sold; the eleventh is refused, whatever room there is.
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 9; i++) {
       clock.advance(61 * MINUTE);
       await buy(ana!, "pro", "yearly");
     }
-    assert.equal((await overview()).liveUnits, 20);
     clock.advance(61 * MINUTE);
     const eleventh = await hold(ana!, "starter");
     assert.equal(eleventh.status, 409);
     assert.equal(eleventh.json.error, "sandbox_limit");
+  });
+
+  it("a script opening checkouts without end is stopped, for a quarter of an hour", async () => {
+    await setCapacity(40);
+    const [ana] = await accounts(1);
+    for (let i = 0; i < 10; i++) assert.equal((await hold(ana!, "starter")).status, 201);
+    const refused = await hold(ana!, "starter");
+    assert.deepEqual([refused.status, refused.json.error], [429, "too_many_holds"]);
+    clock.advance(15 * MINUTE);
+    assert.equal((await hold(ana!, "starter")).status, 201);
   });
 
   it("holds need a session, a known plan and a billing period", async () => {
@@ -194,6 +229,74 @@ describe("capacity holds", () => {
     assert.equal((await call("POST", "/v1/holds", { body: { plan: "pro", billing: "monthly" } })).status, 401);
     assert.equal((await hold(ana!, "huge")).json.error, "invalid_request");
     assert.equal((await hold(ana!, "pro", "weekly")).json.error, "invalid_request");
+  });
+});
+
+describe("two reservations that ran out unpaid", () => {
+  const office = "192.0.2.10";
+  const none = { state: "none", room: true };
+
+  it("leave the account and its network without another that day, and everyone still buys", async () => {
+    await setCapacity(10);
+    const [ana, ben, cat] = await accounts(3);
+    for (let i = 0; i < 2; i++) {
+      assert.equal((await hold(ana!, "pro", "monthly", office)).json.reservation.state, "held");
+      clock.advance(5 * MINUTE);
+      await minuteJob();
+    }
+    // Ana from anywhere, and a colleague behind the same address: a checkout with nothing reserved.
+    for (const [token, ip] of [[ana!, "198.51.100.9"], [ben!, office]] as const) {
+      const open = await hold(token, "pro", "monthly", ip);
+      assert.equal(open.status, 201, open.text);
+      assert.deepEqual(open.json.reservation, none);
+      assert.equal(open.json.expiresAt, new Date(clock.now()).toISOString());
+      assert.equal((await overview()).heldUnits, 0);
+      assert.deepEqual((await call("GET", `/v1/holds/${open.json.id}`, { token })).json, { id: open.json.id, state: "pending", reservation: none });
+      await minuteJob();
+      assert.equal((await paid(token, open.json)).overCapacity, false);
+    }
+    // Elsewhere nothing changed.
+    assert.equal((await hold(cat!, "pro")).json.reservation.state, "held");
+    clock.advance(24 * HOUR);
+    assert.equal((await hold(ana!, "pro", "monthly", office)).json.reservation.state, "held");
+  });
+
+  it("count by time: cancelling at once costs next to nothing, cancelling just before the end a whole one", async () => {
+    await setCapacity(10);
+    const [quick, sly] = await accounts(2);
+    const after = async (token: string, ms: number) => {
+      const held = await hold(token, "starter");
+      clock.advance(ms);
+      await call("DELETE", `/v1/holds/${held.json.id}`, { token });
+      return held.json.reservation.state;
+    };
+    for (let i = 0; i < 6; i++) assert.equal(await after(quick!, 10_000), "held");
+    const seen = [];
+    for (let i = 0; i < 4; i++) seen.push(await after(sly!, 5 * MINUTE - 1000));
+    assert.deepEqual(seen, ["held", "held", "held", "none"]);
+  });
+
+  it("spots asked for at once from one network can't all be kept: an open one counts whole, from before Creem answers", async () => {
+    await setCapacity(100);
+    const tokens = await accounts(5);
+    const all = await Promise.all(tokens.map((token) => hold(token, "starter", "monthly", office)));
+    assert.ok(all.every((held) => held.status === 201), "each can buy");
+    assert.deepEqual(all.map((held) => held.json.reservation.state).sort(), ["held", "held", "none", "none", "none"]);
+    clock.advance(25 * HOUR);
+    await minuteJob();
+    assert.equal(db().get<{ n: number }>("SELECT COUNT(ip_hash) AS n FROM holds")?.n, 0, "the network is kept a day");
+  });
+
+  it("one that was paid never counts", async () => {
+    await setCapacity(20);
+    const [ana] = await accounts(1);
+    for (let i = 0; i < 4; i++) {
+      const held = await hold(ana!, "starter", "monthly", office);
+      assert.equal(held.json.reservation.state, "held");
+      clock.advance(5 * MINUTE);
+      await minuteJob();
+      await paid(ana!, held.json);
+    }
   });
 });
 
@@ -231,7 +334,7 @@ describe("a checkout's state", () => {
     const state = (token: string, id: string) => call("GET", `/v1/holds/${id}`, { token });
 
     const first = await hold(ana!, "starter");
-    assert.deepEqual((await state(ana!, first.json.id)).json, { id: first.json.id, state: "pending" });
+    matches((await state(ana!, first.json.id)).json, { id: first.json.id, state: "pending" });
     // Someone else's checkout, or none at all, isn't there; signed out isn't let in.
     assert.equal((await state(ben!, first.json.id)).json.error, "not_found");
     assert.equal((await state(ana!, "hld_none")).json.error, "not_found");
@@ -244,12 +347,32 @@ describe("a checkout's state", () => {
     await call("DELETE", `/v1/holds/${second.json.id}`, { token: ana });
     assert.equal((await state(ana!, second.json.id)).json.state, "cancelled");
 
-    // Run out: expired even before the minute job marks it.
+    // Never paid: expired after an hour, even before the minute job marks it.
     const third = await hold(ana!, "starter");
     clock.advance(HOUR + MINUTE);
     assert.equal((await state(ana!, third.json.id)).json.state, "expired");
     await minuteJob();
     assert.equal((await state(ana!, third.json.id)).json.state, "expired");
+  });
+
+  it("one that was charged is never cancelled or expired, also when sales closed before it was paid", async () => {
+    await setCapacity(10);
+    const [ana, ben] = await accounts(2);
+    const state = async (token: string, id: string) => (await call("GET", `/v1/holds/${id}`, { token })).json.state;
+    const [waits, cancelled] = [await hold(ana!, "starter"), await hold(ben!, "starter")];
+    await call("DELETE", `/v1/holds/${cancelled.json.id}`, { token: ben });
+    assert.equal(await state(ben!, cancelled.json.id), "cancelled");
+    db().run("UPDATE owner_settings SET new_rentals = 'off'");
+    for (const [token, held] of [[ana!, waits], [ben!, cancelled]] as const) {
+      // (From before checkouts kept that they were given out: its sandbox waits for sales to reopen.)
+      db().run("UPDATE holds SET offered_in = NULL WHERE id = ?1", held.json.id);
+      await pay(held.json.checkoutUrl);
+      assert.deepEqual(db().all("SELECT id FROM sandboxes"), []);
+      assert.equal(await state(token, held.json.id), "paid");
+    }
+    clock.advance(HOUR + MINUTE);
+    await minuteJob();
+    assert.deepEqual([await state(ana!, waits.json.id), await state(ben!, cancelled.json.id)], ["paid", "paid"]);
   });
 
   it("a licence's checkout reads by its request id: pending, then paid", async () => {
@@ -261,6 +384,12 @@ describe("a checkout's state", () => {
     assert.equal((await call("GET", `/v1/holds/${id}`, { token: ben })).json.error, "not_found");
     await pay(checkout.json.checkoutUrl);
     assert.equal((await call("GET", `/v1/holds/${id}`, { token: ana })).json.state, "paid");
+    // Never paid: it ends after an hour, and one paid later still counts.
+    const late = (await call("POST", "/v1/licence/checkout", { token: ben, body: { billing: "monthly" } })).json;
+    clock.advance(HOUR);
+    assert.equal((await call("GET", `/v1/holds/${late.requestId}`, { token: ben })).json.state, "expired");
+    await pay(late.checkoutUrl);
+    assert.equal((await call("GET", `/v1/holds/${late.requestId}`, { token: ben })).json.state, "paid");
   });
 });
 
@@ -295,39 +424,42 @@ describe("spikes", () => {
     await setCapacity(40);
     const tokens = await accounts(4, "network");
     for (const [i, token] of tokens.slice(0, 3).entries()) {
-      assert.equal((await hold(token, "starter", "monthly", `2001:db8:1:2::${i}`)).status, 201);
+      const held = await hold(token, "starter", "monthly", `2001:db8:1:2::${i}`);
+      assert.equal(held.json.reservation.state, "held");
+      // (Given back at once: one after another, not all open together.)
+      await call("DELETE", `/v1/holds/${held.json.id}`, { token });
     }
     const network = (await overview()).flags.find((f: { subjectKind: string }) => f.subjectKind === "ip");
     assert.match(network.reason, /network/);
-    assert.equal((await hold(tokens[3]!, "starter", "monthly", "2001:db8:1:2::7")).json.error, "flagged");
-    assert.equal((await hold(tokens[3]!, "starter", "monthly", "2001:db8:1:3::7")).status, 201);
+    assert.equal((await hold(tokens[3]!, "starter", "monthly", "2001:db8:1:2::7")).json.reservation.state, "none");
+    assert.equal((await hold(tokens[3]!, "starter", "monthly", "2001:db8:1:3::7")).json.reservation.state, "held");
   });
 
-  it("a spike refuses only the flagged IP or account", async () => {
+  it("many accounts taking spots from one network one after another get no more of them, and all of them still buy", async () => {
     await setCapacity(40);
     const shared = "192.0.2.200";
     const [ann, bob, cyd, dee, eli] = await accounts(5, "ip");
-    // Two accounts check out from one IP: nothing happens.
-    const annHold = await hold(ann!, "starter", "monthly", shared);
-    assert.equal(annHold.status, 201);
-    assert.equal((await hold(bob!, "starter", "monthly", shared)).status, 201);
+    const reserved = async (token: string, ip: string) => {
+      const held = await hold(token, "starter", "monthly", ip);
+      assert.equal(held.status, 201, held.text);
+      if (token === ann || token === bob) await call("DELETE", `/v1/holds/${held.json.id}`, { token });
+      return held.json.reservation.state;
+    };
+    assert.equal(await reserved(ann!, shared), "held");
+    assert.equal(await reserved(bob!, shared), "held");
     assert.deepEqual((await overview()).flags, []);
-    // The third account from it in a day: that IP and those three accounts are flagged.
-    clock.advance(10 * HOUR);
-    assert.equal((await hold(cyd!, "starter", "monthly", shared)).status, 201);
+    // The third account from it that hasn't paid: that network and those three accounts are flagged.
+    assert.equal(await reserved(cyd!, shared), "held");
     const { flags, pauses } = await overview();
     assert.deepEqual(pauses, []);
     assert.deepEqual(flags.map((f: any) => f.subjectKind).sort(), ["account", "account", "account", "ip"]);
 
-    // A fourth account from that IP is refused; so are the flagged accounts from anywhere else.
-    const fromFlaggedIp = await hold(dee!, "starter", "monthly", shared);
-    assert.equal(fromFlaggedIp.status, 403);
-    assert.equal(fromFlaggedIp.json.error, "flagged");
-    assert.equal((await hold(ann!, "starter", "monthly", "198.51.100.77")).json.error, "flagged");
-    assert.equal((await call("POST", "/v1/licence/checkout", { token: bob, body: { billing: "monthly" }, ip: "198.51.100.78" })).json.error, "flagged");
-    // Everyone else buys as before, the unflagged account from another IP too.
-    assert.equal((await hold(eli!, "starter")).status, 201);
-    assert.equal((await hold(dee!, "starter", "monthly", "198.51.100.79")).status, 201);
+    assert.equal(await reserved(dee!, shared), "none");
+    assert.equal(await reserved(ann!, "198.51.100.77"), "none");
+    assert.equal((await call("POST", "/v1/licence/checkout", { token: bob, body: { billing: "monthly" }, ip: shared })).status, 201);
+    // Everyone else as before, the unflagged account from another network too.
+    assert.equal(await reserved(eli!, "198.51.100.80"), "held");
+    assert.equal(await reserved(dee!, "198.51.100.79"), "held");
 
     // The admin can lift a flag; the others run out after a day.
     const ipFlag = flags.find((f: any) => f.subjectKind === "ip");
@@ -340,6 +472,16 @@ describe("spikes", () => {
     clock.advance(MINUTE);
     await minuteJob();
     assert.equal(db().get<{ n: number }>("SELECT COUNT(*) AS n FROM checkouts WHERE ip_hash <> ''")?.n, 0);
+  });
+
+  it("an office whose people pay is never flagged", async () => {
+    await setCapacity(40);
+    for (const token of await accounts(5, "office")) {
+      const held = await hold(token, "starter", "monthly", "192.0.2.201");
+      assert.equal(held.json.reservation.state, "held");
+      await paid(token, held.json);
+    }
+    assert.deepEqual((await overview()).flags, []);
   });
 
   it("the third dispute in 24 hours pauses sales", async () => {
@@ -360,6 +502,7 @@ describe("spikes", () => {
     assert.equal(mail.to(ADMIN_EMAIL).filter((m) => m.subject.includes("disputes")).length, 1);
     const other = await signIn("innocent@example.com");
     assert.equal((await hold(other, "starter")).json.error, "sales_paused");
+    assert.equal((await call("POST", "/v1/licence/checkout", { token: other, body: { billing: "monthly" } })).json.error, "sales_paused");
   });
 });
 

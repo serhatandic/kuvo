@@ -168,6 +168,29 @@ pub fn eligible(group_chat: &GroupChat) -> Vec<Need> {
         .collect()
 }
 
+/// What a question to `member` is for where the leader didn't say: the need at that stage that's
+/// theirs, else the only one that's nobody's yet.
+pub(super) fn asked_of(group_chat: &GroupChat, point: &str, stage: Option<Stage>, member: &MemberId) -> Option<Need> {
+    let p = group_chat.agenda.iter().find(|p| p.plan.id == point)?;
+    let open = || {
+        p.needs.iter().filter(|o| p.available(o) && o.need.objection.is_none() && o.need.stage == stage.unwrap_or(p.stage))
+    };
+    let mut nobodys = open().filter(|o| o.member.is_none());
+    open()
+        .find(|o| o.member.as_ref() == Some(member))
+        .or_else(|| nobodys.next().filter(|_| nobodys.next().is_none()))
+        .map(|o| o.need.clone())
+}
+
+/// Why a question can't be asked without its need, with the ones there are.
+pub(super) fn which_need(group_chat: &GroupChat, point: &str) -> String {
+    let open: Vec<Need> = eligible(group_chat).into_iter().filter(|need| need.point == point).collect();
+    if open.is_empty() {
+        return "Nothing is left to ask on this point. Move it on with stage, record a decision, or write the result.".into();
+    }
+    format!("Say in needs which of these the question is for: {}", serde_json::to_string(&open).unwrap_or_default())
+}
+
 pub(super) fn available(group_chat: &GroupChat, need: &Need) -> Reply<Option<MemberId>> {
     group_chat.agenda
         .iter()
@@ -383,6 +406,36 @@ impl GroupChat {
         self.members
             .iter()
             .find(|m| m.admission.member.as_ref() == Some(id))
+    }
+    /// An agent may call a member by its name or its conversation's address, as when it opened the
+    /// chat. Where that's only one of them it becomes that member's ID; else it stays as it was.
+    pub(super) fn pin_members(&self, tool: &mut GroupChatTool) {
+        let named: Vec<&mut MemberId> = match tool {
+            GroupChatTool::GroupChatPlan(plan) => {
+                plan.points.iter_mut().flat_map(|point| &mut point.sources).filter_map(|source| source.member.as_mut()).collect()
+            }
+            GroupChatTool::GroupChatFloor(floor) => floor.member.iter_mut().collect(),
+            GroupChatTool::GroupChatAdd(add) => add.floor.member.iter_mut().collect(),
+            GroupChatTool::GroupChatPart(part) => part.to.iter_mut().collect(),
+            GroupChatTool::GroupChatFinish(finish) => {
+                let suggested = finish.open.iter_mut().flat_map(|open| &mut open.suggestions).filter_map(|said| said.by.as_mut());
+                suggested.chain(finish.assignments.iter_mut().flat_map(|part| std::iter::once(&mut part.member).chain(&mut part.depends_on))).collect()
+            }
+            _ => vec![],
+        };
+        for id in named {
+            if self.member(id).is_some() {
+                continue;
+            }
+            let (MemberId::Bot(given) | MemberId::Session(given)) = &*id;
+            let called = kuvo_engine::folded(given);
+            let mut found = self.members.iter()
+                .filter(|m| m.admission.conversation.as_deref() == Some(given.trim()) || kuvo_engine::folded(&m.name) == called)
+                .filter_map(|m| m.admission.member.as_ref());
+            if let (Some(one), None) = (found.next(), found.next()) {
+                *id = one.clone();
+            }
+        }
     }
     pub(super) fn point_mut(&mut self, id: &str) -> Reply<&mut AgendaPoint> {
         self.agenda
