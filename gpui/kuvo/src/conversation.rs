@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 mod edit_sent;
 mod find;
@@ -49,8 +49,6 @@ pub const PRINTING_EVERY: Duration = Duration::from_millis(100);
 
 /// How long its computer goes unheard before its working line says it's being checked.
 const CHECKING_AFTER: Duration = Duration::from_secs(1);
-/// How long the room a working line left takes to close.
-const SETTLE: Duration = Duration::from_millis(240);
 
 /// The bot whose chat it is, as the bots' list has it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -286,8 +284,7 @@ pub struct ConversationView {
     /// that it does.
     unheard: Option<Task<()>>,
     checking: bool,
-    /// The room its working line left at the end, closing: since when, once it's drawn so.
-    settling: Option<Option<Instant>>,
+    working_room: entries::WorkingRoom,
     /// Whether a command under way is printing, as its box last said: it's drawn again at most
     /// once every [`PRINTING_EVERY`] meanwhile.
     printing: bool,
@@ -485,7 +482,7 @@ impl ConversationView {
             computer_name: None,
             unheard: None,
             checking: false,
-            settling: None,
+            working_room: Default::default(),
             failed_integrations: HashMap::new(),
             edit_sent: None,
             edit_sent_keys: None,
@@ -2153,10 +2150,10 @@ impl ConversationView {
                 }
             }
         }
-        // Its line goes with nothing in its place (a turn that took no step): its room closes.
-        let went = matches!(self.entries.last(), Some(Entry::Working(_)))
-            && (matches!(new.last(), Some(Entry::Words { .. } | Entry::Sent { .. })) || self.bot.is_some());
-        self.settling = went.then_some(None);
+        // A finished turn's count occupies the very same line.
+        let was_working = matches!(self.entries.last(), Some(Entry::Working(_)));
+        let occupied = matches!(new.last(), Some(Entry::Working(_) | Entry::Count(_)));
+        self.working_room.update(was_working, occupied);
         let old = std::mem::replace(&mut self.entries, new);
         let old_revisions = std::mem::replace(&mut self.revisions, revisions);
         if let Some(search) = &mut self.search { search.invalidate(); }
@@ -3148,18 +3145,6 @@ impl ConversationView {
         if self.bot.is_some() && matches!(entry, Entry::Working(_)) { return Vec::new(); }
         entries::units(entry, open, items)
     }
-
-    /// How much of the room its working line left is still open.
-    fn settled_room(&mut self, cx: &App) -> gpui::Pixels {
-        let Some(since) = &mut self.settling else { return px(0.) };
-        let now = cx.background_executor().now();
-        let through = now.saturating_duration_since(*since.get_or_insert(now)).as_secs_f32() / SETTLE.as_secs_f32();
-        if through >= 1. || cx.reduce_motion() {
-            self.settling = None;
-            return px(0.);
-        }
-        entries::working_room() * (1. - through).powi(3)
-    }
 }
 
 impl Render for ConversationView {
@@ -3440,10 +3425,7 @@ impl Render for ConversationView {
                     None => row,
                 }
             });
-            let left = self.settled_room(cx);
-            if left > px(0.) {
-                window.request_animation_frame();
-            }
+            let left = self.working_room.left(window, cx);
             // (A little more than the gap between messages, so the last one's Copy and Quote, drawn in
             // that gap, stay clear of the composer.)
             let list = list.bottom_space(left + space::S2);
