@@ -86,8 +86,6 @@ export function editItem(root, id, change, place = "own") {
   change(json);
   putItem(root, owner, json, place);
 }
-export const removeItem = (root, id, place = "own") =>
-  open(root, db => { uncounted(db, place); db.prepare("DELETE FROM item WHERE place = ? AND id = ?").run(place, id); });
 
 export const savedState = (root, name) => older(root) ? file(root, olderState[name]) : read(root, db => {
   const row = db.prepare("SELECT json FROM state WHERE name = ?").get(name);

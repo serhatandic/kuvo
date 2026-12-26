@@ -16,7 +16,7 @@ import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
-import { editItem, forgetActs, refuseSaves, removeItem, saveChange, saveItems, saveOlderItems, saveState, savedChanges, savedFence, savedItem, savedItems,
+import { editItem, forgetActs, refuseSaves, saveChange, saveItems, saveOlderItems, saveState, savedChanges, savedFence, savedItem, savedItems,
   savedReceipt, savedReceipts, savedRows, savedState, saveReceipt, waitAgain } from "./queue-store.mjs";
 
 function seedSessions(computer, ...sessions) {
@@ -2270,9 +2270,8 @@ test("a waiting Work Queue change the main refuses is kept locally and reported 
   const waiting = await member("GET", items + "/" + id);
   assert.equal(waiting.status, 200, waiting.text);
   assert.deepEqual([waiting.json.item.waitingFor, waiting.json.item.notes.at(-1)?.text], ["Studio", "Checked on Lab."]);
-  // While Studio is off, its item goes.
-  removeItem(queueRoot(studio), id);
-  assert.equal(ownRows(studio).some(row => row.id === id), false);
+  // Its item was deleted a month ago as Studio starts, so it goes for good.
+  editItem(queueRoot(studio), id, row => { row.removed = { at: Date.now() - 31 * 86400000, by: { user: true } }; });
   await connectQueue(studio, await studio.start().ready());
   await until(() => toMain(lab).length === 0, "Lab never sent Studio the change that waited for it.", 90000, 250);
   assert.deepEqual(readJSON(path.join(queueRoot(lab), "refused", file)), { formatVersion: 1, ...original });
