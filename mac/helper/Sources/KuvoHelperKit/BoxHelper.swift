@@ -643,7 +643,8 @@ public final class BoxHelper {
         record["started"] = Int(info.pbi_start_tvsec)
         record["observedAt"] = Int(Date().timeIntervalSince1970 * 1000)
         if let data = try? JSONSerialization.data(withJSONObject: record, options: [.sortedKeys]) {
-            try? PrivateFile.write(data, to: permissionsFile)
+            // (Every few seconds on a machine without the app, and of no use once this has gone.)
+            try? PrivateFile.write(data, to: permissionsFile, synced: false)
         }
     }
 

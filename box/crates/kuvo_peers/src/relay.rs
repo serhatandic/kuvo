@@ -264,10 +264,6 @@ impl RelayHandle {
         }
     }
 
-    pub(crate) fn nobody_takes_bytes(&self) {
-        self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
-    }
-
     /// Send a removal completion that the old identity sealed before erasure.
     /// This unpaired relay connection receives the acknowledgment for the fresh identity.
     pub async fn send_removal_completion(&self, to: Address, sealed: Vec<u8>) -> Result<(), Error> {
@@ -1070,8 +1066,13 @@ impl Owner {
             return Ok(());
         };
         self.traffic.record("in", traffic::kind(&envelope), frame_len);
+        let numbered = door::is_numbered(&envelope);
         match self.door.enter(key, &mut envelope) {
-            door::Entry::Open => {}
+            // Every version that numbers its mail reads it packed: known from its first mail here,
+            // so what it asks for as it comes back goes packed too.
+            door::Entry::Open => if numbered {
+                self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Reads::Packed);
+            },
             door::Entry::Shut => return Ok(()),
             door::Entry::Tell(answer) => {
                 if let Ok(payload) = self.seal(&answer, &key) {

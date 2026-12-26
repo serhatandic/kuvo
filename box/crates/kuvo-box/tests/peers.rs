@@ -59,6 +59,11 @@ fn write(home: &Path, path: &str, value: Value) {
 }
 
 #[track_caller]
+/// What the box in `home` keeps of the other computers' agents.
+fn announced(home: &Path) -> Value {
+    serde_json::to_value(kuvo_peers::setup_lists::kept_announcements(&home.join("run"))).unwrap()
+}
+
 fn read(home: &Path, path: &str) -> Value {
     let bytes = fs::read(home.join(path)).unwrap_or_else(|error| panic!("reading {path}: {error}"));
     serde_json::from_slice(&bytes).unwrap()
@@ -1280,7 +1285,7 @@ async fn computers_show_only_valid_facts_from_the_latest_announcement() {
         assert_eq!(row["engine"], "1.19.2");
         assert_eq!(row["system"], "Ubuntu 24.04.1 LTS");
         assert_eq!(row["working"], 2);
-        assert_eq!(read(home.path(), "run/peer-agents.json")[encode(&public(2))]["at"], at);
+        assert_eq!(announced(home.path())[encode(&public(2))]["at"], at);
         assert_eq!(row["agents"], json!({"state":"down","why":"outdated"}));
         // (A computer that says it serves only the setup's lists is older than this app;
         // this one, serving what its kuvo/info says, isn't.)
@@ -1307,7 +1312,7 @@ async fn computers_show_only_valid_facts_from_the_latest_announcement() {
                 break;
             }
         }
-        let peer_file = read(home.path(), "run/peer-agents.json");
+        let peer_file = announced(home.path());
         assert_eq!(
             peer_file[encode(&public(2))]["computer"],
             json!({
@@ -3553,7 +3558,7 @@ mod work {
             if reader.view().relay_connected
                 && reader.view().advertises(&key(other), "work.elsewhere")
                 && path.is_file()
-                && read(home, "run/peer-agents.json")[encode(&key(other))]["features"]
+                && announced(home)[encode(&key(other))]["features"]
                     .as_array()
                     .is_some_and(|features| features.iter().any(|name| name == "work.elsewhere"))
             {
@@ -3775,7 +3780,7 @@ mod work {
                 reader.changed().await.unwrap();
             }
             assert_eq!(owner(&reader, SESSION), Some(key(2)));
-            let kept = read(home.path(), "run/peer-agents.json");
+            let kept = announced(home.path());
             assert_eq!(kept[encode(&key(2))]["list"], json!([row(SESSION)]));
 
             send_work_mail(
@@ -5802,7 +5807,7 @@ async fn a_member_keeps_writes_its_reachable_main_cant_save_yet() {
         let main_key = encode(&public(1));
         loop {
             let (_, state) = request(&b, "GET", "kuvo/computers", None, true).await;
-            let heard = read(&member, "run/peer-agents.json")[&main_key]["heard"].as_i64().unwrap_or_default();
+            let heard = announced(&member)[&main_key]["heard"].as_i64().unwrap_or_default();
             if heard >= restarted_at && state["computers"].as_array().is_some_and(|rows|
                 rows.iter().any(|row| row["key"] == main_key && row["reach"] == "connected")) { break; }
             tokio::task::yield_now().await;
@@ -6111,7 +6116,7 @@ async fn remove_project_on_another_computer() {
         let restarted_at = system_clock();
         let (mut returning, owner) = start_with_trash(&b, Some(&trash)).await;
         loop {
-            let heard = read(&a, "run/peer-agents.json")[&key]["heard"].as_i64().unwrap_or_default();
+            let heard = announced(&a)[&key]["heard"].as_i64().unwrap_or_default();
             if heard >= restarted_at && offers_removal().await { break; }
             tokio::task::yield_now().await;
         }

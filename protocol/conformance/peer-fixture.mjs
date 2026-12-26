@@ -1,7 +1,8 @@
 // Fixed throwaway identities and a signed layout-23 setup, usable by either resident.
 import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
-import { relayAddress, write } from "./adapter.mjs";
+import { readJSON, relayAddress, write } from "./adapter.mjs";
 
 function identity(seed, prefix) {
   const key = createPrivateKey({ key: Buffer.concat([Buffer.from(prefix, "hex"), seed]), format: "der", type: "pkcs8" });
@@ -11,6 +12,22 @@ function identity(seed, prefix) {
 
 // How others name the computer with that key (link.json's `key`).
 export const publicKey = key => identity(Buffer.from(key, "base64url"), "302e020100300506032b656e04220420").pub;
+
+// What the box in `home` keeps of the other computers' agents, by computer: `run/peer-agents.json`
+// and the changes since it was written whole.
+export function announcedAgents(home) {
+  const all = readJSON(path.join(home, "run/peer-agents.json")), changes = path.join(home, "run/peer-agents-changes.jsonl");
+  const digest = bytes => createHash("sha256").update(bytes).digest("base64url");
+  const lines = fs.existsSync(changes) ? fs.readFileSync(changes, "utf8").split("\n").slice(0, -1) : [];
+  for (const { key, delta, whole } of lines.map(line => JSON.parse(line))) {
+    if (whole) { all[key] = whole; continue; }
+    const old = Buffer.from(JSON.stringify(all[key] ?? null));
+    if (digest(old) !== delta.base) continue;
+    const now = Buffer.concat(delta.pieces.map(piece => typeof piece === "string" ? Buffer.from(piece) : old.subarray(...piece)));
+    if (digest(now) === delta.result) all[key] = JSON.parse(now);
+  }
+  return all;
+}
 
 export function seedPeerSetup(home, relay, own = 1, count = 2, retired, additional = {}, adjustMembership = () => {}, which = 1) {
   const bytes = (value, size = 32) => Buffer.alloc(size, value);

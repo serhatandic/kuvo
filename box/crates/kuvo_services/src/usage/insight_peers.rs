@@ -185,7 +185,7 @@ impl Service {
         };
         let mut book = self.history_peers.lock().expect("usage peer book");
         if book.roster(&roster) {
-            book.keep(&self.home.join("agents/usage/peers.json"))?;
+            book.keep(&self.history_file)?;
         }
         Ok(())
     }
@@ -243,7 +243,7 @@ impl Service {
         let mut book = self.history_peers.lock().expect("usage peer book");
         let ask = book.take(sender, mail, now);
         if mail["accounts"].is_array() && ask.is_some() {
-            book.keep(&self.home.join("agents/usage/peers.json"))?;
+            book.keep(&self.history_file)?;
         }
         Ok(ask)
     }

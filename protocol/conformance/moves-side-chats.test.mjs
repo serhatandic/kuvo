@@ -10,7 +10,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, readJSON, request, until } from "./adapter.mjs";
 import { bench as conformanceBench } from "./bench.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { provider as codex } from "./codex.mjs";
 import { headers, transcript } from "./claude.mjs";
@@ -42,7 +42,7 @@ async function pair(t, { older, sideModel } = {}) {
   const [onA, onB] = await Promise.all([aProcess.ready(), bProcess.ready()]);
   const logs = () => aProcess.log() + "\n" + bProcess.log();
   const heard = (home, key) => until(() => {
-    try { return readJSON(path.join(home, "run/peer-agents.json"))[key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(home)[key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, logs, 20000);
   await Promise.all([heard(a.home, lab.key), heard(b.home, studio.key)]);
@@ -148,7 +148,7 @@ test("an older computer that can't take side chats is told so before the move, a
 }, async t => {
   const { a, b, onA, lab, logs } = await pair(t, { older: process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN });
   // (The scenario is about one from before that: with a later release the move is rightly offered.)
-  if (readJSON(path.join(a.home, "run/peer-agents.json"))[lab.key].features.includes("moves.side-chats"))
+  if (announcedAgents(a.home)[lab.key].features.includes("moves.side-chats"))
     return t.skip("The box given takes side chats: give the released beta.62 box, or one before it.");
   const why = "Lab needs a newer version of Kuvo to take side chats. It updates by itself: move “Signup errors” once it has.";
   const offered = await places(onA, main, lab);

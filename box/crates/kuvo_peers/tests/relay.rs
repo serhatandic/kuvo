@@ -1534,8 +1534,8 @@ async fn ordinary_mail_does_not_make_stale_release_announcements_fresh() {
         wire.send(deliver(json!({"at":now,"agents":{"at":now,"list":[],"computer":{"kuvo":"0.8.0-beta.58"}}}))).await;
         loop {
             if reader.view().peer_updates(&peer, now).1.kuvo.as_deref() == Some("0.8.0-beta.58") {
-                let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
-                assert_eq!(saved[&id]["receivedAt"], now);
+                let saved = kuvo_peers::setup_lists::kept_announcements(&home.path().join("run"));
+                assert_eq!(saved[&id].received_at, Some(now));
                 break;
             }
             reader.changed().await.unwrap();

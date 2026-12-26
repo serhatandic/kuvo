@@ -29,6 +29,8 @@ const LIMIT: Duration = Duration::from_secs(120);
 const PACK_LIMIT: Duration = Duration::from_secs(3600);
 /// A store's loose objects are packed after this many of its snapshots.
 const PACK_EVERY: u64 = 20;
+/// Indexes whose tree is remembered; forgotten, one is only written once more.
+const MOST_WRITTEN: usize = 256;
 /// More packs than this are made one.
 const MOST_PACKS: usize = 12;
 /// The repository a store serves (absent in a store from before).
@@ -92,6 +94,8 @@ pub(crate) struct Snapshots {
     stores: Arc<Mutex<HashMap<PathBuf, Weak<AsyncMutex<()>>>>>,
     /// Snapshots taken per store since its loose objects were last packed.
     taken: Arc<Mutex<HashMap<PathBuf, u64>>>,
+    /// The tree each worktree's index was last written as, and that index's stamp.
+    written: Arc<Mutex<HashMap<PathBuf, (kuvo_store::files::FileStamp, String)>>>,
     /// Stores being packed now.
     collecting: Arc<Mutex<BTreeSet<PathBuf>>>,
     maintenance: Arc<AsyncMutex<()>>,
@@ -141,6 +145,7 @@ impl Snapshots {
             root,
             stores: Default::default(),
             taken: Default::default(),
+            written: Default::default(),
             collecting: Default::default(),
             maintenance: Default::default(),
             pins: Default::default(),
@@ -320,11 +325,7 @@ impl Snapshots {
             .await?,
             "keep this project's files",
         )?;
-        let tree = checked(
-            repo.run(["write-tree"], None).await?,
-            "keep this project's files",
-        )?;
-        let tree = text(&tree.stdout);
+        let tree = self.tree_of_index(&repo).await?;
         let ignored = repo
             .run(
                 [
@@ -345,7 +346,10 @@ impl Snapshots {
             tokio::fs::create_dir_all(&folder).await?;
             let file = folder.join(&tree);
             let before = tokio::fs::read(&file).await.unwrap_or_default();
-            kuvo_store::files::write_atomic(&file, &union(&before, &ignored.stdout))?;
+            let now = union(&before, &ignored.stdout);
+            if now != before {
+                kuvo_store::files::write_atomic(&file, &now)?;
+            }
         }
         roots.revision += 1;
         roots.indexes.insert(index_key, tree.clone());
@@ -612,6 +616,26 @@ impl Snapshots {
                 (line.strip_suffix(" tree") == Some(tree.as_str())).then(|| tree.clone())
             })
             .collect())
+    }
+
+    /// The tree of what the index holds. `git write-tree` writes the whole index again each time,
+    /// changed or not, while `git add` leaves one it didn't change alone: then it's the tree from
+    /// before. Under the store's lock.
+    async fn tree_of_index(&self, repo: &Repository) -> io::Result<String> {
+        let stamp = kuvo_store::files::file_stamp(&repo.index)?;
+        let mut written = self.written.lock().unwrap_or_else(|e| e.into_inner()).remove(&repo.index);
+        if written.as_ref().is_none_or(|(at, _)| Some(at) != stamp.as_ref()) {
+            let tree = checked(repo.run(["write-tree"], None).await?, "keep this project's files")?;
+            written = kuvo_store::files::file_stamp(&repo.index)?.map(|stamp| (stamp, text(&tree.stdout)));
+        }
+        let written = written.ok_or_else(|| io::Error::new(ErrorKind::NotFound, "The project's kept index is gone."))?;
+        let tree = written.1.clone();
+        let mut all = self.written.lock().unwrap_or_else(|e| e.into_inner());
+        if all.len() >= MOST_WRITTEN {
+            all.clear();
+        }
+        all.insert(repo.index.clone(), written);
+        Ok(tree)
     }
 
     /// COMPAT(2027-03-11): The private index is itself a capture of tracked paths. Legacy stores
@@ -2043,6 +2067,38 @@ mod tests {
         fs::create_dir_all(store.join("kuvo-ignored")).unwrap();
         fs::write(store.join("kuvo-ignored").join(&id), b"build/\0").unwrap();
         (store, id)
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_of_unchanged_files_writes_no_index() {
+        let scratch = tempfile::tempdir().unwrap();
+        let top = repository(&scratch.path().join("project"));
+        fs::write(top.join(".gitignore"), "ignored\n").unwrap();
+        fs::write(top.join("ignored"), "x").unwrap();
+        let snapshots = Snapshots::new(scratch.path().join("snapshots"));
+        let repo = snapshots.repository(&top).await.unwrap().unwrap();
+        let first = snapshots.take(&top).await.unwrap().unwrap();
+        let stamps = || {
+            let of = |path: &Path| kuvo_store::files::file_stamp(path).unwrap().unwrap();
+            (of(&repo.index), of(&repo.store.join("kuvo-ignored").join(&first)))
+        };
+        // (Git writes the index once more while a file is as new as the index itself.)
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(snapshots.take(&top).await.unwrap().unwrap(), first);
+        let before = stamps();
+        for _ in 0..3 {
+            assert_eq!(snapshots.take(&top).await.unwrap().unwrap(), first);
+        }
+        assert!(before == stamps(), "nothing changed, so nothing is written");
+
+        fs::write(top.join("a.txt"), "second\n").unwrap();
+        let second = snapshots.take(&top).await.unwrap().unwrap();
+        assert_ne!(second, first);
+        assert_eq!(snapshots.changed(&top, &first, &second).await.unwrap(), ["a.txt"]);
+        // An index that went (a compaction) or that another run wrote is read again.
+        fs::remove_file(&repo.index).unwrap();
+        assert_eq!(snapshots.take(&top).await.unwrap().unwrap(), second);
+        undo_once(&snapshots, &top).await;
     }
 
     #[tokio::test]

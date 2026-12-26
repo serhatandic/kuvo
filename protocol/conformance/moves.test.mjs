@@ -11,7 +11,7 @@ import { gzipSync } from "node:zlib";
 import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, scratch, until, withoutPersonLine, write } from "./adapter.mjs";
 import { announcedBy, loadWire, mailBetween, wireFixture } from "./paired.mjs";
 import { bench as conformanceBench } from "./bench.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
 import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession, askFirst, sessionAsks } from "./claude.mjs";
@@ -195,7 +195,7 @@ test("a newer move announcement leads to the next computer until it expires", { 
   }
   await until(async () => (await request(target, "GET", "kuvo/agents/api/session/" + recent)).status === 200 &&
     fs.existsSync(path.join(there.home, "run/peer-agents.json")) &&
-    readJSON(path.join(there.home, "run/peer-agents.json"))[main.key]?.list.some(row => row.session === local),
+    announcedAgents(there.home)[main.key]?.list.some(row => row.session === local),
   "The new owner did not learn the letter's sender");
   const letter = path.join(here.home, "run/outbox/sending/ltr_followSecondMove.json");
   write(letter, JSON.stringify({ from: local, to: recent, text: "What changed?", peer: member.key, wait: false, at: Date.now() }));
@@ -784,7 +784,7 @@ test("a Codex conversation brings its native rollout and portable rows to anothe
   const srcProcess = source.start(), targetProcess = target.start();
   let [src, dest] = await Promise.all([srcProcess.ready(), targetProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "The source did not hear from the destination", 15000);
   await readyToMove(src, id, member);
@@ -866,7 +866,7 @@ test("an agent without portable native files starts from the carried transcript 
   const srcProcess = source.start(), targetProcess = target.start();
   const [src, dest] = await Promise.all([srcProcess.ready(), targetProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "The source did not hear from the destination", 15000);
   await readyToMove(src, id, member);
@@ -921,7 +921,7 @@ test("a Claude Code chat carries its native files and merges shared memory besid
   write(path.join(placed,"memory","MEMORY.md"),"Keep the destination's memory.\n");
   const srcProcess=source.start(), targetProcess=target.start();
   const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
-  await until(()=>{try{return readJSON(path.join(source.home,"run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
+  await until(()=>{try{return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
   await readyToMove(src,id,member);
   if(process.platform!=="win32"){
     const outside=path.join(source.home,"outside-native.txt");write(outside,"Not a native conversation.");
@@ -973,7 +973,7 @@ test("a move leaves another session's native conversation and the source untouch
     write(path.join(computer.env.CODEX_HOME,relative),JSON.stringify({text})+"\n");
   }
   const srcProcess=source.start(),targetProcess=target.start();const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
-  await until(()=>{try{return readJSON(path.join(source.home,"run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
+  await until(()=>{try{return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
   await readyToMove(src,moving,member);
   const begun=await request(src,"POST","kuvo/moves",{kind:"chat",id:moving,to:member.key,receipt:true});assert.equal(begun.status,202,begun.text);
   const movement=begun.json.move.id;
@@ -1290,7 +1290,7 @@ test("a destination rolls back the import that stopped before recording arrival 
   const srcProcess = source.start(), destinationBefore = destination.start();
   const [src] = await Promise.all([srcProcess.ready(), destinationBefore.ready()]);
   await until(() => {
-    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "The source did not hear from the destination", 15000);
   await readyToMove(src, root, member);
@@ -2641,7 +2641,7 @@ test("a move carries replay evidence saved after the first offer", {
   const sourceProcess = here.start(), destinationProcess = there.start();
   const [source] = await Promise.all([sourceProcess.ready(), destinationProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(here.home, "run/peer-agents.json"))[member.key]?.features?.includes("data.forward-evidence"); }
+    try { return announcedAgents(here.home)[member.key]?.features?.includes("data.forward-evidence"); }
     catch { return false; }
   }, "The destination did not announce support for forwarding evidence");
   await readyToMove(source, session, member);
@@ -2792,7 +2792,7 @@ test("handoff preserves a settled forwarding decision and rejects a conflicting 
   const sourceProcess = here.start(), targetProcess = there.start();
   const [source] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(here.home, "run/peer-agents.json"))[member.key]?.features?.includes("data.forward-evidence"); }
+    try { return announcedAgents(here.home)[member.key]?.features?.includes("data.forward-evidence"); }
     catch { return false; }
   }, "The destination did not announce support for forwarding evidence");
   for (const { session, conflict, file, settled } of cases) {
@@ -2933,7 +2933,7 @@ for (const reverse of [false, true]) {
     let dest = started[1];
     await until(() => {
       try {
-        return readJSON(path.join(source.home, "run/peer-agents.json"))[to.key]?.features?.includes("moves.two-computers");
+        return announcedAgents(source.home)[to.key]?.features?.includes("moves.two-computers");
       } catch { return false; }
     }, () => "The source did not hear the destination's move capability\n" + destProcess.log(), 15000);
     await readyToMove(src, job, to);
@@ -3293,7 +3293,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   const targetProcess = there.start();
   const [source] = await Promise.all([here.start().ready(), targetProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(here.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.check"); }
+    try { return announcedAgents(here.home)[member.key]?.features?.includes("moves.check"); }
     catch { return false; }
   }, "The source did not hear the destination's move checks", 15000);
   await readyToMove(source, id, member);
@@ -3325,7 +3325,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   const signedOut = there.start();
   await signedOut.ready();
   await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-out destination did not reconnect");
-  await until(() => readJSON(path.join(here.home,"run/peer-agents.json"))[member.key]?.at >= signedOutAt, "The source did not hear the restarted destination");
+  await until(() => announcedAgents(here.home)[member.key]?.at >= signedOutAt, "The source did not hear the restarted destination");
   await readyToMove(source, id, member);
   await refuses();
   await signedOut.stop();
@@ -3334,7 +3334,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   const signedInAt = Date.now();
   await there.start().ready();
   await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-in destination did not reconnect");
-  await until(() => readJSON(path.join(here.home,"run/peer-agents.json"))[member.key]?.at >= signedInAt, "The source did not hear the restarted destination");
+  await until(() => announcedAgents(here.home)[member.key]?.at >= signedInAt, "The source did not hear the restarted destination");
   await readyToMove(source, id, member);
 
   const { sealOneWay, openOneWay, frame, Frame } = await testMail(t);
@@ -3424,7 +3424,7 @@ test("a chat's wake-ups stay held until its new computer owns it", {
   const dstProcess = there.start();
   const [source, destination] = await Promise.all([srcProcess.ready(), dstProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(here.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(here.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "The source did not hear the destination's move capability", 15000);
   await readyToMove(source, session, member);
@@ -3596,7 +3596,7 @@ test("a tool that gives up leaves its letter on the way without waiting", { time
     until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + session)).status === 200,
       "The conversation's agent did not become ready")));
   await until(() => {
-    try { return readJSON(path.join(there.home, "run/peer-agents.json"))[main.key]?.list.some(row => row.session === sender); }
+    try { return announcedAgents(there.home)[main.key]?.list.some(row => row.session === sender); }
     catch { return false; }
   }, "The destination did not learn the letter's sender");
   const id = "ltr_leaveWithoutWaiting", read = "ltr_cancelRead";
@@ -3653,7 +3653,7 @@ test("a letter that waits hears the authenticated answer after the sender restar
   const target = there.start();
   const [src, dst] = await Promise.all([source.ready(), target.ready()]);
   const listed = (computer, peer, session) => {
-    try { return readJSON(path.join(computer.home, "run/peer-agents.json"))[peer.key]?.list?.some(row => row.session === session); }
+    try { return announcedAgents(computer.home)[peer.key]?.list?.some(row => row.session === session); }
     catch { return false; }
   };
   await until(() => listed(here, member, recipient) && listed(there, main, sender),
@@ -4310,13 +4310,13 @@ test("an answer left by a tool reaches the new owner once", {
   const [source] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
   const logs = () => sourceProcess.log() + "\n" + targetProcess.log();
   await until(() => {
-    try { return readJSON(path.join(here.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(here.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, () => "The source did not hear the destination's move capability\n" + logs(), 15000);
   await readyToMove(source, session, member);
   await until(() => {
     try {
-      const listed = readJSON(path.join(there.home, "run/peer-agents.json"))[main.key]?.list ?? [];
+      const listed = announcedAgents(there.home)[main.key]?.list ?? [];
       return [session, responder].every(id => listed.some(agent => agent.session === id));
     } catch { return false; }
   }, "The source did not announce both local correspondents", 15000);
@@ -4681,7 +4681,7 @@ test("a managed attachment moves with both its typed references and its receipt"
   const sourceProcess = source.start(undefined, { KUVO_MAC_ATTACHMENTS: macAttachments }), targetProcess = target.start();
   const [here] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "The source did not hear the destination's move capability", 15000);
   await readyToMove(here, session, member);
@@ -5126,7 +5126,7 @@ test("queue and wake-up changes reach the owner after a conversation moves", { t
     return read.json?.owner?.key === member.key && read.json.owner.reachable;
   }, "The old owner never learned the new owner's reach.", 20000);
   await until(async () => {
-    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("data.ownership"); }
+    try { return announcedAgents(source.home)[member.key]?.features?.includes("data.ownership"); }
     catch { return false; }
   }, "The new owner did not advertise owner writes.", 20000);
   await until(async () => (await request(to, "GET", `kuvo/data/owner?kind=conversations&id=${id}`, undefined, app)).json?.owner?.local === true,

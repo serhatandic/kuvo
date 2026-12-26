@@ -1298,6 +1298,30 @@ fn a_stop_from_a_reaching_b_after_the_next_turn_began_leaves_that_turn_running()
 
 // MARK: A letter from a starter or Chief on another computer says so (#5589)
 
+/// What the box in `home` last heard of the agents of the computer `key`: the whole file, and what
+/// changed since.
+fn announced(home: &std::path::Path, key: &str) -> Option<serde_json::Value> {
+    let whole: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("run/peer-agents.json")).ok()?).ok()?;
+    let mut entry = whole[key].to_string().into_bytes();
+    let changes = std::fs::read_to_string(home.join("run/peer-agents-changes.jsonl")).unwrap_or_default();
+    for line in changes.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()).filter(|line| line["key"] == key) {
+        entry = match line["delta"]["pieces"].as_array() {
+            None => line["whole"].to_string().into_bytes(),
+            Some(pieces) => {
+                let mut now = vec![];
+                for piece in pieces {
+                    match piece.as_str() {
+                        Some(text) => now.extend_from_slice(text.as_bytes()),
+                        None => now.extend_from_slice(entry.get(piece[0].as_u64()? as usize..piece[1].as_u64()? as usize)?),
+                    }
+                }
+                now
+            }
+        };
+    }
+    serde_json::from_slice(&entry).ok()
+}
+
 /// Letters from A, left in A's outbox as send_message leaves them, reach conversations on B with
 /// the header marks one written on B would have: its starter's, told from the recipient's own marks
 /// (it reports to its starter by itself), and Chief's, told from the bots A announces. One from
@@ -1330,10 +1354,9 @@ fn a_letter_from_a_starter_or_chief_on_a_is_marked_so_on_b() {
         until("B to list its conversations", Duration::from_secs(30), || b.where_is(session).ok());
     }
     // (B tells who wrote a letter from what A announced: all three, Chief as Chief of the setup.)
-    let announced = two.b.home.join("run/peer-agents.json");
     until("B to hear A's agents", Duration::from_secs(60), || {
-        let said: serde_json::Value = serde_json::from_slice(&std::fs::read(&announced).ok()?).ok()?;
-        let list = said[&two.a.key]["list"].as_array()?;
+        let said = announced(&two.b.home, &two.a.key)?;
+        let list = said["list"].as_array()?;
         let row = |session: &str| list.iter().find(|row| row["session"] == session);
         (row(lead).is_some() && row(someone).is_some() && row(chief)?["primarySetup"] == setup.as_str()).then_some(())
     });

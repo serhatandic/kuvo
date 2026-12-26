@@ -144,16 +144,17 @@ public enum CodeSeal {
 private func csops(_ pid: pid_t, _ ops: UInt32, _ address: UnsafeMutableRawPointer?, _ size: Int) -> Int32
 
 /// A file only you can read, written whole: a new file made that way, synced, then moved over the
-/// old one, in a folder only you can open.
+/// old one, in a folder only you can open. `synced: false`, for what's true only while this process
+/// runs, doesn't wait for the disk.
 enum PrivateFile {
-    static func write(_ data: Data, to file: URL) throws {
+    static func write(_ data: Data, to file: URL, synced sync: Bool = true) throws {
         let folder = file.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let temporary = folder.appending(path: ".\(file.lastPathComponent).\(UUID().uuidString)")
         let descriptor = open(temporary.path(percentEncoded: false), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { throw CocoaError(.fileWriteNoPermission) }
         let written = data.withUnsafeBytes { Darwin.write(descriptor, $0.baseAddress, $0.count) }
-        let synced = fsync(descriptor)
+        let synced = sync ? fsync(descriptor) : 0
         let closed = close(descriptor)
         guard written == data.count, synced == 0, closed == 0, rename(temporary.path(percentEncoded: false), file.path(percentEncoded: false)) == 0 else {
             unlink(temporary.path(percentEncoded: false))
