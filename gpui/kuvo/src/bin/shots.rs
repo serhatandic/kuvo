@@ -1955,6 +1955,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "vault6-13-import-encrypted", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-14-export", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-15-export-done", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    // Who may use an item, with bots on three computers (#7087): a few, or 32.
+    Screen { slug: "vault6-p-few", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-few-only-here", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-few-missing", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-many", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-many-found", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-item", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
+    Screen { slug: "vault6-p-item-add", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-two-hundred", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-narrow", width: 760.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
     Screen { slug: "vault6-x-long-names", width: 1280.0, height: 960.0, session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(vault_list) },
@@ -4829,6 +4837,36 @@ fn vault6_then(shot: &str, step: usize, w: &mut Workspace, window: &mut Window, 
             }
             false
         }
+        ("p", 1) if shot.starts_with("p-item") => {
+            let Some(row) = w.client().settings_page("vault").ok().and_then(|page| page.row("items")?.items.iter().find(|item| item.title == "GitHub").map(|item| item.id.clone())) else { return false };
+            if let Some(form) = vault6_form(w, &row, "who", window, cx) && shot == "p-item-add" {
+                form.update(cx, |form, cx| form.open_picker(window, cx));
+            }
+            false
+        }
+        ("p", 1) => {
+            if let Some(form) = vault6_form(w, "items", "add-key", window, cx) {
+                form.update(cx, |form, cx| {
+                    form.set_text("name", "KUVO_MARKETPLACE_KEY", cx);
+                    form.set_text("value", "made-up-0000000000004xK9", cx);
+                    form.pick("who", serde_json::json!("some"), cx);
+                    for bot in if shot.starts_with("p-many") { &["bot_11", "bot_26"][..] } else if shot == "p-few-missing" { &[][..] } else { &["bot_1"][..] } {
+                        form.toggle_many("bots", bot, cx);
+                    }
+                    if shot == "p-few-only-here" {
+                        form.pick("onlyHere", serde_json::json!(true), cx);
+                    }
+                });
+            }
+            shot == "p-many-found"
+        }
+        ("p", 2) => {
+            let view = settings(w, "vault", window, cx);
+            if let Some(form) = view.read(cx).form().cloned() {
+                form.update(cx, |form, cx| form.search_picks("help", cx));
+            }
+            false
+        }
         ("06", 1) => {
             if let Some(form) = vault6_form(w, "ask-q_herald0001", "give", window, cx) {
                 form.update(cx, |form, cx| form.set_text("value", "sk-made-up-0000000000herald", cx));
@@ -7679,6 +7717,10 @@ fn main() -> anyhow::Result<()> {
                     vault.drawn(which);
                     match shot {
                         "x-two-hundred" => vault.with_items(197),
+                        _ if shot.starts_with("p-") => {
+                            vault.access_list(2, false);
+                            vault.bots_on_three(if shot.starts_with("p-few") { 6 } else { 32 }, shot == "p-few-missing");
+                        }
                         "x-long-names" | "x-narrow" => vault.with_items(3),
                         _ => {}
                     }

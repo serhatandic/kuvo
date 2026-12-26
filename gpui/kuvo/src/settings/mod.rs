@@ -3542,7 +3542,7 @@ impl SettingsView {
     fn vault_bots(&self) -> vault_sheets::Bots {
         let Some(Reading::Ready(page)) = self.pages.get("vault") else { return vault_sheets::Bots::default() };
         let who = page.row("items").and_then(|items| items.add.as_ref()).and_then(|add| add.menu.iter().find_map(|kind| kind.form.as_ref()?.fields.iter().find(|field| field.id == "who").cloned()));
-        vault_sheets::Bots { bots: who.and_then(|who| who.many).map(|many| many.choices.into_iter().map(|choice| (choice.id, choice.title)).collect()).unwrap_or_default() }
+        vault_sheets::Bots { bots: who.and_then(|who| who.many).map(|many| many.choices.into_iter().map(|choice| (choice.id, choice.title, choice.line)).collect()).unwrap_or_default() }
     }
 
     pub(crate) fn open_form(&mut self, at: At, action: String, form: kuvo_box::settings_pages::Form, cx: &mut Context<Self>) {

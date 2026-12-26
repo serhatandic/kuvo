@@ -50,11 +50,62 @@ struct Facts {
     status: Vec<Value>,
     #[serde(skip)]
     bots_ready: bool,
+    /// Why some bots may be missing from `bots`: another computer's that this one can't list yet.
+    #[serde(skip)]
+    bots_missing: Option<String>,
+    /// This computer, as a title.
+    #[serde(skip)]
+    here: String,
+}
+impl Facts {
+    /// The bots of the setup as `kuvo/bots` has them: this computer's, and what each other computer
+    /// last told this one of its own (one that's away too).
+    fn take_bots(&mut self, value: &Value, others: bool) {
+        self.bots_ready = value["bots"].is_array();
+        let list = |of: &str| value[of].as_array().into_iter().flatten().filter_map(|bot| serde_json::from_value::<Bot>(bot.clone()).ok()).collect::<Vec<_>>();
+        self.bots = list("bots").into_iter().map(|bot| Bot { computer: None, ..bot })
+            .chain(list("elsewhere").into_iter().filter(|bot| !bot.unfinished)).collect();
+        self.bots.sort_by_cached_key(|bot| (bot.name.to_lowercase(), bot.computer.as_deref().map(str::to_lowercase)));
+        let unheard = value["pendingComputers"].as_array().into_iter().flatten().filter_map(|computer| computer["name"].as_str()).collect::<Vec<_>>();
+        self.bots_missing = match unheard.as_slice() {
+            [] => (others && !value["elsewhere"].is_array()).then(|| "The bots on your other computers can’t be listed right now.".into()),
+            [one] => Some(format!("{one} hasn’t said yet which bots it has.")),
+            [most @ .., last] => Some(format!("{} and {last} haven’t said yet which bots they have.", most.join(", "))),
+        };
+    }
+    fn bot(&self, id: &str) -> Option<&Bot> {
+        self.bots.iter().find(|bot| bot.id == id)
+    }
+    fn shares_its_name(&self, bot: &Bot) -> bool {
+        self.bots.iter().any(|other| other.id != bot.id && other.name.to_lowercase() == bot.name.to_lowercase())
+    }
+    /// The computer a bot lives on, said beside its name: another one, or this one where a bot with
+    /// the same name lives elsewhere.
+    fn place(&self, bot: &Bot) -> Option<String> {
+        bot.computer.clone().or_else(|| self.shares_its_name(bot).then(|| self.here.clone()))
+    }
+    /// The computer a bot lives on as a list says it, on every row once they're on several.
+    fn row_place(&self, bot: &Bot) -> Option<String> {
+        self.bots.iter().any(|bot| bot.computer.is_some()).then(|| bot.computer.clone().unwrap_or_else(|| self.here.clone()))
+    }
+    /// A bot's name where it stands alone: with its computer only where another has the same name.
+    fn called(&self, bot: &Bot) -> String {
+        match self.place(bot).filter(|_| self.shares_its_name(bot)) {
+            Some(place) => format!("{} ({place})", bot.name),
+            None => bot.name.clone(),
+        }
+    }
 }
 #[derive(Deserialize)]
 struct Bot {
     id: String,
     name: String,
+    /// The computer it lives on, by name, where it isn't this one.
+    #[serde(default)]
+    computer: Option<String>,
+    /// Its making never finished: it's there only to be deleted.
+    #[serde(default)]
+    unfinished: bool,
     /// How it looks (`{color, shape, face}`), drawn as its face beside its name.
     #[serde(default)]
     look: Option<Value>,
@@ -80,7 +131,7 @@ impl Needs {
         let asks = row.starts_with("ask-");
         Self {
             edit: row.strip_prefix("item-").filter(|_| action == Some("edit")).map(str::to_owned),
-            bots: values["who"] == "some" || matches!(action, Some("who" | "delete")) || asks,
+            bots: values["who"] == "some" || values["onlyHere"] == true || matches!(action, Some("who" | "delete")) || asks,
             computers: row.starts_with("item-"),
             asks,
         }
@@ -120,7 +171,9 @@ async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
     };
     let computers = take(needs.computers, computers, "vault-computers", "Computers")?;
     let waiting = take(needs.asks, asks, "vault-asks", "Requests")?;
-    let bots = take(needs.bots, bots, "vault-bots", "Bots")?;
+    // (An edit only says which bots it takes the item from: it never waits for their list.)
+    let bots = if needs.edit.is_some() { bots.and_then(Result::ok) } else { take(needs.bots, bots, "vault-bots", "Bots")? };
+    let others = computers.as_ref().is_some_and(|value| value["computers"].as_array().is_some_and(|rows| rows.iter().any(|row| row["here"] != true)));
     if let Some(value) = computers {
         known.computer_key = value["computers"]
             .as_array()
@@ -138,9 +191,7 @@ async fn facts(ctx: &Context, activity: bool) -> Result<Facts, Refusal> {
         }
     }
     if let Some(value) = bots {
-        known.bots_ready = value["bots"].is_array();
-        known.bots = value["bots"].as_array().into_iter().flatten().filter_map(|b| serde_json::from_value::<Bot>(b.clone()).ok()).collect();
-        known.bots.sort_by_key(|b| b.name.to_lowercase());
+        known.take_bots(&value, others);
     }
     if let Some(value) = waiting {
         known.asks = value["asks"].as_array().cloned().unwrap_or_default();
@@ -563,8 +614,15 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
     // One field per recipient, including the bots available to add. The same
     // choices and verification flags govern both the list and its picker.
     let mut fields = Vec::new();
+    let only_here = item.only_on_computer.as_deref().is_some_and(|key| key == "here" || Some(key) == known.computer_key.as_deref());
     for bot in &known.bots {
-        let mut field = choose(Who::Bot { bot: bot.id.clone() }, bot.name.clone(), None, None);
+        // What's kept only on this computer is never offered to a bot of another, which couldn't
+        // use it: one that has it already says so, and gets it back by moving here.
+        let out_of_reach = only_here && bot.computer.is_some();
+        let who = Who::Bot { bot: bot.id.clone() };
+        if out_of_reach && how_of(&grants, &who, None) == "no" { continue; }
+        let place = known.row_place(bot).map(|place| if out_of_reach { format!("{place}, where this item isn’t") } else { place });
+        let mut field = choose(who, bot.name.clone(), place.as_deref(), None);
         if bot.look.is_some() {
             field["face"] = face(bot);
         }
@@ -573,10 +631,13 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
     // Missing bot metadata must not turn an existing permission into “Only you”.
     for grant in &grants {
         if let Who::Bot { bot } = &grant.who
-            && !known.bots.iter().any(|known| known.id == *bot)
+            && known.bot(bot).is_none()
         {
-            let mut field = choose(grant.who.clone(), "Unavailable bot".into(), None, None);
-            field["can"] = json!({"why":"This bot isn’t listed on this computer."});
+            // (It can only be taken away.)
+            let line = if known.bots_missing.is_some() { "Not listed by your computers yet, or deleted" } else { "Deleted, or on a computer you removed" };
+            let mut field = choose(grant.who.clone(), "Unavailable bot".into(), Some(line), None);
+            let now = field["value"].clone();
+            field["choices"].as_array_mut().expect("choices").retain(|choice| choice["id"] == now || choice["id"] == "no");
             fields.push(field);
         }
     }
@@ -610,6 +671,7 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
     } else {
         "Agents with access can read this item.".into()
     };
+    let line = known.bots_missing.iter().fold(line, |line, missing| format!("{line} {missing}"));
     json!({"title":format!("Who can use {}?",item.name),"accessTitle":format!("Add access to {}",item.name),"submit":"Save","fields":fields,"line":line})
 }
 
@@ -970,10 +1032,10 @@ fn who_tags(known: &Facts, item: &Item) -> Vec<String> {
         let projects = grants.iter().filter(|grant| matches!(grant.who, Who::Project { .. })).count();
         match (bots.as_slice(), projects) {
             ([], 0) => tags.push("Only you".into()),
-            ([bot], 0) => tags.push(known.bots.iter().find(|b| &b.id == *bot).map_or_else(|| "1 bot".to_owned(), |b| b.name.clone())),
+            ([bot], 0) => tags.push(known.bot(bot).map_or_else(|| "1 bot".to_owned(), |bot| known.called(bot))),
             ([a, b], 0) if !grants.iter().any(|g| g.how == How::Ask) => {
                 // Grants establish the count even before names arrive.
-                let name = |id: &String| known.bots.iter().find(|bot| bot.id == *id).map(|bot| bot.name.as_str());
+                let name = |id: &String| known.bot(id).map(|bot| known.called(bot));
                 tags.push(match (name(a), name(b)) {
                     (Some(first), Some(second)) => format!("{first}, {second}"),
                     _ => "2 bots".to_owned(),
@@ -1061,23 +1123,47 @@ fn who_field(known: &Facts, adds: Adds, asker: Option<&str>) -> Value {
         let mut bots = known.bots.iter().collect::<Vec<_>>();
         bots.sort_by_key(|bot| Some(bot.id.as_str()) != asker);
         field["many"] = json!({"id":"bots","on":"some","value":asker.into_iter().collect::<Vec<_>>(),
-            "choices":bots.into_iter().map(|bot| json!({"id":bot.id,"title":bot.name,"face":face(bot)})).collect::<Vec<_>>()});
+            "choices":bots.into_iter().map(|bot| {
+                let mut choice = json!({"id":bot.id,"title":bot.name,"face":face(bot)});
+                // (`line` beside its name, where that tells it apart; `place` on a list's every row.)
+                if let Some(place) = known.place(bot) { choice["line"] = json!(place); }
+                if let Some(place) = known.row_place(bot) { choice["place"] = json!(place); }
+                choice
+            }).collect::<Vec<_>>()});
+        if let Some(missing) = &known.bots_missing { field["many"]["line"] = json!(missing); }
     }
     field
 }
 /// Who was chosen in an add sheet, as the add's `who` (none: My Bots, the default the main
 /// computer gives), or what to say under the field.
-fn chosen_who(known: &Facts, values: &Value) -> Result<Option<Value>, &'static str> {
+fn chosen_who(known: &Facts, values: &Value) -> Result<Option<Value>, String> {
     match values["who"].as_str() {
         None | Some("bots") => Ok(None),
         Some("nobody") => Ok(Some(json!([]))),
         Some("some") => {
-            let bots = values["bots"].as_array().into_iter().flatten().filter_map(Value::as_str)
-                .filter(|bot| known.bots.iter().any(|b| b.id == *bot)).map(|bot| json!({"bot":bot})).collect::<Vec<_>>();
-            if bots.is_empty() || values["bots"].as_array().is_none_or(|ids| ids.len()!=bots.len()) { Err("Pick the bots that can use it, or choose Nobody for Now.") } else { Ok(Some(Value::Array(bots))) }
+            let picked = values["bots"].as_array().map(Vec::as_slice).unwrap_or_default();
+            if picked.is_empty() {
+                return Err("Pick the bots that can use it, or choose Nobody for Now.".into());
+            }
+            let Some(bots) = picked.iter().map(|id| known.bot(id.as_str()?)).collect::<Option<Vec<_>>>() else {
+                return Err("A bot you picked isn’t there any more. Pick again, or choose Nobody for Now.".into());
+            };
+            if values["onlyHere"] == true && let Some(words) = cant_reach(&bots) {
+                return Err(words);
+            }
+            Ok(Some(bots.into_iter().map(|bot| json!({"bot":bot.id})).collect()))
         }
-        Some(_) => Err("Choose who can use it."),
+        Some(_) => Err("Choose who can use it.".into()),
     }
+}
+/// That what's kept only on this computer is out of reach for those of `bots` that live on another.
+fn cant_reach(bots: &[&Bot]) -> Option<String> {
+    let mut away = bots.iter().filter_map(|bot| Some((bot, bot.computer.as_deref()?)));
+    let (bot, computer) = away.next()?;
+    Some(match away.count() {
+        0 => format!("{} lives on {computer}, so it can’t use what’s kept only here.", bot.name),
+        more => format!("{} and {more} more live on other computers, so they can’t use what’s kept only here.", bot.name),
+    })
 }
 /// Whether Give… answers the ask once with what it added: a conversation's always (nobody's
 /// chosen for one), a bot's where it's among those chosen (`who` none: My Bots).
@@ -1150,7 +1236,7 @@ pub async fn read(ctx: &Context) -> Value {
         } else { "this computer".into() }
     } else { computer(ctx).await };
     let known = match known {
-        Ok(k) => k,
+        Ok(k) => Facts { here: capitalized(&computer), ..k },
         Err(e) => {
             let reply = e.reply();
             let status = reply.status;
@@ -1299,7 +1385,8 @@ pub async fn read(ctx: &Context) -> Value {
                 if let Some(used) = known.activity.iter().find(|e| e["item"]==item.id && e["bot"]==bot && e["what"]=="used")
                     && let Some(at) = used["at"].as_i64().and_then(|ms|jiff::Timestamp::from_millisecond(ms).ok()) {
                     let at=at.to_zoned(zone.clone());
-                    field["line"]=json!(format!("Used {} at {}",day_words(at.clone(),&now),at.strftime("%-I:%M %p")));
+                    let used=format!("Used {} at {}",day_words(at.clone(),&now),at.strftime("%-I:%M %p"));
+                    field["line"]=json!(match field["line"].as_str() { Some(line) => format!("{line} · {used}"), None => used });
                 }
             }
         }
@@ -1993,7 +2080,7 @@ pub async fn act(ctx: &Context, at: &Value, action: &Value, values: &Value) -> R
                 }
                 let now = how_of(&grants, &who, known.computer_key.as_deref());
                 if how == now { continue; }
-                if matches!(&who,Who::Bot{bot}if !known.bots.iter().any(|b|b.id==*bot)) {
+                if how != "no" && matches!(&who,Who::Bot{bot}if known.bot(bot).is_none()) {
                     return Err(stale(read(ctx).await));
                 }
                 if needs_confirmation(&grants, now, how) && !confirms(ctx) {
@@ -2068,7 +2155,7 @@ pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) ->
         adds.kind(&mut values);
         let mut answer = checked_form(ctx, &known, None, &values).await;
         if let Err(words) = chosen_who(&known, &values) {
-            answer["fields"].as_array_mut().expect("fields").push(json!({"id":"who","words":words,"tone":"quiet"}));
+            answer["fields"].as_array_mut().expect("fields").push(json!({"id":"who","words":words,"tone":if values["who"]=="some"&&values["bots"].as_array().is_some_and(|bots|!bots.is_empty()){"warning"}else{"quiet"}}));
             answer["ready"] = json!(false);
         }
         // A file's name, as its item's where none is typed yet.
@@ -2080,7 +2167,13 @@ pub async fn check(ctx: &Context, at: &Value, action: &Value, values: &Value) ->
     }
     if let Some(id) = id.strip_prefix("item-").filter(|_| action["id"] == "edit") {
         return if let Some(item) = known.items.iter().find(|i| i.id == id) {
-            checked_form(ctx,&known,Some(item),values).await
+            let mut answer = checked_form(ctx,&known,Some(item),values).await;
+            // Kept only here from now on: whom that takes it from.
+            let bots = known.grants.iter().filter(|grant| grant.item == id).filter_map(|grant| match &grant.who { Who::Bot { bot } => known.bot(bot), _ => None }).collect::<Vec<_>>();
+            if values["onlyHere"] == true && item.only_on_computer.is_none() && let Some(words) = cant_reach(&bots) {
+                answer["fields"].as_array_mut().expect("fields").push(json!({"id":"onlyHere","words":words,"tone":"warning"}));
+            }
+            answer
         } else {json!({"fields":[],"ready":false})};
     }
     if action["id"] == "give" {
@@ -2209,8 +2302,8 @@ mod tests {
 
     fn facts(bots: &[(&str, &str)], grants: Value) -> Facts {
         Facts { state: state(json!({})), items: Vec::new(), grants: serde_json::from_value(grants).unwrap(), asks: Vec::new(), activity: Vec::new(),
-            bots: bots.iter().map(|(id, name)| Bot { id: (*id).into(), name: (*name).into(), look: Some(json!({"color":"sky","shape":"round","face":"calm"})) }).collect(),
-            item_details: BTreeMap::new(), grant_details: Vec::new(), computer_key: None, status: Vec::new(), bots_ready:true }
+            bots: bots.iter().map(|(id, name)| Bot { id: (*id).into(), name: (*name).into(), computer: None, unfinished: false, look: Some(json!({"color":"sky","shape":"round","face":"calm"})) }).collect(),
+            item_details: BTreeMap::new(), grant_details: Vec::new(), computer_key: None, status: Vec::new(), bots_ready:true, bots_missing: None, here: "This Mac".into() }
     }
 
     fn item(kind: &str, more: Value) -> Item {
@@ -2293,6 +2386,49 @@ mod tests {
         // No bots at all: nothing to pick some from.
         let alone = who_field(&facts(&[], json!([])), Adds::Note, None);
         assert!(alone.get("many").is_none() && alone["choices"].as_array().unwrap().len() == 2);
+    }
+
+    /// Every bot of the setup can be picked, by the computer it lives on; what may be missing is said,
+    /// and what a bot can't use is neither offered nor taken (#7087).
+    #[test]
+    fn bots_of_every_computer_can_be_picked() {
+        let mut known = facts(&[], json!([{"item":"v_abcdefghij","who":{"bot":"bot_far"},"how":"own","at":0},{"item":"v_abcdefghij","who":{"bot":"bot_gone"},"how":"own","at":0}]));
+        let mut said = json!({"pendingComputers":[],"bots":[{"id":"bot_near","name":"helper"},{"id":"bot_zed","name":"Zed"}],"elsewhere":[
+            {"id":"bot_far","name":"Helper","computer":"Mini","away":true},{"id":"bot_scout","name":"Scout","computer":"Server"},{"id":"bot_half","name":"Half","computer":"Mini","unfinished":true}]});
+        known.take_bots(&said, true);
+        let field = who_field(&known, Adds::ApiKey, None);
+        let picks = |field: &Value| field["many"]["choices"].as_array().unwrap().iter().map(|c| (text(&c["id"]).to_owned(), c["line"].as_str().map(str::to_owned))).collect::<Vec<_>>();
+        assert_eq!(picks(&field), [("bot_near", Some("This Mac")), ("bot_far", Some("Mini")), ("bot_scout", Some("Server")), ("bot_zed", None)].map(|(id, line)| (id.to_owned(), line.map(str::to_owned))));
+        assert!(field["many"].get("line").is_none());
+        assert!(field["many"]["choices"].as_array().unwrap().iter().map(|c| text(&c["place"])).eq(["This Mac", "Mini", "Server", "This Mac"]), "a list's every row says its computer");
+
+        // An item's own sheet: the same bots; a deleted one's access can only be taken away.
+        let form = |known: &Facts, more: Value| who_form(known, &item("key", more), true)["fields"].as_array().unwrap().iter()
+            .filter(|f| text(&f["id"]).starts_with("bot-")).map(|f| (text(&f["id"])["bot-".len()..].to_owned(), f["line"].as_str().unwrap_or_default().to_owned(), f["choices"].as_array().unwrap().len())).collect::<Vec<_>>();
+        let rows = |rows: &[(&str, &str, usize)]| rows.iter().map(|(id, line, choices)| ((*id).to_owned(), (*line).to_owned(), *choices)).collect::<Vec<_>>();
+        assert_eq!(form(&known, json!({})), rows(&[("bot_near", "This Mac", 3), ("bot_far", "Mini", 3), ("bot_scout", "Server", 3), ("bot_zed", "This Mac", 3), ("bot_gone", "Deleted, or on a computer you removed", 2)]));
+        // Kept only here: another computer's bot isn't offered, and one that has it says why it can't use it.
+        assert_eq!(form(&known, json!({"onlyOnComputer":"here"})), rows(&[("bot_near", "This Mac", 3), ("bot_far", "Mini, where this item isn’t", 3), ("bot_zed", "This Mac", 3), ("bot_gone", "Deleted, or on a computer you removed", 2)]));
+        let picked = |only_here: bool, bots: &[&str]| chosen_who(&known, &json!({"who":"some","bots":bots,"onlyHere":only_here}));
+        assert_eq!(picked(false, &["bot_far"]), Ok(Some(json!([{"bot":"bot_far"}]))));
+        assert_eq!(picked(true, &["bot_near"]), Ok(Some(json!([{"bot":"bot_near"}]))));
+        assert!(picked(true, &["bot_near", "bot_far"]).unwrap_err().starts_with("Helper lives on Mini"));
+        assert!(picked(true, &["bot_scout", "bot_far"]).unwrap_err().starts_with("Scout and 1 more live on other computers"));
+        // A name alone says its computer only where two share it.
+        known.grants.truncate(1);
+        assert_eq!(who_tags(&known, &item("key", json!({}))), ["Helper (Mini)"]);
+
+        // A computer not heard yet, or a list that can't be read, is never drawn as all there is.
+        said["pendingComputers"] = json!([{"key":"k1","name":"Desk"}]);
+        known.take_bots(&said, true);
+        assert_eq!(who_field(&known, Adds::ApiKey, None)["many"]["line"], "Desk hasn’t said yet which bots it has.");
+        said["pendingComputers"] = json!([]);
+        said.as_object_mut().unwrap().remove("elsewhere");
+        known.take_bots(&said, true);
+        assert!(who_field(&known, Adds::ApiKey, None)["many"]["line"].is_string());
+        known.take_bots(&said, false);
+        assert!(who_field(&known, Adds::ApiKey, None)["many"].get("line").is_none(), "one computer alone has no others");
+        assert!(who_field(&known, Adds::ApiKey, None)["many"]["choices"].as_array().unwrap().iter().all(|c| c["line"].is_null() && c["place"].is_null()));
     }
 
     /// Add…'s kinds, as an empty list's first steps too, are actions a change can name, as a

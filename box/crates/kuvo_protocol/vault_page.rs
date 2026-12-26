@@ -7,7 +7,7 @@
 //! with an `icon`, set apart in a menu by a line (`divider`) or words over it (`heading`), offer a `menu` of actions of its own
 //! (Add…'s kinds) and be styled `primary` or `quiet`. A form may have a `line` under its title and
 //! say who asked for what it adds (`from`); a choice field may offer picks of several under one of
-//! its choices (`many`), each choice drawn by a bot's `face`; a file field may say what its button
+//! its choices (`many`, its `line` saying which may be missing), each choice drawn by a bot's `face`; a file field may say what its button
 //! says once one is chosen (`replace`) and that one can be dropped on it (`drop`).
 use super::{Answers, Child, Compound, Shape, shape::{Field, Fields}};
 use serde_json::{Value, json};
@@ -133,7 +133,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 }
             });
             let many = choice.map(|choice| -> Result<Shape, Box<dyn Error>> {
-                let mut many = shape(json!({"object": {"id": "string", "on": "string", "value": {"list": "string"}}}))?;
+                let mut many = shape(json!({"object": {"id": "string", "on": "string", "value": {"list": "string"}, "line?": "string"}}))?;
                 if let Shape::Compound(Compound::Object(fields)) = &mut many {
                     fields.0.to_mut().push(Field { name: "choices".into(), optional: false, shape: Child::Owned(Box::new(Shape::Compound(Compound::List(Child::Owned(Box::new(choice)))))) });
                 }

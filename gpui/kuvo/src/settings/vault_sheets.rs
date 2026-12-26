@@ -42,8 +42,8 @@ impl Which {
 /// Who may use what's imported, as the add sheets offer it: My Bots, nobody for now, or one bot.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Bots {
-    /// Each bot, by id and name.
-    pub bots: Vec<(String, String)>,
+    /// Each bot, by id and name, with its computer where the add sheets say it.
+    pub bots: Vec<(String, String, Option<String>)>,
 }
 
 pub enum VaultSheetEvent {
@@ -611,7 +611,10 @@ impl VaultSheet {
                 let who_words = match picking.who.as_str() {
                     "bots" => "My Bots".to_owned(),
                     "nobody" => "Nobody for Now".to_owned(),
-                    bot => self.bots.bots.iter().find(|(id, _)| id == bot).map_or_else(|| "One bot".to_owned(), |(_, name)| format!("Only {name}")),
+                    bot => self.bots.bots.iter().find(|(id, _, _)| id == bot).map_or_else(|| "One bot".to_owned(), |(_, name, place)| match place {
+                        Some(place) => format!("Only {name} ({place})"),
+                        None => format!("Only {name}"),
+                    }),
                 };
                 let (bots, this) = (self.bots.bots.clone(), cx.entity().downgrade());
                 let trigger = Button::new("vault-import-who", who_words).icon_after(IconName::ChevronDown).size(ButtonSize::Small);
@@ -623,8 +626,12 @@ impl VaultSheet {
                         if !bots.is_empty() {
                             menu = menu.separator();
                         }
-                        for (id, name) in bots {
-                            menu = menu.entry(MenuEntry::new(format!("Only {name}")).on_select(pick(this.clone(), id)));
+                        for (id, name, place) in bots {
+                            let mut entry = MenuEntry::new(format!("Only {name}"));
+                            if let Some(place) = place {
+                                entry = entry.detail(place);
+                            }
+                            menu = menu.entry(entry.on_select(pick(this.clone(), id)));
                         }
                         menu
                     })

@@ -3955,9 +3955,10 @@ fn vault_access_list_adds_edits_and_removes_before_saving(cx: &mut TestAppContex
     click(cx, "access-accept");
     click(cx, "access-mode-bot-bot_2");
     click(cx, "menu-item-Without asking");
+    // (The next with the keyboard alone, from the search.)
     click(cx, "access-add");
-    click(cx, "access-pick-bot-bot_0");
-    click(cx, "access-accept");
+    cx.simulate_keystrokes("down enter");
+    park(cx);
     click(cx, "access-mode-bot-bot_0");
     click(cx, "menu-item-Remove");
     assert!(!shown(cx, "access-mode-bot-bot_0"));

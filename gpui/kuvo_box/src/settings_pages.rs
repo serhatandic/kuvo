@@ -320,6 +320,9 @@ pub struct Many {
     pub value: Vec<String>,
     #[serde(default, deserialize_with = "crate::accounts::readable")]
     pub choices: Vec<Choice>,
+    /// Why some may be missing (a computer that hasn't said its bots yet).
+    #[serde(default)]
+    pub line: Option<String>,
 }
 
 /// One of a list's filters: its items whose `filter` is its id (`all`: every one).
@@ -705,7 +708,8 @@ pub struct Choice {
     /// The model it is, where it's one: a client draws its model picker for the field.
     #[serde(default)]
     pub model: Option<crate::models::Starred>,
-    /// Where it can be used, in words, for one that isn't on all of your computers.
+    /// Where it can be used, in words, for one that isn't on all of your computers; a bot's
+    /// computer, as a list of them says it on every row.
     #[serde(default)]
     pub place: Option<String>,
     /// The provider's picker description, given once for its list of models.

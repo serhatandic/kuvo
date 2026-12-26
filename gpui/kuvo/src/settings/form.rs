@@ -6,6 +6,7 @@
 //! the same form. What's checked, filled in, refused and done is the box's.
 
 mod access;
+mod picks;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -16,7 +17,7 @@ use gpui::{
     Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
-use kuvo_box::settings_pages::{Changed, Check, Checked, Choice, Field, FieldKind, FieldWords, Folder, Form, MOST_FILE_BYTES, Sent, WordsTone, file_value, for_check};
+use kuvo_box::settings_pages::{Changed, Check, Checked, Choice, Field, FieldKind, FieldWords, Folder, Form, MOST_FILE_BYTES, Many, Sent, WordsTone, file_value, for_check};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize,
     button::{Button, ButtonSize},
@@ -132,6 +133,7 @@ pub struct FormSheet {
     target: Target,
     form: Form,
     access_picker: Option<access::Picker>,
+    picks: Option<picks::Picks>,
     /// The values of the fields without a text field (a pick, a switch).
     values: Map<String, Value>,
     texts: HashMap<String, Entity<TextField>>,
@@ -291,6 +293,7 @@ impl FormSheet {
             touched: false,
             form: form.clone(),
             access_picker: None,
+            picks: None,
         };
         for field in &form.fields {
             sheet.set_up(field, cx);
@@ -389,6 +392,12 @@ impl FormSheet {
         self.values.retain(|id, _| ids.contains(id));
         self.opened.retain(|id, _| ids.contains(id));
         self.access_picker = None;
+        for field in &mut fresh.fields {
+            let was = self.form.fields.iter().find(|was| was.id == field.id).and_then(|was| was.many.clone());
+            if was.is_some() && let Some(many) = std::mem::replace(&mut field.many, was) {
+                Self::picks_read(field, &many, &self.values);
+            }
+        }
         self.form = fresh;
         self.fill(fill, cx);
         self.stale = false;
@@ -624,13 +633,13 @@ impl FormSheet {
         let mut moved = Vec::new();
         for field in &mut self.form.fields {
             let current = fresh.and_then(|form| form.fields.iter().find(|now| now.id == field.id));
-            // Add can open before the bot list arrives. Let the box supply
+            // Add can open before the bot list arrives, or all of it. Let the box supply
             // the picker without resetting the audience or any typed text.
             if self.target.section == "vault" && self.target.row == "items" && field.id == "who"
-                && field.many.is_none() && let Some(ready) = current && let Some(many) = &ready.many
+                && let Some(ready) = current && let Some(many) = &ready.many && field.many.as_ref().is_none_or(|was| was.choices != many.choices || was.line != many.line)
             {
                 field.choices.clone_from(&ready.choices);
-                field.many.clone_from(&ready.many);
+                Self::picks_read(field, many, &self.values);
                 self.values.entry(many.id.clone()).or_insert_with(|| json!([]));
                 cx.notify();
             }
@@ -1341,28 +1350,7 @@ impl FormSheet {
             FieldKind::Choice => {
                 let chosen = values.get(&id).and_then(Value::as_str).unwrap_or_default().to_owned();
                 // Picks of several under it, while it's on the one they're for (some of your bots).
-                let many = field.many.clone().filter(|many| many.on == chosen).map(|many| {
-                    let picked: Vec<String> = values.get(&many.id).and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
-                    div()
-                        .debug_selector({ let id = many.id.clone(); move || format!("settings-form-{id}-picks") })
-                        .pt(space::S2)
-                        .flex()
-                        .flex_wrap()
-                        .gap(space::S2)
-                        .children(many.choices.iter().map(|choice| {
-                            let on = picked.contains(&choice.id);
-                            let (list, pick) = (many.id.clone(), choice.id.clone());
-                            let face = choice.face.as_ref().map(|face| crate::bot_face::bot_face(&face.bot, &face.look, px(20.)));
-                            Button::new(SharedString::from(format!("settings-form-{list}-{pick}")), choice.title.clone())
-                                .outlined()
-                                .pill()
-                                .when_some(face, |button, face| button.leading(face))
-                                .selected(on)
-                                .when(on, |button| button.icon_after(IconName::Check).icon_color(c.accent))
-                                .disabled(disabled)
-                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_many(&list, &pick, cx)))
-                        }))
-                });
+                let many = field.many.clone().filter(|many| many.on == chosen).map(|many| self.picks(&many, values, disabled, cx));
                 div()
                     .flex()
                     .flex_col()

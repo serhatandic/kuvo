@@ -688,6 +688,66 @@ fn an_older_computers_vault_offers_every_bot_it_sent(cx: &mut TestAppContext) {
     assert_eq!(values["add-bot"], "bot_named");
 }
 
+/// #7087: with many bots, on several computers, the ones that may use a key are found by their name or
+/// their computer and picked with the keyboard or a click. Who's picked is said whatever is searched
+/// for, and stays picked as another computer's bots are heard of while the sheet is open.
+#[gpui::test]
+fn some_of_many_bots_are_searched_for_and_picked(cx: &mut TestAppContext) {
+    let page = |list: &str, count: usize| {
+        let mut page = vault_page(list, None, 0);
+        let who = &mut page["groups"][0]["rows"][0]["add"]["menu"][0]["form"]["fields"][2];
+        who["choices"] = json!([{ "id": "bots", "title": "My Bots" }, { "id": "some", "title": "Only Some" }, { "id": "nobody", "title": "Nobody for Now" }]);
+        who["many"] = json!({ "id": "bots", "on": "some", "value": [], "choices": (0..count).map(|at| {
+            let mut bot = json!({ "id": format!("bot_{at}"), "title": format!("Helper {at}") });
+            bot["place"] = json!(if at % 4 == 0 { "Mac mini" } else { "This Mac" });
+            if at % 4 == 0 { bot["line"] = json!("Mac mini"); }
+            bot
+        }).collect::<Vec<_>>() });
+        page
+    };
+    // A few stand side by side, each with its computer.
+    let (vault, sheet, cx) = open_vault(cx, Appearance::Light, page("l1", 6), "items", "add-key");
+    type_in(&sheet, cx, "name", "OPENAI_API_KEY");
+    type_in(&sheet, cx, "value", "sk-test-only");
+    click(cx, "settings-form-who-some");
+    assert!(cx.debug_bounds("settings-form-bots-bot_4-line").is_some());
+    assert!(cx.debug_bounds("settings-form-bots-bot_1-line").is_none());
+    click(cx, "settings-form-bots-bot_4");
+    // Another computer's are heard of, and it's checked again: a list now, what's picked still picked.
+    // (One of this computer's was deleted meanwhile: it goes. One that's picked stays to be seen.)
+    let mut now = page("l2", 32);
+    now["groups"][0]["rows"][0]["add"]["menu"][0]["form"]["fields"][2]["many"]["choices"].as_array_mut().unwrap().retain(|bot| bot["id"] != "bot_4" && bot["id"] != "bot_5");
+    vault.becomes(now);
+    type_in(&sheet, cx, "name", "OPENAI_KEY");
+    let search = |cx: &mut VisualTestContext, text: &str| {
+        sheet.update(cx, |sheet, cx| sheet.search_picks(text, cx));
+        cx.run_until_parked();
+    };
+    search(cx, "helper 5");
+    assert!(cx.debug_bounds("settings-form-bots-bot_5").is_none());
+    search(cx, "MAC MINI");
+    assert!(cx.debug_bounds("settings-form-bots-bot_8").is_some() && cx.debug_bounds("settings-form-bots-bot_9").is_none(), "found by its computer");
+    search(cx, "this mac");
+    assert!(cx.debug_bounds("settings-form-bots-bot_9").is_some() && cx.debug_bounds("settings-form-bots-bot_8").is_none(), "this one's too");
+    search(cx, "helper 9");
+    assert!(cx.debug_bounds("settings-form-bots-bot_9").is_some() && cx.debug_bounds("settings-form-bots-bot_4").is_none());
+    let at = cx.debug_bounds("settings-form-picks-search").expect("its search").center();
+    cx.simulate_click(at, Modifiers::default());
+    cx.simulate_keystrokes("enter");
+    assert!(vault.saved().is_empty(), "Return picks, and saves nothing");
+    search(cx, "helper 2");
+    cx.simulate_keystrokes("down enter");
+    assert_eq!(sheet.read_with(cx, |sheet, cx| sheet.values(cx))["bots"], json!(["bot_4", "bot_9", "bot_20"]));
+    assert!(cx.debug_bounds("settings-form-picks-picked").is_some());
+    // Escape empties the search first; the sheet stays.
+    cx.simulate_keystrokes("escape");
+    assert!(cx.debug_bounds("settings-form-bots-bot_0").is_some());
+    search(cx, "helper 4");
+    click(cx, "settings-form-bots-bot_4");
+    click(cx, "settings-form-submit");
+    assert_eq!(vault.saved().last().expect("saved")["values"]["bots"], json!(["bot_9", "bot_20"]));
+}
+
 /// #5844: an API key added while the Vault changes elsewhere (another computer, a bot) saves. The
 /// sheet reads its form again from the page the box answers with, quietly, keeping what was typed,
 /// as it's checked and as it's saved, and it's never left with Save off; what it adds goes on top

@@ -177,6 +177,13 @@ goes from the open sheet, a read still under way is dropped, and a sheet that on
 permission or copy state itself. The box names the reason an action is unavailable when the item lives
 elsewhere.
 
+- Who may use an item is picked from every bot of the setup, on any computer: this one's and what the
+  others last told it of theirs (`elsewhere` in `kuvo/bots`; nothing more is asked or sent). A bot's row
+  says its computer where that isn't this one, or another bot has its name; in a list, every row does
+  once they're on several computers. A permission is the bot's id:
+  it holds while its computer is away and after a move, and one of a bot no computer lists can only be
+  taken away. An item kept only here isn't offered to another computer's bots. A computer that hasn't
+  said its bots yet is named under the list. What a bot gets is still decided where it asks.
 - One A–Z list of every kind. A bot's `vault_ask` may name the `kind` and `name` it wants; its Give… is
   that kind's add sheet with the name filled in and only that bot chosen. Give… on a conversation's ask,
   or for a bot the page doesn't list, gives it once to the one that asked and chooses nobody more.
