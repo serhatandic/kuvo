@@ -185,6 +185,44 @@ for (const [ends, program] of [["without an error", "/usr/bin/true"], ["with an 
   });
 }
 
+const helperExecutable = "Contents/MacOS/Kuvo Helper";
+const helperID = "run.kuvo.code.updatetrial.box";
+
+/** Kuvo Helper's bundle around `program`, signed for this test alone: its files, as a release lists them. */
+function signHelper(bundle, program, build, env) {
+  write(path.join(bundle, helperExecutable), fs.readFileSync(program), { mode: 0o700 });
+  write(path.join(bundle, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
+  <plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>${helperID}</string>
+  <key>CFBundleExecutable</key><string>Kuvo Helper</string>
+  <key>CFBundleName</key><string>Kuvo Helper</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleVersion</key><string>${build}</string>
+  <key>KuvoHelperRenews</key><true/>
+  </dict></plist>`);
+  const signed = spawnSync("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", helperID, bundle], { env, encoding: "utf8" });
+  assert.equal(signed.status, 0, signed.stderr);
+  return Object.fromEntries([helperExecutable, "Contents/Info.plist", "Contents/_CodeSignature/CodeResources"].map(name => [name, digest(fs.readFileSync(path.join(bundle, name)))]));
+}
+
+/** What the Helper starts, where a shell stands in for it: the shell stays, as its parent. */
+const standInServes = ["-c", '/bin/sh "$0" serve; exit $?'];
+const standInKeeps = ["-c", '/bin/sh "$1" keep & keeper=$!; trap "kill $keeper" TERM; wait'];
+
+/** A resident on trial that waits for its keeper's verdict, its keys read, and answers nothing until then. */
+async function onTrial(run, earlier, why) {
+  const record = await until(() => {
+    try {
+      const [pid, , step] = fs.readFileSync(path.join(run, "serve.step"), "utf8").split("\n");
+      const record = readJSON(path.join(run, "serve.json"));
+      return step === "Waiting for the keeper" && record.pid === Number(pid) && record.pid !== earlier && record;
+    } catch { return false; }
+  }, why, 25000);
+  await assert.rejects(request(record, "GET", "kuvo/setup", undefined, {}, 1000), "it answered before its keeper confirmed it");
+  assert.ok(fs.existsSync(path.join(run, "previous")), "nothing confirmed it yet");
+  return record;
+}
+
 // `endsAtOnce`: the program the next release's Helper is instead, which never starts its keeper.
 // `keys`: what the next release's Helper finds. It can read the items (`readable`), they trust only
 // the build before it, as after a change of signing certificate (`refused`), or the Keychain is
@@ -201,25 +239,9 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable", ends
   const previous = "0.8.0-beta.1", current = "0.8.0", next = "0.8.1", engineVersion = "2.2.6";
   const old = `versions/${previous}-111111111111/bin`, selected = `versions/${current}-222222222222/bin`;
   const helperBundle = path.join(here.env.HOME, "debug-helper", "Kuvo Helper.app");
-  const executable = "Contents/MacOS/Kuvo Helper";
-  const helperID = "run.kuvo.code.updatetrial.box";
   // (Without the real one, a shell stands in for it: what counts is which release's bundle it's in.)
-  const signHelper = (build, program = swift ?? "/bin/bash") => {
-    write(path.join(helperBundle, executable), fs.readFileSync(program), { mode: 0o700 });
-    write(path.join(helperBundle, "Contents/Info.plist"), `<?xml version="1.0" encoding="UTF-8"?>
-  <plist version="1.0"><dict>
-  <key>CFBundleIdentifier</key><string>${helperID}</string>
-  <key>CFBundleExecutable</key><string>Kuvo Helper</string>
-  <key>CFBundleName</key><string>Kuvo Helper</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleVersion</key><string>${build}</string>
-  <key>KuvoHelperRenews</key><true/>
-  </dict></plist>`);
-    const signedHelper = spawnSync("/usr/bin/codesign", ["--force", "--sign", "-", "--identifier", helperID, helperBundle], { env: here.env, encoding: "utf8" });
-    assert.equal(signedHelper.status, 0, signedHelper.stderr);
-    return Object.fromEntries([executable, "Contents/Info.plist", "Contents/_CodeSignature/CodeResources"].map(name => [name, digest(fs.readFileSync(path.join(helperBundle, name)))]));
-  };
-  let bundleFiles = signHelper(1);
+  const helperBuild = (build, program = swift ?? "/bin/bash") => signHelper(helperBundle, program, build, here.env);
+  let bundleFiles = helperBuild(1);
   const native = fs.readFileSync(releaseProgram(binary));
   const keeperSource = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8").replaceAll("@ENGINE@", engineVersion);
   const starter = swift ? helperFixtureKeeper(keeperSource) : keeperSource;
@@ -247,7 +269,7 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable", ends
   const expired = new Date(Date.now() - 31 * 86_400_000);
   fs.utimesSync(backup, expired, expired);
   const release = path.join(here.env.HOME, "release"), tree = path.join(release, "tree");
-  if (renew || !swift) bundleFiles = signHelper(2, endsAtOnce);
+  if (renew || !swift) bundleFiles = helperBuild(2, endsAtOnce);
   const packed = (folder, version) => {
     writeTree(folder, version);
     const tar = path.join(release, `signed-${version}.tar`);
@@ -257,7 +279,7 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable", ends
   const packBytes = packed(tree, next);
   // The release after one whose Helper doesn't start, with a Helper that does.
   const later = "0.8.2", laterTree = path.join(release, "later");
-  if (endsAtOnce) bundleFiles = signHelper(3);
+  if (endsAtOnce) bundleFiles = helperBuild(3);
   const laterBytes = endsAtOnce && packed(laterTree, later);
   const engine = await engineFeed(t, path.join(release, "engine"), undefined, { damageFirst: false });
   const key = keypair();
@@ -305,7 +327,7 @@ else exec /bin/date "$@"; fi
     KUVO_TEST_RELEASE_KEY: key.key, KUVO_TEST_KEEP_ROUND: round, KUVO_TEST_UNINSTALL_TOOLS: tools };
   const shell = path.join(home, "bin/kuvo-start");
   const startHelperChild = () => {
-    const child = launch(path.join(home, "bin/Kuvo Helper.app", executable), ["-c", '/bin/sh "$0" serve; exit $?', shell], env, home);
+    const child = launch(path.join(home, "bin/Kuvo Helper.app", helperExecutable), [...standInServes, shell], env, home);
     child.child.stdin.write(JSON.stringify({ password: "fixture-helper", renews: true }) + "\n");
     return child;
   };
@@ -324,7 +346,7 @@ else exec /bin/date "$@"; fi
   // which stays some seconds after the switch as a real one does (it looks every ten).
   // One before a Helper that ends at once leaves two seconds after it, once the switch is over.
   let looks = keys === "refused" ? "30" : endsAtOnce ? "2" : "0.2";
-  const startRealHelper = () => launch(path.join(home, "bin/Kuvo Helper.app", executable), ["keep", "--home", home, "--test-keychain", keychain, "--test-keychain-password", given, "--test-look-every", looks], env, home);
+  const startRealHelper = () => launch(path.join(home, "bin/Kuvo Helper.app", helperExecutable), ["keep", "--home", home, "--test-keychain", keychain, "--test-keychain-password", given, "--test-look-every", looks], env, home);
   let keychainCreated = false, helperChild, judge;
   const serve = path.join(run, "serve.json");
   const diagnostics = () => `the Helper's foreground child did not answer\n${helperChild?.log()}\n${fs.existsSync(path.join(run,"serve.log")) ? fs.readFileSync(path.join(run,"serve.log"),"utf8").slice(-3000) : ""}`;
@@ -462,17 +484,19 @@ else exec /bin/date "$@"; fi
     } else {
       helperChild = startHelperChild();
     }
+    if (!swift) {
+      const waiting = await onTrial(run, undefined, diagnostics);
+      assert.equal(fs.readFileSync(path.join(run, "previous"), "utf8").trim(), old);
+      // (Its parent is a Helper to it, as on a Mac's own Kuvo.)
+      judge = launch("/bin/sh", [...standInKeeps, path.join(home, "bin/Kuvo Helper.app", helperExecutable), shell], env, home);
+      assert.equal((await ready()).pid, waiting.pid);
+    }
     const before = await ready();
     const identity = renew && (await request(before, "GET", "kuvo/setup")).json.you?.key;
     if (renew) assert.ok(identity, "the first Helper must supply its fixture link identity");
     const items = keys === "refused" && ["key", "secret", "sign"].map(account => listed("phone-link", account));
     await until(() => !fs.existsSync(backup), "the old data copy should go while the Helper's resident answers");
     assert.equal(fs.readFileSync(rollback, "utf8"), "the trial's saved data");
-    if (!swift) {
-      assert.equal(fs.readFileSync(path.join(run, "previous"), "utf8").trim(), old);
-      // (Its parent is a Helper to it, as on a Mac's own Kuvo.)
-      judge = launch("/bin/sh", ["-c", '/bin/sh "$1" keep & keeper=$!; trap "kill $keeper" TERM; wait', path.join(home, "bin/Kuvo Helper.app", executable), shell], env, home);
-    }
     await until(() => fs.existsSync(path.join(run, "box.pid")), diagnostics);
     await until(() => !fs.existsSync(path.join(run, "previous")), () => "the separate shell guard must confirm\n" + diagnostics(), keeperTrialMs);
     assert.equal(readJSON(serve).pid, before.pid);
@@ -497,9 +521,9 @@ else exec /bin/date "$@"; fi
       const prior = helperChild.child.pid;
       if (!endsAtOnce) looks = "0.2";
       if (keys === "refused") {
-        // The Helper from before starts the new release's server, which reads the keys through it.
-        const under = await ready(before.pid);
-        assert.equal((await request(under, "GET", "kuvo/setup")).json.you?.key, identity);
+        // The Helper from before starts the new release's server, which reads the keys through it:
+        // that decides nothing.
+        await onTrial(run, before.pid, diagnostics);
         assert.equal(helperChild.child.exitCode, null, "the Helper from before the update still runs");
       }
       await until(() => helperChild.child.exitCode !== null || helperChild.child.signalCode !== null,
@@ -598,7 +622,10 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
   const home = path.join(here.env.HOME, ".kuvo-code");
   fs.renameSync(here.home, home);
   const run = path.join(home, "run");
-  if (keeper === "helper") write(path.join(home, "box/kind"), "mac\n");
+  const helperBundle = keeper === "helper" && path.join(here.env.HOME, "debug-helper", "Kuvo Helper.app");
+  // (A shell in its bundle stands in for Kuvo Helper: a trial counts only under the selected release's.)
+  const bundleFiles = helperBundle && signHelper(helperBundle, "/bin/bash", 1, here.env);
+  if (helperBundle) write(path.join(home, "box/kind"), "mac\n");
   const current = predecessor ? "0.8.0-beta.57" : "0.8.0", next = "0.8.1", engineVersion = "2.2.6";
   const selected = `versions/${current}-222222222222/bin`;
   const native = fs.readFileSync(releaseProgram(binary));
@@ -617,8 +644,10 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
       files["bin/kuvo-keeper"] = fs.readFileSync(process.env.KUVO_CONFORMANCE_KEEPER_BIN);
     for (const [name, bytes] of Object.entries(files)) write(path.join(folder, name), bytes, { mode: 0o700 });
     fs.mkdirSync(path.join(folder, "bin/opencode-plugins"), { recursive: true });
+    if (helperBundle) fs.cpSync(helperBundle, path.join(folder, "bin/Kuvo Helper.app"), { recursive: true });
     write(path.join(folder, "box.json"), encode({ kuvo: "box/1", version, launch: "rust", engine: engineVersion,
-      files: Object.fromEntries(Object.entries(files).map(([file, bytes]) => [file, digest(bytes)])) }));
+      files: Object.fromEntries(Object.entries(files).map(([file, bytes]) => [file, digest(bytes)])),
+      ...(helperBundle && { bundles: { "bin/Kuvo Helper.app": bundleFiles } }) }));
   };
   writeTree(path.join(home, path.dirname(selected)), current, predecessor ? fs.readFileSync(predecessor) : native);
   if (keeper === "rust") {
@@ -631,7 +660,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
   writeTree(tree, next);
   const tar = path.join(release, "signed.tar");
   assert.equal(spawnSync("tar", ["cf", tar, "-C", tree, "box.json", "bin", ...(changedPlugin ? ["config"] : [])], { timeout: 90000 }).status, 0);
-  const packBytes = gzipSync(fs.readFileSync(tar), { level: 1 });
+  const packBytes = gzipSync(fs.readFileSync(tar), { level: 6 });
   const engine = await engineFeed(t, path.join(release, "engine"), undefined, { damageFirst: false });
   const key = keypair();
   let offered = false, checks = 0;
@@ -678,7 +707,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
   let started, judge, resident;
   const residents = [];
   const startHelper = () => {
-    const child = launch("/bin/sh", [shell, "serve"], env, home);
+    const child = launch(path.join(home, "bin/Kuvo Helper.app", helperExecutable), [...standInServes, shell], env, home);
     child.child.stdin.write(JSON.stringify({ password: "fixture-helper", renews: true }) + "\n");
     return child;
   };
@@ -696,7 +725,7 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
   try {
     if (keeper === "helper") {
       started = startHelper();
-      judge = launch("/bin/sh", [shell, "keep"], env, home);
+      judge = launch("/bin/sh", [...standInKeeps, path.join(home, "bin/Kuvo Helper.app", helperExecutable), shell], env, home);
     } else if (keeper === "shell") {
       judge = launch("/bin/sh", [shell, "keep"], env, home);
     } else {
@@ -1937,7 +1966,8 @@ test("a release prepared while the staging files are held is tried again by itse
   holder.stdin.end();
   await once(holder, "exit");
   // Let go, it prepares the release again by itself: this pack can't be unpacked, which it records.
-  const after = await until(() => fs.existsSync(failure) && readJSON(failure), "the member must try the release again by itself", 30000);
+  // (Mostly at once. Where nothing else wakes the updater, on its next look: up to 30 seconds.)
+  const after = await until(() => fs.existsSync(failure) && readJSON(failure), "the member must try the release again by itself", 45000);
   assert.notEqual(after.reason, "operation would block");
 });
 
