@@ -107,7 +107,7 @@ fn every_command_goes_in_one_answer_and_a_late_click_never_answers_the_replaceme
     assert!(cx.debug_bounds("ask-waits").is_none());
     // Those further down are counted where they can't be seen.
     let line = card.read_with(cx, |card, _| card.shown().unwrap().shown().line.clone().unwrap());
-    assert!(line.contains("9 entries"), "{line}");
+    assert!(line.contains("9 commands"), "{line}");
     let before = card.read_with(cx, |card, _| card.place().shown().unwrap().to_owned());
     mac.project_starts(project("new"), None);
     click(cx, "project-allow");

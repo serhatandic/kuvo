@@ -2,7 +2,7 @@
 //! agents it can hold. Each line quotes the file exactly as the reader supplied it.
 use serde::Deserialize;
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct Entry {
     pub digest: String,
     pub kind: String,
@@ -101,9 +101,17 @@ impl Project {
         }
     }
 
-    /// How many there are, where it's more than one: a long one can push the next out of sight.
+    /// How many there are of what, where it's more than one: a long one can push the next out of sight.
     pub fn count(&self) -> Option<String> {
-        (self.entries.len() > 1).then(|| format!("{} entries", self.entries.len()))
+        let programs = self.entries.iter().filter(|entry| entry.runs_program()).count();
+        let what = match self.entries.len() {
+            0 | 1 => return None,
+            all if programs == all => "commands",
+            _ if programs == 0 => "settings",
+            _ if self.entries.iter().all(|entry| entry.runs_program() || remote(entry)) => "programs and services",
+            _ => "programs and settings",
+        };
+        Some(format!("{} {what}", self.entries.len()))
     }
 
     /// Put both risks before a mixed list, where they are visible even if the list scrolls.
@@ -184,6 +192,23 @@ mod tests {
         assert!(entry.label().contains("OpenCode"));
         entry.agents = vec!["claude".into()];
         assert!(entry.label().contains("Claude Code"));
+    }
+
+    #[test]
+    fn the_count_says_what_they_are() {
+        let of = |kinds: &[(&str, bool)]| {
+            let entries = kinds.iter().map(|(kind, connects)| Entry { kind: (*kind).into(), connects: *connects, ..Entry::default() }).collect();
+            Project { entries, ..Project::default() }.count()
+        };
+        let (program, service) = (("server", false), ("server", true));
+        assert_eq!(of(&[]), None);
+        assert_eq!(of(&[program]), None);
+        assert_eq!(of(&[program, ("hook", false), ("plugin", false)]).unwrap(), "3 commands");
+        assert_eq!(of(&[service, ("address", false)]).unwrap(), "2 settings");
+        assert_eq!(of(&[program, service]).unwrap(), "2 programs and services");
+        for other in ["address", "environment", "rule", "unreadable"] {
+            assert_eq!(of(&[program, service, (other, false)]).unwrap(), "3 programs and settings", "{other}");
+        }
     }
 
     /// A program can have a name that looks like an address.
