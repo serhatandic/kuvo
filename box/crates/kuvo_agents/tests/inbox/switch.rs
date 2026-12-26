@@ -393,3 +393,26 @@ async fn a_turn_taken_up_again_is_still_on_its_own_model() {
     case.quiet().await;
     assert_eq!((case.stops(), case.runs().len()), (0, 2));
 }
+
+// So does a turn its agent began, which was handed nothing to have a receipt for.
+#[tokio::test]
+async fn a_turn_its_agent_began_goes_on_on_the_other_model() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_ownswitch");
+    case.with(|script| script.continuity = true);
+    case.send(&id, "first", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let own = case.with(|script| {
+        script.mode = Mode::Works;
+        script.own_turns.clone().unwrap()
+    });
+    assert!(own.offer(&id, "codex-cli").await);
+    case.on(2).await;
+    case.with(|script| script.mode = Mode::Replies);
+    assert_eq!(case.switches(&id, "codex-cli", "two").await, Some(SwitchWaits::Step));
+    case.runs_a_tool("make").await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.idles(&id).await[1]["outcome"], "succeeded");
+    let ran = case.ran();
+    assert_eq!((ran.len(), &ran[1].0, ran[2].1.as_str()), (3, &ran[2].0, "two"));
+}

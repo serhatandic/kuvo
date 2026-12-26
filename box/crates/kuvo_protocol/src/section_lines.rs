@@ -128,13 +128,17 @@ pub fn commands(running: &[(&str, f64)], now: f64) -> Said {
 /// A conversation's wake-ups (each when it's due, Unix ms, and its summary) and the summaries of
 /// its watches. A wake-up is what comes next: a watch looks often and mostly finds nothing, so it's
 /// never next while a wake-up is planned.
-pub fn wakes(wakes: &[(f64, &str)], watches: &[&str], paused: bool, now: f64) -> Said {
+/// `waiting`: how many of the watches wait until the person allows them.
+pub fn wakes(wakes: &[(f64, &str)], watches: &[&str], waiting: usize, paused: bool, now: f64) -> Said {
     let count = wakes.len() + watches.len();
     let mut changes_at = None;
     let words = if count == 0 {
         vec![]
     } else if paused {
         vec![quiet("paused")]
+    } else if waiting > 0 {
+        let words = if waiting == 1 { "a check waits for your OK".to_owned() } else { format!("{waiting} checks wait for your OK") };
+        vec![CountPiece { attention: true, ..quiet(words) }]
     } else if let Some((due, summary)) = wakes.iter().min_by(|a, b| a.0.total_cmp(&b.0)) {
         match until(*due, now) {
             Some(due) => {
@@ -148,7 +152,8 @@ pub fn wakes(wakes: &[(f64, &str)], watches: &[&str], paused: bool, now: f64) ->
     } else {
         vec![quiet(format!("{} checks", watches.len()))]
     };
-    (SectionLine { words, count, mark: None }, changes_at)
+    let mark = (waiting > 0 && !paused).then(|| "waiting".to_owned());
+    (SectionLine { words, count, mark }, changes_at)
 }
 
 /// What a command is called: what its agent said it's for, else the start of the command itself.
@@ -231,13 +236,19 @@ mod tests {
     #[test]
     fn a_wake_up_is_next_however_soon_a_watch_looks() {
         let planned = [(NOW + 21. * MINUTE, "Check the build"), (NOW + 7. * MINUTE, "Hourly heartbeat")];
-        let (line, changes_at) = wakes(&planned, &["Watch the tests"], false, NOW);
+        let (line, changes_at) = wakes(&planned, &["Watch the tests"], 0, false, NOW);
         assert_eq!((text(&line).as_str(), line.count), ("in 7m, Hourly heartbeat", 3));
         assert!(changes_at.is_some());
-        assert_eq!(text(&wakes(&planned, &[], true, NOW).0), "paused");
-        assert_eq!(text(&wakes(&[], &["Watch the tests"], false, NOW).0), "Watch the tests");
-        assert_eq!(text(&wakes(&[], &["a", "b"], false, NOW).0), "2 checks");
-        assert_eq!(wakes(&[], &[], true, NOW).0, SectionLine::default());
+        assert_eq!(text(&wakes(&planned, &[], 0, true, NOW).0), "paused");
+        assert_eq!(text(&wakes(&[], &["Watch the tests"], 0, false, NOW).0), "Watch the tests");
+        assert_eq!(text(&wakes(&[], &["a", "b"], 0, false, NOW).0), "2 checks");
+        assert_eq!(wakes(&[], &[], 0, true, NOW).0, SectionLine::default());
+        // One that waits for you is said before what comes next.
+        for (waiting, words) in [(1, "a check waits for your OK"), (2, "2 checks wait for your OK")] {
+            let line = wakes(&planned, &["a", "b"], waiting, false, NOW).0;
+            assert_eq!((text(&line).as_str(), line.words[0].attention, line.mark.as_deref()), (words, true, Some("waiting")));
+        }
+        assert_eq!(wakes(&planned, &["a"], 1, true, NOW).0.mark, None);
     }
 
     #[test]

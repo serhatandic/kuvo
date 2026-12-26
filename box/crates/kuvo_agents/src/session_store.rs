@@ -1540,6 +1540,12 @@ fn validate_agent(agent: &Map<String, Value>) -> Result<(), String> {
             }
         }
     }
+    if agent.get("missedPrompts").is_some_and(|ids| !strings(ids)) {
+        return Err("missedPrompts must be a list of message IDs".into());
+    }
+    if let Some(saved) = agent.get("promptReceipts") {
+        handover::receipts::validate(saved)?;
+    }
     if let Some(inbox) = agent.get("inbox") {
         let inputs = inbox.as_array().ok_or("inbox must be an array")?;
         for (index, input) in inputs.iter().enumerate() {
@@ -1625,12 +1631,12 @@ fn cut_threads(
         .iter()
         .filter_map(|row| row["id"].as_str())
         .collect();
+    handover::receipts::remove(agent, &removed_ids);
     let first = cut
         .removed
         .first()
         .and_then(|row| row["id"].as_str())
         .ok_or(ErrorKind::NotFound)?;
-    slots(folder, header, agent)?;
     let before = native_earlier::held(agent);
     let threads = slots(folder, header, agent)?;
     // (A slot it can't read is refused, never dropped: its native IDs stay as they were.)

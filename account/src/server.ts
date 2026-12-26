@@ -12,6 +12,7 @@ import { createHttpServer } from "./http.ts";
 import { noHumanCheck, Turnstile } from "./human-check.ts";
 import { mailerFor } from "./mail.ts";
 import { buildProviders } from "./providers.ts";
+import { atPace } from "./release-mail.ts";
 
 let config;
 try {
@@ -68,10 +69,13 @@ const wakePoll = setInterval(async () => {
   finally { waking = false; }
 }, 5_000);
 
+const stopReleaseMail = atPace(config.releaseMail.perMinute, () => service.releaseMail());
+
 for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.on(signal, () => {
     clearInterval(minute);
     clearInterval(wakePoll);
+    stopReleaseMail();
     server.close(() => {
       db.close();
       process.exit(0);

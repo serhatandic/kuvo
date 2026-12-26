@@ -677,6 +677,16 @@ test("unlinking a destination with an unheard switch receipt leaves the source h
   assert.deepEqual((await agentUsers(destination, session)).map(row => row.id), ["msg_original"]);
 });
 
+/** Whether `peer`'s news sent since `after` (of what the relay delivered) is what `computer` has of it. One that
+ *  restarts with the same to say only confirms what it said last, whose time then stays. */
+function toldAgain(computer, peer, incoming, after) {
+  const known = announcedAgents(computer.home)[peer.key];
+  return incoming.sent(after).some(({ agents, agentsDelta, agentsAt }) => {
+    const at = agents?.at ?? agentsDelta?.at ?? agentsAt;
+    return at != null && at === known?.at;
+  });
+}
+
 async function readyToMove(resident, session, peer) {
   let last;
   await until(async () => {
@@ -2605,15 +2615,8 @@ test("a destination resumes a partial move after restarting", {
   const afterStop = relay.delivered.length;
   const restarted = there.start();
   await restarted.ready();
-  // The destination can confirm or amend its last announcement instead of repeating it.
-  await until(() => {
-    const known = announcedAgents(here.home)[member.key];
-    if (!known?.features?.includes("moves.two-computers")) return false;
-    return incoming.sent(afterStop).some(({ agents, agentsDelta, agentsAt }) => {
-      const at = agents?.at ?? agentsDelta?.at ?? agentsAt;
-      return at != null && at === known.at;
-    });
-  }, () => "The restarted destination did not announce that it could receive moves\n" + restarted.log());
+  await until(() => announcedAgents(here.home)[member.key]?.features?.includes("moves.two-computers")
+    && toldAgain(here, member, incoming, afterStop), () => "The restarted destination did not announce that it could receive moves\n" + restarted.log());
   release();
   outgoing.send({ move: remaining });
   await moveRetired(here, id, () => sourceProcess.log() + "\n" + restarted.log());
@@ -3299,6 +3302,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   const here = await computer("account-source"), there = await computer("account-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
+  const codec = await testMail(t), incoming = mailBetween(relay, codec, there, here);
   const id = "ses_accountMove", chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
   here.agents.seed(id, { title: "Account chat", directory: chats });
@@ -3336,23 +3340,23 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   await targetProcess.stop();
   await until(() => !relay.has(Buffer.from(member.address,"base64url")), "The first destination did not disconnect");
   fs.renameSync(executable + ".off", executable);
-  const signedOutAt = Date.now();
+  const signedOutAfter = relay.delivered.length;
   const signedOut = there.start();
   await signedOut.ready();
   await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-out destination did not reconnect");
-  await until(() => announcedAgents(here.home)[member.key]?.at >= signedOutAt, "The source did not hear the restarted destination");
+  await until(() => toldAgain(here, member, incoming, signedOutAfter), "The source did not hear the restarted destination");
   await readyToMove(source, id, member);
   await refuses();
   await signedOut.stop();
   await until(() => !relay.has(Buffer.from(member.address,"base64url")), "The signed-out destination did not disconnect");
   there.agents.signIn();
-  const signedInAt = Date.now();
+  const signedInAfter = relay.delivered.length;
   await there.start().ready();
   await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-in destination did not reconnect");
-  await until(() => announcedAgents(here.home)[member.key]?.at >= signedInAt, "The source did not hear the restarted destination");
+  await until(() => toldAgain(here, member, incoming, signedInAfter), "The source did not hear the restarted destination");
   await readyToMove(source, id, member);
 
-  const { sealOneWay, openOneWay, frame, Frame } = await testMail(t);
+  const { sealOneWay, openOneWay, frame, Frame } = codec;
   const note = `On ${place}, Account chat uses the account signed in there.`;
   const a = Buffer.from(member.address, "base64url"), b = Buffer.from(main.address, "base64url");
   t.after(relay.intercept(a, b, packet => {
@@ -5273,7 +5277,7 @@ test("a session that moves goes by what its new computer allows, from its first 
   // Its watch came along, and waits there: the session is told why. No new one is set either.
   due(there);
   await until(() => kept(there).reading.waits === "asks" && !kept(there).reading.alert, () => "The watch doesn't wait: " + JSON.stringify(kept(there)) + logs(), 75000);
-  await until(async () => (await there.agents.rows(b, full)).some(row => JSON.stringify(row).includes("is paused: this conversation asks before running commands on this computer")),
+  await until(async () => (await there.agents.rows(b, full)).some(row => /is paused: its check, .* needs the user's OK on this computer/.test(JSON.stringify(row))),
     () => "The session wasn't told.\n" + logs(), 45000);
   for (const id of [full, old]) {
     const refused = await watch(b, id);
@@ -5296,4 +5300,22 @@ test("a session that moves goes by what its new computer allows, from its first 
   const off = await request(b, "PATCH", "kuvo/approval", { fullAccess: false }, app);
   assert.equal(off.status, 200, off.text);
   assert.equal(await asked(there, b, full), true);
+  // Its watch waits again, and the person allows it.
+  due(there);
+  await until(() => kept(there).reading.waits === "asks", () => "The watch doesn't wait again: " + JSON.stringify(kept(there)) + logs(), 75000);
+  const schedule = await request(b, "GET", `kuvo/wakes/${full}`, undefined, app);
+  assert.equal(schedule.status, 200, schedule.text);
+  const shown = schedule.json.watches[0], ranBefore = runs();
+  assert.match(shown.waits.allow.check, /echo ran/);
+  const allow = (at, from) => request(at, "POST", `kuvo/wakes/${full}/allow`, { watch: shown.letters, check: shown.waits.allow.check }, from);
+  assert.equal((await allow(b, {})).status, 403, "only the person allows it");
+  // (An app asks the computer that has it, on whichever one it is itself.)
+  assert.equal((await allow(a, app)).status, 404, "another computer allows nothing there");
+  assert.equal(kept(there).reading.waits, "asks");
+  const allowed = await allow(b, app);
+  assert.equal(allowed.status, 200, allowed.text);
+  assert.equal(kept(there).reading.waits, undefined);
+  due(there);
+  await until(() => runs() > ranBefore, () => "The allowed watch doesn't run: " + JSON.stringify(kept(there)) + logs(), 75000);
+  assert.equal(await asked(there, b, full), true, "the session itself still asks");
 });

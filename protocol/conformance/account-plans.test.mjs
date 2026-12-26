@@ -9,6 +9,7 @@ import { describe, test } from "node:test";
 import { useService, serviceBase, clock, MINUTE, mail, call as serviceCall } from "../../account/test/http.ts";
 import { bench } from "./bench.mjs";
 import { boxBinary, openLine, until } from "./adapter.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { accountStandIn } from "./account-stand-in.mjs";
 
 test("rental exports renew expired links without restarting or mixing snapshots", { timeout: 60000 }, async t => {
@@ -137,8 +138,8 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal(prices.plans[0].monthlyCents, 1900);
   assert.equal(prices.plans[0].cpus, 2);
   assert.equal(prices.sales, "open");
-  assert.equal(prices.plans[0].launchPrice, true);
-  assert.equal(prices.licence.launchPrice, true);
+  // (A service from before launch prices went still marks them: they go no further.)
+  assert.ok(!JSON.stringify(prices).includes("launchPrice"));
   const challenge = await call(other, "POST", "signin/start", { email: "test@example.invalid" }, 202);
   assert.equal((await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "WRONG123" }, 400)).attemptsLeft, 2);
   await call(other, "POST", "signin/verify", { challengeId: challenge.challengeId, code: "ABCD1234" });
@@ -155,7 +156,14 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal((await call(other, "GET", "licence")).via, "subscription");
   const hold = await call(other, "POST", "holds", { plan: "pro", billing: "monthly" }, 201);
   assert.equal(hold.checkoutUrl, "https://checkout.creem.io/" + hold.id);
-  assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "pending");
+  // While it waits to be paid, asking after it reads nothing else from the service.
+  await sleep(1500);
+  const before = service.reads;
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "pending");
+    await sleep(1100);
+  }
+  assert.equal(service.reads, before);
   service.pay(hold.id);
   assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "paid");
   const computers = async client => (await client("GET", "kuvo/computers")).json.computers;
@@ -263,7 +271,7 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   service.pauseSales(true);
   const paused = await call(other, "GET", "availability");
   assert.equal(paused.sales, "paused");
-  assert.ok(paused.plans.every(plan => !plan.available && plan.launchPrice));
+  assert.ok(paused.plans.every(plan => !plan.available));
   for (const [route, body] of [["licence/checkout", { billing: "monthly" }], ["holds", { plan: "starter", billing: "monthly" }]]) {
     const refused = await call(other, "POST", route, body, 409);
     assert.equal(refused.reason, "sales_paused");

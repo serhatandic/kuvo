@@ -176,7 +176,7 @@ fn listed(all: &Contents, zone: &TimeZone) -> String {
     let watches = all.watches.iter().map(|watch| {
         let paused = match (&watch.reading.paused, watch.reading.waits) {
             (Some(_), _) => " (paused: its check prints something new every run)",
-            (None, Some(Waits::Asks)) => " (paused until the user allows its check, under Wake-ups in this conversation)",
+            (None, Some(Waits::Asks | Waits::Ruled)) => " (paused until the user allows its check, under Wake-ups in this conversation)",
             (None, Some(Waits::Refused)) => " (paused: Settings › Permissions don't let its check run)",
             (None, None) => "",
         };
@@ -314,7 +314,7 @@ mod tests {
         std::fs::create_dir_all(&bot).unwrap();
         std::fs::write(bot.join("session"), "ses_a").unwrap();
         std::fs::write(bot.join("timezone"), "Europe/Istanbul").unwrap();
-        let engine = kuvo_engine::Engine::new(dir.path().to_owned(), Default::default()).unwrap();
+        let (engine, _) = crate::wakes::stand_in::engine(dir.path());
         let wakes = Wakes::new(dir.path(), engine, Taken::No.go_on(dir.path()).unwrap());
         (dir, wakes)
     }

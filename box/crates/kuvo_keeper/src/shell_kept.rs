@@ -8,7 +8,7 @@ use std::{ffi::OsStr, io, time::Duration};
 
 use kuvo_os::{
     platform::Environment,
-    process::{AdoptedProcess, ProcessIdentity, Spawn},
+    process::{AdoptedProcess, ChildGroup, ProcessIdentity, Spawn},
 };
 use kuvo_server::ServeRecord;
 use kuvo_store::{files, home::Home};
@@ -33,7 +33,21 @@ pub fn mark_off(home: &Home) -> io::Result<()> {
 /// The keeper waiting here, if it runs.
 pub fn keeper(home: &Home) -> Option<ProcessIdentity> {
     let pid = files::text_of(&home.run().join("box.pid"))?.trim().parse().ok()?;
-    ProcessIdentity::read(pid).ok().flatten()
+    keeps(pid)
+}
+
+/// The process of this number, where it's a shell keeper: after a restart it may be another program's.
+fn keeps(pid: u32) -> Option<ProcessIdentity> {
+    let process = ProcessIdentity::read(pid).ok().flatten()?;
+    let keeps = match process.command_line() {
+        Ok(line) => line?.args().windows(2).any(|args| {
+            args[1] == "keep"
+                && std::path::Path::new(&args[0]).file_name().is_some_and(|name| name == "kuvo-start" || name == ".kuvo-start-keeper")
+        }),
+        // (Not to be told: taken for one, so a removal waits for it.)
+        Err(_) => true,
+    };
+    keeps.then_some(process)
 }
 
 /// Lets the keeper go: it leaves at its next round.
@@ -96,6 +110,87 @@ pub fn stop_repair(home: &Home, grace: Duration) -> io::Result<()> {
     repair.map_or(Ok(()), |mut repair| repair.stop(grace))
 }
 
+/// `kuvo-start keep` at an agent's low priority, which it can't raise, asks for a keeper from here.
+const ASKED: &str = "keeper.asked";
+/// The request once it's taken up, so the one that asks knows to wait on: with the new keeper's number.
+const TAKEN: &str = "keeper.taken";
+
+/// Starts the keeper for one that was started from an agent's shell: this updater runs at the ordinary
+/// priority, and so does what it starts. It never returns.
+pub(crate) async fn start_when_asked(home: &Home) {
+    let mut started: Vec<ChildGroup> = Vec::new();
+    loop {
+        tokio::time::sleep(crate::lease::pulse()).await;
+        // (One that ended is let go of: its parent has to look.)
+        started.retain(|keeper| !keeper.has_exited().unwrap_or(true));
+        if kuvo_os::process::lowered() || home.run().join("off").exists() {
+            continue;
+        }
+        match start_for_the_one_that_asks(home) {
+            Ok(keeper) => started.extend(keeper),
+            Err(error) => eprintln!("Starting Kuvo’s keeper: {error}"),
+        }
+    }
+}
+
+/// None where no keeper asks any more, or another runs by now: a request left behind starts nothing.
+fn start_for_the_one_that_asks(home: &Home) -> io::Result<Option<ChildGroup>> {
+    let (asked, taken) = (home.run().join(ASKED), home.run().join(TAKEN));
+    let number = |path: &std::path::Path| files::text_of(path).and_then(|pid| pid.trim().parse().ok());
+    if !asked.exists() {
+        return Ok(None);
+    }
+    let asks = number(&asked).and_then(keeps);
+    // (One that goes on through an update is the recorded keeper itself.)
+    if asks.is_none() || keeper(home).is_some_and(|runs| Some(runs) != asks) {
+        files::remove_file_synced(&asked)?;
+        return Ok(None);
+    }
+    // (One started for another that asked is still coming up: it answers this one too.)
+    if number(&taken).and_then(keeps).is_some_and(|coming| Some(coming) != asks) {
+        return Ok(None);
+    }
+    // (The one that asks takes its request back the same way: only one of the two succeeds.)
+    match std::fs::rename(&asked, &taken) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        renamed => renamed?,
+    }
+    let started = spawn(home).and_then(|started| {
+        files::write_secret(&taken, started.identity().pid.to_string().as_bytes())?;
+        Ok(started)
+    });
+    if started.is_err() {
+        // (It waits for nothing then.)
+        files::remove_file_synced(&taken)?;
+    }
+    started.map(Some)
+}
+
+/// `kuvo-start pause` from an agent's shell leaves this mark: what stops Kuvo there may start it again,
+/// as a switch by hand does, and then nothing at the ordinary priority would be left to do so.
+const FROM_AN_AGENT: &str = "paused.low";
+const WAITS: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// After an agent's stop, an updater that let go of everything else waits a while to start the keeper.
+pub(crate) async fn start_after_an_agents_stop(home: &Home) {
+    let run = home.run();
+    let mark = run.join(FROM_AN_AGENT);
+    if kuvo_os::process::lowered() {
+        return;
+    }
+    let until = tokio::time::Instant::now() + WAITS;
+    while mark.exists() && !run.join("off").exists() && tokio::time::Instant::now() < until {
+        match start_for_the_one_that_asks(home) {
+            Ok(None) => {}
+            Ok(Some(_)) => return,
+            Err(error) => return eprintln!("Starting Kuvo’s keeper: {error}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    // (Nobody waits any more: a later start doesn't count on it.)
+    let _ = files::remove_file_synced(&mark);
+}
+
 /// Starts this home's shell keeper again, as it starts with the computer, and leaves it running.
 pub async fn start(home: &Home) -> io::Result<()> {
     // (In WSL 2 it's Windows' sign-in task's; where Windows doesn't answer, it runs without it.)
@@ -110,15 +205,27 @@ pub async fn start(home: &Home) -> io::Result<()> {
             Err(error) => eprintln!("Finding Windows’ sign-in task: {error}"),
         }
     }
+    spawn(home).map(drop)
+}
+
+/// (Never the claim, which is used once.)
+const RENTAL: [&str; 3] = ["KUVO_RENTAL_ID", "KUVO_RENTAL_BROKER", "KUVO_RENTAL_CGROUP_CONFINED"];
+
+fn spawn(home: &Home) -> io::Result<ChildGroup> {
     let account = kuvo_os::files::parent(home.root())?;
-    // (Nothing of the resident's own environment: only what the keeper has at a restart.)
+    // (Nothing of the resident's own environment: only what the keeper has at a restart, and what a
+    // sandbox's service gives it.)
     let mut env: Environment = std::env::vars_os()
-        .filter(|(name, _)| name == OsStr::new("PATH") || ["WSL_", "KUVO_TEST_"].iter().any(|kept| name.to_string_lossy().starts_with(kept)))
+        .filter(|(name, _)| name == OsStr::new("PATH") || RENTAL.iter().any(|kept| name == OsStr::new(kept)) || ["WSL_", "KUVO_TEST_"].iter().any(|kept| name.to_string_lossy().starts_with(kept)))
         .collect();
     env.insert("HOME".into(), account.as_os_str().into());
     let mut keeper = Spawn::new("/bin/sh", env);
     keeper.args = vec![crate::shell_keeper(&home.bin()).into_os_string(), "keep".into()];
     keeper.cwd = Some(home.root().to_owned());
-    keeper.spawn()?.leave_running_on_drop();
-    Ok(())
+    let log = std::fs::OpenOptions::new().create(true).append(true).open(home.run().join("keeper.log"))?;
+    keeper.stdout = kuvo_os::process::Stdio::File(log.try_clone()?);
+    keeper.stderr = kuvo_os::process::Stdio::File(log);
+    let mut keeper = keeper.spawn()?;
+    keeper.leave_running_on_drop();
+    Ok(keeper)
 }

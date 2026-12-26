@@ -5415,6 +5415,15 @@ impl StandIn {
                 state.told(session, Followed::Wakes);
                 answer(200, json!({}))
             }
+            ("POST", ["kuvo", "wakes", session, "allow"]) => {
+                let watches = state.wakes.get_mut(*session).and_then(|schedule| schedule["watches"].as_array_mut());
+                let Some(watch) = watches.into_iter().flatten().find(|watch| watch["letters"] == body["watch"]) else { return answer(404, json!({})); };
+                if watch["waits"]["allow"]["check"] != body["check"] { return answer(409, json!({ "message": "This check isn’t the one you were shown. Look at it again." })); }
+                watch.as_object_mut().expect("a watch").remove("waits");
+                watch["next"] = json!(now_ms() / 1000.);
+                state.told(session, Followed::Wakes);
+                answer(200, state.wake_schedule(session))
+            }
             ("GET", ["kuvo", "feedback"]) if state.feedback_unread => answer(500, json!({"message": "The draft couldn’t be read."})),
             ("GET", ["kuvo", "feedback"]) => {
                 let mut form = json!({"draft": state.feedback_draft.clone().unwrap_or_else(|| json!({"message": ""}))});

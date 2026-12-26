@@ -1,7 +1,8 @@
 // Spikes, by the lead's rules of 11-28:
 // - Only real checkouts count (one created at Creem), never sign-ins.
-// - Many accounts checking out from one network in a day flag that network and those accounts: their holds
-//   are refused for a day. Nobody else is affected.
+// - Many accounts keeping spots from one network in a day and not paying flag that network and
+//   those accounts: for a day their checkouts keep no spot (sales.ts). They can all still buy: a
+//   network can be an office or a mobile carrier.
 // - A rush overall (new accounts checking out, or checkouts an hour) only alerts the admin: a
 //   sandbox exists only after Creem confirms a payment, and capacity caps how many there can be.
 // - Disputes are the real signal: enough of them in 24 hours pause new sales.
@@ -129,13 +130,14 @@ export async function afterCheckout(deps: Deps, ipHash: string): Promise<void> {
 
   const fromIp = deps.db
     .all<{ account_id: string }>(
-      "SELECT DISTINCT account_id FROM checkouts WHERE ip_hash = ?1 AND created_at > ?2",
+      `SELECT DISTINCT c.account_id FROM checkouts c JOIN holds h ON h.id = c.hold_id
+       WHERE c.ip_hash = ?1 AND c.created_at > ?2 AND h.state <> 'sold' AND h.expires_at > h.created_at`,
       ipHash,
       now - DAY,
     )
     .map((r) => r.account_id);
   if (fromIp.length >= accountsPerIpPerDay) {
-    const reason = `${fromIp.length} accounts started checkouts from one network in a day`;
+    const reason = `${fromIp.length} accounts reserved from one network in a day without paying`;
     deps.db.transaction(() => {
       flag(deps, "ip", ipHash, reason);
       for (const account of fromIp) flag(deps, "account", account, reason);
@@ -210,9 +212,10 @@ export function endFlag(deps: Deps, flagId: string): void {
   throw new ApiError(deps.db.get("SELECT 1 FROM flags WHERE id = ?1", flagId) ? "flag_ended" : "not_found");
 }
 
-/** Flags past their day are deleted a day later; checkouts keep a network digest for one day. */
+/** Flags past their day are deleted a day later; checkouts and holds keep a network digest for one day. */
 export function pruneSpikeData(deps: Deps): void {
   const dayAgo = deps.clock.now() - DAY;
   deps.db.run("DELETE FROM flags WHERE expires_at < ?1", dayAgo);
   deps.db.run("UPDATE checkouts SET ip_hash = '' WHERE created_at < ?1 AND ip_hash <> ''", dayAgo);
+  deps.db.run("UPDATE holds SET ip_hash = NULL WHERE created_at < ?1 AND ip_hash IS NOT NULL", dayAgo);
 }

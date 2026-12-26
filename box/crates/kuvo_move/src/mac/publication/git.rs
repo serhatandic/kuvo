@@ -1,4 +1,4 @@
-use super::{Plan, invalid};
+use super::{Plan, given_back::tried_again, invalid};
 use crate::{Disk, Error, entries, metadata};
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
@@ -76,13 +76,26 @@ impl Repairs {
     }
 
     pub(super) fn undo_outside(&self) -> Result<(), Error> {
+        self.edits.iter().try_for_each(|edit| self.undo_one(edit))
+    }
+
+    /// Whether there's nothing left to try again.
+    pub(super) fn put_back(&self) -> bool {
+        let mut all = true;
         for edit in &self.edits {
-            let path = &edit.original.path;
-            if self.outside.iter().any(|record| record.path == *path)
-                && read_record(path)?.as_deref() == Some(&edit.next)
-            {
-                files::rewrite_mac_entry(path, edit.original.was.as_bytes())?;
+            if let Err(error) = self.undo_one(edit) {
+                all &= !tried_again(edit.original.path.display(), &error);
             }
+        }
+        all
+    }
+
+    fn undo_one(&self, edit: &Edit) -> Result<(), Error> {
+        let path = &edit.original.path;
+        if self.outside.iter().any(|record| record.path == *path)
+            && read_record(path)?.as_deref() == Some(&edit.next)
+        {
+            files::rewrite_mac_entry(path, edit.original.was.as_bytes())?;
         }
         Ok(())
     }

@@ -682,6 +682,7 @@ impl Actor {
         if cancel.is_cancelled() {
             return Err(stopped());
         }
+        sink.sending().await?;
 
         let w = self.worker.as_mut().expect("worker");
         let (run, from_seq, projection) = (w.next_run, w.rpc.seen(), Projection::default());
@@ -710,6 +711,9 @@ impl Actor {
                 emit_batch(&sink, started, None, Delivery::Live).await;
             }
             Err(failure) => {
+                if matches!(failure, Failure::Refused(_)) {
+                    sink.refused();
+                }
                 self.clear_holder_turns().await;
                 let (mut err_val, closed) = failure_to_value(&failure);
                 let exited = closed && rpc.confirmed_gone_after_loss().await;

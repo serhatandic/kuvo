@@ -140,7 +140,7 @@ async fn without_a_holder_repair_counts_the_finished_steps_once() {
     p.finish_attempt(&done(), Again::Process).await.unwrap();
     p.restart_attempt(Again::Process).await.unwrap();
     answer(&mut p, false, false).await;
-    p.record_unread(&done()).await.unwrap();
+    p.finish_steers(&done()).await.unwrap();
     drop(p);
     let store = SessionStore::new(home.path().to_owned());
     assert!(store.repair(SESSION).await.unwrap());

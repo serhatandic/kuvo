@@ -8,7 +8,7 @@ import { boxBinary, request, until, write } from "./adapter.mjs";
 import { twoReleases } from "./claude.mjs";
 import { bench } from "./bench.mjs";
 import { setWakes, wakesOf } from "./wakes.mjs";
-import { headers as agentHeaders } from "./claude.mjs";
+import { answerSessionAsk, headers as agentHeaders, sessionAsks } from "./claude.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const opts = { timeout: 45000 };
@@ -310,32 +310,39 @@ test("kuvo-wake asks the running Kuvo, waits through a restart, and does what it
 });
 
 // A conversation from before Kuvo had modes goes on as it ran, but no further than this computer
-// allows now, and a branch of it is a new one.
-test("a session from before the modes goes on as it ran until Full Access is turned off, and a branch of it starts anew", { timeout: 180000, skip: process.platform === "win32" }, async t => {
+// allows, and a branch of it is a new one. What a watch may run by itself is the person's to say.
+test("a watch runs by itself only where its session may, or once the person allowed it", { timeout: 180000, skip: process.platform === "win32" }, async t => {
   const { computer } = await bench(t, { agents: true });
-  const here = await computer("before-modes");
-  const old = "ses_beforeModes";
-  write(path.join(here.home, "box/approval.json"), JSON.stringify({ fullAccess: true, last: "askFirst", since: Date.now() - 86_400_000 }));
-  const said = (id, text, at) => [{ id, type: "user", text, time: { created: at } }, { id: id + "Idle", type: "idle", outcome: "succeeded", time: { created: at + 1 } }];
-  here.agents.seed(old, { title: "From long ago", directory: here.home, created: 1000, updated: 1000, messages: [...said("msg_oldFirst", "Look around.", 1001), ...said("msg_oldSecond", "Look again.", 1003)] });
-  const header = path.join(here.home, "agents/sessions", old, "session.json"), before = fs.readFileSync(header, "utf8");
+  const here = await computer("watch-allowed");
+  const old = "ses_watchOld", day = 86_400_000;
+  write(path.join(here.home, "box/approval.json"), JSON.stringify({ fullAccess: true, last: "askFirst", since: Date.now() - day }));
+  here.agents.seed(old, { title: "From long ago", directory: here.home, created: 1000, updated: 1000, messages: [
+    { id: "msg_oldFirst", type: "user", text: "Look around.", time: { created: 1001 } },
+    { id: "msg_oldIdle", type: "idle", outcome: "succeeded", time: { created: 1002 } },
+    { id: "msg_oldSecond", type: "user", text: "Look again.", time: { created: 1003 } },
+    { id: "msg_oldSecondIdle", type: "idle", outcome: "succeeded", time: { created: 1004 } },
+  ] });
   const child = here.start(), box = await child.ready();
   const mode = async id => {
     const answer = await request(box, "GET", `kuvo/sessions/${id}/approval`);
     assert.equal(answer.status, 200, answer.text);
     return [answer.json.approval, answer.json.effective, answer.json.held?.reason ?? null];
   };
+  const fullAccess = async on => assert.equal((await request(box, "PATCH", "kuvo/approval", { fullAccess: on }, headers)).status, 200);
   assert.deepEqual(await mode(old), ["fullAccess", "fullAccess", null]);
-  assert.deepEqual(JSON.parse(fs.readFileSync(header, "utf8")).metadata ?? null, JSON.parse(before).metadata ?? null, "nothing is written into it");
   const branched = await request(box, "POST", `kuvo/agents/api/kuvo/branch/${old}`, { before: "msg_oldSecond" }, agentHeaders);
   assert.equal(branched.status, 200, branched.text);
-  assert.deepEqual(await mode(branched.json.data.id), ["askFirst", "askFirst", null]);
+  const branch = branched.json.data.id;
+  assert.deepEqual(await mode(branch), ["askFirst", "askFirst", null], "a branch is a new session");
 
-  const ran = path.join(path.dirname(here.home), "before-modes-ran");
+  const ran = path.join(path.dirname(here.home), "watch-allowed-ran");
   const runs = () => fs.existsSync(ran) ? fs.readFileSync(ran, "utf8").split("\n").filter(Boolean).length : 0;
-  const set = await request(box, "POST", "kuvo/agent-tools", { name: "watch_for_change", session: old,
-    arguments: { every: "1h", check: `echo ran >> "${ran}"; echo same`, note: "Say what changed." } }, agentHeaders);
-  assert.equal(set.json.isError ?? false, false, set.text);
+  const check = `echo ran >> "${ran}"; echo same`;
+  const set = id => request(box, "POST", `kuvo/wakes/${id}/watch`, { every: "1h", check, note: "Say what changed." });
+  const listed = async id => (await request(box, "GET", `kuvo/wakes/${id}`)).json;
+  assert.equal((await set(branch)).status, 409, "nobody was asked about it");
+  assert.deepEqual((await listed(branch)).watches, []);
+  assert.equal((await set(old)).status, 200);
   const kept = () => wakesOf(here.home, old).watches[0];
   let rounds = 0;
   const due = () => {
@@ -344,10 +351,69 @@ test("a session from before the modes goes on as it ran until Full Access is tur
   };
   due();
   await until(() => runs() === 1 && kept().reading.last, () => "The watch didn't run.\n" + child.log(), 75000);
-  const off = await request(box, "PATCH", "kuvo/approval", { fullAccess: false }, headers);
-  assert.equal(off.status, 200, off.text);
+
+  // Full Access turned off here holds for it too: the list says why its watch waits.
+  await fullAccess(false);
   assert.deepEqual(await mode(old), ["fullAccess", "askFirst", "fullAccessOff"]);
   due();
-  await until(() => kept().reading.waits, () => "The watch doesn't wait.\n" + child.log(), 75000);
+  await until(() => kept().reading.waits === "asks", () => "The watch doesn't wait.\n" + child.log(), 75000);
   assert.equal(runs(), 1);
+  const waiting = await listed(old), [watch] = waiting.watches;
+  assert.equal(watch.waits.allow.check, check);
+  assert.equal(watch.next, undefined);
+  assert.equal(waiting.line.mark, "waiting");
+
+  // Only the person allows it, and the check they were shown.
+  const allow = (given, from) => request(box, "POST", `kuvo/wakes/${old}/allow`, { watch: watch.letters, check, ...given }, from);
+  assert.equal((await allow({})).status, 403);
+  assert.equal((await allow({ check: "echo other" }, headers)).status, 409);
+  assert.equal(kept().reading.consent, undefined);
+  const allowed = await allow({}, headers);
+  assert.equal(allowed.status, 200, allowed.text);
+  assert.equal(allowed.json.watches[0].waits, undefined);
+  due();
+  await until(() => runs() === 2, () => "The watch didn't go on.\n" + child.log(), 75000);
+});
+
+// Always for a command that starts with `kuvo-wake` says nothing of the checks it's given later.
+test("a watch typed in a session that asks first is asked about by its own check", { timeout: 120000, skip: process.platform === "win32" }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const here = await computer("watch-typed");
+  const session = "ses_watchTyped", free = "ses_watchFree";
+  write(path.join(here.home, "box/approval.json"), JSON.stringify({ fullAccess: true, last: "askFirst", since: 10 }));
+  for (const id of [session, free]) here.agents.seed(id, { title: id, directory: here.home, created: 1000, updated: 1000 });
+  const typed = commandOf(here.home, here.env);
+  const child = here.start(), box = await child.ready();
+  const full = await request(box, "PUT", `kuvo/sessions/${free}/approval`, { approval: "fullAccess" }, headers);
+  assert.equal(full.status, 200, full.text);
+  // A turn that goes on meanwhile, as one whose agent types the command does.
+  here.agents.script("Watch the build", [
+    { update: { sessionUpdate: "tool_call", toolCallId: "own", kind: "execute", title: "make", status: "pending", rawInput: { CommandLine: "make" } } },
+    { ask: ["session/request_permission", { toolCall: { toolCallId: "own" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }] }] },
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } },
+  ]);
+  const sent = await request(box, "POST", `kuvo/agents/api/session/${session}/prompt`, { id: "msg_watchTyped", text: "Watch the build" }, agentHeaders, 45000);
+  assert.equal(sent.status, 200, sent.text);
+  await until(async () => (await sessionAsks(box, session)).length === 1, () => "The turn doesn't go on.\n" + child.log(), 45000);
+
+  const check = "echo nobody saw this";
+  const set = async answer => {
+    let said;
+    const command = typed(session, "watch", "1h", check, "Say what changed.").then(done => said = done);
+    const ask = await until(async () => said || (await sessionAsks(box, session)).find(ask => JSON.stringify(ask).includes(check)), () => "It wasn't asked about.\n" + child.log(), 20000);
+    assert.equal(said, undefined, `Nobody was asked: ${said?.out}`);
+    assert.deepEqual(wakesOf(here.home, session).watches, []);
+    await answerSessionAsk(box, session, ask.id, { answer });
+    return command;
+  };
+  assert.equal((await set("reject")).code, 2);
+  assert.deepEqual(wakesOf(here.home, session).watches, []);
+  const allowed = await set("once");
+  assert.equal(allowed.code, 0, allowed.err);
+  const [kept] = wakesOf(here.home, session).watches;
+  assert.deepEqual([kept.checks, Boolean(kept.reading.consent)], [check, true]);
+
+  // One in Full Access isn't asked.
+  assert.equal((await typed(free, "watch", "1h", check, "Say what changed.")).code, 0);
+  assert.deepEqual(await sessionAsks(box, free), []);
 });

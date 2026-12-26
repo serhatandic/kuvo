@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use http::StatusCode;
 use jiff::tz::TimeZone;
-use kuvo_store::{sqlite, wakes::{self as kept, from_files, Canceled, Contents, Done, Place, Reading, Tables, Undo, WAKE_LIMIT, WATCH_LIMIT, Wake, Watch}};
+use kuvo_store::{sqlite, wakes::{self as kept, from_files, Canceled, Contents, Done, Place, Reading, Tables, Undo, WAKE_LIMIT, WATCH_LIMIT, Waits, Wake, Watch}};
 use serde_json::Value;
 
-use super::{Places, Taken, Wakes, clock, fire, folder, listing::{self, Detail, Listing}, watch_policy::By};
+use super::{Places, Taken, Wakes, clock, fire, folder, listing::{self, Detail, Listing}, watch_policy::{UNSURE, By, weigh}};
 
 /// How long a change waits for a version on trial to stay, and for one being sent.
 const TRIAL_WAIT: Duration = Duration::from_secs(40);
@@ -207,6 +207,10 @@ impl Wakes {
             Some(place) => place,
             None => self.own_place(session).await.ok_or_else(Not::here)?,
         };
+        // (Nobody is asked about one that's being deleted.)
+        if !places.stays(&place, session) {
+            return Err(Not::here());
+        }
         let data = self.session_kept(session).await?;
         let weighed = self.approved(session, &data, places.watch_directory(&place), check, by).await?;
         let letters = self.change(session, true, || Ok(()), |tables, place| {
@@ -223,6 +227,33 @@ impl Wakes {
         }).await?;
         kuvo_telemetry::record(kuvo_telemetry::catalog::FeatureUsed { feature: Some(kuvo_telemetry::catalog::Feature::WatchScheduled) });
         Ok(letters)
+    }
+
+    /// The person lets the watch `wanted` run its check, `check` as they were shown it, where its
+    /// conversation asks before commands: it goes on at the next round.
+    pub(crate) async fn allow_watch(&self, session: &str, wanted: &str, check: &str, allowed: impl Fn() -> Result<(), Not>) -> Result<(), Not> {
+        let places = self.places();
+        let place = places.place_of(session)?.ok_or_else(Not::here)?;
+        let data = self.session_kept(session).await?;
+        let weighed = weigh(&places.home, &data, places.watch_directory(&place), check).await.map_err(|_| Not::now(UNSURE))?;
+        self.change(session, false, allowed, |tables, place| {
+            let Some(mut watch) = tables.watch(&place.id, wanted)? else { return Err(Not::here()) };
+            if watch.check != check || places.watch_directory(place) != weighed.directory {
+                return Err(Not::now("This check isn’t the one you were shown. Look at it again."));
+            }
+            // (Their yes stands for its rules as they are now, also before it's looked at again.)
+            watch.reading.consent.clone_from(&weighed.consent);
+            if weighed.waits(&watch.reading) == Some(Waits::Refused) {
+                return Err(Not::now("Settings › Permissions don’t let this check run."));
+            }
+            if watch.reading.waits.take().is_some() {
+                // (Nor is its conversation told any more that it waits.)
+                watch.reading.alert = None;
+                watch.next = fire::now();
+            }
+            tables.put_watch(&place.id, &watch)?;
+            Ok(())
+        }).await
     }
 
     /// One that waits for the person to be back: its name, and how its note got there.
@@ -382,4 +413,76 @@ pub(crate) fn swap(tables: &Tables<'_>, place: &Place, old: &[String], new: &[Wa
         tables.put_wake(&place.id, wake)?;
     }
     Ok(was)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Allowing one goes for the command the person was shown, and only where their rules allow it.
+    #[tokio::test]
+    async fn the_person_allows_the_check_they_were_shown() {
+        let home = tempfile::tempdir().unwrap();
+        let bot = home.path().join("bots/bot_a");
+        std::fs::create_dir_all(&bot).unwrap();
+        std::fs::write(bot.join("session"), "ses_a").unwrap();
+        let (engine, agents) = super::super::stand_in::engine(home.path());
+        let wakes = Wakes::new(home.path(), engine, Taken::No.go_on(home.path()).unwrap());
+        let check = format!("make {}", "x".repeat(400));
+        let letters = wakes.add_watch("ses_a", "1h", &check, None, "Say so.", By::Shell).await.unwrap();
+        assert_eq!(*agents.asked.lock().unwrap(), [check.as_str()], "typed in the conversation, they're asked about the check itself");
+        let kept = || wakes.places().database.read(|tables| tables.watch("bot_a", &letters)).unwrap().unwrap();
+        let waits = |why: Waits| {
+            let mut watch = kept();
+            (watch.reading.waits, watch.reading.consent) = (Some(why), None);
+            watch.reading.alert = Some(kept::Alert { id: "a".into(), sum: String::new(), message: "It's paused".into(), observation: None, sending: None });
+            watch.next = fire::now() + 300;
+            wakes.places().database.write(|tables| tables.put_watch("bot_a", &watch)).unwrap();
+        };
+        let shown = || wakes.listing("bot_a", Detail::Line).unwrap().watches.remove(0);
+        let allow = |check: String| { let (wakes, letters) = (wakes.clone(), letters.clone()); async move { wakes.allow_watch("ses_a", &letters, &check, || Ok(())).await } };
+        assert_eq!((shown().waits, shown().next.is_some()), (None, true));
+
+        // A rule against it stays, whatever they press.
+        let rules = |rules: serde_json::Value| kuvo_store::settings::save(home.path(), serde_json::json!({"permissions": rules}).as_object().unwrap()).unwrap();
+        rules(serde_json::json!([{"action": "shell", "resource": "make *", "effect": "deny"}]));
+        waits(Waits::Refused);
+        assert_eq!((shown().waits.unwrap().allow, allow(check.clone()).await.unwrap_err().status), (None, StatusCode::CONFLICT));
+        rules(serde_json::json!([]));
+
+        waits(Waits::Asks);
+        // (The whole of it, where the list has the start alone, and no time it would run.)
+        let listed = shown();
+        assert_eq!((listed.waits.unwrap().allow.unwrap().check, listed.check.len(), listed.next), (check.clone(), 300, None));
+        assert_eq!(allow("make".into()).await.unwrap_err().status, StatusCode::CONFLICT);
+        assert_eq!(kept().reading.consent, None);
+        assert!(wakes.allow_watch("ses_a", &letters, &check, || Err(Not::moving())).await.is_err());
+        assert_eq!(kept().reading.consent, None);
+        allow(check.clone()).await.unwrap();
+        let now = kept();
+        assert_eq!((now.reading.consent.is_some(), now.reading.waits, now.reading.alert, now.next <= fire::now()), (true, None, None, true));
+        assert_eq!(shown().waits, None);
+        allow(check).await.unwrap();
+        assert_eq!(wakes.allow_watch("ses_a", "Nope", "make", || Ok(())).await.unwrap_err().status, StatusCode::NOT_FOUND);
+    }
+
+    /// A conversation that's being deleted has no watch to ask about: it's gone, not one that asks
+    /// first, also while its agent still has it.
+    #[tokio::test]
+    async fn one_being_deleted_is_not_found_before_its_rules_are_looked_at() {
+        let home = tempfile::tempdir().unwrap();
+        let bot = home.path().join("bots/bot_a");
+        std::fs::create_dir_all(&bot).unwrap();
+        std::fs::write(bot.join("session"), "ses_a").unwrap();
+        let (engine, _) = super::super::stand_in::engine(home.path());
+        let wakes = Wakes::new(home.path(), engine, Taken::No.go_on(home.path()).unwrap());
+        let rules = serde_json::json!({"permissions": [{"action": "shell", "resource": "make *", "effect": "ask"}]});
+        kuvo_store::settings::save(home.path(), rules.as_object().unwrap()).unwrap();
+        let set = async || wakes.add_watch("ses_a", "1h", "make all", None, "Say so.", By::Other).await.unwrap_err().status;
+        assert_eq!(set().await, StatusCode::CONFLICT);
+        let deleting = home.path().join("run/bots-deleting");
+        std::fs::create_dir_all(&deleting).unwrap();
+        std::fs::write(deleting.join("bot_a.json"), r#"{"id": "bot_a", "session": "ses_a", "trash": "bot-a", "retired": false, "groups": false, "conversation": false}"#).unwrap();
+        assert_eq!(set().await, StatusCode::NOT_FOUND);
+    }
 }

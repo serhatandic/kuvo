@@ -1371,6 +1371,13 @@ impl Actor {
             .map(|active| active.lane.take())
             .unwrap_or_default();
         self.emit_all(events).await?;
+        if !compact && let Some(active) = self.active.as_ref().filter(|a| !a.took_prompt)
+            && let Err(error) = active.sink.sending().await
+        {
+            self.answering.none();
+            self.active = None;
+            return Err(error);
+        }
         // Under its holder: where this turn's lines begin, for a resident taking it up.
         let from = server.rpc.seen();
         let mut turn_note = self.active.as_ref().filter(|_|!compact).map(|active|json!({
@@ -1484,7 +1491,12 @@ impl Actor {
                     .as_ref()
                     .is_some_and(|active| !active.took_prompt);
                 if first {
-                    self.active = None;
+                    if let Some(active) = self.active.take()
+                        && matches!(error, Failure::Refused(_))
+                    {
+                        active.sink.refused();
+                    }
+                    self.answering.none();
                     return Err(error.into());
                 }
                 self.finish(Outcome::Failed(failure(error.to_string())))
@@ -2298,10 +2310,8 @@ impl Actor {
     /// Codex took a message into the turn under way. It says when it reads one by the ID it went
     /// with, unless it's from before it kept those.
     async fn took(&mut self, message: &str) -> io::Result<()> {
-        if self.names_messages {
-            return Ok(());
-        }
-        self.emit_all(vec![TurnEvent::Message { id: message.to_owned(), read: MessageRead::AfterStep }]).await
+        let read = if self.names_messages { MessageRead::Later } else { MessageRead::AfterStep };
+        self.emit_all(vec![TurnEvent::Message { id: message.to_owned(), read }]).await
     }
 
     /// Between native turns with questions open: once they're settled, an answer no turn took
@@ -2613,8 +2623,10 @@ impl Actor {
         {
             match server.rpc.request("turn/steer",Some(json!({"threadId":native,"expectedTurnId":turn,"input":items,"clientUserMessageId":mark.client})),Some(STEER)).await {
                 Ok(_)=>{
-                    if (!self.names_messages || mark.client != prompt.id) && let Some(child) = self.children.get(native) {
-                        child.handle.event(TurnEvent::Message { id: prompt.id.clone(), read: MessageRead::AfterStep }).await?;
+                    if let Some(child) = self.children.get(native) {
+                        let named = self.names_messages && mark.client == prompt.id;
+                        let read = if named { MessageRead::Later } else { MessageRead::AfterStep };
+                        child.handle.event(TurnEvent::Message { id: prompt.id.clone(), read }).await?;
                     }
                     return Ok(ChildTook::Later);
                 }
@@ -3319,6 +3331,8 @@ impl Actor {
                 return Ok(Steer::Declined);
             }
             self.close_cards().await;
+            // (Only noted here, for the next native turn: with none, Codex never has it.)
+            self.emit_all(vec![TurnEvent::Message { id: prompt.id.clone(), read: MessageRead::Later }]).await?;
             self.answers.push(Said {
                 text: prompt.text,
                 files: prompt.files,

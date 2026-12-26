@@ -682,6 +682,56 @@ async fn a_watch_the_person_was_asked_about_runs_where_they_were() {
     assert_eq!((there.watches[0].check.as_str(), there.watches[0].reading.consent.clone(), there.watches[0].reading.waits), ("echo same", None, None));
 }
 
+/// What the person allows stays, also while a round is at the watches: as another's check runs, as
+/// its own is looked at, and as its own runs.
+#[cfg(unix)]
+#[tokio::test]
+async fn what_is_allowed_during_a_round_stays() {
+    let env = check::environment();
+    let home = home();
+    let folder = home.bot("bot_ada", "ses_ada", &[]);
+    let mut session = in_mode("ses_ada", "askFirst");
+    session["directory"] = json!(folder);
+    let engine = engine_with(&[("ses_ada", session.clone())]);
+    let slow = "touch started; while [ ! -e go ]; do sleep 0.05; done; echo done";
+    let with = |letters: &str, check: &str, consent: Option<String>, waits: Option<Waits>| Watch {
+        letters: letters.into(), reading: kept::Reading { consent, waits, ..Default::default() }, ..watch(check)
+    };
+    // (As `Wakes::allow_watch` keeps it.)
+    let allow = |letters: &'static str, yes: Option<String>| move |tables: &kept::Tables<'_>| {
+        let mut watch = tables.watch("bot_ada", letters)?.unwrap();
+        watch.reading.consent = yes;
+        if watch.reading.waits.take().is_some() { (watch.reading.alert, watch.next) = (None, NOW); }
+        tables.put_watch("bot_ada", &watch)
+    };
+    let kept = |letters: &str| home.places.database.read(|tables| tables.watch("bot_ada", letters)).unwrap().unwrap();
+    let (first, second) = (home.yes("bot_ada", &session, slow).await, home.yes("bot_ada", &session, "echo two").await);
+    home.put_watch("bot_ada", &with("Wt1", slow, first, None));
+    home.put_watch("bot_ada", &with("Wt2", "echo two", None, Some(Waits::Asks)));
+    let meanwhile = async {
+        while !folder.join("started").exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        home.places.database.write(allow("Wt2", second.clone())).unwrap();
+        home.places.database.write(allow("Wt1", Some("a later yes".into()))).unwrap();
+        fs::write(folder.join("go"), "").unwrap();
+    };
+    let round = home.round(&engine, NOW);
+    tokio::join!(round.watches(&env), meanwhile);
+    let (one, two) = (kept("Wt1").reading, kept("Wt2").reading);
+    assert_eq!((two.last, two.consent, two.waits), (Some(check::sum("two")), second.clone(), None));
+    assert_eq!((one.last, one.consent.as_deref()), (Some(check::sum("done")), Some("a later yes")));
+    assert!(engine.sent.lock().unwrap().is_empty(), "nothing waits");
+
+    home.places.database.write(|tables| tables.remove_watch("bot_ada", "Wt1")).unwrap();
+    home.put_watch("bot_ada", &with("Wt2", "echo two", None, Some(Waits::Asks)));
+    home.meanwhile(&engine, allow("Wt2", second.clone()));
+    home.round(&engine, NOW).watches(&env).await;
+    assert_eq!((kept("Wt2").reading.consent, kept("Wt2").reading.waits, kept("Wt2").next), (second, None, NOW));
+    home.round(&engine, NOW).watches(&env).await;
+    assert_eq!(kept("Wt2").reading.last, Some(check::sum("two")));
+}
+
 /// A conversation that can't be read just now says nothing of its mode: its watch waits a round.
 #[cfg(unix)]
 #[tokio::test]
@@ -724,7 +774,7 @@ async fn a_new_rule_about_an_allowed_check_asks_again() {
             home.round(&engine, time).watches(&env).await;
             let kept = home.watch("bot_ada").reading;
             assert_eq!((runs(), &kept.last, engine.sent.lock().unwrap().len()), (1, &last, 1), "{approval} {effect}");
-            assert_eq!(kept.waits, Some(if effect == "deny" { Waits::Refused } else { Waits::Asks }));
+            assert_eq!(kept.waits, Some(if effect == "deny" { Waits::Refused } else { Waits::Ruled }));
         }
         settings(json!([]));
         home.round(&engine, NOW + 900).watches(&env).await;

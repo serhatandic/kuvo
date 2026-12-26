@@ -216,16 +216,16 @@ fn handoff(scene: Scene, cx: &App) -> Modal {
         Waiting | Reopening => modal
             .child(privacy(cx))
             .button(Button::new("cancel", "Cancel").ghost())
-            .button(Button::new("reopen", "Reopen checkout").away().outlined()),
+            .button(Button::new("reopen", "Reopen Checkout").away().outlined()),
         Paid => modal.child(privacy(cx)),
         SignedOut => modal.button(close()),
         Cancelled | Declined | Expired => modal.button(close()).button(
             Button::new(
                 "retry",
                 if matches!(scene, Declined) {
-                    "Try again"
+                    "Try Again"
                 } else {
-                    "Start again"
+                    "Start Again"
                 },
             )
             .primary(),
@@ -265,5 +265,5 @@ fn receipt(cx: &App) -> Modal {
                 ),
         )
         .footer_start(Button::new("cancel", "Cancel").ghost())
-        .button(Button::new("reopen", "Reopen checkout").primary().away())
+        .button(Button::new("reopen", "Reopen Checkout").primary().away())
 }

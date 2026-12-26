@@ -90,6 +90,72 @@ fn changed(row: &mut Value) {
 }
 
 impl Vault {
+    /// `count` bots on three computers, wherever a sheet asks who may use something: one name is on
+    /// two of them. `missing`: a computer hasn't said its bots yet.
+    pub fn bots_on_three(&mut self, count: usize, missing: bool) {
+        let names = ["Accounts", "Analytics", "Backups", "Bookkeeper", "Captain", "Deploys", "Design", "Digest", "Disk Cleaner", "Docs", "Finance", "Foreman",
+            "Growth", "Helper Bot", "Helper Bot", "Herald", "Inbox", "Invoices", "Legal", "Marketing", "Mira", "Monitor", "Newsletter", "Payroll",
+            "Release Manager", "Research", "Scout", "Security", "Support", "Translations", "Travel", "Watchman"];
+        // (A few: among them the two that share a name.)
+        let names = if count < names.len() { ["Disk Cleaner", "Foreman", "Helper Bot", "Helper Bot", "Scout", "Watchman"][..count].to_vec() } else { names.to_vec() };
+        let twins = names.iter().position(|name| *name == "Helper Bot").unwrap_or(usize::MAX);
+        let bots = names.iter().enumerate().map(|(at, name)| {
+            let place = if at == twins || *name == "Disk Cleaner" { 0 } else if at == twins + 1 || *name == "Foreman" { 1 } else { at % 3 };
+            let line = [(at == twins).then_some("This Mac"), Some("Mac mini"), Some("hetzner")][place];
+            let mut bot = json!({"id":format!("bot_{at}"),"title":name,"face":{"bot":format!("bot_{at}"),"color":(["sky","mint","amber","pink","indigo"][at%5]),
+                "shape":(["squircle","round","bloom","dome","loaf"][at%5]),"face":"calm"}});
+            bot["place"] = json!(["This Mac", "Mac mini", "hetzner"][place]);
+            if place > 0 { bot["elsewhere"] = json!(true); }
+            if let Some(line) = line { bot["line"] = json!(line); }
+            bot
+        }).collect::<Vec<_>>();
+        fn offer(value: &mut Value, bots: &[Value], missing: bool) {
+            match value {
+                Value::Array(list) => list.iter_mut().for_each(|each| offer(each, bots, missing)),
+                Value::Object(fields) => {
+                    if let Some(many) = fields.get_mut("many") {
+                        many["choices"] = json!([]);
+                        many["all"] = json!(true);
+                        many["value"] = json!([]);
+                        if missing { many["line"] = json!("Mac Studio hasn’t said yet which bots it has."); }
+                    }
+                    fields.values_mut().for_each(|each| offer(each, bots, missing));
+                }
+                _ => {}
+            }
+        }
+        offer(&mut self.page, &bots, missing);
+        self.page["bots"] = json!(bots);
+        rows_mut(&mut self.page, &mut |row| {
+            for action in row.get_mut("actions").and_then(Value::as_array_mut).into_iter().flatten().filter(|action| action["id"] == "who") {
+                let Some(fields) = action["form"]["fields"].as_array_mut() else { continue };
+                fields.retain(|field| !field["id"].as_str().is_some_and(|id| id.starts_with("bot-")));
+                for (at, bot) in bots.iter().enumerate().rev() {
+                    let value = if bot["title"] == "Foreman" { "own" } else if at == twins + 1 { "ask" } else { continue };
+                    let mut field = json!({"id":format!("bot-{}", bot["id"].as_str().unwrap()),"title":bot["title"],"kind":"choice","value":value,"face":bot["face"],
+                        "choices":[{"id":"own","title":"Without asking","verified":value!="own"},{"id":"ask","title":"Ask each time","verified":value=="no"},{"id":"no","title":"Remove"}]});
+                    field["line"] = bot["place"].clone();
+                    fields.insert(0, field);
+                }
+                action["form"]["rest"] = json!({"value":"no","choices":[{"id":"own","title":"Without asking","verified":true},{"id":"ask","title":"Ask each time","verified":true},{"id":"no","title":"Remove"}]});
+            }
+        });
+    }
+
+    /// What a bot may do with an item, changed from another computer: its form is at a new revision.
+    pub fn access_changed(&mut self, item: &str, bot: &str, how: &str) {
+        rows_mut(&mut self.page, &mut |row| {
+            if row["id"] != item { return; }
+            for action in row.get_mut("actions").and_then(Value::as_array_mut).into_iter().flatten().filter(|action| action["id"] == "who") {
+                let form = &mut action["form"];
+                form["revision"] = json!(format!("{bot}-{how}"));
+                let Some(fields) = form["fields"].as_array_mut() else { continue };
+                if how == "no" { fields.retain(|field| field["id"] != json!(format!("bot-{bot}"))); }
+                for field in fields.iter_mut().filter(|field| field["id"] == json!(format!("bot-{bot}"))) { field["value"] = json!(how); }
+            }
+        });
+    }
+
     /// A current access sheet. The default page still exercises an older computer's form.
     pub fn access_list(&mut self, count: usize, paused: bool) {
         self.on = true;
@@ -413,6 +479,8 @@ impl Vault {
         }
         if values["who"] == json!("some") && values["bots"].as_array().is_none_or(Vec::is_empty) {
             fields.push(json!({ "id": "who", "words": "Pick the bots that can use it, or choose Nobody for Now.", "tone": "quiet" }));
+        } else if values["who"] == json!("some") && values["onlyHere"] == json!(true) && values["bots"].as_array().is_some_and(|bots| bots.contains(&json!("bot_1"))) {
+            fields.push(json!({ "id": "who", "words": "Foreman lives on Mac mini, so it can’t use what’s kept only here.", "tone": "warning" }));
         }
         let ready = fields.is_empty() && missing.is_empty();
         if submit {
