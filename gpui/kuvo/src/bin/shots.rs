@@ -1633,6 +1633,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "p1-own-licence-plans-narrow", width: 760., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-own-licence-paying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1-change-licence", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_change) },
+    // Add a Computer while computers from Kuvo are sold, and while they aren't.
+    Screen { slug: "p1-add-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
+    Screen { slug: "p1-add-computer-narrow", width: 640., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
+    Screen { slug: "p1-paused-add-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
     // A checkout Kuvo Account refuses: one already open (a service before reservations), and too many in a short time, each said in the bar.
     Screen { slug: "p1b-hold-open", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-too-many-holds", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
@@ -4082,6 +4086,10 @@ fn p1b_declined(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     if let Some(plans) = plans_view(workspace, cx) {
         plans.update(cx, |plans, cx| plans.check_now(cx));
     }
+}
+fn p1_add_computer(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_in_computers("add", window, cx);
 }
 /// Change Plan from ci-runner's page: Large picked.
 fn p1b_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {

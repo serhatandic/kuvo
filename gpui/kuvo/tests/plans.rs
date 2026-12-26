@@ -932,7 +932,8 @@ fn files_and_terminals_on_a_waking_sandbox_say_it_wakes(cx: &mut TestAppContext)
     assert_eq!(terminal.read_with(cx, |terminal, _| terminal.state()), TerminalState::Running, "its terminal starts once it's live");
 }
 
-/// Add a Computer offers one in the cloud under its code while they're sold, and opens Plans.
+/// Add a Computer offers one in the cloud under the two free ways while they're sold, and opens
+/// Plans. In a narrow window each part still has room for its words.
 #[gpui::test]
 fn adding_a_computer_offers_one_from_kuvo_while_theyre_sold(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -940,7 +941,13 @@ fn adding_a_computer_offers_one_from_kuvo_while_theyre_sold(cx: &mut TestAppCont
     let (_workspace, page, cx) = open(cx, stand_in);
     to_settings(cx);
     click(cx, "settings-add-machine");
-    assert!(shown(cx, "add-code") && shown(cx, "add-rent"));
+    assert!(shown(cx, "add-code") && shown(cx, "add-rent") && shown(cx, "add-rent-from"));
+    assert!(bounds(cx, "add-ways").unwrap().bottom() < bounds(cx, "add-rent").unwrap().top());
+    cx.simulate_resize(size(px(640.), px(1200.)));
+    cx.run_until_parked();
+    let (words, button) = (bounds(cx, "add-join-words").unwrap(), bounds(cx, "add-join-go").unwrap());
+    assert!(words.size.width >= px(200.) && words.bottom() <= button.top(), "the button goes under the words: {words:?} {button:?}");
+    assert!(bounds(cx, "add-rent").unwrap().bottom() < bounds(cx, "add-join").unwrap().top());
     click(cx, "add-rent-go");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
 }

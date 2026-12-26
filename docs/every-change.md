@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Add a Computer shows renting one from Kuvo as a third way, under a computer with a screen and a server. In a narrow window Join Your Computers no longer squeezes the words beside it.
 - The work licence comes with Medium and Large, no longer with Small. Plans says so, and tells you before you buy or change a plan what happens to the licence you have. A Small you already rent keeps its licence.
 - Plans no longer marks prices as launch prices.
 - Computers from Kuvo has its own button at the foot of the sidebar, beside your plans’ rings.
