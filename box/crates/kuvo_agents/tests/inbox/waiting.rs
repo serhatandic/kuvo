@@ -134,6 +134,53 @@ async fn a_late_stop_offer_cannot_interrupt_a_turn_that_started_meanwhile() {
 }
 
 #[tokio::test]
+async fn a_second_command_stop_cannot_interrupt_the_first_message_after_an_update() {
+    let mut case = Case::new().await;
+    let session = case.create("ses_wait");
+    let (stops, mut stopped) = mpsc::unbounded_channel();
+    let command = case.store.background().add(&session, "/", "build", Arc::new(Command {
+        name: "build", stops, release: Arc::new(Semaphore::new(2)),
+    }), 1, WorkOrder::next(), false);
+    case.with(|script| script.mode = Mode::Works);
+    let (first, wait) = waiting(&mut case, vec![command.clone()]).await;
+    let second = case.send(&session, "Second", Delivery::Queue).await;
+    for id in [&first, &second] {
+        assert!(case.runs.stop_and_send(session.clone(), id.clone(), format!("turn_a:{command}")).await.unwrap());
+    }
+    assert_eq!(stopped.try_recv().unwrap(), "build");
+    wait.send_replace(None);
+    until("first message started", || case.with(|s| s.spoke) == 1).await;
+    let handover = case.runs.hand_over([session.clone()].into_iter().collect()).await.unwrap();
+    assert_eq!(handover.sessions[&session].turn, first);
+    let _previous = case.with(|s| {
+        // Keep the adopted turn alive even if an unwanted interrupt arrives.
+        s.mode = Mode::Ignores;
+        std::mem::take(&mut s.release)
+    });
+    let note = serde_json::from_value(json!({"session":session,"from":0,"turn":first})).unwrap();
+    let provider = kuvo_agents::accounts::Provider::parse("codex-cli").unwrap();
+    let update = Update {
+        adopted: vec![kuvo_agents::runtime::AdoptedTurn { provider, note }],
+        handover: Some(handover), ..Default::default()
+    };
+    case.store = SessionStore::new(case.root.join("agents/sessions"));
+    let next = start_after(&case.root, &case.store, &case.script, AgentKind::Codex, update).await;
+    let _before = std::mem::replace(&mut case.runs, next);
+    case.events = case.runs.events();
+    until("the first turn was taken up", || case.with(|s| s.spoke) >= 2).await;
+    assert_eq!(case.with(|s| s.turns[1].0.clone()), first);
+    case.says([TurnEvent::StepBoundary]).await;
+    assert_eq!(case.with(|s| s.stops), 0, "a command stop became a turn stop");
+    assert_eq!(case.runs.current_turn(session.clone()).await.unwrap(), Some(first));
+    let line = case.inbox(&session).await;
+    assert!(line.iter().any(|item| item.id == second && !item.send_now));
+    case.with(|s| s.mode = Mode::Replies);
+    case.release(Outcome::Succeeded);
+    case.settled(&session, 2).await;
+    assert_eq!(case.runs(), ["Go", "", "Second"]);
+}
+
+#[tokio::test]
 async fn a_plain_retry_never_stops_a_command() {
     let mut case = Case::new().await;
     let session = case.create("ses_wait");

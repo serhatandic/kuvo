@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If you choose Stop and Send Now for two messages waiting on the same command, an update during the first answer no longer interrupts it to send the second.
 - Using Stop and Send Now on another computer after the command ends leaves the new turn alone. Older apps show why the message is waiting without offering a stop they can’t send.
 - A message waiting for a Codex command still goes through after you change models and restart Kuvo twice.
 - Insights keeps the new title when usage arrives after you move and rename a conversation. Rechecking the conversation leaves earlier prompts with the provider that handled them.

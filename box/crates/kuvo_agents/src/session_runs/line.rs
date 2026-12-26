@@ -2556,14 +2556,27 @@ impl Service {
             return Ok(vec![]);
         }
         let stop: Vec<_> = wait.commands.into_iter().filter(|id| commands.split(',').any(|shown| shown == id)).collect();
-        if stop.is_empty() || !self.store.line(session).await?.is_some_and(|line| line.iter().any(|input| {
-            input.id == id && !input.edit_hold && input.start_state.is_none() && input.steer_receipt.is_none()
-        })) {
+        if stop.is_empty() {
             return Ok(vec![]);
         }
-        // Share the durable selection, never the ordinary Send Now's
-        // interruption or its deferred stop at a later step boundary.
-        self.save_delivery(session, id, Delivery::Steer, true, false).await?;
+        // Only the named commands may be stopped. Across a handover keep
+        // the selection in line order, with no permission to stop a turn.
+        let wanted = id.to_owned();
+        let selected = self.store.edit_line(session, move |line| {
+            let Some(input) = line.find_mut(&wanted) else { return (None, false) };
+            if input.edit_hold || input.start_state.is_some() || input.steer_receipt.is_some() || stopped_answer(input) {
+                return (None, false);
+            }
+            let changed = input.keep_for_next() || input.send_now;
+            input.send_now = false;
+            (Some(changed), changed)
+        }).await?;
+        let Some(changed) = selected.flatten() else { return Ok(vec![]) };
+        if changed {
+            let _ = self.events.send(InboxEvent::DeliveryChanged {
+                session: session.to_owned(), id: id.to_owned(), delivery: Delivery::Steer,
+            });
+        }
         self.wake(state, session).await;
         Ok(stop)
     }
