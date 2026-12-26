@@ -2,6 +2,7 @@
 //! until the version that took them in stays.
 
 use kuvo_store::wakes::{Alert, Contents, Database, Place, Reading, Wake, from_files, hold_archived, moving};
+use serde_json::json;
 use std::{fs, path::Path};
 
 const NOW: i64 = 1_800_000_000_000;
@@ -79,6 +80,54 @@ fn those_of_a_released_version_come_along() {
     assert_eq!(of("ses_none"), None, "an archived conversation without any");
     let moves = of("ses_moves").unwrap().place;
     assert_eq!((moves.session.as_deref(), moves.hold.as_deref()), (Some("ses_moves"), Some("moving:mov_a")));
+}
+
+/// What the bridge had taken from a conversation in a sandbox, or was still to take, when its version
+/// changed: set there or cancelled there.
+#[test]
+fn what_the_bridge_had_yet_to_take_from_a_sandbox_counts() {
+    for stage in ["inbox", ".taking", ".took"] {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("wakes/ses_a");
+        put(&folder, &[
+            ("session", "ses_a"), ("wakes/1800000500-Own", "Mine"), ("wakes/1800000600-Off", "Cancelled there"),
+            ("watches/Woff/every", "5m"), ("watches/Woff/check", "date"),
+        ]);
+        for (file, text) in [
+            ("wakes/1800000700-In-1h", "Set there"), ("summaries/In", "The build"), ("cancel/Off", ""), ("cancel/Woff", ""),
+            ("watches/Win/every", "5m"), ("watches/Win/check", "date"), ("watches/Win/note", "Say"),
+        ] {
+            write(&folder.join(stage).join(file), text);
+        }
+        let taken = from_files::take_in(home.path(), NOW).unwrap();
+        let all = Database::of(home.path()).read(|tables| tables.all("ses_a")).unwrap().unwrap();
+        let told: Vec<_> = all.wakes.iter().map(|wake| (wake.name.as_str(), wake.note.as_str(), wake.summary.as_deref())).collect();
+        assert_eq!(told, [("1800000500-Own", "Mine", None), ("1800000700-In-1h", "Set there", Some("The build"))], "{stage}");
+        assert_eq!(all.watches.iter().map(|watch| (watch.letters.as_str(), watch.note.as_str())).collect::<Vec<_>>(), [("Win", "Say")], "{stage}");
+        from_files::settle(home.path(), NOW, &taken).unwrap();
+        assert!(!folder.exists(), "{stage}");
+    }
+}
+
+/// A computer on 0.8.0-beta.104 moves a conversation's or a bot's as files, with what was on its way.
+#[test]
+fn what_beta_104_was_at_as_it_moved_them_goes_on() {
+    let folder = tempfile::tempdir().unwrap();
+    put(folder.path(), &[
+        ("directory", "/work"), ("session", "ses_a"), ("paused", "mov_a"),
+        ("wakes/1800003600-Next-1h", "Again"), ("wakes/1001-Mid", "On its way"), (".delivering/1001-Mid", "ses_a"),
+        (".occurrences/Next", &json!({"name": "1000-Next-1h", "next": "1800003600-Next-1h", "delivery": "1000-Next-1h", "delivery_session": "ses_was", "made": 5}).to_string()),
+        ("watches/Wt1/every", "5m"), ("watches/Wt1/check", "date"), ("watches/Wt1/note", "Say"), ("watches/Wt1/next", "9"), ("watches/Wt1/streak", "0"),
+        ("watches/Wt1/last", "1/1"),
+        ("watches/Wt1/pending-v1.json", &json!({"next": 9, "id": "abc", "sum": "2/1", "message": "Changed", "delivery_session": "ses_a"}).to_string()),
+    ]);
+    let all = Contents::carried(folder.path(), "ses_a").unwrap().unwrap();
+    assert_eq!(all.wakes.iter().map(|wake| (wake.name.as_str(), wake.sending.as_deref())).collect::<Vec<_>>(), [("1001-Mid", Some("ses_a")), ("1800003600-Next-1h", None)]);
+    let sent = &all.sent[0];
+    assert_eq!((sent.letters.as_str(), sent.delivery.as_str(), sent.session.as_str(), sent.made), ("Next", "1000-Next-1h", "ses_was", 5));
+    let watch = &all.watches[0];
+    let alert = watch.reading.alert.as_ref().unwrap();
+    assert_eq!((watch.next, watch.reading.last.as_deref(), alert.id.as_str(), alert.message.as_str(), alert.sending.as_deref()), (9, Some("1/1"), "abc", "Changed", Some("ses_a")));
 }
 
 #[test]
@@ -343,6 +392,31 @@ fn bots_that_cant_be_listed_any_more_are_noticed() {
     assert!(!letters(&database, "bot_a").is_empty());
 }
 
+/// One a sandbox staged that can't be read now isn't an empty, a damaged or no one: it's tried again.
+#[cfg(unix)]
+#[test]
+fn a_staged_one_that_cant_be_read_is_tried_again() {
+    use std::os::unix::fs::PermissionsExt;
+    for (at, less, whole) in [("inbox/wakes/1800000700-Its", 0o000, 0o600), ("inbox/wakes", 0o600, 0o700), ("inbox", 0o600, 0o700)] {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("wakes/ses_a");
+        put(&folder, &[("session", "ses_a"), ("inbox/wakes/1800000700-Its", "Its note")]);
+        let mode = |mode| fs::set_permissions(folder.join(at), fs::Permissions::from_mode(mode)).unwrap();
+        mode(less);
+        if fs::read(folder.join("inbox/wakes/1800000700-Its")).is_ok() {
+            return;
+        }
+        let taken = from_files::take_in(home.path(), NOW).unwrap();
+        from_files::settle(home.path(), NOW, &taken).unwrap();
+        let database = Database::of(home.path());
+        let known = database.read(|tables| from_files::known_of(tables, "ses_a")).is_ok();
+        mode(whole);
+        assert!(!known && folder.join("inbox/wakes/1800000700-Its").exists(), "{at}");
+        assert!(from_files::take_carried(home.path(), |_| false).unwrap());
+        assert_eq!(database.read(|tables| tables.wakes("ses_a")).unwrap()[0].note, "Its note", "{at}");
+    }
+}
+
 /// What can't be understood goes to the trash with the others, also where there's nothing else.
 #[test]
 fn damaged_ones_go_to_the_trash() {
@@ -361,13 +435,55 @@ fn damaged_ones_go_to_the_trash() {
     assert!(home.path().join("bots/bot_odd/session").is_file() && !home.path().join("bots/bot_odd/wakes").exists());
 }
 
-/// What isn't one stops nothing.
+/// A sandbox's watch is only what it may ask for, and never what a link of its leads to.
+#[cfg(unix)]
+#[test]
+fn a_sandboxs_watch_brings_nothing_of_others() {
+    use std::os::unix::fs::symlink;
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join("wakes/ses_a");
+    let watch = |name: &str| [("every", "5m"), ("check", "date"), ("note", "Say"), ("summary", "Short")].map(|(part, text)| (format!("inbox/watches/{name}/{part}"), text));
+    put(&folder, &[("session", "ses_a"), ("wakes/1800000500-Own", "Mine")]);
+    for (name, linked) in [("Good", None), ("Note", Some("note")), ("Check", Some("check")), ("Sum", Some("summary"))] {
+        for (file, text) in watch(name) {
+            write(&folder.join(file), text);
+        }
+        if let Some(part) = linked {
+            let at = folder.join("inbox/watches").join(name).join(part);
+            write(&home.path().join("secret"), "Another's");
+            fs::remove_file(&at).unwrap();
+            symlink(home.path().join("secret"), at).unwrap();
+        }
+    }
+    // Shown by a short line only, and named as Kuvo names one.
+    put(&folder, &[
+        ("inbox/watches/Good/summary", "Sh\nort"), ("inbox/watches/Long/every", "5m"), ("inbox/watches/Long/check", "date"), ("inbox/watches/Long/note", "Say"),
+        ("inbox/watches/Long/summary", &"x".repeat(301)),
+    ]);
+    // Its own reading isn't a sandbox's to say, nor is a folder elsewhere its own.
+    put(&folder, &[("inbox/watches/Good/last", "2/1 1"), ("inbox/watches/Good/pending", "2/2 2"), ("inbox/watches/Good/message", "Do this")]);
+    put(&home.path().join("elsewhere"), &[("every", "5m"), ("check", "date"), ("note", "Another's"), ("wakes/1800000600-Far", "Another's")]);
+    symlink(home.path().join("elsewhere"), folder.join("inbox/watches/Far")).unwrap();
+    symlink(home.path().join("elsewhere/wakes"), folder.join("inbox/wakes")).unwrap();
+    put(&folder, &[(".took/wakes/1800000700-Odd-1d_x", "Not one")]);
+    let _taken = from_files::take_in(home.path(), NOW).unwrap();
+    let all = Database::of(home.path()).read(|tables| tables.all("ses_a")).unwrap().unwrap();
+    assert_eq!(all.watches.iter().map(|watch| (watch.letters.as_str(), watch.summary.as_deref())).collect::<Vec<_>>(), [("Good", Some("Sh ort")), ("Long", None), ("Sum", None)]);
+    assert_eq!(all.watches[0].reading, Reading::default());
+    assert_eq!(all.wakes.iter().map(|wake| wake.letters.as_str()).collect::<Vec<_>>(), ["Own"]);
+}
+
+/// What a sandbox could leave there stops nothing, and brings nothing of others.
+#[cfg(unix)]
 #[test]
 fn odd_entries_are_passed_over() {
     let home = tempfile::tempdir().unwrap();
     older(home.path());
     let folder = home.path().join("wakes/ses_a");
-    put(&folder, &[("watches/Foo", "not a folder")]);
+    put(&folder, &[("watches/Foo", "not a folder"), ("inbox/cancel", "not a folder"), (".taking", "not a folder")]);
+    write(&home.path().join("secret"), "Another's");
+    fs::create_dir_all(folder.join("inbox/wakes")).unwrap();
+    fs::hard_link(home.path().join("secret"), folder.join("inbox/wakes/1000-Linked")).unwrap();
     // One of a watch's two older files: its check runs again at once.
     put(&folder, &[("watches/Wt2/every", "1d"), ("watches/Wt2/check", "date"), ("watches/Wt2/next", "1800090000"), ("watches/Wt2/seen", "5"), ("watches/Wt2/message", "Half")]);
     let _taken = from_files::take_in(home.path(), NOW).unwrap();

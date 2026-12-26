@@ -10,6 +10,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
+mod from_betas;
 pub mod from_files;
 
 pub const FILE: &str = "wakes/wakes.db";
