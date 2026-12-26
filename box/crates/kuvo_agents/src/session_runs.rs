@@ -423,7 +423,7 @@ struct Conversation {
     behind_asked: Option<Option<bool>>,
     /// Messages its agent was asked about and nobody could settle: they wait for the person.
     left_to_person: BTreeSet<String>,
-    /// How often their agent was asked and had no sign of them (`line::LATE_CHECKS`).
+    /// How often they were looked at in vain (`line::LATE_CHECKS`).
     asked_in_vain: u8,
     /// A next-step delivery may be waiting; idle step notifications do not read disk.
     step_waiting: bool,
@@ -2239,6 +2239,18 @@ impl Service {
             || self.store.line(session).await?.is_some_and(|line| !line.is_empty()))
     }
 
+    /// Why nothing may rewrite `session` or its place now, where a message in it waits for the
+    /// person: it could go again, or get lost. (Not `edited`, which leaves with its edit, nor what
+    /// `turn`, the one under way, was handed.)
+    async fn unconfirmed_in(&self, session: &str, edited: Option<&str>, turn: Option<&str>) -> Option<io::Error> {
+        let line = self.store.line(session).await.ok().flatten()?;
+        line.iter().any(|input| input.waits_for_person() && edited != Some(input.id.as_str())
+            && turn != Some(input.handoff_turn())).then(|| io::Error::new(
+            ErrorKind::WouldBlock,
+            "A message here isn’t confirmed. Send it again or remove it first.",
+        ))
+    }
+
     /// `command`, now: one at a time, none inside another (`State::passed_on`).
     async fn run_command(&self, state: &mut State, command: Command) {
         debug_assert!(!state.running, "A command started inside another: pass it on (State::passed_on).");
@@ -2440,6 +2452,11 @@ impl Service {
                         "Wait until the conversation has finished working.")));
                     return;
                 }
+                if let Some(error) = self.unconfirmed_in(&session, None, None).await {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+                let conversation = state.conversation(&session);
                 conversation.doing = Doing::Files;
                 state.disarm_idle(&session);
                 let store = self.store.clone();
@@ -2637,6 +2654,12 @@ impl Service {
                     }
                 };
                 let conversation = state.conversation(&session);
+                if !conversation.checking
+                    && let Some(error) = self.unconfirmed_in(&session, Some(&message), conversation.doing.turn()).await
+                {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
                 // (What the turn under way has, it records as it's stopped.)
                 let stops = conversation.doing.live().is_some();
                 if conversation.checking
