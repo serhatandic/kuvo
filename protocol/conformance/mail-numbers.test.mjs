@@ -1,6 +1,6 @@
 // Mail between computers counts once, by a number each carries (kuvo_peers/src/relay/door.rs). An earlier
 // version numbers nothing: beside one, and with a computer that goes back to it and forward again, what
-// each says still reaches the other. `KUVO_CONFORMANCE_BETA104_BOX_BIN`: a kuvo-box from before numbers.
+// each says still reaches the other. Both releases are required, even when only this area runs.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
@@ -10,20 +10,30 @@ import { bench } from "./bench.mjs";
 import { realRelay } from "./real-relay.mjs";
 
 const app = { "x-kuvo-from": "app" };
-const previous = process.env.KUVO_CONFORMANCE_BETA104_BOX_BIN;
-const skip = !previous && "KUVO_CONFORMANCE_BETA104_BOX_BIN isn't set"
-  || !fs.existsSync(fileURLToPath(new URL("../../relay/node_modules", import.meta.url))) && "npm ci in relay/ first";
+const releases = [
+  [103, "KUVO_CONFORMANCE_BETA103_BOX_BIN"],
+  [104, "KUVO_CONFORMANCE_BETA104_BOX_BIN"],
+];
 
-test("two computers hear each other through an update of one, its way back and the next update", { timeout: 600000, skip }, async t => {
-  const { computer, relay } = await bench(t, { agents: true, relay: data => realRelay({ data }) });
+for (const [beta, variable] of releases) test(`two computers hear each other through an update from beta.${beta}, rollback and another update`, { timeout: 600000 }, async t => {
+  const previous = process.env[variable];
+  assert.ok(previous, `Set ${variable} to the kuvo-box from 0.8.0-beta.${beta}.`);
+  assert.ok(fs.existsSync(fileURLToPath(new URL("../../relay/node_modules", import.meta.url))), "Run npm ci in relay/ first.");
   const older = boxBinary(previous), newer = boxBinary();
+  assert.notEqual(older.file, newer.file, `${variable} must name the earlier release.`);
+  for (const [other, key] of releases) {
+    if (other !== beta && process.env[key]) assert.notEqual(older.file, boxBinary(process.env[key]).file, "Supply distinct beta.103 and beta.104 programs.");
+  }
+  const { computer, relay } = await bench(t, { agents: true, relay: data => realRelay({ data }) });
   const studio = await computer("Studio"), lab = await computer("Lab", older);
   const main = await studio.start().ready(), ask = studio.connect(main);
   const setup = (await ask("GET", "kuvo/setup")).json, studioKey = setup.you.key;
   const code = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
   assert.equal(code.status, 201, code.text);
   await until(() => relay.lease(setup.setup), "the main never claimed its lease", 30000);
-  const joined = await lab.join(code.json.code);
+  // The test relay's full invitation is understood only by debug installers.
+  // The earlier program runs Lab from its first start.
+  const joined = await lab.join(code.json.code, { joinWith: newer });
   assert.equal(joined.code, 0, joined.log);
 
   let round = 0;

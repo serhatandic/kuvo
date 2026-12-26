@@ -15,7 +15,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.
 - On Linux, Kuvo’s browser can use the protection that comes with Google Chrome or Chromium. If it runs without that protection, the computer’s page in Settings explains what helps.
 
-- A message between your computers counts once. Before, someone in control of Kuvo’s relay server could have delivered an old one again, like the one that gave an agent a Vault permission you’ve since taken back. They could never read or change one.
+- Kuvo remembers messages from updated computers even when the first one was just a status report. This helps keep an old message from restoring a Vault permission you took back. If you return to beta 104 or earlier, messages without dates can still count again.
 - Your sign-in code keeps working for its ten minutes even if another code is sent. After the usual limit, a new network can still request a code up to the daily inbox limit.
 - Kuvo counts changing IPv6 addresses on the same network together when limiting requests.
 

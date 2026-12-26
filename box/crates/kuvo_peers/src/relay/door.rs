@@ -1,18 +1,15 @@
-//! Mail counts once. The relay carries it and can't read or make any, but could deliver what it
-//! carried again, days later. So every mail says its number inside the seal, always higher than the
-//! one before, and the door lets nothing in that isn't higher than the last from that computer.
+//! The relay can't read or make mail but could deliver it again, days later. Each ordinary
+//! envelope carries a number inside the seal. Only a number higher than the last remembered
+//! from that computer reaches the reader.
 //! That order holds from seal to door: one task seals all ordinary mail and writes it to one
 //! connection, and the relay takes nothing more from a connection that was replaced.
 //!
 //! A number is the time it was sent at, in microseconds, or one more than the last. The sender
 //! keeps its own **ahead** of what it used, so after a crash, or with its clock set back, it still
-//! goes on above it. The receiver keeps what it heard **behind**: soon after mail that changes
-//! something, and as Kuvo stops. So no honest mail is refused, unless a computer lost what it kept
-//! while its number was ahead of its clock (up to a day for each crash, or after the clock was set
-//! back; it's told the number to go on from), its clock is a day behind when it's first heard, or it
-//! went back to a version without numbers and hasn't said how it is yet. After a crash only mail
-//! that changed something in the last seconds, or that said how things were, could count once more.
-//! With a full disk both go on in memory.
+//! goes on above it. The receiver schedules a save within ten seconds of the first number,
+//! a switch into or out of numbering, or mail that changes something. A clean stop saves the rest.
+//! A crash can lose recent numbers and older status. With a full disk both go on in memory.
+//! After a rollback to a version without numbers, undated mail can count again.
 use super::Envelope;
 use kuvo_store::messages::{Messages, numbers::{self, Heard}};
 use kuvo_wire::keys::{decode_exact, encode};
@@ -39,8 +36,8 @@ const READ_WITHIN: Duration = Duration::from_secs(10);
 /// How soon a read or a write that failed is tried again.
 const AGAIN: Duration = Duration::from_secs(60);
 /// Whether it only says how things are now, and is said again or asked for again, like the minute's
-/// mail and the main computer's sign of life. That it came is kept along with the next mail that
-/// isn't, so computers at rest write nothing.
+/// mail and the main computer's sign of life. Once numbering is established these reports
+/// don't schedule writes of their own.
 fn is_status(envelope: &Envelope) -> bool {
     let only = |value: &Value, field: &str| value.as_object().is_some_and(|value| value.keys().all(|each| each == field));
     envelope.0.iter().all(|(field, value)| match field.as_str() {
@@ -94,6 +91,15 @@ pub(super) struct Door {
 
 fn now() -> u64 {
     kuvo_store::now_ms_u64().saturating_mul(1000)
+}
+
+/// Leave a day for the reservation on disk and room to send at one number per microsecond
+/// until the clock reaches the proposed time. Measure from the clock, never from a previous
+/// correction, so successive corrections can't spend that room.
+fn correction(value: &Value, last: u64, now: u64) -> Option<u64> {
+    let heard = value.as_u64()?;
+    let room = (MOST - DAY).saturating_sub(heard);
+    (heard > last && room >= heard.saturating_sub(now).max(1)).then_some(heard)
 }
 
 /// A piece of an update: signed by itself, and beta 103 takes it only with exactly these fields, so
@@ -189,7 +195,7 @@ impl Door {
         // only ever raises a number, and said again it changes nothing.)
         if let Some(heard) = envelope.0.get(HEARD) {
             let mut state = self.state();
-            if let Some(heard) = heard.as_u64().filter(|heard| *heard > state.last && *heard < MOST) {
+            if let Some(heard) = correction(heard, state.last, now) {
                 state.last = heard;
                 self.keep_within(&mut state, Duration::ZERO);
             }
@@ -202,14 +208,18 @@ impl Door {
         let Some(n) = number else {
             // COMPAT(2027-06-26): beta 104 and earlier number nothing. Goes when no supported release does.
             let Some(known) = known else { return Entry::Open };
-            // A computer that numbered its mail went back to such a version, once it says how it is
-            // later than all it numbered: no old mail does. From then on it's as before.
-            if !known.unnumbered && ["agents", "activity"].iter().any(|field| envelope.0.contains_key(*field)) && at.is_some_and(|at| at > known.at) {
-                state.heard.insert(key, Heard { unnumbered: true, ..known });
-                self.keep_within(&mut state, SOON);
-                return Entry::Open;
+            if is_release_part(envelope) { return Entry::Open; }
+            // Even after a rollback, keep the date of the last numbered mail as a floor.
+            // Earlier versions send some mail (including vaultCopies) without a date.
+            if known.unnumbered && !envelope.0.contains_key("at") { return Entry::Open; }
+            if at.is_none_or(|at| at <= known.at) { return Entry::Shut; }
+            if known.unnumbered { return Entry::Open; }
+            if !["agents", "activity"].iter().any(|field| envelope.0.contains_key(*field)) {
+                return Entry::Shut;
             }
-            return if known.unnumbered || is_release_part(envelope) { Entry::Open } else { Entry::Shut };
+            state.heard.insert(key, Heard { unnumbered: true, ..known });
+            self.keep_within(&mut state, SOON);
+            return Entry::Open;
         };
         // (Never heard of: nothing from more than a day ago. A clock that wrong reaches no website.)
         if n <= known.map_or(now.saturating_sub(DAY), |known| known.n) {
@@ -227,7 +237,7 @@ impl Door {
         let here = i64::try_from(now / 1000).unwrap_or(i64::MAX);
         let at = at.unwrap_or_else(|| here.min((n / 1000) as i64)).min(here + (DAY / 1000) as i64);
         state.heard.insert(key, Heard { n, at: known.map_or(at, |known| known.at.max(at)), unnumbered: false });
-        if !is_status(envelope) || known.is_some_and(|known| known.unnumbered) { self.keep_within(&mut state, SOON); }
+        if known.is_none_or(|known| known.unnumbered) || !is_status(envelope) { self.keep_within(&mut state, SOON); }
         Entry::Open
     }
 
@@ -335,6 +345,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_correction_leaves_room_to_send_and_restart() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = Messages::of(home.path());
+        let door = Door::new(Some(kept.clone()));
+        door.load().await.unwrap();
+        let correct = |n| {
+            assert_eq!(door.enter_at(HER, &mut mail(json!({"heardUpTo": n})), NOW), Entry::Shut);
+        };
+        let limit = NOW + (MOST - NOW - DAY) / 2;
+        for n in [limit + 1, MOST - DAY, MOST - 1, MOST, u64::MAX] {
+            correct(n);
+            assert!(door.state().due.is_none(), "nothing to save for {n}");
+        }
+        assert_eq!(door.next(NOW), NOW);
+        correct(limit);
+        correct(limit + 1);
+        assert_eq!(door.next(NOW), limit + 1);
+        door.keep().await;
+        let restarted = Door::new(Some(kept));
+        restarted.load().await.unwrap();
+        assert_eq!(restarted.next(NOW), limit + 2 + DAY);
+        assert_eq!(restarted.next(NOW), limit + 3 + DAY);
+    }
+
+    #[tokio::test]
     async fn both_with_their_own_number_lost_find_back_to_each_other() {
         let (one, other) = (Door::new(None), Door::new(None));
         let (one_key, other_key) = ([1; 32], [2; 32]);
@@ -361,7 +396,7 @@ mod tests {
         assert_eq!(door.enter_at(HER, &mut dated(5), NOW), Entry::Shut);
         assert_eq!(door.enter_at(HER, &mut mail(json!({"vaultCopies": {}})), NOW), Entry::Shut);
         assert_eq!(door.enter_at(HER, &mut dated(NOW / 1000 + 5), NOW), Entry::Shut, "nor one only dated later");
-        // It went back to that version: it says how it is, and then all it sends comes in again.
+        // It went back to that version. Without a date its mail can't be told apart.
         let how = |at: u64| mail(json!({"at": at, "agents": {}}));
         assert_eq!(door.enter_at(HER, &mut how(5), NOW), Entry::Shut);
         assert_eq!(door.enter_at(HER, &mut how(NOW / 1000 + 5), NOW), Entry::Open);
@@ -373,6 +408,20 @@ mod tests {
         let piece = mail(json!({"at": 5, "release": {"i": 0, "d": "AA"}}));
         assert_eq!(door.numbered(&piece), piece, "beta 103 takes a piece of an update only as it is");
         assert_eq!(door.enter_at(HER, &mut piece.clone(), NOW), Entry::Open);
+    }
+
+    #[tokio::test]
+    async fn going_back_a_version_doesnt_let_earlier_dated_mail_in() {
+        let door = Door::new(None);
+        let at = NOW / 1000;
+        assert_eq!(door.enter_at(HER, &mut numbered(NOW), NOW), Entry::Open);
+        assert_eq!(door.enter_at(HER, &mut mail(json!({"activity": {}, "at": at + 5})), NOW), Entry::Open);
+        let dated = |at| mail(json!({"at": at, "docs": {}}));
+        assert_eq!(door.enter_at(HER, &mut dated(at - 1), NOW), Entry::Shut);
+        assert_eq!(door.enter_at(HER, &mut dated(at), NOW), Entry::Shut);
+        assert_eq!(door.enter_at(HER, &mut dated(at + 1), NOW), Entry::Open);
+        assert_eq!(door.enter_at(HER, &mut mail(json!({"vaultCopies": {}})), NOW), Entry::Open);
+        assert_eq!(door.enter_at(HER, &mut mail(json!({"at": at, "release": {"part": 0}})), NOW), Entry::Open);
     }
 
     #[tokio::test]
@@ -391,12 +440,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_first_number_survives_a_crash_even_if_only_status_arrived() {
+        let home = tempfile::tempdir().unwrap();
+        let kept = Messages::of(home.path());
+        let door = Door::new(Some(kept.clone()));
+        door.load().await.unwrap();
+        let minute = |n| mail(json!({"at": NOW / 1000, "activity": {"same": 1}, "n": n}));
+        assert_eq!(door.enter_at(HER, &mut minute(NOW), NOW), Entry::Open);
+        assert!(door.state().due.is_some());
+        door.keep().await;
+        drop(door);
+
+        let door = Door::new(Some(kept));
+        door.load().await.unwrap();
+        assert_eq!(door.enter_at(HER, &mut mail(json!({"vaultCopies": {}})), NOW), Entry::Shut);
+        assert_eq!(door.enter_at(HER, &mut minute(NOW + 1), NOW), Entry::Open);
+        assert!(door.state().due.is_none(), "no recurring writes at rest");
+        assert_eq!(door.enter_at(HER, &mut mail(json!({"agents": {}, "at": NOW / 1000 + 1})), NOW), Entry::Open);
+        door.keep().await;
+        assert_eq!(door.enter_at(HER, &mut minute(NOW + 2), NOW), Entry::Open);
+        assert!(door.state().due.is_some(), "numbering resumed");
+    }
+
+    #[tokio::test]
     async fn what_was_heard_and_said_outlives_a_restart_and_a_crash() {
         let home = tempfile::tempdir().unwrap();
         let start = || async { let door = Door::new(Some(Messages::of(home.path()))); door.load().await.unwrap(); door };
         let door = start().await;
         let minute = |queue, n| mail(json!({"at": 1, "activity": {"same": 1}, "archiveAt": 1, "docs": {"same": "x"}, "workQueue": queue, "n": n}));
         assert_eq!(door.enter_at(HER, &mut minute(json!({"copyAt": {}}), NOW), NOW), Entry::Open);
+        assert!(door.state().due.is_some(), "the first number is kept");
+        door.keep().await;
         assert_eq!(door.enter_at(HER, &mut minute(json!({"check": "x"}), NOW + 1), NOW), Entry::Open);
         assert!(!is_status(&minute(json!({"check": "x", "hold": true}), NOW + 2)));
         assert!(!is_status(&minute(json!({"check": "x", "acted": {}}), NOW + 2)));
