@@ -2,7 +2,6 @@
 //! A file contains only what that call would have returned, never arguments or MCP metadata.
 use super::ToolRelay;
 use serde_json::{Value, json};
-use std::path::Path;
 
 // Leave room for the path and framing. Byte counts are conservative for most prose. Give
 // punctuation, digits and multibyte text extra weight for schemas, IDs and dense scripts.
@@ -93,7 +92,7 @@ fn preview(tool: &str, text: &str) -> String {
 
 impl ToolRelay {
     pub(super) async fn shorten(&self, session: Option<&str>, engine: bool, tool: &str, result: &mut Value) {
-        let Some(folder) = self.0.record.as_deref().and_then(Path::parent) else {
+        let Some(folder) = self.0.record.parent() else {
             return;
         };
         let content = result["content"]

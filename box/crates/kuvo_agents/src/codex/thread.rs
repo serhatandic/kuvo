@@ -997,40 +997,25 @@ impl Actor {
         let mut tools_key = None;
         let mut servers_key = String::new();
         if let Some(relay) = &self.relay {
-            let wiring = Wiring { http_only: false, servers: true, brief: false };
+            let wiring = Wiring { servers: true, brief: false };
             let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
             tools_key = wired.tools_key().map(str::to_owned);
             servers_key = wired.servers_key;
             // Kuvo's own tools, as the engine's models have them (for this thread alone).
-            if let Some(tools) = wired.tools {
-                let entry = match tools {
-                    AgentTools::Http { url, headers, timeout, .. } => {
-                        json!({ "url": url, "http_headers": headers.into_iter().map(|(name, value)| (name, json!(value))).collect::<Map<_, _>>(), "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 })
-                    }
-                    AgentTools::Stdio { command, args, env, timeout, .. } => {
-                        let env: Map<String, Value> =
-                            env_text(env).into_iter().map(|(name, value)| (name, json!(value))).collect();
-                        json!({ "command": command, "args": args_text(&args), "env": env, "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 })
-                    }
-                };
+            if let Some(AgentTools { command, args, env, timeout, .. }) = wired.tools {
+                let env: Map<String, Value> =
+                    env_text(env).into_iter().map(|(name, value)| (name, json!(value))).collect();
                 config.insert(
                     format!("mcp_servers.{}", super::projection::TOOLS_SERVER),
-                    entry,
+                    json!({ "command": command, "args": args_text(&args), "env": env, "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 }),
                 );
             }
             // The computer's MCP servers, through the relay, which keeps their keys.
-            for server in wired.servers {
-                let entry = match server.program {
-                    Some(program) => json!({
-                        "command": program.command, "args": program.args, "env": program.env,
-                        "tool_timeout_sec": program.timeout.as_secs_f64().ceil() as u64, "startup_timeout_sec": 120,
-                    }),
-                    None => json!({
-                        "url": server.url, "http_headers": {"Authorization": server.authorization},
-                        "tool_timeout_sec": server.timeout.as_secs_f64().ceil() as u64, "startup_timeout_sec": 120,
-                    }),
-                };
-                config.insert(format!("mcp_servers.{}", server.name), entry);
+            for crate::tool_relay::RelayedServer { name, program } in wired.servers {
+                config.insert(format!("mcp_servers.{name}"), json!({
+                    "command": program.command, "args": program.args, "env": program.env,
+                    "tool_timeout_sec": program.timeout.as_secs_f64().ceil() as u64, "startup_timeout_sec": 120,
+                }));
             }
         }
         // (With no tools of Kuvo's there's no one its hook could ask.)

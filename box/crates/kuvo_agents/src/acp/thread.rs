@@ -661,45 +661,22 @@ impl Actor {
 
     /// The servers the session is given: Kuvo's tools, and the computer's MCP servers through the
     /// relay; and what tells them apart.
-    async fn servers(&self, process: &Process) -> io::Result<(Vec<Value>, String)> {
+    async fn servers(&self) -> io::Result<(Vec<Value>, String)> {
         let Some(relay) = &self.relay else {
             return Ok((Vec::new(), String::new()));
         };
-        let http = process.capabilities().http_servers;
-        let headers = |list: Vec<(String, String)>| -> Vec<Value> {
-            list.into_iter()
-                .map(|(name, value)| json!({"name": name, "value": value}))
-                .collect()
-        };
         // (Their starts brief: an ACP agent gives up its whole session when one doesn't start.)
-        let wiring = Wiring { http_only: false, servers: true, brief: true };
+        let wiring = Wiring { servers: true, brief: true };
         let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
         let key = wired.key();
         let mut servers = Vec::new();
-        match wired.tools {
-            Some(AgentTools::Stdio { command, args, env, .. }) => {
-                let env: Vec<Value> = env_text(env)
-                    .into_iter()
-                    .map(|(name, value)| json!({"name": name, "value": value}))
-                    .collect();
-                servers.push(json!({"name": crate::tool_relay::TOOL_SERVER_NAME, "command": command, "args": args_text(&args), "env": env}));
-            }
-            Some(AgentTools::Http { url, headers: list, .. }) if http => {
-                servers.push(json!({"type": "http", "name": crate::tool_relay::TOOL_SERVER_NAME, "url": url, "headers": headers(list)}));
-            }
-            Some(AgentTools::Http { .. }) | None => {}
+        let named = |env: Vec<(String, String)>| env.into_iter()
+            .map(|(name, value)| json!({"name": name, "value": value})).collect::<Vec<_>>();
+        if let Some(AgentTools { command, args, env, .. }) = wired.tools {
+            servers.push(json!({"name": crate::tool_relay::TOOL_SERVER_NAME, "command": command, "args": args_text(&args), "env": named(env_text(env))}));
         }
-        for server in wired.servers {
-            match server.program {
-                Some(program) => {
-                    let env = program.env.into_iter().map(|(name, value)| json!({"name": name, "value": value})).collect::<Vec<_>>();
-                    servers.push(json!({"name": server.name, "command": program.command, "args": program.args, "env": env}));
-                }
-                None if http => {
-                    servers.push(json!({"type": "http", "name": server.name, "url": server.url, "headers": [{"name": "Authorization", "value": server.authorization}]}));
-                }
-                None => {}
-            }
+        for crate::tool_relay::RelayedServer { name, program } in wired.servers {
+            servers.push(json!({"name": name, "command": program.command, "args": program.args, "env": named(program.env.into_iter().collect())}));
         }
         Ok((servers, key))
     }
@@ -751,7 +728,7 @@ impl Actor {
                     .await?
             }
         };
-        let (servers, servers_key) = self.servers(&process).await?;
+        let (servers, servers_key) = self.servers().await?;
         if self.opened_with.as_ref() == Some(&(process.id, servers_key.clone())) {
             return Ok(false);
         }

@@ -66,6 +66,7 @@ export function writeStandInCursorSdk(home, controlDir, binary = boxBinary()) {
   );
   const rootLit = JSON.stringify(controlDir);
   const code = `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { dirname, isAbsolute, join } from "node:path";
 
 const root = ${rootLit};
@@ -185,12 +186,53 @@ function planRefuses(model) {
     message: "Model unavailable on Plus Plus includes Composer 2.5, Grok 4.7, Grok 4.6, and Grok 4.5 with fixed settings. Switch to an included model to continue.",
   } };
 }
+// As the SDK does: each server is a program it starts with a run's first message (its own few
+// variables, and what it's given), asked for its tools and told to stop with the agent. One that
+// says nothing is left out. (cursor-fenced: they run where they may not connect to the box.)
+const startServers = (servers) => Object.entries(servers ?? {}).filter(([, server]) => server.command).map(([name, server]) => {
+  const kept = Object.fromEntries(["HOME", "PATH", "USER", "SystemRoot", "TEMP"].flatMap(each => process.env[each] ? [[each, process.env[each]]] : []));
+  const fenced = existsSync(join(root, "cursor-fenced"));
+  const env = { ...kept, ...server.env, ...(fenced && { KUVO_TOOL_SOCKET: join(root, "cursor-fenced", "tools.sock") }) };
+  const child = spawn(server.command, server.args ?? [], { env, stdio: ["pipe", "pipe", "ignore"] });
+  const say = message => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+  const listed = new Promise((resolve) => {
+    let out = "";
+    child.once("error", () => resolve(null));
+    child.once("exit", () => resolve(null));
+    child.stdin.on("error", () => {});
+    child.stdout.setEncoding("utf8").on("data", (part) => {
+      out += part;
+      const lines = out.split("\\n");
+      out = lines.pop();
+      for (const line of lines) {
+        const answer = JSON.parse(line);
+        if (answer.id === 1) {
+          if (answer.error) { resolve(null); continue; }
+          say({ method: "notifications/initialized" });
+          say({ id: 2, method: "tools/list" });
+        }
+        if (answer.id === 2) resolve(answer.result?.tools?.map(tool => tool.name) ?? null);
+      }
+    });
+    say({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "cursor", version: "1" } } });
+  });
+  return { name, child, listed };
+});
+const running = new Map();
 let nextAgent = 1;
 const makeAgent = (agentId, options) => ({
   agentId,
-  close() { log({ op: "close", agentId }); },
+  close() {
+    log({ op: "close", agentId });
+    for (const { child } of running.get(agentId) ?? []) child.kill();
+    running.delete(agentId);
+  },
   async send(message, sendOptions) {
     validateModel(sendOptions.model);
+    if (!running.has(agentId)) {
+      running.set(agentId, startServers(options?.mcpServers));
+      for (const { name, listed } of running.get(agentId)) log({ op: "server", agentId, name, tools: await listed });
+    }
     const text = typeof message === "string" ? message : message?.text ?? "";
     const refused = planRefuses(sendOptions.model);
     log({

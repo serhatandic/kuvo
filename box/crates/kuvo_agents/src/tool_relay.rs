@@ -1,19 +1,18 @@
-//! The tools relay: Kuvo's tools for an agent that runs in the box's
-//! sandbox, on 127.0.0.1 over MCP's HTTP, each conversation by a key of its
-//! own. On a computer the tools are a program run here, outside the sandbox,
-//! one per conversation; on the Mac they're the app's server. Each call is
-//! its conversation's, whatever it says: a command in the sandbox could name
-//! another's.
+//! The tools relay: Kuvo's tools and the computer's MCP servers for every agent, over MCP's HTTP on a
+//! socket only this account can reach (`door`), each conversation by a key of its own. An agent
+//! starts `kuvo-box mcp` for each, which forwards to it. Kuvo's tools are the box's own, or a program
+//! run here, outside the agent's sandbox, one per conversation. Each call is its conversation's,
+//! whatever it says: a command in the sandbox could name another's.
 //!
-//! The address and keys are kept in the box's own folder, so an agent that
-//! outlives its resident (held through an update) reaches its tools at the
-//! same address with the same key. The next resident keeps the keys of
+//! The keys are kept in the box's own folder, so an agent that outlives its resident (held through an
+//! update) reaches its tools with the same key. The next resident keeps the keys of
 //! conversations that still have live holders, and prunes only with a complete inventory.
 
 mod door;
 mod integration_recovery;
 mod integrations;
 mod places;
+mod port;
 mod results;
 mod servers;
 mod settings_servers;
@@ -61,7 +60,6 @@ use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpListener,
     sync::{OnceCell, mpsc, oneshot, watch},
-    task::JoinHandle,
     time::Instant,
 };
 use tokio_util::sync::CancellationToken;
@@ -122,11 +120,9 @@ const ENGINE_SESSION: &str = "@engine";
 /// say. The key stays while any holds it.
 pub type Holder = u64;
 
-/// Kuvo's tools as an agent in the sandbox reaches them.
+/// A conversation's key to Kuvo's tools, as the `Authorization` header.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelayedTools {
-    pub url: String,
-    /// The `Authorization` header: the conversation's key.
     pub authorization: String,
     pub timeout: Duration,
 }
@@ -142,24 +138,15 @@ pub struct EngineOffer {
     pub routes: String,
 }
 
-/// Kuvo's tools as an agent is given them.
+/// Kuvo's tools as an agent is given them: a program it starts. `key` names how they're set up: a
+/// change starts them again.
 #[derive(Clone, Debug, PartialEq)]
-pub enum AgentTools {
-    /// Over MCP's HTTP, with these headers.
-    Http {
-        key: String,
-        url: String,
-        headers: Vec<(String, String)>,
-        timeout: Duration,
-    },
-    /// A program the agent starts.
-    Stdio {
-        key: String,
-        command: PathBuf,
-        args: Vec<OsString>,
-        env: Environment,
-        timeout: Duration,
-    },
+pub struct AgentTools {
+    pub key: String,
+    pub command: PathBuf,
+    pub args: Vec<OsString>,
+    pub env: Environment,
+    pub timeout: Duration,
 }
 
 /// An agent's environment with the relay's loopback addresses kept off any
@@ -243,12 +230,12 @@ pub struct ToolRelay(Arc<Inner>);
 
 struct Inner {
     next_holder: AtomicU64,
-    record: Option<PathBuf>,
+    record: PathBuf,
     /// Where the programs agents start (`kuvo-box mcp`) reach it: beside its record.
-    door: Option<door::Door>,
+    door: door::Door,
     source: Arc<dyn ToolSource>,
     state: Mutex<State>,
-    listening: OnceCell<(u16, JoinHandle<()>)>,
+    listening: OnceCell<()>,
     stop: CancellationToken,
     idle_changed: Arc<tokio::sync::Notify>,
     tools_changed: watch::Sender<ToolChanges>,
@@ -294,6 +281,7 @@ struct State {
     keys: HashMap<String, String>,
     keys_unsaved: bool,
     sessions: HashMap<String, String>,
+    port: Option<port::OldPort>,
     holders: HashMap<String, HashSet<Holder>>,
     programs: HashMap<String, Arc<Program>>,
     servers: servers::Servers,
@@ -308,12 +296,38 @@ struct State {
     integrations: integrations::IntegrationSessions,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Default, Deserialize, PartialEq, Serialize)]
 struct Record {
-    #[serde(default)]
+    /// The old port and the keys given with it, while an agent of a release that told it (up to
+    /// beta 104) runs: as such a release reads and writes them, so going back to it leaves those
+    /// agents their tools.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     port: Option<u16>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     keys: BTreeMap<String, String>,
+    /// When it was told of the last time. None beside a port: such a release wrote this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    told_until: Option<u64>,
+    /// The keys given for the socket.
+    #[serde(default)]
+    socket: BTreeMap<String, String>,
+}
+
+impl State {
+    fn record(&self) -> Record {
+        Record {
+            port: self.port.as_ref().map(|port| port.number),
+            keys: self.port.iter().flat_map(|port| &port.keys).map(|(key, session)| (session.clone(), key.clone())).collect(),
+            told_until: self.port.as_ref().map(|port| port.until),
+            socket: self.keys.clone().into_iter().collect(),
+        }
+    }
+
+    /// Whose `key` is. By the old port (`port`) only a key told with it is anyone's.
+    fn session_of(&self, key: &str, port: bool) -> Option<String> {
+        let told = || self.port.as_ref().and_then(|port| port.keys.get(key));
+        if port { told() } else { self.sessions.get(key).or_else(told) }.cloned()
+    }
 }
 
 /// What a box on trial holds for the agents at work, without answering yet (`ToolRelay::reserve`).
@@ -339,16 +353,16 @@ const BODY_LIMIT: usize = 32 << 20;
 type Body = BoxBody<Bytes, io::Error>;
 
 impl ToolRelay {
-    /// A relay keeping its address and keys in `record` (none: kept only
-    /// while it runs). It listens once something first holds a key.
-    pub fn new(record: Option<PathBuf>, source: Arc<dyn ToolSource>) -> io::Result<Self> {
+    /// A relay keeping its keys in `record`, with its socket beside it. It listens once something
+    /// first holds a key.
+    pub fn new(record: PathBuf, source: Arc<dyn ToolSource>) -> io::Result<Self> {
         Self::with_host(record, source, Arc::new(servers::NoHost))
     }
 
     /// A relay for Kuvo's tools and the computer's servers, which
     /// `host` reads, renews and runs.
     pub fn with_host(
-        record: Option<PathBuf>,
+        record: PathBuf,
         source: Arc<dyn ToolSource>,
         host: Arc<dyn ServerHost>,
     ) -> io::Result<Self> {
@@ -375,7 +389,7 @@ impl ToolRelay {
             .map_err(io::Error::other)?;
         Ok(Self(Arc::new(Inner {
             next_holder: AtomicU64::new(1),
-            door: record.as_deref().and_then(door::Door::beside),
+            door: door::Door::beside(&record),
             record,
             source,
             state: Mutex::new(State::default()),
@@ -541,48 +555,29 @@ impl ToolRelay {
     }
 
     /// Kuvo's tools as `session`'s agent is given them, held by
-    /// `holder`: through the relay for one in the sandbox (`fenced`), and by
-    /// the forwarder where the box keeps agents through its updates; as
-    /// they are otherwise. None until the box knows where they are.
+    /// `holder`: by the forwarder, or, where they're a program of their own and the agent isn't in
+    /// the sandbox (`fenced`), as they are. None until the box knows where they are.
     pub async fn agent_tools(
         &self,
         session: &str,
         holder: Holder,
         fenced: bool,
     ) -> io::Result<Option<AgentTools>> {
-        let Some((key, timeout)) = self.available(session) else {
+        let Some((key, _)) = self.available(session) else {
             return Ok(None);
         };
         if !fenced && self.native().is_none() {
-            let Some(Tools {
-                command, args, env, ..
-            }) = self.0.source.tools(session)
-            else {
-                return Ok(None);
-            };
-            return Ok(Some(AgentTools::Stdio {
-                key,
-                command,
-                args,
-                env,
-                timeout,
-            }));
+            return Ok(self.0.source.tools(session)
+                .map(|Tools { key, command, args, env, timeout }| AgentTools { key, command, args, env, timeout }));
         }
-        let forwarder = self.state().forwarder.clone();
+        let Some(command) = self.state().forwarder.clone() else { return Ok(None) };
         let Some(relayed) = self.relayed_tools(session, holder).await? else {
             return Ok(None);
         };
-        let (Some(command), Some(env)) = (forwarder, self.forwarder_env(&relayed.authorization, relayed.timeout)?) else {
-            return Ok(Some(AgentTools::Http {
-                key,
-                url: relayed.url,
-                headers: vec![("Authorization".into(), relayed.authorization)],
-                timeout: relayed.timeout,
-            }));
-        };
+        let env = self.forwarder_env(&relayed.authorization, relayed.timeout)?;
         // (Told apart, so an agent whose tools couldn't be reached is given them again once they can.)
         let reached = if env.iter().any(|(name, _)| *name == crate::tool_forwarder::PROBLEM) { "unreached" } else { "forward" };
-        Ok(Some(AgentTools::Stdio {
+        Ok(Some(AgentTools {
             key: format!("{reached}:{key}"),
             command,
             args: vec!["mcp".into()],
@@ -595,10 +590,9 @@ impl ToolRelay {
     }
 
     /// What the program that forwards to the relay (`kuvo-box mcp`) is given: where to reach it, the
-    /// key, the longest a tool may take, and why it can't be reached where that's known. None where the relay keeps nothing on disk, and so has
-    /// no socket.
-    pub fn forwarder_env(&self, authorization: &str, timeout: Duration) -> io::Result<Option<Vec<(&'static str, String)>>> {
-        let Some(door) = &self.0.door else { return Ok(None) };
+    /// key, the longest a tool may take, and why it can't be reached where that's known.
+    pub fn forwarder_env(&self, authorization: &str, timeout: Duration) -> io::Result<Vec<(&'static str, String)>> {
+        let door = &self.0.door;
         let path = door.endpoint()?.path().to_owned().into_os_string().into_string()
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "The tools' socket has a name that isn't text."))?;
         let mut env = vec![
@@ -607,113 +601,79 @@ impl ToolRelay {
             (crate::tool_forwarder::TIMEOUT, timeout.as_millis().to_string()),
         ];
         env.extend(door.problem().map(|why| (crate::tool_forwarder::PROBLEM, why)));
-        Ok(Some(env))
+        Ok(env)
     }
 
-    /// Kuvo's tools for a conversation straight from the relay, over HTTP (an agent with
-    /// one process for every conversation, where a program per conversation would be many).
-    pub async fn http_tools(
-        &self,
-        session: &str,
-        holder: Holder,
-    ) -> io::Result<Option<AgentTools>> {
-        let Some((key, _)) = self.available(session) else {
-            return Ok(None);
-        };
-        let Some(RelayedTools {
-            url,
-            authorization,
-            timeout,
-        }) = self.relayed_tools(session, holder).await?
-        else {
-            return Ok(None);
-        };
-        Ok(Some(AgentTools::Http {
-            key,
-            url,
-            headers: vec![("Authorization".into(), authorization)],
-            timeout,
-        }))
-    }
-
-    /// Keep the socket and the address a running agent already has. Its forwarder can
-    /// connect while the keeper decides, without starting a server, reading
-    /// a call or publishing new keys. Dropping them rejects the
+    /// Keep the socket a running agent already has (and the port one of an earlier release was
+    /// told of). Its forwarder can connect while the keeper decides, without starting a server,
+    /// reading a call or publishing new keys. Dropping them rejects the
     /// connections exactly as during a resident restart.
     pub async fn reserve(record: &std::path::Path) -> io::Result<Option<Reserved>> {
-        let Some(port) = files::read_json::<Record>(record)?.and_then(|kept| kept.port) else {
-            return Ok(None);
-        };
-        let port = match TcpListener::bind(("127.0.0.1", port)).await {
-            Ok(listener) => Some(listener),
-            // Try again when opening the relay, with its usual fallback.
-            Err(error) if error.kind() == io::ErrorKind::AddrInUse => None,
-            Err(error) => return Err(error),
+        let Some(kept) = files::read_json::<Record>(record)? else { return Ok(None) };
+        let port = match kept.port {
+            Some(port) => match TcpListener::bind(("127.0.0.1", port)).await {
+                Ok(listener) => Some(listener),
+                // Try again when opening the relay.
+                Err(error) if error.kind() == io::ErrorKind::AddrInUse => None,
+                Err(error) => return Err(error),
+            },
+            None => None,
         };
         // (One that can't be had yet is tried again by the relay, which says why.)
-        let socket = door::Door::beside(record).and_then(|door| door.endpoint().ok()?.bind().ok());
+        let socket = door::Door::beside(record).endpoint().ok().and_then(|endpoint| endpoint.bind().ok());
         Ok(Some(Reserved { port, socket }))
     }
 
-    /// The relay's port, listening from then on: the one it had before when
-    /// that's free, with the keys it gave then.
-    pub async fn port(&self) -> io::Result<u16> {
-        self.listen(None).await
-    }
-
-    pub async fn listen(&self, reserved: Option<Reserved>) -> io::Result<u16> {
-        let (port, _) = self
-            .0
-            .listening
-            .get_or_try_init(|| async {
-                let kept = self.read_record()?;
-                let Reserved { port: reserved, socket } = reserved.unwrap_or_default();
-                let listener = match (reserved, kept.port) {
-                    (Some(listener), Some(port)) if listener.local_addr()?.port() == port => listener,
-                    (_, Some(port)) => match TcpListener::bind(("127.0.0.1", port)).await {
-                        Ok(listener) => listener,
-                        Err(_) => {
-                            eprintln!("The tools relay's port {port} is taken: it listens on another.");
-                            TcpListener::bind(("127.0.0.1", 0)).await?
-                        }
-                    },
-                    (_, None) => TcpListener::bind(("127.0.0.1", 0)).await?,
-                };
-                let port = listener.local_addr()?.port();
-                {
-                    let mut state = self.state();
-                    // The listener is not published yet, so no agent can have
-                    // acquired a key here. A failed earlier initialization must
-                    // not override what is now on disk.
-                    state.keys = kept.keys.into_iter().collect();
-                    state.sessions = state.keys.iter().map(|(session, key)| (key.clone(), session.clone())).collect();
-                    // An unchanged address and its keys are already durable.
-                    if kept.port != Some(port) {
-                        self.keep(port, &mut state)?;
-                    }
+    /// Listens from then on, with the keys it gave before.
+    pub async fn listen(&self, reserved: Option<Reserved>) -> io::Result<()> {
+        self.0.listening.get_or_try_init(|| async {
+            let kept = self.read_record()?;
+            let Reserved { port: reserved, socket } = reserved.unwrap_or_default();
+            let relay = Arc::downgrade(&self.0);
+            let port = match kept.port {
+                Some(port) if !kept.keys.is_empty() => {
+                    let until = kept.told_until.unwrap_or_else(kuvo_store::now_ms_u64);
+                    port::OldPort::open(port, until, &kept.keys, reserved, &self.0.stop).await
                 }
-                let relay = Arc::downgrade(&self.0);
-                tokio::spawn(sweep(relay.clone(), self.0.stop.clone()));
-                if let Some(door) = &self.0.door {
-                    door.open(socket, relay.clone(), self.0.stop.clone());
+                _ => None,
+            };
+            {
+                let mut state = self.state();
+                // Nothing is listening yet, so no agent can have
+                // acquired a key here. A failed earlier initialization must
+                // not override what is now on disk.
+                state.keys = kept.socket.clone().into_iter().collect();
+                state.sessions = state.keys.iter().map(|(session, key)| (key.clone(), session.clone())).collect();
+                let listener = port.map(|(port, listener)| {
+                    state.port = Some(port);
+                    listener
+                });
+                // What's unchanged is already durable.
+                if state.record() != kept {
+                    self.keep(&mut state)?;
                 }
-                let accepting = tokio::spawn(accept(relay, listener, self.0.stop.clone()));
-                Ok::<_, io::Error>((port, accepting))
-            })
-            .await?;
-        Ok(*port)
+                if let (Some(port), Some(listener)) = (&state.port, listener) {
+                    port.answer(listener, relay.clone());
+                }
+            }
+            tokio::spawn(sweep(relay.clone(), self.0.stop.clone()));
+            self.0.door.open(socket, relay, self.0.stop.clone());
+            Ok(())
+        })
+        .await
+        .copied()
     }
 
     /// `holder` reaches `session`'s tools through the relay: its key.
     pub async fn hold(&self, session: &str, holder: Holder) -> io::Result<String> {
-        let port = self.port().await?;
+        self.listen(None).await?;
         let mut state = self.state();
         let key = if let Some(key) = state.keys.get(session) {
             key.clone()
         } else {
             let key = fresh(24);
             state.keys.insert(session.to_owned(), key.clone());
-            if let Err(error) = self.keep(port, &mut state) {
+            if let Err(error) = self.keep(&mut state) {
                 state.keys.remove(session);
                 return Err(error);
             }
@@ -724,9 +684,8 @@ impl ToolRelay {
         Ok(key)
     }
 
-    /// Kuvo's tools as an agent in the sandbox reaches them for
-    /// `session`, held by `holder` until it drops them; none until the box
-    /// knows where they are.
+    /// The key to Kuvo's tools for `session`, held by `holder` until it drops them; none until the
+    /// box knows where they are.
     pub async fn relayed_tools(
         &self,
         session: &str,
@@ -737,7 +696,6 @@ impl ToolRelay {
         };
         let key = self.hold(session, holder).await?;
         Ok(Some(RelayedTools {
-            url: format!("http://127.0.0.1:{}/mcp", self.port().await?),
             authorization: format!("Bearer {key}"),
             timeout,
         }))
@@ -763,11 +721,38 @@ impl ToolRelay {
         });
         // Retaining keys can only remove entries. Never skip an earlier failed save.
         if (keys.len() != before || state.keys_unsaved)
-            && let Some((port, _)) = self.0.listening.get()
+            && self.0.listening.get().is_some()
         {
-            self.keep(*port, &mut state)?;
+            self.keep(&mut state)?;
         }
         Ok(())
+    }
+
+    /// Whether an agent told of the old port may still run, and when the last one was told.
+    pub fn told_port(&self) -> Option<u64> {
+        self.state().port.as_ref().map(|port| port.until)
+    }
+
+    /// Of the agents told of the old port, only those of `sessions` still run, and OpenCode's server
+    /// while it's the one from then (its record is written as it starts). It's closed once none does.
+    pub fn keep_told(&self, sessions: &BTreeSet<String>) -> io::Result<()> {
+        let started = std::fs::metadata(self.0.record.with_file_name("opencode").join("server.json"))
+            .and_then(|record| record.modified()).ok();
+        let mut state = self.state();
+        let Some(port) = &mut state.port else { return Ok(()) };
+        let until = std::time::UNIX_EPOCH + Duration::from_millis(port.until);
+        let before = port.keys.len();
+        port.keys.retain(|_, session| match session.as_str() {
+            ENGINE_SESSION => started.is_some_and(|started| started <= until),
+            session => sessions.contains(session),
+        });
+        if port.keys.len() == before {
+            return Ok(());
+        }
+        if port.keys.is_empty() {
+            state.port = None;
+        }
+        self.keep(&mut state)
     }
 
     /// `holder` is done with `session`'s tools: once nothing else holds
@@ -812,14 +797,9 @@ impl ToolRelay {
             all
         };
         programs.iter().for_each(|program| program.stop());
-        if let Some((_, accepting)) = self.0.listening.get() {
-            accepting.abort();
-        }
         // (The listener is the accept loop's: wait until it's let go of.)
         for _ in 0..100 {
-            if self.0.listening.get().is_none_or(|(_, task)| task.is_finished())
-                && self.0.door.as_ref().is_none_or(door::Door::is_closed)
-            {
+            if self.0.door.is_closed() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -835,8 +815,7 @@ impl ToolRelay {
     }
 
     fn read_record(&self) -> io::Result<Record> {
-        let Some(path) = &self.0.record else { return Ok(Record::default()); };
-        match files::read(path)? {
+        match files::read(&self.0.record)? {
             Some(bytes) => serde_json::from_slice(&bytes).map_err(|_| {
                 io::Error::new(io::ErrorKind::InvalidData, "The tools relay record is invalid.")
             }),
@@ -845,46 +824,30 @@ impl ToolRelay {
     }
 
     /// Call with the state locked, so an older snapshot can never replace a newer one.
-    fn keep(&self, port: u16, state: &mut State) -> io::Result<()> {
-        let Some(path) = &self.0.record else { return Ok(()); };
+    fn keep(&self, state: &mut State) -> io::Result<()> {
         state.keys_unsaved = true;
-        let record = Record { port: Some(port), keys: state.keys.clone().into_iter().collect() };
-        files::write_secret(path, &serde_json::to_vec(&record)?)?;
+        files::write_secret(&self.0.record, &serde_json::to_vec(&state.record())?)?;
         state.keys_unsaved = false;
         Ok(())
     }
 
     fn keep_changed(&self, state: &mut State) {
-        if let Some((port, _)) = self.0.listening.get()
-            && let Err(error) = self.keep(*port, state)
+        if self.0.listening.get().is_some()
+            && let Err(error) = self.keep(state)
         {
             eprintln!("The tools relay's record couldn't be written: {error}");
         }
     }
 }
 
-async fn accept(relay: Weak<Inner>, listener: TcpListener, stop: CancellationToken) {
-    loop {
-        let socket = tokio::select! {
-            () = stop.cancelled() => return,
-            accepted = listener.accept() => match accepted {
-                Ok((socket, _)) => socket,
-                Err(_) => continue,
-            },
-        };
-        let Some(inner) = relay.upgrade() else { return };
-        serve(ToolRelay(inner), socket, stop.clone());
-    }
-}
-
-/// Answers what comes over `stream`, until its end or the relay's.
-fn serve(relay: ToolRelay, stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static, stop: CancellationToken) {
+/// Answers what comes over `stream`, until its end or the relay's. `port`: it came by the old one.
+fn serve(relay: ToolRelay, stream: impl AsyncRead + AsyncWrite + Send + Unpin + 'static, stop: CancellationToken, port: bool) {
     tokio::spawn(async move {
         let connection = http1::Builder::new().serve_connection(
             TokioIo::new(stream),
             service_fn(move |request| {
                 let relay = relay.clone();
-                async move { Ok::<_, Infallible>(relay.answer(request).await) }
+                async move { Ok::<_, Infallible>(relay.answer(request, port).await) }
             }),
         );
         tokio::pin!(connection);
@@ -956,14 +919,14 @@ impl ToolRelay {
         }
     }
 
-    async fn answer(&self, request: Request<Incoming>) -> Response<Body> {
+    async fn answer(&self, request: Request<Incoming>, port: bool) -> Response<Body> {
         let key = request
             .headers()
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
             .filter(|key| !key.is_empty() && !key.contains(char::is_whitespace));
-        let Some(session) = key.and_then(|key| self.state().sessions.get(key).cloned()) else {
+        let Some(session) = key.and_then(|key| self.state().session_of(key, port)) else {
             return text(StatusCode::UNAUTHORIZED, "Not allowed.");
         };
         if request.method() == Method::GET && request.uri().path() == "/mcp" {

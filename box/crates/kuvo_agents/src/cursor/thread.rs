@@ -27,7 +27,7 @@ use crate::{
         SessionContext, Steer, Thread, ToolState, TurnError, TurnEvent, TurnInput, TurnKind,
         TurnResult, TurnSink, VendorState,
     },
-    tool_relay::{AgentTools, Holder, TOOL_SERVER_NAME, ToolRelay, Wiring},
+    tool_relay::{AgentTools, Holder, RelayedServer, TOOL_SERVER_NAME, ToolRelay, Wiring, args_text, env_text},
 };
 
 use super::{
@@ -42,13 +42,10 @@ pub(crate) const ASKS_KUVO: Asks = Asks::NOTHING;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How Cursor's agent takes the relay: one process serves every conversation, so Kuvo's
-/// tools come over HTTP too.
-const WIRING: Wiring = Wiring { http_only: true, servers: true, brief: false };
+const WIRING: Wiring = Wiring { servers: true, brief: false };
 
-/// The servers Cursor's agent is given (Kuvo's tools and the computer's servers, over HTTP
-/// through the relay), and what tells one set of them from another: the relay's key, and each
-/// one's address.
+/// The servers Cursor's agent is given (Kuvo's tools and the computer's servers, each a program it
+/// starts), and what tells one set of them from another.
 async fn mcp_servers(
     relay: &ToolRelay,
     session: &str,
@@ -57,29 +54,16 @@ async fn mcp_servers(
 ) -> io::Result<(Map<String, Value>, String)> {
     let wired = relay.wire(session, holder, directory, WIRING).await?;
     let key = wired.key();
-    let (mut mcp, mut entries) = (Map::new(), Vec::new());
-    for s in wired.servers {
-        entries.push((s.name.clone(), s.url.clone()));
-        mcp.insert(s.name, json!({ "type": "http", "url": s.url, "headers": { "Authorization": s.authorization } }));
+    let mut mcp = Map::new();
+    for RelayedServer { name, program } in wired.servers {
+        mcp.insert(name, json!({ "command": program.command, "args": program.args, "env": program.env }));
     }
-    if let Some(AgentTools::Http { url, headers, .. }) = wired.tools {
-        entries.push((TOOL_SERVER_NAME.into(), url.clone()));
-        let h: Map<String, Value> = headers
-            .into_iter()
-            .map(|(k, v)| (k, Value::String(v)))
-            .collect();
-        mcp.insert(
-            TOOL_SERVER_NAME.into(),
-            json!({ "type": "http", "url": url, "headers": h }),
-        );
+    if let Some(AgentTools { command, args, env, .. }) = wired.tools {
+        let env: Map<String, Value> = env_text(env).into_iter().map(|(name, value)| (name, json!(value))).collect();
+        mcp.insert(TOOL_SERVER_NAME.into(), json!({ "command": command, "args": args_text(&args), "env": env }));
     }
-    entries.sort();
-    Ok((
-        mcp,
-        hex::encode(Sha256::digest(
-            serde_json::to_vec(&(key, entries)).unwrap_or_default(),
-        )),
-    ))
+    let hash = hex::encode(Sha256::digest(serde_json::to_vec(&(key, "program", mcp.keys().collect::<Vec<_>>())).unwrap_or_default()));
+    Ok((mcp, hash))
 }
 
 pub struct Recovery {
@@ -1417,12 +1401,16 @@ mod tests {
     #[tokio::test]
     async fn cursor_is_given_its_servers_again_when_the_relay_tells_them_apart() {
         let host = Arc::new(Host(Mutex::new(found("notes first"))));
-        let relay = ToolRelay::with_host(None, Arc::new(NoTools), host.clone()).unwrap();
         let folder = tempfile::tempdir().unwrap();
+        let record = folder.path().join("run/agents/relay.json");
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(folder.path().join("run/socket.key"), "ab".repeat(32)).unwrap();
+        let relay = ToolRelay::with_host(record, Arc::new(NoTools), host.clone()).unwrap();
+        relay.set_forwarder(Some("kuvo-box".into()));
         let (_, before) = mcp_servers(&relay, "ses_one", 1, folder.path()).await.unwrap();
         *host.0.lock().unwrap() = found("notes second");
         let (servers, after) = mcp_servers(&relay, "ses_one", 1, folder.path()).await.unwrap();
-        assert!(servers.contains_key("notes"));
+        assert_eq!((&servers["notes"]["command"], &servers["notes"]["args"]), (&json!("kuvo-box"), &json!(["mcp"])));
         assert_ne!(before, after, "the servers' key changed, so Grok Build's agent starts with them again");
         relay.shutdown().await;
     }
