@@ -25,22 +25,28 @@ const SECRET: Duration = Duration::from_secs(900);
 
 /// The codes typed lately. A page can put one in its next page, or in its address.
 #[derive(Default)]
-pub(in super::super) struct Codes(std::sync::Mutex<Vec<(Instant, regex::Regex)>>);
+pub(in super::super) struct Codes(std::sync::Mutex<Vec<(Instant, String, regex::Regex)>>);
 impl Codes {
     fn keep(&self, code: &[char]) {
         // (Shorter, it would hide any number.)
         if code.len() < 4 { return; }
         let letters: Vec<String> = code.iter().map(|letter| regex::escape(&letter.to_string())).collect();
-        let Ok(code) = regex::Regex::new(&format!("(?i){}", letters.join(r"[^\p{L}\p{N}]{0,3}"))) else { return };
+        let Ok(shown) = regex::Regex::new(&format!("(?i){}", letters.join(r"[^\p{L}\p{N}]{0,3}"))) else { return };
         let mut codes = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        codes.retain(|(at, _)| at.elapsed() < SECRET);
-        codes.push((Instant::now(), code));
+        codes.retain(|(at, ..)| at.elapsed() < SECRET);
+        codes.push((Instant::now(), code.iter().collect::<String>().to_lowercase(), shown));
     }
 
     /// `words` without them.
     pub(super) fn hide(&self, words: &str) -> String {
         let codes = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        codes.iter().filter(|(at, _)| at.elapsed() < SECRET).fold(words.to_owned(), |words, (_, code)| code.replace_all(&words, "•••").into_owned())
+        codes.iter().filter(|(at, ..)| at.elapsed() < SECRET).fold(words.to_owned(), |words, (.., code)| code.replace_all(&words, "•••").into_owned())
+    }
+
+    /// Them, for what marks them in a page before it's pictured.
+    pub(super) fn typed(&self) -> Vec<String> {
+        let codes = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        codes.iter().filter(|(at, ..)| at.elapsed() < SECRET).map(|(_, code, _)| code.clone()).collect()
     }
 }
 
@@ -182,5 +188,6 @@ mod tests {
         assert_eq!(codes.hide("https://shop.example/in?code=739146&step=12"), "https://shop.example/in?code=•••&step=12");
         assert_eq!(codes.hide("You entered 739 - 146, then k4XQ"), "You entered •••, then •••");
         assert_eq!(codes.hide("Order 739147"), "Order 739147");
+        assert_eq!(codes.typed(), ["739146", "k4xq"]);
     }
 }

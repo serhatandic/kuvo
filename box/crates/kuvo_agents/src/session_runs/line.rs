@@ -105,6 +105,14 @@ fn persons(input: &Input) -> bool {
     kuvo_store::message_origin::from_person(&input.text, metadata.as_ref())
 }
 
+/// What the person wrote, which ends a call of Kuvo's own that waits for them. Their answer to a
+/// card is that card's alone: another one that's open stays.
+fn wrote(input: &Input) -> bool {
+    let kuvo = input.metadata.as_ref().and_then(|metadata| metadata.get("kuvo"));
+    persons(input) && input.card_answer.is_none()
+        && !kuvo.is_some_and(|kuvo| kuvo.get("answer").is_some() || kuvo.get("questionAnswer").is_some())
+}
+
 fn stopped_answer(input: &Input) -> bool {
     input.card_answer.is_some() && input.other.get(STOPPED_ANSWER) == Some(&Value::Bool(true))
 }
@@ -383,7 +391,16 @@ pub(super) struct Steered {
     /// The receipt saved before the handoff, if the agent gave one.
     receipt: Option<SavedReceipt>,
     answer: Steer,
-    cancelled: Arc<AtomicBool>,
+    handing: Arc<Handing>,
+}
+
+/// A message on its way into the turn under way.
+#[derive(Default)]
+pub(super) struct Handing {
+    /// The person took it back meanwhile.
+    cancelled: AtomicBool,
+    /// Its agent was given it, and reads it once its step is over.
+    given: AtomicBool,
 }
 
 /// Whether an agent has a message that was going to it.
@@ -799,7 +816,7 @@ impl Service {
         if let Some((removed, pending)) = stopped {
             for id in pending {
                 if let Some(flag) = state.conversation(session).handing.get(&id) {
-                    flag.store(true, Ordering::SeqCst);
+                    flag.cancelled.store(true, Ordering::SeqCst);
                 }
             }
             for id in removed {
@@ -1608,11 +1625,11 @@ impl Service {
             state.conversation(session).step_waiting = true;
             return;
         }
-        let cancelled = Arc::new(AtomicBool::new(false));
+        let handing = Arc::new(Handing::default());
         state
             .conversation(session)
             .handing
-            .insert(input.id.clone(), cancelled.clone());
+            .insert(input.id.clone(), handing.clone());
         let store = self.store.clone();
         let control = live.turn.control();
         let commands = self.commands.clone();
@@ -1624,7 +1641,7 @@ impl Service {
             prompt.synthetic |= input.is_background_result();
             service.say_of_the_person(&input, &mut prompt);
             let mut receipt = None;
-            let mut handed = !cancelled.load(Ordering::SeqCst);
+            let mut handed = !handing.cancelled.load(Ordering::SeqCst);
             if handed {
                 let mut native = live.turn.steer_receipt(&prompt, control.replay_from).await;
                 // A routine continuation will start a new native turn. Its ID
@@ -1650,12 +1667,12 @@ impl Service {
                 };
                 let id = input.id.clone();
                 let keep = saved.clone();
-                let flag = cancelled.clone();
+                let flag = handing.clone();
                 // Saved before it's sent: a crash between the two is settled
                 // by the receipt, never by sending it again.
                 handed = store
                     .edit_line(&session, move |line| match line.find_mut(&id) {
-                        Some(waiting) if !flag.load(Ordering::SeqCst) && !stopped_answer(waiting) => {
+                        Some(waiting) if !flag.cancelled.load(Ordering::SeqCst) && !stopped_answer(waiting) => {
                             if let Some(holder) = &keep.receipt.holder {
                                 // COMPAT(2027-03-11): Older readers keep unknown input fields but may
                                 // rewrite their narrower receipt object.
@@ -1678,7 +1695,23 @@ impl Service {
             }
             let answer = if handed {
                 let result = match mode {
-                    SteerMode::CurrentTurn => live.turn.steer(prompt, control.replay_from).await,
+                    SteerMode::CurrentTurn => {
+                        let (given, was_given) = tokio::sync::oneshot::channel();
+                        let steer = live.turn.steer(prompt, control.replay_from, given);
+                        tokio::pin!(steer);
+                        tokio::select! {
+                            biased;
+                            answer = &mut steer => answer,
+                            Ok(()) = was_given => {
+                                // (Said before the waits end: one that begins now sees it.)
+                                handing.given.store(true, Ordering::SeqCst);
+                                if wrote(&input) {
+                                    store.person_waits().tell(&session);
+                                }
+                                steer.await
+                            }
+                        }
+                    }
                     SteerMode::ResumeRoutine => live.turn.resume_routine(prompt, control.replay_from).await,
                 };
                 result.unwrap_or_else(|_| {
@@ -1697,7 +1730,7 @@ impl Service {
                         provider: control.model.provider.clone(),
                         receipt,
                         answer,
-                        cancelled,
+                        handing,
                     })))
                     .await;
             }
@@ -1712,7 +1745,7 @@ impl Service {
             provider,
             receipt,
             answer,
-            cancelled,
+            handing,
         } = steered;
         let conversation = state.conversation(&session);
         conversation.handing.remove(&input.id);
@@ -1725,7 +1758,9 @@ impl Service {
         };
         // Gone: its agent has read it already, or the conversation is being deleted.
         let gone = !line.iter().any(|waiting| waiting.id == id);
-        if gone && persons(&input) {
+        // (Where it was given before it was read, it ended the waits then: one since is another.)
+        let given = handing.given.load(Ordering::SeqCst);
+        if gone && !given && wrote(&input) {
             self.store.person_waits().tell(&session);
         }
         let taken = match answer {
@@ -1810,7 +1845,7 @@ impl Service {
                 return;
             }
         }
-        let cancelled = cancelled.load(Ordering::SeqCst);
+        let cancelled = handing.cancelled.load(Ordering::SeqCst);
         let immediate = line.iter().find(|input| input.id == id).is_some_and(|input| input.send_now);
         let succeeded = self.last_succeeded(&session).await;
         let conversation = state.conversation(&session);
@@ -1868,7 +1903,7 @@ impl Service {
         }
         // Its agent has it, and says in its turn when it reads it: until then it's in line, its row
         // not in the conversation.
-        if !gone && !self.mark_taken(&session, &id).await {
+        if !gone && !self.mark_taken(&session, &id, !given).await {
             self.check_steers_soon(state, &session);
             return;
         }
@@ -1961,7 +1996,7 @@ impl Service {
 
     /// The subagent's turn took it: read where that turn says so.
     async fn with_child(&self, child: &str, id: &str) {
-        if !self.mark_taken(child, id).await {
+        if !self.mark_taken(child, id, true).await {
             return;
         }
         // (Looked at a moment after: a turn that ended meanwhile didn't find the mark.)
@@ -2002,11 +2037,11 @@ impl Service {
 
     /// Notes that the turn under way has the message, read once it says so. False where it isn't
     /// in line any more (read already), or that couldn't be saved.
-    async fn mark_taken(&self, session: &str, id: &str) -> bool {
+    async fn mark_taken(&self, session: &str, id: &str, ends_waits: bool) -> bool {
         let id = id.to_owned();
         let marked = self.store.edit_line(session, move |line| {
             let Some(input) = line.find_mut(&id) else { return (None, false) };
-            let person = persons(input);
+            let person = wrote(input);
             let receipt = input.steer_receipt.as_mut();
             let found = receipt.is_some();
             if let Some(receipt) = receipt {
@@ -2017,7 +2052,7 @@ impl Service {
         }).await;
         let Ok(Some(Some(person))) = marked else { return false };
         // It's read once its agent's step is over: one that waits for the person ends now.
-        if person {
+        if person && ends_waits {
             self.store.person_waits().tell(session);
         }
         true
@@ -2026,18 +2061,20 @@ impl Service {
     /// Whether a message goes into the turn under way: where its agent takes one, and the person's
     /// where a call of Kuvo's own waits for them, which it then answers.
     fn reaches(&self, session: &str, live: &Live, input: &Input) -> bool {
-        live.turn.control().thread.takes_steers() || persons(input) && self.store.person_waits().holds(session)
+        live.turn.control().thread.takes_steers() || wrote(input) && self.store.person_waits().holds(session)
     }
 
     /// A call of Kuvo's own began to wait for the person in `session`: what they wrote before it did
     /// (sent as the agent was about to ask, or before Kuvo started again) ends it at once.
     pub(super) async fn waits_for_person(&self, state: &mut State, session: &str) {
         let Ok(Some((line, held, _))) = self.store.admitted_line(session).await else { return };
-        if line.iter().any(|input| persons(input) && input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken)) {
+        let handing = &state.conversation(session).handing;
+        if line.iter().any(|input| wrote(input) && (input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken)
+            || handing.get(&input.id).is_some_and(|handing| handing.given.load(Ordering::SeqCst)))) {
             self.store.person_waits().tell(session);
             return;
         }
-        if !line.iter().any(|input| persons(input) && input.delivery == Delivery::Steer && !held.contains(&input.id)) {
+        if !line.iter().any(|input| wrote(input) && input.delivery == Delivery::Steer && !held.contains(&input.id)) {
             return;
         }
         let conversation = state.conversation(session);
@@ -2381,7 +2418,7 @@ impl Service {
                 // (One its agent had: `settle_unread`, as this is heard.)
                 continue;
             };
-            if delivered && !recorded && goes_on() && self.mark_taken(session, &input.id).await && goes_on() {
+            if delivered && !recorded && goes_on() && self.mark_taken(session, &input.id, true).await && goes_on() {
                 continue;
             }
             if delivered {
@@ -2820,7 +2857,7 @@ impl Service {
         // Being handed to the agent: cancelled if it doesn't take it.
         if let Some(handing) = state.conversation(session).handing.get(id) {
             if defer {
-                handing.store(true, Ordering::SeqCst);
+                handing.cancelled.store(true, Ordering::SeqCst);
             }
             return Ok(Cancelled::Busy);
         }

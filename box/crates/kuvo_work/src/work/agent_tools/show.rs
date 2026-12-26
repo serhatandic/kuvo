@@ -75,17 +75,12 @@ pub(super) fn answer(
         .unwrap_or_default();
     match name {
         "show_in_panel" => {
-            // (The app shows a page only if it's open there, so this is no way to go anywhere.)
+            // (The tool server let it by only as one of this conversation's own pages.)
             if let Some(url) = args.get("url").and_then(Value::as_str).filter(|_| raw.is_empty()) {
                 if !(url.starts_with("https://") || url.starts_with("http://")) {
                     return refused("Give the page's whole address, as browser_tabs lists it.");
                 }
-                let page = format!("if {url} is open in your browser, it shows in Kuvo's side panel");
-                return said(match in_view {
-                    Some(true) => format!("Sent: {page}, beside this conversation."),
-                    Some(false) => format!("Kept for later: {page} when the user comes back to this conversation. They're in another one right now, so don't say it's open."),
-                    None => format!("Sent: {page} beside this conversation, at once if the user is looking at it, or else when they come back to it."),
-                });
+                return said(format!("Sent: Kuvo's side panel shows {url} beside this conversation when the user is looking at it. An older Kuvo app doesn't show pages, and this can't tell which one they use: don't say it's open."));
             }
             if raw.is_empty() {
                 return refused("Missing path.");

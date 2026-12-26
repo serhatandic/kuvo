@@ -36,7 +36,7 @@ pub fn panel_shows(step: &Step) -> Vec<PanelShow> {
         .filter_map(|content| match content {
             Content::Tool { id, name, state, .. } if crate::own_tools::is(name, SHOW_IN_PANEL) && state.get("status").and_then(Value::as_str) == Some("completed") => {
                 let input = |name: &str| state.pointer(name).and_then(Value::as_str);
-                let path = input("/input/path").map(|path| path.trim_end_matches('/')).or_else(|| input("/input/url").filter(|url| is_page(url)))?;
+                let path = input("/input/path").map(|path| path.trim_end_matches('/')).filter(|path| !path.is_empty()).or_else(|| input("/input/url").filter(|url| is_page(url)))?;
                 // (Its box's answer names "the folder" or "the file" it went ahead with.)
                 let said = state.get("output").and_then(Value::as_str).map(str::to_owned).or_else(|| {
                     state.get("content")?.as_array()?.iter().find_map(|part| part.get("text")?.as_str().map(str::to_owned))
@@ -258,9 +258,10 @@ mod tests {
             show("b", json!({ "path": "/work/" }), "Shown: the folder /work is open"),
             show("c", json!({ "url": "https://bank.example/check/" }), "Sent"),
             show("d", json!({ "url": "javascript:alert(1)" }), "Sent"),
+            show("e", json!({ "path": "", "url": "https://shop.example/" }), "Sent"),
         ] })).unwrap();
         let shown: Vec<_> = panel_shows(&step).into_iter().map(|show| (show.id, show.path, show.folder)).collect();
-        assert_eq!(shown, [("a".into(), "/work/plan.md".into(), false), ("b".into(), "/work".into(), true), ("c".into(), "https://bank.example/check/".to_owned(), false)] as [(String, String, bool); 3]);
+        assert_eq!(shown, [("a".into(), "/work/plan.md".into(), false), ("b".into(), "/work".into(), true), ("c".into(), "https://bank.example/check/".to_owned(), false), ("e".into(), "https://shop.example/".to_owned(), false)] as [(String, String, bool); 4]);
     }
 
     #[test]

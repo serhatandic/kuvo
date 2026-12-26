@@ -105,3 +105,25 @@ test("Antigravity: a long call in a turn it begins by itself doesn't end that tu
   await until(async () => (over = await acp.rows(id)).filter(row => row.type === "idle").length === 2, "Its own turn never ended", 40000);
   assert.ok(says(over, "The tests pass."));
 });
+
+test("Antigravity: its program gone while a call of a turn it began by itself runs, that turn is over", { timeout: 90000, skip: process.platform === "win32" && "The programs are ended by a signal." }, async t => {
+  const acp = await scriptedAcp();
+  t.after(() => acp.close());
+  seed(acp, providers.agy);
+  const call = { toolCallId: "run", name: "run_command", kind: "execute", title: "make test", rawInput: { CommandLine: "make test" } };
+  acp.script(FIRST, [
+    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Later." } } },
+    { own: { until: "later", steps: [{ update: { sessionUpdate: "tool_call", ...call, status: "in_progress" } }, { until: "never" }] } },
+  ]);
+  await acp.start();
+  await acp.prompt(id, FIRST);
+  await acp.idles(id);
+  acp.go("later");
+  await until(async () => running(await acp.rows(id)), "Its own call never ran", 30000);
+  await stopPids([acp.heard().findLast(line => JSON.stringify(line).includes(FIRST)).pid]);
+  const rows = await until(async () => {
+    const rows = await acp.rows(id);
+    return rows.filter(row => row.type === "idle").length >= 2 && !running(rows) && rows;
+  }, "Its turn stayed open though its program is gone", 30000);
+  t.diagnostic(JSON.stringify(rows.filter(row => row.type === "idle")[1]));
+});

@@ -103,6 +103,12 @@ struct ForAsk {
     target: String,
 }
 
+/// The page at `url`, which an agent shows. `seen`: the browser was on screen already.
+struct Shows {
+    url: String,
+    seen: bool,
+}
+
 struct PanelBinding {
     group: String,
     id: String,
@@ -132,8 +138,8 @@ pub struct BrowserView {
     picked: Option<String>,
     /// The page a card brought the person to, until that card goes.
     for_ask: Option<ForAsk>,
-    /// The address of the page an agent shows, until the pages are known.
-    shows: Option<String>,
+    /// The page an agent shows, until the pages are known.
+    shows: Option<Shows>,
     panel: Option<PanelBinding>,
     agent_page: Option<(String, String)>,
     picture: Option<Picture>,
@@ -1033,19 +1039,30 @@ impl BrowserView {
         cx.notify();
     }
 
-    /// Shows the open page at `url`. (One that isn't open is never opened: an agent's word alone
-    /// doesn't make this browser go anywhere.)
-    pub fn show_open_page(&mut self, url: &str, cx: &mut Context<Self>) {
-        self.shows = Some(url.to_owned());
+    /// Shows the open page at `url`, where it's one the conversation has: what's shown here is shared
+    /// with it, so an agent's word alone never brings up a page of the person's or of another
+    /// conversation. (Nor does it make this browser go anywhere: one that isn't open isn't opened.)
+    /// `made`: this browser was made for it.
+    pub fn show_open_page(&mut self, url: &str, made: bool, cx: &mut Context<Self>) {
+        self.shows = Some(Shows { url: url.to_owned(), seen: self.shown && !made });
         self.show_named(cx);
     }
 
     fn show_named(&mut self, cx: &mut Context<Self>) {
-        if self.state != BrowserState::Open { return; }
-        let Some(url) = self.shows.take() else { return };
-        let same = |page: &&Page| page.url.trim_end_matches('/') == url.trim_end_matches('/');
-        if let Some(target) = self.pages.pages.iter().find(same).map(|page| page.target_id.clone()) {
+        if self.state != BrowserState::Open || self.connection.is_none() { return; }
+        let Some(Shows { url, seen }) = self.shows.take() else { return };
+        let session = self.overview.as_ref().and_then(|tabs| tabs.session.as_deref());
+        let here = self.page().filter(|_| seen).map(|page| page.target_id.as_str());
+        let its = |page: &&Page| {
+            page.url.trim_end_matches('/') == url.trim_end_matches('/')
+                && (session.is_some() && page.session.as_deref() == session || here == Some(page.target_id.as_str()))
+        };
+        if let Some(target) = self.pages.pages.iter().find(its).map(|page| page.target_id.clone()) {
             self.pick(target, cx);
+        } else if !seen && self.for_ask.is_none() && let Some(tabs) = &mut self.overview {
+            // Opened for it alone: the person picks what else to show.
+            tabs.visible = true;
+            self.picked = None;
         }
     }
 

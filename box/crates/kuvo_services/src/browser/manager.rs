@@ -10,6 +10,7 @@ mod sites;
 mod tabs;
 mod trial_profile;
 mod view;
+pub(crate) use page::lists_page;
 pub(crate) use prompts::client as is_manual_view_client;
 pub use sites::Sites;
 

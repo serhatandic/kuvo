@@ -331,6 +331,12 @@ pub trait ActiveTurn: Send + Sync {
         Box::pin(async { Ok(Steer::Declined) })
     }
 
+    /// The same, for an agent that answers only once it has read the message, so when its step is
+    /// over: `handed` says it was given to it. (Others answer as soon as it is.)
+    fn steer_handing(&self, prompt: Prompt, _handed: tokio::sync::oneshot::Sender<()>) -> AdapterCall<'_, Steer> {
+        self.steer(prompt)
+    }
+
     /// Start a native continuation only while parked on asynchronous questions.
     /// Never treat routine news as a reply to the person’s card.
     fn resume_routine(&self, _prompt: Prompt) -> AdapterCall<'_, Steer> {

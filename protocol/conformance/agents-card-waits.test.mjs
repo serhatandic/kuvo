@@ -16,6 +16,7 @@ import { scriptedCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { providers, scriptedAcp } from "./acp.mjs";
 import { Tools } from "./agent-tools.mjs";
+import { saveSettings } from "./settings-store.mjs";
 
 const id = "ses_card";
 const chrome = process.env.KUVO_CONFORMANCE_CHROME_BUILD;
@@ -36,8 +37,8 @@ const cards = {
   "a Vault request": { name: "vault_run", args: { command: "true", variables: { TOKEN: "STAGING_TOKEN" }, why: "Deploy the release." }, kind: "vault", stays: true, told: /hasn't answered yet: nothing was done/ },
 };
 
-async function page(t) {
-  const server = http.createServer((_, res) => res.writeHead(200, { "content-type": "text/html" }).end("<!doctype html><title>Check</title><p>One more step</p>"));
+async function page(t, answer = () => undefined) {
+  const server = http.createServer((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(answer(req) ?? "<!doctype html><title>Check</title><p>One more step</p>"));
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => server.close());
@@ -52,7 +53,7 @@ const agents = {
     seed(claude, id, { model: "default" });
     claude.script("Get the prices", [
       ...streams("$UUID", calls.map((input, n) => ({ type: "tool_use", id: `toolu_${n}`, name: "mcp__kuvo__call_tool", input }))),
-      { until: "go" }, ...calls.map((_, n) => toolResult(`toolu_${n}`, "Told.")), { wait: "user" },
+      { until: "go" }, ...calls.map((_, n) => toolResult(`toolu_${n}`, "Told.")), ...calls[0].name === "show_in_panel" ? [] : [{ wait: "user" }],
       ...streams("$UUID2", [{ type: "text", text: "Acting on it." }]), result(["$UUID", "$UUID2"]),
     ]);
     return {
@@ -61,14 +62,19 @@ const agents = {
       had: words => claude.heard().filter(row => row.type === "user" && JSON.stringify(row.message.content).includes(words)).length,
     };
   },
-  Codex: async (t, calls) => {
+  // (`later`: its calls of the step after that, until `later`.)
+  Codex: async (t, calls, later = []) => {
     const codex = await scriptedCodex();
     t.after(() => codex.close());
     seed(codex);
-    const items = calls.map((given, n) => ({ type: "mcpToolCall", id: `call_${n}`, server: "kuvo", tool: "call_tool", arguments: given, status: "inProgress" }));
+    const items = [...calls, ...later].map((given, n) => ({ type: "mcpToolCall", id: `call_${n}`, server: "kuvo", tool: "call_tool", arguments: given, status: "inProgress" }));
+    // (It takes a message at once, and reads it when its step is over.)
+    const step = (items, go) => [
+      ...items.map(item => ["item/started", { item }]), { until: go },
+      ...items.map(item => ["item/completed", { item: { ...item, status: "completed", result: { content: [] } } }]), { reads: true },
+    ];
     codex.script("Get the prices", [
-      ...items.map(item => ["item/started", { item }]), { until: "go" },
-      ...items.map(item => ["item/completed", { item: { ...item, status: "completed", result: { content: [] } } }]),
+      { names: true }, ...step(items.slice(0, calls.length), "go"), ...later.length ? step(items.slice(calls.length), "later") : [],
       ["item/completed", { item: { type: "agentMessage", id: "acts", text: "Acting on it." } }],
     ]);
     return {
@@ -127,15 +133,18 @@ const send = async (fixture, message, words, delivery = "steer") => {
 };
 const asksOf = async (fixture, kind) => ((await call(fixture, "GET", "asks")).json?.asks ?? []).filter(ask => ask.kind === kind);
 
+function withChrome(fixture) {
+  fs.mkdirSync(path.join(fixture.home, "browser"), { recursive: true });
+  fs.symlinkSync(fs.realpathSync(chrome), path.join(fixture.home, "browser", "current"));
+}
+
 /** `agent` at its call's card, on a page of its own where the card is the browser's. */
 async function atItsCard(t, agent, card, before) {
-  const opens = card.kind === "permission" && { name: "browser_navigate", arguments: { url: await page(t) } };
-  const it = await agents[agent](t, [opens, { name: card.name, arguments: card.args }].filter(Boolean));
+  const opens = card.kind === "permission" && { name: "browser_navigate", arguments: { url: card.url ?? await page(t) } };
+  const it = await agents[agent](t, [opens, { name: card.name, arguments: card.args }].filter(Boolean), card.later);
   const { fixture } = it;
-  if (card.kind === "permission") {
-    fs.mkdirSync(path.join(fixture.home, "browser"), { recursive: true });
-    fs.symlinkSync(fs.realpathSync(chrome), path.join(fixture.home, "browser", "current"));
-  }
+  if (card.kind === "permission" || card.browser) withChrome(fixture);
+  if (card.settings) saveSettings(fixture.home, card.settings);
   await fixture.start();
   if (card.kind === "vault") {
     await until(async () => {
@@ -196,11 +205,11 @@ for (const [what, card] of Object.entries(cards)) {
 }
 
 const vault = cards["a Vault request"];
-for (const agent of ["Claude Code", "Antigravity"]) {
+for (const agent of ["Claude Code", "Grok Build", "Antigravity"]) {
   test(`${agent}: a message sent just before the card, still unread, isn't kept waiting by it`, { timeout: 120000 }, async t => {
     const it = await atItsCard(t, agent, vault, async it => {
       await send(it.fixture, "msg_before00001", WORDS);
-      if (agent === "Claude Code") await until(() => it.had(WORDS) === 1, "Claude never had the message");
+      if (agent !== "Antigravity") await until(() => it.had(WORDS) === 1, `${agent} never had the message`);
     });
     await reached(it, vault, "msg_before00001");
   });
@@ -236,3 +245,70 @@ test("Claude Code: Kuvo starting again while the card waits still lets a message
   // (Its call went with the Kuvo that had it, and says so: it isn't made twice.)
   await reached(it, { ...vault, told: /claimed this operation/ }, "msg_restart0001");
 });
+
+const noChrome = !chrome && "Set KUVO_CONFORMANCE_CHROME_BUILD to a Chrome for Testing build.";
+
+test("a page that went on to a site you're asked about meanwhile doesn't keep the message waiting", { timeout: 120000, skip: noChrome }, async t => {
+  let moves = false, moved = false;
+  const url = await page(t, req => {
+    if (req.url === "/moves") return String(moves);
+    if (req.url === "/inside") { moved = true; return "<title>Inside</title>"; }
+    return `<title>Check</title><script>setInterval(async () => { if (await (await fetch("/moves")).text() === "true") location = "http://localhost:" + location.port + "/inside"; }, 100)</script>`;
+  });
+  const card = { ...cards["a browser card"], url, settings: { permissions: [{ action: "webfetch", resource: "localhost", effect: "ask" }] } };
+  const it = await atItsCard(t, "Codex", card);
+  await shown(it, card);
+  moves = true;
+  await until(() => moved, "The page never went on");
+  await new Promise(done => setTimeout(done, 500));
+  await send(it.fixture, "msg_meanwhile01", WORDS);
+  await reached(it, card, "msg_meanwhile01");
+});
+
+test("a late answer to a Vault request leaves an open browser card alone", { timeout: 120000, skip: noChrome }, async t => {
+  const later = [{ name: "browser_navigate", arguments: { url: await page(t) } }, { name: "browser_ask_user", arguments: { instruction: "Get past the check" } }];
+  const it = await atItsCard(t, "Codex", { ...vault, browser: true, later });
+  const ask = await shown(it, vault);
+  await send(it.fixture, "msg_meanwhile01", WORDS);
+  await within(it.asked, 15000, "The request kept the message waiting");
+  // Codex has read it, and goes on to a page.
+  it.fixture.go("go");
+  await until(async () => toolCalls(await it.fixture.rows(id)).some(call => call.name === "kuvo_browser_ask_user" && call.state?.status === "running"), "Its next step never ran", 30000);
+  const opened = await it.tools.call("call_tool", later[0]);
+  assert.equal(opened.isError, false, opened.text);
+  let over = false;
+  const step = it.tools.call("call_tool", later[1]);
+  step.then(() => { over = true; }, () => { over = true; });
+  const card = await until(async () => (await asksOf(it.fixture, "permission"))[0], "No card for the page", 30000);
+  const reply = await call(it.fixture, "POST", `asks/${ask.id}`, { answer: "reject" });
+  assert.equal(reply.status, 200, reply.text);
+  await until(() => it.had("[The user answered]") === 1, "The answer never reached Codex", 20000);
+  await new Promise(done => setTimeout(done, 1500));
+  assert.equal(over, false, "The answer to the Vault took the browser's card away");
+  assert.deepEqual((await asksOf(it.fixture, "permission")).map(each => each.id), [card.id]);
+  // What they write still does.
+  await send(it.fixture, "msg_after000001", "Leave it");
+  await within(step, 15000, "Their message never ended the card's wait");
+  it.fixture.go("later");
+  await it.fixture.idles(id);
+});
+
+// Apps open what an agent shows in the side panel from its step as it's kept. A page is in it by its
+// address, with no path beside it: an app from before pages could be shown looks only for the path,
+// and opens nothing.
+for (const agent of Object.keys(agents)) {
+  test(`${agent}: a page it shows in the panel reaches the apps by its address, with no path`, { timeout: 120000 }, async t => {
+    const given = { name: "show_in_panel", arguments: { url: "https://bank.example/check" } };
+    const it = await agents[agent](t, [given]);
+    await it.fixture.start();
+    await it.fixture.prompt(id, "Get the prices");
+    if (it.ask) await it.ask();
+    it.fixture.go("go");
+    const [step, ...more] = toolCalls(await it.fixture.idles(id));
+    assert.equal(more.length, 0);
+    assert.equal(step.name, "kuvo_show_in_panel");
+    assert.equal(step.state.status, "completed");
+    assert.deepEqual(step.state.input, given.arguments);
+    t.diagnostic("wire " + JSON.stringify(step));
+  });
+}

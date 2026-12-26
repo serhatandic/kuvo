@@ -708,9 +708,17 @@ impl SidePanel {
     /// computer's isolated Browser preview tab where it has one, any other file in its file viewer.
     pub fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
         if kuvo_box::shown_files::is_page(path) {
+            // (One there already is told before it's on screen: nothing else shows on the way.)
+            let view = self.existing_browser(&Kind::Browser(0)).and_then(|id| match self.current()?.views.get(&id)? {
+                View::Browser(view) => Some(view.clone()),
+                _ => None,
+            });
+            if let Some(view) = &view {
+                view.update(cx, |view, cx| view.show_open_page(path, false, cx));
+            }
             self.open(Kind::Browser(0), cx);
-            if let Some(view) = self.browser() {
-                view.update(cx, |view, cx| view.show_open_page(path, cx));
+            if let Some(view) = self.browser().filter(|_| view.is_none()) {
+                view.update(cx, |view, cx| view.show_open_page(path, true, cx));
             }
             return;
         }

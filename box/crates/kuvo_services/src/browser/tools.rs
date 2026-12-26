@@ -556,6 +556,20 @@ impl ToolServer {
         if name == "kuvo_help" {
             return super::help::answer(self, &params["arguments"], cancel).await;
         }
+        let given = |key: &str| params["arguments"][key].as_str().filter(|given| !given.is_empty());
+        if name == "show_in_panel" && given("path").is_none() && let Some(url) = given("url") {
+            // Shown to the person, a page of theirs is shared with the conversation, so an agent
+            // names only one it has.
+            let tabs = json!({"name":"browser_tabs","arguments":{}});
+            let tabs = self.browser(session, session_bound, &tabs, cancel.clone(), None).await;
+            let listed = tabs["content"][0]["text"].as_str().unwrap_or_default();
+            if tabs["isError"] == true {
+                return tabs;
+            }
+            if !super::manager::lists_page(listed, url) {
+                return text(format!("{url} isn't open in this conversation's browser, so nothing was shown. browser_tabs lists what is."), true);
+            }
+        }
         let (route, fallback) = if name.starts_with("vault_") {
             (
                 "kuvo/vault/tools",

@@ -312,6 +312,8 @@ struct Context<'a> {
     guard: Option<Guard>,
     accept_dialog: bool,
     cancel: &'a CancellationToken,
+    /// The person wrote instead of answering: the call is over, with nothing of a page in its answer.
+    wrote: bool,
 }
 impl Drop for Context<'_> {
     fn drop(&mut self) {
@@ -353,6 +355,7 @@ impl<'a> Context<'a> {
             guard: None,
             accept_dialog,
             cancel,
+            wrote: false,
         };
         ctx.engage().await?;
         Ok(ctx)
@@ -582,11 +585,15 @@ impl<'a> Context<'a> {
     }
     /// The page's words, without what the user gave through Kuvo.
     async fn words(&self) -> io::Result<String> {
-        self.run(&self.hiding_code("text"), json!({})).await
+        self.run(&self.hiding_code("text"), self.codes()).await
     }
     /// Script `name` once every code typed here is marked as secret, wherever the page shows it now.
     fn hiding_code(&self, name: &str) -> String {
         format!("{}\n{}", self.live.config.script("hideCode"), self.live.config.script(name))
+    }
+    /// Its arguments. (Read in a world of Kuvo's own, which the page can't see into.)
+    fn codes(&self) -> Value {
+        json!({"codes":self.live.codes.typed()})
     }
     async fn same_page(&self, host: &str, fields: &[(i64, &str)]) -> io::Result<Option<String>> {
         if fill_site(&self.live.address(&self.p).await).as_deref() != Some(host) {
@@ -625,6 +632,7 @@ impl<'a> Context<'a> {
         let answer = self.live.asks.ask(params, self.cancel).await;
         // (The agent reads what they wrote now: the page can be another's, or gone.)
         if answer["type"] == "wrote" {
+            self.wrote = true;
             return Ok(answer);
         }
         self.resume().await?;
@@ -707,6 +715,13 @@ async fn tab_list(live: &Living, rights: &Access, caller: Option<&str>) -> io::R
     }
     Ok(format!("Tabs:\n{}", listed.join("\n")))
 }
+/// Whether the page at `url` is one that `listed` (`tab_list`) has.
+pub(crate) fn lists_page(listed: &str, url: &str) -> bool {
+    listed.lines().filter(|line| line.starts_with('[')).filter_map(|line| line.rsplit_once(" — ")).any(|(_, address)| {
+        let address = address.trim_end_matches(" (in use)").trim_end_matches(" (user’s tab)");
+        address.trim_end_matches('/') == url.trim_end_matches('/')
+    })
+}
 impl Browser {
     pub(crate) async fn call(
         &self,
@@ -745,5 +760,22 @@ impl Browser {
             part["text"] = json!(live.codes.hide(words(&part["text"])));
         }
         said
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lists_page;
+
+    #[test]
+    fn a_page_is_the_conversations_where_its_tabs_list_it() {
+        let listed = "Tabs:\n[2] Check — https://bank.example/check\n[4] News — today — https://news.example/ (user’s tab) (in use)\n[5] New tab — empty";
+        for url in ["https://bank.example/check", "https://news.example", "https://news.example/"] {
+            assert!(lists_page(listed, url), "{url}");
+        }
+        for url in ["https://bank.example/", "https://bank.example/check?to=1", "today"] {
+            assert!(!lists_page(listed, url), "{url}");
+        }
+        assert!(!lists_page("No tabs are available to this conversation.", "https://bank.example/check"));
     }
 }

@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { bench as benchOf } from "./bench.mjs";
-import { browserMcp, indexOf, said } from "./browser-mcp.mjs";
+import { browserMcp, indexOf, said, openView } from "./browser-mcp.mjs";
 import { chosen, saveSettings } from "./settings-store.mjs";
 
 // A conversation here as the box keeps one: a coding agent's.
@@ -1619,20 +1619,6 @@ test("real Chrome keeps its tabs current as pages rename themselves, follow link
 });
 
 // Tiny WebSocket client for the same authenticated loopback boundary as the app.
-async function openView(record,app=false,query=""){
-  const net=await import("node:net"),crypto=await import("node:crypto"),{once}=await import("node:events"),{until}=await import("./adapter.mjs");
-  const socket=net.createConnection(record.port,"127.0.0.1");let bytes=Buffer.alloc(0),upgraded=false,problem;const messages=[];
-  socket.on("data",chunk=>{
-    bytes=Buffer.concat([bytes,chunk]);
-    if(!upgraded){const end=bytes.indexOf("\r\n\r\n");if(end<0)return;const head=bytes.subarray(0,end).toString();if(!/^HTTP\/1\.1 101/.test(head)){problem=head;return;}bytes=bytes.subarray(end+4);upgraded=true;}
-    for(;;){if(bytes.length<2)return;let length=bytes[1]&127,offset=2;if(length===126){if(bytes.length<4)return;length=bytes.readUInt16BE(2);offset=4;}else if(length===127){if(bytes.length<10)return;length=Number(bytes.readBigUInt64BE(2));offset=10;}if(bytes.length<offset+length)return;const payload=bytes.subarray(offset,offset+length),opcode=bytes[0]&15;bytes=bytes.subarray(offset+length);if(opcode===1){for(const line of payload.toString().split("\n").filter(Boolean))messages.push(JSON.parse(line));}else if(opcode===2)messages.push({binary:Buffer.from(payload)});}
-  });
-  socket.on("error",error=>problem=error.message);
-  await once(socket,"connect");socket.write(`GET /kuvo/browser/view${query} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: ${crypto.randomBytes(16).toString("base64")}\r\nAuthorization: Basic ${Buffer.from("opencode:"+record.password).toString("base64")}\r\nX-Kuvo-Route-Version: 1\r\n${app?"X-Kuvo-From: app\r\n":""}\r\n`);
-  await until(()=>{if(problem)throw new Error(problem);return upgraded;},"View socket did not open",15000);
-  return {send(message){const payload=Buffer.from(JSON.stringify(message)+"\n");const mask=crypto.randomBytes(4),head=payload.length<126?Buffer.from([0x81,0x80|payload.length]):Buffer.from([0x81,0xfe,payload.length>>8,payload.length&255]);for(let i=0;i<payload.length;i++)payload[i]^=mask[i%4];socket.write(Buffer.concat([head,mask,payload]));},until:predicate=>until(()=>{if(problem)throw new Error(problem);const index=messages.findIndex(predicate);return index<0?null:messages.splice(index,1)[0];},()=> "No matching browser view message; received "+JSON.stringify(messages.filter(m=>!m.binary).slice(-12)),15000),has:predicate=>messages.some(predicate),close:async()=>{if(socket.destroyed)return;const closed=once(socket,"close");const mask=crypto.randomBytes(4);socket.write(Buffer.concat([Buffer.from([0x88,0x80]),mask]));socket.end();const timer=setTimeout(()=>socket.destroy(),1000);try{await closed;}finally{clearTimeout(timer);}}};
-}
-
 test("site data lists and removes only matching sites without starting Chrome", {timeout:60000}, async t=>{
   const {computer}=await bench(t);
   const fs=await import("node:fs"),{DatabaseSync}=await import("node:sqlite");

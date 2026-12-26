@@ -409,13 +409,13 @@ impl RunningTurn {
         }
     }
 
-    pub async fn steer(&self, prompt: Prompt, number: u64) -> io::Result<Steer> {
+    pub async fn steer(&self, prompt: Prompt, number: u64, handed: tokio::sync::oneshot::Sender<()>) -> io::Result<Steer> {
         // Selecting an already-ended turn cannot have sent anything to
         // the agent. Only errors from the adapter call are ambiguous.
         let Ok(turn) = self.active(number).await else {
             return Ok(Steer::Declined);
         };
-        turn.steer(prompt).await
+        turn.steer_handing(prompt, handed).await
     }
 
     pub(crate) async fn resume_routine(&self, prompt: Prompt, number: u64) -> io::Result<Steer> {

@@ -23,7 +23,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io::{self, ErrorKind},
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -408,7 +408,7 @@ struct Conversation {
     cleared: bool,
     /// Messages being handed to the running turn, and whether each was
     /// taken back meanwhile.
-    handing: BTreeMap<String, Arc<AtomicBool>>,
+    handing: BTreeMap<String, Arc<line::Handing>>,
     /// Native child input sent, before the agent acknowledges it and opens its child writer.
     child_inputs: BTreeSet<String>,
     relays: BTreeMap<String, line::Relay>,

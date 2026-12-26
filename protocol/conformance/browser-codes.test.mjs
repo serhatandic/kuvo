@@ -7,6 +7,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import zlib from "node:zlib";
 import { test } from "node:test";
 import { until } from "./adapter.mjs";
 import { bench as benchOf } from "./bench.mjs";
@@ -77,13 +78,13 @@ const pages = {
 const reply = { whole: /^Typed the code: all of it is in/, taken: /^Typed the whole code .* the page took it by itself/, unfit: /nothing was typed\. Ask for it again/ };
 
 test("a code goes into any page's field as if typed there", { timeout: 300000, skip: !chrome && "Set KUVO_CONFORMANCE_CHROME_BUILD to a Chrome for Testing build." }, async t => {
-  let html = "";
+  let html = "", next = "";
   const got = [];
   const server = http.createServer((req, res) => {
     const at = new URL(req.url, "http://localhost");
     if (at.pathname === "/report") { got.push(Object.fromEntries(at.searchParams)); return res.writeHead(204).end(); }
     res.writeHead(200, { "content-type": "text/html" });
-    if (at.pathname !== "/") { if (at.pathname === "/in") got.push({ sent: at.searchParams.get("code") }); return res.end("<!doctype html><title>In</title><p>Welcome in</p>"); }
+    if (at.pathname !== "/") { if (at.pathname === "/in") got.push({ sent: at.searchParams.get("code") }); return res.end(next || "<!doctype html><title>In</title><p>Welcome in</p>"); }
     res.end(`<!doctype html><meta charset=utf-8><title>Code</title><p>Enter the code</p><form action=/in>${html}<input id=other aria-label="Another email" style="width:200px"></form><button onclick="report()">Report</button><script>
       function report() { fetch("/report?" + new URLSearchParams({ other: other.value,
         code: window.code ? code() : [...document.querySelectorAll(".d")].map(field => field.value).join("") })); }</script>`);
@@ -149,6 +150,37 @@ test("a code goes into any page's field as if typed there", { timeout: 300000, s
     assert.match(told, reply.taken, told);
     assert.deepEqual(got.filter(each => "sent" in each), [{ sent: "739146" }]);
     for (const words of [told, said(await mcp.call("browser_tabs")), said(await mcp.call("browser_snapshot"))]) assert.doesNotMatch(words, /739146/, words);
+  });
+
+  // A picture and a PDF of a page that shows one code are those of one that shows another: blank
+  // where it is.
+  await t.test("the next page's picture and PDF don't show it", async () => {
+    const sends = `<input class=d name=code maxlength=6><script>document.querySelector(".d").addEventListener("input", event => { if (event.target.value.length === 6) event.target.form.requestSubmit(); });</script>`;
+    const looks = async (code, shape) => {
+      next = "<!doctype html><title>In</title><style>* { font: 30px monospace }</style>" + shape(code);
+      await give(sends, code);
+      const { content } = await mcp.call("browser_screenshot");
+      const pdf = path.join(directory, "page.pdf");
+      fs.rmSync(pdf, { force: true });
+      said(await mcp.call("browser_save_pdf", { path: pdf }));
+      const drawn = [...fs.readFileSync(pdf).toString("latin1").matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)]
+        .map(([, bytes]) => { try { return zlib.inflateSync(Buffer.from(bytes, "latin1"), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).toString("latin1"); } catch { return ""; } });
+      return { picture: content.find(part => part.type === "image").data, pdf: drawn.filter(each => /\bBT\b|\bcm\b/.test(each)).join() };
+    };
+    const shapes = {
+      "in a sentence": code => `<p>You entered <b>${code.slice(0, 3)} ${code.slice(3)}</b></p>`,
+      "in a field": code => `<input value="${code}">`,
+      "right in the page": code => `You entered ${code}`,
+    };
+    for (const [where, shape] of Object.entries(shapes)) {
+      const [one, other] = [await looks("739146", shape), await looks("204863", shape)];
+      assert.ok(one.picture === other.picture, `${where}: the picture shows it`);
+      assert.ok(one.pdf === other.pdf, `${where}: the PDF shows it`);
+    }
+    // (Told apart where it isn't hidden.)
+    const [one, other] = [await looks("739146", () => "<p>111111</p>"), await looks("204863", () => "<p>222222</p>")];
+    assert.ok(one.picture !== other.picture && one.pdf !== other.pdf);
+    next = "";
   });
 
   await t.test("it never sends the page itself", async () => {
