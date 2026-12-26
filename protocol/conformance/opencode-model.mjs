@@ -245,7 +245,8 @@ export async function scriptedOpenCode() {
   const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", KUVO_TEST_PATH_ONLY: "1" };
   const fixture = fileURLToPath(new URL("./opencode-rewind-stand-in.mjs", import.meta.url));
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-  write(openCodeProgram(root, home), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"\n`, { mode: 0o755 });
+  const install = () => write(openCodeProgram(root, home), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"\n`, { mode: 0o755 });
+  install();
   write(path.join(home, "folder-version.json"), '{"version":23}\n');
   write(path.join(home, "box/opencode.json"), "{}");
   const relay = await localRelay();
@@ -253,8 +254,8 @@ export async function scriptedOpenCode() {
   const opencode = {
     home, env, id: undefined,
     get listener() { return listener; },
-    async start() {
-      resident = startBox({ binary: boxBinary(), home, env, relay });
+    async start(binary = boxBinary()) {
+      resident = startBox({ binary, home, env, relay });
       listener = await resident.ready();
       if (!opencode.id) {
         const made = await request(listener, "POST", "kuvo/sessions", { folder: work, model: { providerID: "opencode-agent", id: "default" }, approval: "askFirst" }, headers, 45000);
@@ -274,6 +275,14 @@ export async function scriptedOpenCode() {
         fs.rmSync(program);
         fs.symlinkSync(fs.realpathSync(process.execPath), program);
       }
+    },
+    // A release can stop the stand-in at shutdown. The next box
+    // starts it again from its own saved native transcript.
+    async restartServer() {
+      const pid = opencodePid(home);
+      if (pid) await stopPids([pid]);
+      fs.rmSync(openCodeProgram(root, home), {force: true});
+      install();
     },
     async close() {
       const pid = opencodePid(home);

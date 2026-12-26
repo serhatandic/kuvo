@@ -51,6 +51,7 @@ struct Script {
     recover: Recover,
     let_go: Vec<String>,
     prompts: Vec<String>,
+    prepared: bool,
     /// The IDs of the messages its own conversation has.
     has: Vec<String>,
     /// Whether its agent can say which messages it has.
@@ -177,8 +178,13 @@ impl Thread for StandThread {
             let recover = match &input.kind {
                 TurnKind::Recover { .. } => script.lock().unwrap().recover,
                 TurnKind::Prompt(prompt) => {
-                    script.lock().unwrap().prompts.push(prompt.text.clone());
                     sink.handover(&prompt.id, false).await?;
+                    if prompt.text == "stop before sending" {
+                        script.lock().unwrap().prepared = true;
+                        input.start_cancel.cancelled().await;
+                    }
+                    sink.sending().await?;
+                    script.lock().unwrap().prompts.push(prompt.text.clone());
                     // ("exits" ends its process once it's asked, and says nothing the next time.)
                     if prompt.text == "exits" {
                         tokio::spawn(async move {
@@ -338,6 +344,7 @@ impl Case {
                 says: true,
                 slow: Duration::ZERO,
                 asked: 0,
+                prepared: false,
                 catalog_ready: false,
                 include_opencode: false,
             })),
@@ -968,16 +975,27 @@ async fn one_sent_again_while_its_agent_is_asked_goes_once() {
     assert_eq!((prompts(&case), waiting(&runs).await), (2, vec![("msg_cut".into(), true)]));
 }
 
-// Stopped as it gets ready, and Kuvo gone before that turn ended.
+// Stopped before the write, the turn ends without an answer. The wake stays unconfirmed.
 #[tokio::test]
 async fn a_wake_up_stopped_as_it_gets_ready_doesnt_go_again() {
     let case = Case::left_under_way(Recover::Replays).await;
     let runs = case.next(Vec::new(), None).await;
     case.ended().await;
-    runs.prompt("ses_held".into(), wake_up("silent"), None).await.unwrap();
+    runs.prompt("ses_held".into(), wake_up("stop before sending"), None).await.unwrap();
+    until("prepared", || case.script.lock().unwrap().prepared).await;
+    runs.interrupt("ses_held".into()).await.unwrap();
+    waits_so(&runs, &[("msg_cut", true)]).await;
+    let runs = after(&case, runs).await;
+    waits_so(&runs, &[("msg_cut", true)]).await;
+    assert_eq!(prompts(&case), 0);
+}
+
+#[tokio::test]
+async fn a_wake_up_stopped_after_the_write_doesnt_go_again() {
+    let case = Case::left_under_way(Recover::Replays).await;
+    let runs = asked_with(&case, wake_up("silent"), 1).await;
     runs.interrupt("ses_held".into()).await.unwrap();
     waits_so(&runs, &[("msg_cut", false)]).await;
-    until("its turn was begun", || prompts(&case) == 1).await;
     let runs = after(&case, runs).await;
     waits_so(&runs, &[("msg_cut", true)]).await;
     assert_eq!(prompts(&case), 1);

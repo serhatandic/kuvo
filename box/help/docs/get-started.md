@@ -9,7 +9,7 @@ updated: 2026-12-26
 Kuvo runs on macOS, Windows and Linux. It's free for personal use. [Download it](https://www.kuvo.run/download/) for your computer:
 
 - **macOS 26 or later on Apple silicon** — Open `Kuvo.dmg`, drag **Kuvo** to Applications, then open it.
-- **Windows 11** — Run `KuvoSetup-x64.exe` for Intel or AMD, or `KuvoSetup-arm64.exe` for Arm. You can open Kuvo from the Start menu.
+- **Windows 11** — Run `KuvoSetup-x64.exe` for Intel or AMD, or `KuvoSetup-arm64.exe` for Arm, or use the PowerShell line below. You can open Kuvo from the Start menu.
 - **Linux on x86-64 or Arm64** — Run the line below in a terminal, as your usual user, without `sudo`.
 
 ### From the terminal
@@ -21,6 +21,12 @@ curl -fsSL https://kuvo.run/install.sh | sh
 ```
 
 On a Mac it goes in Applications and opens. If Kuvo is already there, the line only opens it. On Linux, run the line again to update or repair Kuvo.
+
+On Windows, run this in PowerShell. It picks the setup for your PC, downloads it, checks it and opens it:
+
+```powershell
+irm https://kuvo.run/install.ps1 | iex
+```
 
 On a Linux server without a desktop, run this instead and follow the prompts to join your setup:
 

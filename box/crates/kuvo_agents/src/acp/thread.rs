@@ -660,7 +660,7 @@ impl Actor {
     }
 
     /// The servers the session is given: Kuvo's tools, and the computer's MCP servers through the
-    /// relay (for an agent that takes them over HTTP); and what tells them apart.
+    /// relay; and what tells them apart.
     async fn servers(&self, process: &Process) -> io::Result<(Vec<Value>, String)> {
         let Some(relay) = &self.relay else {
             return Ok((Vec::new(), String::new()));
@@ -671,9 +671,8 @@ impl Actor {
                 .map(|(name, value)| json!({"name": name, "value": value}))
                 .collect()
         };
-        // The computer's servers only for one that takes them over HTTP, and their starts brief:
-        // an ACP agent gives up its whole session when one doesn't start.
-        let wiring = Wiring { http_only: false, servers: http, brief: true };
+        // (Their starts brief: an ACP agent gives up its whole session when one doesn't start.)
+        let wiring = Wiring { http_only: false, servers: true, brief: true };
         let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
         let key = wired.key();
         let mut servers = Vec::new();
@@ -691,7 +690,16 @@ impl Actor {
             Some(AgentTools::Http { .. }) | None => {}
         }
         for server in wired.servers {
-            servers.push(json!({"type": "http", "name": server.name, "url": server.url, "headers": [{"name": "Authorization", "value": server.authorization}]}));
+            match server.program {
+                Some(program) => {
+                    let env = program.env.into_iter().map(|(name, value)| json!({"name": name, "value": value})).collect::<Vec<_>>();
+                    servers.push(json!({"name": server.name, "command": program.command, "args": program.args, "env": env}));
+                }
+                None if http => {
+                    servers.push(json!({"type": "http", "name": server.name, "url": server.url, "headers": [{"name": "Authorization", "value": server.authorization}]}));
+                }
+                None => {}
+            }
         }
         Ok((servers, key))
     }
@@ -952,6 +960,9 @@ impl Actor {
             model: Some(input.model.clone()),
         }))
         .await?;
+        if !compact {
+            sink.sending().await?;
+        }
         // (A summary asked for has its row from the turn itself: none of the agent's.)
         process.touch();
         if let Some(records) = self.records.as_mut() {
@@ -1824,6 +1835,9 @@ impl Actor {
                 }
             }
             Err(Failure::Refused(error)) => {
+                if let Some(active) = self.active.as_ref().filter(|a| a.prompt == 1) {
+                    active.sink.refused();
+                }
                 let words = error
                     .data
                     .as_ref()

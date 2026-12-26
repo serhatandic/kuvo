@@ -299,7 +299,11 @@ async fn a_server_that_turns_down_its_sign_in_wants_one_until_you_sign_in_again(
 #[tokio::test]
 async fn kuvo_codes_tools_as_an_agent_is_given_them() {
     let places = Arc::new(ToolPlaces::default());
-    let relay = ToolRelay::new(None, places.clone()).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let run = home.path().join("run");
+    std::fs::create_dir_all(run.join("agents")).unwrap();
+    std::fs::write(run.join("socket.key"), "ab".repeat(32)).unwrap();
+    let relay = ToolRelay::new(Some(run.join("agents/relay.json")), places.clone()).unwrap();
     assert!(relay.agent_tools("ses_one", 1, false).await.unwrap().is_none());
     // On a computer: the program its engine's settings name.
     // (Settings an older box wrote name the server as it was then.)
@@ -326,13 +330,21 @@ async fn kuvo_codes_tools_as_an_agent_is_given_them() {
     };
     assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/mcp"), "{url}");
     assert!(headers[0].1.starts_with("Bearer "));
-    // Where the box keeps agents through its updates: the forwarder, which waits for the relay.
+    // Where the box keeps agents through its updates: the forwarder, which waits for the relay at
+    // its socket.
     relay.set_forwarder(Some(PathBuf::from("/opt/kuvo-box")));
     let Some(AgentTools::Stdio { command, args, env, timeout, .. }) = relay.agent_tools("ses_one", 1, true).await.unwrap() else {
         panic!("the forwarder");
     };
     assert_eq!((command, args), (PathBuf::from("/opt/kuvo-box"), vec!["mcp".into()]));
-    assert_eq!(env.get(std::ffi::OsStr::new("KUVO_TOOL_RELAY")).unwrap().to_str().unwrap(), url);
+    let given = |name: &str| env.get(std::ffi::OsStr::new(name)).map(|value| value.to_str().unwrap());
+    if cfg!(unix) {
+        assert_eq!(given("KUVO_TOOL_SOCKET"), run.join("agents/tools.sock").to_str());
+    } else {
+        assert!(given("KUVO_TOOL_SOCKET").unwrap().starts_with(r"\\.\pipe\kuvo-"));
+    }
+    assert_eq!(given("KUVO_TOOL_RELAY"), None);
+    assert_eq!(given("KUVO_TOOL_RELAY_KEY"), Some(headers[0].1.as_str()));
     assert_eq!(env.get(std::ffi::OsStr::new("KUVO_TOOL_TIMEOUT")).unwrap(), "5000");
     assert_eq!(timeout, Duration::from_secs(85));
     relay.shutdown().await;

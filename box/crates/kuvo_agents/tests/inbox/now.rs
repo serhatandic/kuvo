@@ -108,6 +108,28 @@ async fn stopped_during_startup(stop_first: bool) {
     assert!(case.inbox(&id).await.is_empty());
 }
 
+#[tokio::test]
+async fn a_start_refused_after_stop_leaves_the_whole_user_message_for_the_next_turn() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_refused");
+    case.with(|script| script.continuity = true);
+    case.send(&id, "A turn already heard", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let sent = Arc::new(Notify::new());
+    case.with(|script| script.refuse_after_stop = Some(sent.clone()));
+    let paste = "A long paste. ".repeat(1600);
+    case.send(&id, &paste, Delivery::Steer).await;
+    tokio::time::timeout(Duration::from_secs(5), sent.notified()).await.unwrap();
+    assert!(case.runs.interrupt(id.clone()).await.unwrap());
+    case.settled(&id, 2).await;
+    case.send(&id, "Then this", Delivery::Steer).await;
+    case.settled(&id, 3).await;
+    let prompts = case.runs();
+    assert_eq!(prompts[1].matches(&paste).count(), 1);
+    assert!(prompts[1].ends_with("User message:\nThen this"));
+    assert!(!prompts[1].contains("A turn already heard"));
+}
+
 // "now" is what another agent's message is by default: it cuts nothing.
 #[tokio::test]
 async fn another_agents_now_stops_nothing_unless_the_person_sends_it_now() {
