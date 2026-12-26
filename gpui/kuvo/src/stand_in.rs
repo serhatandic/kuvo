@@ -42,6 +42,7 @@ pub mod marketplace;
 mod mentions;
 mod pages;
 pub mod panel;
+pub mod readme;
 pub mod queue;
 mod search;
 pub mod settings;

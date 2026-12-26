@@ -480,7 +480,7 @@ reply. Earlier receivers can still answer directly.
 `new-sessions`, `approval`, `work`, `pins`, `agent-updates`, `browser`, `updates`, `setup-choices` and
 `choices-before` (`kuvo_store::settings_store`). A change is one transaction from any program, and
 several can be one (`together`); the running Kuvo tells its readers after each, also after
-another program's (`kuvo-box settings`, a setup over SSH). Reading
+another program's (`kuvo-box settings`). Reading
 never makes the file. One that can't be read, or has a newer `user_version`, is left as it is:
 nothing is taken for chosen or allowed, and a change is refused.
 

@@ -2,7 +2,7 @@
 
 How boxes and clients talk. Every computer runs a box (`box/crates`). Kuvo's desktop app
 (`gpui/kuvo_box`) reaches its own computer's box over loopback HTTP, and your other computers' boxes
-through the paired relay. SSH is used for setup and recovery, not app requests. Boxes talk to each
+through the paired relay. A computer is added with a code and an approval, never over SSH. Boxes talk to each
 other as peers, by end-to-end encrypted mail through the relay. Read [How Kuvo works](../docs/architecture/how-kuvo-works.md) first.
 
 **What's where.** The route schema and descriptions live in `box/crates/kuvo_protocol`: each route names its
@@ -624,7 +624,7 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   Older computers may still advertise them; new clients should not offer them. Existing files
   and the safety copies before format changes and moves remain untouched.
 - **Reaching a computer.** The app uses the local connection on its own computer and the paired
-  relay for every other computer. SSH is for setup and recovery of computers, not app requests.
+  relay for every other computer. SSH only brings a released 0.7.2 or beta.1 computer its update.
   So `kuvo/computers` rows no longer say `via`; a client treats a missing one as nothing to show.
   Older clients' `route-to` remains compatible: Noise IK (prologue `kuvo-ssh v1`), paired devices only.
 - An older authority model (standby, ranks) is still read (`box/crates/kuvo_setup/src/actor/predecessor.rs`) until a setup

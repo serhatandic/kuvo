@@ -105,13 +105,13 @@ Every Rust box checks a list of pinned Ed25519 keys (`UPDATE_KEYS`,
 release key, and the offline key lets a newer release replace it without a reinstall.
 
 - **Pinning:** all Rust release verification paths use the same pins: offline media, repair, the
-  feed, peer offers and SSH installation. The envelope names its key, so the feed is unchanged.
+  feed, peer offers and the update of a released computer over SSH. The envelope names its key, so the feed is unchanged.
   Tests sign with throwaway keys. The stored bridge pack keeps its original key.
 - **Use:** releases are signed with the release key. The offline key (private half kept offline, in
   two places) signs only a rotation: a newer release pinning a new release key beside the offline
   key. A new offline key is pinned the same way, signed by the old one. Keep the old offline pin
   beside the new one during the transition: the installed release's own signature must stay
-  verifiable for repair and SSH installation. The next newer release, signed by the new offline
+  verifiable for repair and for that update over SSH. The next newer release, signed by the new offline
   key, removes the old pin. Removing a pin is how a rotation revokes it; never reuse a version number.
 - **Computers that were away:** a version knows only the keys it was built with, so the release that
   pins a new key is signed with one that every version before it knows (the release key, or the

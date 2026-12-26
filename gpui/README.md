@@ -191,8 +191,8 @@ See [the testing guide](../docs/testing.md).
 ## Talking to a box
 
 `kuvo_box` discovers the local resident through `run/serve.json`. Remote
-computers use paired Noise over the relay. SSH is for setup and recovery;
-the legacy SSH route remains available to earlier clients. Browser and terminal
+computers use paired Noise over the relay. The old SSH route is only for
+earlier clients and the tests of it. Browser and terminal
 sockets use local HTTP or paired relay. See [the protocol](../protocol/PROTOCOL.md) and
 [resident launch and rollback](../docs/architecture/one-client-process.md).
 

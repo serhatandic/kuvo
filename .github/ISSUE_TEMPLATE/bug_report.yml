@@ -1,66 +1,49 @@
 name: Bug report
-description: Report something that doesn't work as it should
+description: Something in Kuvo doesn't work as it should
 title: "[Bug]: "
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a problem. Logs and screenshots can include your
-        prompts, code, file paths and account names, so remove anything private
-        before you share them.
+        **The quickest way is in Kuvo 0.8 itself.** Ask any agent to "send a bug report with the logs": you see and can change everything before it goes, privately, to the Kuvo team. If no agent runs, use **⋯ › Help › Send Feedback** at the foot of the sidebar.
+
+        Issues here are public. Leave out names, prompts and code you don't want to share. Report a security vulnerability [privately](https://github.com/serhatandic/kuvo/security/advisories/new) instead.
   - type: textarea
     id: description
     attributes:
       label: What happened?
-      description: What you expected, and what happened instead.
-    validations:
-      required: true
-  - type: textarea
-    id: reproduce
-    attributes:
-      label: Steps to reproduce
-      placeholder: |
-        1. Open a project and start a session with …
-        2. Click …
-        3. See …
+      description: What you did, what you expected, and what happened instead. A screenshot helps.
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: Kuvo version
-      description: Kuvo › About Kuvo.
-      placeholder: 0.1.0
+      description: Click ⋯ at the foot of the sidebar, then Help. It's at the end of the menu.
+      placeholder: 0.8.0-beta.104
     validations:
       required: true
   - type: input
-    id: macos
+    id: system
     attributes:
       label: System
-      description: macOS and your Mac, or iOS and your iPhone, and the engine's version.
-      placeholder: macOS 26.1, MacBook Air M2, engine 2.2.6
+      description: Mac, Windows or Linux, and its version. If it happened on another of your computers, that one's too.
+      placeholder: macOS 26.1, Windows 11 or Ubuntu 24.04
     validations:
       required: true
   - type: input
-    id: model
+    id: agent
     attributes:
-      label: Model and provider
-      description: If it happened in a session, the model it used.
-      placeholder: Claude Sonnet 4.5 with a Claude subscription
+      label: Agent and model
+      description: If it happened in a session or with a bot.
+      placeholder: Codex, GPT-6
   - type: textarea
     id: logs
     attributes:
       label: Logs
       description: |
-        If the engine is involved, the end of the newest file in its log folder,
-        ~/Library/Application Support/run.kuvo.code/opencode/data/opencode/log.
-        Settings › Engine › Show in Finder opens the folder above it.
+        The lines from when it happened. In Kuvo, open Settings, pick the computer, then Advanced › Show Logs.
+        If Kuvo doesn't open, they're `serve.log` and `keeper.log` in `~/.kuvo-code/run` on a Mac and on Linux, and in `%USERPROFILE%\.kuvo-code\run` on Windows.
+        Check them for private details first.
       render: text
-  - type: checkboxes
-    id: security
-    attributes:
-      label: Security check
-      options:
-        - label: This report does not disclose a security vulnerability.
-          required: true
