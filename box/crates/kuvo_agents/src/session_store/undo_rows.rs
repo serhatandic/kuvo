@@ -290,8 +290,7 @@ impl Undo<'_> {
         taken.since.map_or(Ok(()), |at| self.memory_noted_from(at))
     }
 
-    /// Nothing of before counts any more: the conversation goes on in another folder. What went.
-    pub(super) fn clear(&self) -> io::Result<Taken> {
+    fn clear(&self) -> io::Result<Taken> {
         let taken = self.all()?;
         self.0.execute_batch("DELETE FROM undo_note; DELETE FROM undo_memory_since; DELETE FROM before_prompt;").map_err(io::Error::other)?;
         Ok(taken)
@@ -385,9 +384,26 @@ impl Place {
         })
     }
 
+    /// The conversation goes on in another folder, where nothing of before counts: takes it all away
+    /// together with what `write` writes to `agent.json`, or neither. What went.
+    pub(super) fn clear(&self, folder: &Path, write: impl FnOnce() -> io::Result<()>) -> io::Result<Taken> {
+        let Some(mut db) = self.opened(folder)? else {
+            // (All of it is in the file that's written.)
+            write()?;
+            return Ok(Taken::default());
+        };
+        let saving = db.transaction_with_behavior(TransactionBehavior::Immediate).map_err(io::Error::other)?;
+        let taken = Undo(&saving).clear()?;
+        write()?;
+        saving.commit().map_err(io::Error::other)?;
+        Ok(taken)
+    }
+
     /// Makes sure that they're in the conversation's database, before it's opened for a change of both.
     pub(super) fn ready(&self, folder: &Path) -> io::Result<()> {
-        self.opened(folder).map(drop)
+        let written = last_written(folder);
+        self.opened(folder)?;
+        stays_as_old(folder, written)
     }
 
     /// The conversation's database, with what an earlier Kuvo kept in `agent.json` taken in. None while
@@ -432,10 +448,7 @@ impl Place {
         tests::cut_off(folder, "before the rows are saved")?;
         taking.commit().map_err(io::Error::other)?;
         db.close().map_err(|(_, error)| io::Error::other(error))?;
-        // (Whether a turn was stopped just now is judged by when the conversation was last written.)
-        if let Some(written) = written {
-            kuvo_os::files::set_modified(&file, written)?;
-        }
+        stays_as_old(folder, written)?;
         #[cfg(test)]
         tests::cut_off(folder, "before agent.json is written")?;
         if Old::is_in(&agent) {
@@ -453,6 +466,19 @@ fn last_written(folder: &Path) -> Option<std::time::SystemTime> {
         .filter(|file| file.len() > 0)
         .filter_map(|file| file.modified().ok())
         .max()
+}
+
+/// Whether a turn was stopped just now is judged by when the conversation was last written, which
+/// taking in its notes isn't. The log stays, with them in it, while someone else has it open.
+fn stays_as_old(folder: &Path, written: Option<std::time::SystemTime>) -> io::Result<()> {
+    let Some(written) = written else { return Ok(()) };
+    for name in [TRANSCRIPT.to_owned(), format!("{TRANSCRIPT}-wal")] {
+        match kuvo_os::files::set_modified(&folder.join(name), written) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// A day more than Undo keeps the files for, so that no note is cut short while it's still asked for.

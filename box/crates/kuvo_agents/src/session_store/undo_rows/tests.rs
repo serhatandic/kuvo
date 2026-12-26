@@ -113,6 +113,63 @@ async fn what_an_earlier_kuvo_noted_is_taken_in_once_wherever_thats_cut_off() {
     }
 }
 
+/// Someone reads the conversation as its notes are taken in, so SQLite's log stays beside it. A turn
+/// that was stopped an hour ago is still that old, and what the person changed since isn't its.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_turn_stopped_long_ago_isnt_recent_for_its_notes_being_taken_in_while_someone_reads() {
+    let computer = Computer::with(json!({})).await;
+    let (folder, project) = (computer.folder(), computer.home.path());
+    std::fs::write(project.join("a.txt"), "before\n").unwrap();
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(project).status().unwrap().success());
+    let tree = computer.store.snapshots.take(project).await.unwrap().unwrap();
+    std::fs::write(folder.join("agent.json"), json!({"snapshots": {"msg_2": {"before": tree, "at": now() - 3_600_000}}}).to_string()).unwrap();
+    let reader = sqlite::open_agent_index(&folder.join(TRANSCRIPT), Duration::from_secs(1)).unwrap();
+    assert!(!has_rows(&reader).unwrap());
+    let aged = std::time::SystemTime::now() - Duration::from_secs(3600);
+    kuvo_os::files::set_modified(&folder.join(TRANSCRIPT), aged).unwrap();
+    std::fs::write(project.join("a.txt"), "the person's\n").unwrap();
+    let place = computer.store.undo_place(ID);
+    computer.store.mutate_existing(ID, move |folder| place.ready(folder)).await.unwrap();
+    let log = std::fs::metadata(folder.join(format!("{TRANSCRIPT}-wal"))).unwrap();
+    assert!(log.len() > 0, "the reader keeps the log there");
+    computer.store.recover_snapshots(ID).await.unwrap();
+    let note = undo_store(&computer).remove("msg_2").unwrap();
+    assert_eq!((&note["failed"], &note["files"]), (&json!(true), &json!(null)), "{note}");
+    drop(reader);
+    assert!(last_written(&folder).unwrap() > aged + Duration::from_secs(3000), "a note written now is new");
+}
+
+/// Its record can't be written as the conversation goes to another project: it stays where it was,
+/// with all that Undo has of it.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_move_to_a_project_that_fails_loses_no_notes() {
+    use std::os::unix::fs::PermissionsExt;
+    for trial in [false, true] {
+        let computer = Computer::with(from_before()).await;
+        let folder = computer.folder();
+        let mut header: Value = serde_json::from_slice(&std::fs::read(folder.join("session.json")).unwrap()).unwrap();
+        header["model"] = json!({"providerID": "opencode", "id": "test"});
+        std::fs::write(folder.join("session.json"), header.to_string()).unwrap();
+        if trial { computer.trial(true) } else { computer.note("msg_3").await.unwrap() }
+        let (noted, agent) = (computer.all(), computer.agent());
+        // (Its log is there already, so the database can still be written.)
+        let reader = sqlite::open_agent_index(&folder.join(TRANSCRIPT), Duration::from_secs(1)).unwrap();
+        has_rows(&reader).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let there = computer.home.path().join("project").display().to_string();
+        let failed = computer.store.move_project(ID, there.clone(), Vec::new()).await;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(failed.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert_eq!((computer.all(), computer.agent()), (noted, agent), "on trial: {trial}");
+        drop(reader);
+        computer.store.move_project(ID, there, Vec::new()).await.unwrap().unwrap();
+        assert_eq!(computer.all()["notes"].as_array().map_or(0, Vec::len), 0, "on trial: {trial}");
+        assert_eq!(computer.agent()["threads"], json!({}));
+    }
+}
+
 /// `agent.json` as it was put there.
 fn from_before_kept(computer: &Computer) -> Value {
     serde_json::from_slice(&std::fs::read(computer.folder().join("agent.json")).unwrap()).unwrap()

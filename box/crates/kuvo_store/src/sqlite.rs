@@ -12,7 +12,7 @@ use std::{
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use thiserror::Error;
 
@@ -134,11 +134,19 @@ impl Drop for AgentIndex {
         let written = |path: &Path| std::fs::metadata(path).ok().filter(|file| file.len() > 0)?.modified().ok();
         let last = written(&log).map(|at| written(&self.path).map_or(at, |kept| kept.max(at)));
         drop(self.connection.take());
+        let closed = SystemTime::now();
         if let Some(last) = last
             && !log.try_exists().unwrap_or(true)
         {
-            let _ = platform::set_modified(&self.path, last);
+            put_back_time(&self.path, last, closed);
         }
+    }
+}
+
+/// Gives `path` the time `last` again, unless something was written to it after `closed`.
+fn put_back_time(path: &Path, last: SystemTime, closed: SystemTime) {
+    if std::fs::metadata(path).and_then(|file| file.modified()).is_ok_and(|at| at <= closed) {
+        let _ = platform::set_modified(path, last);
     }
 }
 
@@ -609,5 +617,25 @@ pub(crate) fn stop_for_test(file: &str, point: &str) {
         && REACHED.fetch_add(1, Ordering::SeqCst) == *times
     {
         std::process::abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_another_wrote_since_keeps_its_own_time() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("database");
+        std::fs::write(&path, "folded").unwrap();
+        let written = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        let (closed, last) = (SystemTime::now() + Duration::from_secs(60), SystemTime::now() - Duration::from_secs(3600));
+        platform::set_modified(&path, closed + Duration::from_secs(1)).unwrap();
+        let since = written();
+        put_back_time(&path, last, closed);
+        assert_eq!(written(), since, "a write after the log was folded in");
+        put_back_time(&path, last, closed + Duration::from_secs(5));
+        assert!(written() <= last, "nothing wrote since");
     }
 }

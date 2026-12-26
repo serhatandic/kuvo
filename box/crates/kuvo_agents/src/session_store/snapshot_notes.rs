@@ -427,7 +427,10 @@ impl SessionStore {
     pub(super) async fn recover_snapshots(&self, id: &str) -> io::Result<()> {
         let mut open = self.unfinished_notes(id).await?;
         let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
+        let lock = self.root.join(format!(".{id}.lock"));
         let recent = tokio::task::spawn_blocking(move || {
+            // (Taking in older notes writes the conversation, then puts its time back.)
+            let _guard = super::lock_conversation(&lock, &folder).ok();
             let stamp = ["messages-v1.sqlite-wal", TRANSCRIPT, "messages.json"]
                 .into_iter()
                 .filter_map(|name| std::fs::metadata(folder.join(name)).ok())
