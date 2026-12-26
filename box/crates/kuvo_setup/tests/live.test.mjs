@@ -3,6 +3,7 @@
 import { readSetup, seedEarlierSetup } from "../../../../protocol/conformance/setup-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import path from "node:path";
 import { test } from "node:test";
 import { createHash, createHmac, createPrivateKey, createPublicKey, sign, verify } from "node:crypto";
@@ -1012,3 +1013,24 @@ test("relay restart grace lets the same main renew its expired grant", { timeout
 function waitForRenewal(leases, setup, expires) {
   return until(() => leases.leaseFor(setup)?.expires > expires, "the main should renew in restart grace", 12000);
 }
+
+test("a blocked trial mirror cannot reject a saved label or block the next edit", { timeout: 30000 }, async t => {
+  const { computer } = await bench(t);
+  const box = computer("Studio");
+  write(path.join(box.home, "run/test-storage-trial"), "earlier");
+  await box.start();
+  const add = name => post(box, "kuvo/work-queue/labels", { add: name });
+  const db = new DatabaseSync(path.join(box.home, "run/setup.db"));
+  db.exec("BEGIN IMMEDIATE");
+  let first;
+  try {
+    first = await add("First");
+    assert.ok(fs.readFileSync(linkPath(box), "utf8").includes("First"));
+  } finally {
+    db.exec("ROLLBACK");
+    db.close();
+  }
+  const next = await add("Next");
+  assert.deepEqual([first.status, next.status], [200, 200]);
+  assert.deepEqual(next.json.labels.map(row => row.name).sort(), ["First", "Next"]);
+});

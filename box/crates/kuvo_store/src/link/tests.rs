@@ -107,8 +107,12 @@ fn a_full_disk_leaves_the_database_or_the_trial_file_in_charge() {
         .unwrap();
         let mut next = change(2);
         next["shared"]["more"] = json!("w".repeat(500_000));
-        let error = write(&home.join(PATH), &next).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::StorageFull, "{error}");
+        let result = write(&home.join(PATH), &next);
+        if trial {
+            result.unwrap();
+        } else {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+        }
         drop(db);
         prepare(home).unwrap();
         let got = read::<Value>(&home.join(PATH)).unwrap().unwrap();
@@ -244,9 +248,15 @@ fn a_full_disk_at_each_file_publication_keeps_the_whole_authoritative_change() {
             let root = fixture(trial);
             let home = root.path();
             files::fail_next(step, &home.join(file), io::ErrorKind::StorageFull);
-            let error = write(&home.join(PATH), &change(2)).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::StorageFull, "{file} {step}");
-            let expected = change(if trial { 1 } else { 2 });
+            let result = merge(&home.join(PATH), &change(1), &change(2), false, |_| {});
+            if trial {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::StorageFull);
+            } else {
+                let saved = result.unwrap();
+                assert_eq!(saved, change(2));
+                assert_eq!(merge(&home.join(PATH), &saved, &change(3), false, |_| {}).unwrap(), change(3));
+            }
+            let expected = change(if trial { 1 } else { 3 });
             prepare(home).unwrap();
             assert_eq!(read::<Value>(&home.join(PATH)).unwrap().unwrap(), expected);
             let small: Value = files::read_json(&home.join(PATH)).unwrap().unwrap();

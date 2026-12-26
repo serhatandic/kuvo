@@ -289,15 +289,15 @@ impl Saved {
     }
 
     fn save(
-        &self,
+        self,
         home: &Path,
         record: &Record,
         brought: Option<Digest32>,
         confirmed: bool,
-    ) -> io::Result<()> {
+    ) -> io::Result<Self> {
         let rows = Rows::split(record);
         if self.rows == rows && self.confirmed == confirmed && self.brought == brought {
-            return self.publish(home);
+            return Ok(self);
         }
         let prior = self.confirmed.then_some(self.revision).flatten();
 
@@ -320,14 +320,13 @@ impl Saved {
         })?;
         // A FULL commit waits for the write-ahead log once, in SQLite.
         kuvo_os::files::note_wait(&home.join(FILE));
-        Self {
+        Ok(Self {
             rows,
             confirmed,
             revision: Some(revision),
             prior,
             brought,
-        }
-        .publish(home)
+        })
     }
 }
 
@@ -373,18 +372,28 @@ pub fn prepare(home: &Path) -> io::Result<()> {
     let Some((record, digest)) = earlier(&home.join(super::PATH), saved.revision.is_some())? else {
         return Ok(());
     };
-    saved.save(home, &record, Some(digest), !kuvo_updates::on_trial(home))
+    saved.save(home, &record, Some(digest), !kuvo_updates::on_trial(home))?.publish(home)
 }
 
 pub(super) fn write(path: &Path, record: &Record) -> io::Result<()> {
     let home = files::parent(files::parent(path)?)?;
     let saved = Saved::get(home)?;
-    if !saved.confirmed {
+    // A failed second write must never turn an accepted edit into a
+    // refusal. Return the committed record to the owner. The next open
+    // or save finishes the publication under this same lock.
+    let publication = if !saved.confirmed {
         // Staged homes still belong to their original layout until the
         // setup owner opens them. A trial file is always authoritative.
         earlier(path, saved.revision.is_some())?;
         let bytes = serde_json::to_vec(record)?;
-        files::write_atomic(path, &bytes)?;
+        if let Err(error) = files::write_atomic(path, &bytes) {
+            // Directory sync may have failed after replacement. Under the
+            // link lock we can tell exactly which record is now visible.
+            if files::read(path)?.as_ref() != Some(&bytes) {
+                return Err(error);
+            }
+            eprintln!("syncing the saved setup: {error}");
+        }
         #[cfg(test)]
         super::tests::cut("earlier");
         if saved.revision.is_none() {
@@ -399,6 +408,11 @@ pub(super) fn write(path: &Path, record: &Record) -> io::Result<()> {
     } else {
         // Finish any interrupted publication before advancing another step.
         saved.publish(home)?;
-        saved.save(home, record, saved.brought, true)
+        let brought = saved.brought;
+        Ok(saved.save(home, record, brought, true)?)
+    };
+    if let Err(error) = publication.and_then(|committed| committed.publish(home)) {
+        eprintln!("publishing the committed setup: {error}");
     }
+    Ok(())
 }
