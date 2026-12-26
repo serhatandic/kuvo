@@ -14,7 +14,7 @@ use crate::{
     session_store::{MessageOrder, SessionHeader, SessionStore},
 };
 use kuvo_protocol::settings_pages;
-use kuvo_store::settings_store;
+use kuvo_store::{message_origin::goes_on, settings_store};
 use serde_json::Value;
 use std::{
     collections::HashMap,
@@ -45,8 +45,9 @@ const MESSAGES: usize = 6;
 const LAST_ANSWER: usize = 3000;
 const EARLIER: usize = 900;
 const PAGE: u32 = 60;
-/// How far back what was said to the person last is looked for, and then what was said before it.
+/// How far back it's read at most, for what was said to the person last and what they wrote before it.
 const PAGES: usize = 20;
+/// How much further once both are found, for the rest of the messages.
 const BEFORE: usize = 4;
 /// How long after it was said something still gets one: opening an old conversation asks no model.
 const FRESH: u64 = 24 * 3_600_000;
@@ -301,9 +302,11 @@ impl Inner {
         // Off: nothing is read, and nothing leaves this computer.
         let Some(picked) = self.picked() else { return };
         let (service, session, epoch) = (Arc::downgrade(self), session.to_owned(), conversation.epoch);
+        let made = conversation.made.as_ref().filter(|(_, by)| *by == picked).map(|(turn, _)| turn.clone());
+        let known: Vec<String> = conversation.about.iter().cloned().chain(made).collect();
         conversation.looking = Some(AbortOnDropHandle::new(tokio::spawn(async move {
             let Some(service) = service.upgrade() else { return };
-            let open = match service.open(&session).await {
+            let open = match service.open(&session, &known).await {
                 Ok(open) => open,
                 Err(error) => {
                     eprintln!("Kuvo couldn't read {session} for a suggestion: {error}");
@@ -324,7 +327,7 @@ impl Inner {
             conversation.making = None;
             conversation.about = None;
             conversation.shown.send_if_modified(|shown| shown.take().is_some());
-            if conversation.made.as_ref() == Some(&(open.turn.clone(), picked.clone())) {
+            if !open.whole || conversation.made.as_ref() == Some(&(open.turn.clone(), picked.clone())) {
                 return;
             }
             service.make(&session, conversation, open, picked);
@@ -475,8 +478,8 @@ impl Inner {
     }
 
     /// What the agent said to the person last that they haven't answered, with what was said
-    /// before it.
-    async fn open(&self, session: &str) -> io::Result<Open> {
+    /// before it. `known`: turns that had their suggestion, of which nothing more is read.
+    async fn open(&self, session: &str, known: &[String]) -> io::Result<Open> {
         let Some(header) = self.store.read(session).await? else { return Ok(Open::Nothing) };
         let marks = header.shared_fields().get("metadata");
         if header.parent().is_some() || marks.is_some_and(|marks| marks["kuvoSubagent"] == true) {
@@ -489,7 +492,7 @@ impl Inner {
             return Ok(Open::Later);
         }
         let header = Value::Object((**header.shared_fields()).clone());
-        let (mut rows, mut after, mut found) = (Vec::new(), None, None);
+        let (mut reading, mut after) = (Reading::default(), None);
         for _ in 0..PAGES {
             let Some(mut page) = self.store.message_page(session, after.take(), PAGE, MessageOrder::NewestFirst).await? else {
                 break;
@@ -499,24 +502,42 @@ impl Inner {
             if kuvo_store::bot_note::is_bot(&header) {
                 kuvo_store::bot_note::read(&mut page.messages);
             }
-            rows.extend(page.messages);
-            let tells = |end: usize| self.plans.tells_person(&header, &rows, end, whole);
-            match last_said(&rows, whole, tells) {
-                Read::Further => {}
-                Read::Nothing => return Ok(Open::Nothing),
-                Read::Said { last, all } => {
-                    let (_, pages) = found.take().unwrap_or((None, 0));
-                    if all || pages == BEFORE {
-                        return Ok(Open::Said(last));
-                    }
-                    found = Some((Some(last), pages + 1));
-                }
-            }
-            if whole {
+            if reading.take(page.messages, whole, known, |rows, end| self.plans.tells_person(&header, rows, end, whole)) {
                 break;
             }
         }
-        Ok(found.and_then(|(last, _)| last).map_or(Open::Nothing, Open::Said))
+        Ok(reading.found.map_or(Open::Nothing, Open::Said))
+    }
+}
+
+/// What's read of a conversation, a page at a time.
+#[derive(Default)]
+struct Reading {
+    /// Newest first.
+    rows: Vec<Value>,
+    found: Option<LastSaid>,
+    /// How many pages were read since what was said last and something the person wrote were found.
+    further: usize,
+}
+
+impl Reading {
+    /// Takes the next page, and answers whether that's all it needs. `whole`: it's the last there is.
+    fn take(&mut self, page: Vec<Value>, whole: bool, known: &[String], tells: impl Fn(&[Value], usize) -> bool) -> bool {
+        self.rows.extend(page);
+        let (last, all) = match last_said(&self.rows, whole, |end| tells(&self.rows, end)) {
+            Read::Further => return whole,
+            Read::Nothing => {
+                self.found = None;
+                return true;
+            }
+            Read::Said { last, all } => (last, all),
+        };
+        let known = known.contains(&last.turn);
+        // (However much quiet work came in between: without their question an answer reads as none.)
+        let asked = last.said.iter().any(|said| matches!(said, Said::Person(_)));
+        self.found = Some(LastSaid { whole: !known, ..last });
+        self.further += usize::from(asked);
+        all || known || self.further > BEFORE
     }
 }
 
@@ -530,9 +551,11 @@ enum Open {
 
 struct LastSaid {
     turn: String,
-    /// The last messages, oldest first: what the person typed and how each answer to them ended.
-    /// No tool calls, no thinking and no files.
+    /// The last messages, oldest first: what the person typed and the last words of each turn that
+    /// said something to them. No tool calls, no thinking and no files.
     said: Vec<Said>,
+    /// Not where that turn was known: then it was read no further.
+    whole: bool,
 }
 
 enum Read {
@@ -549,9 +572,15 @@ fn last_said(rows: &[Value], whole: bool, tells: impl Fn(usize) -> bool) -> Read
     let mut said: Vec<Said> = Vec::new();
     let mut turn: Option<String> = None;
     let mut told: Option<String> = None;
+    // This turn's last words are here: the steps before them aren't its answer.
+    let mut spoke = false;
+    let mut went_on = false;
     for (at, row) in rows.iter().enumerate() {
         match row["type"].as_str() {
+            // (A usage limit stopped it there, and it went on: it's one turn.)
+            Some("idle") if std::mem::take(&mut went_on) && row["outcome"] == "failed" => {}
             Some("idle") => {
+                spoke = false;
                 let begins = rows[at + 1..].iter().position(|row| row["type"] == "idle").map(|end| at + 1 + end);
                 if begins.is_none() && !whole {
                     break;
@@ -567,11 +596,21 @@ fn last_said(rows: &[Value], whole: bool, tells: impl Fn(usize) -> bool) -> Read
                 }
             }
             Some("user") if turn.is_none() && persons(row) => return Read::Nothing,
-            Some("user") => gather(&mut said, row),
-            Some("assistant") if told.is_some() => {
-                gather(&mut said, row);
-                if turn.is_none() && !said.is_empty() {
-                    turn = told.clone();
+            Some("user") => {
+                if row["delivery"] != "queue" {
+                    went_on = goes_on(row);
+                }
+                // (Only files: there are no words of theirs to go by.)
+                let text = row["text"].as_str().unwrap_or_default().trim();
+                if typed(row) && !text.is_empty() {
+                    said.push(Said::Person(shortened(text, EARLIER)));
+                }
+            }
+            Some("assistant") if told.is_some() && !spoke => {
+                if let Some(words) = words(row) {
+                    said.push(Said::Agent(shortened(&words, if said.is_empty() { LAST_ANSWER } else { EARLIER })));
+                    spoke = true;
+                    turn = turn.or_else(|| told.clone());
                 }
             }
             _ => {}
@@ -583,7 +622,7 @@ fn last_said(rows: &[Value], whole: bool, tells: impl Fn(usize) -> bool) -> Read
     let all = whole || said.len() == MESSAGES;
     said.reverse();
     match turn {
-        Some(turn) => Read::Said { last: LastSaid { turn, said }, all },
+        Some(turn) => Read::Said { last: LastSaid { turn, said, whole: true }, all },
         None if whole => Read::Nothing,
         None => Read::Further,
     }
@@ -612,7 +651,7 @@ fn tidy(conversations: &mut HashMap<String, Conversation>) {
 /// chat's work or one of Kuvo's notes.
 fn typed(row: &Value) -> bool {
     let marks = &row["metadata"]["kuvo"];
-    row["type"] == "user"
+    kuvo_store::message_origin::persons_word(row)
         && ["news", "groupChatGrant", "groupCard", "note", "wake", "nativeCompletion"]
             .iter()
             .all(|mark| marks[*mark].is_null())
@@ -645,31 +684,15 @@ enum Said {
     Agent(String),
 }
 
-/// Takes `row` (rows come newest first) into what was said: of an answer's steps, only the last
-/// words.
-fn gather(said: &mut Vec<Said>, row: &Value) {
-    match row["type"].as_str() {
-        Some("user") if typed(row) => {
-            let text = row["text"].as_str().unwrap_or_default().trim();
-            // (Only files: there are no words of theirs to go by.)
-            if !text.is_empty() {
-                said.push(Said::Person(shortened(text, EARLIER)));
-            }
-        }
-        Some("assistant") if !matches!(said.last(), Some(Said::Agent(_))) => {
-            let words: Vec<&str> = row["content"].as_array().into_iter().flatten()
-                .filter(|part| part["type"] == "text")
-                .filter_map(|part| part["text"].as_str())
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .collect();
-            if !words.is_empty() {
-                let most = if said.is_empty() { LAST_ANSWER } else { EARLIER };
-                said.push(Said::Agent(shortened(&words.join("\n\n"), most)));
-            }
-        }
-        _ => {}
-    }
+/// What a step of the agent's says, if it has words.
+fn words(row: &Value) -> Option<String> {
+    let words: Vec<&str> = row["content"].as_array().into_iter().flatten()
+        .filter(|part| part["type"] == "text")
+        .filter_map(|part| part["text"].as_str())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .collect();
+    (!words.is_empty()).then(|| words.join("\n\n"))
 }
 
 /// `text` within `most` characters: its beginning, and more of its end, where an answer asks and
@@ -790,23 +813,135 @@ mod tests {
         assert_eq!(efforts(&[], Some("high")), None);
     }
 
+    fn user(text: &str, person: bool) -> Value {
+        json!({"type": "user", "id": format!("msg_{text}"), "text": text, "metadata": {"kuvo": {"person": person}}})
+    }
+
+    fn step(text: &str) -> Value {
+        json!({"type": "assistant", "finish": "stop", "time": {"completed": 2}, "content": [{"type": "tool", "state": {}}, {"type": "text", "text": text}]})
+    }
+
+    fn ended(outcome: &str) -> Value {
+        json!({"type": "idle", "outcome": outcome, "time": {"created": kuvo_store::now_ms_u64()}})
+    }
+
+    /// Whether a bot's turn says something to the person, as the box judges it.
+    fn tells(rows: &[Value], end: usize) -> bool {
+        kuvo_store::bot_turns::says(rows, end, true) == kuvo_store::bot_turns::Says::Message
+    }
+
+    /// What's read of `rows` (oldest first), each with who said it.
+    fn read(rows: &[Value]) -> Vec<String> {
+        let rows: Vec<Value> = rows.iter().rev().cloned().collect();
+        let Read::Said { last, .. } = last_said(&rows, true, |end| tells(&rows, end)) else { return Vec::new() };
+        shown(last)
+    }
+
+    fn shown(last: LastSaid) -> Vec<String> {
+        last.said.into_iter().map(|said| match said {
+            Said::Person(text) => format!("person: {text}"),
+            Said::Agent(text) => format!("agent: {text}"),
+        }).collect()
+    }
+
     #[test]
     fn it_reads_the_persons_words_and_how_each_answer_ended() {
         let rows = [
-            json!({"type":"user","text":"Fix the login","files":[{"uri":"file:///secret.png"}]}),
+            json!({"type":"user","id":"msg_0","text":"Fix the login","files":[{"uri":"file:///secret.png"}]}),
             json!({"type":"assistant","content":[{"type":"text","text":"Looking."},{"type":"tool","state":{"metadata":{"output":"TOOL OUTPUT"}}}]}),
-            json!({"type":"user","text":"[Wake-up] A command ended"}),
+            json!({"type":"user","id":"msg_1","text":"[Wake-up] A command ended"}),
             json!({"type":"assistant","content":[{"type":"reasoning","text":"THINKING"},{"type":"text","text":"x".repeat(9000)}]}),
             json!({"type":"assistant","content":[{"type":"tool","state":{}}]}),
+            ended("succeeded"),
         ];
-        let mut said = Vec::new();
-        for row in rows.iter().rev() {
-            gather(&mut said, row);
-        }
-        said.reverse();
-        assert_eq!(said[0], Said::Person("Fix the login".into()));
-        let text = prompt(&said);
+        let rows: Vec<Value> = rows.into_iter().rev().collect();
+        let Read::Said { last, all: true } = last_said(&rows, true, |_| true) else { panic!("nothing was said") };
+        assert_eq!(last.said[0], Said::Person("Fix the login".into()));
+        let text = prompt(&last.said);
         assert!(!text.contains("TOOL OUTPUT") && !text.contains("THINKING") && !text.contains("secret") && !text.contains("Wake-up"));
         assert!(text.chars().count() < INSTRUCTION.chars().count() + LAST_ANSWER + 400);
+    }
+
+    /// (#7081: the model read the question and the second message, and suggested to ask again.)
+    #[test]
+    fn an_answer_is_read_though_another_message_followed_it() {
+        assert_eq!(read(&[
+            user("How are you deleting files?", true), step("Over SSH."), ended("succeeded"),
+            user("[Message from Mira] Built.", false), step("The beta is ready. Release it?"), ended("succeeded"),
+        ]), ["person: How are you deleting files?", "agent: Over SSH.", "agent: The beta is ready. Release it?"]);
+    }
+
+    #[test]
+    fn of_one_turn_only_its_last_words_are_read() {
+        assert_eq!(read(&[
+            user("Fix the login", true), step("Looking."), step("Found it."), step("Fixed."), ended("succeeded"),
+        ]), ["person: Fix the login", "agent: Fixed."]);
+        // What they write in the middle of it stands where it was.
+        assert_eq!(read(&[
+            user("Fix the login", true), step("Looking."), user("And the logout", true), step("Found both."), step("Both are fixed."), ended("succeeded"),
+            user("Ship it", true), step("Shipping."), user("Wait", true), ended("interrupted"),
+            user("Now", true), step("Shipped."), ended("succeeded"),
+        ]), ["agent: Both are fixed.", "person: Ship it", "agent: Shipping.", "person: Wait", "person: Now", "agent: Shipped."]);
+        assert_eq!(read(&[
+            user("Fix the login", true), step("Looking."), user("And the logout", true), step("Both are fixed."), ended("succeeded"),
+        ]), ["person: Fix the login", "person: And the logout", "agent: Both are fixed."]);
+        // A usage limit stopped it, and it went on.
+        let on = json!({"type": "user", "id": "msg_on", "text": "Go on.", "metadata": {"kuvo": {"note": {"from": "Kuvo", "line": ""}, "goesOn": true}}});
+        assert_eq!(read(&[
+            user("Fix the login", true), step("Looking."), ended("failed"), on, step("Fixed."), ended("succeeded"),
+        ]), ["person: Fix the login", "agent: Fixed."]);
+    }
+
+    #[test]
+    fn a_quiet_turn_takes_no_place_and_answers_nothing() {
+        let mut rows = vec![user("How are you deleting files?", true), step("Over SSH."), ended("succeeded")];
+        for n in 0..8 {
+            let group = json!({"type": "user", "id": "msg_group", "text": "[Group Chat] Reply", "metadata": {"kuvo": {"person": false, "groupChatGrant": {}}}});
+            rows.extend([if n % 2 == 0 { user("[Message from Mira] Still building.", false) } else { group }, step("Noted."), ended("succeeded")]);
+        }
+        assert_eq!(read(&rows), ["person: How are you deleting files?", "agent: Over SSH."]);
+        rows.extend([user("[Message from Mira] Built.", false), step("The beta is ready. Release it?"), ended("succeeded")]);
+        assert_eq!(read(&rows), ["person: How are you deleting files?", "agent: Over SSH.", "agent: The beta is ready. Release it?"]);
+    }
+
+    /// Reads `rows` (oldest first) as the store gives them. What's found, and how many pages that took.
+    fn pages(rows: &[Value], known: &[String]) -> (Option<LastSaid>, usize) {
+        let rows: Vec<Value> = rows.iter().rev().cloned().collect();
+        let (mut reading, mut read) = (Reading::default(), 0);
+        let all = rows.chunks(PAGE as usize);
+        let count = all.len();
+        for page in all.take(PAGES) {
+            read += 1;
+            if reading.take(page.to_vec(), read == count, known, tells) {
+                break;
+            }
+        }
+        (reading.found, read)
+    }
+
+    #[test]
+    fn a_long_quiet_stretch_loses_no_question_and_a_long_conversation_costs_a_few_pages() {
+        let quiet = |turns: usize| (0..turns).flat_map(|_| [user("[Message from Mira] Still building.", false), step("Noted."), ended("succeeded")]);
+        let question = [user("How are you deleting files?", true), step("Over SSH."), ended("succeeded")];
+        let second = [user("[Message from Mira] Built.", false), step("The beta is ready. Release it?"), ended("succeeded")];
+        let long: Vec<Value> = quiet(2000).collect();
+
+        // 900 rows, 15 pages, between the two.
+        let stretch: Vec<Value> = long.iter().cloned().chain(question.clone()).chain(quiet(300)).chain(second.clone()).collect();
+        let (found, read) = pages(&stretch, &[]);
+        assert_eq!(shown(found.unwrap()), ["person: How are you deleting files?", "agent: Over SSH.", "agent: The beta is ready. Release it?"]);
+        assert_eq!(read, 16 + BEFORE, "the rest of the messages is looked for no further");
+        // The turns after it that say nothing new read it no further than to there.
+        let (found, read) = pages(&stretch, &["msg_[Message from Mira] Built.".into()]);
+        assert_eq!((found.unwrap().whole, read), (false, 1));
+
+        // Nothing of theirs in reach: what was said last is there all the same.
+        let (found, read) = pages(&long.iter().cloned().chain(second.clone()).collect::<Vec<_>>(), &[]);
+        assert_eq!((shown(found.unwrap()).len(), read), (1, PAGES));
+
+        // A conversation of theirs, however long: one page.
+        let talk: Vec<Value> = (0..5000).flat_map(|_| question.clone()).collect();
+        let (found, read) = pages(&talk, &[]);
+        assert_eq!((found.unwrap().said.len(), read), (MESSAGES, 1));
     }
 }
