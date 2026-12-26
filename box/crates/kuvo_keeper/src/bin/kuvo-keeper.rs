@@ -12,6 +12,7 @@ fn main() -> ExitCode {
         println!("{}", build_stamp::COMMIT.unwrap_or("development"));
         return ExitCode::SUCCESS;
     }
+    kuvo_os::process::run_at_ordinary_priority();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

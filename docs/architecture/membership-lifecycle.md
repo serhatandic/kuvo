@@ -16,6 +16,13 @@ the account started, changed, or entered another enrollment since.
   the former setup remain effective when a member rejoins it. Relay closes an
   open session when its pairing ID is replaced. The old computer
   roster entry and retired key pair remain revoked at the primary.
+- An app's access is held by the computer that let it in (`by` in its row) and ends with it. A
+  removal takes both out in one save (`Membership::end_unvouched`), and `Link::grants` refuses a row
+  whose computer left wherever it's still listed, as after a removal by an older main. The app isn't
+  denied: with its computer back in a setup, it pairs again.
+- A row without `by` is from a main of a release before the record. Only an updated main ends it: an
+  app asks to be paired again once each time it's turned away, and an older main would answer with the
+  same row. So a member keeps taking it, whichever computer updates first.
 - A restart between unlink and join can bootstrap a standalone setup. That never
   turns foreign revocation history into independent work. A new setup code request on a machine-layout Box
   persists fresh credentials for that code, including when an older detach

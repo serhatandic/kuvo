@@ -15,7 +15,7 @@ import { bench as conformanceBench } from "./bench.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
-import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession, askFirst, sessionAsks } from "./claude.mjs";
+import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession, askFirst, sessionAsks, answerSessionAsk } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 import { setWakes, wakesOf } from "./wakes.mjs";
 import { breakMessages, holdMessages, savedLine, savedQueue, saveLine, saveQueue } from "./line.mjs";
@@ -326,7 +326,7 @@ test("a moving or moved conversation fences session actions and live ask replies
   const chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
   const moving = "ses_movingAction", gone = "ses_movedGone", stale = "ses_movedStale";
-  here.agents.seed(moving, { title: "Moving chat", directory: chats, window: 1000000 });
+  here.agents.seed(moving, { title: "Moving chat", directory: chats, window: 1000000, permissions: askFirst });
   here.agents.seed(stale, { title: "Stale copy", directory: chats, window: 1000000, permissions: askFirst });
   here.agents.script("Ask to edit", [
     { update: { sessionUpdate: "tool_call", toolCallId: "t_edit", kind: "edit",
@@ -677,6 +677,16 @@ test("unlinking a destination with an unheard switch receipt leaves the source h
   assert.deepEqual(readJSON(path.join(agentFolder(source), session, "messages.json")).map(row => row.id), ["msg_original"]);
   assert.deepEqual((await agentUsers(destination, session)).map(row => row.id), ["msg_original"]);
 });
+
+/** Whether `peer`'s news sent since `after` (of what the relay delivered) is what `computer` has of it. One that
+ *  restarts with the same to say only confirms what it said last, whose time then stays. */
+function toldAgain(computer, peer, incoming, after) {
+  const known = announcedAgents(computer.home)[peer.key];
+  return incoming.sent(after).some(({ agents, agentsDelta, agentsAt }) => {
+    const at = agents?.at ?? agentsDelta?.at ?? agentsAt;
+    return at != null && at === known?.at;
+  });
+}
 
 async function readyToMove(resident, session, peer) {
   let last;
@@ -1936,7 +1946,7 @@ test("incoming bundles keep independent conversations and import a repeated part
   const { main, member } = seedPeerSetup(here.home, relay.url);
   const ask = await moveMail(t, relay, main);
   const local = "ses_importIndependent", directory = path.join(here.home, "chats");
-  here.agents.seed(local, { title: "Original chat", directory, window: 1000000 });
+  here.agents.seed(local, { title: "Original chat", directory, window: 1000000, permissions: askFirst });
   const original = fs.readFileSync(path.join(agentFolder(here), local, "session.json"));
   const resident = await here.start().ready();
   await until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + local)).status === 200,
@@ -2606,15 +2616,8 @@ test("a destination resumes a partial move after restarting", {
   const afterStop = relay.delivered.length;
   const restarted = there.start();
   await restarted.ready();
-  // The destination can confirm or amend its last announcement instead of repeating it.
-  await until(() => {
-    const known = announcedAgents(here.home)[member.key];
-    if (!known?.features?.includes("moves.two-computers")) return false;
-    return incoming.sent(afterStop).some(({ agents, agentsDelta, agentsAt }) => {
-      const at = agents?.at ?? agentsDelta?.at ?? agentsAt;
-      return at != null && at === known.at;
-    });
-  }, () => "The restarted destination did not announce that it could receive moves\n" + restarted.log());
+  await until(() => announcedAgents(here.home)[member.key]?.features?.includes("moves.two-computers")
+    && toldAgain(here, member, incoming, afterStop), () => "The restarted destination did not announce that it could receive moves\n" + restarted.log());
   release();
   outgoing.send({ move: remaining });
   await moveRetired(here, id, () => sourceProcess.log() + "\n" + restarted.log());
@@ -3294,6 +3297,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   const here = await computer("account-source"), there = await computer("account-target");
   const { main, member } = seedPeerSetup(here.home, relay.url);
   seedPeerSetup(there.home, relay.url, 2);
+  const codec = await testMail(t), incoming = mailBetween(relay, codec, there, here);
   const id = "ses_accountMove", chats = path.join(here.home, "chats");
   fs.mkdirSync(chats, { recursive: true });
   here.agents.seed(id, { title: "Account chat", directory: chats });
@@ -3331,23 +3335,23 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   await targetProcess.stop();
   await until(() => !relay.has(Buffer.from(member.address,"base64url")), "The first destination did not disconnect");
   fs.renameSync(executable + ".off", executable);
-  const signedOutAt = Date.now();
+  const signedOutAfter = relay.delivered.length;
   const signedOut = there.start();
   await signedOut.ready();
   await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-out destination did not reconnect");
-  await until(() => announcedAgents(here.home)[member.key]?.at >= signedOutAt, "The source did not hear the restarted destination");
+  await until(() => toldAgain(here, member, incoming, signedOutAfter), "The source did not hear the restarted destination");
   await readyToMove(source, id, member);
   await refuses();
   await signedOut.stop();
   await until(() => !relay.has(Buffer.from(member.address,"base64url")), "The signed-out destination did not disconnect");
   there.agents.signIn();
-  const signedInAt = Date.now();
+  const signedInAfter = relay.delivered.length;
   await there.start().ready();
   await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-in destination did not reconnect");
-  await until(() => announcedAgents(here.home)[member.key]?.at >= signedInAt, "The source did not hear the restarted destination");
+  await until(() => toldAgain(here, member, incoming, signedInAfter), "The source did not hear the restarted destination");
   await readyToMove(source, id, member);
 
-  const { sealOneWay, openOneWay, frame, Frame } = await testMail(t);
+  const { sealOneWay, openOneWay, frame, Frame } = codec;
   const note = `On ${place}, Account chat uses the account signed in there.`;
   const a = Buffer.from(member.address, "base64url"), b = Buffer.from(main.address, "base64url");
   t.after(relay.intercept(a, b, packet => {
@@ -5177,4 +5181,136 @@ test("queue and wake-up changes reach the owner after a conversation moves", { t
   const cancelled = await post(wakes + "/cancel", { wake: listing.json.wakes[0].id });
   assert.equal(cancelled.status, 200, cancelled.text);
   assert.deepEqual((await request(to, "GET", wakes)).json.wakes, []);
+});
+
+test("a session that moves goes by what its new computer allows, from its first turn there", { timeout: 300000 }, async t => {
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("mode-source"), there = await computer("mode-destination");
+  const { member } = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  const allows = (box, fullAccess) => write(path.join(box.home, "box/approval.json"), JSON.stringify({ fullAccess, last: "askFirst", since: 10 }));
+  allows(here, true);
+  allows(there, false);
+  const directory = path.join(here.home, "chats");
+  fs.mkdirSync(directory, { recursive: true });
+  const free = [["read", "*.env"], ["read", "*.env.*"], ["doom_loop", "*"], ["external_directory", "*"]]
+    .map(([action, resource]) => ({ action, resource, effect: "allow" }));
+  const full = "ses_modeFull", old = "ses_modeOld";
+  here.agents.seed(full, { title: "Full Access", directory, permissions: free, metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } });
+  // From before there were approvals, and never set to one: where it was, it runs as it ran.
+  here.agents.seed(old, { title: "From long ago", directory, permissions: [{ action: "*", resource: "*", effect: "allow" }] });
+  const source = here.start(), destination = there.start();
+  const logs = () => source.log() + "\n" + destination.log();
+  const [a, b] = await Promise.all([source.ready(), destination.ready()]);
+  const mode = async (box, id) => {
+    const answer = await request(box, "GET", `kuvo/sessions/${id}/approval`);
+    assert.equal(answer.status, 200, answer.text);
+    return [answer.json.approval, answer.json.effective, answer.json.held?.reason ?? null];
+  };
+  let turns = 0;
+  /** A turn that runs one command: whether the person was asked first. */
+  const asked = async (box, at, id) => {
+    const text = `Run command ${++turns}`, call = `run${turns}`, message = `msg_mode${turns}`;
+    box.agents.script(text, [
+      { update: { sessionUpdate: "tool_call", toolCallId: call, kind: "execute", title: "make", status: "pending", rawInput: { CommandLine: "make" } } },
+      { ask: ["session/request_permission", { toolCall: { toolCallId: call }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }] }] },
+      { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } },
+    ]);
+    const sent = await request(at, "POST", `kuvo/agents/api/session/${id}/prompt`, { id: message, text }, agentHeaders, 45000);
+    assert.equal(sent.status, 200, sent.text);
+    const over = async () => {
+      const rows = await box.agents.rows(at, id), start = rows.findIndex(row => row.id === message);
+      return start >= 0 && rows.slice(start + 1).some(row => row.type === "idle");
+    };
+    const ask = await until(async () => (await sessionAsks(at, id))[0] ?? (await over() && "none"), logs, 45000);
+    if (ask === "none") return false;
+    await answerSessionAsk(at, id, ask.id, { answer: "once" });
+    await until(over, logs, 45000);
+    return true;
+  };
+  for (const id of [full, old]) {
+    assert.deepEqual(await mode(a, id), ["fullAccess", "fullAccess", null]);
+    assert.equal(await asked(here, a, id), false, "It runs on its own where it's allowed to");
+  }
+  // A watch of the agent's own, set where it may run commands by itself.
+  const ran = path.join(here.root ?? path.dirname(here.home), "watch-ran");
+  const runs = () => fs.existsSync(ran) ? fs.readFileSync(ran, "utf8").split("\n").filter(line => line.trim()).length : 0;
+  const watch = (at, session) => request(at, "POST", "kuvo/agent-tools", { name: "watch_for_change", session,
+    arguments: { every: "1h", check: `echo ran >> "${ran}"; echo same`, note: "Say what changed." } }, agentHeaders, 45000);
+  const set = await watch(a, full);
+  assert.equal(set.json.isError ?? false, false, set.text);
+  const kept = box => wakesOf(box.home, full).watches[0];
+  // (A due wake-up starts the round, which looks at the watches too, without waiting for the minute.)
+  let rounds = 0;
+  const due = box => {
+    const { letters, every, checks, note, reading } = kept(box);
+    const wake = `${Math.floor(Date.now() / 1000) - 5}-Round${++rounds}`;
+    setWakes(box.home, full, { wakes: { [wake]: "Look now" }, watches: { [letters]: { every, check: checks, note, next: 0, reading } } });
+  };
+  due(here);
+  await until(() => runs() > 0 && kept(here).reading.last, () => "The watch didn't run.\n" + logs(), 75000);
+  const before = runs();
+  // (The wake-up is a message to the session: it moves once that's answered.)
+  await until(async () => {
+    const rows = await here.agents.rows(a, full), at = rows.findIndex(row => JSON.stringify(row).includes("Look now"));
+    return at >= 0 && rows.slice(at + 1).some(row => row.type === "idle");
+  }, () => "The wake-up wasn't answered.\n" + logs(), 45000);
+
+  for (const id of [full, old]) {
+    await readyToMove(a, id, member);
+    const moved = await request(a, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
+    assert.equal(moved.status, 202, moved.text);
+    await moveRetired(here, moved.json.move.id, logs, 45000);
+    const outcome = readJSON(path.join(here.home, "run/moves", moved.json.move.id + ".outcome.json"));
+    assert.equal(outcome.ok, true, outcome.message);
+  }
+  for (const id of [full, old]) await until(async () => (await request(b, "GET", `kuvo/sessions/${id}/approval`)).status === 200, logs, 20000);
+  assert.deepEqual(await mode(b, full), ["fullAccess", "askFirst", "fullAccessOff"]);
+  assert.deepEqual(await mode(b, old), ["askFirst", "askFirst", null]);
+  for (const id of [full, old]) assert.equal(await asked(there, b, id), true, `${id} asks first on a computer that allows no more`);
+
+  // Its watch came along, and waits there: the session is told why. No new one is set either.
+  due(there);
+  await until(() => kept(there).reading.waits === "asks" && !kept(there).reading.alert, () => "The watch doesn't wait: " + JSON.stringify(kept(there)) + logs(), 75000);
+  await until(async () => (await there.agents.rows(b, full)).some(row => /is paused: its check, .* needs the user's OK on this computer/.test(JSON.stringify(row))),
+    () => "The session wasn't told.\n" + logs(), 45000);
+  for (const id of [full, old]) {
+    const refused = await watch(b, id);
+    assert.equal(refused.json.isError, true, refused.text);
+  }
+  assert.equal(runs(), before, "A watch ran on a computer that doesn't allow it");
+
+  // Full Access confirmed there: what was set to it has it, and the other stays as it is.
+  const app = { "x-kuvo-from": "app" };
+  const on = await request(b, "PATCH", "kuvo/approval", { fullAccess: true }, app);
+  assert.equal(on.status, 200, on.text);
+  assert.deepEqual(await mode(b, full), ["fullAccess", "fullAccess", null]);
+  assert.equal(await asked(there, b, full), false);
+  assert.deepEqual(await mode(b, old), ["askFirst", "askFirst", null]);
+  assert.equal(await asked(there, b, old), true);
+  due(there);
+  await until(() => runs() > before && !kept(there).reading.waits, () => "The watch didn't go on: " + JSON.stringify(kept(there)) + logs(), 75000);
+
+  // And off again: the next turn asks.
+  const off = await request(b, "PATCH", "kuvo/approval", { fullAccess: false }, app);
+  assert.equal(off.status, 200, off.text);
+  assert.equal(await asked(there, b, full), true);
+  // Its watch waits again, and the person allows it.
+  due(there);
+  await until(() => kept(there).reading.waits === "asks", () => "The watch doesn't wait again: " + JSON.stringify(kept(there)) + logs(), 75000);
+  const schedule = await request(b, "GET", `kuvo/wakes/${full}`, undefined, app);
+  assert.equal(schedule.status, 200, schedule.text);
+  const shown = schedule.json.watches[0], ranBefore = runs();
+  assert.match(shown.waits.allow.check, /echo ran/);
+  const allow = (at, from) => request(at, "POST", `kuvo/wakes/${full}/allow`, { watch: shown.letters, check: shown.waits.allow.check }, from);
+  assert.equal((await allow(b, {})).status, 403, "only the person allows it");
+  // (An app asks the computer that has it, on whichever one it is itself.)
+  assert.equal((await allow(a, app)).status, 404, "another computer allows nothing there");
+  assert.equal(kept(there).reading.waits, "asks");
+  const allowed = await allow(b, app);
+  assert.equal(allowed.status, 200, allowed.text);
+  assert.equal(kept(there).reading.waits, undefined);
+  due(there);
+  await until(() => runs() > ranBefore, () => "The allowed watch doesn't run: " + JSON.stringify(kept(there)) + logs(), 75000);
+  assert.equal(await asked(there, b, full), true, "the session itself still asks");
 });

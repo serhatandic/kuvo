@@ -1905,7 +1905,12 @@ and removals to it by peer mail, and the main checks the asker again before it s
   are its own, never given to a box; it learns each computer's `key`, `address` and `relay` from
   `kuvo/computers`. The same key gets the same pairing; a revoked key needs a new invitation.
 - The routes keep the wire name `phones`; a grant's `kind` is `desktop` (or `phone`). A removal
-  names its pairing, so an older pairing id can't revoke a newer one. A committed removal closes the
+  names its pairing, so an older pairing id can't revoke a newer one. A grant's `by` is the key of the
+  computer that let the app in. Every computer refuses a grant whose `by` names no computer of the
+  setup. Removing a computer takes its grants out in the same save, and the main takes out any other
+  such grant once, and any without `by`. None of these are put in `removed`: the app pairs again with its
+  own computer. Another computer goes on taking a grant without `by`, as its main is of a release from
+  before it: once that has it, it ends them. A committed removal closes the
   device's sessions, and reaches away members with the setup's membership.
 - `kuvo-box uninstall` first has the main revoke this computer's desktop key, and reports the
   uninstall unfinished until that revocation and the cleanup are confirmed.
@@ -2084,7 +2089,16 @@ What a client must know that the routes don't say.
   ones start is picked in Settings, for every computer or for one, and Full Access picked there is
   confirmed on those. A new bot starts in Full Access, and making it confirms that there, unless it was
   turned off there. It fails closed: Full Access works as Ask
-  First while it isn't confirmed. Auto isn't offered in this version; a conversation saved in Auto
+  First while it isn't confirmed. Each turn and each ask goes by the lower of the session's mode and what
+  the computer it runs on allows then, and `effective` says that one. A session that moves is settled as it
+  arrives, before anything of it runs: one that was never set to a mode starts as a new one there does.
+  One made on a computer before that had modes goes on there as it ran, by its own rules, until its mode is
+  picked: it reads as Full Access, asks first once Full Access is turned off there or can't be read, and
+  asks before each Vault command. Nothing is written into it, so a branch or a copy of it is a new session.
+  What runs by itself, like a watch's check, goes by the same mode each
+  time: where that asks first, it waits, its conversation is told, and the list of its watches says so
+  (`waits`), unless the person was asked as it was set there or allowed it since
+  (`POST kuvo/wakes/<session>/allow`, from their app alone, with the check they were shown). Auto isn't offered in this version; a conversation saved in Auto
   keeps it and works as Ask First. It stays set to what you picked, and comes back to that once it
   can. A client draws the modes its box offers.
 - **Working outside the project** is Ask by default on every box. Your settings' rules still win.

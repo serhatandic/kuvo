@@ -84,6 +84,9 @@ fn run() -> Outcome {
         }
         Err(Refusal::Plain(message)) => return Err(message.into()),
     };
+    if matches!(command, Command::AtHome(AtHome::Serve { .. } | AtHome::Keep(_))) {
+        kuvo_os::process::run_at_ordinary_priority();
+    }
     let _release = if command.leases_release() {
         env::var_os("KUVO_HOME")
             .filter(|home| std::path::Path::new(home).is_absolute())

@@ -205,6 +205,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "GET kuvo/wakes/:session"
             | "GET kuvo/wakes/:session/events"
             | "POST kuvo/wakes/:session"
+            | "POST kuvo/wakes/:session/allow"
             | "POST kuvo/wakes/:session/pause"
             | "POST kuvo/wakes/:session/watch" => {
                 time(answer, &["wakes", "*"], "dueWords", "dueShort")?;

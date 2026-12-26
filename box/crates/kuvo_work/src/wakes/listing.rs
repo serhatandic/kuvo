@@ -53,6 +53,62 @@ pub struct Watch {
     pub summary: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waiting>,
+}
+
+/// Why a watch's check doesn't run now, and what the person may do about it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Waiting {
+    pub words: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow: Option<Allow>,
+}
+
+/// What the person is asked before they allow a watch.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Allow {
+    pub question: String,
+    /// What it's for, and why they're asked.
+    pub about: String,
+    /// The whole command: what they allow is what they saw (`Wakes::allow_watch`).
+    pub check: String,
+}
+
+impl Waiting {
+    fn of(watch: &kept::Watch, summary: &str, bot: bool) -> Option<Self> {
+        let why = match watch.reading.waits? {
+            kept::Waits::Refused => return Some(Self { words: "Your permissions don’t let it run".into(), allow: None }),
+            kept::Waits::Ruled => "Your permissions ask before this command.",
+            kept::Waits::Asks if bot => "This bot asks before it runs commands.",
+            kept::Waits::Asks => "This session asks before it runs commands.",
+        };
+        let end = if summary.ends_with(['.', '!', '?', '…']) { "" } else { "." };
+        Some(Self {
+            words: "Paused until you allow it".into(),
+            allow: Some(Allow {
+                question: format!("Let this check run {}?", often(&watch.every)),
+                about: format!("{summary}{end} {why}"),
+                check: watch.check.clone(),
+            }),
+        })
+    }
+}
+
+/// How often a watch checks, in a sentence: "every hour", "every 10 min".
+fn often(every: &str) -> String {
+    let unit = match every.chars().next_back() {
+        Some('m') => "min",
+        Some('h') => "hour",
+        Some('d') => "day",
+        _ => return "by itself".into(),
+    };
+    match every[..every.len() - 1].parse::<u32>() {
+        Ok(1) => format!("every {unit}"),
+        Ok(count) if unit == "min" => format!("every {count} min"),
+        Ok(count) => format!("every {count} {unit}s"),
+        Err(_) => "by itself".into(),
+    }
 }
 
 /// A folder's wake-ups (the soonest first), its watches and whether they're held.
@@ -108,13 +164,15 @@ impl Listing {
                 summary: wake_summary(&wake.note, wake.summary.as_deref()),
                 cancel_key: wake.letters.clone(),
             }).collect(),
-            watches: all.watches.iter().map(|watch| Watch {
+            watches: all.watches.iter().map(|watch| (watch, wake_summary(&watch.note, watch.summary.as_deref()))).map(|(watch, summary)| Watch {
                 letters: watch.letters.clone(),
                 every: watch.every.clone(),
                 check: shown(&watch.check, 300, detail),
                 note: note(&watch.note),
-                summary: wake_summary(&watch.note, watch.summary.as_deref()),
-                next: u64::try_from(watch.next).ok().filter(|next| *next > 0),
+                waits: Waiting::of(watch, &summary, all.place.session.is_none()),
+                summary,
+                // (When it's looked at again is no time its check runs.)
+                next: u64::try_from(watch.next).ok().filter(|next| *next > 0 && watch.reading.waits.is_none()),
             }).collect(),
             paused: all.place.hold.is_some(),
         }

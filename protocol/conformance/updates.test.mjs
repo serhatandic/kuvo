@@ -2608,11 +2608,13 @@ test("the shell keeper ends a trial whose release to go back to is gone, and kee
 });
 
 // macOS keeps all cron starts on a Mac's efficiency cores, and Kuvo's `@reboot` line starts its keeper
-// there, before anyone signs in. So the keeper has launchd start it again, outside cron's group.
-for (const [what, { group, refuses, moves }] of Object.entries({
+// there, before anyone signs in. So the keeper has launchd start it again, outside cron's group. An agent's
+// shell runs at low priority, which macOS lets nobody but root raise: the same goes for a keeper started there.
+for (const [what, { group, refuses, low, moves }] of Object.entries({
   "is started again by launchd": { group: "com.vix.cron", moves: true },
   "stays where launchd won't start it": { group: "com.vix.cron", refuses: true, moves: false },
   "stays where cron didn't start it": { group: "run.kuvo.code.machine", moves: false },
+  "is started again by launchd from an agent's shell, at its low priority": { group: "run.kuvo.code.machine", low: true, moves: true },
 })) test(`a Mac's shell keeper in cron's group: ${what}`, async t => {
   if (process.platform !== "darwin") return t.skip("Only macOS holds back what cron starts.");
   const root = fs.realpathSync(scratch());
@@ -2635,6 +2637,11 @@ for (const [what, { group, refuses, moves }] of Object.entries({
   const awake = path.join(root, "awake");
   write(path.join(tools, "caffeinate"), `#!/bin/sh\necho "$3" >>"${awake}"\nwhile kill -0 "$3" 2>/dev/null; do sleep 0.1; done\n`, { mode: 0o700 });
   fs.mkdirSync(run, { recursive: true });
+  // How low it runs, also where this test runs from an agent's shell itself: a job of launchd's doesn't.
+  write(path.join(tools, "ps"), `#!/bin/sh
+[ "$1 $2" = "-o nice=" ] || exec /bin/ps "$@"
+if [ -e "${moved}" ]; then echo 0; else echo ${low ? 20 : 0}; fi
+`, { mode: 0o700 });
   // launchd's stand-in: it runs the job it's given, whose processes are then in a group of its own.
   write(path.join(tools, "run-job.mjs"), `
 import { execFileSync, spawn } from "node:child_process";
@@ -2668,7 +2675,7 @@ esac
     assert.deepEqual(fs.readFileSync(awake, "utf8").trim().split("\n").map(Number),
       [keeper.child.pid, ...(moves ? [recorded()] : [])]);
     const did = fs.readFileSync(asked, "utf8").trim().split("\n").map(line => line.split(" ")[0]);
-    assert.equal(did.includes("bootstrap"), group === "com.vix.cron");
+    assert.equal(did.includes("bootstrap"), Boolean(moves || refuses));
     assert.equal(fs.existsSync(path.join(run, "keeper-job.plist")), false);
   } finally {
     const last = recorded();
