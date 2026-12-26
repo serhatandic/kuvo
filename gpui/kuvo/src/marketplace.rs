@@ -691,6 +691,40 @@ impl MarketplaceView {
         window.focus(&self.home.focus, cx);
     }
 
+    /// Opened by its name, from elsewhere: its front page as it was left, never the page last read
+    /// there, unless something on that page is half done.
+    pub fn open_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.half_done(cx) {
+            return;
+        }
+        self.dismiss_import(cx);
+        // (What's typed to add is on the front page itself, under its field.)
+        if self.sheet.is_some() && !matches!(self.sheet, Some(Sheet::Add(_))) {
+            self.close_sheet(cx);
+            self.resume_add(window, cx);
+        }
+    }
+
+    /// Whether the open page has something of the person's that leaving it would lose: skills ticked,
+    /// a sign-in or a change under way, words not sent.
+    fn half_done(&self, cx: &App) -> bool {
+        if let Some(import) = &self.import {
+            return import.half_done();
+        }
+        self.working
+            || match &self.sheet {
+                Some(Sheet::App(sheet)) => {
+                    let typed = |field: &Entity<TextField>| !field.read(cx).text().is_empty();
+                    sheet.sign_in.is_some()
+                        || typed(&sheet.callback)
+                        || sheet.fields.iter().any(|(of, field)| field.read(cx).text() != of.value.as_deref().unwrap_or_default())
+                        || sheet.checklist.half_done(cx)
+                }
+                Some(Sheet::Skill(sheet)) => sheet.checking,
+                _ => false,
+            }
+    }
+
     fn focus_sheet(&self, field: Option<Entity<TextField>>, window: &mut Window, cx: &mut Context<Self>) {
         match field {
             Some(field) => window.focus(&field.read(cx).focus_handle(cx), cx),

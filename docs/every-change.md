@@ -2542,3 +2542,6 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - In a group chat, the bot that leads finds its way faster: it may call the others by name, a question goes to what that member was to answer, and each step says what comes next.
 - A member of a group chat that was deleted is shown as deleted. Before, its row said “Checking…” for good.
 - Kuvo’s own help knows more: installing with one line in a terminal, what happens at a plan’s limit, how to keep a Mac awake, and more fixes for common problems.
+- Marketplace opens on its front page, where you left it, never on the last skill or integration you looked at. Only something half done there comes back as it was: a sign-in, ticked skills or words you hadn’t sent.
+- A page in Marketplace, the Library or Insights says where it belongs before its title, like “Marketplace › Release”. Press that word to go up to the front page. Back still goes to where you were.
+- A Work Queue item says the list you opened it from before its title, like “Design › Fix the sign-up form”. Press it to go back to that list with its label and filters, scrolled to where you were.

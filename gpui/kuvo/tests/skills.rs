@@ -136,8 +136,9 @@ fn change_opens_a_chat_with_the_skill_on_its_card(cx: &mut TestAppContext) {
     cx.simulate_input("it asks first");
     assert_eq!(chat(&workspace, cx).1, "Change the skill release so that it asks first");
     assert!(stand_in.seen_at("POST", &format!("kuvo/sessions/{session}/messages")).is_empty(), "nothing is sent");
-    // Back in Marketplace, the skill is still open there.
-    cx.dispatch_action(kuvo::area::ShowMarketplace);
+    // Back goes to the skill it was asked from.
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
     assert!(shown(cx, "market-page-change"));
 }
 

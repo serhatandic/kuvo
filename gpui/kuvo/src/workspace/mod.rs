@@ -91,6 +91,15 @@ pub enum Nav {
     BotChat { bot: String },
 }
 
+/// Where a page leads up to ([`Workspace::up`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Up {
+    pub area: Area,
+    pub name: SharedString,
+    /// The area's front page, which its keys open too.
+    pub front: bool,
+}
+
 /// A place in the window's history, as it was when it was left: Back and Forward bring back both.
 #[derive(Clone, Debug)]
 struct Step {

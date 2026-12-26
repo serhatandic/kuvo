@@ -53,6 +53,18 @@ pub(super) struct Checklist {
     pub reveal: std::rc::Rc<std::cell::Cell<bool>>,
 }
 
+impl Checklist {
+    /// Something here is under way, or typed and not sent.
+    pub(super) fn half_done(&self, cx: &App) -> bool {
+        self.all.is_some()
+            || self.checking
+            || self.saving.is_some()
+            || self.switching.is_some()
+            || self.rename.is_some()
+            || [self.token.as_ref().map(|token| &token.field), self.token_field.as_ref()].into_iter().flatten().any(|field| !field.read(cx).text().is_empty())
+    }
+}
+
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Switching {
     /// The computer whose row shows it (none: the page's top does).
