@@ -139,6 +139,17 @@ together. Replay applies those cuts before merging progress, including when
 the agent groups the text differently across deltas. Older readers ignore
 the extra field. Rows without it still use the original block boundaries.
 
+One assistant step owns one usage report. Replaying its ID reuses that report.
+When a process is retried, the retry notice carries `metadata.kuvo.attemptUsage`
+only for charges the adapter reported outside a step. Both a replay and a
+retry started as a new prompt read the bills of the same logical turn.
+The idle row commits the resulting conversation totals in
+`metadata.kuvo.usageThrough`. The header takes that absolute value, including
+on repair after a crash. An inherited idle row in a fork keeps the original
+conversation's `time.usageSession` and cannot set the fork's totals. Older
+readers ignore these optional fields. An old idle row without a checkpoint
+can still repair its outcome, but cannot establish a missing usage total.
+
 Messages, handoffs, finished steps, tools, completion and idle commit with SQLite synchronous
 FULL. Pictures are in place before their references. A timer saving only live text in an
 unfinished step can commit with NORMAL. A process crash leaves that text readable. A power

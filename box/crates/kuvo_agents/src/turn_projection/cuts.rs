@@ -30,7 +30,12 @@ async fn answer(p: &mut Projection, blocks: bool, again: bool) {
     };
     let say = if again { replay } else { live };
     p.apply(&say(TurnEvent::StepStarted { model: None })).await.unwrap();
-    p.apply(&say(text("First. "))).await.unwrap();
+    if again && !blocks {
+        // An adapter can group deltas differently the next time.
+        p.apply(&say(text("First. Answer."))).await.unwrap();
+    } else {
+        p.apply(&say(text("First. "))).await.unwrap();
+    }
     if !again {
         let mut input = crate::inbox::Input::new("msg_check".into(), "Check".into(), vec![], crate::inbox::Delivery::Steer);
         input.steer_receipt = serde_json::from_value(json!({
@@ -40,12 +45,15 @@ async fn answer(p: &mut Projection, blocks: bool, again: bool) {
         p.store.edit_line(SESSION, move |line| { line.inputs.push(input); ((), true) }).await.unwrap().unwrap();
         p.apply(&say(TurnEvent::Message { id:"msg_check".into(), read:MessageRead::AfterStep })).await.unwrap();
     }
-    p.apply(&say(text("Answer."))).await.unwrap();
+    if !again || blocks {
+        p.apply(&say(text("Answer."))).await.unwrap();
+    }
     p.apply(&say(TurnEvent::Tool {
         id:"read".into(), name:"shell".into(), metadata:Map::new(),
         state:ToolState::Completed { input:json!({}), content:vec![ToolOutput::Text("done".into())] },
     })).await.unwrap();
     p.apply(&say(end(3))).await.unwrap();
+    p.apply(&say(TurnEvent::Cost(0.125))).await.unwrap();
 }
 
 async fn start(store: SessionStore, input: &TurnInput) -> Projection {
@@ -64,6 +72,7 @@ async fn write(home: &Path, blocks: bool, retry: bool) {
     if retry {
         p.apply(&live(TurnEvent::StepStarted { model: None })).await.unwrap();
         p.apply(&live(end(2))).await.unwrap();
+        p.apply(&live(TurnEvent::Cost(0.125))).await.unwrap();
         p.finish_attempt(&done(), Again::Process).await.unwrap();
         p.restart_attempt(Again::Process).await.unwrap();
         at("retry");
@@ -128,7 +137,8 @@ async fn two_restarts_at_each_write_keep_the_same_rows_and_usage() {
         write(whole.path(), blocks, retry).await;
         let (rows, usage) = snapshot(whole.path()).await;
         assert_eq!(usage[0]["input"], if retry { 10 } else { 8 });
-        for cut in ["split", "line", "cursor", "header"] {
+        assert_eq!(usage[1], if retry { 1.75 } else { 1.375 });
+        for cut in ["retry", "split", "line", "cursor", "idle", "header"] {
             if cut == "retry" && !retry { continue }
             let home = tempfile::tempdir().unwrap();
             let mut child = Command::new(std::env::current_exe().unwrap());

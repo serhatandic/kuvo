@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A restart between attempts, or just as an answer finishes, keeps the conversation’s token and cost totals.
 - Restarting twice while restoring a conversation keeps each part of an answer on its own side of your message and counts the step once.
 - If Kuvo stops while restoring an answer, the conversation’s totals still include the tokens and cost of every saved step.
 - After an update, a message you sent while Codex was working no longer makes its answer or a tool result appear on both sides of your message.

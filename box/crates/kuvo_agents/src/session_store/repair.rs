@@ -58,6 +58,23 @@ fn missing_outcome(folder: &Path, header: &super::SessionHeader, idle: &Value) -
     Ok(true)
 }
 
+// An end commits before its header. Its total is absolute, so it can be
+// installed twice safely, including when both writes have the same clock
+// time. A fork inherits the rows but starts its own usage at zero.
+fn missing_usage<'a>(header: &super::SessionHeader, idle: &'a Value) -> Option<&'a Value> {
+    let fields = header.shared_fields();
+    let at = idle["time"]["created"].as_u64()?;
+    let totals = &idle["metadata"]["kuvo"]["usageThrough"];
+    if !idle["time"]["usageSession"].is_null()
+        || !totals["tokens"].is_object() || !totals["cost"].is_number()
+        || fields.get("time").and_then(|time| time["idle"].as_u64()).is_some_and(|written| written > at)
+    {
+        return None;
+    }
+    (fields.get("tokens") != Some(&totals["tokens"]) || fields.get("cost") != Some(&totals["cost"]))
+        .then_some(totals)
+}
+
 impl SessionStore {
     /// The conversation's last turn when it has no end yet. None when it
     /// ended, or when the conversation isn't here.
@@ -77,6 +94,7 @@ impl SessionStore {
             let end = tail(&folder, exact.as_deref(), false)?;
             if let Tail::Idle(idle) = &end
                 && !missing_outcome(&folder, &header, idle)?
+                && missing_usage(&header, idle).is_none()
             {
                 return Ok(Tail::Empty);
             }
@@ -118,13 +136,20 @@ impl SessionStore {
         // Check again under the conversation lock. A later turn or an edit
         // might have replaced this end while the repair was waiting.
         self.mutate_existing_with_access(id, false, move |folder, header| {
-            if !matches!(tail(folder, None, true)?, Tail::Idle(last) if last == idle)
-                || !missing_outcome(folder, &header, &idle)?
-            {
+            if !matches!(tail(folder, None, true)?, Tail::Idle(last) if last == idle) {
                 return Ok(false);
             }
+            let outcome = missing_outcome(folder, &header, &idle)?;
+            let totals = missing_usage(&header, &idle);
+            if !outcome && totals.is_none() { return Ok(false) }
             let mut fields = header.into_fields();
-            fields.insert("outcome".into(), idle["outcome"].clone());
+            if outcome {
+                fields.insert("outcome".into(), idle["outcome"].clone());
+            }
+            if let Some(totals) = totals {
+                fields.insert("tokens".into(), totals["tokens"].clone());
+                fields.insert("cost".into(), totals["cost"].clone());
+            }
             let time = fields.entry("time").or_insert_with(|| json!({}));
             if let Some(time) = time.as_object_mut() {
                 time.insert("idle".into(), idle["time"]["created"].clone());

@@ -1,5 +1,6 @@
 //! The portable transcript of a running adapter turn.
 
+mod bills;
 mod pieces;
 
 use crate::{
@@ -64,7 +65,7 @@ pub(crate) struct Projection {
     /// How often its process went and it was tried again, under an earlier resident.
     restarts: u32,
     /// What this turn used and cost, added to the session's as it ends.
-    spent: Usage,
+    bills: bills::Bills,
     /// A summary you asked for: its row (the turn's own ID) says how it went,
     /// and the conversation's last outcome stays as it was.
     summary: bool,
@@ -256,34 +257,26 @@ impl Projection {
         let prefix = row_prefix(&input.id);
         let index = |id: &str| id.strip_prefix(&prefix)?.parse::<u64>().ok();
         let mut prior = BTreeMap::new();
-        let mut spent = Usage::default();
-        if matches!(input.kind, TurnKind::Recover { .. }) {
+        let mut bills = bills::Bills::default();
+        let retry = input.is_retry();
+        let (mut replay_from, mut restarts) = (replay_from, 0);
+        if retry || matches!(input.kind, TurnKind::Recover { .. }) {
             for row in store.turn_messages(&session, prefix.clone()).await? {
                 let Some(id) = row["id"].as_str() else { continue };
                 let Some(number) = index(id) else { continue };
-                // The header receives this turn's usage only at its end.
-                // Even a step the replay never reaches already earned its share.
-                if let Some(usage) = saved_usage(&row) {
-                    Self::add(&mut spent, &usage);
-                }
-                if number > replay_from {
+                bills.restore(id, &row);
+                let kuvo = &row["metadata"]["kuvo"];
+                let attempt = kuvo["nativeAttempt"] == true;
+                if retry || attempt {
+                    // A retry starts below all previous attempts. A replay
+                    // repeats only the last one. Both keep all their bills.
+                    replay_from = replay_from.max(number);
+                    restarts += u32::from(retry && attempt && kuvo["switched"] != true);
+                } else if number > replay_from {
                     prior.insert(id.to_owned(), row);
                 }
             }
-        }
-        let replay_from = prior.iter().filter_map(|(id, row)| {
-            (row["metadata"]["kuvo"]["nativeAttempt"] == true).then(|| index(id)).flatten()
-        }).max().unwrap_or(0).max(replay_from);
-        prior.retain(|id, _| index(id).is_some_and(|index| index > replay_from));
-        // A retry an earlier resident left goes on below all of the turn's rows.
-        let retry = input.is_retry();
-        let (mut replay_from, mut restarts) = (replay_from, 0);
-        if retry {
-            for row in store.turn_messages(&session, prefix.clone()).await? {
-                replay_from = replay_from.max(row["id"].as_str().and_then(index).unwrap_or(0));
-                let kuvo = &row["metadata"]["kuvo"];
-                restarts += u32::from(kuvo["nativeAttempt"] == true && kuvo["switched"] != true);
-            }
+            prior.retain(|id, _| index(id).is_some_and(|i| i > replay_from));
         }
         let breaks = if prior.is_empty() {
             BTreeSet::new()
@@ -307,7 +300,7 @@ impl Projection {
             prior,
             replay_from,
             restarts,
-            spent,
+            bills,
             summary: false,
             summary_reason: "manual",
             child,
@@ -413,6 +406,7 @@ impl Projection {
             Again::Process => "The agent's process was interrupted. Resuming the turn.",
             Again::Switched => "Going on with the turn on another model.",
         }.to_owned();
+        self.bills.next_attempt(&id, &mut kuvo);
         self.last_notice = Some(text.clone());
         if why == Again::Switched {
             // (The conversation says who switched it already: this only marks the place.)
@@ -929,17 +923,6 @@ impl Projection {
         step.render(&self.agent)
     }
 
-    fn add(spent: &mut Usage, usage: &Usage) {
-        spent.input = spent.input.saturating_add(usage.input);
-        spent.output = spent.output.saturating_add(usage.output);
-        spent.reasoning = spent.reasoning.saturating_add(usage.reasoning);
-        spent.cache_read = spent.cache_read.saturating_add(usage.cache_read);
-        spent.cache_write = spent.cache_write.saturating_add(usage.cache_write);
-        if let Some(cost) = usage.cost.filter(|cost| cost.is_finite() && *cost > 0.0) {
-            spent.cost = Some(spent.cost.unwrap_or_default() + cost);
-        }
-    }
-
     fn summary_created(&self) -> u64 {
         self.summary_started.unwrap_or_else(now)
     }
@@ -1096,11 +1079,9 @@ impl Projection {
                 finish,
                 error,
             } => {
-                let saved = self.current.and_then(|at| self.prior.get(&self.steps[at].id)).and_then(saved_usage);
-                if saved.is_none() && let Some(usage) = usage {
-                    Self::add(&mut self.spent, usage);
-                }
-                self.finish_step(saved.or_else(|| usage.clone()), finish.clone(), error.clone())
+                let step = self.current.map(|at| self.steps[at].id.as_str());
+                let usage = self.bills.step(step, usage.as_ref());
+                self.finish_step(usage, finish.clone(), error.clone())
                     .into_iter()
                     .collect()
             }
@@ -1111,9 +1092,7 @@ impl Projection {
                 Vec::new()
             }
             TurnEvent::Cost(cost) => {
-                if cost.is_finite() && *cost > 0.0 {
-                    self.spent.cost = Some(self.spent.cost.unwrap_or_default() + cost);
-                }
+                self.bills.cost(*cost);
                 Vec::new()
             }
             TurnEvent::Notice(text) => {
@@ -1368,19 +1347,6 @@ fn merge_replay(saved: &Value, row: &mut Value) {
     }
 }
 
-fn saved_usage(row: &Value) -> Option<Usage> {
-    let tokens = &row["tokens"];
-    (row["type"] == "assistant" && tokens.is_object()).then(|| Usage {
-        input: tokens["input"].as_u64().unwrap_or_default(),
-        output: tokens["output"].as_u64().unwrap_or_default(),
-        reasoning: tokens["reasoning"].as_u64().unwrap_or_default(),
-        cache_read: tokens["cache"]["read"].as_u64().unwrap_or_default(),
-        cache_write: tokens["cache"]["write"].as_u64().unwrap_or_default(),
-        cost: row["cost"].as_f64(),
-        model: None,
-    })
-}
-
 fn saved_time(row: Option<&Value>, kind: &str) -> u64 {
     row.and_then(|row| row["time"][kind].as_u64())
         .unwrap_or_else(now)
@@ -1424,7 +1390,16 @@ impl TurnWriter for Projection {
                 ended = Some(EventEnvelope { event: TurnEvent::Finished(result), ..event.clone() });
             }
             let event = ended.as_ref().unwrap_or(event);
-            let rows = self.rows(&event.event);
+            let mut rows = self.rows(&event.event);
+            let totals = if finished {
+                let header = self.store.read(&self.session).await?.ok_or(io::ErrorKind::NotFound)?;
+                let totals = self.bills.through(header.shared_fields());
+                let idle = rows.last_mut().expect("a finished turn has an idle row");
+                idle["metadata"]["kuvo"]["usageThrough"] = totals.clone();
+                Some(totals)
+            } else {
+                None
+            };
             if matches!(
                 &event.event,
                 TurnEvent::TextDelta { .. }
@@ -1466,7 +1441,7 @@ impl TurnWriter for Projection {
             let saved = self.write_checkpointed(rows, held).await?;
             #[cfg(test)]
             if finished { cuts::at("idle"); }
-            self.update_header(&event.event).await?;
+            self.update_header(&event.event, totals).await?;
             #[cfg(test)]
             if finished { cuts::at("header"); }
             if accepted && saved {
@@ -1943,7 +1918,7 @@ impl Projection {
 }
 
 impl Projection {
-    async fn update_header(&mut self, event: &TurnEvent) -> io::Result<()> {
+    async fn update_header(&mut self, event: &TurnEvent, totals: Option<Value>) -> io::Result<()> {
         if !matches!(
             event,
             TurnEvent::Context { .. }
@@ -1956,7 +1931,6 @@ impl Projection {
         }
         let event = event.clone();
         let model = model(&self.model);
-        let spent = self.spent.clone();
         let summary = self.summary;
         let listed = if matches!(event, TurnEvent::Finished(_)) {
             self.store.take_listed_window(&self.session)
@@ -2015,25 +1989,9 @@ impl Projection {
                     for key in ["activity", "updated", "idle"] {
                         time.insert(key.into(), json!(at));
                     }
-                    let tokens = object(header, "tokens");
-                    for (key, value) in [
-                        ("input", spent.input),
-                        ("output", spent.output),
-                        ("reasoning", spent.reasoning),
-                    ] {
-                        let total = tokens.get(key).and_then(Value::as_u64).unwrap_or_default();
-                        tokens.insert(key.into(), json!(total.saturating_add(value)));
-                    }
-                    let cache = object(tokens, "cache");
-                    for (key, value) in [("read", spent.cache_read), ("write", spent.cache_write)] {
-                        let total = cache.get(key).and_then(Value::as_u64).unwrap_or_default();
-                        cache.insert(key.into(), json!(total.saturating_add(value)));
-                    }
-                    let cost = header
-                        .get("cost")
-                        .and_then(Value::as_f64)
-                        .unwrap_or_default();
-                    header.insert("cost".into(), json!(cost + spent.cost.unwrap_or_default()));
+                    let totals = totals.expect("a finished turn has a usage checkpoint");
+                    header.insert("tokens".into(), totals["tokens"].clone());
+                    header.insert("cost".into(), totals["cost"].clone());
                     let _ = tell.send(Told::Usage {
                         cost: header["cost"].clone(),
                         tokens: header["tokens"].clone(),
