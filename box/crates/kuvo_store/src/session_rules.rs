@@ -96,6 +96,9 @@ const ASK_FIRST: &[&str] = &[
     "kuvo_browser_upload",
     // A watch asks about its actual shell command when created.
 ];
+/// COMPAT(2027-03-11): What it asked about besides in rules an earlier version made.
+/// Goes when supported upgrades no longer bring conversations of 0.7.
+const ASKED_FIRST: &[&str] = &["kuvo_watch_for_change"];
 const EDITS: &[&str] = &["edit", "write", "patch"];
 
 /// What Auto and Full Access never hold the agent for: reading a `.env` and carrying on after the
@@ -208,9 +211,11 @@ pub fn read(kept: &[Value]) -> Vec<Rule> {
     rules
 }
 
-/// What a conversation's rules hold back of their own, whatever its approval asks about (`*`).
+/// What a conversation's rules hold back of their own: all that asks, but what its approval asks about.
+/// (No approval asks before every read, or before everything: such a rule was said by someone.)
 pub fn held_back(rules: &[Rule]) -> Vec<Rule> {
-    rules.iter().filter(|rule| rule.holds_back() || rule.effect == "ask" && rule.resource != "*").cloned().collect()
+    let by_approval = |rule: &Rule| rule.resource == "*" && ASK_FIRST.iter().chain(ASKED_FIRST).any(|action| *action == rule.action);
+    rules.iter().filter(|rule| rule.holds_back() || rule.effect == "ask" && !by_approval(rule)).cloned().collect()
 }
 
 /// Your rules on this computer, or none where not one can be read or they aren't its own yet (a
@@ -665,6 +670,23 @@ mod tests {
 
     fn set_to(approval: &str, applied: &str, permissions: &[Rule]) -> Value {
         json!({"time": {"created": 1}, "permissions": permissions, "metadata": {"kuvo": {"approval": approval, "applied": applied}}})
+    }
+
+    /// A conversation can ask before something no mode asks about, such as reading any file.
+    #[test]
+    fn what_a_session_asks_about_of_its_own_is_still_asked_about() {
+        for own in [Rule::new("read", "*", "ask"), Rule::new("*", "*", "ask")] {
+            for settings in [None, Some(&[][..])] {
+                let here = here(settings, false);
+                let session = json!({"id": "ses_a", "time": {"created": 1}, "permissions": [own]});
+                assert!(now(&session, &here).contains(&own), "{own:?}, {settings:?}");
+                // Your own rules can't be read, and its mode counts for less here: they're what it was made with.
+                let made = rules(Approval::FullAccess, &[], &[], Some(&[own.clone()]));
+                let lowered = now(&set_to("fullAccess", "fullAccess", &made), &here);
+                let yours = Rule::new(&own.action, crate::agent_rules::EVERYTHING, "ask");
+                assert_eq!(lowered.contains(&yours), settings.is_none(), "{own:?}, {settings:?}");
+            }
+        }
     }
 
     #[test]
