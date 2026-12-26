@@ -264,8 +264,10 @@ pub const KEPT: &[Kept] = &[
     each("run/fence/**", 256, ONE),
     each("run/glance/asks.json", 256, ONE),
     each("run/github-sign-in/**", 64, "The sign-in is over"),
-    rows("run/lists/sessions-v1.sqlite", &[table("rows", CONVERSATION), table("seed", ONE).still(3)], ONE),
-    whole("run/lists/sessions.json", 32 * MB, "An older version needs it").still(4),
+    rows("run/lists/sessions-v2.sqlite", &[table("list", ONE), table("sessions", CONVERSATION)], ONE),
+    theirs("run/lists/sessions-corrupt/", "The next damaged one takes its place"),
+    rows("run/lists/sessions-v1.sqlite", &[table("rows", OLD), table("seed", OLD)], OLD),
+    whole("run/lists/sessions.json", 32 * MB, OLD),
     rows("run/messages/messages.db", &[
         table("message", DELIVERED), table("line", CONVERSATION), table("done", "30 days"), table("state", ONE),
     ], ONE),

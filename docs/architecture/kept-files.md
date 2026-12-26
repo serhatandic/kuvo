@@ -207,8 +207,10 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/fence/**` | one each | 256 KB | Kuvo's folder: there's one |
 | `run/glance/asks.json` | one each | 256 KB | Kuvo's folder: there's one |
 | `run/github-sign-in/**` | one each | 64 KB | The sign-in is over |
-| `run/lists/sessions-v1.sqlite` | by rows | — | Kuvo's folder: there's one |
-| `run/lists/sessions.json` | whole | 32 MB | An older version needs it **Not yet: 4.** |
+| `run/lists/sessions-v2.sqlite` | by rows | — | Kuvo's folder: there's one |
+| `run/lists/sessions-corrupt/` | by others | — | The next damaged one takes its place |
+| `run/lists/sessions-v1.sqlite` | by rows | — | An earlier version's: it's taken in, or removed once an update from it is over |
+| `run/lists/sessions.json` | whole | 32 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/messages/messages.db` | by rows | — | Kuvo's folder: there's one |
 | `run/messages-mended/messages.db` | by rows | — | Kuvo's folder: there's one |
 | `run/move-prompt-writes/*` | one each | 1 KB | Its message is written, or the next start |
@@ -343,8 +345,10 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/vault/lists/*.db` | `*` | Its list is whole, or a newer one takes its place |
 | `data/opencode-migration/kept*.db` | `*` | Never: it's what today's database lacks |
 | `search-index/conversations.sqlite` | `*` | Its conversation is deleted |
-| `run/lists/sessions-v1.sqlite` | `rows` | Its conversation is deleted |
-| `run/lists/sessions-v1.sqlite` | `seed` | Kuvo's folder: there's one **Not yet: 3.** |
+| `run/lists/sessions-v2.sqlite` | `list` | Kuvo's folder: there's one |
+| `run/lists/sessions-v2.sqlite` | `sessions` | Its conversation is deleted |
+| `run/lists/sessions-v1.sqlite` | `rows` | An earlier version's: it's taken in, or removed once an update from it is over |
+| `run/lists/sessions-v1.sqlite` | `seed` | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/messages/messages.db` | `message` | It's delivered, or can't be any more |
 | `run/messages/messages.db` | `line` | Its conversation is deleted |
 | `run/messages/messages.db` | `done` | 30 days |

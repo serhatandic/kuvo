@@ -695,7 +695,7 @@ impl LocalSessions {
                     },
                     flush = flushes.recv() => {
                         // (Stopping: what's kept is the list as it is now.)
-                        checkpoint.flush_legacy(&engine.home).await;
+                        checkpoint.flush(&engine.home).await;
                         match flush {
                             Some(done) => { let _ = done.send(()); continue; }
                             None => break,
@@ -966,14 +966,13 @@ struct Checkpoint {
     stopped: BTreeMap<String, Blocked>,
     writer: Option<kuvo_store::session_seed::Writer>,
     kept: Option<Arc<Snapshot>>,
-    baseline_complete: bool,
 }
 
 impl Checkpoint {
     fn new(seed: &Snapshot) -> Self {
         Self {
             pending: None, attempted: None, stopped: seed.kept_stops(),
-            writer: None, kept: None, baseline_complete: false,
+            writer: None, kept: None,
         }
     }
 
@@ -997,74 +996,50 @@ impl Checkpoint {
     }
 
     async fn flush(&mut self, home: &Path) {
-        self.keep(home, false).await;
-    }
-
-    async fn flush_legacy(&mut self, home: &Path) {
-        // A planned release switch can go back to a reader of the old record.
-        self.keep(home, true).await;
-    }
-
-    async fn keep(&mut self, home: &Path, legacy: bool) {
-        let stopping_without_changes = legacy && self.pending.is_none();
-        let snapshot = self.pending.take().or_else(|| {
-            if legacy { self.kept.clone() } else { None }
-        });
-        let Some(snapshot) = snapshot else { return };
+        let Some(snapshot) = self.pending.take() else { return };
         let run = home.join("run");
         let writing = snapshot.clone();
         let old = self.kept.clone();
         let writer = self.writer.take();
-        // COMPAT(2027-03-11): The legacy reader gets the initial complete inventory, not another
-        // full write whenever a later inventory is temporarily pending.
-        // Goes when all supported peers, clients and rollback releases use the replacement.
-        let reset = legacy || (!self.baseline_complete && writing.pending.is_empty());
         let result = tokio::task::spawn_blocking(move || {
             let mut writer = writer;
-            if stopping_without_changes && writer.as_ref().is_some_and(|w| w.legacy_is_current(&run)) {
-                return (writer, true);
-            }
             let result = (|| -> Result<(), kuvo_store::session_seed::Error> {
-                // The metadata is small; only the changed session rows are serialized.
-                let mut metadata = writing.as_ref().clone();
-                metadata.sessions.clear();
-                let facts = serde_json::to_value(metadata)?;
-                let fresh = writer.is_none();
-                if fresh {
-                    writer = Some(kuvo_store::session_seed::Writer::open(&run)?);
-                }
-                let writer = writer.as_mut().expect("opened the writer");
-                if reset || fresh || old.is_none() {
-                    writer.reset(&run, writing.as_ref(), &facts)?;
-                } else if let Some(old) = old {
-                    let mut rows = Vec::new();
-                    let (changed, gone) = writing.sessions.rows.changed_since(&old.sessions.rows, Arc::ptr_eq);
-                    for (id, row) in changed {
-                        rows.push((id.clone(), Some(serde_json::to_string(row)?)));
+                // What's said of the list is small; only the changed session rows are serialized.
+                let mut list = writing.as_ref().clone();
+                list.sessions.clear();
+                let facts = serde_json::to_value(list)?;
+                match (&mut writer, old) {
+                    (Some(writer), Some(old)) => {
+                        let mut rows = Vec::new();
+                        let (changed, gone) = writing.sessions.rows.changed_since(&old.sessions.rows, Arc::ptr_eq);
+                        for (id, row) in changed {
+                            rows.push((id.clone(), Some(serde_json::to_string(row)?)));
+                        }
+                        rows.extend(gone.into_iter().map(|id| (id.clone(), None)));
+                        writer.update(&facts, rows)
                     }
-                    rows.extend(gone.into_iter().map(|id| (id.clone(), None)));
-                    writer.update(&facts, rows)?;
+                    _ => {
+                        let rows = writing.sessions.iter().map(|(id, row)| Ok((id.clone(), serde_json::to_string(row)?)))
+                            .collect::<Result<Vec<_>, serde_json::Error>>()?;
+                        writer.insert(kuvo_store::session_seed::Writer::open(&run)?).all(&facts, rows)
+                    }
                 }
-                Ok(())
             })();
             match result {
                 Ok(()) => (writer, true),
                 Err(error) => {
-                    // COMPAT(2027-03-11): If the disposable overlay cannot be opened or committed,
-                    // retain the complete legacy seed and retry next time.
-                    // Never lose an error stop because the cache failed.
-                    // Goes when supported upgrades, restores and rollbacks no longer need the old records.
+                    // (All of it is written again the next time: no stop on an error is lost.)
+                    eprintln!("Kuvo could not keep its list of sessions: {error}");
                     if let Some(writer) = writer {
                         writer.abandon(&error);
                     }
-                    (None, crate::disk::write(&run.join("lists/sessions.json"), writing.as_ref()).is_ok())
+                    (None, false)
                 }
             }
         }).await;
         if let Ok((writer, true)) = result {
             self.writer = writer;
             self.stopped = snapshot.kept_stops();
-            self.baseline_complete |= snapshot.pending.is_empty();
             self.kept = Some(snapshot);
         } else {
             self.pending = Some(snapshot);
@@ -1076,39 +1051,6 @@ impl Checkpoint {
 #[cfg(test)]
 mod checkpoint_tests {
     use super::*;
-
-    #[tokio::test]
-    async fn stopping_only_replaces_the_legacy_list_if_it_is_behind_or_missing() {
-        let home = tempfile::tempdir().unwrap();
-        let file = home.path().join("run/lists/sessions.json");
-        let mut list = Snapshot::new();
-        let mut checkpoint = Checkpoint::new(&list);
-        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-        let stamp = || kuvo_store::files::file_stamp(&file).unwrap().unwrap();
-        let first = stamp();
-        checkpoint.flush_legacy(home.path()).await;
-        assert_eq!(stamp(), first);
-
-        list.seq += 1;
-        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-        checkpoint.flush(home.path()).await;
-        assert_eq!(stamp(), first);
-        checkpoint.flush_legacy(home.path()).await;
-        let latest = stamp();
-        assert_ne!(latest, first);
-        checkpoint.flush_legacy(home.path()).await;
-        assert_eq!(stamp(), latest);
-
-        std::fs::write(&file, b"{}").unwrap();
-        checkpoint.flush_legacy(home.path()).await;
-        let repaired: Snapshot = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        assert_eq!(repaired.seq, list.seq);
-
-        std::fs::remove_file(&file).unwrap();
-        checkpoint.flush_legacy(home.path()).await;
-        let restored: Snapshot = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-        assert_eq!(restored.seq, list.seq);
-    }
 
     /// A row's provider is its mark's, never the account a coding agent's id names (#5380): rows
     /// from another computer carry it to this one.
@@ -1194,195 +1136,146 @@ mod checkpoint_tests {
         assert!(!list.apply_moments(&Moments::default()));
     }
 
-    // 320 conversations with realistically large previews, eight changing rows and
-    // 12 regular checkpoints plus three immediate stop transitions per minute.
-    #[tokio::test(start_paused = true)]
-    async fn a_minute_of_turns_does_not_replace_the_large_restart_seed() {
-        let home = tempfile::tempdir().unwrap();
-        let mut list = Snapshot::new();
-        for i in 0..320 {
-            let row: Listed = serde_json::from_value(json!({
-                "seq":1,"place":"bridge","facts":{"kind":"chat","directory":"/scratch",
-                "created":1,"updated":2,"title":format!("Conversation {i}"),
-                "preview": "x".repeat(7100)}
-            })).unwrap();
-            list.sessions.insert(format!("ses_{i:04}"), Arc::new(row));
-        }
-        let mut checkpoint = Checkpoint::new(&list);
-        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-        let file = home.path().join("run/lists/sessions.json");
-        let initial = std::fs::read(&file).unwrap();
-        let mut bytes = 0;
-        let mut previous = std::fs::metadata(&file).unwrap().modified().unwrap();
-        let started = std::time::Instant::now();
-        let cpu_start = kuvo_os::process::own_usage().map(|(_, time)| time);
-        let mut count = || {
-            let kept = std::fs::metadata(&file).unwrap();
-            let modified = kept.modified().unwrap();
-            if previous != modified {
-                bytes += kept.len();
-                previous = modified;
-            }
-        };
-        for tick in 1..=60 {
-            list.seq += 1;
-            // A temporarily pending inventory during a running box must not
-            // be mistaken for its first complete inventory again.
-            if tick == 10 {
-                list.pending = vec!["bridge".into()];
-            } else if tick == 11 {
-                list.pending.clear();
-            }
-            let id = format!("ses_{:04}", tick % 8);
-            let seq = list.seq;
-            assert!(list.sessions.update(&id, |row| {
-                row.seq = seq;
-                row.facts.extra.insert("title".into(), json!(format!("At work {tick}")));
-                if tick % 20 == 1 {
-                    row.facts.extra.insert("blocked".into(), json!("error"));
-                }
-            }));
-            time::advance(time::Duration::from_secs(1)).await;
-            checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-            count();
-            if tick % 5 == 0 {
-                checkpoint.flush(home.path()).await;
-                count();
-            }
-        }
-        let cpu = cpu_start.zip(kuvo_os::process::own_usage()).map(|(before, (_, after))| after - before);
-        let wal = std::fs::metadata(home.path().join("run/lists/sessions-v1.sqlite-wal")).map_or(0, |m| m.len());
-        eprintln!("one simulated minute: legacy checkpoint {bytes} bytes, WAL {wal} bytes; writer elapsed {:?}, CPU {:?}", started.elapsed(), cpu);
-        assert_eq!(load(home.path()).await.unwrap().seq, list.seq);
-        assert!(std::fs::read(&file).unwrap() == initial, "active turns rewrote the entire legacy list");
-        assert!(wal < 2_000_000, "active turns wrote {wal} WAL bytes");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_restart_seed_keeps_removals_and_an_older_writer_can_take_over() {
-        let home = tempfile::tempdir().unwrap();
-        let run = home.path().join("run");
+    fn many(count: usize) -> Snapshot {
         let mut list = Snapshot::new();
         list.started = Some("first-run".into());
         list.seq = 1;
-        let row: Listed = serde_json::from_value(json!({
-            "seq":1,"place":"bridge","facts":{"kind":"chat","directory":"/scratch",
-            "created":1,"updated":2,"title":"A conversation"}
-        })).unwrap();
-        list.sessions.insert("ses_kept".into(), Arc::new(row.clone()));
-        list.sessions.insert("ses_gone".into(), Arc::new(row.clone()));
-        let mut checkpoint = Checkpoint::new(&list);
-        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-
-        list.sessions.remove("ses_gone");
-        list.seq += 1;
-        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-        checkpoint.flush(home.path()).await;
-        assert_eq!(load(home.path()).await.unwrap().sessions.keys().collect::<Vec<_>>(), ["ses_kept"]);
-        assert!(kuvo_store::session_seed::read(&run, Some).unwrap()["sessions"]["ses_gone"].is_null());
-
-        // Reopening the same conversation before a restart cancels the tombstone.
-        list.sessions.insert("ses_gone".into(), Arc::new(row));
-        list.seq += 1;
-        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-        checkpoint.flush(home.path()).await;
-        drop(checkpoint);
-        let kept = load(home.path()).await.unwrap();
-        assert_eq!(kept.seq, 3);
-        assert_eq!(kept.sessions.iter().count(), 2);
-
-        // Even an overlay row whose JSON is valid but doesn't describe a
-        // session falls back to the intact old-shaped record.
-        let db = rusqlite::Connection::open(run.join("lists/sessions-v1.sqlite")).unwrap();
-        db.execute("UPDATE rows SET facts='{}' WHERE id='ses_gone'", []).unwrap();
-        drop(db);
-        assert_eq!(load(home.path()).await.unwrap().seq, 1);
-
-        // A transient open failure cannot authorize resetting valid deltas.
-        let index = run.join("lists/sessions-v1.sqlite");
-        let saved_index = run.join("lists/sessions-v1-saved.sqlite");
-        std::fs::rename(&index, &saved_index).unwrap();
-        std::fs::create_dir(&index).unwrap();
-        assert!(kuvo_store::session_seed::read_authoritative(&run, Some).is_err());
-        assert_eq!(kuvo_store::session_seed::read(&run, Some).unwrap()["seq"], 1);
-        std::fs::remove_dir(&index).unwrap();
-        std::fs::rename(&saved_index, &index).unwrap();
-
-        // After a rollback, the old code writes its ordinary whole file. A
-        // subsequent upgrade reads that one, not stale changes from the old run.
-        list.started = Some("older-writer".into());
-        list.seq = 1;
-        list.sessions.clear();
-        crate::disk::write(&run.join("lists/sessions.json"), &list).unwrap();
-        assert!(load(home.path()).await.unwrap().sessions.iter().next().is_none());
-
-        // A planned shutdown also keeps the old-format reader current.
-        let mut checkpoint = Checkpoint::new(&list);
-        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-        list.seq += 1;
-        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-        checkpoint.flush_legacy(home.path()).await;
-        let rollback: Snapshot = serde_json::from_slice(&std::fs::read(run.join("lists/sessions.json")).unwrap()).unwrap();
-        assert_eq!(rollback.seq, list.seq);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_broken_overlay_is_rebuilt_instead_of_rewriting_the_list_forever() {
-        let home = tempfile::tempdir().unwrap();
-        let run = home.path().join("run/lists");
-        std::fs::create_dir_all(&run).unwrap();
-        std::fs::write(run.join("sessions-v1.sqlite"), b"not a database").unwrap();
-        let mut list = Snapshot::new();
-        list.seq = 1;
-        let mut checkpoint = Checkpoint::new(&list);
-        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-        let first = std::fs::read(run.join("sessions.json")).unwrap();
-        list.seq += 1;
-        checkpoint.offer(home.path(), Arc::new(list)).await;
-        checkpoint.flush(home.path()).await;
-        assert_eq!(load(home.path()).await.unwrap().seq, 2);
-        assert_eq!(std::fs::read(run.join("sessions.json")).unwrap(), first);
-        assert!(std::fs::read_dir(&run).unwrap().filter_map(Result::ok).any(|file| file.file_name().to_string_lossy().starts_with("sessions-corrupt-")));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_burst_keeps_only_the_latest_restart_seed_but_never_loses_a_stop() {
-        let home = tempfile::tempdir().unwrap();
-        let mut list = Snapshot::new();
-        for i in 0..2000 {
+        for i in 0..count {
             let row: Listed = serde_json::from_value(json!({
                 "seq":1,"place":"bridge","facts":{"kind":"chat","directory":"/scratch",
-                "created":1,"updated":2,"title":format!("Conversation {i}"),"unread":2}
+                "created":1,"updated":2,"title":format!("Conversation {i}"),"unread":2,"bot":"bot_ada","line":["ses_lead"],"preview":"x".repeat(900)}
             })).unwrap();
             list.sessions.insert(format!("ses_{i:04}"), Arc::new(row));
         }
+        list
+    }
+
+    fn log(home: &Path) -> u64 {
+        std::fs::metadata(home.join("run/lists/sessions-v2.sqlite-wal")).map_or(0, |file| file.len())
+    }
+
+    /// What one turn's change of a session writes, with `count` of them listed.
+    async fn one_change(count: usize) -> u64 {
+        let home = tempfile::tempdir().unwrap();
+        let mut list = many(count);
         let mut checkpoint = Checkpoint::new(&list);
+        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
+        // (SQLite begins its log again after a checkpoint of it.)
+        let db = rusqlite::Connection::open(home.path().join("run/lists/sessions-v2.sqlite")).unwrap();
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+        assert_eq!(log(home.path()), 0);
+        list.seq = 2;
+        assert!(list.sessions.update("ses_0040", |row| { row.facts.extra.insert("title".into(), json!("At work")); }));
+        checkpoint.offer(home.path(), Arc::new(list)).await;
+        checkpoint.flush(home.path()).await;
+        assert_eq!(load(home.path()).await.unwrap().sessions["ses_0040"].facts.extra["title"], "At work");
+        log(home.path())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn one_change_writes_as_much_in_a_long_list_as_in_a_short_one() {
+        let (short, long) = (one_change(100).await, one_change(2000).await);
+        assert!(short > 0 && long <= short + 3 * 4200, "{short} bytes with 100 sessions, {long} with 2,000");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_start_writes_only_what_changed_meanwhile() {
+        let home = tempfile::tempdir().unwrap();
+        let list = many(300);
+        Checkpoint::new(&list).offer(home.path(), Arc::new(list.clone())).await;
+        let again = load(home.path()).await.unwrap();
+        assert_eq!(again.work_by_bot["bot_ada"].len(), 300);
+        let db = rusqlite::Connection::open(home.path().join("run/lists/sessions-v2.sqlite")).unwrap();
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+        Checkpoint::new(&again).offer(home.path(), Arc::new(again.clone())).await;
+        assert_eq!(log(home.path()), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_kept_list_loses_what_is_gone_and_waits_for_one_it_cant_read_yet() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let mut list = many(2);
+        let row = list.sessions["ses_0001"].clone();
+        let mut checkpoint = Checkpoint::new(&list);
+        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
+        list.sessions.remove("ses_0001");
+        list.seq = 2;
+        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
+        checkpoint.flush(home.path()).await;
+        assert_eq!(load(home.path()).await.unwrap().sessions.keys().collect::<Vec<_>>(), ["ses_0000"]);
+        list.sessions.insert("ses_0001".into(), row);
+        list.seq = 3;
+        checkpoint.offer(home.path(), Arc::new(list)).await;
+        checkpoint.flush(home.path()).await;
+        drop(checkpoint);
+        assert_eq!(load(home.path()).await.unwrap().sessions.iter().count(), 2);
+
+        // One that can't be opened just now may hold which sessions stopped on an error.
+        let (index, aside) = (run.join("lists/sessions-v2.sqlite"), run.join("lists/aside"));
+        std::fs::rename(&index, &aside).unwrap();
+        std::fs::create_dir(&index).unwrap();
+        assert!(kuvo_store::session_seed::read_authoritative(&run, Some).is_err());
+        std::fs::remove_dir(&index).unwrap();
+        std::fs::rename(&aside, &index).unwrap();
+        assert_eq!(load(home.path()).await.unwrap().seq, 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_earlier_kuvos_list_is_read_until_theres_one_of_todays_and_left_as_it_is() {
+        let home = tempfile::tempdir().unwrap();
         let file = home.path().join("run/lists/sessions.json");
-        let mut baseline = 0;
+        let mut old = many(2);
+        old.sessions.update("ses_0001", |row| { row.facts.extra.insert("blocked".into(), json!("error")); });
+        crate::disk::write(&file, &old).unwrap();
+        let bytes = std::fs::read(&file).unwrap();
+        let mut list = load(home.path()).await.unwrap();
+        assert_eq!(list.kept_stops().get("ses_0001"), Some(&Blocked::Error));
+        list.seq = 5;
+        Checkpoint::new(&list).offer(home.path(), Arc::new(list)).await;
+        assert_eq!(load(home.path()).await.unwrap().seq, 5);
+        assert!(std::fs::read(&file).unwrap() == bytes);
+        // The update went back, and the Kuvo before it kept its own list again.
+        old.seq = 9;
+        crate::disk::write(&file, &old).unwrap();
+        assert_eq!(load(home.path()).await.unwrap().seq, 9);
+        std::fs::remove_file(&file).unwrap();
+        assert_eq!(load(home.path()).await.unwrap().seq, 5);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_damaged_list_is_set_aside_and_begun_again() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run/lists");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::write(run.join("sessions-v2.sqlite"), b"not a database").unwrap();
+        let list = many(1);
+        Checkpoint::new(&list).offer(home.path(), Arc::new(list)).await;
+        assert_eq!(load(home.path()).await.unwrap().sessions.iter().count(), 1);
+        assert!(run.join("sessions-corrupt/sessions-v2.sqlite").exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_burst_is_kept_once_but_a_stop_at_once() {
+        let home = tempfile::tempdir().unwrap();
+        let mut list = many(50);
+        let mut checkpoint = Checkpoint::new(&list);
         for revision in 1..=20 {
             list.seq = revision;
             list.sessions.update("ses_0001", |row| { row.facts.extra.insert("title".into(), json!(format!("At work {revision}"))); });
-            baseline += serde_json::to_vec(&list).unwrap().len();
             checkpoint.offer(home.path(), Arc::new(list.clone())).await;
         }
-        let first = std::fs::read(&file).unwrap();
-        assert_eq!(serde_json::from_slice::<Snapshot>(&first).unwrap().seq, 1);
+        assert_eq!(load(home.path()).await.unwrap().seq, 1);
         time::advance(CHECKPOINT_INTERVAL).await;
         checkpoint.due().await;
         checkpoint.flush(home.path()).await;
         let latest = load(home.path()).await.unwrap();
         assert_eq!(latest.seq, 20);
         assert_eq!(latest.sessions["ses_0001"].facts.extra["title"], "At work 20");
-        let wal = std::fs::metadata(home.path().join("run/lists/sessions-v1.sqlite-wal")).unwrap().len() as usize;
-        eprintln!("20 header changes in 2,000 conversations: full-write bytes {baseline}, checkpoint bytes {}", first.len()+wal);
-        assert!(first.len()+wal < baseline / 5);
-        assert_eq!(std::fs::read(&file).unwrap(), first);
         list.sessions.update("ses_0001", |row| { row.facts.extra.insert("blocked".into(), json!("error")); });
         list.seq = 21;
         checkpoint.offer(home.path(), Arc::new(list.clone())).await;
-        let kept = load(home.path()).await.unwrap();
-        assert_eq!(kept.seq, 21);
-        assert_eq!(kept.kept_stops().get("ses_0001"), Some(&Blocked::Error));
+        assert_eq!(load(home.path()).await.unwrap().kept_stops().get("ses_0001"), Some(&Blocked::Error));
         list.sessions.update("ses_0001", |row| { row.facts.extra.remove("blocked"); });
         list.seq = 22;
         checkpoint.offer(home.path(), Arc::new(list)).await;
@@ -1419,7 +1312,8 @@ pub(crate) struct Snapshot {
     archived: Arc<Vec<Value>>,
     #[serde(default, rename = "needsYou")]
     needs_you: Option<Vec<Value>>,
-    #[serde(default, rename = "workByBot")]
+    /// (From the sessions, as the list is read.)
+    #[serde(skip)]
     work_by_bot: Arc<BTreeMap<String, Vec<String>>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<u32>,
@@ -2281,6 +2175,7 @@ async fn load(home: &Path) -> Option<Snapshot> {
             (id.clone(), Arc::new(row))
         })
         .collect();
+    saved.work_by_bot = Arc::new(work_by_bot(saved.sessions.iter()));
     for project in saved.projects.values_mut().filter_map(Value::as_object_mut) {
         for field in ["asking", "working"] {
             project.entry(field).or_insert_with(|| json!(0));
