@@ -263,9 +263,9 @@ mod tests {
         assert_eq!(still(&held, "Never push."), "Never push.");
         let note = instructions_note(Some(&held), "Push.").unwrap();
         assert!(note.contains("Never push.") && !note.contains("Be kind."), "{note}");
-        // Held still, and changed: said as anything else is.
+        // Held still, and changed: the whole of it is said, as any block.
         let note = instructions_note(Some(&held), &held.replace("kind", "quick")).unwrap();
-        assert!(note.contains("Be quick.") && !note.contains("Be brief."), "{note}");
+        assert!(note.contains(&format!("{from}\nBe brief.\n\nBe quick.\n{to}")) && note.contains("“Be kind.”"), "{note}");
         assert!(instructions_note(Some("Never push."), &held).unwrap().contains("Be brief."));
     }
 

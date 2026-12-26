@@ -295,6 +295,9 @@ for (const [version, executable] of releases) {
 
   test(`OpenCode ${version} starts nothing of a file that can be read in more than one way, until the person says yes`, { skip, timeout: 180000 }, () => openCodeIn(executable, async h => {
     const wrong = [];
+    const plain = await h.open(h.project("plain", {}));
+    await plain.send("Hi.");
+    await plain.ends();
     await Promise.all([0, 1, 2].map(async lane => {
       for (const [at, row] of odd.entries()) {
         if (at % 3 !== lane) continue;
