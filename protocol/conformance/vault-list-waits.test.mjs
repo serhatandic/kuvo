@@ -1,4 +1,4 @@
-// An import and a password that wait for the main computer.
+// An import and a password that wait for the main computer, and an import while the main changes.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,8 +7,8 @@ import { relayAddress, until } from "./adapter.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { readSetup } from "./setup-store.mjs";
 import {
-  app, VAULT, LONG, LEASE, bench, secret, linkFile, waiting, starts, joined, listed, same, add,
-  brings, named, has, without, takesOver, pending,
+  app, VAULT, LONG, LEASE, bench, secret, linkFile, values, waiting, starts, joined, listed, same, add,
+  brings, named, has, without, standing, takesOver, pending,
 } from "./vault-list-fixture.mjs";
 
 test("an import that waits is kept once, and is still there where the computer is in another setup by then", { timeout: 2 * LONG }, async t => {
@@ -78,4 +78,32 @@ test("a password that waits for a main with an older list isn't lost, whether th
     await until(() => is(each, shop, "Shop third"), "the password that waited for its login is lost", 90_000, 500);
   }
   await until(() => pending(desk).length === 0, "it still waits", 60_000);
+});
+
+test("the main computer changes in the middle of an import, and every login is there once", { timeout: 2 * LONG }, async t => {
+  const fixture = await bench(t);
+  let [main, desk] = await joined(fixture);
+  await add(main, "First");
+  await has(desk, ["First"], "the first never came");
+  let all = ["First"];
+  for (const [n, wait] of [0, 60, 200].entries()) {
+    const some = named(`Round ${n}`, 400), from = n % 2 ? main : desk;
+    const brought = brings(from, some);
+    await until(() => waiting(from) || values(from).length > all.length, "it never started", 30_000, 5);
+    await new Promise(done => setTimeout(done, wait));
+    const { epoch } = await standing(main);
+    const moved = await main.ask("POST", "kuvo/setup/handover", { primary: desk.key, epoch }, { "x-kuvo-from": "mac" }, 60_000);
+    assert.ok(moved.status < 300, moved.text);
+    await until(async () => (await standing(desk)).role === "primary", "it never moved", 60_000);
+    const { json } = await brought;
+    // (What wasn't answered in time is said not to be added yet, and is added by itself.)
+    t.diagnostic(`round ${n}: ${json.added?.length} added, ${json.failed?.length} not yet, ${json.failed?.[0]?.reason}`);
+    all = [...all, ...some];
+    for (const each of [main, desk]) await has(each, all, "not all of them", 120_000);
+    for (const each of [main, desk]) {
+      await until(() => !waiting(each) && values(each).length === all.length, () => `${values(each).length} passwords`, 60_000);
+      assert.ok(await same(each, some[399]));
+    }
+    [main, desk] = [desk, main];
+  }
 });

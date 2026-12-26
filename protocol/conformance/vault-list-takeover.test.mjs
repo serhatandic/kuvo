@@ -1,10 +1,10 @@
-// The Vault's list where another computer leads from then on, also in the middle of an import.
+// The Vault's list where another computer leads from then on.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { until } from "./adapter.mjs";
 import { hasWire } from "./paired.mjs";
 import {
-  app, VAULT, LONG, bench, secret, shared, values, waiting, starts, joined, hear, listed, paused, names,
+  app, VAULT, LONG, bench, secret, shared, values, starts, joined, hear, listed, paused, names,
   same, add, brings, named, has, withoutRows, standing, takesOver, rights,
 } from "./vault-list-fixture.mjs";
 
@@ -133,33 +133,5 @@ test("a login two computers bring back has the later password, and one its main 
     await has(each, ["Changed", "First", "Later"], "the removed one stayed", 120_000);
     await until(() => is(each), "an older password", 60_000, 500);
     await until(() => !values(each).includes(gone.id), "its password stayed", 60_000);
-  }
-});
-
-test("the main computer changes in the middle of an import, and every login is there once", { timeout: 2 * LONG }, async t => {
-  const fixture = await bench(t);
-  let [main, desk] = await joined(fixture);
-  await add(main, "First");
-  await has(desk, ["First"], "the first never came");
-  let all = ["First"];
-  for (const [n, wait] of [0, 60, 200].entries()) {
-    const some = named(`Round ${n}`, 400), from = n % 2 ? main : desk;
-    const brought = brings(from, some);
-    await until(() => waiting(from) || values(from).length > all.length, "it never started", 30_000, 5);
-    await new Promise(done => setTimeout(done, wait));
-    const { epoch } = await standing(main);
-    const moved = await main.ask("POST", "kuvo/setup/handover", { primary: desk.key, epoch }, { "x-kuvo-from": "mac" }, 60_000);
-    assert.ok(moved.status < 300, moved.text);
-    await until(async () => (await standing(desk)).role === "primary", "it never moved", 60_000);
-    const { json } = await brought;
-    // (What wasn't answered in time is said not to be added yet, and is added by itself.)
-    t.diagnostic(`round ${n}: ${json.added?.length} added, ${json.failed?.length} not yet, ${json.failed?.[0]?.reason}`);
-    all = [...all, ...some];
-    for (const each of [main, desk]) await has(each, all, "not all of them", 120_000);
-    for (const each of [main, desk]) {
-      await until(() => !waiting(each) && values(each).length === all.length, () => `${values(each).length} passwords`, 60_000);
-      assert.ok(await same(each, some[399]));
-    }
-    [main, desk] = [desk, main];
   }
 });
