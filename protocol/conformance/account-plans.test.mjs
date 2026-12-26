@@ -461,7 +461,7 @@ describe("account holder recovery", () => {
 
 describe("private feedback through the local app", () => {
   useService({ MAILER: "resend", RESEND_API_KEY: "test", FEEDBACK_TO: "feedback@example.test" }, false, false);
-  test("a draft survives restart and only selected details reach the inbox", async t => {
+  test("a draft survives restarts and updates, and goes with the version that runs as it's sent", async t => {
     const { computer } = await bench(t);
     const a = await computer("Feedback", undefined, () => ({ KUVO_TEST_ACCOUNT_URL: serviceBase() }));
     const first = a.start();
@@ -475,7 +475,8 @@ describe("private feedback through the local app", () => {
     assert.equal((await request({ send: true, draft: { message: "too short" } })).state, "invalid");
     assert.equal((await request({ send: false, draft })).state, "saved");
     await first.stop();
-    ask = a.connect(await a.start().ready());
+    const second = a.start();
+    ask = a.connect(await second.ready());
     const saved = await request();
     assert.deepEqual(saved.draft, draft);
     assert.equal(mail.sent.length, 0);
@@ -486,15 +487,29 @@ describe("private feedback through the local app", () => {
     assert.equal(mail.sent[0].text, draft.message);
     assert.equal(mail.sent[0].replyTo, undefined);
     assert.deepEqual((await request()).draft, { message: "" });
-    const old = { ...draft, environment: { os: saved.os, version: "old" } };
-    assert.equal((await request({ send: true, draft: old })).state, "detailsChanged");
-    assert.deepEqual((await request()).draft, draft);
-    assert.equal(mail.sent.length, 1);
+    // The version that runs as it's sent goes along, not the one it was written with.
     const environment = { os: saved.os, version: saved.version };
+    const old = { ...draft, environment: { os: saved.os, version: "0.7.9" } };
+    assert.equal((await request({ send: false, draft: old })).state, "saved");
+    assert.deepEqual((await request()).draft, { ...draft, environment });
+    assert.equal(mail.sent.length, 1);
+    assert.equal((await request({ send: true, draft: old })).state, "sent");
+    assert.equal(mail.sent[1].text, `${draft.message}\n\nKuvo ${saved.version} · ${saved.os}`);
+    // A draft an earlier Kuvo kept, tried once without a clear answer: the same message once more.
+    await second.stop();
+    const file = path.join(a.home, "run/feedback/local.json"), kept = { ...draft, message: "Kept by an earlier Kuvo" };
+    const key = "5".repeat(32), local = { ...JSON.parse(fs.readFileSync(file)), key };
+    fs.writeFileSync(file, JSON.stringify({ ...local, draft: { ...kept, environment: old.environment } }));
+    ask = a.connect(await a.start().ready());
+    assert.equal((await request()).draft.message, kept.message);
+    assert.equal((await request({ send: false, draft: { ...kept, environment } })).state, "saved");
+    assert.equal(JSON.parse(fs.readFileSync(file)).key, key);
+    assert.equal((await request({ send: true, draft: { ...kept, environment } })).state, "sent");
+    assert.equal(mail.sent.length, 3);
     const replyEmail = "sam@example.test";
     assert.equal((await request({ send: true, draft: { ...draft, replyEmail, environment } })).state, "sent");
-    assert.equal(mail.sent.length, 2);
-    assert.equal(mail.sent[1].replyTo, replyEmail);
-    assert.ok(mail.sent[1].text.includes(saved.version) && mail.sent[1].text.includes(saved.os));
+    assert.equal(mail.sent.length, 4);
+    assert.equal(mail.sent[3].replyTo, replyEmail);
+    assert.ok(mail.sent[3].text.includes(saved.version) && mail.sent[3].text.includes(saved.os));
   });
 });

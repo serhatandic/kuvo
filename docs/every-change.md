@@ -11,6 +11,13 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - What a project's own files would start by themselves, like hooks, tool servers and sign-in helpers, waits until you've said yes to it, in Claude Code, OpenCode, Codex and Grok Build. Until then the agent works there without it, and still has the project's instructions, skills, commands and agents. When any of it changes, you're asked again. A file agents could read in different ways waits for your answer too.
 - In Full Access a project's own programs start without asking, unless you turned them off. Settings › Permissions › Project Tools lists what started, with Turn Off. In every mode a project's tool server no longer takes the place of your own server with the same name. If your answers were lost, or a project you turned off was moved or renamed, Kuvo asks again, in Full Access too.
 - A new sandbox installs Kuvo and joins your computers again. With beta 104 it never got past its first start.
+- Restart to Update brings Kuvo back within seconds, also while another account on your Mac has Kuvo open. The update goes in, and the other account’s Kuvo keeps running until it restarts.
+- If another account on your Mac has Kuvo open, quit it there before you update from beta 104. Later updates don’t need that.
+- If the update can’t go in, Kuvo opens as it was and says what’s in the way. That includes a Mac administrator’s password nobody enters within two minutes.
+- If a new version of Kuvo crashes as it opens, the version before opens by itself, also while nothing else of Kuvo runs.
+- An app that’s older than your computers no longer calls them Unconfirmed. They show as up to date, and only the app is left to update.
+- Send Feedback has no checkbox any more. One line says that your Kuvo version and system are sent too, and which they are. If Kuvo updated since you wrote your message, it goes with the version you have now.
+- A checkbox’s words no longer turn blue under the pointer, as if they were a link. The box itself answers instead, also when it’s ticked.
 - A new sandbox is ready in a few minutes. After five, Kuvo says it’s taking longer than expected; before, it waited half an hour to say so.
 - After an update, a resumed agent’s new answer can replace its unfinished draft, even when it starts with different words.
 - After a restart, several messages sent during one answer stay beside the right words. Kuvo counts finished steps and Claude Code charges once, even if the turn was interrupted.
@@ -22,6 +29,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A bot moved to another computer can change its own memory there straight away, without being asked for permission first or Kuvo restarting.
 - A bot that moves to another computer no longer jumps back to its old one for a moment in your other computers’ lists.
 - A chat that moves to another computer stays in the list the whole time.
+- What Kuvo suggests you write next sounds more like you and fits better: it's made from your last 15 messages in the conversation too, from what the bot or session is for, and from whole answers instead of shortened ones, so a question in the middle of a long answer is seen.
+- What Kuvo suggests you write next knows an answer you got also when the agent wrote to you again after it, like when a session reported back. It could suggest asking the same question again.
 - Opening, closing or resizing a side panel keeps your place in the chat, even halfway through a long paragraph.
 - A long bot job scrolls beside the chat without its paragraphs overlapping.
 - In Settings › Sessions, “Archive sessions nobody used” shows just the title and your choice.

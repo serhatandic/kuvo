@@ -481,7 +481,7 @@ reply. Earlier receivers can still answer directly.
 `choices-before` and [`project-starts`](project-starts.md#the-answers)
 (`kuvo_store::settings_store`). A change is one transaction from any program, and several can be one
 (`together`); the running Kuvo tells its readers after each, also after another program's (`kuvo-box
-settings`, a setup over SSH). Reading never makes the file. One that can't be read, or has a newer
+settings`). Reading never makes the file. One that can't be read, or has a newer
 `user_version`, is left as it is: nothing is taken for chosen or allowed, and a change is refused.
 
 In `project-starts`, the row `answers` is a text: the id of these answers. `box/project-starts.json`

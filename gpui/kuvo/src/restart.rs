@@ -7,6 +7,8 @@ use gpui::{AnyElement, App, ClickEvent, FocusHandle, InteractiveElement, IntoEle
 use kuvo_ui::motion::{Direction, MotionExt as _};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, CouldntLoad, IconName, StyledType, TypeSize, theme::space};
 
+use std::rc::Rc;
+
 use crate::updates::Updates;
 
 /// Whether a newer version waits for this app to restart, and it can.
@@ -64,14 +66,28 @@ pub fn went_back(cx: &App) -> Option<(String, String)> {
     (crate::yours::now(cx).went_back_seen.as_deref() != Some(back.0.as_str())).then_some(back)
 }
 
+/// What the card over the main view says of the app's update, where there's something to read: the version that
+/// didn't open, or what kept one from being put in place as the app restarted. And what closes it.
+fn said(cx: &App) -> Option<(&'static str, String, Close)> {
+    if let Some((version, words)) = went_back(cx) {
+        return Some(("went-back", words, Rc::new(move |cx| crate::yours::change(crate::yours::Change::WentBackSeen(version.clone()), cx))));
+    }
+    let updates = Updates::get(cx)?;
+    let held = updates.read(cx).held()?.clone();
+    Some(("update-held", held, Rc::new(move |cx| updates.update(cx, |updates, cx| updates.close_held(cx)))))
+}
+
+type Close = Rc<dyn Fn(&mut App)>;
+
 /// The card of it, in the main view, beside the side panel. Over a `composer` it's at the top right, away
 /// from it; on another page at the bottom right, whose buttons are at its top.
-pub fn back_card(words: String, version: String, composer: bool, cx: &App) -> AnyElement {
+pub fn card(composer: bool, cx: &App) -> Option<AnyElement> {
+    let (id, words, closes) = said(cx)?;
     let c = cx.theme().colors.clone();
-    let close = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| crate::yours::change(crate::yours::Change::WentBackSeen(version.clone()), cx);
+    let close = move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut App| closes(cx);
     let card = div()
-        .id("went-back")
-        .debug_selector(|| "went-back".into())
+        .id(id)
+        .debug_selector(move || id.into())
         .occlude()
         .w(px(320.))
         .flex()
@@ -80,11 +96,11 @@ pub fn back_card(words: String, version: String, composer: bool, cx: &App) -> An
         .gap(space::S2)
         .popover_content(cx)
         .child(div().min_w_0().py(space::S1).text_ui(TypeSize::Small).text_color(c.text).child(words))
-        .child(Button::icon_only("went-back-close", IconName::Close, "Close").size(ButtonSize::Small).on_click(close))
+        .child(Button::icon_only(SharedString::from(format!("{id}-close")), IconName::Close, "Close").size(ButtonSize::Small).on_click(close))
         .animate_in(if composer { Direction::FromTop } else { Direction::FromBottom }, true);
     let at = div().absolute().right(space::S4);
     let at = if composer { at.top(space::S3) } else { at.bottom(space::S4) };
-    at.child(card).into_any_element()
+    Some(at.child(card).into_any_element())
 }
 
 #[cfg(test)]
