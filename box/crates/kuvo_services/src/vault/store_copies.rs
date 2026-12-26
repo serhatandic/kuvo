@@ -95,6 +95,16 @@ impl Vault {
     }
 
     pub(in crate::vault) fn check_fleet_health(&mut self) -> Result<()> {
+        self.check_health(true)
+    }
+
+    /// The same for a pause, which doesn't need to know who may use what: it's what the person has
+    /// left where that was changed from outside.
+    pub(in crate::vault) fn check_fleet_pausable(&mut self) -> Result<()> {
+        self.check_health(false)
+    }
+
+    fn check_health(&mut self, permissions: bool) -> Result<()> {
         if self.locked() {
             return Err(self.locked_error());
         }
@@ -108,7 +118,9 @@ impl Vault {
         if roster.as_ref().is_some_and(|items| !items.is_empty()) && pause.is_none() {
             return Err(Error::refused(409, TAMPERED));
         }
-        let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
+        if permissions {
+            let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
+        }
         Activity::new(&self.home).check(&[])
     }
 
@@ -609,13 +621,14 @@ impl Vault {
 
     /// The same for many, up to this many bytes of values; and the IDs of those whose values aren't
     /// here. Each keeps its revision: its values are the ones here, so there's nothing to keep again.
+    /// One whose values can't be read now is neither: it's still to be given back.
     pub(in crate::vault) fn prepare_fleet_returns(&mut self, setup: &str, here: &str, items: Vec<Returned>, at: Option<At>, before: Option<String>, bytes: usize) -> Result<(Vec<Proposal>, Vec<String>)> {
         let _writer = Writer::acquire(&self.home)?;
         self.recover_when_due()?;
         // (Where what's here can't be told now, nothing is said not to be: it's still to be given back.)
         let kept: HashMap<String, Option<String>> = self.read_for_change::<Vec<Item>>(File::Items)?.unwrap_or_default().into_iter()
             .filter(|kept| kept.fleet_setup.as_deref() == Some(setup)).map(|kept| (kept.id, kept.revision)).collect();
-        let (mut made, mut without, mut size) = (Vec::new(), Vec::new(), 0);
+        let (mut made, mut without, mut unread, mut size) = (Vec::new(), Vec::new(), Vec::new(), 0);
         for Returned { mut item, grants, paused, changed } in items {
             let id = item.id.clone();
             let Some(revision) = item.revision.clone().filter(|_| kept.get(&id) == Some(&item.revision)) else {
@@ -624,16 +637,15 @@ impl Vault {
             };
             let values = match self.backend_values(&id) {
                 Ok(values) => values,
-                // (The Keychain says no to all of them now: the rest once it answers.)
-                Err(error) if self.on_host() => {
-                    if made.is_empty() {
-                        return Err(error);
-                    }
-                    break;
-                }
-                Err(_) => {
+                // (Changed from outside: no longer the ones that were kept.)
+                Err(error) if error.status == 409 => {
                     without.push(id);
                     continue;
+                }
+                // (It holds up no other. After a few it's all of them: a Keychain that doesn't answer.)
+                Err(error) => {
+                    unread.push(error);
+                    if unread.len() == 3 { break } else { continue }
                 }
             };
             if values.keys().ne(item.fields.iter()) {
@@ -668,7 +680,10 @@ impl Vault {
                 by: "vault-return".into(),
             });
         }
-        Ok((made, without))
+        match unread.pop() {
+            Some(error) if made.is_empty() && without.is_empty() => Err(error),
+            _ => Ok((made, without)),
+        }
     }
 
     /// Names items here as the setup's list does.

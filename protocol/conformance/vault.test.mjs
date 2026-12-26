@@ -284,17 +284,20 @@ test("a vault goes back and forth with the release before while an update is on 
   // Where it wasn't yet, or it has one of its own, it finds a vault it can't read. It touches nothing.
   const files = ["items.json", "grants.json", "vault.db"].map(name => path.join(folder, name));
   const before = files.map(file => fs.readFileSync(file)), values = fs.readdirSync(path.join(folder, "values")).sort();
+  const link = path.join(box.home, "run/link.json");
   let proc = box.start(older);
-  let ready = await proc.ready().catch(error => assert.match(error.message, /unsupported link state format/));
-  assert.deepEqual(files.map(file => fs.readFileSync(file)), before);
-  if (!ready) {
-    const link = path.join(box.home, "run/link.json");
+  if (JSON.parse(fs.readFileSync(link, "utf8")).formatVersion > 1) {
+    // (It can say it's ready a moment before it ends.)
+    await proc.ready().catch(() => {});
+    await proc.exited;
+    assert.match(proc.log(), /unsupported link state format/);
+    assert.deepEqual(files.map(file => fs.readFileSync(file)), before);
+    t.diagnostic("the release before doesn't start with this setup");
     seedEarlierSetup(link, readSetup(link));
     proc = box.start(older);
-    ready = await proc.ready();
   }
+  const ask = box.connect(await proc.ready());
   t.diagnostic("the release before met a vault it can't read");
-  const ask = box.connect(ready);
   const shown = await ask("GET", vault, undefined, header);
   assert.ok(shown.status === 503 || shown.json.state.tampered, shown.text);
   const refused = await ask("POST", vault + "/items", { kind: "login", name: "Lost", sites: ["example.test"], values: { password: value() } }, header);
