@@ -214,7 +214,7 @@ pub fn use_before(paths: &ConfigPaths, named: &[String]) -> Result<(), String> {
         if let Some(error) = kept.write(&had, &now).into_values().next() {
             return Err(io::Error::other(error));
         }
-        // (Permissions can't be changed while this computer can still go back to the version before.)
+        // (One that's changed meanwhile stays, so not all of them are here.)
         let now = kept.read(&SetupChoices::default());
         if had.iter().any(|(key, value)| now.get(key) != Some(value)) {
             return Err(io::Error::other("it can’t be changed just now. Try again in a few minutes"));
@@ -862,13 +862,11 @@ mod tests {
         read(home).unwrap()
     }
 
-    /// While permissions can't be changed yet, nothing is: not which versions its updater gets either.
+    /// Where the permissions can't be written, nothing is: not which versions its updater gets either.
     #[test]
     fn what_was_here_before_is_used_whole_or_not_at_all() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
-        let trial = home.join("run/previous");
-        kuvo_store::files::write_atomic(&trial, b"versions/older/bin").unwrap();
         settings_store::Settings::of(home).start().unwrap();
         let before = map(json!({ "betas": true, "model": "a/a", "permissions": [{ "action": "shell", "resource": "*", "effect": "deny" }] }));
         let named: Vec<_> = before.keys().cloned().collect();
@@ -879,9 +877,11 @@ mod tests {
             let settings = settings_store::read(home, settings_store::SETTINGS).unwrap();
             (kuvo_updates::chosen_betas(home).unwrap(), settings.contains_key("model"), settings.contains_key("permissions"), read(home).unwrap().before.len())
         };
-        assert_eq!(use_before(&paths, &named).unwrap_err(), "it can’t be changed just now. Try again in a few minutes");
+        let disk = |sql: &str| rusqlite::Connection::open(home.join(settings_store::FILE)).unwrap().execute_batch(sql).unwrap();
+        disk("CREATE TRIGGER full BEFORE INSERT ON setting WHEN NEW.name = 'permissions' BEGIN SELECT RAISE(ABORT, 'no room'); END");
+        use_before(&paths, &named).unwrap_err();
         assert_eq!(kept(), (None, false, false, 3));
-        std::fs::remove_file(trial).unwrap();
+        disk("DROP TRIGGER full");
         use_before(&paths, &named).unwrap();
         assert_eq!(kept(), (Some(true), true, true, 0));
     }
