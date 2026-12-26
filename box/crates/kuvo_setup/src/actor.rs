@@ -1431,6 +1431,9 @@ fn with_receipt(mut value: Value, receipt: crate::Receipt) -> Value {
 #[cfg(test)]
 #[path = "actor/names_tests.rs"]
 mod names_tests;
+#[cfg(test)]
+#[path = "actor/devices_tests.rs"]
+mod devices_tests;
 
 #[cfg(test)]
 #[path = "actor/supervision_tests.rs"]

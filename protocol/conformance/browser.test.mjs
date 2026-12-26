@@ -1242,6 +1242,30 @@ for(const replaced of [true,false])test(replaced
   }finally{await tabs.close();}
 });
 
+test("the browser opens files outside a session's folder only while the session has Full Access here",tabCases,async t=>{
+  const {box,record}=await tabsBench(t,"15",undefined,{permissions:[],metadata:{kuvo:{approval:"fullAccess",applied:"fullAccess"}}});
+  const {pathToFileURL}=await import("node:url");
+  const ask=box.connect(record),mcp=await browserMcp(box),app={"x-kuvo-from":"app"};
+  const url=pathToFileURL(path.resolve("/kuvo-fixture-elsewhere/notes.html")).href;
+  const opens=async()=>{
+    const answer=await mcp.call("browser_navigate",{url}),words=answer.content.map(c=>c.text??"").join("\n");
+    if(answer.isError)assert.match(words,/is outside this conversation's folder, and this session asks before reading files elsewhere/);
+    return !answer.isError;
+  };
+  const change=async(route,body)=>{const answer=await ask("PATCH",route,body,app);assert.equal(answer.status,200,answer.text);};
+  try{
+    // Set to it, on a computer where the person hasn't confirmed it: as one that moved here is.
+    assert.equal(await opens(),false);
+    await change("kuvo/approval",{fullAccess:true});
+    assert.equal(await opens(),true);
+    await change("kuvo/approval",{fullAccess:false});
+    assert.equal(await opens(),false);
+    await change("kuvo/approval",{fullAccess:true});
+    const chosen=await ask("PUT","kuvo/sessions/ses_browser/approval",{approval:"askFirst"},app);assert.equal(chosen.status,200,chosen.text);
+    assert.equal(await opens(),false);
+  }finally{await mcp.close();}
+});
+
 test("an agent sees the most recently used local pane on a shared page",tabCases,async t=>{
   const {box,record,chrome}=await tabsBench(t);
   const mcp=await browserMcp(box);

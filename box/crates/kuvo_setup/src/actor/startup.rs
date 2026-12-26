@@ -509,9 +509,14 @@ pub(crate) fn bootstrap(
         epoch: 1,
         primary: own.public.clone(),
     };
+    // (Apps from before this computer had a setup came in by it.)
+    let mut phones = link.extra.get("phones").cloned().unwrap_or_else(|| json!([]));
+    for phone in phones.as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut) {
+        phone.insert("by".into(), json!(own.public));
+    }
     let roster = json!({
         "boxes": [own.self_peer(kind, link.name.as_deref().unwrap_or_default())], "left": [], "moved": [],
-        "devices": { "phones": link.extra.get("phones").cloned().unwrap_or_else(|| json!([])), "removed": [] },
+        "devices": { "phones": phones, "removed": [] },
         "removalRevisions": {},
     });
     link.shared.clear();

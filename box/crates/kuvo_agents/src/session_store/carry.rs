@@ -572,9 +572,11 @@ impl Carrying {
             keep.to_owned(),
             directory.to_owned(),
         );
+        let settings = self.store.child_settings().await?;
         let placed = placement_work(placing, move || {
+            let here = kuvo_store::session_rules::Here::read(&settings.home, matches!(settings.location, crate::permissions::ConfigLocation::Desktop));
             let result = place_now(
-                &store, &roster, &hosts, &verified, &from, &keep, &directory, &rewritten, &queued, chat,
+                &store, &roster, &hosts, &verified, &from, &keep, &directory, &rewritten, &queued, chat, &here,
             );
             if result.is_err() {
                 let _ = undo_now(&store, &keep);
@@ -1219,6 +1221,7 @@ fn place_now(
     rewritten: &BTreeMap<String, Vec<Value>>,
     queued: &BTreeSet<String>,
     chat: bool,
+    here: &kuvo_store::session_rules::Here,
 ) -> io::Result<Placement> {
     let manifest = &verified.manifest;
     files::private_folder(keep)?;
@@ -1259,6 +1262,7 @@ fn place_now(
             came = selected_model(&header);
         }
         place_header(&mut header, directory, chat);
+        kuvo_store::session_rules::arrive(&mut header, here);
         let mut agent = read_agent(&source)?;
         for key in ["snapshots", super::own_changes::NOTES, super::native_earlier::KEY].into_iter().chain(super::snapshot_notes::REVERT) {
             agent.remove(key);
@@ -1664,7 +1668,7 @@ pub(super) mod tests {
             let verified = manifest(&source, id).unwrap();
             blocking(|| place_now(
                 &target, &roster, &BTreeMap::new(), &verified, &source, &root.join("keep"),
-                &root.join("work"), &BTreeMap::new(), &BTreeSet::new(), true,
+                &root.join("work"), &BTreeMap::new(), &BTreeSet::new(), true, &kuvo_store::session_rules::Here::read(&root, true),
             )).unwrap();
             panic!("missed cut");
         }
@@ -1713,7 +1717,7 @@ pub(super) mod tests {
                 let retry = home.path().join("retry");
                 blocking(|| place_now(
                     &target, &roster, &BTreeMap::new(), &verified, &bundle, &retry,
-                    &home.path().join("work"), &BTreeMap::new(), &BTreeSet::new(), true,
+                    &home.path().join("work"), &BTreeMap::new(), &BTreeSet::new(), true, &kuvo_store::session_rules::Here::read(home.path(), true),
                 )).unwrap();
                 blocking(|| undo_now(&target, &retry)).unwrap();
             }
@@ -1828,11 +1832,12 @@ pub(super) mod tests {
         )
         .unwrap();
         let checked = manifest(&stage, &ids[0]).unwrap();
+        let here = kuvo_store::session_rules::Here::read(temp.path(), true);
         let dest = temp.path().join("new");
         let keep = temp.path().join("undo");
         let placed = blocking(|| {
             place_now(
-                &target, &roster, &BTreeMap::new(), &checked, &stage, &keep, &dest, &BTreeMap::new(), &BTreeSet::new(), true,
+                &target, &roster, &BTreeMap::new(), &checked, &stage, &keep, &dest, &BTreeMap::new(), &BTreeSet::new(), true, &here,
             )
         })
         .unwrap();
@@ -1930,7 +1935,7 @@ pub(super) mod tests {
         fs::write(&picture, b"ab").unwrap();
         blocking(|| place_now(
             &target, &roster, &BTreeMap::new(), &verified, &bundle, &temp.path().join("keep"),
-            &temp.path().join("work"), &BTreeMap::new(), &BTreeSet::new(), true,
+            &temp.path().join("work"), &BTreeMap::new(), &BTreeSet::new(), true, &kuvo_store::session_rules::Here::read(temp.path(), true),
         )).unwrap();
         let page = target.message_page(id, None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap();
         assert_eq!(page.messages, rows);
@@ -1953,7 +1958,7 @@ pub(super) mod tests {
         let checked = manifest(&stage, id).unwrap();
         blocking(|| place_now(
             &target, &roster, &BTreeMap::new(), &checked, &stage, &temp.path().join("keep"),
-            &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true,
+            &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true, &kuvo_store::session_rules::Here::read(temp.path(), true),
         )).unwrap();
         let folder = target.folder(id).unwrap();
         assert!(target.message_page(id, None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap().messages.is_empty());
@@ -1982,11 +1987,12 @@ pub(super) mod tests {
         let (packed, _) = blocking(|| read(&source, &roster, &ids[0], &ids, false, Some(&stage), u64::MAX)).unwrap();
         files::write_new(&stage.join("carry.json"), &serde_json::to_vec(&packed).unwrap()).unwrap();
         let checked = manifest(&stage, &ids[0]).unwrap();
+        let here = kuvo_store::session_rules::Here::read(temp.path(), true);
         let place = |keep: &str| {
             blocking(|| {
                 place_now(
                     &target, &roster, &BTreeMap::new(), &checked, &stage, &temp.path().join(keep),
-                    &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true,
+                    &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true, &here,
                 )
             })
         };

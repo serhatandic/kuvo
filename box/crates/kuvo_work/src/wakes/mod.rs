@@ -17,6 +17,8 @@ mod routes;
 mod undone;
 pub mod verbs;
 
+pub(crate) use watch_policy::By;
+
 use kuvo_os::{timer_fires::{self, Timer}, watch::{FileSet, WatchHub}};
 use std::{
     collections::BTreeSet,

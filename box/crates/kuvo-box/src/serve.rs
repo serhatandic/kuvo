@@ -489,6 +489,10 @@ pub async fn run(
     let saved_sessions = sessions.clone();
     let unsettled = kuvo_work::work::unsettled(home);
     sessions.expect_settled(unsettled.clone());
+    // (Before one is made here: what's from before is told by it.)
+    if let Err(error) = kuvo_work::approval::Approvals::new(home, kind == ComputerKind::Mac).since() {
+        eprintln!("Kuvo could not keep the approvals start time: {error}");
+    }
     tokio::spawn(sessions.clone().settle_arrays());
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
