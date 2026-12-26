@@ -16,7 +16,7 @@ import { announcedBy, mailBetween } from "./paired.mjs";
 import { bench } from "./bench.mjs";
 import { boxPack } from "./installed-app.mjs";
 import { askFirst, canUse, claudeEnvironment, headers, heldClaude, result, seedSession, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { digest, encode, engineFeed, envelope as signEnvelope, keypair, releaseProgram, target, targets } from "./install-media.mjs";
 import { saveItems } from "./queue-store.mjs";
@@ -1711,7 +1711,7 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   }
   const peerKey = (await request(returning, "GET", "kuvo/setup")).json.you.key;
   const announced = path.join(main.home, "run/peer-agents.json");
-  const facts = () => fs.existsSync(announced) && readJSON(announced)[peerKey]?.computer;
+  const facts = () => fs.existsSync(announced) && announcedAgents(main.home)[peerKey]?.computer;
   await until(() => {
     const said = facts();
     return said?.kuvo === bridgeVersion && said.releaseTarget === target &&
@@ -1725,7 +1725,7 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   assert.deepEqual([waiting.away, waiting.updating], [true, true]);
   const mainKey = (await request(observer, "GET", "kuvo/setup")).json.you.key;
   await until(() => {
-    try { return readJSON(path.join(member.home, "run/peer-agents.json"))[mainKey]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(member.home)[mainKey]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "the returning resident should know the confirmed main");
   const codec = await referenceMailCodec(t);

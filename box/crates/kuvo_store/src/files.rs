@@ -1050,6 +1050,28 @@ pub fn append_staged_line(path: &Path, complete_length: u64, line: &[u8]) -> io:
     write().map_err(|error| at("adding a journal entry to", path, error))
 }
 
+/// `append_staged_line` without flushing to the disk, for what's told again if a power cut takes
+/// it: after one, the file may end anywhere, or in something else than what was written.
+pub fn append_unflushed(path: &Path, complete_length: u64, line: &[u8]) -> io::Result<()> {
+    use std::io::{Seek, SeekFrom};
+
+    let write = || {
+        crate::fence::check()?;
+        platform::private_dirs(parent(path)?)?;
+        let mut file = open_staged(path)?;
+        let length = file.metadata()?.len();
+        if length < complete_length {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the journal was shortened"));
+        }
+        if length > complete_length {
+            file.set_len(complete_length)?;
+        }
+        file.seek(SeekFrom::Start(complete_length))?;
+        file.write_all(line)
+    };
+    write().map_err(|error| at("adding a journal entry to", path, error))
+}
+
 /// Return the complete newline-delimited prefix; only a final unterminated
 /// record can be discarded. Readers still validate every complete record.
 pub fn complete_journal_prefix(bytes: &[u8]) -> &[u8] {

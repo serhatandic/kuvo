@@ -48,9 +48,11 @@ use crate::{
     relay::{self, Relay},
     relay_routes, remote_work,
 };
+mod announced;
 mod view;
 pub use view::{SETUP_ANALYTICS, SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_INSTRUCTIONS, SETUP_PRIMARY_BOT, SETUP_QUEUE_USE, SETUP_START, SETUP_SUBAGENTS, SETUP_USAGE_NOTICES};
 pub use view::*;
+pub use announced::CHANGES as ANNOUNCED_CHANGES;
 mod publish;
 mod delta;
 #[cfg(test)]
@@ -793,6 +795,7 @@ struct Resident {
     view: View,
     /// The others' announcements as they came, for what changes in one. Not kept over a restart.
     agents_told: BTreeMap<ComputerKey, AgentsTold>,
+    announced_kept: announced::Kept,
     list_parts: BTreeMap<ComputerKey, Parts>,
     list_journals: delta::Journals,
     notice_parts: BTreeMap<ComputerKey, Parts>,
@@ -842,6 +845,7 @@ impl Resident {
             from_last_run: true,
             ..Local::load(&run)
         };
+        let (announced, announced_kept) = announced::read(&run);
         let view = View {
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),
@@ -856,7 +860,7 @@ impl Resident {
             rental_plans: None,
             archive_copies,
             activities,
-            announced: Arc::new(read_announced(&run)),
+            announced: Arc::new(announced),
             notices: Arc::new(notices::load(&run)),
             bell_marks: Arc::new(bell_marks),
             live_requests: None,
@@ -884,6 +888,7 @@ impl Resident {
             move_files: None,
             view,
             agents_told: BTreeMap::new(),
+            announced_kept,
             list_parts: BTreeMap::new(),
             list_journals,
             notice_parts: BTreeMap::new(),
@@ -1420,7 +1425,7 @@ impl Resident {
                 }) {
                     let mut all = (*self.view.announced).clone();
                     all.insert(id.clone(), entry);
-                    kept::write(&self.run.join("peer-agents.json"), &all)?;
+                    self.announced_kept.keep(&self.run, &all, &id, self.view.announced.get(&id), now)?;
                     self.view.announced = Arc::new(all);
                 }
                 let before = self.view.lists.get(&key).map(|copy| copy.at);
@@ -1746,20 +1751,10 @@ fn copy_path(run: &Path, key: &ComputerKey, file: &str) -> PathBuf {
     run.join("peers").join(encode(key)).join(file)
 }
 
-/// What your other computers last told this one of their agents (`run/peer-agents.json`), by
-/// computer: one this box can't read (as an earlier Kuvo wrote it) leaves the others' as they are.
-fn read_announced(run: &Path) -> Announcements {
-    kept::read::<BTreeMap<String, Value>>(&run.join("peer-agents.json"))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(key, told)| match serde_json::from_value(told) {
-            Ok(told) => Some((key, told)),
-            Err(error) => {
-                eprintln!("Kuvo couldn't read what {key} last said of its agents: {error}");
-                None
-            }
-        })
-        .collect()
+/// What your other computers last told of their agents, as it's kept (`run/peer-agents.json` and
+/// what changed since).
+pub fn kept_announcements(run: &Path) -> Announcements {
+    announced::read(run).0
 }
 
 fn read_copies<T: Said>(
