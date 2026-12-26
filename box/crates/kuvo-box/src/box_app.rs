@@ -211,7 +211,7 @@ pub async fn register(
             ) {
                 return Err(Refusal::new(
                     StatusCode::FORBIDDEN,
-                    "Only Kuvo Code on this Mac opens its app.",
+                    "Only this Mac can open its Kuvo app.",
                 ));
             }
             let body: Value = serde_json::from_slice(&call.request.body).unwrap_or_default();

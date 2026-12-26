@@ -178,7 +178,7 @@ async fn an_unreadable_bot_waits_while_its_sibling_runs() {
     let description = bot.join("bot.json");
     let original = fs::read(&description).unwrap();
     fs::write(&description, "{").unwrap();
-    let engine = engine_with(&[("ses_ada", json!({"id": "ses_ada"}))]);
+    let engine = engine_with(&[("ses_ada", json!({"id": "ses_ada"})), ("ses_ben", json!({"id":"ses_ben"}))]);
     assert!(home.round(&engine, NOW).wakes().await);
     home.round(&engine, NOW).watches(&check::environment()).await;
     assert!(home.left("bot_ben").is_empty());
@@ -485,7 +485,7 @@ async fn a_watch_wakes_its_conversation_once_a_change_is_seen_twice() {
     home.put_watch("bot_ada", &watch("cat value"));
     fs::write(folder.join("directory"), "/nowhere").unwrap();
     fs::write(folder.join("value"), "one").unwrap();
-    let engine = engine_with(&[]);
+    let engine = engine_with(&[("ses_ada", json!({"id":"ses_ada"}))]);
     let env = check::environment();
     // The first reading is what it heard.
     home.round(&engine, NOW).watches(&env).await;
@@ -512,7 +512,7 @@ async fn a_watch_cancelled_during_its_check_is_not_brought_back() {
     let home = home();
     let folder = home.bot("bot_ada", "ses_ada", &[]);
     home.put_watch("bot_ada", &watch("touch started; while [ ! -e go ]; do sleep 0.05; done; echo done"));
-    let engine = engine_with(&[]);
+    let engine = engine_with(&[("ses_ada", json!({"id":"ses_ada"}))]);
     let env = check::environment();
     let cancelled = async {
         while !folder.join("started").exists() {
@@ -532,7 +532,7 @@ async fn a_watch_whose_check_prints_something_new_every_run_is_paused_and_its_co
     let home = home();
     let folder = home.bot("bot_ada", "ses_ada", &[]);
     home.put_watch("bot_ada", &Watch { note: "Tell me when the deploy is done".into(), ..watch("cat value") });
-    let engine = engine_with(&[]);
+    let engine = engine_with(&[("ses_ada", json!({"id":"ses_ada"}))]);
     let env = check::environment();
     // Like a page with a clock on it: each run prints something it didn't before.
     for (now, value) in [(NOW, "10:00"), (NOW + 300, "10:05"), (NOW + 420, "10:07")] {
@@ -561,7 +561,7 @@ async fn a_saved_watch_alert_is_replayed_before_its_future_check() {
     let alert = Alert { id: "restored".into(), sum: check::sum("changed"), message: "A kept alert".into(), observation: None, sending: None };
     let reading = kept::Reading { alert: Some(alert.clone()), ..Default::default() };
     home.put_watch("bot_ada", &Watch { next: NOW + 300, reading, ..watch("echo unchanged") });
-    let engine = engine_with(&[]);
+    let engine = engine_with(&[("ses_ada", json!({"id":"ses_ada"}))]);
     home.round(&engine, NOW).watches(&check::environment()).await;
     assert_eq!(engine.sent.lock().unwrap()[0].1, alert.message);
     let told = home.watch("bot_ada");
@@ -575,7 +575,7 @@ async fn an_edit_without_a_changed_watch_result_does_not_wake_the_conversation()
     let folder = home.bot("bot_ada", "ses_ada", &[]);
     home.put_watch("bot_ada", &watch("head -n 1 value"));
     fs::write(folder.join("value"), "same result\nold file contents").unwrap();
-    let engine = engine_with(&[]);
+    let engine = engine_with(&[("ses_ada", json!({"id":"ses_ada"}))]);
     let env = check::environment();
     home.round(&engine, NOW).watches(&env).await;
     fs::write(folder.join("value"), "same result\nnew file contents").unwrap();
@@ -586,4 +586,38 @@ async fn an_edit_without_a_changed_watch_result_does_not_wake_the_conversation()
     home.round(&engine, NOW + 720).watches(&env).await;
     assert_eq!(engine.sent.lock().unwrap().len(), 1);
     assert!(engine.sent.lock().unwrap()[0].1.contains("new result"));
+}
+
+#[tokio::test]
+async fn a_watch_obeys_changed_permissions_once_then_resumes_without_losing_its_baseline() {
+    for approval in ["fullAccess", "askFirst"] {
+        for effect in ["deny", "ask"] {
+            let home = home();
+            let folder = home.bot("bot_ada", "ses_ada", &[]);
+            let rules = if approval == "askFirst" { json!([{"action":"shell","resource":"*","effect":"ask"}]) } else { json!([]) };
+            let engine = engine_with(&[("ses_ada", json!({"id":"ses_ada","directory":folder,"permissions":rules,
+                "metadata":{"kuvo":{"approval":approval,"applied":approval}}}))]);
+            let settings = |permissions| kuvo_store::settings::save(home.root.path(), json!({"permissions":permissions}).as_object().unwrap()).unwrap();
+            let env = check::environment();
+            let marker = folder.join("ran");
+            home.put_watch("bot_ada", &watch("echo ran >> ran"));
+            settings(json!([]));
+            home.round(&engine, NOW).watches(&env).await;
+            let first = fs::read(&marker).unwrap();
+            let last = home.watch("bot_ada").reading.last;
+            settings(json!([{"action":"shell","resource":"echo ran*","effect":effect}]));
+            for time in [NOW + 300, NOW + 600] {
+                home.round(&engine, time).watches(&env).await;
+                assert_eq!(fs::read(&marker).unwrap(), first, "{approval} {effect}");
+                assert!(home.watch("bot_ada").reading.paused.is_some());
+                assert_eq!(home.watch("bot_ada").reading.last, last);
+                assert_eq!(engine.sent.lock().unwrap().len(), 1);
+            }
+            settings(json!([]));
+            home.round(&engine, NOW + 900).watches(&env).await;
+            assert_eq!(fs::read(&marker).unwrap(), first.repeat(2));
+            assert!(home.watch("bot_ada").reading.paused.is_none());
+            assert_eq!(engine.sent.lock().unwrap().len(), 1);
+        }
+    }
 }

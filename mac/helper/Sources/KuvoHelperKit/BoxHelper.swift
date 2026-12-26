@@ -14,7 +14,7 @@ nonisolated private let log = Logger(subsystem: "run.kuvo.code", category: "box-
 /// PROTOCOL.md, "This Mac's box: its helper"). launchd starts it at login (the launch agent
 /// `run.kuvo.code.machine`), or the box opens it while Login Items doesn't (`helper start`). It holds no box
 /// logic: everything the box does is `kuvo-start`'s and the box's own, as on every computer. It's
-/// there for what only a signed program of Kuvo Code's own can be:
+/// there for what only a signed program of Kuvo's own can be:
 ///
 /// - **what macOS asks about**: it's the parent of `kuvo-start keep` (and so the responsible process
 ///   of the engine, the bridge and every agent's command), so folders, Screen Recording and the
@@ -102,7 +102,7 @@ public final class BoxHelper {
     // MARK: Entry
 
     /// `Kuvo Helper [keep] [--home <box>]`: runs the box until launchd stops it, or the box is
-    /// turned off (`kuvo-start off`). `keys check|uncopy|back [--app <Kuvo Code.app>]`: one of the
+    /// turned off (`kuvo-start off`). `keys check|uncopy|back [--app <Kuvo.app>]`: one of the
     /// Keychain's steps a box's move owes it (`KeychainMove`), said in JSON; 0 once done.
     /// `keys readable`: whether this build can read the box's items, for an update's trial: 0 it can,
     /// 1 some are refused, 3 the Keychain is locked. It changes nothing.
@@ -180,7 +180,7 @@ public final class BoxHelper {
         // (launchd's `open` adds a process serial number for an app it opens.)
         words.removeAll { $0.hasPrefix("-psn_") }
         guard let prefix = Bundle.main.bundleIdentifier, let app = BoxHelperBundle.appID(ofHelper: prefix) else {
-            fail("\(BoxHelperBundle.name) runs from its bundle, whose ID is Kuvo Code’s with .box after it.")
+            fail("\(BoxHelperBundle.name) runs from its bundle, whose ID is Kuvo’s with .box after it.")
         }
         let command = words.first ?? "keep"
         #if DEBUG
@@ -254,7 +254,7 @@ public final class BoxHelper {
                     say(["aside": cleared.aside, "setAside": cleared.setAside, "kept": cleared.kept])
                     exit(0)
                 case "back":
-                    // Kuvo Code itself is given every key: never one signed ad hoc (anything could be),
+                    // Kuvo itself is given every key: never one signed ad hoc (anything could be),
                     // but in the tests' own build.
                     #if DEBUG
                     let adHoc = true
@@ -262,7 +262,7 @@ public final class BoxHelper {
                     let adHoc = false
                     #endif
                     guard let appBundle, appBundle.hasPrefix("/"), BoxHelperBundle.isKuvoCode(URL(filePath: appBundle), identifier: app, adHoc: adHoc) else {
-                        fail("Moving back needs Kuvo Code itself, signed by its team: --app <its bundle>.")
+                        fail("Moving back needs Kuvo itself, signed by its team: --app <its bundle>.")
                     }
                     try move.back(trusting: URL(filePath: appBundle))
                 default:
@@ -274,7 +274,7 @@ public final class BoxHelper {
                 fail(error.localizedDescription)
             }
         default:
-            fail("Usage: \(BoxHelperBundle.name) [keep|keep-machine|watch-machine] [--home <box>] | keys check|readable|uncopy|clear|back [--app <Kuvo Code.app>] | permissions")
+            fail("Usage: \(BoxHelperBundle.name) [keep|keep-machine|watch-machine] [--home <box>] | keys check|readable|uncopy|clear|back [--app <Kuvo.app>] | permissions")
         }
     }
 
@@ -374,7 +374,7 @@ public final class BoxHelper {
         // Nothing starts from a helper changed since it was signed (what it runs as is what macOS
         // and your Keychain trust).
         guard CodeSeal.isSealed(Bundle.main.bundleURL) else {
-            let why = "\(BoxHelperBundle.name) was changed since it was installed, so this Mac’s box didn’t start. Open Kuvo Code to put it back."
+            let why = "\(BoxHelperBundle.name) has changed since installation and couldn’t start. Open Kuvo to restore it."
             try? PrivateFile.write(Data(why.utf8), to: run.appending(path: "helper-trouble"))
             log.error("\(why, privacy: .public)")
             // (Exiting cleanly: launchd doesn't start it again and again.)
@@ -442,8 +442,8 @@ public final class BoxHelper {
         let moved = KeychainMove(keychain: keychain, home: home, app: app, helper: prefix).moveIsDone
         switch journal.state {
         case .settled: return nil
-        case .copied, .settling: return moved ? nil : "This Mac’s box’s keys are copied for a move that didn’t finish: Kuvo Code finishes it."
-        case .copying, .returning: return "This Mac’s box’s keys are moving: Kuvo Code finishes that first."
+        case .copied, .settling: return moved ? nil : "Kuvo copied this Mac’s keys but hasn’t finished moving them. Open Kuvo to finish the move."
+        case .copying, .returning: return "Kuvo is moving this Mac’s keys. Wait for it to finish."
         }
     }
 
@@ -455,7 +455,7 @@ public final class BoxHelper {
     }
 
     /// What its children start with: a shell's few, from its own (launchd's, or a test's), and the
-    /// socket of the SSH agent macOS runs for you (launchd's `SSH_AUTH_SOCK`), which Kuvo Code
+    /// socket of the SSH agent macOS runs for you (launchd's `SSH_AUTH_SOCK`), which Kuvo
     /// 0.7's app had and handed on: `git push` over SSH and adding a computer from this Mac use the
     /// keys you added to it, as in your Terminal.
     nonisolated static func childEnvironment(_ own: [String: String]) -> [String: String] {

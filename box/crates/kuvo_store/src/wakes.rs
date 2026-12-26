@@ -112,6 +112,9 @@ pub struct Reading {
     /// When a change was first seen (s): a second look is to agree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seen: Option<i64>,
+    /// Digest of the command, its directory and the matching asks at creation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consent: Option<String>,
     /// Why it no longer runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<String>,

@@ -685,7 +685,7 @@ fn watch(folder: &Path, key: &str) -> io::Result<Option<Watch>> {
         letters: key.to_owned(), every: every.trim().to_owned(), check, note: field("note")?.unwrap_or_default(), summary: field("summary")?, next,
         reading: Reading {
             last: field("last")?, previous: field("previous")?, streak: number("streak")?.unwrap_or_default(), seen,
-            paused: field("paused")?, alert,
+            paused: field("paused")?, consent: None, alert,
         },
     }))
 }

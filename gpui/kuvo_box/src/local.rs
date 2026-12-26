@@ -21,10 +21,10 @@ use crate::transport::{check_route_version, sockets_not_here, Closer, Request, R
 /// Who a client is to a box on its own computer, as its server takes it (`x-kuvo-from`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Speaker {
-    /// Kuvo Code's own app with this Mac's box (`app`): the app's box in its folder, or this Mac's
+    /// Kuvo's own app with this Mac's box (`app`): the app's box in its folder, or this Mac's
     /// box moved into a home of its own.
     App,
-    /// Kuvo Code on this computer reaching a box that isn't its own (`mac`), taken as `box route`
+    /// Kuvo on this computer reaching a box that isn't its own (`mac`), taken as `box route`
     /// takes it: a machine's box attached in place, once it says `box.serve.mac`.
     Mac,
 }
@@ -119,7 +119,7 @@ impl LocalServer {
         let (port, password) = self.locate()?;
         let address = SocketAddr::from(([127, 0, 0, 1], port));
         let stream = TcpStream::connect_timeout(&address, CONNECT_TIMEOUT)
-            .map_err(|error| Error::NotRunning(format!("Kuvo Code on {} isn't answering ({}).", self.label(), error.kind())))?;
+            .map_err(|error| Error::NotRunning(format!("Kuvo on {} isn't answering ({}).", self.label(), error.kind())))?;
         let _ = stream.set_nodelay(true);
         Ok((stream, port, password))
     }
@@ -170,7 +170,7 @@ impl LocalServer {
     }
 
     fn dropped(&self, error: io::Error) -> Error {
-        Error::Unreachable(format!("The connection to Kuvo Code on {} dropped ({}).", self.label(), error.kind()))
+        Error::Unreachable(format!("The connection to Kuvo on {} dropped ({}).", self.label(), error.kind()))
     }
 
     /// Sends `request` and reads its answer's head, its body left to read. `hold` gets what closes
@@ -189,7 +189,7 @@ impl LocalServer {
         let head = read_head(&mut reader).map_err(|error| self.dropped(error))?;
         check_route_version(head.route_version.as_deref())?;
         if head.status == 401 {
-            return Err(Error::NotRunning(format!("Kuvo Code on {} didn't take this client's password: it may have started again.", self.label())));
+            return Err(Error::NotRunning(format!("Kuvo on {} didn't take this client's password: it may have started again.", self.label())));
         }
         let body = BodyReader::new(reader, &head);
         Ok((head, body))
@@ -236,7 +236,7 @@ impl Transport for LocalServer {
         headers.extend(request.wire_headers().filter(|(name, _)| !name.eq_ignore_ascii_case("content-type")).map(|(name, value)| (name.to_owned(), value.to_owned())));
         match crate::socket::open(stream, port, &request.path, &headers).map_err(|error| self.dropped(error))? {
             crate::socket::Opened::Open(socket) => Ok(socket),
-            crate::socket::Opened::Declined { status: 401, .. } => Err(Error::NotRunning(format!("Kuvo Code on {} didn't take this client's password: it may have started again.", self.label()))),
+            crate::socket::Opened::Declined { status: 401, .. } => Err(Error::NotRunning(format!("Kuvo on {} didn't take this client's password: it may have started again.", self.label()))),
             crate::socket::Opened::Declined { status: 403, .. } => Err(sockets_not_here(format!("Terminals aren’t available on {} yet.", self.label()))),
             crate::socket::Opened::Declined { status, body } => Err(Error::Refused(crate::error::Refusal::from_answer(status, &body))),
         }

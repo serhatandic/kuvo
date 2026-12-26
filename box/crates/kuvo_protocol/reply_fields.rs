@@ -182,6 +182,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         match route.route.as_str() {
             "GET kuvo/settings/tabs/:tab" | "GET kuvo/settings/tabs/:tab/events" => {
                 settings_rows(answer, &["sections", "*", "groups"])?;
+                if route.route.ends_with("/events") {
+                    add(answer, &[], "firstLine", r#""string""#)?;
+                }
             }
             "GET kuvo/settings/:section"
             | "GET kuvo/settings/:section/events"

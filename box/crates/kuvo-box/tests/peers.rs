@@ -719,7 +719,7 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
                 Some(pair(&grant_key, "Member's app")),
             ).await;
             assert_eq!(status, 403);
-            assert_eq!(denied["message"], "Only Kuvo Code on this computer adds itself to your devices.");
+            assert_eq!(denied["message"], "Only Kuvo on this computer can add it to your devices.");
         }
 
         let (status, _) = request(&member, "POST", "kuvo/phones/remove",
@@ -2948,6 +2948,28 @@ async fn a_local_app_pairs_once_and_removal_survives_a_resident_restart() {
             "t":"req","id":2,"m":"GET","p":"kuvo/phones","h":{"X-Kuvo-Route-Version":"2","x-kuvo-route-version":"1"},
         }), None).await;
         assert_eq!(status, 400);
+        // What isn't taken is answered, or the app would wait for it as long as this computer is on.
+        let (status, unread) = wire_request(&mut desktop, session, json!({
+            "t":"req","id":10,"m":"GET","p":"kuvo/phones","h":{"x-kuvo-route-version":"1","not a name":"1"},"end":true,
+        }), None).await;
+        assert_eq!((status, unread["message"].is_string()), (400, true));
+        let (status, _) = wire_request(&mut desktop, session, json!({"t":"req","id":9,"p":["kuvo/phones"],"end":true}), None).await;
+        assert_eq!(status, 400);
+        desktop.sender.send(session, session::Message {
+            head: json!({"t":"req","id":8,"m":"POST","p":"kuvo/phones/remove","h":{"x-kuvo-route-version":"1"},"end":false}), body: vec![],
+        }).await.unwrap();
+        let (status, _) = wire_request(&mut desktop, session, json!({"t":"data","id":8,"end":"yes"}), None).await;
+        assert_eq!(status, 400);
+        let piece = vec![b'x'; 60_000];
+        for (id, pieces, expected) in [(11, 16 * 1024 * 1024 / piece.len(), 400), (12, 20 * 1024 * 1024 / piece.len(), 413)] {
+            let send = |head: Value| desktop.sender.send(session, session::Message { head, body: piece.clone() });
+            send(json!({"t":"req","id":id,"m":"POST","p":"kuvo/phones/remove","h":{"x-kuvo-route-version":"1"},"end":false})).await.unwrap();
+            for _ in 2..pieces {
+                send(json!({"t":"data","id":id,"end":false})).await.unwrap();
+            }
+            let (status, answer) = wire_request(&mut desktop, session, json!({"t":"data","id":id,"end":true}), None).await;
+            assert_eq!((status, answer["message"].is_string()), (expected, true), "{answer}");
+        }
         let removed = wire_request(&mut desktop, session, json!({
             "t":"req","id":3,"m":"POST","p":"kuvo/phones/remove","h":{"x-kuvo-route-version":"1"},
         }), remove(&key)).await;
@@ -6096,8 +6118,12 @@ async fn remove_project_on_another_computer() {
         // The same member returns with an older feature announcement, as an old release would.
         let peer = connecting_client(&url, 2, vec![host(1)]).await;
         let at = system_clock() + 1000;
-        peer.sender.mail(host(1), Envelope(json!({"at":at,"agents":{"at":at,"list":[],"features":["projects.remove"],"computer":{"version":"old"}}}).as_object().unwrap().clone())).await.unwrap();
+        let mail = Envelope(json!({"at":at,"agents":{"at":at,"list":[],"features":["projects.remove"],"computer":{"version":"old"}}}).as_object().unwrap().clone());
         loop {
+            // (Killed before, B numbers its mail ahead. This stand-in doesn't have that number, so its
+            // first mail is refused and it's told where to go on.)
+            peer.sender.mail(host(1), mail.clone()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
             let (_, state) = request(&app, "GET", "kuvo/computers", None, true).await;
             if state["computers"][1]["version"] == "old" { break; }
         }

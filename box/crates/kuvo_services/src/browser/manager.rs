@@ -18,6 +18,7 @@ use super::{downloads, install::Installer};
 use access::Access;
 pub use asks::BrowserAsks;
 use kuvo_engine::Engine;
+use kuvo_protocol::settings_pages::computer::UnprotectedBrowser;
 use kuvo_store::files;
 use pipe::Pipe;
 use serde::{Deserialize, Serialize};
@@ -220,7 +221,7 @@ struct Living {
     resize_gate: AsyncMutex<()>,
     changed: Notify,
     events: broadcast::Sender<Value>,
-    file_rules: Mutex<HashMap<String, Access>>,
+    file_rules: Mutex<HashMap<String, (String, Access)>>,
     /// Isolated preview sessions, by CDP session: the only folder each may read files from.
     preview_rules: Mutex<HashMap<String, PathBuf>>,
     /// Kuvo's own secret places, which this browser never opens (#5588).
@@ -327,24 +328,10 @@ impl Living {
     ) -> io::Result<Arc<Self>> {
         // Resolve fallible local setup before launching the browser.
         let download_staging = downloads::prepare(&home)?;
+        let pending = downloads::pending(&download_staging)?;
         let passkey_event = passkeys::event_name()?;
         let locale = PageLocale::current();
-        // Chrome's sandbox refuses the superuser.
-        let sandbox = kuvo_os::platform::effective_user_id() != Some(0);
-        let pipe = match Pipe::launch(&home, &build, sandbox, &locale).await {
-            Ok(pipe) => pipe,
-            // Linux may have no sandbox to give; Chrome says so in its log.
-            Err(first) if sandbox && !kuvo_os::platform::ON_WINDOWS => {
-                let log = files::text_of(&home.join("run/browser.log")).unwrap_or_default();
-                let without = log.contains("No usable sandbox")
-                    || log.contains("SUID sandbox")
-                    || log.contains("user namespace");
-                Pipe::launch(&home, &build, !without, &locale)
-                    .await
-                    .map_err(|_| first)?
-            }
-            Err(error) => return Err(error),
-        };
+        let pipe = Pipe::launch(&home, build, &locale).await?;
         if let Some(version) = version {
             let actual = pipe.call("Browser.getVersion", json!({}), None).await;
             if !actual.as_ref().is_ok_and(|actual| {
@@ -415,6 +402,12 @@ impl Living {
             icons: Mutex::default(),
         });
         let mut events = live.pipe.events();
+        for guid in pending {
+            if let Ok(Some((session, name))) = downloads::owner(&live.download_staging, &guid) {
+                let live = live.clone();
+                tokio::spawn(async move { finish_download(&live, &guid, &name, Some(&session), None).await; });
+            }
+        }
         // Don't block Chrome events behind a disk sync. Coalesce changes
         // during a write and flush once more before stopping Chrome.
         let saving = Arc::downgrade(&live);
@@ -596,6 +589,17 @@ impl Living {
             .await
             .map(drop)
     }
+    /// Only intercept documents when a tool has address rules. Chrome pauses
+    /// the redirected request before contacting its new destination.
+    async fn hold_documents(&self, session: &str) -> io::Result<()> {
+        if self.preview_rules.lock().unwrap_or_else(|e| e.into_inner()).contains_key(session) {
+            return Ok(());
+        }
+        self.pipe.call("Fetch.enable", json!({"patterns":[
+            {"urlPattern":"file://*"}, {"urlPattern":"*","resourceType":"Document"}
+        ]}), Some(session)).await.map(drop)
+    }
+
     /// Holds each request of page or frame `session` for a look (`Fetch.requestPaused`). A preview
     /// holds every request (to block loopback and files outside its folder); any other holds only
     /// `file://` requests for Kuvo's own secret places.
@@ -693,7 +697,13 @@ impl Living {
                         .ok_or_else(|| io::Error::other("Couldn't attach to the page."))?
                         .to_owned(),
                 };
-                self.hold_files(&id, preview.as_deref()).await?;
+                let documents = self.file_rules.lock().unwrap_or_else(|e| e.into_inner())
+                    .get(&id).is_some_and(|(_, rules)| rules.resources.holds("webfetch"));
+                if documents && preview.is_none() {
+                    self.hold_documents(&id).await?;
+                } else {
+                    self.hold_files(&id, preview.as_deref()).await?;
+                }
                 Ok::<_, io::Error>(id)
             })
             .await;
@@ -1181,6 +1191,14 @@ impl Living {
                     if event.params["waitingForDebugger"] == true {
                         if info_type == "page" {
                             if let Some(child) = child_target {
+                                // A click can create a new top-level page. The
+                                // opener's step owns its first request too.
+                                if let Some(opener) = event.params["targetInfo"]["openerId"].as_str() {
+                                    let mut active = self.file_rules.lock().unwrap_or_else(|e| e.into_inner());
+                                    if let Some((_, rules)) = active.values().find(|(target, _)| target == opener).cloned() {
+                                        active.insert(session.to_owned(), (child.clone(), rules));
+                                    }
+                                }
                                 // A renderer can wait for its first file request. Leave
                                 // this loop free to handle Fetch.requestPaused.
                                 let live = self.clone();
@@ -1201,6 +1219,7 @@ impl Living {
             "Target.detachedFromTarget" => {
                 if let Some(session) = event.params["sessionId"].as_str() {
                     self.tabs.lock().await.frame_sessions.remove(session);
+                    self.file_rules.lock().unwrap_or_else(|e| e.into_inner()).remove(session);
                     self.preview_rules
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
@@ -1601,15 +1620,34 @@ impl Living {
                         || loopback
                         || file.as_ref().is_some_and(|file| !preview_allows(folder, file))
                 });
-                let outside = if blocked_by_preview {
-                    None
-                } else {
-                    self.file_rules
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&session)
-                        .and_then(|rules| rules.outside(address))
-                };
+                let active = self.file_rules.lock().unwrap_or_else(|e| e.into_inner()).get(&session).cloned();
+                if let Some((id, rules)) = &active
+                    && !blocked_by_preview && !file.as_ref().is_some_and(|file| self.secret_places.holds(file))
+                    && event.params["resourceType"] == "Document" && event.params["frameId"] == *id
+                    && rules.checks_addresses()
+                {
+                    let permit = rules.requests.clone().read_owned().await;
+                    let rules = rules.clone();
+                    let address = address.to_owned();
+                    let live = self.clone();
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        let outcome = rules.open(&address).await.and_then(|()| match rules.outside(&address) {
+                            Some(file) => Err(rules.refusal(&file)),
+                            None => Ok(()),
+                        });
+                        let (method, params) = match outcome {
+                            Err(why) => {
+                                let _ = rules.refused.set(why);
+                                ("Fetch.failRequest", json!({"requestId":request,"errorReason":"BlockedByClient"}))
+                            }
+                            Ok(()) => ("Fetch.continueRequest", json!({"requestId":request})),
+                        };
+                        let _ = live.pipe.call(method, params, Some(&session)).await;
+                    });
+                    return;
+                }
+                let outside = active.as_ref().and_then(|(_, rules)| rules.outside(address));
                 // One of Kuvo's own secret files: never opened, whoever asked (a person, an agent in
                 // any mode, a link or a redirect); the page says why in its place.
                 let (method, params) = if let Some(file) = file.as_ref().filter(|file| self.secret_places.holds(file)) {
@@ -1627,6 +1665,8 @@ impl Living {
                         "Fetch.failRequest",
                         json!({"requestId":request,"errorReason":"BlockedByClient"}),
                     )
+                } else if file.is_some() && active.as_ref().is_some_and(|(_, rules)| rules.held(address)) {
+                    ("Fetch.failRequest", json!({"requestId":request,"errorReason":"BlockedByClient"}))
                 } else if let Some(file) = outside {
                     if let Some(target) = target {
                         self.tabs.lock().await.notes.entry(target).or_default().push(format!("Not loaded: {file}, outside this conversation's folder; this session asks before reading files elsewhere."));
@@ -1734,6 +1774,9 @@ impl Living {
                             )
                         })
                     });
+                    if let Some(id) = &session && let Err(error) = downloads::remember(&self.download_staging, guid, id, name) {
+                        eprintln!("Couldn't keep the conversation of a browser download: {error}");
+                    }
                     tabs.downloads.insert(guid.into(), Download {
                         name: name.into(),
                         session: session.clone(),
@@ -1753,46 +1796,50 @@ impl Living {
                     // A canceled progress event does not prove Chrome has abandoned
                     // a closed partial. Only Chrome can safely discard its temporary file.
                     // A resumed download may finish without another begin event.
-                    // Its staging file is still identifiable, its conversation isn't.
                     let download = tabs.downloads.remove(guid).or_else(|| {
-                        (event.params["state"] == "completed").then(|| Download {
-                            name: guid.into(),
-                            session: None,
-                        })
+                        if event.params["state"] != "completed" { return None; }
+                        match downloads::owner(&self.download_staging, guid) {
+                            Ok(Some((session, name))) => Some(Download { name, session: Some(session) }),
+                            Ok(None) => Some(Download { name: guid.into(), session: None }),
+                            Err(_) => None, // Unreadable attribution isn't a personal download.
+                        }
                     });
                     if let Some(Download { name, session }) = download {
-                        let file = (event.params["state"] == "completed")
-                            .then(|| finish_download(
-                                &self.home, guid, &name,
-                                event.params["receivedBytes"].as_f64(),
-                            ))
-                            .flatten();
-                        if let Some(file) = file {
-                            if let Some(session) = &session {
-                                tabs.download_notes
-                                    .entry(session.clone())
-                                    .or_default()
-                                    .push(format!("Downloaded: {}", file.display()));
+                        drop(tabs);
+                        let live = self.clone();
+                        let guid = guid.to_owned();
+                        tokio::spawn(async move {
+                            let file = if event.params["state"] == "completed" {
+                                finish_download(&live, &guid, &name, session.as_deref(), event.params["receivedBytes"].as_f64()).await
+                            } else { None };
+                            let mut tabs = live.tabs.lock().await;
+                            if let Some(file) = file {
+                                if let Some(session) = &session {
+                                    tabs.download_notes
+                                        .entry(session.clone())
+                                        .or_default()
+                                        .push(format!("Downloaded: {}", file.display()));
+                                }
+                                let mut params = download_params(
+                                    file.file_name().and_then(|n| n.to_str()).unwrap_or(&name),
+                                    session.as_deref(),
+                                );
+                                params["path"] = json!(file);
+                                params["size"] = event.params["totalBytes"].clone();
+                                live.tell("Kuvo.downloaded", params);
+                            } else {
+                                eprintln!(
+                                    "Browser download ended {} ({}/{} bytes) without a kept file",
+                                    event.params["state"],
+                                    event.params["receivedBytes"],
+                                    event.params["totalBytes"]
+                                );
+                                live.tell(
+                                    "Kuvo.downloadFailed",
+                                    download_params(&name, session.as_deref()),
+                                );
                             }
-                            let mut params = download_params(
-                                file.file_name().and_then(|n| n.to_str()).unwrap_or(&name),
-                                session.as_deref(),
-                            );
-                            params["path"] = json!(file);
-                            params["size"] = event.params["totalBytes"].clone();
-                            self.tell("Kuvo.downloaded", params);
-                        } else {
-                            eprintln!(
-                                "Browser download ended {} ({}/{} bytes) without a kept file",
-                                event.params["state"],
-                                event.params["receivedBytes"],
-                                event.params["totalBytes"]
-                            );
-                            self.tell(
-                                "Kuvo.downloadFailed",
-                                download_params(&name, session.as_deref()),
-                            );
-                        }
+                        });
                     }
                 }
             }
@@ -1950,7 +1997,7 @@ impl Living {
             let _ = files::write_secret(&file, json!(left).to_string().as_bytes());
         }
     }
-    async fn reopen(&self) {
+    async fn reopen(self: &Arc<Self>) {
         let file = self.home.join("run/pages.json");
         let kept: Vec<Value> = files::text_of(&file)
             .and_then(|text| serde_json::from_str(&text).ok())
@@ -2021,7 +2068,11 @@ impl Living {
                     );
                 }
                 if url != "about:blank" {
-                    let _ = self.navigate(&page, url).await;
+                    if let Some(id) = session.filter(|_| panel.is_none()) {
+                        self.restore_agent_page(&page, id, url).await;
+                    } else {
+                        let _ = self.navigate(&page, url).await;
+                    }
                 }
             }
         }
@@ -2183,12 +2234,14 @@ fn download_params(name: &str, session: Option<&str>) -> Value {
     }
     params
 }
-fn finish_download(
-    home: &Path,
+async fn finish_download(
+    live: &Living,
     guid: &str,
     name: &str,
+    session: Option<&str>,
     received: Option<f64>,
 ) -> Option<PathBuf> {
+    let home = &live.home;
     let name = Path::new(name)
         .file_name()
         .and_then(|name| name.to_str())
@@ -2199,13 +2252,37 @@ fn finish_download(
     let staging = downloads::staging(home).ok()?;
     let source = staging.join(guid);
     let completion = downloads::completed(&staging, guid, received)?;
+    let rights = match session {
+        Some(id) => Some(Access::for_session(home, &live.engine, &live.secret_places, Some(id), &live.pipe.stopping()).await),
+        None => None,
+    };
     files::seal_file(&source).ok()?;
-    let target = match downloads::place_named(&source, &folder, name) {
-        Ok(Some(target)) => target,
-        Ok(None) => return None,
-        Err(error) => {
-            eprintln!("Couldn't keep a completed browser download: {error}");
+    let mut candidates = downloads::candidates(&folder, name).ok()?;
+    let target = loop {
+        let target = candidates.next()?;
+        if target.try_exists().ok()? { continue; }
+        let allowed = match &rights {
+            None => Ok(()),
+            Some(Err(why)) => Err(why.clone()),
+            Some(Ok(access)) => access.resources.files("edit", std::slice::from_ref(&target)).await,
+        };
+        if let Err(why) = allowed {
+            if live.pipe.stopping().is_cancelled() { return None; }
+            if let Err(error) = completion.refused(&staging, guid).and_then(|()| downloads::forget(&staging, guid)) {
+                eprintln!("Couldn't clear a refused browser download: {error}");
+            }
+            if let Some(id) = session {
+                live.tabs.lock().await.download_notes.entry(id.into()).or_default().push(why);
+            }
             return None;
+        }
+        match downloads::place(&source, &target) {
+            Ok(true) => break target,
+            Ok(false) => continue,
+            Err(error) => {
+                eprintln!("Couldn't keep a completed browser download: {error}");
+                return None;
+            }
         }
     };
     if let Err(error) = files::sync_parent(&target)
@@ -2213,6 +2290,7 @@ fn finish_download(
     {
         eprintln!("Couldn't verify a completed browser download: {error}");
     }
+    if session.is_some() { let _ = downloads::forget(&staging, guid); }
     Some(target)
 }
 struct Lease {
@@ -2232,6 +2310,7 @@ enum Command {
 }
 #[derive(Clone)]
 pub struct Browser {
+    unprotected: tokio::sync::watch::Sender<Option<UnprotectedBrowser>>,
     installer: Installer,
     home: PathBuf,
     commands: mpsc::UnboundedSender<Command>,
@@ -2253,6 +2332,7 @@ impl BrowserTask {
         let events = asks.events();
         let stop = CancellationToken::new();
         let browser = Browser {
+            unprotected: tokio::sync::watch::channel(None).0,
             installer: installer.clone(),
             home: home.clone(),
             commands,
@@ -2295,6 +2375,9 @@ impl Browser {
         if let Ok(mut attached) = self.vault.lock() {
             *attached = Arc::downgrade(vault);
         }
+    }
+    pub fn unprotected(&self) -> tokio::sync::watch::Receiver<Option<UnprotectedBrowser>> {
+        self.unprotected.subscribe()
     }
     pub fn events(&self) -> broadcast::Receiver<Value> {
         self.events.subscribe()
@@ -2377,25 +2460,7 @@ fn preview_scheme_allowed(url: &url::Url) -> bool {
 /// computer, never a network path or anything else.
 fn preview_target_folder(path: &str) -> io::Result<(PathBuf, PathBuf)> {
     let refuse = |message: &str| io::Error::other(message.to_owned());
-    let bytes = path.as_bytes();
-    let network = matches!(bytes, [b'/' | b'\\', b'/' | b'\\', ..]);
-    if network {
-        return Err(refuse("Only a local file can be opened as a page."));
-    }
-    #[cfg(windows)]
-    {
-        let drive = bytes.len() >= 3
-            && bytes[0].is_ascii_alphabetic()
-            && bytes[1] == b':'
-            && matches!(bytes[2], b'/' | b'\\');
-        if !drive {
-            return Err(refuse("Only a local file can be opened as a page."));
-        }
-    }
-    #[cfg(not(windows))]
-    if !path.starts_with('/') {
-        return Err(refuse("Only a local file can be opened as a page."));
-    }
+    kuvo_os::given_path::check(Path::new(path), None)?;
     let path = Path::new(path);
     if !path.is_absolute() {
         return Err(refuse("Only a local file can be opened as a page."));
@@ -2500,7 +2565,14 @@ async fn manager(
     let mut users = 0usize;
     let mut deadline: Option<Instant> = None;
     loop {
+        // Only a running, accepted build counts, never a trial or a failed start.
+        let warning = current.as_ref().filter(|live| live.pipe.running()).and_then(|live| live.pipe.unprotected);
+        if *browser.unprotected.borrow() != warning {
+            browser.unprotected.send_replace(warning);
+        }
+        let stopping = current.as_ref().filter(|_| warning.is_some()).map(|live| live.pipe.stopping());
         tokio::select! {
+            () = async { if let Some(stop) = stopping { stop.cancelled().await } else { std::future::pending().await } } => {},
             ()=stop.cancelled()=>break,
             _=expiry.tick()=>{
                 let home=home.clone();

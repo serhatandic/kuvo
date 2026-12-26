@@ -25,7 +25,7 @@ use url::Url;
 
 use crate::{
     config::{ConfigPaths, SERVERS, SettingsChanged, SettingsRead, map_value_at},
-    skills::store::sha256_hex,
+    skills::{store::sha256_hex, web::{public, public_addresses}},
     vault::Resident as VaultResident,
 };
 
@@ -174,11 +174,13 @@ struct OAuthMetadata {
 /// Authentication parameters from the MCP endpoint's initialize challenge.
 #[derive(Clone)]
 pub(super) struct OAuthChallenge {
+    public_only: bool,
     resource_metadata: Option<String>,
     scope: Option<String>,
 }
 
 pub(super) struct OAuthDiscovery {
+    public_only: bool,
     metadata: OAuthMetadata,
     scope: Option<String>,
 }
@@ -192,6 +194,7 @@ struct OAuthClient {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct StoredOAuth {
+    #[serde(default, skip_serializing_if = "Option::is_none")] public_only: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")] tokens: Option<OAuthTokens>,
     #[serde(default, skip_serializing_if = "Option::is_none")] expiry: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")] client: Option<OAuthClient>,
@@ -202,6 +205,7 @@ struct StoredOAuth {
 
 #[derive(Debug, Clone)]
 struct Flow {
+    public_only: bool,
     app: InstalledApp, redirect: String, expires: u64, state: String, scope: Option<String>,
     done: bool, finishing: bool, problem: Option<String>, client: Option<OAuthClient>, discovery: Option<OAuthMetadata>,
     verifier: String, tokens: Option<OAuthTokens>, expiry: Option<u64>,
@@ -268,11 +272,16 @@ impl ConnectionError {
 /// races the alternate family after its short fallback delay, not after the
 /// preferred family's connection timeout. UDP connect below only asks the
 /// OS for a local route; it sends no data.
-struct ReachableFamily;
+struct ReachableFamily { public_only: bool }
 impl reqwest::dns::Resolve for ReachableFamily {
     fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let public_only = self.public_only;
         Box::pin(async move {
-            let mut addresses = tokio::net::lookup_host((name.as_str(), 0)).await?.collect::<Vec<_>>();
+            let mut addresses = if public_only {
+                public_addresses(name.as_str()).await?
+            } else {
+                tokio::net::lookup_host((name.as_str(), 0)).await?.collect()
+            };
             if addresses.iter().any(SocketAddr::is_ipv4)
                 && !addresses.iter().filter(|a| a.is_ipv6()).any(|a| {
                     let mut target = *a;
@@ -285,6 +294,48 @@ impl reqwest::dns::Resolve for ReachableFamily {
             Ok(Box::new(addresses.into_iter()) as reqwest::dns::Addrs)
         })
     }
+}
+
+// Only the configured service decides whether its sign-in can use private addresses.
+// A failed or mixed lookup never grants that permission.
+async fn private_service(service: &str) -> bool {
+    let Ok(url) = Url::parse(service) else { return false };
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => !public(ip.into()),
+        Some(url::Host::Ipv6(ip)) => !public(ip.into()),
+        Some(url::Host::Domain(name)) => {
+            let Ok(Ok(mut found)) = tokio::time::timeout(Duration::from_secs(3), tokio::net::lookup_host((name, 0))).await else { return false };
+            found.next().is_some_and(|addr| !public(addr.ip())) && found.all(|addr| !public(addr.ip()))
+        }
+        None => false,
+    }
+}
+
+fn public_literal(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => public(ip.into()),
+        Some(url::Host::Ipv6(ip)) => public(ip.into()),
+        Some(url::Host::Domain(_)) => true, // The client checks every address on connection.
+        None => false,
+    }
+}
+
+// The browser opens this page itself, including when another computer started sign-in.
+async fn sign_in_page(address: &str, public_only: bool) -> Result<Url, ConnectionError> {
+    let invalid = || ConnectionError::new(502, "The sign-in page must use HTTPS.");
+    let url = Url::parse(address).map_err(|_| invalid())?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return Err(invalid());
+    }
+    if public_only {
+        let refused = || ConnectionError::new(502, "That link leads to an address Kuvo doesn’t open.");
+        if !public_literal(&url) { return Err(refused()); }
+        if let Some(host) = url.domain() {
+            tokio::time::timeout(Duration::from_secs(3), public_addresses(host))
+                .await.map_err(|_| refused())?.map_err(|_| refused())?;
+        }
+    }
+    Ok(url)
 }
 
 fn tls_failure(error: &reqwest::Error) -> bool {
@@ -317,6 +368,7 @@ pub struct Connections {
     remote_flows: Mutex<HashMap<String, RemoteFlow>>,
     refreshes: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     client: reqwest::Client,
+    public_client: reqwest::Client,
     relay_client: reqwest::Client,
     /// Tokens the service accepted in the last few minutes, by digest only (#5571): a save just
     /// after its check isn't checked twice.
@@ -329,10 +381,11 @@ const CHECKED_FOR: Duration = Duration::from_secs(120);
 impl Connections {
     pub fn new(installations: Arc<InstallationsStore>, vault: Arc<VaultResident>, config: ConfigPaths, computer_name: String) -> Self {
         let dir = &installations.marketplace_dir;
-        let client = |discovery: bool| {
+        let client = |discovery: bool, public_only: bool| {
             let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15));
             let builder = if discovery {
-                builder.dns_resolver(Arc::new(ReachableFamily)).connect_timeout(Duration::from_secs(3))
+                builder.no_proxy().connect_timeout(Duration::from_secs(3))
+                    .dns_resolver(Arc::new(ReachableFamily { public_only }))
             } else { builder };
             // The fixture CA is only for an isolated test home. The relay must
             // retain its ordinary connection budget for long-running MCP calls.
@@ -345,8 +398,9 @@ impl Connections {
             } else { builder };
             builder.build().expect("HTTPS client with redirects disabled")
         };
-        let discovery_client = client(true);
-        let relay_client = client(false);
+        let discovery_client = client(true, false);
+        let public_client = client(true, true);
+        let relay_client = client(false, false);
         Self {
             endpoint_file: dir.join("mcp-relay-v1.json"),
             app_index: dir.join("mcp-projection-v1.json"),
@@ -358,6 +412,7 @@ impl Connections {
             remote_flows: Mutex::new(HashMap::new()),
             refreshes: Mutex::default(),
             client: discovery_client,
+            public_client,
             relay_client,
             checked: Mutex::default(),
         }
@@ -405,8 +460,7 @@ impl Connections {
             if v.locked() { return Ok(Connection::of(ConnectionState::Locked)); }
             if let Some(key) = &app.vault_header {
                 let item = if v.made() { v.item(&key.item)? } else { None };
-                let ready = item.as_ref().is_some_and(|i| i.integration_approvals.contains(&super::routes::keys::approval(app))
-                    && crate::vault::site_of(&app.url).is_some_and(|host| i.sites.contains(&host)))
+                let ready = item.as_ref().is_some_and(|i| super::routes::keys::approved(i, app))
                     && !v.grants()?.iter().any(|g| g.item == key.item)
                     && v.paused_for(None,None)?.is_none() && v.item_paused(&key.item)?.is_none();
                 return Ok(Connection {
@@ -751,22 +805,22 @@ impl Connections {
         if cleaned.unwrap_or(false) { self.vault.note_changed(); }
     }
 
-    async fn https_fetch(&self, req: reqwest::RequestBuilder, url: &str) -> Result<reqwest::Response, ConnectionError> {
-        let u = Url::parse(url).map_err(|_| ConnectionError::new(502, "The service must use HTTPS for sign-in."))?;
-        let blocked_ip = match u.host() {
-            Some(url::Host::Ipv4(ip)) => ip.is_private() || ip.is_link_local() || ip.is_broadcast() || ip.is_unspecified(),
-            Some(url::Host::Ipv6(ip)) => ip.is_unspecified() || ip.is_multicast() || (ip.segments()[0] & 0xfe00) == 0xfc00
-                || ip.to_ipv4_mapped().is_some_and(|v4| v4.is_private() || v4.is_link_local() || v4.is_broadcast() || v4.is_unspecified()),
-            _ => false,
-        };
-        if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() || blocked_ip {
-            return Err(ConnectionError::new(502, "The service must use HTTPS for sign-in."));
+    async fn https_fetch(&self, public_only: bool, req: reqwest::RequestBuilder) -> Result<reqwest::Response, ConnectionError> {
+        let invalid = || ConnectionError::new(502, "The service must use HTTPS for sign-in.");
+        let request = req.build().map_err(|_| invalid())?;
+        let u = request.url();
+        if u.scheme() != "https" || !u.username().is_empty() || u.password().is_some() {
+            return Err(invalid());
         }
+        if public_only && !public_literal(u) {
+            return Err(ConnectionError::new(502, "That link leads to an address Kuvo doesn’t open."));
+        }
+        let client = if public_only { &self.public_client } else { &self.client };
         // A connection error occurs before the HTTP request is sent. A transient
         // connection failure must not hide an OAuth challenge. Never retry an
         // ambiguous response/body error or an HTTP refusal, including registration.
         // Keep the original per-request time budget.
-        let host = u.host_str().unwrap_or("the service");
+        let host = u.host_str().unwrap_or("the service").to_owned();
         let unavailable = || ConnectionError::transport(format!(
             "Couldn't connect to {host} from {}. Check this computer's internet connection, then try again.", self.computer_name
         ));
@@ -774,7 +828,7 @@ impl Connections {
             "The request to {host} from {} didn't finish. Try again.", self.computer_name
         ));
         let deadline = Instant::now() + Duration::from_secs(15);
-        let mut request = req;
+        let mut request = reqwest::RequestBuilder::from_parts(client.clone(), request);
         for attempt in 0..6 {
             let remaining = deadline.saturating_duration_since(Instant::now());
             // Do not begin another connection if there is not time for its
@@ -827,7 +881,7 @@ impl Connections {
         let mut issuer = None;
         let mut protected_resource = None;
         for url in resources.into_iter().filter(|url| seen.insert(url.clone())) {
-            let response = self.https_fetch(self.client.get(&url).header("accept", "application/json"), &url).await;
+            let response = self.https_fetch(challenge.public_only, self.client.get(&url).header("accept", "application/json")).await;
             match &response {
                 Err(e) => *transport = Some(e.clone()),
                 Ok(r) if r.status().is_server_error() || r.status() == StatusCode::TOO_MANY_REQUESTS => {
@@ -874,7 +928,7 @@ impl Connections {
         addresses.push(format!("{as_origin}/.well-known/oauth-authorization-server"));
         addresses.push(format!("{as_origin}/.well-known/openid-configuration"));
         for url in addresses {
-            let response = self.https_fetch(self.client.get(&url).header("accept", "application/json"), &url).await;
+            let response = self.https_fetch(challenge.public_only, self.client.get(&url).header("accept", "application/json")).await;
             match &response {
                 Err(e) => *transport = Some(e.clone()),
                 Ok(r) if r.status().is_server_error() || r.status() == StatusCode::TOO_MANY_REQUESTS => {
@@ -893,7 +947,7 @@ impl Connections {
                 }
                 m.resource = protected_resource;
                 let scope = if app.origin == "catalog" && app.id == "notion" { Some("default".into()) } else { challenge.scope };
-                return Ok(OAuthDiscovery { metadata: m, scope });
+                return Ok(OAuthDiscovery { public_only: challenge.public_only, metadata: m, scope });
             }
         }
         Err(transport.take().unwrap_or_else(ConnectionError::needs_key))
@@ -912,7 +966,7 @@ impl Connections {
     /// A protected endpoint may not reveal metadata until it's signed in.
     pub(super) async fn probe_app(&self, app: &InstalledApp) -> Result<(Option<OAuthChallenge>, Option<String>, Option<String>), ConnectionError> {
         if has_authorization(app) { return Ok((None, None, None)); }
-        let response = self.https_fetch(self.initialize(app)?, &app.url).await?;
+        let response = self.https_fetch(false, self.initialize(app)?).await?;
         match response.status() {
             StatusCode::UNAUTHORIZED => Ok((Some(oauth_challenge(&response)), None, None)),
             StatusCode::FORBIDDEN =>
@@ -955,7 +1009,7 @@ impl Connections {
         let bytes = if let Some(data) = src.strip_prefix("data:image/png;base64,") {
             base64::engine::general_purpose::STANDARD.decode(data).map_err(|_| missing())?
         } else {
-            let mut response = self.https_fetch(self.client.get(src).header("accept", "image/png"), src).await?;
+            let mut response = self.https_fetch(!private_service(&app.url).await, self.client.get(src).header("accept", "image/png")).await?;
             if !response.status().is_success() { return Err(missing()); }
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|_| missing())? {
@@ -976,7 +1030,7 @@ impl Connections {
     pub(super) async fn start_sign_in_at(&self, app: &InstalledApp, port: u16) -> Result<Value, ConnectionError> {
         if port == 0 { return Err(ConnectionError::new(400, "Choose a browser on a computer in your setup.")); }
         self.prepare_sign_in().await?;
-        let response = self.https_fetch(self.initialize(app)?, &app.url).await?;
+        let response = self.https_fetch(false, self.initialize(app)?).await?;
         let challenge = oauth_challenge(&response);
         drop(response);
         let discovery = self.discover_oauth(app, challenge).await?;
@@ -1005,6 +1059,7 @@ impl Connections {
             if map.len() >= 20 { return Err(ConnectionError::new(409, "Finish or cancel a sign-in before starting another.")); }
             self.forget_refusal(app)?;
             map.insert(state.clone(), Flow {
+                public_only: discovery.public_only,
                 app: app.clone(), redirect: redirect.clone(), state: state.clone(), expires: now + 10 * 60_000,
                 scope: None, done: false, finishing: false, problem: None, client: None, discovery: None,
                 verifier: verifier.clone(), tokens: None, expiry: None,
@@ -1012,20 +1067,17 @@ impl Connections {
         }
         drop(gate);
         let mut preparing = Preparing { flows: &self.flows, attempt: &state, ready: false };
-        let OAuthDiscovery { metadata: meta, scope } = discovery;
+        let OAuthDiscovery { public_only, metadata: meta, scope } = discovery;
+        let mut auth_url = sign_in_page(&meta.authorization_endpoint, public_only).await?;
         let reg = meta.registration_endpoint.as_deref().expect("discovered registration endpoint");
         let mut registration = kuvo_agents::mcp_oauth::registration_body(&redirect);
         if let Some(scope) = &scope { registration["scope"] = json!(scope); }
-        let r = self.https_fetch(self.client.post(reg).json(&registration), reg).await?;
+        let r = self.https_fetch(public_only, self.client.post(reg).json(&registration)).await?;
         if !r.status().is_success() {
             return Err(ConnectionError::new(502, format!("The service did not accept Kuvo as a sign-in client ({}).", r.status().as_u16())));
         }
         let ci = r.json::<OAuthClient>().await.ok().filter(|c| !c.client_id.is_empty())
             .ok_or_else(|| ConnectionError::new(502, "The service did not provide a sign-in client."))?;
-        let mut auth_url = Url::parse(&meta.authorization_endpoint).map_err(|_| ConnectionError::new(502, "The sign-in page must use HTTPS."))?;
-        if auth_url.scheme() != "https" || !auth_url.username().is_empty() || auth_url.password().is_some() {
-            return Err(ConnectionError::new(502, "The sign-in page must use HTTPS."));
-        }
         {
             let mut p = auth_url.query_pairs_mut();
             p.append_pair("response_type", "code").append_pair("client_id", &ci.client_id).append_pair("redirect_uri", &redirect)
@@ -1139,7 +1191,7 @@ impl Connections {
         let mut form = vec![("grant_type", "authorization_code".into()), ("code", code.clone()), ("redirect_uri", flow.redirect.clone()), ("client_id", ci.client_id.clone()), ("code_verifier", flow.verifier.clone())];
         if let Some(sec) = &ci.client_secret { form.push(("client_secret", sec.clone())); }
         if let Some(resource) = &meta.resource { form.push(("resource", resource.clone())); }
-        let tok: Option<OAuthTokens> = match self.https_fetch(self.client.post(&meta.token_endpoint).form(&form), &meta.token_endpoint).await {
+        let tok: Option<OAuthTokens> = match self.https_fetch(flow.public_only, self.client.post(&meta.token_endpoint).form(&form)).await {
             Ok(r) if r.status().is_success() => r.json().await.ok(),
             _ => None,
         };
@@ -1151,7 +1203,7 @@ impl Connections {
         }
         flow.expiry = tokens.expires_in.map(|s| now_ms() + s * 1000);
         flow.tokens = Some(tokens);
-        let stored = StoredOAuth { tokens: flow.tokens.clone(), expiry: flow.expiry, client: flow.client.clone(), discovery: flow.discovery.clone(), redirect: Some(flow.redirect.clone()), scope: flow.scope.clone() };
+        let stored = StoredOAuth { public_only: Some(flow.public_only), tokens: flow.tokens.clone(), expiry: flow.expiry, client: flow.client.clone(), discovery: flow.discovery.clone(), redirect: Some(flow.redirect.clone()), scope: flow.scope.clone() };
         self.keep_credential(app, BTreeMap::from([("oauth".into(), serde_json::to_string(&stored).unwrap_or_default()), ("signed_in_at".into(), now_ms().to_string())])).await?;
         Ok(())
         }.await;
@@ -1169,9 +1221,10 @@ impl Connections {
     }
 
 
-    pub(super) fn keep_remote_flow(&self, app: &InstalledApp, computer: String, peers: Arc<dyn MarketplacePeers>, answer: &Value) -> Result<(), ConnectionError> {
+    pub(super) async fn keep_remote_flow(&self, app: &InstalledApp, computer: String, peers: Arc<dyn MarketplacePeers>, answer: &Value) -> Result<(), ConnectionError> {
         let port = self.relay_port().ok_or_else(|| ConnectionError::new(503, "The sign-in return service is starting."))?;
         let attempt = answer["attempt"].as_str().ok_or_else(|| ConnectionError::new(502, "The computer didn’t return a sign-in attempt."))?;
+        sign_in_page(answer["opens"].as_str().unwrap_or_default(), !private_service(&app.url).await).await?;
         let redirect = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
         let mut flows = self.remote_flows.lock().unwrap_or_else(|e| e.into_inner());
         flows.retain(|_, f| f.expires > now_ms() && !(f.computer == computer && same_installation(&f.app, app)));
@@ -1251,7 +1304,11 @@ impl Connections {
         let mut form = vec![("grant_type", "refresh_token".into()), ("refresh_token", refresh), ("client_id", ci.client_id.clone())];
         if let Some(sec) = &ci.client_secret { form.push(("client_secret", sec.clone())); }
         if let Some(resource) = &meta.resource { form.push(("resource", resource.clone())); }
-        let r = self.https_fetch(self.client.post(&meta.token_endpoint).form(&form), &meta.token_endpoint).await?;
+        let public_only = match st.public_only {
+            Some(public_only) => public_only,
+            None => !private_service(&app.url).await,
+        };
+        let r = self.https_fetch(public_only, self.client.post(&meta.token_endpoint).form(&form)).await?;
         if !r.status().is_success() {
             if matches!(r.status(), StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
                 && let Some(t) = &st.tokens { self.set_refused(app, &t.access_token, true).await; }
@@ -1637,7 +1694,10 @@ pub(crate) fn is_cred_name(name: &str) -> bool {
 }
 fn oauth_challenge(response: &reqwest::Response) -> OAuthChallenge {
     let (resource_metadata, scope) = parse_www_auth(response.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or(""));
-    OAuthChallenge { resource_metadata, scope }
+    // Use the actual peer of the direct service connection. Keep that decision through
+    // discovery, registration and exchange, even if the service name changes meanwhile.
+    let public_only = response.remote_addr().is_none_or(|address| public(address.ip()));
+    OAuthChallenge { public_only, resource_metadata, scope }
 }
 
 fn parse_www_auth(h: &str) -> (Option<String>, Option<String>) {
@@ -1742,4 +1802,23 @@ async fn marketplace_vault_header_blocks_a_split_echo_without_delaying_safe_even
     let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
     assert_eq!(first,Bytes::from_static(b"data: safe\n\n"));
     assert!(body.frame().await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn public_sign_in_resolver_keeps_local_addresses_out() {
+    use reqwest::dns::Resolve;
+    let public = ReachableFamily { public_only: true };
+    let local = ReachableFamily { public_only: false };
+    assert!(public.resolve("localhost".parse().unwrap()).await.is_err());
+    assert!(local.resolve("localhost".parse().unwrap()).await.is_ok());
+    for address in ["https://127.0.0.1", "https://[::1]", "https://192.168.1.10:8443"] {
+        assert!(private_service(address).await);
+        assert!(sign_in_page(address, true).await.is_err());
+        assert!(sign_in_page(address, false).await.is_ok());
+        assert!(!public_literal(&Url::parse(address).unwrap()));
+    }
+    assert!(sign_in_page("https://localhost", true).await.is_err());
+    assert!(sign_in_page("https://1.1.1.1", true).await.is_ok());
+    assert!(!private_service("https://1.1.1.1").await);
+    assert!(public_literal(&Url::parse("https://1.1.1.1").unwrap()));
 }

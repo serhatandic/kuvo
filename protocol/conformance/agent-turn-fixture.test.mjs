@@ -217,12 +217,12 @@ test("a resident replaced while its agent asks: the next shows the ask once, ref
     }, { kept: true });
   });
 
-test("a Mac's held agent in the sandbox reaches Kuvo Code's tools through the box's forwarder, and still does after the resident is replaced",
+test("a Mac's held agent in the sandbox reaches Kuvo's tools through the box's forwarder, and still does after the resident is replaced",
   { timeout: 60000 }, t => {
     const id = "ses_held_tools";
     const route = `kuvo/agents/api/session/${id}`;
     const headers = { "x-kuvo-from": "app" };
-    // Kuvo Code's tools as the engine's settings name them: a program that
+    // Kuvo's tools as the engine's settings name them: a program that
     // says whose call it answered.
     const tools = `require("readline").createInterface({ input: process.stdin }).on("line", line => {
       const m = JSON.parse(line);

@@ -1,4 +1,4 @@
-//! What a conversation was last told of Kuvo Code's instructions. Claude Code and Codex take them
+//! What a conversation was last told of Kuvo's instructions. Claude Code and Codex take them
 //! only as a conversation starts, and a conversation it goes on with keeps the ones it started with: so when they
 //! changed (it moved to another computer, its worktree or project's folders changed), the next
 //! message says what changed, once, ahead of yours.
@@ -6,7 +6,7 @@
 /// How every agent is told its instructions changed: then what holds now (whole, or what's new),
 /// and what no longer does.
 const CHANGED: &str =
-    "Kuvo Code changed your instructions. Where they differ from what you were told before, these hold:";
+    "Kuvo changed your instructions. Where they differ from what you were told before, these hold:";
 const PART: &str = "Only what changed follows; the rest still holds.";
 /// What was dropped is named by how it starts, not said again: the conversation has it already.
 const DROPPED: &str = "These earlier parts no longer hold at all, each named by how it starts:";
@@ -42,7 +42,7 @@ pub(crate) fn instructions_note(before: Option<&str>, now: &str) -> Option<Strin
     if !added.is_empty() {
         parts.push(format!("{CHANGED} ({PART})\n\n{}", added.join("\n\n")));
     } else {
-        parts.push(format!("Kuvo Code changed your instructions. {PART}"));
+        parts.push(format!("Kuvo changed your instructions. {PART}"));
     }
     parts.extend(dropped);
     Some(reminder(&parts))
@@ -56,7 +56,7 @@ pub(crate) fn whole_note(before: &str, now: &str) -> Option<String> {
     if !now.trim().is_empty() {
         parts.push(format!("{CHANGED}\n\n{}", now.trim()));
     } else if dropped.is_some() {
-        parts.push("Kuvo Code changed your instructions.".to_owned());
+        parts.push("Kuvo changed your instructions.".to_owned());
     }
     parts.extend(dropped);
     (!parts.is_empty()).then(|| reminder(&parts))
@@ -226,7 +226,7 @@ mod tests {
             (format!("You moved here.\n\n{WORKTREE}"), "“Never push.”"),
             ("You moved here.\n\nNever push.".to_owned(), "“You work in a git worktree of this project, on the branch kuvo/one, so your chan…”"),
         ] {
-            let said = format!("<system-reminder>\nKuvo Code changed your instructions. {PART}\n\n{DROPPED} {named}.\n</system-reminder>");
+            let said = format!("<system-reminder>\nKuvo changed your instructions. {PART}\n\n{DROPPED} {named}.\n</system-reminder>");
             assert_eq!(instructions_note(Some(&old), &now), Some(said));
         }
         let gone = instructions_note(Some(&old), "").unwrap();
@@ -295,7 +295,7 @@ mod tests {
     fn an_agent_told_all_of_them_again_hears_what_was_dropped_too() {
         let note = whole_note("Never push.\n\nYou moved here.", "You moved here.\n\nYou work in /new.").unwrap();
         assert_eq!(note, format!("<system-reminder>\n{CHANGED}\n\nYou moved here.\n\nYou work in /new.\n\n{DROPPED} “Never push.”.\n</system-reminder>"));
-        assert_eq!(whole_note("Never push.", "").unwrap(), format!("<system-reminder>\nKuvo Code changed your instructions.\n\n{DROPPED} “Never push.”.\n</system-reminder>"));
+        assert_eq!(whole_note("Never push.", "").unwrap(), format!("<system-reminder>\nKuvo changed your instructions.\n\n{DROPPED} “Never push.”.\n</system-reminder>"));
         assert_eq!(whole_note("", " "), None);
     }
 }

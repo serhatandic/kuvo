@@ -738,7 +738,7 @@ start-guard)
       (rust_command helper start) >&2 </dev/null && exit 0
       sleep "$next"
     done
-    echo "Kuvo Helper couldn't be started. It starts when you next sign in or open Kuvo Code." >&2
+    echo "Kuvo Helper couldn't be started. It starts when you next sign in or open Kuvo." >&2
     exit 1
   fi
   # A keeper busy starting the failed release also sees the link change at its next round.

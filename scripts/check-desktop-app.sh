@@ -10,7 +10,7 @@
 #       box.json says (as `kuvo-install` and the box check it), and Kuvo Helper in it still signed,
 #       as <ID>.box, and the copy of it in Contents/Library, the same program to macOS. A Rust release carries the Apple silicon pack boxes.json names, and no other pack.
 #       Sparkle, the app's updater, is in Contents/Frameworks, signed, for Apple silicon,
-#       and where Info.plist names a feed, its key too (Kuvo Code's own for run.kuvo.code, never for
+#       and where Info.plist names a feed, its key too (Kuvo's own for run.kuvo.code, never for
 #       a copy).
 #   scripts/check-desktop-app.sh --run <Kuvo.app>
 #       That, then a dry run: a COPY of the bundle with another bundle ID (<ID>.check, signed ad
@@ -21,7 +21,7 @@
 #       written in your own home folder: the copy, its home and the engine `status` fetches (it
 #       needs the network) are in a temporary folder that goes when this ends.
 #   NODE   the Node to read the release with (default: node)
-#   PRIVATE_FEED   1: Kuvo Code itself may read a private feed (https, never the real feed or key):
+#   PRIVATE_FEED   1: Kuvo itself may read a private feed (https, never the real feed or key):
 #          the user's own copy, scripts/private-feed.sh.
 set -eu
 
@@ -71,7 +71,7 @@ for binary in "$SPARKLE/Versions/B/Sparkle" "$SPARKLE/Versions/B/Autoupdate" "$S
 done
 test ! -e "$SPARKLE/Versions/B/XPCServices" || fail "Sparkle still has its XPC services, which only a sandboxed app uses."
 # A feed only where the build named one (a private feed or a test copy's own): then its key
-# too, updates checked before they're unpacked, and Kuvo Code's own for Kuvo Code, never for a copy.
+# too, updates checked before they're unpacked, and Kuvo’s release key for the original app, never for a copy.
 # (A release's own feed is the newest release's; a beta's, the beta tag's: as the keeper's
 # public_feed, box/crates/kuvo_keeper/src/updater.rs.)
 # (From 0.8.0 on, the live one beside it too, appcast-current.xml as KuvoCurrentFeedURL, which Sparkle
@@ -80,7 +80,7 @@ STABLE_FEED=$(sed -n 's/^REAL_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app
 BETA_FEED=$(sed -n 's/^REAL_BETA_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
 CURRENT_FEED=$(sed -n 's/^REAL_CURRENT_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
 CURRENT_BETA_FEED=$(sed -n 's/^REAL_CURRENT_BETA_FEED_URL="\(.*\)"$/\1/p' scripts/build-desktop-app.sh)
-[ -n "$STABLE_FEED" ] && [ -n "$BETA_FEED" ] && [ -n "$CURRENT_FEED" ] && [ -n "$CURRENT_BETA_FEED" ] || fail "Kuvo Code's own feeds couldn't be read from scripts/build-desktop-app.sh."
+[ -n "$STABLE_FEED" ] && [ -n "$BETA_FEED" ] && [ -n "$CURRENT_FEED" ] && [ -n "$CURRENT_BETA_FEED" ] || fail "Kuvo's own feeds couldn't be read from scripts/build-desktop-app.sh."
 case "$VERSION" in *-beta.*) REAL_FEED=$BETA_FEED; REAL_LIVE=$CURRENT_BETA_FEED ;; *) REAL_FEED=$STABLE_FEED; REAL_LIVE=$CURRENT_FEED ;; esac
 case "$("$NODE" scripts/release-lanes.mjs lane "$VERSION" 2>/dev/null || echo none)" in
     before) REAL_LIVE="" ;;
@@ -94,13 +94,13 @@ if FEED=$(info SUFeedURL); then
     if [ "$ID" = run.kuvo.code ] && [ "${PRIVATE_FEED:-}" = 1 ]; then
         # (The user's own copy reading a private feed, scripts/private-feed.sh: never the real ones.)
         case "$FEED" in https://?*) ;; *) fail "its private feed isn't read over https: $FEED." ;; esac
-        ! real_feed "$FEED" && ! real_feed "$(info KuvoCurrentFeedURL || true)" && [ "$UPDATE_KEY" != "$REAL_KEY" ] || fail "a private feed's build reads Kuvo Code's own feed or key."
+        ! real_feed "$FEED" && ! real_feed "$(info KuvoCurrentFeedURL || true)" && [ "$UPDATE_KEY" != "$REAL_KEY" ] || fail "a private feed's build reads Kuvo's own feed or key."
     elif [ "$ID" = run.kuvo.code ]; then
-        [ "$FEED" = "$REAL_FEED" ] || fail "Kuvo Code reads $FEED, not its own feed."
-        [ "$(info KuvoCurrentFeedURL || true)" = "$REAL_LIVE" ] || fail "Kuvo Code's live feed isn't ${REAL_LIVE:-none, as before 0.8.0}."
-        [ "$UPDATE_KEY" = "$REAL_KEY" ] || fail "Kuvo Code trusts updates signed with another key than its own."
+        [ "$FEED" = "$REAL_FEED" ] || fail "Kuvo reads $FEED, not its own feed."
+        [ "$(info KuvoCurrentFeedURL || true)" = "$REAL_LIVE" ] || fail "Kuvo's live feed isn't ${REAL_LIVE:-none, as before 0.8.0}."
+        [ "$UPDATE_KEY" = "$REAL_KEY" ] || fail "Kuvo trusts updates signed with another key than its own."
     elif real_feed "$FEED" || real_feed "$(info KuvoCurrentFeedURL || true)" || [ "$UPDATE_KEY" = "$REAL_KEY" ]; then
-        fail "a copy of its own ($ID) reads Kuvo Code's own feed or trusts its key: it would be offered the real app."
+        fail "a copy of its own ($ID) reads Kuvo's own feed or trusts its key: it would be offered the real app."
     fi
     FEED_SAY="reading $FEED"
 else
@@ -227,7 +227,7 @@ echo "Checked $APP: $ID $VERSION, signed $SIGNER; kuvo-keys; Sparkle $SPARKLE_VE
 [ "$RUN" = 1 ] || exit 0
 
 # The dry run: a copy with an ID of its own, in a home of its own. Never the bundle itself, which
-# as Kuvo Code would set up the real ~/.kuvo-code.
+# as Kuvo would set up the real ~/.kuvo-code.
 . scripts/real-app-guard.sh
 COPY_ID="$ID.check"
 ROOT=".kuvo-code-check"

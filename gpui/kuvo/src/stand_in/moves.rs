@@ -78,7 +78,7 @@ pub(super) fn answer(state: &mut State, request: &Request) -> Option<(u16, Value
                     "label": "Move",
                 }},
                 { "key": "key_lab", "name": "lab", "kind": "machine", "ok": false,
-                  "why": "lab needs a newer Kuvo Code to take side chats. It updates by itself: move “Mira” once it has.", "note": "Needs a newer Kuvo Code" },
+                  "why": "lab needs a newer version of Kuvo to take side chats. It updates by itself: move “Mira” once it has.", "note": "Needs a Kuvo update" },
             ]}),
         ),
         ("GET", "kuvo/moves/places", Some(_)) => (

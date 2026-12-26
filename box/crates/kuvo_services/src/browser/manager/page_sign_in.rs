@@ -57,6 +57,9 @@ impl Context<'_> {
         let Some(index) = index.filter(|_| !paths.is_empty()) else {
             return Ok(text("Missing index or files.", true));
         };
+        if let Err(why) = self.rights.resources.files("read", &paths).await {
+            return Ok(text(why, true));
+        }
         if let Some(file) = paths.iter().find(|p| !p.is_file()) {
             return Ok(text(
                 format!(
@@ -69,7 +72,7 @@ impl Context<'_> {
         if let Some(file) = paths.iter().find(|p| self.rights.is_secret(&p.to_string_lossy())) {
             return Ok(text(format!("Not attached: {} is one of Kuvo’s own private files, which Kuvo’s browser never uploads.", file.display()), true));
         }
-        if let Some(file) = paths.iter().find(|p| !self.rights.allows(p)) {
+        if let Some(file) = paths.iter().find(|p| !self.rights.allows("read", p)) {
             return Ok(text(
                 format!(
                     "Not attached: {} is outside this conversation's folder, and this session asks before reading files elsewhere. Ask the user first; if they agree, copy it into the folder (a command, which asks them) and attach it from there.",
@@ -181,7 +184,7 @@ pub(super) async fn sign_in(
         ));
     }
     let address = ctx.live.address(&ctx.p).await;
-    let Some(host) = host_of(&address) else {
+    let Some(host) = fill_site(&address) else {
         return Ok(text("Open the sign-in page first.", false));
     };
     let fields: Vec<_> = [
@@ -274,7 +277,7 @@ pub(super) async fn fill_vault(
         ));
     };
     let address = ctx.live.address(&ctx.p).await;
-    let Some(host) = host_of(&address) else {
+    let Some(host) = fill_site(&address) else {
         return Ok(text("Open the page first.", false));
     };
     let kind = ctx.action("fieldKind", json!({"index":index})).await?;

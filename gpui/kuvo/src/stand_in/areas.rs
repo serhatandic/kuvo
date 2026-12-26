@@ -729,7 +729,7 @@ pub const HERE_KUVO: &str = "0.8.0-beta.33";
 pub const HERE_WAITING: &str = "0.8.0-beta.34";
 
 /// Your computers, the stand-in itself first: a machine at work, a Mac that's away, a Mac on an
-/// older Kuvo Code; `more` machines after them. Each with
+/// older Kuvo; `more` machines after them. Each with
 /// what can be done with it from here, as a Mac's box that writes its machines' records offers it.
 fn computers(alone: bool, more: usize) -> Vec<Value> {
     let remove = |name: &str| json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name}?"), "message": format!("Your other computers stop reaching {name}. It keeps running, with its sessions, and you can add it again later."), "label": "Remove" }, "removal": { "choices": ["unlink", "wipe"] } });
@@ -745,7 +745,7 @@ fn computers(alone: bool, more: usize) -> Vec<Value> {
                 "actions": [{ "id": "rename", "label": "Rename" }, remove("devbox")] }),
             json!({ "key": "key_studio", "name": "studio-mini", "kind": "mac", "reach": "away", "version": "0.8.0-beta.10", "kuvo": "0.8.0-beta.32", "engine": "2.3.0", "system": "macOS 15.1", "working": 0, "atWork": [], "limits": [], "features": ([kuvo_box::gate::REQUIRED, &["usage.shared-notices"]].concat()),
                 "actions": [{ "id": "connect", "label": "Connect" }] }),
-            // A Mac on an older Kuvo Code: what it answers lacks what this app needs, and it never said what's at work.
+            // A Mac on an older Kuvo: what it answers lacks what this app needs, and it never said what's at work.
             json!({ "key": "key_old", "name": "old-mini", "kind": "mac", "reach": "connected", "version": "0.9.180", "engine": "1.14.0", "system": "macOS 14.6", "limits": ["claude"], "features": ["clients.kind", "messages.commands", "messages.send", "queue.stop.arriving", "sessions.list", "sessions.start.empty"], "actions": [] }),
         ]);
     }

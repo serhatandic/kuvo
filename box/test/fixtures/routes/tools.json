@@ -209,7 +209,7 @@
       "status": 200,
       "json": {
        "isError": true,
-       "text": "There's no computer called Nowhere. You have no other computers set up with Kuvo Code."
+       "text": "There's no computer called Nowhere. You have no other computers set up with Kuvo."
       }
      }
     },
@@ -1295,7 +1295,7 @@
       "status": 200,
       "json": {
        "isError": true,
-       "text": "Kuvo Code doesn't know this conversation yet. Try again in a moment."
+       "text": "Kuvo doesn't know this conversation yet. Try again in a moment."
       }
      }
     },

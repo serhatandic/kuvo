@@ -23,5 +23,6 @@ pub mod setup_choices;
 pub mod sign_in_return;
 pub mod skills;
 pub mod terminals;
+pub mod tool_access;
 pub mod usage;
 pub mod vault;

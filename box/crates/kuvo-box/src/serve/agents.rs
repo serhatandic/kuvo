@@ -141,7 +141,7 @@ pub(super) async fn factories(
 }
 
 /// OpenCode's one server on this computer, where it's set up: its program, the same
-/// settings and data as before, run with `env`, and Kuvo Code's tools from `relay`.
+/// settings and data as before, run with `env`, and Kuvo's tools from `relay`.
 pub(crate) fn opencode_server(
     home: &std::path::Path,
     env: kuvo_os::platform::Environment,

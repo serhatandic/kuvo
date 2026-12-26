@@ -544,6 +544,19 @@ impl AgentSessionSource for Inventory {
         })
     }
 
+    fn approve_resource<'a>(
+        &'a self,
+        session: &'a str,
+        caller: &'a str,
+        action: &'a str,
+        names: Vec<String>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> AgentCall<'a, bool> {
+        Box::pin(async move {
+            self.runs()?.approve_resource(session, caller, action, names, cancel).await
+        })
+    }
+
     fn approve_command<'a>(
         &'a self,
         session: &'a str,

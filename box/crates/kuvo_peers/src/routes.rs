@@ -1339,7 +1339,7 @@ fn register_devices(registry: &mut Registry, devices: Devices) {
                 })
             ) {
                 return Ok(RouteReply::json::<403>(post_kuvo_devices_pair::Status403 {
-                    message: "Only Kuvo Code on this computer adds itself to your devices.".into(),
+                    message: "Only Kuvo on this computer can add it to your devices.".into(),
                 }));
             }
             let request = serde_json::from_slice(&call.request.body)

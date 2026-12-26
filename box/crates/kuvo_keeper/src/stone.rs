@@ -38,7 +38,7 @@ pub const CURRENT_FEED: &str = "boxes-current.json";
 pub const RELEASE_RECORD: &str = "boxes-release.json";
 
 /// The Mac's disk image on every release's own tag (scripts/release.sh, scripts/release-lanes.mjs).
-pub const MAC_INSTALLER: &str = "KuvoCode.dmg";
+pub const MAC_INSTALLER: &str = "Kuvo.dmg";
 
 /// Where `version`'s Mac disk image is, on its own tag (`v<version>`), as scripts/release.sh
 /// publishes it and its appcast names it: for a Mac with an earlier Kuvo Code given a newer app by
@@ -528,7 +528,7 @@ mod tests {
         let release = SignedRelease::verify(signed(&requiring("1.2.0", "0.9.0", "cd")).as_bytes(), &keys()).unwrap();
         let behind = super::required_first(&home, &release, &keys()).unwrap();
         assert_eq!(behind.to_string(), "This computer updates to Kuvo 0.9.0 first, then to this release.");
-        assert_eq!(behind.installer_url("aarch64-apple-darwin"), format!("{}/download/v0.9.0/KuvoCode.dmg", crate::updater::RELEASES));
+        assert_eq!(behind.installer_url("aarch64-apple-darwin"), format!("{}/download/v0.9.0/Kuvo.dmg", crate::updater::RELEASES));
     }
 
     #[test]
@@ -554,7 +554,7 @@ mod tests {
         let (_dir, home) = running("0.8.0-beta.66", RUST, &body(BOX1, "0.8.0-beta.66", RUST));
         let behind = super::required_first(&home, &release(BOX2, "0.8.1"), &keys()).unwrap();
         for (target, asset) in [
-            ("aarch64-apple-darwin", "KuvoCode.dmg"),
+            ("aarch64-apple-darwin", "Kuvo.dmg"),
             ("x86_64-pc-windows-gnullvm", "KuvoSetup-x64.exe"),
             ("aarch64-pc-windows-gnullvm", "KuvoSetup-arm64.exe"),
         ] {

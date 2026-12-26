@@ -142,7 +142,7 @@ pub enum PeerOutputs {
     There(OutputsPage),
     /// It's away, or didn't answer: the words say so.
     Away(String),
-    /// Its Kuvo Code is too old to answer.
+    /// Its Kuvo is too old to answer.
     Older(String),
     Failed(String),
 }

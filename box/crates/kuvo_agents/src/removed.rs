@@ -2,8 +2,8 @@
 //!
 //! A removed agent stays off Accounts and the model picker until it's added back; its
 //! conversations stay, to read. Kept in `agents/removed.json`. Remove takes an agent out of Kuvo
-//! Code only: its program, wherever it was installed (Kuvo Code's Install included), and its own
-//! sign-in stay, as they work without Kuvo Code (`docs/footprint.md`).
+//! Code only: its program, wherever it was installed (Kuvo's Install included), and its own
+//! sign-in stay, as they work without Kuvo (`docs/footprint.md`).
 //!
 //! Whether the agents get their early versions here is one of the settings (`EarlyVersions`).
 

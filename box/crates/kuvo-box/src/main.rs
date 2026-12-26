@@ -685,7 +685,7 @@ fn wsl_startup(home: &Home, distro: &str) -> Outcome {
     #[cfg(not(target_os = "linux"))]
     let _ = (home, distro);
     eprintln!(
-        "Kuvo Code couldn’t set up Windows sign-in startup. Sign in to Windows, check that WSL interop is enabled, then try again."
+        "Kuvo couldn’t set up Windows sign-in startup. Sign in to Windows, check that WSL interop is enabled, then try again."
     );
     Ok(ExitCode::FAILURE)
 }

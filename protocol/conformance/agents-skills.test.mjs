@@ -144,7 +144,7 @@ test("Antigravity receives only enabled Kuvo skills in its managed profile and l
     delivered(path.dirname(own),"disabled-proof","enabled-proof","edited");
     // It's told it has them, with its first message (their names are in its own list).
     const first = h.sent("session/prompt").find((message) => message.params.prompt[0].text.endsWith("First"));
-    assert.match(first.params.prompt[0].text, /The user added skills in Kuvo Code for work like this/);
+    assert.match(first.params.prompt[0].text, /The user added skills in Kuvo for work like this/);
   } finally { await h.close(); }
 });
 

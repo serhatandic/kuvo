@@ -1,8 +1,8 @@
-# Layout of KuvoCode.dmg, read by dmgbuild (see scripts/build-dmg.sh): the app next
+# Layout of Kuvo.dmg, read by dmgbuild (see scripts/build-dmg.sh): the app next
 # to a link to Applications, with an arrow between them, so installing is one drag.
 import os.path
 
-application = defines.get("app", "build/Kuvo Code.app")  # noqa: F821 (provided by dmgbuild)
+application = defines.get("app", "build/Kuvo.app")  # noqa: F821 (provided by dmgbuild)
 name = os.path.basename(application)
 
 files = [application]

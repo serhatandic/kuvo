@@ -166,6 +166,7 @@ pub struct Computer {
     pub alone: bool,
     /// Why no coding agent can work there.
     pub idle: Option<kuvo_protocol::settings_pages::computer::NoAgent>,
+    pub browser: Option<kuvo_protocol::settings_pages::computer::UnprotectedBrowser>,
     /// Keep this Mac awake while agents work, and on battery too where it has one.
     pub keeps_awake: bool,
     pub battery: bool,
@@ -180,7 +181,7 @@ pub struct Computer {
 
 impl Default for Computer {
     fn default() -> Computer {
-        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, keeps_awake: true, battery: false, awake_on_battery: true, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
+        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, browser: None, keeps_awake: true, battery: false, awake_on_battery: true, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
     }
 }
 
@@ -211,7 +212,7 @@ pub fn described_pages(state: Storage) -> Vec<(Value, Value)> {
     let storage = storage::page(state, "This Mac", true);
     let menu = json!({ "actions": [{ "id": "unarchive", "label": "Unarchive" }, { "id": "delete", "label": "Delete", "destructive": true }] });
     let session = archived::Session { id: "ses_settings".into(), title: Some("Fix settings".into()), was: json!({"updated":1_794_665_520_000_u64,"archived":true}), when: "Nov 14, 2026 at 4:12 PM".into(), menu };
-    let groups = [archived::Group { kind: "project".into(), directory: "/Users/sam/Projects/kuvo-ai".into(), title: json!("Kuvo Code"), sessions: vec![session] }];
+    let groups = [archived::Group { kind: "project".into(), directory: "/Users/sam/Projects/kuvo-ai".into(), title: json!("Kuvo"), sessions: vec![session] }];
     let archived = archived::page(&groups, Some(&json!({ "title": "Delete 1 archived session?", "message": "Its conversation goes from this Mac, for good.", "label": "Delete" })));
     vec![(described("worktrees"), worktrees), (described("storage"), storage), (described("archived"), archived)]
 }
@@ -705,7 +706,7 @@ impl Settings {
         }
         if agents_side && api.len() == 3 && api[0..2] == ["kuvo", "accounts"] && method == "DELETE" {
             let account = path_part(api[2]);
-            // An agent's own account: the agent taken out of Kuvo Code here, as the box does: never
+            // An agent's own account: the agent taken out of Kuvo here, as the box does: never
             // signed out, its program left where it is, accounts you added hidden with it.
             if !account.contains('@') && query("onlyUnsigned").is_none() {
                 let prefix = format!("{account}@");
@@ -1370,7 +1371,7 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
             let message = if meta["signOutShared"] == true {
                 format!("{name} is signed out on {computer}, in other apps that use the same sign-in, and its models leave the model picker. {stays}; sign in again to use it.")
             } else {
-                format!("{name} is signed out in Kuvo Code on {computer}, and its models leave the model picker. {stays}; sign in again to use it. Outside Kuvo Code, {name} stays as it is.")
+                format!("{name} is signed out in Kuvo on {computer}, and its models leave the model picker. {stays}; sign in again to use it. Outside Kuvo, {name} stays as it is.")
             };
             let mut out = json!({ "id": "signOut", "label": "Sign Out", "confirm": { "title": format!("Sign out of {name}?"), "message": message, "label": "Sign Out" } });
             if meta["signOutShared"] == true {
@@ -1378,19 +1379,19 @@ pub fn said_of(account: &Value, offered: &Value, agents: bool, ended: Option<&st
             }
             actions.push(out);
         }
-        // The agent taken out of Kuvo Code here, in the box's words: its program and its own
+        // The agent taken out of Kuvo here, in the box's words: its program and its own
         // sign-in stay. One not installed here offers Install only.
         if !added && !installs && meta["removable"] == true {
             let installed = meta["program"]["path"].as_str().is_some_and(|path| !path.is_empty());
             let signed_in = !said.is_empty() && meta["signOutShared"] == true;
             let stays = match (installed, signed_in) {
-                (true, true) => format!(" {name} itself stays installed and signed in, for use outside Kuvo Code."),
-                (true, false) => format!(" {name} itself stays installed, for use outside Kuvo Code."),
-                (false, true) => format!(" {name} stays signed in outside Kuvo Code."),
+                (true, true) => format!(" {name} itself stays installed and signed in, for use outside Kuvo."),
+                (true, false) => format!(" {name} itself stays installed, for use outside Kuvo."),
+                (false, true) => format!(" {name} stays signed in outside Kuvo."),
                 (false, false) => String::new(),
             };
             let message = format!("{name} leaves Accounts and the model picker on {computer}; your sessions stay, to read.{stays}");
-            actions.push(json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name} from Kuvo Code on {computer}?"), "message": message, "label": "Remove" } }));
+            actions.push(json!({ "id": "remove", "label": "Remove", "confirm": { "title": format!("Remove {name} from Kuvo on {computer}?"), "message": message, "label": "Remove" } }));
         }
         if added {
             let login = listed.first().map(|connection| text(&connection["label"])).unwrap_or_default();

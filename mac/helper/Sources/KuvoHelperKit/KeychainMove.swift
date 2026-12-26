@@ -92,7 +92,7 @@ public struct KeychainMove: Sendable {
             case .refused(let item, let status), .denied(let item, let status): "Your Keychain didn’t give out \(item) (OSStatus \(status))."
             case .unchanged(let item, let status): "Your Keychain didn’t take the change to \(item) (\(status))."
             case .copyMissing(let item): "The box’s copy of \(item) isn’t in your Keychain, so the app’s stays."
-            case .originalsRemain(let item): "Kuvo Code’s own \(item) is still in your Keychain: it goes before the box moves back."
+            case .originalsRemain(let item): "Kuvo’s own \(item) is still in your Keychain: Kuvo must remove it before moving back."
             case .journal(let why): why
             case .leftovers(let item): "Your Keychain already has \(item) for this Mac’s box, from an earlier box: the app’s keys aren’t copied over it."
             }
@@ -303,7 +303,7 @@ public struct KeychainMove: Sendable {
     }
 
     /// The app's keeper's, owed once the move cleared the old place: each original taken away,
-    /// once its copy is there, so an older Kuvo Code can't find them and run a second box as this
+    /// once its copy is there, so an older Kuvo can't find them and run a second box as this
     /// one. Said in the journal before the first goes (`settling`, which nothing undoes); gone
     /// already, it's done.
     public func deleteOriginals() throws {
