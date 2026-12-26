@@ -90,7 +90,7 @@ pub(crate) fn is_mac(run: &Path) -> bool {
 }
 
 pub(super) fn checkpointed(run: &Path) -> bool {
-    match kuvo_store::link::read::<kuvo_store::link::Link>(&run.join("link.json")) {
+    match kuvo_store::link::read::<kuvo_store::link::Link>(&run.join(kuvo_store::link::NAME)) {
         Ok(link) => link.and_then(|link| link.setup)
             .is_some_and(|setup| setup.checkpointed && !setup.aside),
         Err(error) => {

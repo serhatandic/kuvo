@@ -885,7 +885,7 @@ fn output(tool: &Path, args: &[&str]) -> io::Result<String> {
 
 /// Whether the Kuvo in `home` has other computers in its setup, as it last noted them.
 pub fn in_a_setup(home: &Path) -> bool {
-    let link: Option<crate::model::Link> = Files::new(home.to_owned()).read(crate::actor::LINK).ok().flatten();
+    let link: Option<crate::model::Link> = Files::new(home.to_owned()).link().ok().flatten();
     link.is_some_and(|link| link.setup().is_ok() && link.member_list().is_ok_and(|members| members.boxes.len() > 1))
 }
 

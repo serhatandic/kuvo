@@ -11,6 +11,9 @@ use kuvo_wire::{
 use serde_json::{Value, json};
 
 fn json_file(home: &Path, name: &str) -> Value {
+    if name == kuvo_store::link::PATH {
+        return kuvo_store::link::read(&home.join(name)).unwrap().unwrap();
+    }
     serde_json::from_slice(&fs::read(home.join(name)).unwrap()).unwrap()
 }
 
@@ -269,7 +272,9 @@ async fn new_setups_use_the_new_relay_and_saved_old_defaults_move_to_it() {
     let rewrite_relay = |home: &Path, relay: &str| {
         let mut link = json_file(home, "run/link.json");
         link["relay"] = json!(relay);
-        fs::write(home.join("run/link.json"), serde_json::to_vec(&link).unwrap()).unwrap();
+        let path = home.join(kuvo_store::link::PATH);
+        let _lock = kuvo_store::link::lock(&path).unwrap();
+        kuvo_store::link::write(&path, &link).unwrap();
     };
     for (home, saved) in [
         (&legacy, kuvo_setup::LEGACY_RELAY.to_owned()),

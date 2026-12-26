@@ -78,19 +78,3 @@ export function checkExportManifest(given: unknown): ExportManifest {
   });
   return { format: EXPORT_FORMAT, entries };
 }
-
-/**
- * The same export as boxes released before chunks-v1 read it: each file a "generation", its chunks
- * in order, all of one snapshot, and no inventory. Such a box names the files `generation-*.tar.zst`
- * itself. INTERIM: only for those boxes; goes once every box that can export sends `?format=chunks-v1`
- * (released from the commit that added this file on).
- */
-export function releasedBoxManifest(manifest: ExportManifest) {
-  const snapshotId = "export";
-  return {
-    type: "snapshot.download", snapshotId, generation: manifest.entries.length - 1, inventory: null,
-    chunks: manifest.entries.flatMap((entry, generation) => entry.chunks.map((chunk, chunkIndex) => ({
-      snapshotId, generation, chunkIndex, sizeBytes: chunk.size, sha256: chunk.sha256, signedUrl: chunk.url,
-    }))),
-  };
-}

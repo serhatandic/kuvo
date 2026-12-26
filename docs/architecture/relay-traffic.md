@@ -152,6 +152,9 @@ An app open here or there changes none of this, nor does an agent at work that n
   between numbered and unnumbered mail schedule a save. After that, no writes at rest or while a quiet
   conversation is followed, and at most one in ten seconds while mail changes something. Two computers with an agent
   at work in a followed conversation wrote four times in 30 seconds together (December 26).
+- Following a conversation's queue adds eight bytes (`?stops=1`) once when the app can return a
+  command offer. Only a message waiting for commands gets a stop value. The wait ID adds 33
+  bytes including the separator to each such action, independent of the transcript length.
 - **A rented computer asks for held messages when told**, and once a minute. One on an earlier
   version anywhere in the setup keeps it at every five seconds.
 - **Reconnects are spread** over a few seconds, so a restarted relay isn't met by all at once.

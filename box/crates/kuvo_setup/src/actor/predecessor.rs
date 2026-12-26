@@ -1,4 +1,4 @@
-use super::{LINK, new_setup, update_link};
+use super::{new_setup, update_link};
 use crate::{
     Error, checkpoint,
     lease::{Action, Client},
@@ -16,7 +16,7 @@ pub(super) async fn convert(
     overlay: &Overlay,
     test_clock: bool,
 ) -> Result<(), Error> {
-    let Some(before) = files.read::<Link>(LINK)? else {
+    let Some(before) = files.link::<Link>()? else {
         return Ok(());
     };
     let Some((mut link, own, previous)) = inspect(&before, overlay)? else {

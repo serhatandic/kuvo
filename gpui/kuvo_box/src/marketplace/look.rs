@@ -23,6 +23,9 @@ pub struct Page {
     /// In its place while the main computer hasn't confirmed the list.
     #[serde(default)]
     pub late: Option<String>,
+    /// The same where Kuvo's own list couldn't be checked: what's offered is the last good one.
+    #[serde(default, rename = "catalogLate")]
+    pub catalog_late: Option<String>,
     #[serde(default)]
     pub yours: Vec<Section>,
     #[serde(default)]
@@ -82,6 +85,11 @@ pub struct Row {
 }
 
 impl Page {
+    /// What's said under the title in place of its line, while something here may be behind.
+    pub fn behind(&self) -> Option<String> {
+        self.late.clone().or_else(|| self.catalog_late.clone())
+    }
+
     /// COMPAT(2027-03-22): the page of a computer whose Kuvo lists by area and says no `page`:
     /// the same rows from its areas, as far as they say.
     pub fn from_areas(market: &Market) -> Self {
@@ -95,6 +103,7 @@ impl Page {
         let (apps, skills) = (items("apps"), items("skills"));
         Self {
             line: "For every agent, on all your computers.".into(),
+            catalog_late: None,
             late: market.unanswered().then(|| market.area("apps").map(|area| area.line.clone())).flatten(),
             yours: vec![
                 section("integrations", "Integrations", "What your agents can reach", rows(apps, true, Row::integration)),

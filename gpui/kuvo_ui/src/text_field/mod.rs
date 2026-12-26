@@ -14,6 +14,7 @@
 
 mod layout;
 mod markdown;
+mod secret_clipboard;
 
 use std::path::PathBuf;
 use std::{ops::Range, time::Duration};
@@ -347,6 +348,7 @@ pub struct TextField {
     error: Option<SharedString>,
     /// Drawn as dots and never copied (a key).
     masked: bool,
+    secret: bool,
     without_history: bool,
     /// A code's group size (`grouped`).
     grouped: Option<usize>,
@@ -471,6 +473,7 @@ impl TextField {
             read_only: false,
             error: None,
             masked: false,
+            secret: false,
             without_history: false,
             grouped: None,
             takes_files: false,
@@ -710,8 +713,14 @@ impl TextField {
     }
 
     /// Drawn as a dot a character, and never copied or cut: for a key or a password.
-    pub fn masked(mut self) -> Self {
-        self.masked = true;
+    pub fn masked(self) -> Self {
+        self.secret(true)
+    }
+
+    /// A note can be visible from the start and still needs a private clipboard.
+    pub fn secret(mut self, masked: bool) -> Self {
+        self.secret = true;
+        self.masked = masked;
         self
     }
 
@@ -730,6 +739,7 @@ impl TextField {
 
     /// Hides what's typed as dots (and never copies or cuts it), or shows it again.
     pub fn set_masked(&mut self, masked: bool, cx: &mut Context<Self>) {
+        self.secret |= masked;
         self.masked = masked;
         cx.notify();
     }
@@ -1353,15 +1363,24 @@ impl TextField {
         );
     }
 
-    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selection.is_empty() && !self.masked {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selection.clone()].to_string()));
+    fn copy_selection(&self, cx: &mut App) -> bool {
+        if self.masked || self.selection.is_empty() {
+            return false;
         }
+        let text = &self.content[self.selection.clone()];
+        if self.secret {
+            return secret_clipboard::write(text, cx);
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+        true
+    }
+
+    fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
+        self.copy_selection(cx);
     }
 
     fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.selection.is_empty() && !self.masked {
-            cx.write_to_clipboard(ClipboardItem::new_string(self.content[self.selection.clone()].to_string()));
+        if self.copy_selection(cx) {
             self.edit(self.selection.clone(), "", EditKind::Other, cx);
         }
     }

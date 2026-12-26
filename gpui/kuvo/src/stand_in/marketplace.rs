@@ -415,6 +415,21 @@ impl Market {
         self.list("apps").into_iter().filter(|app| app["auth"] != json!("broker")).collect()
     }
 
+    /// Names an entry as the catalog has it now, as the box's digest does.
+    pub(super) fn digest(entry: &Value) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hasher = DefaultHasher::new();
+        entry.to_string().hash(&mut hasher);
+        format!("{:016x}", hasher.finish())
+    }
+
+    /// An integration's entry in the catalog changes.
+    pub(super) fn app_changes(&mut self, id: &str, field: &str, value: Value) {
+        for app in self.catalog["apps"].as_array_mut().into_iter().flatten().filter(|app| app["id"] == json!(id)) {
+            app[field] = value.clone();
+        }
+    }
+
     fn catalog_app(&self, id: &str) -> Option<Value> {
         self.offered_apps().into_iter().find(|app| app["id"] == json!(id)).map(|app| {
             json!({ "id": app["id"], "title": app["title"], "category": app["category"], "summary": app["summary"], "origin": "catalog", "auth": app["auth"], "url": app["url"] })
@@ -483,6 +498,7 @@ impl Market {
                 "body": removed, "button": "Remove" } }));
             json!(actions)
         } else {
+            card["digest"] = json!(Self::digest(app));
             json!([{ "id": "add", "title": if open { "Add" } else { "Connect" } }])
         };
         if details {
@@ -699,7 +715,8 @@ impl Market {
     /// nothing else is offered to add nor counted, the lines say so, and the page is read again.
     fn unconfirmed(&self, page: &mut Value) {
         let (main, state) = (self.main_name(), self.list_state.unwrap_or("confirmed"));
-        if state == "confirmed" {
+        // ("catalog": Kuvo's own list couldn't be checked, which says nothing of the main.)
+        if matches!(state, "confirmed" | "catalog") {
             return;
         }
         page["readAgainIn"] = json!(if state == "checking" { 1000 } else { 5000 });
@@ -1023,6 +1040,9 @@ impl Market {
             },
             ("POST", ["apps", id, "add"]) => {
                 let app = self.catalog_app(id)?;
+                if body.get("digest").is_some_and(|shown| *shown != json!(Self::digest(&app))) {
+                    return json_answer(409, json!({ "message": "This integration changed. Look at it again before adding it.", "app": self.app_card(&app, false, false, true) }));
+                }
                 if !self.apps.iter().any(|(each, _)| each["id"] == json!(id)) {
                     self.apps.push((app, false));
                 }

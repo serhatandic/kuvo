@@ -285,6 +285,7 @@ fn pinned(cx: &mut Context<Gallery>) -> gpui::Div {
         beside: beside.map(str::to_owned),
         selected,
         quiet,
+        progress: (at == 3).then_some(0.4),
         said: name.into(),
     }.draw(&focus[at], cx);
     let line = div().truncate().text_role(kuvo_ui::TextRole::RowDetail).text_color(c.text_muted).child("The nightly build passed.").into_any_element();

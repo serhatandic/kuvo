@@ -19,9 +19,9 @@ const LONG: &str = "Yes, and there are two ways to do it. I'd take the first.\n\
 const CODE: &str = "The page is refused because `lastReply` isn't in its list of allowed fields. This is the whole fix:\n\n```rust\nconst PAGE_FIELDS: &[&str] = &[\n    \"id\", \"name\", \"sessions\", \"commands\", \"queue\",\n    \"lastReply\", // beta.102 and newer send it with every bot page they answer\n];\n```\n\n| Computer | Version | Page loads | After the fix |\n| --- | --- | --- | --- |\n| Studio | beta.102 | No | Yes |\n| devbox | beta.102 | No | Yes |\n| Office PC | beta.101 | Yes | Yes |";
 
 /// Each state, and how wide its window is.
-const STATES: [(&str, f32); 35] = [
+const STATES: [(&str, f32); 39] = [
     ("job", 1080.), ("job-panel", 1440.), ("job-undone", 1440.), ("job-since", 1440.), ("job-several", 1080.), ("job-narrow", 440.),
-    ("empty", 1080.), ("working", 1080.), ("working-said", 1080.), ("working-quiet", 1080.), ("short", 1080.), ("pointed", 1080.), ("keyboard", 1080.), ("long", 1080.), ("code", 1080.),
+    ("empty", 1080.), ("working", 1080.), ("working-said", 1080.), ("working-quiet", 1080.), ("own-turn", 1080.), ("own-turn-narrow", 720.), ("own-turn-asked", 1080.), ("own-turn-card", 1080.), ("short", 1080.), ("pointed", 1080.), ("keyboard", 1080.), ("long", 1080.), ("code", 1080.),
     ("morning", 1080.), ("morning-narrow", 440.), ("asks", 1080.), ("late", 1080.), ("nothing-new", 1080.), ("unread", 1080.),
     ("turns", 1080.), ("error", 1080.), ("failed", 1080.), ("failed-step", 1080.), ("stopped", 1080.), ("card", 1080.), ("answered", 1080.),
     ("group-working", 1080.), ("groups", 1080.), ("groups-narrow", 440.), ("group-result", 1080.),
@@ -29,13 +29,18 @@ const STATES: [(&str, f32); 35] = [
 ];
 
 /// A bot's job, and what one request changed of it.
-const JOB: [JobLine; 13] = [
+const JOB: [JobLine; 23] = [
     ("Lead the website to its 2.0: keep the Work Queue in order, hand the work out, and tell Sam when it’s ready. Bugs come first, then what was agreed for 2.0. Keep going while Sam is away.", "", "", ""), ("", "", "", ""),
     ("The release: Sam tests each build and sends what they find. Finish what’s started rather than cut the list to be sooner.", "", "", ""), ("", "", "", ""),
     ("Pace: at most ", "3 sessions", "1 session", " at once on the Claude plan, and beside that 3 on Copilot. Claude Opus 5.6 on "), ("", "", "", ""),
     ("Whatever Sam asks for goes into the next release, unless they say otherwise. Work that needs Sam’s pick on drafts goes first, so they can pick in the evening and the build runs overnight.", "", "", ""), ("", "", "", ""),
     ("Only on Sam’s word: a release, a new domain, deleting branches, and design decisions. Merges and fixes to what’s live are yours.", "", "", ""), ("", "", "", ""),
     ("When something is being reworked, its older version isn’t fixed any more.", "", "", ""), ("", "", "", ""),
+    ("Read the reports from everyone who tried the latest build. Group reports of the same problem together and keep the steps that worked for each person.", "", "", ""), ("", "", "", ""),
+    ("For a problem that happens on one computer, record the operating system, the browser and the window size. Check the same page on a phone.", "", "", ""), ("", "", "", ""),
+    ("Keep the person who reported a problem in the loop. When a fix is ready, tell them where to try it and what to look for.", "", "", ""), ("", "", "", ""),
+    ("Before a release, walk through the changes with a new account and an older one. Check the pages that visitors can use without signing in, too.", "", "", ""), ("", "", "", ""),
+    ("Keep a short list of what changed for the people using the site. Link each entry to the page where they can try it.", "", "", ""), ("", "", "", ""),
     ("Every evening, say in a few lines what’s done, what’s next and what waits for Sam.", "", "", ""),
 ];
 const ASKED: &str = "go easy on the claude plan now (1 slot). also switch worker sessions to medium thinking from now on.";
@@ -214,7 +219,7 @@ fn finished(state: &str) -> Vec<Value> {
         "group-working" | "groups" | "groups-narrow" | "group-result" => groups(state),
         "morning" | "morning-narrow" => morning(),
         // (Everything since was the bot's own.)
-        "nothing-new" | "unread" | "working-quiet" => morning().into_iter().take(3).collect(),
+        "nothing-new" | "unread" | "working-quiet" | "own-turn" | "own-turn-narrow" | "own-turn-card" => morning().into_iter().take(3).collect(),
         "asks" => {
             let mut all: Vec<Value> = morning().into_iter().take(3).collect();
             all.push(bot("bc_b", 11., vec![words("The picker's fix changes what a press on its name does: today it opens the menu, with the fix it renames. Tests can't settle that one.\n\nShould a press rename **(Recommended)**, or keep opening the menu? The other two fixes go on meanwhile.")]));
@@ -280,10 +285,12 @@ fn finished(state: &str) -> Vec<Value> {
 }
 
 fn conversation(state: &str, session: &str) -> Conversation {
-    let running = matches!(state, "working" | "working-said" | "working-quiet" | "card" | "group-working");
+    let running = matches!(state, "working" | "working-said" | "working-quiet" | "own-turn" | "own-turn-narrow" | "own-turn-asked" | "own-turn-card" | "card" | "group-working");
     let mut messages = match state {
         "working" => vec![you("bc_u", 2., "is the marketplace rework done?"), json!({ "type": "assistant", "id": "bc_a", "time": { "created": at(1.) }, "agent": "build", "content": [read("t1", "notes/marketplace.md")] })],
         "working-said" => vec![you("bc_u", 2., "is the marketplace rework done?"), json!({ "type": "assistant", "id": "bc_a", "time": { "created": at(1.) }, "agent": "build", "content": [read("t1", "notes/marketplace.md"), words("The box half is in. I'm checking whether the page itself compiles.")] })],
+        // (You wrote while it was at work by itself.)
+        "own-turn-asked" => morning().into_iter().take(3).chain([you("bc_now", 1., "how far is the marketplace page?")]).collect(),
         _ => finished(state),
     };
     if matches!(state, "working" | "working-said") {
@@ -295,12 +302,12 @@ fn conversation(state: &str, session: &str) -> Conversation {
     if running {
         conversation.working_title = Some("Working…".into());
         let line = match state {
-            "working-quiet" => json!({ "step": "t2", "verb": "Running", "object": "the tests", "running": true, "look": "work", "nods": 2 }),
-            "card" => json!({ "step": "ask", "verb": "", "object": "Needs your answer", "running": false, "look": "you", "nods": 1 }),
+            "working-quiet" | "own-turn" | "own-turn-narrow" => json!({ "step": "t2", "verb": "Running", "object": "the tests", "running": true, "look": "work", "nods": 2 }),
+            "card" | "own-turn-card" => json!({ "step": "ask", "verb": "", "object": "Needs your answer", "running": false, "look": "you", "nods": 1 }),
             _ => json!({ "step": "t2", "verb": "Reading", "object": "the marketplace page", "running": true, "look": "work", "nods": 2 }),
         };
         conversation.apply(&json!({ "type": "session.activity.updated", "data": { "sessionID": session, "assistantMessageID": "bc_a",
-            "activity": { "phase": "running", "mark": "make", "title": "Working", "steps": 2, "order": 1, "line": line } } }));
+            "activity": { "phase": "running", "mark": "make", "title": "Working", "steps": 2, "order": 1, "unasked": matches!(state, "own-turn" | "own-turn-narrow" | "own-turn-card"), "line": line } } }));
     }
     conversation
 }
@@ -325,7 +332,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                 change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
             });
             let stand_in = StandIn::at(Replies::Never, NOW);
-            if state == "card" {
+            if matches!(state, "card" | "own-turn-card") {
                 stand_in.set_asks("ses_mira", vec![question()]);
             }
             if state == "unread" {
@@ -376,7 +383,7 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
                     };
                     view.take_asks(serde_json::from_value(json!({ "asks": [], "undos": undos })).expect("asks"), cx);
                 }
-                if state == "card" {
+                if matches!(state, "card" | "own-turn-card") {
                     view.take_asks(serde_json::from_value(json!({ "asks": [question()] })).expect("asks"), cx);
                 }
                 if matches!(state, "pointed" | "code") && let Some(key) = view.entries().iter().rev().find(|entry| matches!(entry, Entry::Words { .. })).map(|entry| entry.key().to_owned()) {

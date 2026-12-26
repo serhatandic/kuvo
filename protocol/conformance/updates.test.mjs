@@ -261,10 +261,11 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable", ends
   const laterBytes = endsAtOnce && packed(laterTree, later);
   const engine = await engineFeed(t, path.join(release, "engine"), undefined, { damageFirst: false });
   const key = keypair();
-  let offered = false, signed, checks = 0;
+  let offered = false, signed, checks = 0, checkedAfterTrial = false;
   const feed = createServer((req, res) => {
     if (req.url === "/boxes.json") {
       checks++;
+      if (!fs.existsSync(path.join(run, "previous"))) checkedAfterTrial = true;
       return offered ? res.end(signed) : res.writeHead(404).end();
     }
     if (req.url === "/next.tar.gz" && offered) return res.end(packBytes);
@@ -476,10 +477,11 @@ else exec /bin/date "$@"; fi
     await until(() => !fs.existsSync(path.join(run, "previous")), () => "the separate shell guard must confirm\n" + diagnostics(), keeperTrialMs);
     assert.equal(readJSON(serve).pid, before.pid);
     const state = path.join(run, "update.json");
-    // (The updater still says it's checking for a moment after it saves the outcome.)
-    await until(async () => checks > 0 && fs.existsSync(state) && readJSON(state).round &&
+    // Confirming a trial triggers another check. The earlier round can
+    // already be saved and the updater idle in between the two.
+    await until(async () => checkedAfterTrial && fs.existsSync(state) && readJSON(state).round &&
       (await request(before, "GET", "kuvo/update")).json.updating === null,
-      "the first automatic 404 check should finish after trial confirmation");
+      "the automatic 404 check for the confirmed release should finish");
     if (keys === "refused") {
       // It looks now (it writes this again as it does), so the switch has the time till its next.
       const noted = path.join(run, "permissions.json");
@@ -708,17 +710,29 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
     const [question] = await until(async () => { const open = await forms(first); return open.length && open; }, "the turn should be waiting on its question");
     const held = await until(() => heldClaude(home, session), "Claude's holder should be recorded");
     const state = path.join(run, "update.json");
-    let item, bot, setup;
+    const queue = path.join(run, "work-queue");
+    let item, bot, setup, oldFiles;
     if (predecessor) {
       setup = (await request(first, "GET", "kuvo/setup")).json;
       const added = await request(first, "POST", "kuvo/work-queue/items", { title: "Rehearsal work", operation: "rehearsal-work" }, headers);
       assert.equal(added.status, 200, added.text);
       item = added.json.item.id;
+      const saved = await request(first, "GET", "kuvo/work-queue/items/" + item);
+      assert.equal(saved.status, 200, saved.text);
+      assert.equal(saved.json.item.title, "Rehearsal work");
       const made = await request(first, "POST", "kuvo/bots", { name: "Rehearsal bot", request: "rehearsal-bot", model: { providerID: "claude-code", id: "opus" } }, headers);
       assert.equal(made.status, 201, made.text);
       bot = made.json.id ?? made.json.bot?.id;
       assert.ok(bot, made.text);
       await until(() => pending.length, "the released resident checks for updates without being asked");
+      // Through beta.103 the list lived in files. The public update leaves
+      // those files alone and starts an empty database.
+      if (!fs.existsSync(path.join(queue, "queue.db"))) {
+        oldFiles = fs.readdirSync(queue, { recursive: true })
+          .map(name => path.join(queue, name)).filter(file => fs.statSync(file).isFile())
+          .map(file => [file, fs.readFileSync(file)]);
+        assert.ok(oldFiles.some(([, bytes]) => bytes.includes(item)), "the previous release saved the item");
+      }
     } else {
       await until(async () => checks > 0 && fs.existsSync(state) && readJSON(state).round &&
         (await request(first, "GET", "kuvo/update")).json.updating === null, "its first automatic check should finish");
@@ -762,8 +776,16 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
     if (predecessor) {
       await until(() => !fs.existsSync(path.join(run, "previous")), "the released keeper confirms its trial", keeperTrialMs);
       t.diagnostic("released resident confirmed in " + Math.round(performance.now() - began) + " ms");
+      const list = await queueReady((method, route) => request(second, method, route, undefined, headers), "kuvo/work-queue?owner=all");
       const saved = await request(second, "GET", "kuvo/work-queue/items/" + item);
-      assert.equal(saved.json?.item?.title, "Rehearsal work", saved.text);
+      if (oldFiles) {
+        assert.deepEqual(list.json.items, []);
+        assert.equal(saved.status, 404, saved.text);
+        for (const [file, bytes] of oldFiles) assert.deepEqual(fs.readFileSync(file), bytes, path.relative(queue, file));
+      } else {
+        assert.equal(saved.status, 200, saved.text);
+        assert.equal(saved.json.item.title, "Rehearsal work");
+      }
       const bots = await request(second, "GET", "kuvo/bots");
       assert.ok(bots.json.bots.some(row => row.id === bot && row.name === "Rehearsal bot"), bots.text);
       assert.equal((await request(second, "GET", "kuvo/setup")).json.setup, setup.setup);
@@ -1227,11 +1249,11 @@ test("the live update status reports checks, downloading and their actual saved 
     assert.deepEqual(busy.json, { message: "It's updating already." });
     const at = Date.now();
     checks[0].writeHead(404).end();
-    const empty = await waitStatus(s => s.last?.result === "current" && s.updating === null, "404 is the current release, not a failure");
-    assert.deepEqual(empty, { ...expectedBase, last: { at: empty.last.at, result: "current", version }, updating: null });
+    const empty = await waitStatus(s => s.last?.result === "failed" && s.updating === null, "the installed release counts on the first check");
+    assert.deepEqual(empty, { ...expectedBase, last: { at: empty.last.at, result: "failed", message: "The update list wasn’t found (404)." }, updating: null });
     assert.ok(empty.last.at >= at && empty.last.at <= Date.now());
     const round = readJSON(state).round;
-    assert.deepEqual(await look(), { check: "nothing-newer", at: empty.last.at, problem: undefined }, "nothing to prepare, and it says so");
+    assert.deepEqual(await look(), { check: "failed", at: empty.last.at, problem: undefined });
     await begin(true);
     await until(() => checks.length === 2, "the manual check is in flight");
     checks[1].end(encode(envelope(body, keypair())));
@@ -1242,19 +1264,34 @@ test("the live update status reports checks, downloading and their actual saved 
     assert.equal(readJSON(state).round, round);
     await begin(true);
     await until(() => checks.length === 3, "the next manual check is in flight");
-    checks[2].end(encode(envelope({ ...body, version: older }, key)));
-    const current = await waitStatus(s => s.latest === older && s.last?.result === "current" && s.updating === null, "older signed release does not update");
-    assert.deepEqual(current.last, { at: current.last.at, result: "current", version });
-    assert.equal((await look()).check, "nothing-newer", "an older release on the feed is nothing newer");
+    checks[2].end(encode(envelope({ ...body, version }, key)));
+    const equal = await waitStatus(s => s.updating === null, "the installed release is checked");
+    assert.equal(equal.last.result, "current");
+    assert.equal(equal.latest, version);
     await begin(true);
-    await until(() => checks.length === 4, "fresh signed check is in flight");
-    checks[3].end(encode(envelope(body, key)));
+    await until(() => checks.length === 4, "a second check of the same channel");
+    checks[3].end(encode(envelope({ ...body, version: older }, key)));
+    const stale = await waitStatus(s => s.updating === null, "older signed release is checked");
+    assert.equal(stale.last.result, "failed");
+    assert.match(stale.last.message, /older/);
+    assert.equal(stale.latest, version);
+    assert.equal((await look()).check, "failed");
+    await begin(true);
+    await until(() => checks.length === 5, "the signed list goes missing");
+    checks[4].writeHead(404).end();
+    const missing = await waitStatus(s => s.updating === null, "missing list is checked");
+    assert.equal(missing.last.result, "failed");
+    assert.equal(missing.latest, version);
+    assert.equal((await look()).check, "failed");
+    await begin(true);
+    await until(() => checks.length === 6, "fresh signed check is in flight");
+    checks[5].end(encode(envelope(body, key)));
     await until(() => packs.length === 1, "pack response is held open");
     const downloading = await waitStatus(s => s.updating === "downloading", "actual pack download is underway");
     assert.equal(downloading.latest, fresh);
     assert.equal((await look()).check, "found");
     assert.equal((await sendNow()).status, 409);
-    assert.equal(checks.length, 4);
+    assert.equal(checks.length, 6);
     assert.equal(packs.length, 1);
     packs[0].end("different bytes from the signed digest");
     const failed = await waitStatus(s => s.last?.result === "failed" && s.updating === null, "damaged signed pack failure is settled");
@@ -1263,11 +1300,11 @@ test("the live update status reports checks, downloading and their actual saved 
     await child.stop();
     child = start();
     resident = await child.ready();
-    await until(() => checks.length === 5, "the restarted keeper checks immediately");
+    await until(() => checks.length === 7, "the restarted keeper checks immediately");
     const checking = await status();
     assert.deepEqual(checking.last, failed.last);
     assert.equal(checking.updating, "checking");
-    checks[4].writeHead(404).end();
+    checks[6].writeHead(404).end();
     await waitStatus(current => current.updating === null, "the restarted keeper settles its check");
   } finally { await child.stop(); }
 });
@@ -1595,7 +1632,7 @@ test("a member preparing a release prompts the main to check its own signed feed
   const first = main.start(binary, { KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${channel.address().port}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key });
   await first.ready();
   const run = name => path.join(main.home, "run", name);
-  await until(() => fs.existsSync(run("update.json")) && readJSON(run("update.json")).last?.result === "current", () => first.log());
+  await until(() => fs.existsSync(run("update.json")) && readJSON(run("update.json")).last?.result === "failed", () => first.log());
   assert.equal(checks, 1);
   const second = member.start(binary, offer.updateEnv);
   await second.ready();
@@ -2810,11 +2847,12 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
 });
 
 test("the Helper menu projects account rings and follows readings and sign-out", { timeout: 60000 }, async t => {
-  if (process.env.KUVO_CONFORMANCE_AGENT_FIXTURE !== "1") {
+  const fixture = process.env.KUVO_CONFORMANCE_AGENT_FIXTURE_BIN;
+  if (!fixture && process.env.KUVO_CONFORMANCE_AGENT_FIXTURE !== "1") {
     return t.skip("Use the agent-runtime-fixture build for the plan-limit source stand-in.");
   }
   const { computer, relay } = await bench(t);
-  const here = await computer("Helper account rings");
+  const here = await computer("Helper account rings", fixture ? boxBinary(fixture) : undefined);
   const { main, member } = seedPeerSetup(here.home, relay.url);
   const claude = { service: "claude", title: "Claude", boxes: [{ here: true }, { key: member.key }, { key: member.key }] };
   const other = { service: "codex", title: "Codex · Work", boxes: [{ key: main.key }], rings: { short: { used: 1.4, level: "over" }, long: { used: "bad", level: "calm" } } };

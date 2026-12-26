@@ -3,11 +3,12 @@
 // apart takes them all, also one larger than what its version adds from GitHub itself. One from
 // before that (beta.66) stays current without that one. Run it with one of each.
 // GitHub, the relay and the sign-in are stand-ins on this computer.
+import { readSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { boxBinary, readJSON, until, write } from "./adapter.mjs";
+import { boxBinary, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { github } from "./github-fixture.mjs";
 
@@ -58,7 +59,7 @@ test("a computer that hasn't updated keeps its sign-in and skills, leads, and ge
   }
   write(path.join(desk.home, "setup-takeover.json"), '{"alwaysOn":true}');
 
-  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const link = box => readSetup(path.join(box.home, "run/link.json"));
   const entry = box => link(box).shared.marketplaceInstallations ?? { sequence: 0, value: { apps: [], skills: [] } };
   const skills = box => entry(box).value.skills.map(skill => skill.name).sort();
   const larger = ["large", "huge"];

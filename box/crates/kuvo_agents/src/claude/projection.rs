@@ -896,21 +896,17 @@ impl Projection {
         state: &mut VendorState,
         out: &mut Vec<TurnEvent>,
     ) {
-        if let Some(total) = frame["total_cost_usd"].as_f64() {
-            let before = state
-                .get("claudeCost")
-                .and_then(Value::as_f64)
-                .unwrap_or_default();
-            // Smaller than before: it started counting again (a new conversation).
-            let spent = if total >= before {
-                total - before
-            } else {
-                total
-            };
-            state.insert("claudeCost".into(), Value::from(total));
-            if spent > 0.0 && self.uses_key {
-                out.push(TurnEvent::Cost(spent));
-            }
+        if let Some(total) = frame["total_cost_usd"].as_f64().filter(|n| *n >= 0.0) {
+            use sha2::{Digest, Sha256};
+            // The actor saves vendor state before sending events. Read the
+            // old counter for upgrades, but never advance it in that write.
+            let native = state.get("claudeSession").and_then(Value::as_str).unwrap_or_default();
+            out.push(TurnEvent::CumulativeCost {
+                counter: hex::encode(Sha256::digest(native)),
+                previous: state.get("claudeCost").and_then(Value::as_f64).unwrap_or_default(),
+                total,
+                bill: self.uses_key,
+            });
         }
         let used_model = self
             .context_model

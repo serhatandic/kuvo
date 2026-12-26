@@ -1149,15 +1149,15 @@ impl MarketplaceView {
         let Reading::Ready(details) = &sheet.details else { return };
         let id = sheet.id.clone();
         let token = sheet.fields.iter().find(|(field, _)| field.id == "token").map(|(_, field)| field.read(cx).text().trim().to_owned());
-        let (installed, title) = (details.item.installed, details.item.title.clone());
+        let (installed, title, digest) = (details.item.installed, details.item.title.clone(), details.item.digest.clone());
         let auth = details.auth.clone().unwrap_or_default();
-        let was = window.focused(cx);
+        let (was, again) = (window.focused(cx), id.clone());
         match action {
             "add" | "connect" => self.run(
                 move |client| {
                     // (Added already, where this sheet was read before it arrived: opened again as it
                     // is, never signed in a second time.)
-                    if !installed && client.add_marketplace_app(&id)?["alreadyAdded"] == true {
+                    if !installed && client.add_marketplace_app(&id, digest.as_deref())?["alreadyAdded"] == true {
                         return Ok(Connected::Done { connection: None });
                     }
                     if auth == "open" {
@@ -1176,7 +1176,13 @@ impl MarketplaceView {
                         this.connected(cx);
                     }
                     Ok(Connected::Done { .. }) => this.reread_app(cx),
-                    Err(error) => this.sheet_problem = Some(kuvo_box::accounts::said(&error)),
+                    Err(error) => {
+                        // (Not as it's shown here any more: read again, under the line that says so.)
+                        if matches!(&error, kuvo_box::Error::Refused(reply) if reply.status == 409) {
+                            this.reopen_app(&again, window, cx);
+                        }
+                        this.sheet_problem = Some(kuvo_box::accounts::said(&error));
+                    }
                 },
                 window,
                 cx,

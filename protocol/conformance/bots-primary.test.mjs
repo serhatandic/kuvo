@@ -1,5 +1,6 @@
 // A fresh setup creates one welcome bot with no account required. This runs real Rust
 // resident processes, a stand-in relay and (for the signed-in case) the scripted Antigravity.
+import { readSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -184,7 +185,7 @@ test("an existing setup gets one Chief on update, ready past getting started", {
   assert.equal(checklist.agentSignedIn, true);
   assert.equal(checklist.firstSessionRun, true);
   assert.doesNotMatch(instructions(a, bot), /setup-state\.json|shows new users around/);
-  const link = readJSON(path.join(a.home, "run/link.json"));
+  const link = readSetup(path.join(a.home, "run/link.json"));
   const setup = (await ask("GET", "kuvo/setup")).json.setup;
   assert.equal(link.primaryBotOrigin, undefined);
   assert.deepEqual(link.shared.setupPrimaryBot.value, { setup, id: bot.id });
@@ -257,7 +258,7 @@ test("an updated guest computer gets no Chief of its own", { timeout: 180000 }, 
   const listed = (await member("GET", "kuvo/bots")).json;
   assert.deepEqual(listed.bots, []);
   assert.deepEqual(listed.elsewhere.map(row => row.id), [bot.id]);
-  assert.equal(readJSON(path.join(b.home, "run/link.json")).primaryBotAdoption, undefined);
+  assert.equal(readSetup(path.join(b.home, "run/link.json")).primaryBotAdoption, undefined);
   await memberProcess.stop();
   memberProcess = b.start();
   member = b.connect(await memberProcess.ready());
@@ -338,7 +339,7 @@ async function joinAndWait(b, main, bot, leases, welcomed) {
   const process = b.start();
   const ask = b.connect(await process.ready());
   await until(() => {
-    const link = readJSON(path.join(b.home, "run/link.json"));
+    const link = readSetup(path.join(b.home, "run/link.json"));
     return link.leadership?.[setup.epoch] && link.shared?.setupPrimaryBot?.value?.id === bot.id;
   }, "The Chief entry never reached the other computer.", 30000, 100);
   return { process, ask };
@@ -372,8 +373,8 @@ test("the new main does not make a second Chief after the main moves", { timeout
     const listed = (await ask("GET", "kuvo/bots")).json;
     return listed?.primaryBot === bot.id && listed.bots.length === 0;
   }, "The new main made a second Chief.", 30000, 150);
-  assert.equal(readJSON(path.join(b.home, "run/link.json")).primaryBotAdoption, undefined);
-  assert.deepEqual(readJSON(path.join(b.home, "run/link.json")).shared.setupPrimaryBot.value.id, bot.id);
+  assert.equal(readSetup(path.join(b.home, "run/link.json")).primaryBotAdoption, undefined);
+  assert.deepEqual(readSetup(path.join(b.home, "run/link.json")).shared.setupPrimaryBot.value.id, bot.id);
 });
 
 test("a fresh-install Chief is not made again after the main moves", { timeout: 180000 }, async t => {
@@ -385,7 +386,7 @@ test("a fresh-install Chief is not made again after the main moves", { timeout: 
   const mainProcess = a.start();
   const main = a.connect(await mainProcess.ready());
   const bot = await primary(main);
-  assert.deepEqual(readJSON(path.join(a.home, "run/link.json")).shared.setupPrimaryBot.value.id, bot.id);
+  assert.deepEqual(readSetup(path.join(a.home, "run/link.json")).shared.setupPrimaryBot.value.id, bot.id);
   const joined = await joinAndWait(b, main, bot, leases, true);
   await handOver(main, joined.ask);
   await joined.process.stop();
@@ -395,7 +396,7 @@ test("a fresh-install Chief is not made again after the main moves", { timeout: 
     const listed = (await ask("GET", "kuvo/bots")).json;
     return listed?.primaryBot === bot.id && listed.bots.length === 0;
   }, "The fresh-install Chief was made again on the other computer.", 30000, 150);
-  assert.equal(readJSON(path.join(b.home, "run/link.json")).primaryBotAdoption, undefined);
+  assert.equal(readSetup(path.join(b.home, "run/link.json")).primaryBotAdoption, undefined);
 });
 
 test("a deleted Chief is not made again after the main moves", { timeout: 180000 }, async t => {
@@ -418,7 +419,7 @@ test("a deleted Chief is not made again after the main moves", { timeout: 180000
   assert.deepEqual(listed.bots, []);
   assert.ok(listed.primaryBot === undefined || listed.primaryBot === bot.id);
   assert.ok(!fs.existsSync(path.join(b.home, "bots", bot.id)));
-  assert.deepEqual(readJSON(path.join(b.home, "run/link.json")).shared.setupPrimaryBot.value.id, bot.id);
+  assert.deepEqual(readSetup(path.join(b.home, "run/link.json")).shared.setupPrimaryBot.value.id, bot.id);
 });
 
 // Setups from before the setup kept its Chief decision: run on the released program
@@ -428,7 +429,7 @@ const onPrevious = {
   skip: !previous && "Supply 0.8.0-beta.66's executable in KUVO_CONFORMANCE_BETA66_BOX_BIN.",
   timeout: 300000,
 };
-const linkOf = box => readJSON(path.join(box.home, "run/link.json"));
+const linkOf = box => readSetup(path.join(box.home, "run/link.json"));
 // The Chiefs a computer has now.
 function chiefs(box) {
   const folder = path.join(box.home, "bots");
@@ -636,7 +637,7 @@ test("joining a second computer shares the existing welcome bot and advances its
   }, "The joined computer never listed the welcome bot.");
   const listed = (await member("GET", "kuvo/bots")).json;
   assert.deepEqual(listed.bots, []);
-  assert.equal(readJSON(path.join(b.home, "run/link.json")).primaryBotOrigin, undefined);
+  assert.equal(readSetup(path.join(b.home, "run/link.json")).primaryBotOrigin, undefined);
   assert.deepEqual(listed.elsewhere.map(row => row.id), [bot.id]);
   const checklist = path.join(a.home, "bots", bot.id, "setup-state.json");
   await member("GET", "kuvo/models/offered?refresh=1");
@@ -889,7 +890,7 @@ test("a used Chief kept by an earlier release is named after its computer once, 
   const removed = await main("POST", `kuvo/computers/${key}/unlink`, { operation: Buffer.alloc(16, 61).toString("base64url") }, headers);
   assert.equal(removed.status, 200, removed.text);
   await until(() => {
-    const link = readJSON(path.join(b.home, "run/link.json"));
+    const link = readSetup(path.join(b.home, "run/link.json"));
     return link.setup?.role === "primary" && !link.localUnlink;
   }, "Lab did not finish leaving.", 30000);
   const alone = async when => {

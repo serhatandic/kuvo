@@ -21,7 +21,14 @@ use crate::{
     sign_in::{Attempt, Mode, Page, Status},
 };
 
-pub const CURSOR_SDK: &str = "1.6.0";
+// A new SDK cannot build without its own complete Bun lockfile.
+macro_rules! sdk {
+    ($version:literal) => {
+        pub const CURSOR_SDK: &str = $version;
+        pub const SDK_LOCK: &[u8] = include_bytes!(concat!("sdk-", $version, ".lock"));
+    };
+}
+sdk!("1.6.0");
 // COMPAT(2027-03-11): Retire this compatibility entry only once no supported predecessor holder remains.
 // Goes when no supported predecessor holder can remain running or be resumed.
 pub(crate) const PREVIOUS_CURSOR_SDK: &str = "1.5.3";

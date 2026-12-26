@@ -30,13 +30,14 @@ http = "1"
 httpdate = "1"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["server", "http1"] }
-hyper-util = { version = "0.1", features = ["tokio"] }
+hyper-util = { version = "0.1", features = ["client-proxy", "tokio"] }
 icu_collator = "2"
 jiff = "0.2"
 md-5 = "0.10"
 memchr = "2"
 kuvo_agents = { path = "../kuvo_agents" }
 kuvo_engine = { path = "../kuvo_engine" }
+kuvo_keeper = { path = "../kuvo_keeper" }
 kuvo_os = { path = "../kuvo_os" }
 kuvo_peers = { path = "../kuvo_peers" }
 kuvo_protocol = { path = "../kuvo_protocol" }

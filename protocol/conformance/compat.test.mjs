@@ -13,11 +13,13 @@ import { currentChecks } from "./compat/current-checks.mjs";
 import { standInEngine } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { generateCurrent, generateRelease } from "./compat/generate.mjs";
-import { fixed, runSync, tags, withTag } from "./compat/tagged.mjs";
+import { fixed, runSync, tags, withTag, taggedCommand } from "./compat/tagged.mjs";
 import { announcedAgents, publicKey } from "./peer-fixture.mjs";
 import { saveItems, savedItems } from "./queue-store.mjs";
 import { wakesOf } from "./wakes.mjs";
 import { savedQueue } from "./line.mjs";
+import { bench } from "./bench.mjs";
+import { readSetup } from "./setup-store.mjs";
 
 function command(binary, home, env, args, input) {
   return runSync(binary.file, args, { ...env, KUVO_HOME: home }, home, input);
@@ -617,4 +619,44 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     await relay.close();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("the setup survives a trial and a change on 0.7.2, and ignores its writes after confirmation", { timeout: 90000 }, async t => {
+  const { computer, relay } = await bench(t);
+  const lab = await computer("Lab");
+  const file = path.join(lab.home, "run/link.json"), trial = path.join(lab.home, "run/test-storage-trial");
+  rmSync(file);
+  await withTag("v0.7.2", async ({ script }) => {
+    const change = (name, phone = 7) => taggedCommand(script, lab.home, lab.env, ["setup"], JSON.stringify({
+      name, relay: relay.url, phones: [{ key: fixed(phone).toString("base64url"), name: "Phone" }],
+    }));
+    async function open() {
+      const run = lab.start(), ask = lab.connect(await run.ready());
+      try { return (await ask("GET", "kuvo/setup")).json.setup; }
+      finally { await run.stop(); }
+    }
+    change("First");
+    const initial = readJSON(file);
+    write(trial, "earlier");
+    const id = await open();
+    const full = readJSON(file);
+    assert.equal(full.formatVersion, 1);
+    assert.equal(full.key, initial.key);
+    assert.ok(full.leadership["1"].d && full.shared.membershipAndAccess);
+    rmSync(trial);
+    change("While back");
+    assert.equal(readJSON(file).name, "While back");
+    assert.equal(await open(), id);
+    const before = readSetup(file), small = readFileSync(file);
+    assert.equal(before.name, "While back");
+    assert.equal(JSON.parse(small).formatVersion, 2);
+    change("Written after confirmation", 8);
+    assert.ok(readJSON(file).phones.some(p => p.key === fixed(8).toString("base64url")));
+    assert.equal(readJSON(file).name, "Written after confirmation");
+    assert.equal(await open(), id);
+    assert.deepEqual(readFileSync(file), small);
+    assert.deepEqual(readSetup(file).phones, before.phones);
+    assert.deepEqual(readSetup(file).shared.membershipAndAccess, before.shared.membershipAndAccess);
+    assert.deepEqual(readSetup(file).setup, before.setup);
+  });
 });

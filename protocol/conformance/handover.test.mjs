@@ -1,5 +1,6 @@
 // Changing the main computer (`kuvo/setup/handover`): what the handover sheet reads when it can't.
 // Real residents on the in-memory relay; one member stays stopped so a handover to it waits.
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -29,7 +30,7 @@ test("the handover sheet reads plain words, never a raw error, when the main com
     const joined = await member.join(offer.json.code);
     assert.equal(joined.code, 0, joined.log);
   }
-  const boxes = readJSON(path.join(studio.home, "run", "link.json")).shared.membershipAndAccess.value.boxes;
+  const boxes = readSetup(path.join(studio.home, "run", "link.json")).shared.membershipAndAccess.value.boxes;
   const key = name => boxes.find(peer => peer.name === name).key;
   const other = workshop.connect(await workshop.start().ready());
   const { epoch } = (await primary("GET", "kuvo/setup")).json;
@@ -133,7 +134,7 @@ test("an unfamiliar setup operation survives catching up, restarting and becomin
   const studio = await computer("Studio"), lab = await computer("Lab");
   seedPeerSetup(studio.home, relay.url);
   const { main, member, save, signHere } = seedPeerSetup(lab.home, relay.url, 2);
-  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const link = box => readSetup(path.join(box.home, "run/link.json"));
   const future = link(lab);
   const id = future.setup.id;
   const setup = { id, epoch: 2, primary: member.key };
@@ -230,7 +231,7 @@ test("a member forwards an unfamiliar setup value with Chief and notices while t
   const { signHere } = seedPeerSetup(studio.home, relay.url, 1, 3);
   const { main, save } = seedPeerSetup(lab.home, relay.url, 2, 3);
   seedPeerSetup(desk.home, relay.url, 3, 3);
-  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const link = box => readSetup(path.join(box.home, "run/link.json"));
   const cached = link(lab);
   Object.assign(cached.shared, {
     setupPrimaryBotReports: { sequence: 1, value: { [main.key]: { welcomed: false } } },
@@ -254,7 +255,7 @@ test("a computer that was off follows a main added since, by what the mains it k
 }, async t => {
   const { computer, leases } = await bench(t, { handover: true });
   const [studio, lab, attic, spare] = [await computer("Studio"), await computer("Lab"), await computer("Attic"), await computer("Spare")];
-  const setup = box => readJSON(path.join(box.home, "run/link.json")).setup;
+  const setup = box => readSetup(path.join(box.home, "run/link.json")).setup;
   const running = { studio: studio.start() };
   let main = studio.connect(await running.studio.ready());
   const id = (await main("GET", "kuvo/setup")).json.setup;
@@ -295,7 +296,7 @@ test("a computer follows no main it can't place, doesn't take over with its olde
 }, async t => {
   const { computer, relay, leases } = await bench(t);
   const [studio, lab, spare] = [await computer("Studio"), await computer("Lab"), await computer("Spare")];
-  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const link = box => readSetup(path.join(box.home, "run/link.json"));
   const { main, spare: later, rows, save } = seedPeerSetup(studio.home, relay.url, 1, 3);
   const { signHere } = seedPeerSetup(spare.home, relay.url, 3, 3);
   const { member } = seedPeerSetup(lab.home, relay.url, 2, 2);
@@ -345,7 +346,7 @@ async function usedInTurn(t, { canonical = false, names = ["Studio", "Lab", "Spa
     if (canonical) fs.rmSync(path.join(all[n].home, "run/engine.json"), { force: true });
     seeded ??= row;
   }
-  const link = box => readJSON(path.join(box.home, "run/link.json"));
+  const link = box => readSetup(path.join(box.home, "run/link.json"));
   const { id } = link(all[0]).setup;
   leases.seed({ id, primary: seeded.main.key, sign: seeded.main.sign },
     Object.fromEntries(seeded.rows.map(row => [row.key, row.sign])), 1);
@@ -546,7 +547,7 @@ test("the main that comes after one hears what a removed computer said to that o
   const primary = spare.link().shared.membershipAndAccess.value.boxes.find(row => row.key === spare.key);
   const again = async until => {
     await lab.process.stop();
-    write(path.join(lab.box.home, "run/link.json"), JSON.stringify({ ...lab.link(), localUnlink: { setup: id, operation: "o".repeat(22), primary, completed: true, until } }));
+    seedEarlierSetup(path.join(lab.box.home, "run/link.json"), { ...lab.link(), localUnlink: { setup: id, operation: "o".repeat(22), primary, completed: true, until } });
     await lab.start();
   };
   await again();

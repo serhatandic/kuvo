@@ -1599,6 +1599,11 @@ impl StandIn {
         self.state().marketplace.import_fail_on = skill.map(str::to_owned);
     }
 
+    /// An integration's entry in Kuvo's list changes, while someone may be looking at it.
+    pub fn marketplace_app_changes(&self, id: &str, field: &str, value: Value) {
+        self.state().marketplace.app_changes(id, field, value);
+    }
+
     pub fn catalog_bots(&self, bots: Vec<Value>) {
         self.state().marketplace.catalog["agents"] = Value::Array(bots);
     }
@@ -6557,6 +6562,7 @@ impl StandIn {
                 }
                 answer(200, json!({ "data": data }))
             }
+            ("GET", ["kuvo", "agents", "api", "session", _]) => answer(404, json!({ "message": "There’s no such session." })),
             ("GET", ["kuvo", "agents", "api", "session", session, "message"]) |
             ("GET", ["api", "session", session, "message"]) if state.sessions.contains_key(*session)
                 && (!route.starts_with("kuvo/agents/") || state.unread_before_import.contains(*session) || state.agent_sessions.contains(*session)) => {

@@ -376,7 +376,7 @@ mod tests {
         SetupRuntime::prepare(&home, "Main".into(), false, None)
             .await
             .unwrap();
-        let link = Files::new(home).read("run/link.json").unwrap().unwrap();
+        let link = Files::new(home).link().unwrap().unwrap();
         let own = Identity::read(&link).unwrap();
         (root, link, own)
     }

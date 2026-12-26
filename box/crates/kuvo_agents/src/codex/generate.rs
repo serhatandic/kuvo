@@ -85,6 +85,7 @@ pub(super) async fn answer(
             native: Some(native.clone()),
             server: Some(server.id),
             busy: Arc::new(AtomicBool::new(true)),
+            background: tokio::sync::watch::Sender::new(None),
             events,
         },
     );

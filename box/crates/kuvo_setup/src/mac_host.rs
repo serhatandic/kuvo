@@ -87,11 +87,19 @@ pub(crate) fn migrate_saved_relay(files: &Files) -> Result<(), Error> {
     Ok(())
 }
 
+fn publish_selection(files: &Files) -> Result<(), Error> {
+    let _lock = files.lock_link()?;
+    kuvo_store::link::repair(files.root()).map_err(|source| Error::File {
+        action: "recover", path: files.path(kuvo_store::link::FILE), source,
+    })
+}
+
 /// The helper keeps both sets of keys until the link atomically selects
 /// the new public key. Older helpers require an `attempt` for
 /// immediate replacement, so they reject this form without writing.
 pub(crate) async fn stage(files: &Files, link: &mut Link, previous: &str) -> Result<(), Error> {
     let host = Session::connect(files).await?.ok_or(Error::Conflict)?;
+    publish_selection(files)?;
     let attempt = kuvo_wire::keys::encode(&random::<32>()?);
     let keys: Keys = host.ask("/link/rotate", json!({"stage":attempt,"previous":previous})).await?;
     link.key = Some(keys.key);
@@ -106,7 +114,7 @@ pub(crate) async fn read(
     relay: Option<String>,
 ) -> Result<Option<Overlay>, Error> {
     migrate_saved_relay(files)?;
-    identity(files, name, relay, "/link/identity").await
+    identity(files, name, relay, "/link/identity", None).await
 }
 
 /// Ask the local Helper for the identity, without changing what's on disk.
@@ -114,8 +122,9 @@ pub(crate) async fn inspect(
     files: &Files,
     name: &str,
     relay: Option<String>,
+    committed: Option<&str>,
 ) -> Result<Option<Overlay>, Error> {
-    identity(files, name, relay, "/link/inspect").await
+    identity(files, name, relay, "/link/inspect", committed).await
 }
 
 async fn identity(
@@ -123,10 +132,16 @@ async fn identity(
     name: &str,
     relay: Option<String>,
     route: &str,
+    committed: Option<&str>,
 ) -> Result<Option<Overlay>, Error> {
     let Some(host) = Session::connect(files).await? else {
         return Ok(None);
     };
+    // A cut after committing a key rotation can leave the Helper's
+    // selection file one change behind the owner.
+    if route == "/link/identity" {
+        publish_selection(files)?;
+    }
     let config = files.read::<Configuration>("run/mac-link.json")?;
     let device_on = config
         .as_ref()
@@ -138,7 +153,10 @@ async fn identity(
     let name = configured
         .and_then(|configuration| configuration.name.clone())
         .unwrap_or_else(|| name.into());
-    let keys: Keys = host.ask(route, json!({})).await?;
+    // Inspection cannot repair the selection file before admission. Use
+    // the public key read with the membership from the same commit.
+    let request = committed.map_or_else(|| json!({}), |key| json!({"keyNow":key}));
+    let keys: Keys = host.ask(route, request).await?;
     Ok(Some(Overlay {
         keys,
         relay,
@@ -294,4 +312,78 @@ async fn answered<T: serde::de::DeserializeOwned>(
         });
     }
     answer.json().await.map_err(unreachable(path))
+}
+
+#[tokio::test]
+async fn staging_a_rotation_first_publishes_the_previous_committed_key() {
+    use kuvo_store::link;
+    use std::io::{BufRead, BufReader, Read, Write};
+    let root = tempfile::tempdir().unwrap();
+    let files = Files::new(root.path().to_owned());
+    let path = root.path().join(link::PATH);
+    link::write(&path, &json!({"formatVersion":1,"keyNow":"old"})).unwrap();
+    link::prepare(root.path()).unwrap();
+    let stale = std::fs::read(&path).unwrap();
+    link::write(
+        &path,
+        &json!({"formatVersion":1,"keyNow":"current","departedKey":"current"}),
+    )
+    .unwrap();
+    std::fs::write(&path, stale).unwrap();
+
+    let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = host.local_addr().unwrap();
+    files
+        .write(
+            "run/host.json",
+            &json!({"url":format!("http://{address}"),"password":"fixture"}),
+        )
+        .unwrap();
+    let helper = std::thread::spawn(move || {
+        for route in ["/hello", "/link/rotate"] {
+            let (mut stream, _) = host.accept().unwrap();
+            let mut reader = BufReader::new(&stream);
+            let mut lines = reader.by_ref().lines().map(Result::unwrap);
+            assert!(lines.next().unwrap().starts_with(&format!("POST {route} ")));
+            let headers = lines
+                .take_while(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n")
+                .to_lowercase();
+            let size = headers
+                .lines()
+                .find_map(|h| h.strip_prefix("content-length: "))
+                .unwrap();
+            let mut bytes = vec![0; size.parse().unwrap()];
+            reader.read_exact(&mut bytes).unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let (status, answer) = if route == "/hello" {
+                let mut proof = Hmac::<Sha256>::new_from_slice(b"fixture").unwrap();
+                let nonce = request["nonce"].as_str().unwrap();
+                proof.update(format!("kuvo-host-hello\0{nonce}\0{address}").as_bytes());
+                (
+                    "200 OK",
+                    json!({"proof":hex::encode(proof.finalize().into_bytes())}),
+                )
+            } else {
+                let selected: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+                if selected["keyNow"] != request["previous"]
+                    || selected["departedKey"] != request["previous"]
+                {
+                    ("409 Conflict", json!({}))
+                } else {
+                    (
+                        "200 OK",
+                        json!({"key":"next","sign":"fixture","secret":"fixture"}),
+                    )
+                }
+            };
+            write!(stream, "HTTP/1.1 {status}\r\nConnection: close\r\nx-kuvo-host-version: 1\r\nContent-Length: {}\r\n\r\n{answer}",answer.to_string().len()).unwrap();
+        }
+    });
+    let mut link = Link::default();
+    stage(&files, &mut link, "current").await.unwrap();
+    helper.join().unwrap();
+    assert_eq!(link.key.as_deref(), Some("next"));
 }

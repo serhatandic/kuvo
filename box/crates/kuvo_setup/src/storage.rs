@@ -19,11 +19,13 @@ fn file_error(path: &Path, action: &'static str, source: io::Error) -> Error {
 #[derive(Clone)]
 pub(crate) struct Files {
     home: PathBuf,
+    // Keep the setup writer and its WAL open as long as its owner is here.
+    _setup: std::sync::Arc<kuvo_store::link::Database>,
 }
 
 impl Files {
     pub fn new(home: PathBuf) -> Self {
-        Self { home }
+        Self { _setup: kuvo_store::link::Database::of(&home), home }
     }
 
     /// Reads the Work Queue as it was last saved. None: there's none here.
@@ -71,6 +73,11 @@ impl Files {
     pub fn read_carried<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
         let path = kuvo_store::home::carried(&self.home, name);
         kuvo_store::files::read_json(&path).map_err(|error| file_error(&path, "read", error))
+    }
+
+    pub fn link<T: DeserializeOwned>(&self) -> Result<Option<T>, Error> {
+        let path = self.path(kuvo_store::link::PATH);
+        kuvo_store::link::read(&path).map_err(|error| file_error(&path, "read", error))
     }
 
     pub fn lock_link(&self) -> Result<kuvo_store::locks::OwnedLock, Error> {

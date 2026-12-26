@@ -13,7 +13,8 @@ use http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode};
 use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{body::{Frame, Incoming}, service::service_fn};
-use hyper_util::rt::TokioIo;
+use hyper_util::{client::proxy::matcher::Matcher, rt::TokioIo};
+use kuvo_agents::mcp_oauth::sign_in_json;
 use kuvo_setup::marketplace_data::VaultHeader;
 use kuvo_store::locks::OwnedLock;
 use serde::{Deserialize, Serialize};
@@ -369,6 +370,7 @@ pub struct Connections {
     refreshes: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     client: reqwest::Client,
     public_client: reqwest::Client,
+    proxies: Matcher,
     relay_client: reqwest::Client,
     /// Tokens the service accepted in the last few minutes, by digest only (#5571): a save just
     /// after its check isn't checked twice.
@@ -384,7 +386,8 @@ impl Connections {
         let client = |discovery: bool, public_only: bool| {
             let builder = reqwest::Client::builder().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(15));
             let builder = if discovery {
-                builder.no_proxy().connect_timeout(Duration::from_secs(3))
+                let builder = if public_only { builder.no_proxy() } else { builder };
+                builder.connect_timeout(Duration::from_secs(3))
                     .dns_resolver(Arc::new(ReachableFamily { public_only }))
             } else { builder };
             // The fixture CA is only for an isolated test home. The relay must
@@ -413,6 +416,7 @@ impl Connections {
             refreshes: Mutex::default(),
             client: discovery_client,
             public_client,
+            proxies: Matcher::from_system(),
             relay_client,
             checked: Mutex::default(),
         }
@@ -805,6 +809,11 @@ impl Connections {
         if cleaned.unwrap_or(false) { self.vault.note_changed(); }
     }
 
+    // The same system and NO_PROXY rules reqwest reads when it builds its clients.
+    fn proxied(&self, url: &Url) -> bool {
+        url.as_str().parse().ok().is_some_and(|uri| self.proxies.intercept(&uri).is_some())
+    }
+
     async fn https_fetch(&self, public_only: bool, req: reqwest::RequestBuilder) -> Result<reqwest::Response, ConnectionError> {
         let invalid = || ConnectionError::new(502, "The service must use HTTPS for sign-in.");
         let request = req.build().map_err(|_| invalid())?;
@@ -815,7 +824,17 @@ impl Connections {
         if public_only && !public_literal(u) {
             return Err(ConnectionError::new(502, "That link leads to an address Kuvo doesn’t open."));
         }
-        let client = if public_only { &self.public_client } else { &self.client };
+        // On direct connections the resolver checks the destination at connect time.
+        // With a configured proxy it would see the proxy instead, so check the
+        // destination here and leave the tunnel (including credentials) to reqwest.
+        let client = if public_only && self.proxied(u) {
+            sign_in_page(u.as_str(), true).await?;
+            &self.client
+        } else if public_only {
+            &self.public_client
+        } else {
+            &self.client
+        };
         // A connection error occurs before the HTTP request is sent. A transient
         // connection failure must not hide an OAuth challenge. Never retry an
         // ambiguous response/body error or an HTTP refusal, including registration.
@@ -891,7 +910,7 @@ impl Connections {
             }
             if let Ok(r) = response
                 && r.status().is_success()
-                && let Ok(v) = r.json::<Value>().await
+                && let Ok(v) = sign_in_json::<Value>(r).await
                 && let Some(server) = v["authorization_servers"].as_array().and_then(|a| a.first()?.as_str())
             {
                 if let Some(resource) = v["resource"].as_str() {
@@ -938,7 +957,7 @@ impl Connections {
             }
             if let Ok(r) = response
                 && r.status().is_success()
-                && let Ok(mut m) = r.json::<OAuthMetadata>().await
+                && let Ok(mut m) = sign_in_json::<OAuthMetadata>(r).await
                 && !m.authorization_endpoint.is_empty() && !m.token_endpoint.is_empty()
                 && m.issuer.as_deref().is_none_or(|said| said.trim_end_matches('/') == issuer.trim_end_matches('/'))
             {
@@ -951,6 +970,17 @@ impl Connections {
             }
         }
         Err(transport.take().unwrap_or_else(ConnectionError::needs_key))
+    }
+
+    async fn oauth_challenge(&self, response: &reqwest::Response) -> OAuthChallenge {
+        let (resource_metadata, scope) = parse_www_auth(response.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or(""));
+        // A local proxy tells us nothing about the service behind it.
+        let public_only = if self.proxied(response.url()) {
+            !private_service(response.url().as_str()).await
+        } else {
+            response.remote_addr().is_none_or(|address| public(address.ip()))
+        };
+        OAuthChallenge { public_only, resource_metadata, scope }
     }
 
     fn initialize(&self, app: &InstalledApp) -> Result<reqwest::RequestBuilder, ConnectionError> {
@@ -968,9 +998,9 @@ impl Connections {
         if has_authorization(app) { return Ok((None, None, None)); }
         let response = self.https_fetch(false, self.initialize(app)?).await?;
         match response.status() {
-            StatusCode::UNAUTHORIZED => Ok((Some(oauth_challenge(&response)), None, None)),
+            StatusCode::UNAUTHORIZED => Ok((Some(self.oauth_challenge(&response).await), None, None)),
             StatusCode::FORBIDDEN =>
-                Ok((Some(oauth_challenge(&response)), None, None)),
+                Ok((Some(self.oauth_challenge(&response).await), None, None)),
             status if status.is_success() => {
                 let metadata = mcp_answer(response, 1).await.and_then(|answer| answer["result"].get("serverInfo").cloned());
                 let info = metadata.unwrap_or_default();
@@ -1031,7 +1061,7 @@ impl Connections {
         if port == 0 { return Err(ConnectionError::new(400, "Choose a browser on a computer in your setup.")); }
         self.prepare_sign_in().await?;
         let response = self.https_fetch(false, self.initialize(app)?).await?;
-        let challenge = oauth_challenge(&response);
+        let challenge = self.oauth_challenge(&response).await;
         drop(response);
         let discovery = self.discover_oauth(app, challenge).await?;
         self.start_discovered_at(app, port, discovery).await
@@ -1076,7 +1106,7 @@ impl Connections {
         if !r.status().is_success() {
             return Err(ConnectionError::new(502, format!("The service did not accept Kuvo as a sign-in client ({}).", r.status().as_u16())));
         }
-        let ci = r.json::<OAuthClient>().await.ok().filter(|c| !c.client_id.is_empty())
+        let ci = sign_in_json::<OAuthClient>(r).await.ok().filter(|c| !c.client_id.is_empty())
             .ok_or_else(|| ConnectionError::new(502, "The service did not provide a sign-in client."))?;
         {
             let mut p = auth_url.query_pairs_mut();
@@ -1192,7 +1222,7 @@ impl Connections {
         if let Some(sec) = &ci.client_secret { form.push(("client_secret", sec.clone())); }
         if let Some(resource) = &meta.resource { form.push(("resource", resource.clone())); }
         let tok: Option<OAuthTokens> = match self.https_fetch(flow.public_only, self.client.post(&meta.token_endpoint).form(&form)).await {
-            Ok(r) if r.status().is_success() => r.json().await.ok(),
+            Ok(r) if r.status().is_success() => sign_in_json(r).await.ok(),
             _ => None,
         };
         let Some(tokens) = tok.filter(|t| !t.access_token.is_empty()) else {
@@ -1314,7 +1344,7 @@ impl Connections {
                 && let Some(t) = &st.tokens { self.set_refused(app, &t.access_token, true).await; }
             return Err(err());
         }
-        let mut tokens: OAuthTokens = r.json().await.map_err(|_| err())?;
+        let mut tokens: OAuthTokens = sign_in_json(r).await.map_err(|_| err())?;
         if tokens.access_token.is_empty() { return Err(err()); }
         // OAuth refresh replies may omit a replacement refresh token.
         if tokens.refresh_token.is_none() {
@@ -1695,14 +1725,6 @@ pub(crate) fn is_cred_name(name: &str) -> bool {
             && h.len() == 16 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
     })
 }
-fn oauth_challenge(response: &reqwest::Response) -> OAuthChallenge {
-    let (resource_metadata, scope) = parse_www_auth(response.headers().get("www-authenticate").and_then(|v| v.to_str().ok()).unwrap_or(""));
-    // Use the actual peer of the direct service connection. Keep that decision through
-    // discovery, registration and exchange, even if the service name changes meanwhile.
-    let public_only = response.remote_addr().is_none_or(|address| public(address.ip()));
-    OAuthChallenge { public_only, resource_metadata, scope }
-}
-
 fn parse_www_auth(h: &str) -> (Option<String>, Option<String>) {
     let get = |k: &str| {
         let p = format!("{k}=\"");
@@ -1805,6 +1827,57 @@ async fn marketplace_vault_header_blocks_a_split_echo_without_delaying_safe_even
     let first = body.frame().await.unwrap().unwrap().into_data().unwrap();
     assert_eq!(first,Bytes::from_static(b"data: safe\n\n"));
     assert!(body.frame().await.unwrap().is_err());
+}
+
+// A subprocess gives these clients their own proxy settings, including exclusions.
+#[tokio::test]
+async fn sign_in_and_renewal_use_the_computers_proxy() {
+    use tokio::io::AsyncBufReadExt;
+    let Ok(address) = std::env::var("KUVO_PROXY_FIXTURE") else {
+        let local = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = local.local_addr().unwrap().port();
+        drop(local);
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", concat!(module_path!(), "::sign_in_and_renewal_use_the_computers_proxy").split_once("::").unwrap().1])
+            .env("KUVO_PROXY_FIXTURE", format!("127.0.0.1:{port}"))
+            .env("HTTPS_PROXY", format!("http://localhost:{port}")).env_remove("https_proxy")
+            .env_remove("ALL_PROXY").env_remove("all_proxy")
+            .env("NO_PROXY", "excluded.test").env_remove("no_proxy")
+            .status().unwrap();
+        assert!(status.success());
+        return;
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let (home, account) = (tmp.path().join("box"), tmp.path().join("home"));
+    fs::create_dir_all(home.join("box")).unwrap();
+    fs::create_dir_all(&account).unwrap();
+    let config = ConfigPaths::for_home(&home, false);
+    let skills = Arc::new(super::SkillStore::for_home(&home, &account));
+    let vault = VaultResident::new_fixture(&home, account.clone(), &account, None);
+    let installs = Arc::new(InstallationsStore::new(&home, &account, None, skills, config.clone()));
+    let connections = Connections::new(installs, vault, config, "Fixture".into());
+    let proxy = TcpListener::bind(address).await.unwrap();
+    assert!(!connections.proxied(&Url::parse("https://excluded.test/").unwrap()));
+    for (public_only, host) in [(false, "127.0.0.1"), (true, "[2001:db8::1]")] {
+        let request = connections.client.post(format!("https://{host}:9443/"));
+        let listen = async {
+            let (socket, _) = proxy.accept().await.unwrap();
+            let mut line = String::new();
+            tokio::io::BufReader::new(socket).read_line(&mut line).await.unwrap();
+            assert!(line.starts_with(&format!("CONNECT {host}:9443 ")), "{line}");
+        };
+        tokio::select! {
+            () = listen => {}
+            _ = connections.https_fetch(public_only, request) => panic!("did not use the proxy"),
+            _ = tokio::time::sleep(Duration::from_secs(2)) => panic!("no proxy connection for {host}"),
+        }
+    }
+    for host in ["localhost", "127.0.0.1"] {
+        let request = connections.client.get(format!("https://{host}/"));
+        let error = connections.https_fetch(true, request).await.unwrap_err();
+        assert!(error.message.contains("doesn’t open"));
+    }
 }
 
 #[tokio::test]

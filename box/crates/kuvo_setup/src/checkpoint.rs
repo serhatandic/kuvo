@@ -397,7 +397,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().join("box");
         SetupRuntime::prepare(&home, "Studio".into(), false, None).await.unwrap();
-        let link: Link = Files::new(home).read("run/link.json").unwrap().unwrap();
+        let link: Link = Files::new(home).link().unwrap().unwrap();
         let own = Identity::read(&link).unwrap();
         let studio = json!(link.member_list().unwrap().boxes[0]);
         let setup = link.setup().unwrap().position.id.clone();
