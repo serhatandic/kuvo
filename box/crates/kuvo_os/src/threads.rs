@@ -16,7 +16,7 @@ use std::{
     thread,
 };
 
-use tokio::{runtime::Handle, sync::oneshot};
+use tokio::{runtime::{Handle, RuntimeFlavor}, sync::oneshot};
 
 /// The most threads the box's blocking pool keeps. Tokio's default is 512: bursts of short
 /// blocking work (file reads, git, SQLite) grew the pool to hundreds of idle threads that fought
@@ -87,6 +87,15 @@ pub async fn own_thread<T: Send + 'static>(
     answered
         .await
         .map_err(|_| io::Error::other(format!("{name} stopped")))
+}
+
+/// Run short blocking work where it's called from. On an async worker, that one's other tasks go on
+/// meanwhile, on another thread.
+pub fn in_place<T>(work: impl FnOnce() -> T) -> T {
+    match Handle::try_current() {
+        Ok(runtime) if runtime.runtime_flavor() == RuntimeFlavor::MultiThread => tokio::task::block_in_place(work),
+        _ => work(),
+    }
 }
 
 /// Run `work` off the runtime: in the blocking pool, or where nobody waits for it (`quiet`) on a
@@ -204,6 +213,25 @@ impl Lane {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_done_in_place_holds_up_no_other_task() {
+        let done = runtime().unwrap().block_on(async {
+            let (told, waits): (Vec<_>, Vec<_>) = (0..4).map(|_| mpsc::channel::<()>()).unzip();
+            // More than there are async workers, each waiting for a task that comes after them.
+            let waits: Vec<_> = waits.into_iter().map(|wait| tokio::spawn(async move {
+                in_place(|| wait.recv_timeout(std::time::Duration::from_secs(20)).is_ok())
+            })).collect();
+            tokio::spawn(async move { told.iter().for_each(|told| told.send(()).unwrap()) }).await.unwrap();
+            let mut done = Vec::new();
+            for wait in waits {
+                done.push(wait.await.unwrap());
+            }
+            done
+        });
+        assert_eq!(done, [true; 4]);
+        assert_eq!(in_place(|| 1), 1);
+    }
 
     #[tokio::test]
     async fn a_lane_runs_its_jobs_in_order_and_survives_a_panic() {

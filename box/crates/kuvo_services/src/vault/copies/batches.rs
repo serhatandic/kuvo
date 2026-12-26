@@ -274,22 +274,25 @@ impl Fleet {
         self.catalogue_available(resident, &setup).await?;
         blocking(resident, |vault| vault.check_fleet_health()).await?;
         let here = self.here()?;
-        let mut catalogue = (*setup.catalogue()?).clone();
-        let mut names = Names::of(&catalogue);
-        let known: BTreeSet<String> = catalogue.items.iter().map(|item| item.id.clone()).collect();
-        let (mut refused, mut touched) = (Vec::new(), BTreeSet::new());
-        for (n, proposal) in proposals.iter_mut().enumerate() {
-            // (Only new ones, each once: a change of an item goes by itself.)
-            if known.contains(&proposal.id) && proposal.accepted(&catalogue) {
-                continue;
+        let known = setup.catalogue()?;
+        let (catalogue, refused, touched) = in_place(|| {
+            let mut draft = Draft::of((*known).clone());
+            let (mut refused, mut touched) = (Vec::new(), BTreeSet::new());
+            for (n, proposal) in proposals.iter_mut().enumerate() {
+                // (Only new ones, each once: a change of an item goes by itself.)
+                let listed = draft.item(&proposal.id);
+                if !touched.contains(&proposal.id) && proposal.item.is_some() && listed.is_some_and(|item| item.revision.as_deref() == Some(&proposal.revision)) {
+                    continue;
+                }
+                let fresh = proposal.sender == from && proposal.item.is_some() && proposal.before.is_none() && listed.is_none();
+                let taken = if fresh { self.admit(&setup, &mut draft, from, &here, proposal) } else { Err(conflict()) };
+                match taken {
+                    Ok(()) => drop(touched.insert(proposal.id.clone())),
+                    Err(error) => refused.push((n, error.to_string())),
+                }
             }
-            let fresh = proposal.sender == from && proposal.item.is_some() && proposal.before.is_none() && !known.contains(&proposal.id) && !touched.contains(&proposal.id);
-            let taken = if fresh { self.admit(&setup, &mut catalogue, &mut names, from, &here, proposal) } else { Err(conflict()) };
-            match taken {
-                Ok(()) => drop(touched.insert(proposal.id.clone())),
-                Err(error) => refused.push((n, error.to_string())),
-            }
-        }
+            (draft.catalogue, refused, touched)
+        });
         if touched.is_empty() {
             return Ok(refused);
         }

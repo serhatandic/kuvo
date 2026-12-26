@@ -201,6 +201,8 @@ pub(super) struct List {
     behind: Option<Behind>,
     /// The setup document is from before the last list signed: its main lacked that one as it took over.
     older: bool,
+    /// The list that was in the document was tried.
+    tried: bool,
 }
 
 impl Behind {
@@ -221,7 +223,7 @@ impl List {
         if lost {
             eprintln!("Vault: some of the list was lost on this computer's disk.");
         }
-        Ok(Self { db, signed: None, read: None, ahead: Vec::new(), behind: None, older: false })
+        Ok(Self { db, signed: None, read: None, ahead: Vec::new(), behind: None, older: false, tried: false })
     }
 
     /// The last whole list. None: this computer never had one. Where rows are missing, what the
@@ -323,6 +325,11 @@ impl List {
         self.join()
     }
 
+    /// Whether this computer never had a list beside the document, and the document's wasn't tried yet.
+    pub fn wants_the_documents(&self) -> bool {
+        !self.tried && self.behind.is_some() && self.db.head().is_ok_and(|head| head.is_none())
+    }
+
     /// COMPAT(0.8.0 betas): the first list beside the document is the one that was in it, which this
     /// computer has. Answers whether it's that.
     pub fn from_document(&mut self, old: &Catalogue) -> Result<bool> {
@@ -330,6 +337,7 @@ impl List {
         if self.db.head().map_err(broken)?.is_some() {
             return Ok(false);
         }
+        self.tried = true;
         let change = moved(old, signed.head.at)?;
         self.takes(&change)
     }

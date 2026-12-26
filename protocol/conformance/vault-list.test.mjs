@@ -212,6 +212,14 @@ test("a beta's list moves out of the setup document as it is, also where the box
     seedEarlierSetup(linkFile(each), link);
     fs.rmSync(path.join(each.computer.home, "box/vault/lists"), { recursive: true });
   }
+  // All of it, or the word that it's still on its way (without the main, that can be until it's back).
+  const whole = async each => {
+    const answer = await each.ask("GET", VAULT, undefined, app, 60_000);
+    if (answer.status === 503 && /still getting/.test(answer.json.message)) return false;
+    assert.equal(answer.status, 200, answer.text);
+    assert.equal(answer.json.items.length, many.length, "never a part of it");
+    return true;
+  };
   // The main dies again and again at any point of it.
   for (let n = 0; n < 6; n++) {
     const each = await starts(all[0].computer);
@@ -219,12 +227,13 @@ test("a beta's list moves out of the setup document as it is, also where the box
     await new Promise(done => setTimeout(done, n * 700));
     each.process.child.kill("SIGKILL");
     await each.process.exited;
+    await whole(other);
     await other.process.stop();
     assert.equal(values(each).length, many.length);
+    assert.equal(values(other).length, many.length);
   }
   all = await Promise.all(all.map(each => starts(each.computer)));
-  // (The list is there all along: nothing is unusable while it moves.)
-  await until(async () => (await Promise.all(all.map(listed))).every(items => items.length === many.length) && all.every(each => shared(each).vaultList && !shared(each).vaultCatalog), () => `the list never moved: ${all.map(each => Object.keys(shared(each)))}`, 90_000);
+  await until(async () => (await Promise.all(all.map(whole))).every(Boolean) && all.every(each => shared(each).vaultList && !shared(each).vaultCatalog), () => `the list never moved: ${all.map(each => Object.keys(shared(each)))}`, 90_000);
   for (const each of all) {
     await has(each, many, "not all of them after the move");
     assert.deepEqual(await grants(each), before);

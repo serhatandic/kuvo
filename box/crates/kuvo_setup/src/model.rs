@@ -378,7 +378,7 @@ impl Membership {
             .filter_map(|peer| Host::from_text(&peer.key, &peer.address))
     }
 
-    fn removed_grant(&self, key: &str, pairing: &str) -> bool {
+    pub(crate) fn removed_grant(&self, key: &str, pairing: &str) -> bool {
         let devices = self.extra.get("devices");
         let removed = devices
             .and_then(|devices| devices.get("removed"))
@@ -663,6 +663,7 @@ impl Link {
                 if (!pairing.is_empty() && !safe_token(pairing, 1, 32))
                     || roster.boxes.iter().any(|peer| peer.key == key)
                     || roster.removed_grant(key, pairing)
+                    || crate::actor::removed_untold(self, &setup.position.id, key, pairing)
                     || [
                         Some(setup.position.id.as_str()),
                         (setup.role == Role::Member).then_some(setup.sign.as_str()),

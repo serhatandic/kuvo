@@ -21,6 +21,7 @@ impl Owner {
         ) {
             view.analytics_here.heard |= self.usage.heard;
             if self.subagents_dirty && let Some((_, revision)) = view.subagents_revision.as_mut() { *revision = 0; }
+            vault_catalog::keep_moved(&self.views.borrow().vault_catalog, &mut view.vault_catalog);
             // (Whole: a part left out here would change without its followers hearing of it.)
             self.views.send_if_modified(|old| {
                 if *old == view {
