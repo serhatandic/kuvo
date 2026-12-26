@@ -39,9 +39,25 @@ See [releases](docs/releases.md).
 The desktop app as a Mac bundle, for trying it on a Mac: `scripts/build-desktop-app.sh` builds
 `build/Kuvo.app` (the app, `kuvo-keys`, the icon, and the box's release with Kuvo Helper in its
 pack), signed ad hoc by default, and `scripts/check-desktop-app.sh` checks one (`--run`: a dry run
-of a copy with another bundle ID, in a home of its own). With Kuvo's own bundle ID (the
-default) it installs into the real `~/.kuvo-code` when opened, so open it only on a Mac or in an
-account kept for that. See [release verification](docs/releases.md) for signing and publication status.
+of a copy with another bundle ID, in a home of its own). It has a bundle ID of its own
+(`run.kuvo.code.dev`, its Kuvo Helper `run.kuvo.code.dev.box`), so macOS never takes it for the Kuvo
+you use, and it sets up only a folder it's given. Only a release is built as Kuvo itself. See
+[release verification](docs/releases.md) for signing and publication status.
+
+macOS starts Kuvo by itself only from `~/.kuvo-code`, so setting up another folder ends with "It's made,
+and starts by itself only in ~/.kuvo-code." Start its box by hand, then open the app again:
+
+```sh
+export KUVO_DEMO_MACHINE_ROOT=.kuvo-code-dev
+build/Kuvo.app/Contents/MacOS/kuvo                                              # sets it up
+KUVO_HOME="$HOME/.kuvo-code-dev" "$HOME/.kuvo-code-dev/bin/kuvo-box" serve       # in another Terminal: runs until Ctrl-C
+build/Kuvo.app/Contents/MacOS/kuvo
+```
+
+That's enough for setting up, the app and work on this Mac. Kuvo Helper runs only from `~/.kuvo-code`, so
+there's no menu bar item, no key from the Keychain, and macOS is asked for no permission (each row says
+"Kuvo Helper hasn't said yet."). Nor does such a box update itself or reach your other computers. Try those
+with a signed release, on a Mac or in an account kept for it.
 
 The keeper's plain files are in `box/resources/keeper`. Keep the compatibility
 engine marker `@ENGINE@` where the packager expects it.

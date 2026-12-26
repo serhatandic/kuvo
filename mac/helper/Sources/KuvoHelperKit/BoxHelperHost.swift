@@ -308,11 +308,12 @@ public final class BoxHelperHost {
         case "/permissions/ask":
             // (macOS lists only a program that asked: the box opens its list in System Settings next.)
             guard let kind = (given["permission"] as? String).flatMap(Permissions.Kind.init) else { return HTTPResponse(status: 400) }
+            var copy: HelperInApp.Asked?
             if let desktop = given["app"] as? String, desktop.hasPrefix("/") {
-                await HelperInApp.ask(in: URL(filePath: desktop), helper: prefix, opener: opener)
+                copy = await HelperInApp.ask(in: URL(filePath: desktop), helper: prefix, opener: opener)
             }
             await askPermission?(kind)
-            return .json([:])
+            return .json(copy.map { ["copy": $0.said] } ?? [:])
         case "/trash":
             guard let path = given["path"] as? String else { return HTTPResponse(status: 400) }
             toFinderTrash(path)
