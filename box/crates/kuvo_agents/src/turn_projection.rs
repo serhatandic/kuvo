@@ -1,6 +1,7 @@
 //! The portable transcript of a running adapter turn.
 
 mod bills;
+pub(crate) use bills::Bills;
 mod pieces;
 
 use crate::{
@@ -65,7 +66,7 @@ pub(crate) struct Projection {
     /// How often its process went and it was tried again, under an earlier resident.
     restarts: u32,
     /// What this turn used and cost, added to the session's as it ends.
-    bills: bills::Bills,
+    bills: Bills,
     /// A summary you asked for: its row (the turn's own ID) says how it went,
     /// and the conversation's last outcome stays as it was.
     summary: bool,
@@ -257,7 +258,7 @@ impl Projection {
         let prefix = row_prefix(&input.id);
         let index = |id: &str| id.strip_prefix(&prefix)?.parse::<u64>().ok();
         let mut prior = BTreeMap::new();
-        let mut bills = bills::Bills::default();
+        let mut bills = Bills::default();
         let retry = input.is_retry();
         let (mut replay_from, mut restarts) = (replay_from, 0);
         if retry || matches!(input.kind, TurnKind::Recover { .. }) {
@@ -1086,7 +1087,7 @@ impl Projection {
                     .collect()
             }
             // (A message's row is written apart: `apply`.)
-            TurnEvent::StepBoundary | TurnEvent::Message { .. } => Vec::new(),
+            TurnEvent::StepBoundary | TurnEvent::Message { .. } | TurnEvent::CumulativeCost { .. } => Vec::new(),
             TurnEvent::PlanLimit(reading) => {
                 self.limits.heard(&self.model.provider, reading);
                 Vec::new()
@@ -1359,6 +1360,10 @@ impl TurnWriter for Projection {
             self.live = event.delivery == crate::session::Delivery::Live;
             if let TurnEvent::Message { id, read } = &event.event {
                 return self.message(id, *read).await;
+            }
+            if let TurnEvent::CumulativeCost { counter, previous, total, bill } = &event.event {
+                let header = self.store.read(&self.session).await?.ok_or(io::ErrorKind::NotFound)?;
+                self.bills.reading(&self.model.provider, header.shared_fields(), counter, *previous, *total, *bill);
             }
             if self.breaks_again(&event.event) {
                 let rows = self.finish_step(None, None, None).into_iter().collect();
@@ -1761,6 +1766,9 @@ impl Projection {
         }
         if places.is_empty() { return Ok(rest); }
         let source = self.steps.last().expect("answer has a step").id.clone();
+        // Stage each piece in order. The next cut shortens the suffix of
+        // this one, so no suffix can be published until all cuts are known.
+        let first_piece = self.steps.len();
         let mut last = (0, 0);
         for (at, messages) in places {
             let part = at.0 - last.0;
@@ -1769,25 +1777,28 @@ impl Projection {
             let changed_since = self.steps.last().is_some_and(|step| step.parts.iter().skip(part).any(|part| matches!(part, Part::Tool { .. })));
             self.keep_files(&messages, self.live && !changed_since).await;
             let origin = pieces::Start { step: source.clone(), part: at.0, byte: at.1 };
-            let mut rows = vec![self.split_step(part, from, origin)];
-            rows.extend(messages.into_iter().map(|input| self.left_unread(input, result)));
-            let rest = self.steps.last().expect("just split");
-            let (row, ended) = (rest.render(&self.agent), rest.completed.is_some());
-            let mut told = vec![Told::StepStarted {
-                step: rest.id.clone(), agent: self.agent.clone(), model: model(&rest.model), started: rest.created,
-            }];
-            if ended {
-                told.push(Told::StepEnded { step: rest.id.clone(), row: row.clone() });
+            let row = self.split_step(part, from, origin);
+            self.keep_row(row);
+            for input in messages {
+                let row = self.left_unread(input, result);
+                self.keep_row(row);
             }
-            rows.push(row);
-            self.write_saved(rows).await?;
-            #[cfg(test)]
-            cuts::at("split");
-            self.leave_recorded().await;
-            #[cfg(test)]
-            cuts::at("line");
-            // (Told after the messages it stands below.)
-            self.told.extend(told);
+        }
+        let tail = self.steps.last().expect("just split").render(&self.agent);
+        self.write_saved(vec![tail]).await?;
+        #[cfg(test)]
+        cuts::at("split");
+        self.leave_recorded().await;
+        #[cfg(test)]
+        cuts::at("line");
+        // Tell the continuations only after the messages above them.
+        for piece in &self.steps[first_piece..] {
+            self.told.push(Told::StepStarted {
+                step: piece.id.clone(), agent: self.agent.clone(), model: model(&piece.model), started: piece.created,
+            });
+            if piece.completed.is_some() {
+                self.told.push(Told::StepEnded { step: piece.id.clone(), row: piece.render(&self.agent) });
+            }
         }
         Ok(rest)
     }
@@ -1990,8 +2001,7 @@ impl Projection {
                         time.insert(key.into(), json!(at));
                     }
                     let totals = totals.expect("a finished turn has a usage checkpoint");
-                    header.insert("tokens".into(), totals["tokens"].clone());
-                    header.insert("cost".into(), totals["cost"].clone());
+                    Bills::install(header, &totals);
                     let _ = tell.send(Told::Usage {
                         cost: header["cost"].clone(),
                         tokens: header["tokens"].clone(),

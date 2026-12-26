@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- After a restart, several messages sent during one answer stay beside the right words. Kuvo counts finished steps and Claude Code charges once, even if the turn was interrupted.
 - A restart between attempts, or just as an answer finishes, keeps the conversation’s token and cost totals.
 - Restarting twice while restoring a conversation keeps each part of an answer on its own side of your message and counts the step once.
 - If Kuvo stops while restoring an answer, the conversation’s totals still include the tokens and cost of every saved step.
