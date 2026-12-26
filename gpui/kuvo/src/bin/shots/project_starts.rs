@@ -176,9 +176,11 @@ pub(super) fn draw(card: &gpui::Entity<kuvo::ask_card::AskCard>, scene: &str, cx
 fn permissions(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let view = settings(w, "yours/permissions", window, cx);
     let mut choices = Choices::default();
-    for (folder, name, allowed) in [(FOLDER, "preview", true), ("~/Projects/newsletter", "issues", false)] {
+    for (folder, name, allowed, unasked) in
+        [(FOLDER, "preview", true, false), ("~/Projects/newsletter", "issues", false, false), ("~/Projects/recipes", "database", false, true)]
+    {
         let saved =
-            Saved { folder: folder.into(), project: folder.into(), name: Some(name.into()), allowed, digests: vec!["sample".into()] };
+            Saved { folder: folder.into(), project: folder.into(), name: Some(name.into()), allowed, unasked, digests: vec!["sample".into()] };
         choices.rows.insert(saved.folder.clone(), saved);
     }
     view.update(cx, |view, cx| view.show_project_choices(choices, cx));
@@ -201,7 +203,7 @@ fn mixed_review(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
         entry.state = "no".into();
     }
     let digests = project.entries.iter().map(|entry| entry.digest.clone()).collect();
-    let saved = Saved { folder: FOLDER.into(), project: FOLDER.into(), name: None, allowed: false, digests };
+    let saved = Saved { folder: FOLDER.into(), project: FOLDER.into(), name: None, allowed: false, unasked: false, digests };
     let mut choices = Choices::default();
     choices.rows.insert(saved.folder.clone(), saved);
     page.update(cx, |view, cx| {

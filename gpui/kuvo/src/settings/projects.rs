@@ -124,8 +124,10 @@ impl SettingsView {
                 }
                 let computer = if id.is_empty() { place.name.replacen("This ", "this ", 1) } else { place.name.clone() };
                 let key = key(id, &saved.folder);
-                let status = if self.projects.changed.contains(&key) {
+                let status = if saved.allowed && self.projects.changed.contains(&key) {
                     "Previously allowed"
+                } else if saved.unasked {
+                    "Starts without asking in Full Access"
                 } else if saved.allowed {
                     "Allowed"
                 } else {
@@ -133,7 +135,7 @@ impl SettingsView {
                 };
                 let detail = format!("{status} on {computer} · {}", saved.folder);
                 let failed = self.projects.problems.get(&key);
-                let action = if !saved.allowed || self.projects.changed.contains(&key) {
+                let action = if !saved.starts() || self.projects.changed.contains(&key) {
                     "Review"
                 } else if failed.is_some() {
                     "Try Again"
@@ -147,7 +149,7 @@ impl SettingsView {
                 }
                 let mut row = Row::new(key, label, detail, Control::Buttons(vec![push]));
                 row.problem = failed.cloned();
-                rows.push((saved.allowed, row));
+                rows.push((saved.starts(), row));
             }
         }
         if rows.is_empty() && lines.is_empty() && self.projects.review.is_none() {
@@ -158,7 +160,7 @@ impl SettingsView {
             words: "Your choices apply to all agents in each folder on that computer until the project’s settings change.".into(),
             mark: None,
         }];
-        rows.sort_by_key(|(allowed, _)| !allowed);
+        rows.sort_by_key(|(starts, _)| !starts);
         let count = rows.len();
         for (ix, (_, row)) in rows.into_iter().enumerate() {
             let reviewing = self
@@ -212,7 +214,7 @@ impl SettingsView {
         }
         self.projects.problems.remove(&key);
         self.projects.review = None;
-        if saved.allowed && !self.projects.changed.remove(&key) {
+        if saved.starts() && !self.projects.changed.remove(&key) {
             self.run_on(
                 client,
                 key.clone(),

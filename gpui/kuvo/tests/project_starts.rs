@@ -242,7 +242,7 @@ fn settings_turns_off_the_shown_choice_and_review_asks_before_changing_it(cx: &m
         w.show_setting("yours/permissions", window, cx);
         w.area_view(w.area()).unwrap().read(cx).settings().unwrap().clone()
     });
-    let tell = |allowed: bool, cx: &mut VisualTestContext| {
+    let tell = |allowed: bool, unasked: bool, cx: &mut VisualTestContext| {
         let mut choices = Choices::default();
         choices.rows.insert(
             FOLDER.into(),
@@ -251,20 +251,21 @@ fn settings_turns_off_the_shown_choice_and_review_asks_before_changing_it(cx: &m
                 folder: FOLDER.into(),
                 name: None,
                 allowed,
+                unasked,
                 digests: (0..9).map(|i| format!("saved-{i}")).collect(),
             },
         );
         page.update(cx, |view, cx| view.show_project_choices(choices, cx));
         cx.run_until_parked();
     };
-    tell(true, cx);
+    tell(true, false, cx);
     click(cx, "project-choice--/work/My project-turn-off");
     let sent = mac.seen_at("POST", ROUTE);
     assert_eq!(sent.len(), 1);
     let replies = sent[0].body.as_ref().unwrap()["answers"].as_array().unwrap();
     assert_eq!(replies.len(), 9);
     assert!(replies.iter().all(|e| e["answer"] == "no"));
-    tell(false, cx);
+    tell(false, false, cx);
     let mut unread = project("saved");
     unread["unread"] = "Couldn’t read your project choices.".into();
     unread["entries"] = json!([]);
@@ -289,6 +290,27 @@ fn settings_turns_off_the_shown_choice_and_review_asks_before_changing_it(cx: &m
     let sent = mac.seen_at("POST", ROUTE);
     assert_eq!(sent.len(), 3);
     assert_eq!(sent[2].body.as_ref().unwrap()["answers"][0]["digest"], "replacement-0");
+}
+
+#[gpui::test]
+fn settings_turns_off_what_full_access_started_unasked(cx: &mut TestAppContext) {
+    use kuvo_box::project_starts::{Choices, Saved};
+    let mac = StandIn::new(Replies::Never);
+    mac.project_starts(project("saved"), None);
+    let (workspace, cx) = workspace(mac.clone(), cx);
+    let page = workspace.update_in(cx, |w, window, cx| {
+        w.show_setting("yours/permissions", window, cx);
+        w.area_view(w.area()).unwrap().read(cx).settings().unwrap().clone()
+    });
+    let saved = Saved { project: FOLDER.into(), folder: FOLDER.into(), name: None, allowed: false, unasked: true, digests: vec!["saved-0".into()] };
+    let choices = Choices { rows: [(FOLDER.into(), saved)].into(), ..Choices::default() };
+    page.update(cx, |view, cx| view.show_project_choices(choices, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("project-choice--/work/My project-review").is_none());
+    click(cx, "project-choice--/work/My project-turn-off");
+    let sent = mac.seen_at("POST", ROUTE);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].body.as_ref().unwrap()["answers"], json!([{"digest": "saved-0", "answer": "no"}]));
 }
 
 #[gpui::test]

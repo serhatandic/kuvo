@@ -60,7 +60,17 @@ pub struct Saved {
     pub project: String,
     pub name: Option<String>,
     pub allowed: bool,
+    /// Nobody was asked: a conversation in Full Access started it.
+    #[serde(default)]
+    pub unasked: bool,
     pub digests: Vec<String>,
+}
+
+impl Saved {
+    /// Whether it starts now, somewhere, and can be turned off.
+    pub fn starts(&self) -> bool {
+        self.allowed || self.unasked
+    }
 }
 
 #[derive(Default, Clone, Debug, PartialEq, Eq)]
