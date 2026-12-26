@@ -8,6 +8,52 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+#[cfg(test)]
+#[tokio::test]
+async fn a_repeated_window_and_agent_state_leave_the_files_in_place() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(temp.path().to_owned());
+    let id = "ses_window";
+    let model = json!({"providerID":"test","id":"local"});
+    let header = json!({"id":id,"model":model,"time":{"created":1},"location":{"directory":temp.path()}});
+    store.create(header.as_object().unwrap().clone()).await.unwrap();
+    let stamp = |name: &str| files::file_stamp(&temp.path().join(id).join(name)).unwrap().unwrap();
+    let before = stamp("session.json");
+    let save = || async {
+        store.remember_listed_window(id, header.as_object().unwrap(), 8192);
+        store.save_state(id, "codex-cli", json!({"nativeID":"one"}).as_object().unwrap().clone()).await.unwrap();
+        (stamp("session.json"), stamp("agent.json"))
+    };
+    let first = save().await;
+    assert_eq!(before, first.0);
+    assert_eq!(save().await, first);
+}
+
+pub(crate) struct ListedWindow {
+    session: String,
+    created: Option<u64>,
+    provider: String,
+    model: String,
+    window: u64,
+}
+
+impl ListedWindow {
+    pub(crate) fn apply(self, header: &mut Map<String, Value>) {
+        let Some(model) = header.get("contextModel").or_else(|| header.get("model")) else { return };
+        if header.contains_key("contextWindow")
+            || header.get("time").and_then(|t| t["created"].as_u64()) != self.created
+            || model["providerID"] != self.provider || model["id"] != self.model
+        {
+            return;
+        }
+        header.insert("contextWindow".into(), self.window.into());
+        if let Some(context) = header.get_mut("context").and_then(Value::as_object_mut) {
+            context.entry("window").or_insert(self.window.into());
+        }
+    }
+}
+
 /// What a client may change on a saved conversation's header.
 #[derive(Debug, Default)]
 pub struct SessionPatch {
@@ -81,6 +127,12 @@ pub fn can_move_project(header: &Map<String, Value>) -> bool {
 }
 
 impl SessionStore {
+    pub(crate) fn selection_changed(&self, id: &str) {
+        if self.selections.receiver_count() != 0 {
+            let _ = self.selections.send(id.to_owned());
+        }
+    }
+
     /// Refile an idle conversation in place. As in a move between computers, the
     /// stored transcript stays; native threads and file snapshots of the former
     /// folder cannot be taken up at the new one. The next turn hands over history
@@ -405,7 +457,10 @@ impl SessionStore {
                 "time": {"created": crate::turn_projection::now()}, "text": said,
             }));
         }
-        self.write_messages(id, rows).await?;
+        let notice = self.write_messages(id, rows).await;
+        // The model is already saved even if the notice couldn't be.
+        self.selection_changed(id);
+        notice?;
         Ok(Some(Some(previous.unwrap_or(Value::Null))))
     }
 
@@ -422,7 +477,7 @@ impl SessionStore {
                 })?
                 .into_fields();
             edit(&mut header);
-            files::write_atomic(
+            files::write_atomic_confirmed(
                 &folder.join("session.json"),
                 &serde_json::to_vec(&FORMAT.encode(header))?,
             )
@@ -439,24 +494,24 @@ impl SessionStore {
         }).await
     }
 
-    /// Keep how much a conversation's model holds, as its agent's list says, until a turn says:
-    /// only while it has none and still runs on `model` (a turn or a model change since wins).
-    pub async fn keep_listed_window(&self, id: &str, model: Value, window: u64) -> io::Result<()> {
-        self.change_header(id, move |header| {
-            let current = header.get("contextModel").or_else(|| header.get("model"));
-            let same = current.is_some_and(|current| {
-                current["providerID"] == model["providerID"] && current["id"] == model["id"]
-            });
-            if header.contains_key("contextWindow") || !same || window == 0 {
-                return;
-            }
-            header.insert("contextWindow".into(), window.into());
-            if let Some(context) = header.get_mut("context").and_then(Value::as_object_mut) {
-                context.insert("window".into(), window.into());
-            }
-        })
-        .await
-        .map(|_| ())
+    /// Read again from the agent's catalog if this hint expires or the computer restarts.
+    pub fn remember_listed_window(&self, id: &str, header: &Map<String, Value>, window: u64) {
+        let Some(model) = header.get("contextModel").or_else(|| header.get("model")) else { return };
+        let (Some(provider), Some(model)) = (model["providerID"].as_str(), model["id"].as_str()) else { return };
+        let mut hints = self.listed_windows.lock().unwrap_or_else(|e| e.into_inner());
+        hints.retain(|hint| hint.session != id);
+        if window == 0 { return; }
+        hints.push_front(ListedWindow {
+            session: id.into(), provider: provider.into(), model: model.into(), window,
+            created: header.get("time").and_then(|t| t["created"].as_u64()),
+        });
+        hints.truncate(64);
+    }
+
+    pub(crate) fn take_listed_window(&self, id: &str) -> Option<ListedWindow> {
+        let mut hints = self.listed_windows.lock().unwrap_or_else(|e| e.into_inner());
+        let index = hints.iter().position(|hint| hint.session == id)?;
+        hints.remove(index)
     }
 
     /// Apply a client's change to a saved conversation, as the bridge does: its
@@ -494,6 +549,9 @@ impl SessionStore {
                 let _ = send.send(header.clone());
             })
             .await?;
+        if changed {
+            self.selection_changed(id);
+        }
         Ok(changed.then(|| updated.try_recv().ok()).flatten())
     }
 

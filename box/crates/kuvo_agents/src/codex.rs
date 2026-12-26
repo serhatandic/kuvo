@@ -676,6 +676,10 @@ impl Agent for Codex {
         })
     }
 
+    fn waiting_before_turn<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<crate::roster::TurnReadiness>> {
+        Box::pin(self.shared.waiting_before_turn(session))
+    }
+
     fn keeps_working(&self, session: &str) -> AdapterCall<'_, bool> {
         let busy = self
             .shared

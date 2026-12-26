@@ -16,6 +16,9 @@ use std::{
 };
 use thiserror::Error;
 
+mod progress;
+pub use progress::close_progress;
+
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("opening SQLite at {}: {source}", path.display())]
@@ -161,6 +164,7 @@ pub fn open_agent_index(path: &Path, busy: Duration) -> Result<AgentIndex, Error
 /// Its caller has fenced writes. Drain every reader, then hold exclusive access
 /// until the tree is gone; a fresh read cannot reopen SQLite during retirement.
 pub fn retire_agent_session(folder: &Path) -> io::Result<()> {
+    close_progress(folder);
     let _lease = crate::locks::file_lock(&transcript_lease(folder)?)?;
     crate::files::remove_tree_synced(folder)
 }
@@ -185,18 +189,42 @@ pub fn open_wal(
     open_wal_in_batch(path, busy, family, steps, None)
 }
 
-/// One active turn, with the session directory held stable by the caller during
-/// each write. Keep evidence of a successful publication, never a connection
-/// or a lease that could outlive a move. A new turn starts with no evidence.
+/// One active turn. Its caller fences the session directory during each write.
 #[derive(Default, Clone)]
-pub struct WalBatch {
-    sealed: Arc<Mutex<Option<(PathBuf, crate::files::FileStamp)>>>,
+pub struct WalBatch(Arc<Batch>, Commit);
+
+#[derive(Default, Clone, Copy)]
+enum Commit {
+    #[default]
+    Full,
+    StreamingText,
+}
+
+#[derive(Default)]
+struct Batch {
+    sealed: Mutex<Option<(PathBuf, crate::files::FileStamp)>>,
 }
 
 impl WalBatch {
+    /// A view for one unfinished text save. The turn itself keeps its FULL policy,
+    /// including when the same connection is taken up by the next write.
+    pub fn streaming_text(&self) -> Self {
+        Self(self.0.clone(), Commit::StreamingText)
+    }
+
+    /// After all schema and index work. SQLite commits complete WAL transactions,
+    /// syncs before checkpointing, and includes these frames in the next FULL sync.
+    pub fn begin<'a>(&self, db: &'a mut Connection) -> rusqlite::Result<rusqlite::Transaction<'a>> {
+        db.pragma_update(None, "synchronous", match self.1 {
+            Commit::StreamingText => "NORMAL",
+            Commit::Full => "FULL",
+        })?;
+        db.transaction()
+    }
+
     fn sync_parent(&self, path: &Path) -> io::Result<()> {
         let folder = crate::files::parent(path)?;
-        let mut sealed = self.sealed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut sealed = self.0.sealed.lock().unwrap_or_else(|e| e.into_inner());
         let now = std::time::SystemTime::now();
         let current = crate::files::file_stamp(folder)
             .ok()
@@ -230,7 +258,7 @@ fn restrict(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Like `open_wal`, sharing only the ancestor barriers between progress writes.
+/// Recheck the current schema, busy limit and publication even on a reused connection.
 pub fn open_wal_in_batch(
     path: &Path,
     busy: Duration,
@@ -251,15 +279,23 @@ fn open_for_schema(
 ) -> Result<Connection, Error> {
     // (Where a disk keeps no access of its own, or the file is another's, it's opened as it is.)
     let _ = restrict(path);
-    let mut connection = connect(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
-        busy,
-    )?;
-    // This only takes effect on an empty file, before the first transaction.
-    if let Some(bytes) = page_size {
-        connection.pragma_update(None, "page_size", bytes)?;
-    }
+    let writer = batch.and_then(|batch| batch.take_writer(path));
+    let reused = writer.is_some();
+    let mut connection = if let Some(db) = writer {
+        db.busy_timeout(busy)?;
+        db
+    } else {
+        let db = connect(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
+            busy,
+        )?;
+        // This only takes effect on an empty file, before the first transaction.
+        if let Some(bytes) = page_size {
+            db.pragma_update(None, "page_size", bytes)?;
+        }
+        db
+    };
     connection.pragma_update(None, "synchronous", "FULL")?;
     if cfg!(target_os = "macos") {
         connection.pragma_update(None, "fullfsync", true)?;
@@ -290,6 +326,9 @@ fn open_for_schema(
         return Err(io::Error::other("SQLite writer is not synchronous FULL").into());
     }
     match batch {
+        // The same open file under its reader lease, with unchanged database,
+        // WAL and shared memory stamps. A sibling's rename needs no new seal here.
+        Some(_) if reused => {}
         Some(batch) => batch.sync_parent(path)?,
         None => crate::files::sync_parent(path)?,
     }

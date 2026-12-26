@@ -67,6 +67,11 @@ reading comes from see [agent accounts](agent-accounts.md).
   every one there is, also when it had nothing to count: in memory until the next look at everything,
   or the next that writes anyway, then on disk, and it goes with its file. Never cap it by a number:
   a look at everything goes in order, so a cap makes each one read again what the last forgot.
+- **A conversation's title lives on its newest usage record.** A file notification can mean
+  only a header changed. Check the transcript files separately from the parent, bot ownership
+  and native threads that affect attribution. A title change alone updates the newest record
+  and its checkpoint. Pinning, archiving and reading need no transcript. A model or mode
+  notice can advance the transcript revision without changing any usage.
 - **Insights sums** use plain IEEE-754 addition in the earlier box's order, not SQLite's
   compensated `SUM`, so both boxes' answers match exactly. Summaries still loading are never
   cached or saved as complete.

@@ -1023,7 +1023,9 @@ fn owner_says(routes: &mut Registry) -> tokio::sync::mpsc::UnboundedSender<Value
     use kuvo_protocol::routes::get_kuvo_peer_session_computer_session_queue_events as owner_events;
     let (say, said) = tokio::sync::mpsc::unbounded_channel::<Value>();
     let said = Arc::new(tokio::sync::Mutex::new(Some(said)));
-    routes.register::<owner_events::Spec, _, _>(kuvo_server::Access::Any, move |_| {
+    routes.register::<owner_events::Spec, _, _>(kuvo_server::Access::Any, move |call| {
+        // Eight additional bytes once per follow, independent of queue or history length.
+        assert_eq!(call.request.path.split_once('?').map(|(_, query)| query), Some("stops=1"));
         let said = said.clone();
         async move {
             let Some(mut said) = said.lock().await.take() else {
@@ -1105,13 +1107,37 @@ async fn messages_waiting_on_the_conversations_computer_stay_listed_while_its_ag
         "on": "engine", "delivery": "queue", "held": false });
     owner.send(json!({ "paused": false, "held": [], "items": [waiting] })).unwrap();
     let key = kuvo_wire::keys::encode(&other.key);
-    let mut feed = Followed::open(&dispatcher, &format!("kuvo/sessions/{SESSION}/delivery/events?computer={key}")).await;
+    let mut feed = Followed::open(&dispatcher, &format!("kuvo/sessions/{SESSION}/delivery/events?computer={key}&stops=1")).await;
     let shown = feed.until("listing the waiting message", |line| line["items"].as_array().is_some_and(|items| !items.is_empty())).await;
     assert_eq!(shown["items"], json!([waiting]));
     // Its agents can't be read there just now; it says its queue is paused meanwhile.
     owner.send(json!({ "paused": true, "held": [], "items": null })).unwrap();
     let shown = feed.until("saying the queue is paused", |line| line["paused"] == true).await;
     assert_eq!(shown["items"], json!([waiting]), "the waiting message dropped out of the queue");
+}
+
+#[tokio::test]
+async fn the_delivery_follow_only_offers_stops_to_clients_that_can_return_them() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(LostAnswers::default());
+    agents.line.lock().unwrap().push(json!({
+        "id":"msg_waitsHere", "type":"user", "delivery":"queue", "payload":{"text":"Now"},
+        "turnWait":{"turn":"turn_a","commands":["shl_job"],"line":"Waiting for Codex"}
+    }));
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents);
+    let mut routes = Registry::new();
+    engine.register(&mut routes);
+    let dispatcher = routes.build(LineTiming::default());
+    for suffix in ["", "?stops=1"] {
+        let mut feed = Followed::open(&dispatcher, &format!("kuvo/sessions/{SESSION}/delivery/events{suffix}")).await;
+        let shown = feed.until("waiting for Codex", |line| line["items"][0]["id"] == "msg_waitsHere").await;
+        let offer = &shown["items"][0]["actions"]["idle"];
+        assert_eq!(offer["line"], "Waiting for Codex");
+        assert_eq!(offer["go"].is_object(), !suffix.is_empty(), "{offer}");
+        if !suffix.is_empty() {
+            assert_eq!(offer["go"]["stop"], "turn_a:shl_job");
+        }
+    }
 }
 
 /// A conversation on this computer whose agents can't be read for a moment: what waits in its

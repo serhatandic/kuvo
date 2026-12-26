@@ -44,6 +44,38 @@ use crate::entries::{self, BotRow, Entry, Fold};
 use crate::work_bars::WorkBars;
 
 const QUEUE_ROW_HEIGHT: gpui::Pixels = kuvo_ui::on_box::ROW;
+
+/// Flex gives this just the space left after the message, clip and actions. Never
+/// show a fragment of a file name, or too little of a long reason to recognise it.
+fn queue_details(file: Option<AnyElement>, reason: Option<AnyElement>) -> impl IntoElement {
+    use gpui::{AvailableSpace, canvas, point, size};
+    use kuvo_ui::theme::scaled;
+
+    canvas(move |bounds, window, cx| {
+        let mut left = bounds.left();
+        let mut drawn = Vec::new();
+        for (label, gap, is_reason) in [(file, space::S1, false), (reason, space::S2, true)] {
+            let Some(mut label) = label else { continue };
+            let room = bounds.right() - left - gap;
+            if room <= px(0.) { break; }
+            let mut extent = label.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MinContent), window, cx);
+            if extent.width.ceil() > room {
+                if !is_reason || room < scaled(px(120.)) { continue; }
+                extent = label.layout_as_root(size(AvailableSpace::Definite(room), AvailableSpace::MinContent), window, cx);
+            }
+            let x = if is_reason { bounds.right() - extent.width.ceil() } else { left + gap };
+            label.prepaint_at(point(x, bounds.top() + ((bounds.size.height - extent.height) / 2.).round()), window, cx);
+            left = x + extent.width.ceil();
+            drawn.push(label);
+        }
+        drawn
+    }, |_, labels, window, cx| {
+        for mut label in labels {
+            label.paint(window, cx);
+        }
+    }).flex_1().min_w_0().h(QUEUE_ROW_HEIGHT)
+}
+
 /// How often, at most, a conversation with a command printing is drawn again as it prints.
 pub const PRINTING_EVERY: Duration = Duration::from_millis(100);
 
@@ -1655,13 +1687,15 @@ impl ConversationView {
     }
 
     /// Send Now: a waiting message to the agent right away, the step under way stopped for it.
-    pub fn send_queued_now(&mut self, item: String, cx: &mut Context<Self>) {
+    pub fn send_queued_now(&mut self, item: String, stop: Option<String>, cx: &mut Context<Self>) {
         let (client, session) = (self.client.clone(), self.session.clone());
         let delivery = self.composer.read(cx).delivery_box().clone();
         self.queue_change(move || {
-            let outcome = delivery.change(&session, &item, true);
-            if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
-            client.send_queued_now(&session, &item)
+            if stop.is_none() {
+                let outcome = delivery.change(&session, &item, true);
+                if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
+            }
+            client.send_queued_with_stop(&session, &item, stop.as_deref())
         }, "It couldn’t be sent now", cx);
     }
 
@@ -2820,7 +2854,7 @@ impl ConversationView {
             .child(div().debug_selector(move || now_selector).child(Button::new(SharedString::from(format!("now-waiting-{id}")), "Send Now").ghost().size(ButtonSize::Small)
                 .tooltip("Send Now: stops the agent's current step and gives it this")
                 .on_click(move |_, _, cx| {
-                    now.update(cx, |this, cx| this.send_queued_now(now_id.clone(), cx));
+                    now.update(cx, |this, cx| this.send_queued_now(now_id.clone(), None, cx));
                 })))
             .child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-waiting-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
                 edit.update(cx, |this, cx| {
@@ -2961,20 +2995,29 @@ impl ConversationView {
             let go_label = SharedString::from(offered.go.as_ref().map(|go| go.title.clone()).unwrap_or_default());
             let go = offered.go.clone().map(|go_action| {
                 let go_selector = format!("go-{}", item.id);
-                div().debug_selector(move || go_selector).child(
+                div().flex_none().debug_selector(move || go_selector).child(
                     Button::new(SharedString::from(format!("go-{}", item.id)), go_label.clone())
                         .ghost()
                         .quiet()
                         .when(go_steers, |button| button.icon(IconName::Steer).icon_size(IconSize::Nav))
                         .size(ButtonSize::Small)
                         .when_some(go_action.tooltip, |button, tooltip| button.tooltip(tooltip))
-                        .on_click(cx.listener(move |this, _, _, cx| if go_steers { this.steer_queued(go_id.clone(), cx) } else { this.send_queued_now(go_id.clone(), cx) })),
+                        .on_click(cx.listener(move |this, _, _, cx| if go_steers { this.steer_queued(go_id.clone(), cx) } else { this.send_queued_now(go_id.clone(), go_action.stop.clone(), cx) })),
                 )
             });
-            let next_step = offered.line.clone().map(|line| {
+            let reason = offered.line.as_ref().filter(|_| !editing_here);
+            let previous = index.checked_sub(1).map(|i| &items[i]).filter(|above| editing.as_ref() != Some(&above.id));
+            let above = previous.and_then(|item| item.actions.as_ref()).and_then(|actions| actions.now(running).line.as_ref());
+            let next_step = reason.filter(|line| Some(*line) != above).map(|line| {
                 let selector = format!("next-step-{}", item.id);
-                div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line)
+                div().debug_selector(move || selector).truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line.clone()).into_any_element()
             });
+            let files = match item.files.as_slice() {
+                [] => None,
+                [one] => Some(one.clone()),
+                many => Some(format!("{} files", many.len())),
+            };
+            let name = files.clone().map(|text| div().text_ui(TypeSize::Caption).text_color(c.text_muted).child(text).into_any_element());
             // A right-click offers what its box offers (as 0.7's did: Steer while it runs, Send
             // Now, Edit on yours, and Remove, apart).
             let view = cx.entity();
@@ -2987,7 +3030,7 @@ impl ConversationView {
                         let (view, item) = (view.clone(), item.clone());
                         menu = match action.id.as_str() {
                             "steer" => menu.entry(MenuEntry::new(action.title).on_select(move |_, cx| view.update(cx, |this, cx| this.steer_queued(item.clone(), cx)))),
-                            "now" => menu.entry(MenuEntry::new(action.title).on_select(move |_, cx| view.update(cx, |this, cx| this.send_queued_now(item.clone(), cx)))),
+                            "now" => menu.entry(MenuEntry::new(action.title).on_select(move |_, cx| view.update(cx, |this, cx| this.send_queued_now(item.clone(), action.stop.clone(), cx)))),
                             "edit" => menu.entry(MenuEntry::new(action.title).on_select(move |window, cx| {
                                 view.update(cx, |this, cx| {
                                     this.edit_waiting(item.clone(), true, cx);
@@ -3018,6 +3061,7 @@ impl ConversationView {
                 .debug_selector(move || selector)
                 .h(QUEUE_ROW_HEIGHT)
                 .hover(|s| s.bg(c.hover))
+                .when_some(reason.cloned(), |row, line| row.tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(line.clone()).build(cx)))
                 .when(item.can_reorder(), |d| d.tab_index(0).focus_visible(|d| kuvo_ui::button::line_focus(d, c.accent, c.hover)))
                 .when(draggable, |d| d
                     .cursor_grab()
@@ -3039,18 +3083,18 @@ impl ConversationView {
                     }))
                 .when(dragging_here, |d| d.opacity(0.))
                 .child(lead)
-                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(item.words.lines().next().unwrap_or("").to_owned()))
-                .children((!item.files.is_empty()).then(|| {
-                    let files = if item.files.len() == 1 { item.files[0].clone() } else { format!("{} files", item.files.len()) };
-                    div().flex().flex_none().items_center().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(Icon::new(IconName::Paperclip).size(IconSize::Nav).color(c.text_faint)).child(div().max_w(px(90.)).truncate().child(files))
-                }))
+                .child(div().flex().flex_1().min_w_0().items_center()
+                    .child(div().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(item.words.lines().next().unwrap_or("").to_owned()))
+                    .children(files.map(|files| div().id(SharedString::from(format!("queued-files-{}", item.id))).flex_none().ml(space::S2)
+                        .tooltip(move |_, cx| kuvo_ui::menu::Tooltip::new(files.clone()).build(cx))
+                        .child(Icon::new(IconName::Paperclip).size(IconSize::Nav).color(c.text_faint))))
+                    .child(queue_details(name, next_step)))
                 // In the composer to change in place: it says so, and nothing else is done with it meanwhile.
                 .children(editing_here.then(|| {
                     let selector = format!("editing-{}", item.id);
                     div().debug_selector(move || selector).flex_none().pr(space::S2).text_ui(TypeSize::Caption).text_color(c.text_faint).child("Editing…")
                 }))
                 .when(!editing_here, |row| row
-                .children(next_step)
                 // (Yours on its way too: what's done with one acts by its id, and its box settles it.)
                 .children(go)
                 .child({

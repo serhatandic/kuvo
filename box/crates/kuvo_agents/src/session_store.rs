@@ -180,9 +180,13 @@ pub struct SessionStore {
     >,
     /// The headers as last listed: a listing reads again only those whose files moved.
     listed: listed::Listed,
+    /// Recoverable model hints for the next outcome. A read never publishes a header.
+    listed_windows: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<metadata::ListedWindow>>>,
     told_rows: told::ToldRows,
     /// Counts each saved change to any conversation's line, for those listing what waits there.
     lines: tokio::sync::watch::Sender<u64>,
+    /// A different choice of agent, or a change to where a waiting line belongs.
+    pub(crate) selections: tokio::sync::broadcast::Sender<String>,
     kept_lines: line::kept::KeptLines,
     /// Durable transcript writes, for a tool that reaches its MCP server
     /// before the native event stream has projected its running block.
@@ -216,8 +220,10 @@ impl SessionStore {
             reads: Default::default(),
             unrepaired: Default::default(),
             listed: Default::default(),
+            listed_windows: Default::default(),
             told_rows: Default::default(),
             lines: tokio::sync::watch::channel(0).0,
+            selections: tokio::sync::broadcast::channel(64).0,
             messages: tokio::sync::watch::channel(0).0,
             deleting: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         }
@@ -895,7 +901,7 @@ impl SessionStore {
                 slot.insert("seen".into(), last.into());
             }
             native_earlier::keep(&mut agent, before);
-            files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
+            files::write_atomic_confirmed(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
         })
         .await
     }
@@ -1051,8 +1057,8 @@ impl SessionStore {
         self.write_rows_with_checkpoint(id, rows, None, busy).await
     }
 
-    /// Intermediate rows have the same FULL-synchronous commit, but the next
-    /// write can share their WAL checkpoint rather than rewriting the main file.
+    /// Intermediate rows share their WAL checkpoint. Only the timer saving unfinished
+    /// text may defer a flush until the next FULL commit.
     /// It waits at most `busy` for a database another holds, as `write_messages_waiting`.
     pub(crate) async fn write_turn_progress(
         &self,
@@ -1062,7 +1068,11 @@ impl SessionStore {
         busy: Duration,
     ) -> io::Result<bool> {
         self.prepare(id).await;
-        self.write_rows_with_checkpoint(id, rows, Some(batch.clone()), busy).await
+        let written = self.write_rows_with_checkpoint(id, rows, Some(batch.clone()), busy).await;
+        if !matches!(written, Ok(true)) {
+            batch.finish();
+        }
+        written
     }
 
     /// `write_messages`, as a repair writes them: without repairing first.
@@ -1185,6 +1195,9 @@ impl SessionStore {
             lines.forget(&id_owned)?;
             sqlite::retire_agent_session(folder)
         }).await?;
+        if deleted {
+            self.selection_changed(id);
+        }
         if deleted && let Some(home) = self.home() {
             crate::cursor::folders::let_go(home, id.to_owned());
         }
@@ -1354,6 +1367,9 @@ impl SessionStore {
         let listed = self.listed.clone();
         tokio::task::spawn_blocking(move || {
             let _guard = lock_conversation(&lock, &folder)?;
+            if editing {
+                sqlite::close_progress(&folder);
+            }
             let Some(header) = read_header(&folder, &id)? else {
                 return Ok(None);
             };
@@ -2093,6 +2109,9 @@ fn open_transcript_for_write(
     progress: Option<&sqlite::WalBatch>,
     busy: Duration,
 ) -> io::Result<rusqlite::Connection> {
+    if progress.is_none() && let Some(folder) = file.parent() {
+        sqlite::close_progress(folder);
+    }
     let mut db = sqlite::open_wal_in_batch(file, busy, "Coding-agent transcript", &[transcript_schema], progress)
         .map_err(io::Error::other)?;
     transcript_indexes(&mut db)?;
@@ -2187,6 +2206,9 @@ fn write_messages_waiting(
     let staging = (!destination.try_exists()?)
         .then(|| tempfile::tempdir_in(folder))
         .transpose()?;
+    if staging.is_some() {
+        sqlite::close_progress(folder);
+    }
     // (Only taken in, it's as old as the conversation: an unfinished turn is judged by it.)
     let used = (staging.is_some() && rows.is_empty())
         .then(|| fs::metadata(folder.join("messages.json")).and_then(|about| about.modified()).ok())
@@ -2197,24 +2219,35 @@ fn write_messages_waiting(
         .as_ref()
         .map_or_else(|| destination.clone(), |dir| dir.path().join(TRANSCRIPT));
     let progress = progress.filter(|_| staging.is_none());
-    let mut db = open_transcript_for_write(&file, progress, busy)?;
-    db.pragma_update(None, "synchronous", "FULL")
-        .map_err(io::Error::other)?;
+    let mut db = if staging.is_some() {
+        // No reader opens this private copy. A cut leaves the original array in charge.
+        files::create_empty_unflushed(&file)?;
+        let mut db = sqlite::open_for_move(&file, busy)?;
+        db.execute_batch("PRAGMA synchronous=OFF; PRAGMA journal_mode=DELETE;")
+            .map_err(io::Error::other)?;
+        transcript_schema(&db).map_err(io::Error::other)?;
+        db.pragma_update(None, "user_version", 1).map_err(io::Error::other)?;
+        transcript_indexes(&mut db)?;
+        db
+    } else {
+        open_transcript_for_write(&file, progress, busy)?
+    };
     // Each reopen can rebuild the WAL index from the entire log. A passive
     // checkpoint alone leaves that log in place. Let SQLite checkpoint and
     // retire it on last close once it reaches 384 KiB (about 96 4 KiB pages).
-    // Every commit is still FULL, even with readers delaying that checkpoint.
     const PROGRESS_WAL_BYTES: u64 = 384 * 1024;
-    if progress.is_some()
-        && fs::metadata(folder.join(format!("{TRANSCRIPT}-wal")))
+    let keep = progress.filter(|_| {
+        settled.is_none() && fs::metadata(folder.join(format!("{TRANSCRIPT}-wal")))
             .is_ok_and(|wal| wal.len() < PROGRESS_WAL_BYTES)
-    {
-        db.set_db_config(
-            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
-            true,
-        ).map_err(io::Error::other)?;
-    }
-    let transaction = db.transaction().map_err(io::Error::other)?;
+    });
+    db.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        keep.is_some(),
+    ).map_err(io::Error::other)?;
+    let transaction = match progress {
+        Some(batch) => batch.begin(&mut db),
+        None => db.transaction(),
+    }.map_err(io::Error::other)?;
     if staging.is_some() {
         import_legacy(folder, &transaction, pictures)?;
     }
@@ -2298,13 +2331,19 @@ fn write_messages_waiting(
         let _ = handover::summary::checkpoint(&mut db, &end);
     }
     if staging.is_some() {
-        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
-            .map_err(io::Error::other)?;
-        drop(db);
+        // No rows were written in WAL mode. Finish the single file before sealing
+        // its bytes and both names. An error here publishes nothing.
+        let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).map_err(io::Error::other)?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(io::Error::other("The imported transcript could not use WAL."));
+        }
+        db.close().map_err(|(_, error)| io::Error::other(error))?;
         files::write_generated_new(&destination, |target| {
             io::copy(&mut fs::File::open(file)?, target)?;
             used.map_or(Ok(()), |used| target.set_modified(used))
         })?;
+    } else if let Some(batch) = keep {
+        batch.keep_progress(&file, db);
     }
     drop(rewriting);
     Ok(())
@@ -2595,6 +2634,106 @@ pub(crate) fn valid_id(id: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_cut_private_conversion_never_shadows_the_original_array() {
+        for damage in [None, Some(""), Some("SQLite format 3")] {
+            let home = tempfile::tempdir().unwrap();
+            let folder = home.path().join("ses_import");
+            fs::create_dir(&folder).unwrap();
+            let abandoned = tempfile::tempdir_in(&folder).unwrap();
+            if let Some(damage) = damage {
+                fs::write(abandoned.path().join(TRANSCRIPT), damage).unwrap();
+            }
+            let original = json!({"id":"msg_old","type":"user","text":"kept"});
+            fs::write(folder.join("messages.json"), json!([original]).to_string()).unwrap();
+            write_messages(&folder, Vec::new()).unwrap();
+            assert_eq!(read_row(&folder, "msg_old").unwrap(), Some(original));
+        }
+    }
+
+    #[test]
+    fn progress_writer_is_shared_only_until_a_failure_or_the_last_write() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("ses_writing");
+        fs::create_dir(&folder).unwrap();
+        let file = folder.join(TRANSCRIPT);
+        let lease = home.path().join(".transcript-readers/ses_writing");
+        let batch = sqlite::WalBatch::default();
+        let save = |id: &str| write_messages_waiting(&folder, vec![json!({"id":id,"type":"user","text":id})], None, Some(&batch), Duration::ZERO);
+        write_messages(&folder, vec![json!({"id":"start"})]).unwrap();
+        save("one").unwrap();
+        save("two").unwrap();
+        let db = open_transcript_for_write(&file, Some(&batch), WRITE_BUSY).unwrap();
+        assert!(db.total_changes() >= 2, "both commits used this connection");
+        drop(db);
+
+        let reader = sqlite::open_agent_index(&file, WRITE_BUSY).unwrap();
+        save("three").unwrap();
+        let count: i64 = reader.query_row("SELECT count(*) FROM message", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 4);
+        drop(reader);
+        let closed = || kuvo_store::locks::try_file_lock(&lease).is_ok();
+        assert!(!closed());
+        let other = rusqlite::Connection::open(&file).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(database_held(&save("busy").unwrap_err()));
+        assert!(closed());
+        drop(other);
+        save("four").unwrap();
+        assert!(!closed());
+        write_messages(&folder, vec![json!({"id":"end"})]).unwrap();
+        assert!(closed());
+        save("again").unwrap();
+        drop(batch);
+        assert!(closed());
+        assert!(read_row(&folder, "busy").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_progress_commit_survives_its_writer_stopping_without_close() {
+        const HOME: &str = "KUVO_TEST_STOP_PROGRESS_WRITER";
+        if let Some(folder) = std::env::var_os(HOME) {
+            let batch = sqlite::WalBatch::default();
+            for (id, save) in [("first", batch.clone()), ("last", batch.streaming_text())] {
+                write_messages_retaining(Path::new(&folder), vec![json!({"id":id,"type":"assistant","text":id})], None, Some(&save)).unwrap();
+            }
+            std::process::exit(0);
+        }
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("ses_exit");
+        fs::create_dir(&folder).unwrap();
+        write_messages(&folder, vec![json!({"id":"initial"})]).unwrap();
+        let reader = sqlite::open_agent_index(&folder.join(TRANSCRIPT), WRITE_BUSY).unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("a_progress_commit_survives_its_writer_stopping_without_close")
+            .env(HOME, &folder).status().unwrap();
+        assert!(status.success());
+        let count: i64 = reader.query_row("SELECT count(*) FROM message", [], |r| r.get(0)).unwrap();
+        assert_eq!(count, 3);
+        drop(reader);
+        assert_eq!(read_row(&folder, "last").unwrap().unwrap()["text"], "last");
+    }
+
+    #[tokio::test]
+    async fn progress_after_retirement_goes_to_the_new_conversation() {
+        let root = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(root.path().to_owned());
+        let id = "ses_returning";
+        let header = json!({"id":id,"time":{"created":1},"location":{"directory":root.path()}});
+        let batch = sqlite::WalBatch::default();
+        for name in ["original", "replacement"] {
+            store.create(header.as_object().unwrap().clone()).await.unwrap();
+            store.write_messages(id, vec![json!({"id":name})]).await.unwrap();
+            assert!(store.write_turn_progress(id, vec![json!({"id":"live","text":name})], &batch, WRITE_BUSY).await.unwrap());
+            if name == "original" {
+                assert!(store.retire_moved(id).await.unwrap());
+            }
+        }
+        let folder = root.path().join(id);
+        assert!(read_row(&folder, "original").unwrap().is_none());
+        assert_eq!(read_row(&folder, "live").unwrap().unwrap()["text"], "replacement");
+    }
 
     #[test]
     fn a_long_reply_batches_checkpoints_without_replaying_the_entire_turn() {

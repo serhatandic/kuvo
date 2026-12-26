@@ -155,6 +155,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, bytes, None, platform::replace).map_err(|error| at("replacing", path, error))
 }
 
+/// `write_atomic`, unless the file says this already.
+pub fn write_atomic_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_changed(path, bytes, |_| Ok(()))
+}
+
+/// For a repeat that may follow a failed directory sync. The previous atomic
+/// writer flushed the bytes before renaming, but the name may still need it.
+pub fn write_atomic_confirmed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_changed(path, bytes, sync_parent)
+}
+
+fn replace_changed(path: &Path, bytes: &[u8], same: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|kept| kept == bytes) {
+        same(path)
+    } else {
+        write_atomic(path, bytes)
+    }
+}
+
 /// Check for outside edits after the draft is flushed, just before replacing the file.
 /// This narrows the race with an external writer, which can still write between check and rename.
 pub fn write_atomic_checked(
@@ -186,6 +205,19 @@ pub fn write_atomic_unflushed_if_changed(path: &Path, bytes: &[u8]) -> io::Resul
 /// `write_atomic` without flushing to the disk, for what matters only while the computer stays
 /// up: a restart of the box keeps it, a power cut may not.
 pub fn write_atomic_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    publish_unflushed(path, bytes, platform::replace)
+}
+
+/// An empty log or a private draft. Never truncate an existing writer's output.
+pub fn create_empty_unflushed(path: &Path) -> io::Result<()> {
+    publish_unflushed(path, &[], platform::publish_new)
+}
+
+fn publish_unflushed(
+    path: &Path,
+    bytes: &[u8],
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let _change = crate::attachment_changes::publishing(path, bytes);
     let replaced = (|| {
         crate::fence::check()?;
@@ -196,7 +228,7 @@ pub fn write_atomic_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .tempfile_in(folder)?;
         platform::private_file(temp.as_file())?;
         temp.write_all(bytes)?;
-        platform::replace(&temp.into_temp_path(), path)
+        publish(&temp.into_temp_path(), path)
     })();
     replaced.map_err(|error| at("replacing", path, error))
 }
@@ -1285,6 +1317,28 @@ mod durability_scenarios {
 
     fn fail(step: &'static str, path: &Path) {
         fail_next(step, path, io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn one_open_transcript_keeps_its_seal_when_a_sibling_is_published() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("ses_live");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("messages.sqlite");
+        let batch = crate::sqlite::WalBatch::default();
+        let open = || crate::sqlite::open_wal_in_batch(
+            &path, std::time::Duration::ZERO, "transcript",
+            &[|db| db.execute_batch("CREATE TABLE messages(id INTEGER PRIMARY KEY)")],
+            Some(&batch),
+        ).unwrap();
+        let db = open();
+        db.execute("INSERT INTO messages VALUES (1)", []).unwrap();
+        batch.keep_progress(&path, db);
+        write_atomic(&folder.join("agent.json"), b"{}").unwrap();
+        DIRECTORY_SYNCS.set(0);
+        let db = open();
+        assert_eq!(db.total_changes(), 1, "the conversation still owns the open file");
+        assert_eq!(DIRECTORY_SYNCS.get(), 0);
     }
 
     #[test]

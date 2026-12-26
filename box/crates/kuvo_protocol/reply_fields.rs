@@ -117,7 +117,7 @@ fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>
 const WELCOME: &str = r#"{"object":{"title":"string","line?":"string","agents":{"list":{"object":{"id":"string","name":"string","icon?":"string","state":{"oneOf":[{"literal":"ready"},{"literal":"signedOut"},{"literal":"notInstalled"}]},"words":"string","action?":{"object":{"id":{"oneOf":[{"literal":"signIn"},{"literal":"install"}]},"label":"string","busy":"string","here?":{"literal":true}}}}}},"readyFold?":{"object":{"after":"number","words":"string"}},"installFold?":{"object":{"words":"string"}},"next":{"object":{"label":"string","quiet":"bool"}}}}"#;
 
 /// One of a waiting message's actions, or the queue's (#5616).
-const ACTION: &str = r#"{"object":{"id":"string","title":"string","tooltip?":"string"}}"#;
+const ACTION: &str = r#"{"object":{"id":"string","title":"string","tooltip?":"string","stop?":"string"}}"#;
 
 /// What's offered in one of a conversation's states: a line, the main action and the rest.
 fn state() -> String {

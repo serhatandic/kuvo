@@ -928,6 +928,7 @@ fn transcript(
     most: u64,
 ) -> io::Result<FileProof> {
     let mut out = Measure::new(target, most)?;
+    sqlite::close_progress(folder);
     let db = folder.join(TRANSCRIPT);
     if db.exists() {
         let db = sqlite::open_agent_index(&db, Duration::from_secs(1)).map_err(io::Error::other)?;
