@@ -194,6 +194,10 @@ async fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
 /// Read the timestamps from the committed description, or the older ledger.
 pub(super) fn times_of(folder: &Path, description: &Map<String, Value>) -> std::io::Result<Map<String, Value>> {
     let legacy = kuvo_store::files::read(&folder.join("edited.json"))?;
+    merged_times(description, legacy.as_deref())
+}
+
+fn merged_times(description: &Map<String, Value>, legacy: Option<&[u8]>) -> io::Result<Map<String, Value>> {
     let canonical = description.get("edited");
     let mut times = Map::new();
     let now = kuvo_store::now_ms();
@@ -216,7 +220,7 @@ pub(super) fn times_of(folder: &Path, description: &Map<String, Value>) -> std::
         // COMPAT(2027-03-11): Older computers update only this ledger. A valid, newer legacy
         // timestamp must still fence off an older held edit.
         // Goes when all supported peers, clients and rollback releases use the replacement.
-        match serde_json::from_slice::<Value>(&bytes) {
+        match serde_json::from_slice::<Value>(bytes) {
             Ok(value) if value.as_object().is_some_and(|fields| fields.values().all(Value::is_number)) => merge(&value)?,
             _ if canonical.is_some() => {},
             _ => return Err(io::ErrorKind::InvalidData.into()),
@@ -243,6 +247,20 @@ fn job_by(here: &BotHere) -> Option<String> {
     let times = times_of(&here.folder, &here.described).ok()?;
     // (A computer from before this keeps what was said here, and changes only the time.)
     (by["at"].as_i64() == Some(last_edited(&times, "jobDetails"))).then(|| Some(by["name"].as_str()?.to_owned()))?
+}
+
+/// Startup holds the bot's claim. Only repair divergent or expired times.
+/// An edit, including a retry, always goes through the durable writer below.
+pub(super) fn repair_edited(here: &BotHere) -> io::Result<()> {
+    let Some(saved) = here.described.get("edited") else { return Ok(()) };
+    let legacy = kuvo_store::files::read(&here.folder.join("edited.json"))?;
+    let merged = merged_times(&here.described, legacy.as_deref())?;
+    if saved.as_object() == Some(&merged)
+        && legacy.as_deref() == Some(serde_json::to_vec(&merged)?.as_slice())
+    {
+        return Ok(());
+    }
+    project_edited(here)
 }
 
 pub(super) fn project_edited(here: &BotHere) -> io::Result<()> {
