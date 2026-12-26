@@ -130,6 +130,13 @@ test("a machine vault keeps its secret through a restart and only clients can co
   }
   assert.deepEqual((await ask("POST", itemPath + "/same", { values: { password: secret } }, header)).json, { same: true });
   assert.deepEqual((await ask("POST", itemPath + "/same", { values: { password: value() } }, header)).json, { same: false });
+  // Repeated mismatches share a short allowance for the whole vault.
+  for (let i = 1; i < 10; i++) {
+    assert.deepEqual((await ask("POST", itemPath + "/same", { values: { password: value() } }, header)).json, { same: false });
+  }
+  const limited = await ask("POST", itemPath + "/same", { values: { password: secret } }, header);
+  assert.equal(limited.status, 429);
+  assert.equal(limited.json.same, undefined);
   const activity = await ask("GET", vault + "/activity", undefined, header);
   assert.deepEqual(activity.json.entries.map(entry => [entry.what, entry.mine]), [["added", true]]);
   for (const answer of [activity, await ask("GET", vault, undefined, header)]) {
