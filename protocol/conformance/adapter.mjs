@@ -471,7 +471,12 @@ export async function request(record, method, route, body, headers = {}, timeout
         ...(data ? { "content-type": "application/json", "content-length": data.length } : {}),
         ...headers },
     }, resolve);
-    req.on("error", reject);
+    req.on("error", error => {
+      if (typeof timeout === "number" && error.code === "ABORT_ERR") {
+        error.message = `${method} ${route.split("?", 1)[0]} gave no reply within ${timeout} ms`;
+      }
+      reject(error);
+    });
     req.end(data);
   });
   const chunks = [];
