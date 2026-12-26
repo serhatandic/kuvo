@@ -7,7 +7,9 @@
 //! with an `icon`, set apart in a menu by a line (`divider`) or words over it (`heading`), offer a `menu` of actions of its own
 //! (Add…'s kinds) and be styled `primary` or `quiet`. A form may have a `line` under its title and
 //! say who asked for what it adds (`from`); a choice field may offer picks of several under one of
-//! its choices (`many`), each choice drawn by a bot's `face`; a file field may say what its button
+//! its choices (`many`, its `line` saying which may be missing), each choice drawn by a bot's `face`. The page has every bot
+//! once (`bots`): `many.all` offers them all, and an item's form has only those that may use it, with
+//! what it offers each of the others (`rest`; `here`: only those not `elsewhere`); a file field may say what its button
 //! says once one is chosen (`replace`) and that one can be dropped on it (`drop`).
 use super::{Answers, Child, Compound, Shape, shape::{Field, Fields}};
 use serde_json::{Value, json};
@@ -75,6 +77,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         "speed?":"string"
     }}))?;
     let style = shape(json!({"oneOf": [{"literal": "default"}, {"literal": "destructive"}, {"literal": "primary"}, {"literal": "quiet"}]}))?;
+    let bots = shape(json!({"list": {"object": {"id": "string", "title": "string", "line?": "string", "place?": "string", "elsewhere?": "bool"}}}))?;
     let mut found = (0, 0, 0, 0);
     for route in answers.routes.iter_mut().filter(|route| route.route.contains("kuvo/settings")) {
         for answer in route.answers.values_mut() {
@@ -92,6 +95,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 // A page that needs the person, in words beside its name.
                 if has(fields, "pendingComputers") && has(fields, "groups") {
                     push(fields, optional("needs", Shape::Primitive(super::shape::Primitive::String)));
+                    let mut bots = bots.clone();
+                    objects(&mut bots, &mut |bot| push(bot, optional("face", face.clone())));
+                    push(fields, optional("bots", bots));
                 }
                 // What an action leads on to, where no row offers it yet; and a form's choice that
                 // opens a sheet instead of being sent.
@@ -132,8 +138,15 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                     choice.get_or_insert_with(|| Shape::Compound(Compound::Object(fields.clone())));
                 }
             });
+            let rest = choice.clone().map(|choice| -> Result<Shape, Box<dyn Error>> {
+                let mut rest = shape(json!({"object": {"value": "string", "can?": {"object": {"why": "string"}}, "here?": "bool"}}))?;
+                if let Shape::Compound(Compound::Object(fields)) = &mut rest {
+                    fields.0.to_mut().push(Field { name: "choices".into(), optional: false, shape: Child::Owned(Box::new(Shape::Compound(Compound::List(Child::Owned(Box::new(choice)))))) });
+                }
+                Ok(rest)
+            }).transpose()?;
             let many = choice.map(|choice| -> Result<Shape, Box<dyn Error>> {
-                let mut many = shape(json!({"object": {"id": "string", "on": "string", "value": {"list": "string"}}}))?;
+                let mut many = shape(json!({"object": {"id": "string", "on": "string", "value": {"list": "string"}, "line?": "string", "all?": "bool"}}))?;
                 if let Shape::Compound(Compound::Object(fields)) = &mut many {
                     fields.0.to_mut().push(Field { name: "choices".into(), optional: false, shape: Child::Owned(Box::new(Shape::Compound(Compound::List(Child::Owned(Box::new(choice)))))) });
                 }
@@ -155,6 +168,7 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
                 // A form.
                 if has(fields, "submit") && has(fields, "fields") {
                     push(fields, optional("line", Shape::Primitive(super::shape::Primitive::String)));
+                    if let Some(rest) = &rest { push(fields, optional("rest", rest.clone())); }
                     push(fields, optional("accessTitle", Shape::Primitive(super::shape::Primitive::String)));
                     // (Sent, it closes: its row says how it goes.)
                     push(fields, optional("behind", Shape::Primitive(super::shape::Primitive::Bool)));

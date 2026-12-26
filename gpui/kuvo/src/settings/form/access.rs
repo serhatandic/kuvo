@@ -3,7 +3,7 @@
 use super::*;
 use kuvo_ui::{
     AvatarFrame, AvatarSize, Dropdown, Empty, ListRow, Modal, ModalWidth, Notice, PickerItem, PickerList, RowSpacing,
-    SearchField, Tone, small::Checkbox,
+    SearchField, Tone, small::Checkbox, text_field::PastEdge,
 };
 
 pub(super) struct Picker {
@@ -11,7 +11,7 @@ pub(super) struct Picker {
     selected: Option<String>,
     mode: String,
     scroll: gpui::ScrollHandle,
-    _events: Subscription,
+    _events: [Subscription; 2],
 }
 
 fn mark(field: &Field, cx: &App) -> AnyElement {
@@ -47,10 +47,10 @@ impl FormSheet {
         cx.notify();
     }
 
-    pub(in crate::settings) fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.access_list() { return; }
-        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search by name…"));
-        let events = cx.subscribe(&search, |this, _, event, cx| match event {
+        let search = cx.new(|cx| TextField::new(cx).in_frame().placeholder("Search by name or computer…"));
+        let events = cx.subscribe(&search, |this, _, event: &TextFieldEvent, cx| match event {
             TextFieldEvent::Changed => {
                 if let Some(picker) = &mut this.access_picker {
                     picker.selected = None;
@@ -61,13 +61,29 @@ impl FormSheet {
             TextFieldEvent::Cancel => this.back_to_list(cx),
             TextFieldEvent::Submit(_) => this.accept_recipient(cx),
         });
+        // ↑ and ↓ walk the rows, around their ends.
+        let walks = cx.subscribe(&search, |this, _, edge: &PastEdge, cx| {
+            let Some(picker) = &this.access_picker else { return };
+            let ids = this.recipients(picker, cx).map(|field| field.id.clone()).collect::<Vec<_>>();
+            if ids.is_empty() { return; }
+            let at = ids.iter().position(|id| Some(id) == picker.selected.as_ref());
+            let next = match edge {
+                PastEdge::Down => at.map_or(0, |at| (at + 1) % ids.len()),
+                PastEdge::Up => (at.unwrap_or(0) + ids.len() - 1) % ids.len(),
+            };
+            let Some(picker) = &mut this.access_picker else { return };
+            picker.scroll.scroll_to_item(next);
+            picker.selected = Some(ids[next].clone());
+            picker.mode = "ask".into();
+            cx.notify();
+        });
         window.focus(&search.focus_handle(cx), cx);
         self.access_picker = Some(Picker {
             search,
             selected: None,
             mode: "ask".into(),
             scroll: gpui::ScrollHandle::new(),
-            _events: events,
+            _events: [events, walks],
         });
         cx.notify();
     }
@@ -152,25 +168,25 @@ impl FormSheet {
         .into_any_element()
     }
 
-    fn picker_page(&self, modal: Modal, picker: &Picker, cx: &mut Context<Self>) -> Modal {
+    /// Who can be added, by the name or the computer searched for.
+    fn recipients(&self, picker: &Picker, cx: &App) -> impl Iterator<Item = &Field> {
         let query = picker.search.read(cx).text().trim().to_lowercase();
+        self.form.fields.iter().filter(move |field| {
+            self.available(field) && std::iter::once(&field.title).chain(&field.line).any(|words| words.to_lowercase().contains(&query))
+        })
+    }
+
+    fn picker_page(&self, modal: Modal, picker: &Picker, cx: &mut Context<Self>) -> Modal {
         let mut items = Vec::new();
         let mut selected = None;
-        let mut ids = Vec::new();
         let mut last_header = "";
-        for field in self
-            .form
-            .fields
-            .iter()
-            .filter(|f| self.available(f) && f.title.to_lowercase().contains(&query))
-        {
+        for field in self.recipients(picker, cx) {
             let id = field.id.clone();
             let header = match id.as_str() {
                 "bots" | "everyone" => "Groups",
                 id if id.starts_with("bot-") => "Bots",
                 _ => "Projects",
             };
-            ids.push(id.clone());
             let checked = picker.selected.as_ref() == Some(&id);
             if checked {
                 selected = Some(field);
@@ -201,25 +217,6 @@ impl FormSheet {
             .w_full()
             .max_height(px(310.))
             .track_scroll(&picker.scroll)
-            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                let Some(picker) = &mut this.access_picker else {
-                    return;
-                };
-                if ids.is_empty() {
-                    return;
-                }
-                let at = ids.iter().position(|id| Some(id) == picker.selected.as_ref());
-                let next = match event.keystroke.key.as_str() {
-                    "down" => at.map_or(0, |i| (i + 1) % ids.len()),
-                    "up" => (at.unwrap_or(0) + ids.len() - 1) % ids.len(),
-                    _ => return,
-                };
-                picker.scroll.scroll_to_item(next);
-                picker.selected = Some(ids[next].clone());
-                picker.mode = "ask".into();
-                cx.stop_propagation();
-                cx.notify();
-            }))
             .items(items)
             .search(SearchField::new("access-search", &picker.search));
         if last_header.is_empty() {

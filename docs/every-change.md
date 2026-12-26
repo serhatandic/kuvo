@@ -20,6 +20,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - After an update, a resumed agent’s new answer can replace its unfinished draft, even when it starts with different words.
 - After a restart, several messages sent during one answer stay beside the right words. Kuvo counts finished steps and Claude Code charges once, even if the turn was interrupted.
 - Marketplace takes Kuvo’s list only when it’s signed by Kuvo. If the list can’t be checked, Marketplace says so and shows the last good one.
+- In the Vault, you can pick any of your bots for “Only Some” and “Who Can Use It”, whichever computer it lives on. More than eight are a list you can search by name or computer.
+- A deleted bot’s access to a Vault item can be removed.
+- When a Vault item is kept only on one computer, Kuvo says which bots live elsewhere and can’t use it.
 - An integration, a bot or a skill that changed after you were shown it isn’t added until you’ve looked at it again, also on another computer and when an agent asks.
 - A ready-made bot is added only with the skills shown with it: where you have another skill by the same name, Kuvo says so and adds nothing. A suggestion in New Bot that changed after you picked it says that before a bot is made.
 - When a bot works by itself, its chat stays quiet: its face and its row in the sidebar say that it’s at work. The working line shows once you write or answer, until you have your answer.
