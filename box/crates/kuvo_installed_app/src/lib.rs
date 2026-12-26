@@ -22,6 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod coming_back;
 pub mod links;
 pub mod openings;
 pub mod registry;
@@ -78,7 +79,7 @@ pub struct App {
     /// A Mac's: its versions are put where its bundle is (`mac`).
     mac: bool,
     #[cfg(target_os = "macos")]
-    simulated_admin: bool,
+    fixture: bool,
 }
 
 impl App {
@@ -88,7 +89,7 @@ impl App {
             folder: folder.into(),
             mac: false,
             #[cfg(target_os = "macos")]
-            simulated_admin: false,
+            fixture: false,
         }
     }
 
@@ -264,8 +265,26 @@ mod tests {
         app.select("0.8.1", Some("0.8.0")).unwrap();
         // (No process has these.)
         let (gone, also) = (u32::MAX / 2 - 1, u32::MAX / 2 - 5);
-        fs::write(app.openings_file(), format!("began 0.8.1 {gone} 5\nbegan 0.8.1 {} 5\nbegan 0.8.0 {also} 5\n", std::process::id())).unwrap();
+        #[cfg(unix)]
+        let runs = std::process::id();
+        // (Windows counts only what runs from the app's folder: a console there, until its input ends.)
+        #[cfg(windows)]
+        let mut console = {
+            use std::process::{Command, Stdio};
+            let program = app.program("0.8.1").unwrap();
+            fs::copy(Path::new(&std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe"), &program).unwrap();
+            Command::new(program).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap()
+        };
+        #[cfg(windows)]
+        let runs = console.id();
+        fs::write(app.openings_file(), format!("began 0.8.1 {gone} 5\nbegan 0.8.1 {runs} 5\nbegan 0.8.0 {also} 5\n")).unwrap();
         assert_eq!(app.opens(), app.program("0.8.1"), "once isn't enough");
+        #[cfg(windows)]
+        {
+            drop(console.stdin.take());
+            console.wait().unwrap();
+            assert_eq!(app.opens(), app.program("0.8.0"), "it ended too, without a word");
+        }
         fs::write(app.openings_file(), format!("began 0.8.1 {gone} 5\nbegan 0.8.1 {also} 5\nended {also}\n")).unwrap();
         assert_eq!(app.opens(), app.program("0.8.1"), "it was closed");
         fs::write(app.openings_file(), format!("began 0.8.1 {gone} 5\nbegan 0.8.1 {also} 5\n")).unwrap();

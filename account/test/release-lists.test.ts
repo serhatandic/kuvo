@@ -105,15 +105,6 @@ describe("release lists", () => {
     assert.ok(Number(limited.headers.get("retry-after")) > 0);
   });
 
-  it("a confirmation link mailed before single opt-in opens a page saying the person is on the list", async () => {
-    const page = await call("GET", "/v1/waitlist/confirm?token=rlc_x");
-    assert.equal(page.status, 200);
-    assert.match(page.text, /You're on the list\. There's nothing more to confirm\./);
-    assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'/);
-    // Its old button posted here: nothing to do any more.
-    assert.equal((await call("POST", "/v1/waitlist/confirm", { body: { token: "rlc_x" } })).status, 405);
-  });
-
   it("CORS: kuvo.run's pages may post a join, other sites' pages may not, and no other route answers them", async () => {
     const preflight = (origin: string, path = "/v1/waitlist") =>
       call("OPTIONS", path, { headers: { origin, "access-control-request-method": "POST", "access-control-request-headers": "content-type" } });

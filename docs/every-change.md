@@ -13,6 +13,14 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - In a session that asks before commands, setting a watch with `kuvo-wake` asks you about the check it will run, also where you always allow `kuvo-wake`.
 - Turning Full Access off on a computer also holds for sessions from before Kuvo had modes: they ask first, and their watches wait. A branch of such a session starts like a new one.
 - When you remove a computer, the Kuvo app on it loses its access to your other computers at the same moment. After this update each app is let in again by its own computer, by itself, whichever computer updates first.
+- A new sandbox installs Kuvo and joins your computers again. With beta 104 it never got past its first start.
+- Restart to Update brings Kuvo back within seconds, also while another account on your Mac has Kuvo open. The update goes in, and the other account’s Kuvo keeps running until it restarts.
+- If another account on your Mac has Kuvo open, quit it there before you update from beta 104. Later updates don’t need that.
+- If the update can’t go in, Kuvo opens as it was and says what’s in the way. That includes a Mac administrator’s password nobody enters within two minutes.
+- If a new version of Kuvo crashes as it opens, the version before opens by itself, also while nothing else of Kuvo runs.
+- An app that’s older than your computers no longer calls them Unconfirmed. They show as up to date, and only the app is left to update.
+- Send Feedback has no checkbox any more. One line says that your Kuvo version and system are sent too, and which they are. If Kuvo updated since you wrote your message, it goes with the version you have now.
+- A checkbox’s words no longer turn blue under the pointer, as if they were a link. The box itself answers instead, also when it’s ticked.
 - A new sandbox is ready in a few minutes. After five, Kuvo says it’s taking longer than expected; before, it waited half an hour to say so.
 - After an update, a resumed agent’s new answer can replace its unfinished draft, even when it starts with different words.
 - After a restart, several messages sent during one answer stay beside the right words. Kuvo counts finished steps and Claude Code charges once, even if the turn was interrupted.
@@ -24,6 +32,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A bot moved to another computer can change its own memory there straight away, without being asked for permission first or Kuvo restarting.
 - A bot that moves to another computer no longer jumps back to its old one for a moment in your other computers’ lists.
 - A chat that moves to another computer stays in the list the whole time.
+- What Kuvo suggests you write next sounds more like you and fits better: it's made from your last 15 messages in the conversation too, from what the bot or session is for, and from whole answers instead of shortened ones, so a question in the middle of a long answer is seen.
+- What Kuvo suggests you write next knows an answer you got also when the agent wrote to you again after it, like when a session reported back. It could suggest asking the same question again.
 - Opening, closing or resizing a side panel keeps your place in the chat, even halfway through a long paragraph.
 - A long bot job scrolls beside the chat without its paragraphs overlapping.
 - In Settings › Sessions, “Archive sessions nobody used” shows just the title and your choice.
@@ -82,6 +92,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - After an update, new Codex conversations use the new permission checks even while another is waiting for your answer. If a conversation needs to switch Codex processes while it still has background work, Kuvo asks you to retry after that work ends.
 - A computer you remove, or erase from afar, hears it whenever it's back within a year, also when another computer became the main one since, or when it was the main computer itself, like a lost laptop. Before, it lost its access but could keep its data. The computer that removed it says so once and then needs no connection for it any more.
 - If you put your main computer back from a backup, what you changed since then stays: passwords, logins you removed, who may use one, pauses and your setup’s settings. Your other computers give it all back. Before, the older ones could come back on every computer.
+- A phone or computer you remove stays removed when another computer becomes the main one without having heard of it, as with two laptops you use in turn. Before, it had its access again. An erase you asked for still happens too.
+- Settings you changed on your main computer while the others were off are kept when another one takes over, like names, instructions, labels and starred models. Where you changed the same one on both, the main computer’s stays. With three or more computers that can also hold for a whole group of settings changed on both, like all names; labels you added are kept.
+- If two of your computers were each the main one for a while without hearing from each other, the next main computer keeps what was added to the Work Queue on both. Before, it could keep just one’s.
+- A computer goes on answering while a long Vault is read or saved.
 - A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.
 - On Linux, Kuvo’s browser can use the protection that comes with Google Chrome or Chromium. If it runs without that protection, the computer’s page in Settings explains what helps.
 
