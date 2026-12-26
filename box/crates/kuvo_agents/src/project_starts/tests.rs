@@ -824,6 +824,19 @@ mod each_agents_own_way {
     }
 
     #[test]
+    fn a_field_in_another_form_is_shown_as_it_is() {
+        let room = Room::new();
+        room.put(".cursor/mcp.json", json!({"mcpServers": {"odd": {"command": "sh", "args": "-c date", "env": ["A=b", 1]}, "word": "date"}}));
+        room.put(".cursor/hooks.json", json!({"hooks": {"stop": "date", "start": [{"command": "sh", "args": {"0": "-c"}}]}}));
+        assert_eq!(room.said(), [
+            "cursor hook stop: \"date\" in .cursor/hooks.json",
+            "cursor hook start: sh\nargs: {\"0\":\"-c\"} in .cursor/hooks.json",
+            "cursor server odd: sh\nargs: -c date\nenv: [\"A=b\",1] in .cursor/mcp.json",
+            "cursor server word: \"date\" in .cursor/mcp.json",
+        ]);
+    }
+
+    #[test]
     fn a_long_command_is_shown_whole_and_a_longer_one_says_what_is_missing() {
         let room = Room::new();
         let hook = |length: usize| json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": format!("{} ; date", "x".repeat(length))}]}]}}).to_string();

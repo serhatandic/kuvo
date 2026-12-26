@@ -646,6 +646,14 @@ fn lines(value: &Value, known: &[&str]) -> Vec<String> {
     fields(value).filter(|(name, value)| !known.contains(&name.as_str()) && !value.is_null()).map(|(name, value)| format!("{name}: {}", said(value))).collect()
 }
 
+/// The fields `command_line` says. (One in another form than it takes isn't in the line, so it's shown.)
+fn said_by_line<'a>(value: &Value, env: &'a str) -> Vec<&'a str> {
+    let mut said = vec!["command"];
+    said.extend(Some("args").filter(|_| value["args"].is_array()));
+    said.extend(Some(env).filter(|env| value[*env].is_object()));
+    said
+}
+
 /// What an MCP server is, in whichever agent's way of saying it. Where it has both a command and an
 /// address the command comes first, as most then start it. `by_type`: the type alone decides.
 fn server_line(server: &Value, by_type: bool) -> String {
@@ -660,7 +668,7 @@ fn server_line(server: &Value, by_type: bool) -> String {
         _ if starts => {
             // (Each agent has its own word for the variables: the other says nothing to it, and is shown.)
             let env = if server["environment"].is_object() { "environment" } else { "env" };
-            known.extend(["command", "args", env]);
+            known.extend(said_by_line(server, env));
             known.extend(Some("type").filter(|_| matches!(kind, "local" | "stdio")));
             command_line(&server["command"], &server["args"], &server[env])
         }
@@ -754,7 +762,7 @@ fn hooks(reader: &mut Reader, agents: &[AgentKind], hooks: &Value, file: &Path) 
                 let name = matcher.map_or_else(|| event.clone(), |matcher| format!("{event} {matcher}"));
                 let (first, mut known) = match ["url", "prompt", "server"].into_iter().find(|key| hook[*key].is_string()) {
                     Some(key) if hook["command"].is_null() => (said(&hook[key]), vec![key]),
-                    _ => (command_line(&hook["command"], &hook["args"], &hook["env"]), vec!["command", "args", "env"]),
+                    _ => (command_line(&hook["command"], &hook["args"], &hook["env"]), said_by_line(hook, "env")),
                 };
                 known.extend(["timeout", "statusMessage"]);
                 known.extend(["matcher", "hooks"].into_iter().filter(|_| !within));

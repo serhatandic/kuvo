@@ -73,7 +73,7 @@ pub(super) fn read(reader: &mut Reader) {
                     continue;
                 }
                 let what = super::command_line(&formatter["command"], &Value::Null, &formatter["environment"]);
-                let what = whole(what, formatter, &["command", "environment", "extensions", "disabled"]);
+                let what = whole(what, formatter, &[&super::said_by_line(formatter, "environment")[..], &["extensions", "disabled"]].concat());
                 reader.add(Item { agents: AGENTS, kind: Kind::Formatter, name, what, definition: formatter.clone(), file: &file });
             },
         }
