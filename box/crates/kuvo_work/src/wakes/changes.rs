@@ -207,6 +207,10 @@ impl Wakes {
             Some(place) => place,
             None => self.own_place(session).await.ok_or_else(Not::here)?,
         };
+        // (Nobody is asked about one that's being deleted.)
+        if !places.stays(&place, session) {
+            return Err(Not::here());
+        }
         let data = self.session_kept(session).await?;
         let weighed = self.approved(session, &data, places.watch_directory(&place), check, by).await?;
         let letters = self.change(session, true, || Ok(()), |tables, place| {
