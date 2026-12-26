@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { after, before, beforeEach, describe, test } from "node:test";
-import { stopFixtureHolders } from "./claude.mjs";
+import { stopFixtureHolders, stopPids } from "./claude.mjs";
 import { boxBinary, isolatedEnv, localRelay, privateHome, releasedStart, request, scratch, startBox, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { openApp } from "./app-settings.mjs";
 import { saveSettings, settingsOf } from "./settings-store.mjs";
@@ -639,6 +639,21 @@ describe("OpenCode conversations", { skip }, () => {
     assert.ok(allow.status < 300, allow.text);
     await until(async () => tools(await messages(id)).some(part => part.state?.status === "completed"), "The tool didn't finish.");
     await answered(id, "Heard next step.");
+  });
+
+  // (The other agents: agents-cut-calls.test.mjs.)
+  test("OpenCode gone while a command of it runs: the turn goes on by itself and isn't finished before", {
+    timeout: 120000, skip: (process.platform === "win32") && "OpenCode is ended by a signal.",
+  }, async () => {
+    script.push({ tools: [{ name: "shell", args: { command: "sleep 300", description: "Run the tests" } }] }, { text: "The tests pass." });
+    const id = await begin();
+    await send(id, "Run the tests.");
+    await until(async () => tools(await messages(id)).some(part => part.state?.status === "running"), "Its command never ran.", 60000);
+    await stopPids([opencodePid(home)]);
+    const rows = await answered(id, "The tests pass.");
+    const ends = await until(async () => { const found = (await messages(id)).filter(row => row.type === "idle"); return found.length && found; }, "The turn didn't end.");
+    assert.deepEqual(ends.map(row => row.outcome), ["succeeded"]);
+    assert.equal(rows.filter(row => role(row) === "user").length, 1);
   });
 
   test("another model picked goes with its next turn, with its effort", { timeout: 90000 }, async () => {

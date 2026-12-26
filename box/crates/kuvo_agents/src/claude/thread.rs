@@ -3482,6 +3482,7 @@ impl Actor {
             turn.sink.save_state(self.state.clone()).await?;
         }
         let mut events = events;
+        let mut took = false;
         if main {
             // Said as Claude Code takes up each message it was sent. (A result names them only once
             // it's over: enough where it didn't say.)
@@ -3493,6 +3494,7 @@ impl Actor {
             } else {
                 message["user_message_uuids"].as_array().into_iter().flatten().filter_map(Value::as_str).collect()
             };
+            took = !taken.is_empty();
             let mut read = Vec::new();
             turn.steered.retain(|sent| {
                 let still = !taken.contains(&sent.native.as_str());
@@ -3622,7 +3624,10 @@ impl Actor {
         }
         if message["type"] != "result" {
             if self.deadline.is_some() && !turn.stop.stopping() {
-                self.deadline = Some(Instant::now() + MISSED_TIMEOUT);
+                // At work again, on what it was sent as it answered: this ends with a result of its
+                // own, however long a call of it says nothing.
+                let works = took || matches!(message["type"].as_str(), Some("assistant" | "stream_event" | "user"));
+                self.deadline = (!works).then(|| Instant::now() + MISSED_TIMEOUT);
             }
             return Ok(());
         }

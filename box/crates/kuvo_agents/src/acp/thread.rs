@@ -1327,9 +1327,6 @@ impl Actor {
             }
             return Ok(());
         };
-        if active.own {
-            active.quiet = Some(Instant::now() + OWN_QUIET);
-        }
         let events = if ours {
             let native = self.native.clone().unwrap_or_default();
             let flavour = self.shared.flavour.clone();
@@ -1400,6 +1397,12 @@ impl Actor {
             }
             events
         };
+        if let Some(active) = self.active.as_mut().filter(|active| active.own && !active.stopping) {
+            // (A call of it can say nothing for long: that's no end.)
+            let calls = active.projection.calls_run()
+                || active.children.values().any(|child| child.projection.calls_run());
+            active.quiet = (!calls).then(|| Instant::now() + OWN_QUIET);
+        }
         self.emit(events).await
     }
 
