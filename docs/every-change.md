@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a bot works by itself, its chat stays quiet: its face and its row in the sidebar say that it’s at work. The working line shows once you write or answer, until you have your answer.
 - Opening, closing or resizing a side panel keeps your place in the chat, even halfway through a long paragraph.
 - A long bot job scrolls beside the chat without its paragraphs overlapping.
 - In Settings › Sessions, “Archive sessions nobody used” shows just the title and your choice.

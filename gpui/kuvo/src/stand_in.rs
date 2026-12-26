@@ -6557,6 +6557,7 @@ impl StandIn {
                 }
                 answer(200, json!({ "data": data }))
             }
+            ("GET", ["kuvo", "agents", "api", "session", _]) => answer(404, json!({ "message": "There’s no such session." })),
             ("GET", ["kuvo", "agents", "api", "session", session, "message"]) |
             ("GET", ["api", "session", session, "message"]) if state.sessions.contains_key(*session)
                 && (!route.starts_with("kuvo/agents/") || state.unread_before_import.contains(*session) || state.agent_sessions.contains(*session)) => {

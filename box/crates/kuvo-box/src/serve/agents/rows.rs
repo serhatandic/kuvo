@@ -341,6 +341,7 @@ pub(crate) fn register(
                                             Hears::Nothing => None,
                                             _ => {
                                                 mark_live(&engine, kind, &mut data).await;
+                                                bots.say_whose(session, kind, &mut data);
                                                 Some(said(kind, data, folder))
                                             }
                                         }
@@ -444,6 +445,18 @@ impl BotTurns {
             // (That one may be about a message of an earlier turn.)
             false if kind.starts_with(EXECUTION) || kind == READ_AGAIN => Hears::It,
             false => Hears::Nothing,
+        }
+    }
+}
+
+impl BotTurns {
+    /// Whether a bot's turn is one it's at by itself (`unasked`), said as it starts and as a message
+    /// comes to it: known before anything is drawn of it.
+    pub(super) fn say_whose(&self, session: &str, kind: &str, data: &mut Value) {
+        if matches!(kind, "session.execution.started" | "session.inbox.delivered")
+            && let Some(Follows::Turn(turn)) = self.0.get(session)
+        {
+            data["unasked"] = json!(!turn.theirs);
         }
     }
 }
