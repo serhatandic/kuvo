@@ -593,6 +593,11 @@ fn project_details<'a>(known: &'a Facts, grant: &Grant) -> Option<&'a Value> {
 fn kept_only_here(known: &Facts, item: &Item) -> bool {
     item.only_on_computer.as_deref().is_some_and(|key| key == "here" || Some(key) == known.computer_key.as_deref())
 }
+/// Access a bot has and can't use: it's as it is, or taken away, and never changed to another.
+fn only_taken_away(field: &mut Value) {
+    let now = field["value"].clone();
+    field["choices"].as_array_mut().expect("choices").retain(|choice| choice["id"] == now || choice["id"] == "no");
+}
 fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
     let grants = known
         .grants
@@ -648,6 +653,7 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         let out_of_reach = only_here && bot.computer.is_some();
         let place = known.row_place(bot).map(|place| if out_of_reach { format!("{place}, where this item isn’t") } else { place });
         let mut field = choose(who, bot.name.clone(), place.as_deref(), None);
+        if out_of_reach { only_taken_away(&mut field); }
         if bot.look.is_some() {
             field["face"] = face(bot);
         }
@@ -658,11 +664,9 @@ fn who_form(known: &Facts, item: &Item, confirms: bool) -> Value {
         if let Who::Bot { bot } = &grant.who
             && known.bot(bot).is_none()
         {
-            // (It can only be taken away.)
             let line = if known.bots_missing.is_some() { "Not listed by your computers yet, or deleted" } else { "Deleted, or on a computer you removed" };
             let mut field = choose(grant.who.clone(), "Unavailable bot".into(), Some(line), None);
-            let now = field["value"].clone();
-            field["choices"].as_array_mut().expect("choices").retain(|choice| choice["id"] == now || choice["id"] == "no");
+            only_taken_away(&mut field);
             fields.push(field);
         }
     }
@@ -1152,8 +1156,13 @@ fn who_field(known: &Facts, adds: Adds, asker: Option<&str>) -> Value {
     let mut field = json!({"id":"who","title":"Who can use it","kind":"choice","value":if asker.is_some() {"some"} else {"bots"},"choices":choices,"line":line});
     if known.bots_ready && !known.bots.is_empty() {
         // (Any of the page's `bots`: the one who asked first, then the rest A–Z.)
-        field["many"] = json!({"id":"bots","on":"some","value":asker.into_iter().collect::<Vec<_>>(),"choices":[],"all":true});
+        // (An app from before `all` shows only `choices`: the one who asked.)
+        let asked = asker.and_then(|id| known.bot(id)).map(|bot| json!({"id":bot.id,"title":bot.name,"face":face(bot)}));
+        field["many"] = json!({"id":"bots","on":"some","value":asker.into_iter().collect::<Vec<_>>(),"choices":asked.into_iter().collect::<Vec<_>>(),"all":true});
         if let Some(missing) = &known.bots_missing { field["many"]["line"] = json!(missing); }
+    } else if let Some(missing) = &known.bots_missing {
+        // (None to pick from yet: it's said all the same that there may be some.)
+        field["line"] = json!(format!("{line} {missing}"));
     }
     field
 }
@@ -2443,7 +2452,8 @@ mod tests {
         let listed = |known: &Facts| known.listed().as_array().unwrap().iter().map(|bot| [text(&bot["id"]), text(&bot["line"]), text(&bot["place"])].map(str::to_owned)).collect::<Vec<_>>();
         assert_eq!(listed(&known), [["bot_near", "This Mac", "This Mac"], ["bot_far", "Mini", "Mini"], ["bot_scout", "Server", "Server"], ["bot_zed", "", "This Mac"]]);
         let field = who_field(&known, Adds::ApiKey, Some("bot_scout"));
-        assert_eq!(field["many"], json!({"id":"bots","on":"some","value":["bot_scout"],"choices":[],"all":true}));
+        assert_eq!(field["many"], json!({"id":"bots","on":"some","value":["bot_scout"],"choices":[{"id":"bot_scout","title":"Scout","face":{"bot":"bot_scout"}}],"all":true}), "an older app sees the one who asked");
+        assert_eq!(who_field(&known, Adds::ApiKey, None)["many"]["choices"], json!([]));
 
         // An item's own sheet: a deleted one's access can only be taken away.
         let form = |known: &Facts, more: Value| {
@@ -2452,11 +2462,12 @@ mod tests {
                 .map(|f| (text(&f["id"])["bot-".len()..].to_owned(), f["line"].as_str().unwrap_or_default().to_owned(), f["choices"].as_array().unwrap().len())).collect::<Vec<_>>();
             (rows, form["rest"].clone())
         };
-        let rows = |line: &str| [("bot_far", line, 3), ("bot_gone", "Deleted, or on a computer you removed", 2)].map(|(id, line, choices)| (id.to_owned(), line.to_owned(), choices)).to_vec();
+        let rows = |line: &str, choices: usize| [("bot_far", line, choices), ("bot_gone", "Deleted, or on a computer you removed", 2)].map(|(id, line, choices)| (id.to_owned(), line.to_owned(), choices)).to_vec();
         let choices = json!([{"id":"own","title":"Without asking","verified":true},{"id":"ask","title":"Ask each time","verified":true},{"id":"no","title":"Remove"}]);
-        assert_eq!(form(&known, json!({})), (rows("Mini"), json!({"value":"no","choices":choices})));
-        // Kept only here: another computer's bot isn't offered, and one that has it says why it can't use it.
-        assert_eq!(form(&known, json!({"onlyOnComputer":"here"})), (rows("Mini, where this item isn’t"), json!({"value":"no","choices":choices,"here":true})));
+        assert_eq!(form(&known, json!({})), (rows("Mini", 3), json!({"value":"no","choices":choices})));
+        // Kept only here: another computer's bot isn't offered, and one that has it says why it can't use it,
+        // and has it as it is or not at all.
+        assert_eq!(form(&known, json!({"onlyOnComputer":"here"})), (rows("Mini, where this item isn’t", 2), json!({"value":"no","choices":choices,"here":true})));
         // (One the client can't confirm for isn't given to anyone more.)
         assert!(who_form(&known, &item("key", json!({})), false)["rest"]["can"]["why"].is_string());
         let picked = |only_here: bool, bots: &[&str]| chosen_who(&known, &json!({"who":"some","bots":bots,"onlyHere":only_here}));
@@ -2478,6 +2489,11 @@ mod tests {
         known.take_bots(&said, true);
         assert_eq!(line(&known), "Desk hasn’t said yet which bots it has.");
         assert!(unlisted(&known).starts_with("Desk hasn’t said yet") && !unlisted(&known).contains("any more"));
+        // With no bot here to pick, that's said on the field itself.
+        let mut none = facts(&[], json!([]));
+        none.take_bots(&json!({"pendingComputers":[{"key":"k1","name":"Desk"}],"bots":[],"elsewhere":[]}), true);
+        let field = who_field(&none, Adds::ApiKey, None);
+        assert!(field["many"].is_null() && text(&field["line"]).ends_with("Desk hasn’t said yet which bots it has."), "{field}");
         said["pendingComputers"] = json!([]);
         said.as_object_mut().unwrap().remove("elsewhere");
         known.take_bots(&said, true);

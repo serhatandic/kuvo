@@ -142,6 +142,20 @@ impl Vault {
         });
     }
 
+    /// What a bot may do with an item, changed from another computer: its form is at a new revision.
+    pub fn access_changed(&mut self, item: &str, bot: &str, how: &str) {
+        rows_mut(&mut self.page, &mut |row| {
+            if row["id"] != item { return; }
+            for action in row.get_mut("actions").and_then(Value::as_array_mut).into_iter().flatten().filter(|action| action["id"] == "who") {
+                let form = &mut action["form"];
+                form["revision"] = json!(format!("{bot}-{how}"));
+                let Some(fields) = form["fields"].as_array_mut() else { continue };
+                if how == "no" { fields.retain(|field| field["id"] != json!(format!("bot-{bot}"))); }
+                for field in fields.iter_mut().filter(|field| field["id"] == json!(format!("bot-{bot}"))) { field["value"] = json!(how); }
+            }
+        });
+    }
+
     /// A current access sheet. The default page still exercises an older computer's form.
     pub fn access_list(&mut self, count: usize, paused: bool) {
         self.on = true;
