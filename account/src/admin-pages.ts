@@ -172,7 +172,7 @@ function rentals(deps: Deps, owner: Signedin, hidden: string, page: number): str
     : run ? "" : "Existing rentals keep running when paid sales are off.");
   const state = on
     ? (pauses.length || salesState(deps).providersPaused ? "New paid rentals are on, but sales are paused" : "New paid rentals are on")
-    : (deps.providers.enabled() ? "New paid rentals are off. Grants still start." : "New paid rentals are off.");
+    : (deps.providers.enabled() ? "New paid rentals are off. Grants and checkouts already opened still start." : "New paid rentals are off.");
   return `<section class="summary switch"><div><h2>${state}</h2>
     ${run ? `<p>Sales paused at ${utc(run.started_at)} UTC. ${escape(run.reason)}.</p>` : ""}
     ${hint ? `<p>${hint}</p>` : ""}
