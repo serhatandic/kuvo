@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a command an agent runs on a Mac wants to control another app, macOS asks you once for each app. Before, it could refuse without asking.
 - A new sandbox installs Kuvo and joins your computers again. With beta 104 it never got past its first start.
 - A new sandbox is ready in a few minutes. After five, Kuvo says it’s taking longer than expected; before, it waited half an hour to say so.
 - After an update, a resumed agent’s new answer can replace its unfinished draft, even when it starts with different words.
