@@ -221,15 +221,15 @@ pub(super) fn upgrade_from_v1(
     updater
 }
 
-pub async fn install_computer_opencode(home: &Path, cancel: &tokio_util::sync::CancellationToken) -> InstallResult {
+pub async fn install_computer_opencode(home: &Path, cancel: &tokio_util::sync::CancellationToken, told: &super::Told<'_>) -> InstallResult {
     if kuvo_os::rental::rented(home) {
-        let result = rental::install(home, false).await;
+        let Some(result) = cancel.run_until_cancelled(rental::install(home, false)).await else { return InstallResult::default() };
         return InstallResult {
             installed: result.message.is_none(),
             version: result.version,
             message: result.message,
             ran_installer: result.updated,
-            cancelled: false,
+            ..InstallResult::default()
         };
     }
     let mut result = install(
@@ -238,6 +238,7 @@ pub async fn install_computer_opencode(home: &Path, cancel: &tokio_util::sync::C
         &home.join("tmp"),
         home,
         cancel,
+        told,
         || definition(home).map(|found| found.executable),
     )
     .await;
@@ -302,7 +303,7 @@ pub(super) async fn install_windows(home: &Path) -> InstallResult {
         let version = npm_latest(&package, true, None).await.unwrap_or_else(|last| last).ok_or_else(|| io::Error::other("OpenCode's newest release couldn't be checked."))?;
         files::private_folder(&home.join("tmp"))?;
         let scratch = tempfile::tempdir_in(home.join("tmp"))?;
-        let downloaded = releases::download(scratch.path(), &package, &version).await?;
+        let downloaded = releases::download(scratch.path(), &home.join("tmp"), &package, &version).await?;
         std::fs::create_dir_all(&bin)?;
         // Do not overwrite a program outside the PATH discovery.
         if !path.is_file() {
@@ -328,15 +329,9 @@ pub(super) async fn install_windows(home: &Path) -> InstallResult {
     match result {
         // The caller reads the version as part of the compatibility check.
         Ok(_) => InstallResult { installed: true, ..InstallResult::default() },
-        Err(error) => InstallResult {
-            installed: false,
-            version: None,
-            message: Some(match error.get_ref().and_then(|e| e.downcast_ref::<reqwest::Error>()) {
-                Some(e) if e.is_timeout() => "The OpenCode download stalled. Check your connection and try again.".into(),
-                Some(_) => Installer::WindowsOpenCode.failure("OpenCode"),
-                None => error.to_string(),
-            }),
-            ..InstallResult::default()
+        Err(error) => match Why::of(&error) {
+            Some(why) => InstallResult::failed("OpenCode", why, Installer::WindowsOpenCode, &error.to_string()),
+            None => InstallResult { message: Some(error.to_string()), ..InstallResult::default() },
         },
     }
 }

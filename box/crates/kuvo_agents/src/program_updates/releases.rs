@@ -2,12 +2,11 @@
 //! each checked against the registry's own checksum, as npm does, and run once before it's used.
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use futures_util::StreamExt;
 use serde::Deserialize;
 use sha2::{Digest, Sha512};
 use std::{
     fs, io,
-    io::{Read, Write},
+    io::Read,
     path::{Component, Path, PathBuf},
     time::Duration,
 };
@@ -17,7 +16,7 @@ const EXE: &str = if cfg!(windows) {
 } else {
     "opencode"
 };
-const MAX_DOWNLOAD: usize = 400_000_000;
+const MAX_DOWNLOAD: u64 = 400_000_000;
 const MAX_EXPANDED: u64 = 1_000_000_000;
 const MANAGED: &str = ".kuvo-agent-release";
 
@@ -81,12 +80,13 @@ fn test_registry() -> Option<String> {
     std::env::var("KUVO_TEST_NPM_REGISTRY").ok().filter(|registry| !registry.is_empty())
 }
 
-pub async fn download(root: &Path, package: &str, version: &str) -> io::Result<PathBuf> {
-    download_from(root, package, version, test_registry().as_deref()).await
+/// `parts`: where what was loaded stays when it breaks off, for the next try.
+pub async fn download(root: &Path, parts: &Path, package: &str, version: &str) -> io::Result<PathBuf> {
+    download_from(root, parts, package, version, test_registry().as_deref()).await
 }
 
 pub(super) async fn download_from(
-    root: &Path, package: &str, version: &str, test_registry: Option<&str>,
+    root: &Path, parts: &Path, package: &str, version: &str, test_registry: Option<&str>,
 ) -> io::Result<PathBuf> {
     let components = version.split('.').collect::<Vec<_>>();
     if components.len() != 3 || components.iter().any(|part| part.parse::<u64>().is_err()) {
@@ -117,7 +117,7 @@ pub(super) async fn download_from(
         part: format!("package/bin/{EXE}"),
         entry: EXE.into(),
     };
-    let unpacked = unpacked_from(&build, version, root, test_registry).await?;
+    let unpacked = unpacked_from(&build, version, root, parts, test_registry).await?;
     let staged = unpacked.path().join(PROGRAM);
     fs::write(staged.join(MANAGED), version)?;
     kuvo_store::files::sync_tree(&staged, root)?;
@@ -132,20 +132,17 @@ pub(super) const PROGRAM: &str = "program";
 /// `version` of `build`, downloaded and unpacked to `PROGRAM` in a folder of its own in `inside`,
 /// gone when dropped. Its checksum is the registry's, and it said its version when it was run.
 pub(super) async fn unpacked(build: &Build, version: &str, inside: &Path) -> io::Result<tempfile::TempDir> {
-    unpacked_from(build, version, inside, test_registry().as_deref()).await
+    unpacked_from(build, version, inside, inside, test_registry().as_deref()).await
 }
 
 async fn unpacked_from(
-    build: &Build, version: &str, inside: &Path, test_registry: Option<&str>,
+    build: &Build, version: &str, inside: &Path, parts: &Path, test_registry: Option<&str>,
 ) -> io::Result<tempfile::TempDir> {
     let registry = test_registry.unwrap_or("https://registry.npmjs.org");
     let named = format!("{version}{}", build.suffix);
-    // A native release can take minutes to transfer. A connection that stops
-    // sending bytes must release the install lock before the client gives up.
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .read_timeout(Duration::from_secs(30))
-        .timeout(Duration::from_secs(900))
         .build()
         .map_err(io::Error::other)?;
     let metadata: Metadata = client
@@ -185,28 +182,27 @@ async fn unpacked_from(
         .prefix(".agent-download-")
         .tempdir_in(inside)?;
     let archive = scratch.path().join("release.tgz");
-    let mut output = fs::File::create(&archive)?;
-    let mut stream = client
-        .get(address)
-        .send()
-        .await
-        .map_err(io::Error::other)?
-        .error_for_status()
-        .map_err(io::Error::other)?
-        .bytes_stream();
-    let mut size = 0;
-    let mut digest = Sha512::new();
-    while let Some(bytes) = stream.next().await {
-        let bytes = bytes.map_err(io::Error::other)?;
-        size += bytes.len();
-        if size > MAX_DOWNLOAD {
-            return Err(bad());
-        }
-        digest.update(&bytes);
-        output.write_all(&bytes)?;
+    kuvo_store::files::create_private_dirs(parts)?;
+    let kept = format!(".agent-part-{}-", build.package.replace(['/', '@'], "_"));
+    let part = parts.join(format!("{kept}{named}"));
+    let turn = crate::download::turn(&part).await;
+    // (Of an older version, never asked for again.)
+    for older in fs::read_dir(parts)?.flatten().filter(|file| file.path() != part && file.file_name().to_string_lossy().starts_with(&kept)) {
+        let _ = fs::remove_file(older.path());
     }
-    drop(output);
-    if digest.finalize().as_slice() != integrity {
+    crate::download::load(address.as_str(), &part, MAX_DOWNLOAD).await?;
+    // (It's this one's from here: right, it's unpacked; wrong, the next try starts from nothing.)
+    fs::rename(&part, &archive)?;
+    drop(turn);
+    let read = archive.clone();
+    let digest = tokio::task::spawn_blocking(move || {
+        let mut digest = Sha512::new();
+        io::copy(&mut fs::File::open(read)?, &mut digest)?;
+        io::Result::Ok(digest.finalize())
+    })
+    .await
+    .map_err(io::Error::other)??;
+    if digest.as_slice() != integrity {
         return Err(bad());
     }
     let staged = scratch.path().join(PROGRAM);

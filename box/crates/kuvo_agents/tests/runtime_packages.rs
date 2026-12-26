@@ -35,6 +35,9 @@ fn stand_in_bun() {
         // A download that never finishes.
         std::thread::sleep(std::time::Duration::from_secs(600));
     }
+    if std::env::var("STAND_IN_SLOW").is_ok() {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
     if std::env::var("STAND_IN_FAIL").is_ok() {
         eprintln!("error: GET https://registry.npmjs.org/@cursor%2fsdk - 404");
         std::process::exit(1);
@@ -202,6 +205,22 @@ async fn an_agents_packages_install_once_in_its_own_folder() {
     packages.reset("cursor").unwrap();
 }
 
+/// Each use of an agent makes its own `RuntimePackages`: they still install one at a time.
+#[tokio::test]
+async fn two_uses_of_an_agent_at_once_share_one_install() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let (one, two) = (packages(root, &[("STAND_IN_SLOW", "1")]), packages(root, &[("STAND_IN_SLOW", "1")]));
+    let wanted = sdk("1.0.35");
+    let (first, second) = tokio::join!(one.ensure("cursor", &wanted, true), async {
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        two.ensure("cursor", &wanted, true).await
+    });
+    first.unwrap();
+    second.unwrap();
+    assert_eq!(runs(root).len(), 1);
+}
+
 #[tokio::test]
 async fn a_failed_install_says_why_and_leaves_the_last_one() {
     let scratch = tempfile::tempdir().unwrap();
@@ -222,16 +241,19 @@ async fn a_failed_install_says_why_and_leaves_the_last_one() {
         "Couldn't download what the agent needs (@cursor/sdk): error: GET https://registry.npmjs.org/@cursor%2fsdk - 404"
     );
     assert!(failing.has("cursor", &sdk("1.0.35")));
-    assert!(!root.join("bun/install").exists());
+    // What it loaded so far stays for the next try, and goes once that's done.
+    assert!(root.join("bun/install").exists());
     let names = fs::read_dir(root.join("runtime"))
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect::<Vec<_>>();
     assert_eq!(names, [OsString::from("cursor")]);
+    packages(root, &[]).ensure("cursor", &sdk("1.0.36"), true).await.unwrap();
+    assert!(!root.join("bun/install").exists());
 }
 
 #[tokio::test]
-async fn a_stalled_install_stops_at_its_limit_and_the_next_one_runs() {
+async fn an_install_that_stands_still_stops_and_the_next_one_runs() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();
     packages(root, &[])
@@ -239,7 +261,7 @@ async fn a_stalled_install_stops_at_its_limit_and_the_next_one_runs() {
         .await
         .unwrap();
     let stalled = packages(root, &[("STAND_IN_STALL", "1")])
-        .with_install_limit(std::time::Duration::from_secs(1));
+        .standing_still(std::time::Duration::from_secs(1));
     let error = stalled
         .ensure("cursor", &sdk("1.0.36"), true)
         .await
@@ -247,7 +269,7 @@ async fn a_stalled_install_stops_at_its_limit_and_the_next_one_runs() {
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     assert_eq!(
         error.to_string(),
-        "Downloading what the agent needs (@cursor/sdk) took too long. Try again."
+        "Downloading what the agent needs (@cursor/sdk) stopped moving. Try again."
     );
     // The last install is still there, and the agent's turn is free for the next.
     assert!(stalled.has("cursor", &sdk("1.0.35")));

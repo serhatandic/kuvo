@@ -77,10 +77,94 @@ INSTALL
   // One that fails says so to whoever looks later, until it's tried again.
   write(said("agy-ends"), "bad");
   const failed = (await install("antigravity")).json.data;
-  assert.match(failed.message, /^Couldn’t install Antigravity\./);
-  assert.deepEqual(await standing("antigravity"), { state: "failed", message: failed.message });
+  assert.equal(failed.message, "Antigravity’s installer reported an error. Try again.");
+  assert.match(failed.details, /^To install it yourself, run “curl .*” in a terminal\./);
+  assert.deepEqual(await standing("antigravity"), { state: "failed", message: failed.message, reason: "installer", details: failed.details });
   assert.match((await row("antigravity")).line, /^Couldn’t be installed on /);
   write(said("agy-ends"), "good");
   assert.equal((await install("antigravity")).json.data.installed, true);
   assert.equal(await standing("antigravity"), undefined);
+});
+
+/** A box whose makers' installers do what the case's own scripts say, with short limits. */
+async function installers(t, scripts) {
+  const box = await scriptedCodex();
+  t.after(() => box.close());
+  const local = path.join(box.root, ".local/bin"), said = name => path.join(box.root, name);
+  write(path.join(local, "curl"), `#!/bin/sh
+case "$2" in *claude.ai*) name=claude ;; *antigravity*) name=agy ;; *) exit 2 ;; esac
+cat <<INSTALL
+echo \\$\\$ >>"$HOME/$name-runs"
+. "$HOME/$name-installer"
+printf '#!/bin/sh\\necho 1.0.0\\n' >"$HOME/.local/bin/$name"; chmod 700 "$HOME/.local/bin/$name"
+INSTALL
+`, { mode: 0o700 });
+  write(said("login-shell"), `#!/bin/sh\nexport PATH="$HOME/.local/bin:/usr/bin:/bin"\nexec /bin/sh -c "$2"\n`, { mode: 0o700 });
+  // A connection that stopped (its curl waits for ever) and a slow one: a file one process keeps adding to.
+  const stuck = `sleep 600`;
+  const slow = `part=$(head -c 9000 /dev/zero | tr '\\0' x); for n in 1 2 3 4 5 6 7 8 9 10 11 12; do printf %s "$part" >>"$HOME/$$-loaded"; sleep 0.5; done`;
+  for (const [name, script] of Object.entries(scripts({ stuck, slow }))) write(said(`${name}-installer`), script + "\n");
+  Object.assign(box.env, { SHELL: said("login-shell"), KUVO_TEST_STANDS_STILL_MS: "3000" });
+  let listener = await box.start();
+  const row = async id => (await request(listener, "GET", "kuvo/accounts/catalog?agents=1", undefined, headers, 30000)).json.agents.find(row => row.id === id);
+  return {
+    box, said, row,
+    runs: name => { try { return fs.readFileSync(said(`${name}-runs`), "utf8").trim().split("\n").map(Number); } catch { return []; } },
+    install: async (id, query = "") => (await request(listener, "POST", `kuvo/agents/api/integration/${id}/install${query}`, {}, headers, 60000)).json.data,
+    cancel: id => request(listener, "DELETE", `kuvo/agents/api/integration/${id}/install`, undefined, headers, 30000),
+    standing: async id => (await row(id)).metadata.programInstall,
+    restart: async () => { await box.crash(); listener = await box.start(); },
+  };
+}
+
+test("an install that stands still ends with why, and a slow one has all the time it needs", {
+  skip: process.platform === "win32", timeout: 120000,
+}, async t => {
+  const { said, runs, install, standing, cancel } = await installers(t, ({ stuck, slow }) => ({ claude: slow, agy: stuck }));
+  // Side by side: the slow one takes twice as long as one may stand still.
+  const slow = install("claude-code"), stuck = install("antigravity");
+  assert.equal((await slow).installed, true, "Slow, and moving the whole time.");
+  assert.equal(runs("claude").length, 1);
+  // The other was tried once more by itself, after the one beside it.
+  await until(async () => (await standing("antigravity"))?.step === "again" && runs("agy").length === 2, "It never tried again.", 20000);
+  const failed = await stuck;
+  assert.equal(failed.message, "The Antigravity install stopped moving. Check the connection, then try again.");
+  assert.equal(failed.reason, "stalled");
+  for (const pid of runs("agy")) assert.equal(alive(pid), false, "Nothing of it is left.");
+
+  // Try Again, Cancel and Try Again, straight after each other.
+  const tried = install("antigravity");
+  await until(() => runs("agy").length === 3, "Try Again never ran it.");
+  assert.deepEqual(await standing("antigravity"), { state: "installing" });
+  assert.equal((await cancel("antigravity")).status, 200);
+  assert.equal((await tried).cancelled, true);
+  write(said("agy-installer"), "\n");
+  assert.equal((await install("antigravity")).installed, true);
+  assert.equal(await standing("antigravity"), undefined);
+});
+
+test("an install Kuvo was restarted in the middle of starts again once, and then says so", {
+  skip: process.platform === "win32", timeout: 120000,
+}, async t => {
+  const { box, said, runs, install, standing, restart } = await installers(t, () => ({ claude: `while [ ! -f "$HOME/claude-ends" ]; do sleep 0.05; done` }));
+  install("claude-code").catch(() => {});
+  await until(() => runs("claude").length === 1, "Its installer never ran.");
+  const marker = path.join(box.home, "run/agents/installs/claude.json");
+  const noted = () => { try { return JSON.parse(fs.readFileSync(marker, "utf8")).installer; } catch { return undefined; } };
+  await until(noted, "It was never noted.");
+  const first = noted().pid;
+  await restart();
+  await until(() => runs("claude").length === 2, "It never went on.");
+  assert.equal(alive(runs("claude")[0]), false, "The one left running is stopped first.");
+  assert.deepEqual(await standing("claude-code"), { state: "installing" });
+  // A second time: it says so, and Try Again works.
+  await until(() => noted() && noted().pid !== first, "The second was never noted.");
+  await restart();
+  await until(async () => (await standing("claude-code"))?.state === "failed", "It never said so.");
+  assert.equal((await standing("claude-code")).message, "Kuvo started over while Claude Code was installing. Try again.");
+  await until(() => !alive(runs("claude")[1]), "The second is still running.");
+  assert.equal(runs("claude").length, 2);
+  write(said("claude-ends"), "");
+  assert.equal((await install("claude-code")).installed, true);
+  assert.equal(fs.existsSync(marker), false);
 });

@@ -354,6 +354,7 @@ impl AccountRows {
         }
         rows.check_programs();
         rows.follow_programs();
+        rows.resume_installs();
         rows
     }
 
@@ -470,7 +471,7 @@ impl AccountRows {
             && crate::program_updates::rental::needs_install(&self.0.home, value.installed.as_deref())
             && !self.0.agents.removed().has(AgentKind::OpenCode)
         {
-            drop(self.0.updates.update(Arc::new(entry.clone())));
+            drop(self.0.updates.update_by_itself(Arc::new(entry.clone())));
         }
     }
 
@@ -548,7 +549,7 @@ impl AccountRows {
             }) {
                 attempts.insert(program.to_owned(), (latest.clone(), std::time::Instant::now()));
                 drop(attempts);
-                drop(self.0.updates.update(Arc::new(own.clone())));
+                drop(self.0.updates.update_by_itself(Arc::new(own.clone())));
             }
         }
         let (decided, before) = self.0.updates.with_running(program, |running| {

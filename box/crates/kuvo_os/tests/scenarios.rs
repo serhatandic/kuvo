@@ -6,7 +6,7 @@ use kuvo_os::{
         Account, Environment, Platform, box_home, join_path, windows_extended_path,
         windows_native_path, windows_wire_path,
     },
-    process::{ChildGroup, Priority, ProcessIdentity, ProcessState, Spawn, Stdio},
+    process::{ChildGroup, GroupWork, Priority, ProcessIdentity, ProcessState, Spawn, Stdio},
     watch::{Backend, Notice, Options, Subscription, WatchHub},
 };
 use serde_json::Value;
@@ -516,6 +516,36 @@ fn a_child_thats_only_stopped_hasnt_exited() {
 }
 
 #[cfg(unix)]
+/// What tells an install that gets on from one that hangs: its whole group's work, not its leader's.
+#[test]
+fn a_group_says_what_its_descendants_have_done_and_nothing_more_while_they_hang() {
+    let scratch = scratch();
+    let mut spec = child_spec("works-in-a-child");
+    spec.env.insert("TEST_FILE".into(), scratch.path().join("file").into());
+    let mut child = spec.spawn().unwrap();
+    read_field(&mut child, "READY=");
+    let mut work = GroupWork::default();
+    child.work(&mut work);
+    let start = work.written;
+
+    child.stdin.as_mut().unwrap().write_all(b"w").unwrap();
+    read_field(&mut child, "WROTE=");
+    child.work(&mut work);
+    let wrote = work.written - start;
+    assert!((2_000_000..2_200_000).contains(&wrote), "wrote {wrote}");
+    assert!(work.busy > Duration::ZERO);
+
+    let (written, busy) = (work.written, work.busy);
+    for _ in 0..5 {
+        std::thread::sleep(Duration::from_millis(100));
+        child.work(&mut work);
+    }
+    assert!(work.written - written < 4096, "a hanging group moved {} bytes", work.written - written);
+    assert!(work.busy - busy < Duration::from_millis(50), "a hanging group was busy for {:?}", work.busy - busy);
+    child.stdin.as_mut().unwrap().write_all(b"q").unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 #[test]
 fn process_group_gets_term_before_a_forced_stop() {
     let temp = scratch();
@@ -676,6 +706,27 @@ fn subprocess_entry() {
             std::io::stdin().read_exact(&mut input).unwrap();
             child.stdin.take().unwrap().write_all(b"q").unwrap();
             assert!(child.wait().unwrap().success());
+        }
+        "works-in-a-child" => {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "subprocess_entry", "--nocapture"])
+                .env("KUVO_OS_TEST_MODE", "works")
+                .spawn()
+                .unwrap();
+            assert!(child.wait().unwrap().success());
+        }
+        "works" => {
+            println!("READY=1");
+            let mut input = [0_u8; 1];
+            std::io::stdin().read_exact(&mut input).unwrap();
+            // (Linux counts processor time in hundredths of a second.)
+            let busy = Instant::now();
+            while busy.elapsed() < Duration::from_millis(100) {
+                std::hint::spin_loop();
+            }
+            fs::write(std::env::var_os("TEST_FILE").unwrap(), vec![7; 2_000_000]).unwrap();
+            println!("WROTE=1");
+            std::io::stdin().read_exact(&mut input).unwrap();
         }
         #[cfg(unix)]
         "path-reader" => {

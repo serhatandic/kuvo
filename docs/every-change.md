@@ -24,6 +24,12 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Ask a group chat’s leader in its own chat to go on, and it takes the discussion up where it stopped, with the answers there already.
 - After the first setup, Kuvo opens Chief’s conversation however the setup ended: also if you skipped a step, closed Kuvo right after, or came from Kuvo 0.7.2. If Chief is still being made, Kuvo says it’s loading instead of showing an empty view first. After that, it opens where you left it, as before.
 - A bot or group chat pinned alone on top of the sidebar stands in the middle, and moves to the left once another is pinned beside it.
+- Installing a coding agent no longer ends after 10 minutes on a slow connection: it goes on for as long as something moves. One that stands still for a minute and a half is stopped, tried once more by itself, and then says why.
+- What stopped an install is said in a short sentence, such as no connection or no room, with Try Again.
+- Signing in to Grok Build the first time no longer runs out of time while Kuvo gets what it needs. The sign-in says it’s downloading, and its page opens when it’s ready. If the connection breaks, it goes on from what was loaded.
+- If an agent doesn’t open its sign-in page, Kuvo says so after a minute and a half, also when you sign in on another computer.
+- Cancel and Try Again work at any moment of an install or a sign-in, also after Kuvo was restarted in the middle. An install that was under way then goes on by itself.
+- Installing, updating or signing in to an agent yourself is no longer slowed down or held up while the computer is busy.
 - Kuvo keeps its normal priority when an agent updates or restarts it, so it stays quick while the computer is busy. On Windows it no longer runs below normal priority.
 - When a command an agent runs on a Mac wants to control another app, macOS asks you once for each app. Before, it could refuse without asking.
 - Grok Build’s limits in Kuvo’s menu bar show Grok’s mark again, not a letter C.

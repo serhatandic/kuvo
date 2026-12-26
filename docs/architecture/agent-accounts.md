@@ -75,6 +75,25 @@ maker's installer. Antigravity is Google's `agy` CLI, run as `agy acp --gemini-d
 `curl -fsSL https://antigravity.google/cli/install.sh | bash` (`~/.local/bin/agy`), updated with
 `agy update`.
 
+**An install or sign-in someone asked for always ends**, done or with why (`why.rs`), and never by
+a time limit:
+- **What counts is movement** (`moving.rs`, `ChildGroup::work`). The box adds up what the
+  installer's whole process group wrote to files and its processor time. 90 seconds with under 4 KB
+  written and under 0.2 s of processor time is standing still, and so is half an hour of processor
+  time alone. What it prints doesn't count, and time the computer slept doesn't either.
+- **One more try by itself:** an install that stood still or lost the connection runs once more, after
+  the installs beside it. They share the connection, and Codex's installer gives up after 5 minutes.
+  A maker's installer starts from nothing. What Kuvo loads itself (Grok Build's runtime and SDK,
+  OpenCode on Windows and rented computers) goes on from what's there (`download.rs`).
+- **The box starting over in the middle:** `run/agents/installs/<agent>.json` names the installer. The
+  next box stops it and installs again, once.
+- **A sign-in** (`sign_in/starting.rs`) is there from the moment it's asked for. Its start answers
+  within 5 seconds, and at once while something loads; its page comes with a later status. An agent
+  that gives no page in 90 seconds, not counting what it loads, is stopped. A new start takes over from one
+  still under way.
+- **Priority:** what a person waits for runs at normal priority and doesn't wait for memory to
+  free up. What Kuvo does by itself does both (`while_someone_waits`).
+
 - **Private home:** every account, the first too, has its own GEMINI_HOME in Kuvo's folder. `agy`
   1.5 keeps one keyring sign-in for every home unless it believes it runs over SSH, so Kuvo starts
   it with `SSH_CONNECTION=127.0.0.1 0 127.0.0.1 0`: it then keeps the sign-in in a file of that home.

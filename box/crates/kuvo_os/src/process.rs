@@ -21,12 +21,14 @@ mod descriptors;
 pub use descriptors::{OPEN_FILES_WANTED, raise_open_files, raised_open_files};
 mod there;
 pub use there::working_in;
+mod work;
+pub use work::GroupWork;
 mod priority;
 #[cfg(unix)]
 pub use priority::{lowered, runs_lowered};
 pub use priority::{
     background_command, load, lower_this_thread, quiet_this_thread, run_at_ordinary_priority,
-    wait_for_background_memory, wait_for_background_memory_or_cancel,
+    background, wait_for_background_memory, wait_for_background_memory_or_cancel, waited_for, while_someone_waits,
 };
 
 /// Milliseconds of awake time since boot, comparable across processes. Unlike
@@ -734,6 +736,12 @@ impl ChildGroup {
 
     pub fn signal(&self, signal: GroupSignal) -> io::Result<()> {
         self.owner.send_signal(signal)
+    }
+
+    /// Adds to `so_far` what the leader and all it started have done since it was last asked. What a
+    /// member did after that and before it ended isn't in it on Unix.
+    pub fn work(&self, so_far: &mut GroupWork) {
+        self.owner.work(so_far);
     }
 }
 

@@ -2,6 +2,7 @@
 
 pub mod command;
 pub(crate) mod outside;
+pub(crate) mod starting;
 
 use std::{collections::HashMap, io, sync::Arc, time::Duration};
 
@@ -12,6 +13,8 @@ use tokio_util::sync::CancellationToken;
 use crate::{accounts::Provider, runtime::AdapterCall};
 
 const LIFETIME: Duration = Duration::from_secs(30 * 60);
+/// The same before its page is there. A slow download can take long, and it ends by itself.
+const UNTIL_ITS_PAGE: Duration = Duration::from_secs(24 * 3600);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,6 +32,9 @@ pub struct Page {
     pub accepts_code: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_code: Option<String>,
+    /// How it's going while there's no page yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -41,6 +47,9 @@ pub enum Status {
     Complete,
     Failed {
         message: String,
+        /// Known, `message` is Kuvo's own sentence for it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<crate::why::Why>,
     },
     Expired,
 }
@@ -113,11 +122,13 @@ pub(crate) async fn wait_for_terminal(changed: &Notify, status: impl Fn() -> Sta
 pub(crate) struct Completion {
     pub(crate) stop: CancellationToken,
     pub(crate) outcome: watch::Sender<Option<Status>>,
+    /// Nothing of it runs any more, and the account is free.
+    pub(crate) over: CancellationToken,
 }
 
 impl Default for Completion {
     fn default() -> Self {
-        Self { stop: CancellationToken::new(), outcome: watch::channel(None).0 }
+        Self { stop: CancellationToken::new(), outcome: watch::channel(None).0, over: CancellationToken::new() }
     }
 }
 
@@ -160,7 +171,6 @@ impl SignIns {
         let mut random = [0; 16];
         getrandom::fill(&mut random).map_err(io::Error::other)?;
         let id = format!("att_{}", hex::encode(random));
-        signed_in(&provider, kuvo_telemetry::catalog::SignInStep::Started, Some(method));
         self.attempts.insert(
             id.clone(),
             Pending {
@@ -175,16 +185,34 @@ impl SignIns {
         Ok(id)
     }
 
-    pub(crate) fn own_cancellation(&mut self, id: &str) {
-        if let Some(entry) = self.attempts.get_mut(id) { entry.owned = true; }
+    /// Its watcher stops it, and says when it's `begun`.
+    pub(crate) fn own_cancellation(&mut self, id: &str, now: Instant) {
+        if let Some(entry) = self.attempts.get_mut(id) {
+            entry.owned = true;
+            entry.deadline = now + UNTIL_ITS_PAGE;
+        }
     }
 
-    pub(crate) fn cancel_provider(&mut self, provider: &Provider) {
+    /// Whether there was any.
+    pub(crate) fn cancel_provider(&mut self, provider: &Provider) -> bool {
+        let before = self.attempts.len();
         self.attempts.retain(|_, entry| {
             if entry.provider != *provider { return true; }
             if !entry.owned && let Some(attempt) = &entry.attempt { attempt.cancel(); }
             false
         });
+        self.attempts.len() < before
+    }
+
+    /// Its page is there, for which a person has some time, and how it's signed in to. Or it's over
+    /// without one: that's kept as long for whoever asks.
+    pub(crate) fn begun(&mut self, id: &str, method: Option<Method>, now: Instant) {
+        let Some(entry) = self.attempts.get_mut(id) else { return };
+        entry.deadline = now + LIFETIME;
+        if let Some(method) = method {
+            entry.method = method;
+            signed_in(&entry.provider, kuvo_telemetry::catalog::SignInStep::Started, Some(method));
+        }
     }
 
     pub(crate) fn completion(&self, provider: &Provider, id: &str) -> Option<Completion> {

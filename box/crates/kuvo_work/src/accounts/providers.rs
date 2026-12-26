@@ -18,7 +18,7 @@ use kuvo_services::sign_in_return::failure_words;
 /// The longest a status ask waits for a change (`wait`).
 const MOST_WAIT: Duration = Duration::from_secs(25);
 const READ: Duration = Duration::from_secs(15);
-/// (A coding agent's sign-in may download its program first: longer than a read.)
+/// (OpenCode may have to start first. A coding agent's answers in seconds, whatever it still loads.)
 const START: Duration = Duration::from_secs(120);
 const KEY_LABEL: &str = "Use an API key";
 const SIGN_IN_LABEL: &str = "Sign in";
@@ -191,27 +191,15 @@ pub(super) async fn start(side: &Side<'_>, integration: &str, body: &Value, aske
     let mut started = told(side, started, &STARTED);
     let url = started.get("url").and_then(Value::as_str).map(str::to_owned)
         .ok_or_else(|| Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in couldn't be started."))?;
-    // A page on this computer itself can't open in a browser elsewhere: the page on the web it leads
-    // to opens instead, and comes back as any other does (#5635).
     let mut on_the_web = None;
     if !asker.local && page_is_here(&Value::from(url.as_str())) {
-        use kuvo_services::sign_in_return::Followed;
-        // (Followed only for a client this box can hand the return back to.)
-        let followed = match &asker.owner {
-            Some(_) => kuvo_services::sign_in_return::page_on_the_web(&url).await,
-            None => Followed::OwnPage,
-        };
-        let page = match followed {
-            Followed::Web(page) => page,
-            not => {
+        let page = match opened_elsewhere(&url, asker).await {
+            Ok(page) => page,
+            Err((status, words)) => {
                 if let Some(attempt) = started.get("attemptID").and_then(Value::as_str) {
                     let _ = side.call(Method::DELETE, &format!("{base}/{}", segment(attempt)), None, Duration::from_secs(3)).await;
                 }
-                return Err(match not {
-                    Followed::Unreached => Refusal::new(StatusCode::BAD_GATEWAY, format!("{} couldn’t open this sign-in’s page just now. Try again.", asker.computer)),
-                    _ if asker.owner.is_some() => Refusal::new(StatusCode::CONFLICT, page_only_there(&asker.computer)),
-                    _ => Refusal::new(StatusCode::CONFLICT, page_is_there(&asker.computer)),
-                });
+                return Err(Refusal::new(status, words));
             }
         };
         started.insert("url".into(), page.clone().into());
@@ -228,9 +216,26 @@ pub(super) async fn start(side: &Side<'_>, integration: &str, body: &Value, aske
     Ok(Value::Object(started))
 }
 
+/// A page on this computer itself can't open in a browser elsewhere: the page on the web it leads
+/// to opens instead, and comes back as any other does (#5635). Else why there's none.
+async fn opened_elsewhere(url: &str, asker: &Asker) -> Result<String, (StatusCode, String)> {
+    use kuvo_services::sign_in_return::Followed;
+    // (Followed only for a client this box can hand the return back to.)
+    let followed = match &asker.owner {
+        Some(_) => kuvo_services::sign_in_return::page_on_the_web(url).await,
+        None => Followed::OwnPage,
+    };
+    Err(match followed {
+        Followed::Web(page) => return Ok(page),
+        Followed::Unreached => (StatusCode::BAD_GATEWAY, format!("{} couldn’t open this sign-in’s page just now. Try again.", asker.computer)),
+        _ if asker.owner.is_some() => (StatusCode::CONFLICT, page_only_there(&asker.computer)),
+        _ => (StatusCode::CONFLICT, page_is_there(&asker.computer)),
+    })
+}
+
 /// `GET kuvo/sign-in/status?integration=<id>&attempt=<id>[&agents=1][&wait=<seconds>]`: with
-/// `wait`, a sign-in still going is asked again each second, answered as soon as what it says
-/// changes or it ends, else once that long has passed.
+/// `wait`, a sign-in still going is asked again each second, answered as soon as it says something
+/// else than this client heard last or it ends, else once that long has passed.
 pub(super) async fn status(
     side: &Side<'_>,
     integration: &str,
@@ -253,15 +258,16 @@ pub(super) async fn status(
         })
     };
     let mut said = read().await?.get_mut("data").map(Value::take).unwrap_or_default();
-    let first = said.clone();
+    let heard = returns.heard(asker.owner.as_deref(), attempt);
     let until = Instant::now() + wait.min(MOST_WAIT);
-    while said["status"] == "pending" && said == first && Instant::now() < until {
+    while said["status"] == "pending" && Some(&said) == heard.as_ref() && Instant::now() < until {
         tokio::select! {
             () = cancel.cancelled() => break,
             () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
         said = read().await?.get_mut("data").map(Value::take).unwrap_or_default();
     }
+    returns.hears(asker.owner.as_deref(), attempt, &said);
     let Some(said) = said.as_object().cloned() else {
         return Err(Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in's status couldn't be read."));
     };
@@ -273,9 +279,27 @@ pub(super) async fn status(
     }
     // (A page on this computer itself, as it was opened elsewhere: the one on the web it led to.)
     if !asker.local
-        && let Some(page) = said.get("url").filter(|url| page_is_here(url)).and_then(Value::as_str).and_then(|url| returns.page_on_the_web(integration, attempt, side.agents(), url))
+        && let Some(url) = said.get("url").filter(|url| page_is_here(url)).and_then(Value::as_str).map(str::to_owned)
     {
-        said.insert("url".into(), page.into());
+        // (One that came after the sign-in started is followed as it comes.)
+        let page = match returns.page_on_the_web(integration, attempt, side.agents(), &url) {
+            Some(page) => Ok(page),
+            None => opened_elsewhere(&url, asker).await.map_err(|(_, words)| words).inspect(|page| {
+                if let Some(owner) = &asker.owner {
+                    returns.on_the_web(owner, integration, attempt, side.agents(), &url, page);
+                }
+            }),
+        };
+        match page {
+            Ok(page) => said.insert("url".into(), page.into()),
+            Err(words) => {
+                let _ = side.call(Method::DELETE, &route, None, Duration::from_secs(3)).await;
+                if let Some(owner) = &asker.owner {
+                    returns.ended(owner, integration, attempt, side.agents());
+                }
+                return Ok(json!({ "status": "failed", "failure": words }));
+            }
+        };
     }
     let state = said.get("status").and_then(Value::as_str).map(str::to_owned);
     if state.as_deref().is_some_and(|state| state != "pending") && let Some(owner) = &asker.owner {
@@ -285,11 +309,12 @@ pub(super) async fn status(
         // (A coding agent's says its page each time, empty until it has one.)
         Some("pending") if side.agents() && !said.get("url").is_some_and(Value::is_string) =>
             Err(Refusal::new(StatusCode::BAD_GATEWAY, "The sign-in's status couldn't be read.")),
-        Some("pending") if !asker.local && said.get("url").is_some_and(page_is_here) => {
-            let _ = side.call(Method::DELETE, &route, None, Duration::from_secs(3)).await;
-            Ok(json!({ "status": "failed", "failure": page_is_there(&asker.computer) }))
-        }
         Some(ended @ ("failed" | "expired")) => {
+            // (With its reason, the words are ours already.)
+            let (reason, words) = (said.get("reason").filter(|_| side.agents()), said.get("message").and_then(Value::as_str));
+            if let (Some(reason), Some(words)) = (reason, words) {
+                return Ok(json!({ "status": ended, "message": words, "failure": words, "reason": reason }));
+            }
             let message = failure_words(ended == "expired", said.get("message"));
             Ok(json!({ "status": ended, "message": message, "failure": message }))
         }
@@ -583,19 +608,24 @@ mod tests {
 
     /// The coding agents' sign-in routes, as one whose page is `page` answers: started, and pending.
     fn agents_answering(page: &str) -> kuvo_server::Dispatcher {
+        agents_going(page, tokio::sync::watch::channel(json!({"status":"pending","url":page})).1)
+    }
+
+    /// The same, started with `page`, and then as `going` says.
+    fn agents_going(page: &str, going: tokio::sync::watch::Receiver<Value>) -> kuvo_server::Dispatcher {
         use kuvo_protocol::routes::{
             get_kuvo_agents_api_integration_provider_connect_oauth_attempt as get,
             post_kuvo_agents_api_integration_provider_connect_oauth as post,
         };
         use kuvo_server::{Access, Registry, RouteReply};
         let mut registry = Registry::new();
-        let (started, pending) = (json!({"data":{"attemptID":"att_9","url":page}}), json!({"data":{"status":"pending","url":page}}));
+        let started = json!({"data":{"attemptID":"att_9","url":page}});
         registry.register::<post::Spec, _, _>(Access::Any, move |_| {
             let answer = started.clone();
             async move { Ok(RouteReply::forwarded(Reply::json(StatusCode::OK, answer))) }
         });
         registry.register::<get::Spec, _, _>(Access::Any, move |_| {
-            let answer = pending.clone();
+            let answer = json!({"data":*going.borrow()});
             async move { Ok(RouteReply::forwarded(Reply::json(StatusCode::OK, answer))) }
         });
         registry.build(Default::default())
@@ -627,6 +657,41 @@ mod tests {
         assert_eq!(*taken.lock().unwrap(), ["code=c9&state=s9", "done"], "the code reached the program there, once, and its done page loaded");
         // Another client's paste isn't taken.
         assert!(returns.take(&pasted, Some("client:cd"), &side, &side).await.is_err());
+        server.abort();
+    }
+
+    /// An agent still being loaded there has no page as its sign-in starts. A client that waits for
+    /// news hears each change at once, also one that came between two of its asks, and a page that
+    /// comes late is followed and comes back as one that was there from the start.
+    #[tokio::test]
+    async fn a_page_that_comes_late_on_the_other_computer_reaches_a_waiting_client_at_once() {
+        use kuvo_server::{Caller, LocalOrigin, Transport};
+        let (port, _, server) = program_sign_in(true).await;
+        let asked = DispatchRequest { method: Method::POST, path: "kuvo/sign-in/start".into(), headers: Default::default(), body: Default::default(), caller: Caller::Local(Transport::Http { origin: LocalOrigin::Direct, internal: false }) };
+        let (say, going) = tokio::sync::watch::channel(json!({"status":"pending","url":"","message":"Downloading…"}));
+        let side = Side::Agents { dispatcher: agents_going("", going), asked: &asked };
+        let scratch = tempfile::tempdir().unwrap();
+        let returns = Returns::new(scratch.path());
+        let asker = Asker { local: false, owner: Some("client:ab".into()), computer: "hetzner".into() };
+        let started = start(&side, "codex", &json!({"methodID":"browser","browserReturn":true}), &asker, &returns).await.ok().expect("started");
+        assert_eq!((started["url"].as_str(), started.get("returnToBox")), (Some(""), None), "{started}");
+        let cancel = Default::default();
+        let ask = async |wait| {
+            let said = status(&side, "codex", "att_9", Duration::from_secs(wait), &asker, &returns, &cancel);
+            tokio::time::timeout(Duration::from_secs(8), said).await.expect("answered at once").ok().expect("its status")
+        };
+        assert_eq!(ask(20).await["message"], "Downloading…");
+        let at = Instant::now();
+        assert_eq!(ask(2).await["message"], "Downloading…");
+        assert!(at.elapsed() >= Duration::from_secs(1), "nothing new: it waited");
+        // Between two asks: its page is there.
+        say.send_replace(json!({"status":"pending","url":format!("http://127.0.0.1:{port}/start")}));
+        let said = ask(20).await;
+        assert!(said["url"].as_str().is_some_and(|url| url.starts_with("https://auth.example.test/oauth?")), "{said}");
+        assert_eq!(said["returnToBox"], format!("http://127.0.0.1:{port}/callback"), "{said}");
+        // It failed for a reason we know: in our words.
+        say.send_replace(json!({"status":"failed","reason":"noPage","message":"Codex didn’t open its sign-in page. Try again."}));
+        assert_eq!(ask(20).await, json!({"status":"failed","reason":"noPage","message":"Codex didn’t open its sign-in page. Try again.","failure":"Codex didn’t open its sign-in page. Try again."}));
         server.abort();
     }
 

@@ -1013,6 +1013,58 @@ fn signing_in_to_codex_on_b_from_a_finishes_without_a_paste() {
     });
 }
 
+/// Grok Build on B, never used there: what it needs first takes longer than an answer may. The
+/// sign-in is there at once, says what it waits for and opens its page when that comes, with few
+/// messages between the computers. Either may be on the release before, whose app polls instead.
+#[test]
+fn signing_in_to_grok_build_on_b_from_a_while_what_it_needs_still_downloads() {
+    use kuvo_box::accounts::Side;
+    // (Longer ones to measure what goes between them.)
+    let seconds = |name: &str, usual: u64| std::env::var(name).ok().and_then(|seconds| seconds.parse().ok()).unwrap_or(usual);
+    let (lasts, person) = (seconds("KUVO_TEST_GROK_LASTS", 10), seconds("KUVO_TEST_GROK_PERSON", 3));
+    let earlier = std::env::var_os("KUVO_TEST_BOX_A").is_some() || std::env::var_os("KUVO_TEST_BOX_B").is_some();
+    let two = TwoComputers::start();
+    two.agents("B", "agents.grokBuild", json!([lasts, person]));
+    two.stop_box("B");
+    two.start_box("B");
+    let b = two.b_from_a();
+    until("B to answer again", Duration::from_secs(60), || b.sign_in_accounts().ok());
+    // (Until what the two say to each other as they meet is over.)
+    let mut before = 0;
+    until("the two to fall quiet", Duration::from_secs(60), || {
+        let now = two.carried_messages("B");
+        std::thread::sleep(Duration::from_secs(3));
+        let quiet = two.carried_messages("B") == now;
+        before = now;
+        quiet.then_some(())
+    });
+    let asked = std::time::Instant::now();
+    let attempt = b.start_sign_in(Side::Agents, "cursor", "browser", None).expect("started on B");
+    let answered = asked.elapsed();
+    let (mut said, mut page, mut polls) = (Vec::new(), attempt.url.clone(), 0);
+    let done = until("B to finish the sign-in", Duration::from_secs(lasts + person + 60), || {
+        std::thread::sleep(Duration::from_secs(1));
+        polls += 1;
+        let status = b.sign_in_status(Side::Agents, "cursor", &attempt.id).expect("its status");
+        if let Some(message) = status.message.clone().filter(|message| said.last() != Some(message)) {
+            said.push(message);
+        }
+        if page.is_empty() && let Some(url) = status.url.clone().filter(|url| !url.is_empty()) {
+            page = url;
+        }
+        (!status.is_pending()).then_some(status)
+    });
+    assert!(done.is_complete(), "{done:?}");
+    assert_eq!(page, "https://cursor.example.test/login?kuvo=1");
+    let messages = two.carried_messages("B") - before;
+    eprintln!("Grok Build's sign-in on B, {lasts} s of download and {person} s on its page: answered after {answered:?}, {polls} status reads, {messages} messages from B; said {said:?}");
+    if !earlier {
+        assert!(answered < Duration::from_secs(8), "answered after {answered:?}");
+        assert_eq!(said.first().map(String::as_str), Some("Downloading what Grok Build needs…"));
+        assert!(polls <= 6, "{polls} status reads");
+    }
+}
+
 /// #991: B has no OpenCode (the fixture installs none). The server's sign-in is B's box's own: its page opens on A, the address
 /// it ends on is pasted back, and B keeps the sign-in; B's agent then reaches the server through
 /// B's tools relay, which adds it.

@@ -6,7 +6,7 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex as Plain},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use kuvo_os::{
@@ -14,7 +14,6 @@ use kuvo_os::{
     process::{ChildGroup, GroupSignal, Priority, Spawn, Stdio},
 };
 use serde_json::{Value, json};
-use tokio::sync::oneshot;
 
 use crate::{
     runtime::AdapterCall,
@@ -273,7 +272,7 @@ pub(crate) fn keep_data_in(env: &mut Environment, folder: PathBuf) {
     env.insert("CURSOR_DATA_DIR".into(), folder.into_os_string());
 }
 
-fn spawn_sidecar(bun: PathBuf, runtime_dir: PathBuf, env: Environment) -> io::Result<ChildGroup> {
+fn spawn_sidecar(bun: PathBuf, runtime_dir: PathBuf, env: Environment, priority: Priority) -> io::Result<ChildGroup> {
     let (script, config) = ensure_script(&runtime_dir)?;
     let executable = which(bun.as_os_str(), &env, &[]).ok_or_else(|| {
         io::Error::new(
@@ -282,7 +281,7 @@ fn spawn_sidecar(bun: PathBuf, runtime_dir: PathBuf, env: Environment) -> io::Re
         )
     })?;
     let mut spawn = Spawn::new(bun, env);
-    spawn.priority = Priority::Background;
+    spawn.priority = priority;
     spawn.executable = executable;
     spawn.args = launch_args(&script, &config);
     spawn.cwd = Some(runtime_dir);
@@ -315,8 +314,9 @@ pub(crate) async fn call_stoppable(
     stop: tokio_util::sync::CancellationToken,
 ) -> io::Result<Result<Value, SidecarError>> {
     kuvo_os::process::wait_for_background_memory().await;
+    let priority = kuvo_os::process::background();
     tokio::task::spawn_blocking(move || {
-        let mut child = spawn_sidecar(bun, runtime_dir, env)?;
+        let mut child = spawn_sidecar(bun, runtime_dir, env, priority)?;
         let (mut stdin, stdout, stderr) = (
             child.stdin.take().unwrap(),
             child.stdout.take().unwrap(),
@@ -418,7 +418,7 @@ impl Attempt for LoginAttempt {
         let mut s = self.status.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(*s, Status::Pending { .. }) {
             *s = Status::Failed {
-                message: "Cancelled.".into(),
+                message: "Cancelled.".into(), reason: None,
             };
             self.finished.notify_waiters();
         }
@@ -435,7 +435,7 @@ pub(crate) async fn start_login(
     on_signed_in: OnSignedIn,
 ) -> io::Result<Arc<dyn Attempt>> {
     kuvo_os::process::wait_for_background_memory().await;
-    let mut child = spawn_sidecar(bun, runtime_dir, env)?;
+    let mut child = spawn_sidecar(bun, runtime_dir, env, kuvo_os::process::background())?;
     let (mut stdin, stdout, stderr) = (
         child.stdin.take().unwrap(),
         child.stdout.take().unwrap(),
@@ -452,14 +452,13 @@ pub(crate) async fn start_login(
         page: Page {
             url: String::new(),
             instructions: "Finish signing in to Grok Build in your browser. It makes an API key for Kuvo, kept on the computer it runs on.".into(),
-            mode: Mode::Auto, accepts_code: false, user_code: None,
+            mode: Mode::Auto, accepts_code: false, user_code: None, message: None,
         },
     }));
     let (child_slot, stdin_slot) = (
         Arc::new(Plain::new(Some(child))),
         Arc::new(Plain::new(Some(stdin))),
     );
-    let (url_tx, url_rx) = oneshot::channel::<Result<String, String>>();
     let (status_bg, child_bg, stdin_bg) = (status.clone(), child_slot.clone(), stdin_slot.clone());
     let finished = Arc::new(tokio::sync::Notify::new());
     let finished_bg = finished.clone();
@@ -471,7 +470,7 @@ pub(crate) async fn start_login(
                 let _ = io::copy(&mut p, &mut io::sink());
             }
         });
-        let (mut url_tx, mut on_signed_in) = (Some(url_tx), Some(on_signed_in));
+        let mut on_signed_in = Some(on_signed_in);
         let mut outcome = None;
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let Ok(msg) = serde_json::from_str::<Value>(line.trim()) else {
@@ -480,9 +479,6 @@ pub(crate) async fn start_login(
             match msg["method"].as_str() {
                 Some("login_url") => {
                     let url = msg["params"]["url"].as_str().unwrap_or("").to_owned();
-                    if let Some(tx) = url_tx.take() {
-                        let _ = tx.send(Ok(url.clone()));
-                    }
                     if let Status::Pending { page } =
                         &mut *status_bg.lock().unwrap_or_else(|e| e.into_inner())
                     {
@@ -493,10 +489,7 @@ pub(crate) async fn start_login(
                     let p = &msg["params"];
                     outcome = Some(if let Some(err) = p.get("error").filter(|v| !v.is_null()) {
                         let m = SidecarError::from_rpc(err).message;
-                        if let Some(tx) = url_tx.take() {
-                            let _ = tx.send(Err(m.clone()));
-                        }
-                        Status::Failed { message: m }
+                        Status::Failed { message: m, reason: None }
                     } else if let Some(f) = on_signed_in.take() {
                         match f(
                             p["credentials"].clone(),
@@ -505,12 +498,12 @@ pub(crate) async fn start_login(
                         ) {
                             Ok(()) => Status::Complete,
                             Err(e) => Status::Failed {
-                                message: e.to_string(),
+                                message: e.to_string(), reason: None,
                             },
                         }
                     } else {
                         Status::Failed {
-                            message: "Grok Build sign-in stopped before completing.".into(),
+                            message: "Grok Build sign-in stopped before completing.".into(), reason: None,
                         }
                     });
                     break;
@@ -520,10 +513,7 @@ pub(crate) async fn start_login(
         }
         let final_status = outcome.unwrap_or_else(|| {
             let m = "Grok Build sign-in stopped before completing.".to_owned();
-            if let Some(tx) = url_tx.take() {
-                let _ = tx.send(Err(m.clone()));
-            }
-            Status::Failed { message: m }
+            Status::Failed { message: m, reason: None }
         });
         let mut s = status_bg.lock().unwrap_or_else(|e| e.into_inner());
         if matches!(*s, Status::Pending { .. }) {
@@ -537,20 +527,6 @@ pub(crate) async fn start_login(
         }
         quiescence.send_replace(true);
     });
-
-    let url =
-        match tokio::time::timeout_at((Instant::now() + Duration::from_secs(30)).into(), url_rx)
-            .await
-        {
-            Ok(Ok(Ok(link))) => link,
-            Ok(Ok(Err(msg))) => return Err(io::Error::other(msg)),
-            _ => String::new(),
-        };
-    if let Status::Pending { page } = &mut *status.lock().unwrap_or_else(|e| e.into_inner())
-        && page.url.is_empty()
-    {
-        page.url = url;
-    }
 
     let cancel: Box<dyn FnOnce() + Send> = Box::new(move || {
         if let Some(mut p) = stdin_slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
