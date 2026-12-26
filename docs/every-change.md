@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- After an update, a resumed agent’s new answer can replace its unfinished draft, even when it starts with different words.
+- After a restart, several messages sent during one answer stay beside the right words. Kuvo counts finished steps and Claude Code charges once, even if the turn was interrupted.
 - Opening, closing or resizing a side panel keeps your place in the chat, even halfway through a long paragraph.
 - A long bot job scrolls beside the chat without its paragraphs overlapping.
 - In Settings › Sessions, “Archive sessions nobody used” shows just the title and your choice.

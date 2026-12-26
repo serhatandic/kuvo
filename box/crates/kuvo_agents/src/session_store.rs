@@ -1054,7 +1054,7 @@ impl SessionStore {
         busy: Duration,
     ) -> io::Result<bool> {
         self.prepare(id).await;
-        self.write_rows_with_checkpoint(id, rows, None, busy).await
+        self.write_rows_with_checkpoint(id, rows, None, busy, Vec::new()).await
     }
 
     /// Intermediate rows share their WAL checkpoint. Only the timer saving unfinished
@@ -1066,9 +1066,10 @@ impl SessionStore {
         rows: Vec<Value>,
         batch: &sqlite::WalBatch,
         busy: Duration,
+        skipped_notices: &[String],
     ) -> io::Result<bool> {
         self.prepare(id).await;
-        let written = self.write_rows_with_checkpoint(id, rows, Some(batch.clone()), busy).await;
+        let written = self.write_rows_with_checkpoint(id, rows, Some(batch.clone()), busy, skipped_notices.to_vec()).await;
         if !matches!(written, Ok(true)) {
             batch.finish();
         }
@@ -1077,7 +1078,7 @@ impl SessionStore {
 
     /// `write_messages`, as a repair writes them: without repairing first.
     pub(crate) async fn write_rows(&self, id: &str, rows: Vec<Value>) -> io::Result<bool> {
-        self.write_rows_with_checkpoint(id, rows, None, WRITE_BUSY).await
+        self.write_rows_with_checkpoint(id, rows, None, WRITE_BUSY, Vec::new()).await
     }
 
     async fn write_rows_with_checkpoint(
@@ -1086,6 +1087,7 @@ impl SessionStore {
         mut rows: Vec<Value>,
         progress: Option<sqlite::WalBatch>,
         busy: Duration,
+        skipped_notices: Vec<String>,
     ) -> io::Result<bool> {
         let attachments = self.attachments();
         let session = id.to_owned();
@@ -1115,6 +1117,7 @@ impl SessionStore {
                 attachments.as_deref().map(|path| (path, session.as_str())),
                 progress.as_ref(),
                 busy,
+                &skipped_notices,
             )?;
             replied::note(folder, header, &ends)
         })
@@ -2186,7 +2189,7 @@ fn write_messages_retaining(
     pictures: Option<(&Path, &str)>,
     progress: Option<&sqlite::WalBatch>,
 ) -> io::Result<()> {
-    write_messages_waiting(folder, rows, pictures, progress, WRITE_BUSY)
+    write_messages_waiting(folder, rows, pictures, progress, WRITE_BUSY, &[])
 }
 
 fn write_messages_waiting(
@@ -2195,6 +2198,7 @@ fn write_messages_waiting(
     pictures: Option<(&Path, &str)>,
     progress: Option<&sqlite::WalBatch>,
     busy: Duration,
+    skipped_notices: &[String],
 ) -> io::Result<()> {
     let mut references = None;
     let settled = rows.iter().rev().find(|row| row["type"] == "idle")
@@ -2253,6 +2257,19 @@ fn write_messages_waiting(
     }
     // (Said from before a changed row is saved until this write is done.)
     let mut rewriting = None;
+    // Only a successful replay supersedes a missing notice. Never remove
+    // a retry boundary, a user message or an answer at the same position.
+    if !skipped_notices.is_empty() && rows.iter().any(|r| r["type"] == "idle" && r["outcome"] == "succeeded") {
+        rewriting = Some(rewrites::begin(folder));
+        let mut remove = transaction.prepare_cached(
+            "DELETE FROM message WHERE id = ?1 AND json_extract(body, '$.type') = 'synthetic'
+             AND json_extract(body, '$.metadata.kuvo.notice') = 1
+             AND json_extract(body, '$.metadata.kuvo.nativeAttempt') IS NOT 1"
+        ).map_err(io::Error::other)?;
+        for id in skipped_notices {
+            remove.execute([id]).map_err(io::Error::other)?;
+        }
+    }
     {
         let newest: Option<i64> = transaction
             .query_row("SELECT MAX(position) FROM message", [], |row| row.get(0))
@@ -2660,7 +2677,7 @@ mod tests {
         let file = folder.join(TRANSCRIPT);
         let lease = home.path().join(".transcript-readers/ses_writing");
         let batch = sqlite::WalBatch::default();
-        let save = |id: &str| write_messages_waiting(&folder, vec![json!({"id":id,"type":"user","text":id})], None, Some(&batch), Duration::ZERO);
+        let save = |id: &str| write_messages_waiting(&folder, vec![json!({"id":id,"type":"user","text":id})], None, Some(&batch), Duration::ZERO, &[]);
         write_messages(&folder, vec![json!({"id":"start"})]).unwrap();
         save("one").unwrap();
         save("two").unwrap();
@@ -2725,7 +2742,7 @@ mod tests {
         for name in ["original", "replacement"] {
             store.create(header.as_object().unwrap().clone()).await.unwrap();
             store.write_messages(id, vec![json!({"id":name})]).await.unwrap();
-            assert!(store.write_turn_progress(id, vec![json!({"id":"live","text":name})], &batch, WRITE_BUSY).await.unwrap());
+            assert!(store.write_turn_progress(id, vec![json!({"id":"live","text":name})], &batch, WRITE_BUSY, &[]).await.unwrap());
             if name == "original" {
                 assert!(store.retire_moved(id).await.unwrap());
             }

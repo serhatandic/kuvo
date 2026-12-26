@@ -171,10 +171,10 @@ When a waiting message divides an answer, each continuation carries
 `metadata.kuvo.splitFrom` with the source step ID (`step`), zero-based content
 part (`part`) and UTF-8 byte offset within it (`byte`). The original row starts
 at (0, 0) and keeps the step's usage. Each piece runs up to the next start
-or the end of the step. The boundary, both pieces and the message commit
-together. Replay applies those cuts before merging progress, including when
+or the end of the step. All boundaries, pieces and intervening messages
+for one answer commit together. Replay applies those cuts before merging progress, including when
 the agent groups the text differently across deltas. Older readers ignore
-the extra field. Rows without it still use the original block boundaries.
+the extra field.
 
 One assistant step owns one usage report. Replaying its ID reuses that report.
 When a process is retried, the retry notice carries `metadata.kuvo.attemptUsage`
@@ -186,6 +186,17 @@ on repair after a crash. An inherited idle row in a fork keeps the original
 conversation's `time.usageSession` and cannot set the fork's totals. Older
 readers ignore these optional fields. An old idle row without a checkpoint
 can still repair its outcome, but cannot establish a missing usage total.
+Without a surviving holder or idle, repair builds the same checkpoint from
+the finished steps and retry notices since the preceding idle. It skips
+inherited rows and counts each source step once.
+
+For a cumulative price, the charge and the reading that produced it commit
+together in `attemptUsage` or `usageThrough`. Their optional `costReadings`
+entries hold the latest total and a fingerprint of the native conversation
+per agent slot used in the turn. The header takes those entries with the
+cost. A plan advances the reading without a charge. Claude Code uses the
+older `claudeCost` in its agent state only until the first checkpoint.
+Older readers ignore `costReadings` and keep using their own counter.
 
 Messages, handoffs, finished steps, tools, completion and idle commit with SQLite synchronous
 FULL. Pictures are in place before their references. A timer saving only live text in an
