@@ -67,8 +67,22 @@ async function run(t, plan, step, time, stays = false) {
   here.agents.seed(session, { directory: here.home });
   here.agents.script(words.msg_work, [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working." } } }, { until: "worked" }]);
   const mark = path.join(here.home, "run/test-storage-trial");
-  const heard = text => here.agents.inputs().filter(prompt => prompt.includes(text)).length;
-  const said = () => JSON.stringify(here.agents.inputs());
+  const direct = text => here.agents.inputs().filter(prompt => prompt.includes(text)).length;
+  let interrupted = [];
+  // A stopped message may first reach the agent as context for the next one. Quoting
+  // it again isn't a second request, but sending it as new input again is.
+  const heard = text => {
+    if (!interrupted.includes(text)) return direct(text);
+    let count = 0;
+    for (const prompt of here.agents.prompts()) {
+      const parts = prompt.split("\n\nUser message:\n");
+      const input = parts.pop();
+      if (!count && parts.some(history => history.includes(`[You]\n${text}`))) count++;
+      if (input.includes(text)) count++;
+    }
+    return count;
+  };
+  const said = () => JSON.stringify(here.agents.prompts());
   let failed = [];
 
   const started = async (binary, env) => {
@@ -89,6 +103,8 @@ async function run(t, plan, step, time, stays = false) {
         // (What an earlier one stopped with isn't always this one's to begin: a person lets it go on.)
         if ((await box.items()).length) return void await box.ask("POST", "queue/resume", {});
         const rows = await here.agents.rows(record, session);
+        interrupted = rows.filter((row, at) => row.type === "user" && rows[at + 1]?.type === "idle" && rows[at + 1].outcome === "interrupted")
+          .map(row => row.id === "msg_changed" ? changed : words[row.id]);
         // (Its agent's program can be gone as a turn begins on it: the turn then failed, and says so.)
         failed = rows.filter((row, at) => row.type === "user" && rows[at + 1]?.type === "idle" && rows[at + 1].outcome === "failed" && rows[at + 1].error?.message === "").map(row => row.id);
         return rows.every(row => row.type !== "user" || failed.includes(row.id) || heard(row.id === "msg_changed" ? changed : words[row.id])) && rows.at(-1)?.type === "idle";
@@ -99,7 +115,7 @@ async function run(t, plan, step, time, stays = false) {
         for (const item of await box.items()) {
           if (!/not confirmed/.test(item.deliveryLine ?? "")) continue;
           const text = item.id === "msg_changed" ? changed : words[item.id];
-          const answer = heard(text) ? await box.ask("DELETE", `queue/${item.id}?receipt=${item.id.replace("msg_", "msg_again")}`) : await box.ask("POST", `queue/${item.id}/now`, {});
+          const answer = direct(text) ? await box.ask("DELETE", `queue/${item.id}?receipt=${item.id.replace("msg_", "msg_again")}`) : await box.ask("POST", `queue/${item.id}/now`, {});
           // (Or it said in between that it went.)
           assert.ok([200, 404].includes(answer.status), answer.text);
         }
