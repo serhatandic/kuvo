@@ -171,6 +171,8 @@ fn bot_move_draws_the_sources_transfer_progress(cx: &mut TestAppContext) {
         assert_eq!(moving.fraction(), Some(0.4375));
     });
     assert!(cx.debug_bounds("move-progress").is_some());
+    let row = |cx: &mut VisualTestContext, row| cx.debug_bounds(row).unwrap().size;
+    assert_eq!(row(cx, "bot-bot_mira"), row(cx, "bot-bot_inbox"), "as tall as the others");
 }
 
 #[gpui::test]
@@ -323,4 +325,70 @@ fn a_failed_move_stays_in_the_notifications_after_theyre_seen(cx: &mut TestAppCo
     let row = cx.debug_bounds("move-failed").expect("still there");
     assert!(cx.debug_bounds("move-failed-icon").is_some_and(|icon| row.contains(&icon.center())));
     assert!(cx.debug_bounds("move-again").is_some_and(|again| row.contains(&again.center())));
+}
+
+/// A bot's row and the ones beside it, where they're drawn, and whether its chat's first message is.
+fn frame(cx: &mut VisualTestContext) -> (Vec<Option<gpui::Bounds<gpui::Pixels>>>, bool, bool) {
+    let mut row = |ours: &'static str, theirs: &'static str| cx.debug_bounds(ours).or_else(|| cx.debug_bounds(theirs));
+    let rows = vec![row("bot-bot_mira", "elsewhere-bot_mira"), row("bot-bot_inbox", "elsewhere-bot_inbox"), row("bot-bot_scout", "elsewhere-bot_scout")];
+    let twice = cx.debug_bounds("bot-bot_mira").is_some() && cx.debug_bounds("elsewhere-bot_mira").is_some();
+    (rows, twice, cx.debug_bounds("entry-msg_m1").is_some())
+}
+
+/// Every frame drawn from before a move until its new computer's conversation is there: the bot's
+/// row stays in its place, once, and its open chat stays on screen.
+#[gpui::test]
+fn a_bot_that_moves_keeps_its_row_and_its_open_chat_in_every_frame(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        kuvo::bind_keys(cx);
+    });
+    let stand_in = StandIn::at(Replies::Never, 1_794_650_000_000.0);
+    let devbox = stand_in.peer_box("key_devbox").unwrap();
+    let client = BoxClient::new(stand_in.clone());
+    let window = cx.add_window(move |window, cx| Workspace::new(client, true, window, cx));
+    let workspace = window.root(cx).unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    cx.simulate_resize(size(px(1280.), px(1600.)));
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_area(Area::Bots, window, cx));
+    let until = |cx: &mut VisualTestContext, what: &str, done: &mut dyn FnMut(&mut VisualTestContext) -> bool| {
+        for _ in 0..4000 {
+            while cx.executor().tick() {
+                if done(cx) {
+                    return;
+                }
+            }
+            if done(cx) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        panic!("waited for {what}");
+    };
+    until(cx, "the bots", &mut |cx| cx.debug_bounds("bot-bot_mira").is_some());
+    click(cx, "bot-bot_mira");
+    until(cx, "its conversation", &mut |cx| cx.debug_bounds("entry-msg_m1").is_some());
+    cx.run_until_parked();
+    let (before, _, _) = frame(cx);
+    assert!(before[0].is_some() && before.iter().flatten().count() > 1, "{before:?}");
+
+    devbox.add_bot("bot_mira", "Mira", json!({"color":"mint","shape":"round","face":"calm"}));
+    stand_in.move_bot("bot_mira", "devbox");
+    let (mut frames, mut settled) = (0, 0);
+    until(cx, "its conversation on devbox", &mut |cx| {
+        let (rows, twice, chat) = frame(cx);
+        frames += 1;
+        assert_eq!(rows, before, "frame {frames}");
+        assert!(!twice && chat, "frame {frames}: twice {twice}, its chat {chat}");
+        let there = cx.debug_bounds("elsewhere-bot_mira").is_some()
+            && !devbox.seen_at("GET", "kuvo/agents/api/session/ses_mira").is_empty()
+            || devbox.seen().iter().any(|seen| seen.path.contains("ses_mira"));
+        settled += usize::from(there);
+        settled > 200
+    });
+    workspace.update_in(cx, |workspace, _, cx| {
+        assert_eq!(workspace.area_view(Area::Bots).unwrap().read(cx).selected(), Some("elsewhere:bot_mira"));
+        assert_eq!(workspace.bot_chat().map(|(bot, _)| bot), Some("bot_mira"));
+    });
 }

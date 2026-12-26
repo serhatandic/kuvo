@@ -114,6 +114,7 @@
   "settings_pages.rs:settings_page GET &page_route(section)": "kuvo/settings/:section",
   "settings_pages.rs:refresh_setting_model_choices GET &format!(\"{}?refresh-models=1\", page_route(section))": "kuvo/settings/:section",
   "settings_pages.rs:follow_settings_tab GET events": "kuvo/settings/tabs/:tab/events",
+  "settings_pages.rs:follow_settings_tab GET format!(\"{events}?lines=1\")": "kuvo/settings/tabs/:tab/events",
   "settings_pages.rs:follow_settings_page GET format!(\"{route}/events\")": "kuvo/settings/:section/events",
   "settings_pages.rs:setting_action_at POST path": "kuvo/settings/:section/:row/:action",
   "settings_pages.rs:setting_form_at POST path": "kuvo/settings/:section/:row/:action",

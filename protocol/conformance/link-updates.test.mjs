@@ -4,6 +4,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, write } from "./adapter.mjs";
+import { bench } from "./bench.mjs";
+import { releasedFixture } from "./released-pack.mjs";
+import { readSetup } from "./setup-store.mjs";
 
 const binary = boxBinary();
 const key = n => Buffer.alloc(32, n).toString("base64url");
@@ -22,6 +25,8 @@ async function linkedMachine(t) {
   write(path.join(home, "folder-version.json"), JSON.stringify({ version: 23 }));
   // A machine awaits enrollment but already knows its relay and identity.
   write(path.join(root, ".kuvo-code-adding"), "");
+  // During an update an earlier writer can still own the file.
+  write(path.join(home, "run", "test-storage-trial"), "versions/earlier/bin");
   const link = path.join(home, "run", "link.json");
   write(link, JSON.stringify({ key: key(1), secret: key(2), relay: relay.url, phones: [] }));
   box = startBox({ binary, home, env: isolatedEnv(root), relay });
@@ -63,4 +68,45 @@ test("a device save refuses an unreadable link and leaves its bytes alone", asyn
   assert.equal(refused.status, 409, refused.text);
   assert.match(refused.json.message, /link\.json/);
   assert.equal(fs.readFileSync(link, "utf8"), "{");
+});
+
+// A previous resident must be able to read and change the *whole* setup
+// again before confirmation. Each of the three programs really writes here.
+for (const beta of [49, 103, 104]) test(`the setup survives a trial, a change on beta.${beta} and another update`, { timeout: 120000 }, async t => {
+  const previous = beta === 49 ? releasedFixture("kuvo-link.js") : process.env[`KUVO_CONFORMANCE_BETA${beta}_BOX_BIN`];
+  assert.ok(previous, `Supply the beta.${beta} program for the setup rollback`);
+  const older = boxBinary(previous);
+  assert.notEqual(older.file, binary.file);
+  const { computer } = await bench(t, { agents: true });
+  const lab = await computer("Lab", older);
+  const file = path.join(lab.home, "run/link.json"), trial = path.join(lab.home, "run/test-storage-trial");
+  async function open(version, pair) {
+    const run = lab.start(version), ask = lab.connect(await run.ready());
+    try {
+      const setup = await ask("GET", "kuvo/setup");
+      assert.equal(setup.status, 200, setup.text);
+      if (pair) {
+        const reply = await ask("POST", "kuvo/devices/pair", { key: key(pair), kind: "desktop", name: "Desk" }, { "x-kuvo-from": "app" });
+        assert.equal(reply.status, 200, reply.text);
+      }
+      return setup.json.setup;
+    } finally { await run.stop(); }
+  }
+  const id = await open(older, 5);
+  write(trial, "earlier");
+  assert.equal(await open(binary), id);
+  const during = readJSON(file);
+  assert.equal(during.formatVersion, 1);
+  assert.ok(during.leadership["1"].d && during.shared.membershipAndAccess);
+  assert.ok(fs.existsSync(path.join(lab.home, "run/setup.db")));
+  fs.unlinkSync(trial);
+  assert.equal(await open(older, 6), id);
+  const changed = readJSON(file);
+  assert.ok(changed.phones.some(row => row.key === key(6)));
+  assert.equal(await open(binary), id);
+  assert.equal(readJSON(file).formatVersion, 2);
+  const after = readSetup(file);
+  assert.deepEqual(after.leadership, changed.leadership);
+  for (const n of [5, 6]) assert.ok(after.phones.some(row => row.key === key(n)));
+  assert.deepEqual(after.shared.membershipAndAccess, changed.shared.membershipAndAccess);
 });

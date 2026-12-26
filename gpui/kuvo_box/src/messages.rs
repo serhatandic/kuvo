@@ -866,6 +866,9 @@ pub struct Conversation {
     pub working_title: Option<String>,
     /// What the turn under way is doing, as its computer says it: none from an older one.
     pub activity: Option<Activity>,
+    /// Whether the turn under way is one a bot is at by itself, as its computer says it: none
+    /// where it hasn't said (an older one never does). One that's yours stays yours to its end.
+    unasked: Option<bool>,
     /// The way back to messages before these, while there may be some.
     pub earlier: Option<String>,
     /// The way on to messages after these, where they aren't the newest (a stretch further back).
@@ -968,6 +971,7 @@ impl Conversation {
             turn: None,
             working_title: None,
             activity: None,
+            unasked: None,
             earlier: None,
             later: None,
             away: None,
@@ -1057,6 +1061,7 @@ impl Conversation {
                 self.running = true;
                 self.turn = data.get("turn").and_then(Value::as_str).map(str::to_owned);
                 self.activity = None;
+                self.unasked = data["unasked"].as_bool();
                 Applied::Changed
             }
             "session.idle" if self.running => {
@@ -1151,6 +1156,9 @@ impl Conversation {
             "session.tool.input.started" | "session.tool.input.delta" | "session.tool.input.ended"
             | "session.tool.called" | "session.tool.progress" | "session.tool.success" | "session.tool.failed" => self.apply_tool(&step, kind, &data),
             "session.inbox.delivered" => {
+                if let Some(unasked) = data["unasked"].as_bool() {
+                    self.take_unasked(unasked);
+                }
                 // A handoff without a transcript row requires a read.
                 let Ok(message @ (Message::User(_) | Message::Synthetic(_))) = serde_json::from_value(data["message"].clone()) else { return Applied::ReadAgain };
                 if data["inboxID"].as_str() != Some(message.id()) || self.messages.iter().any(|shown| shown.id() == message.id()) {
@@ -1343,6 +1351,7 @@ impl Conversation {
             // (A read may be older than what its events said since, unless it's of another turn.)
             if !running || turn != self.turn {
                 self.activity = None;
+                self.unasked = None;
             }
             self.running = running;
             self.turn = turn;
@@ -1389,8 +1398,21 @@ impl Conversation {
             (said, _) => said,
         };
         let changed = said != self.activity;
+        if let Some(said) = &said {
+            self.take_unasked(said.unasked);
+        }
         self.activity = said;
         changed
+    }
+
+    /// What was said before you wrote in the turn may still come after.
+    fn take_unasked(&mut self, said: bool) {
+        self.unasked = Some(said && self.unasked != Some(false));
+    }
+
+    /// Whether a bot is at work by itself, so no answer is on its way to you.
+    pub fn unasked(&self) -> bool {
+        self.running && self.unasked == Some(true)
     }
 
     fn step(&mut self, id: &str) -> Option<&mut Step> {
@@ -1476,6 +1498,35 @@ mod tests {
         lead.apply(&event("session.idle", "ses_lead"));
         lead.apply(&event("session.step.started", "ses_a"));
         assert!(!lead.running);
+    }
+
+    /// Whose a bot's turn is, as its box says it: a turn you wrote in stays yours whatever was said
+    /// before that and comes after, and one of a box that never says it isn't called the bot's own.
+    #[test]
+    fn a_bots_turn_that_became_yours_stays_yours() {
+        let mut chat = Conversation::new("ses_a", Where::Agents);
+        let tell = |chat: &mut Conversation, kind: &str, mut data: Value| {
+            data["sessionID"] = "ses_a".into();
+            chat.apply(&serde_json::json!({ "type": kind, "data": data }));
+            chat.unasked()
+        };
+        let line = |order: u64, unasked: Option<bool>| {
+            let mut activity = serde_json::json!({ "title": "Working", "mark": "make", "phase": "running", "order": order });
+            if let Some(unasked) = unasked { activity["unasked"] = unasked.into(); }
+            serde_json::json!({ "activity": activity })
+        };
+        assert!(tell(&mut chat, "session.execution.started", serde_json::json!({ "turn": "t1", "unasked": true })));
+        assert!(tell(&mut chat, "session.activity.updated", line(1, Some(true))));
+        let yours = serde_json::json!({ "inboxID": "m1", "unasked": false, "message": { "id": "m1", "type": "user", "time": { "created": 1 }, "text": "How far is it?" } });
+        assert!(!tell(&mut chat, "session.inbox.delivered", yours));
+        assert!(!tell(&mut chat, "session.activity.updated", line(2, Some(true))));
+        assert!(!tell(&mut chat, "session.activity.updated", line(3, None)));
+        assert!(!tell(&mut chat, "session.execution.succeeded", serde_json::json!({})));
+
+        assert!(tell(&mut chat, "session.execution.started", serde_json::json!({ "turn": "t2", "unasked": true })));
+        assert!(!tell(&mut chat, "session.execution.succeeded", serde_json::json!({})), "over, it's at nothing");
+        assert!(!tell(&mut chat, "session.execution.started", serde_json::json!({ "turn": "t3" })), "a box that doesn't say");
+        assert!(!tell(&mut chat, "session.activity.updated", line(9, None)));
     }
 
     #[test]

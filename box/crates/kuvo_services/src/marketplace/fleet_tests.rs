@@ -1603,7 +1603,7 @@ async fn paired_setups(root: &Path) -> (kuvo_setup::SetupRuntime, kuvo_setup::Se
         let entry = entry.unwrap();
         fs::copy(entry.path(), member_home.join(checkpoints).join(entry.file_name())).unwrap();
     }
-    fs::write(member_home.join(kuvo_store::link::PATH), second.to_string()).unwrap();
+    kuvo_store::link::write(&member_home.join(kuvo_store::link::PATH), &second).unwrap();
     let member = start_setup(&member_home, "Desk").await;
     assert!(!member.handle().marketplace_setup().unwrap().main_here);
     let network = Arc::new(Network {
@@ -2778,7 +2778,7 @@ fn left_by_an_older_version(home: &Path, saved: bool) {
         entry["sequence"] = json!(entry["sequence"].as_u64().unwrap() + 1);
     }
     entry["value"] = copy;
-    std::fs::write(file, link.to_string()).unwrap();
+    kuvo_store::link::write(&file, &link).unwrap();
 }
 
 fn names(svc: &MarketplaceService) -> Vec<String> {
@@ -4413,11 +4413,11 @@ async fn restart_reclaims_an_interrupted_skill_upload_but_keeps_both_saved_lists
     let file = home.join(kuvo_store::link::PATH);
     let mut link: Value = kuvo_store::link::read(&file).unwrap().unwrap();
     link["joinWork"] = json!({});
-    std::fs::write(&file, link.to_string()).unwrap();
+    kuvo_store::link::write(&file, &link).unwrap();
     drop(start_setup(&home, "Studio").await);
     assert!(blobs::directory(&home).join(&hash).exists());
     link.as_object_mut().unwrap().remove("joinWork");
-    std::fs::write(&file, link.to_string()).unwrap();
+    kuvo_store::link::write(&file, &link).unwrap();
     let restarted = start_setup(&home, "Studio").await;
     let saved = restarted.handle().marketplace_setup().unwrap().value.unwrap();
     assert_eq!(blobs::load(&home, Some(&saved)).unwrap().skills, [skill]);

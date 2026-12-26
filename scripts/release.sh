@@ -2,8 +2,9 @@
 # One release of Kuvo for every system, from one commit: built here and on the Windows PC, signed in
 # your own Terminal, checked whole, and published on GitHub. docs/releases.md says the order.
 #
-#   scripts/release.sh ship <version> [--target <full public commit>]
-#       preflight, build, sign, package, check and publish. Type the version once to confirm.
+#   scripts/release.sh ship <version> [--stable] [--target <full public commit>]
+#       preflight, build, sign, package, check and publish, with no question on the way: it says its plan and
+#       goes on, or stops with the reason. A stable release is published only with --stable in the command.
 #       For a rehearsal use ship <version> --test <keys> --trial <local gh folder>.
 #   scripts/release.sh build <version>
 #       from this checkout's HEAD, with no changes: the box's six programs, the Mac app, the box's
@@ -15,17 +16,17 @@
 #   scripts/release.sh sign <version>
 #       in your own Terminal (Developer ID, notarization credentials and the release key in the
 #       login Keychain): signs what the build waits for, and prints what it did.
-#   scripts/release.sh publish <version> [--target <public commit>] [--dry-run]
+#   scripts/release.sh publish <version> [--stable] [--target <public commit>] [--dry-run]
 #       --target takes a full public SHA with the build commit’s exact tree.
 #       in your own Terminal (gh signed in, the release key): the GitHub release v<version> (a prerelease for
-#       a beta; for 0.8.0 and a stable release after it, the latest release), its files checked by downloading
-#       them again, and only once it's whole published; then on the `beta` tag the installers, the feeds and
+#       a beta; for 0.8.0 and a stable release after it, the latest release), its files checked by GitHub's own
+#       record of them, and only once it's whole published; then on the `beta` tag the installers, the feeds and
 #       install.ps1 and install.sh. Until 0.8.0 it also refreshes v0.7.2's shared Sparkle feed on Latest.
+#       Whether people get every file yet is asked last, when nothing is left to change.
 #       Which feeds, under which names, is scripts/release-lanes.mjs's: after 0.8.0,
 #       appcast.xml and boxes.json are 0.8.0's for good (pinned in scripts/release-gateway.json), put on each
 #       release again, and its own are appcast-current.xml and boxes-current.json (signed as published now).
-#       --dry-run says what it would do, and does nothing. It asks for the version, typed. Run again after a
-#       failure, it goes on where it was.
+#       --dry-run says what it would do, and does nothing. Run again after a failure, it goes on where it was.
 #       (--test <folder> --trial <folder>: a test release, published to a stand-in for GitHub on this computer,
 #       whose folder holds the gh it's run with.)
 #   scripts/release.sh check <version> [--from <address>]
@@ -693,24 +694,20 @@ prepare_files() {
     done
 }
 schedule() {
-    local source=$1 staged="$R/release/$1" out="$R/published/$1" live
+    local source=$1 staged="$R/release/$1" out="$R/published/$1" live at
     mkdir -p "$R/published"
     [[ -f "$out" ]] && same_release "$out" "$staged" && return 0
     live=$(live_name boxes)
-    # (One a run cut short put on the channel already, or left waiting beside it: kept as it was signed.)
+    # (One a run cut short put on the channel already, or left waiting beside it: kept as it was signed.
+    # A stable release's own tag, published already, carries it too: its files never change.)
     rm -rf "$R/tmp/waiting"
-    mkdir -p "$R/tmp/waiting"
-    # (A stable release's own tag, published already, carries it too: its files never change.)
-    if curl -fsSL -o "$R/tmp/waiting/live" "$FROM/download/beta/$live" 2>/dev/null && same_release "$R/tmp/waiting/live" "$staged"; then
-        cp "$R/tmp/waiting/live" "$out.new"
-    elif curl -fsSL -o "$R/tmp/waiting/own" "$FROM/download/v$VERSION/$live" 2>/dev/null && same_release "$R/tmp/waiting/own" "$staged"; then
-        cp "$R/tmp/waiting/own" "$out.new"
-    elif [[ -n "${PUBLISHING:-}" ]] && "$GH" release download beta --repo "$REPO" --pattern "$live.next" --dir "$R/tmp/waiting" >/dev/null 2>&1 &&
-        same_release "$R/tmp/waiting/$live.next" "$staged"; then
-        cp "$R/tmp/waiting/$live.next" "$out.new"
-    else
-        KUVO_BOX_SIGNING_KEY="$(release_key)" node scripts/sign-box.mjs --schedule "$staged" > "$out.new"
-    fi
+    for at in "beta $live" "v$VERSION $live" "beta $live.next"; do
+        if fetch "${at% *}" "${at#* }" "$R/tmp/waiting" && same_release "$R/tmp/waiting" "$staged"; then
+            mv "$R/tmp/waiting" "$out"
+            return 0
+        fi
+    done
+    KUVO_BOX_SIGNING_KEY="$(release_key)" node scripts/sign-box.mjs --schedule "$staged" > "$out.new"
     mv "$out.new" "$out"
 }
 gateway() {
@@ -726,61 +723,169 @@ gateway() {
 
 # --- Publishing ---------------------------------------------------------------------------------
 
+# Two questions, never mixed. Is the right file in place? GitHub's own record says so at once: the asset's
+# name, id and SHA-256. That decides whether the next step is taken, and a mismatch stops it. Do people get it
+# yet? A public address can give an older file for a while (GitHub's cache), so that's asked once, at the very
+# end, for every file together (look_until_public). Nothing before it reads a public address.
+
+# What GitHub's API says. It's only read, so it's asked again where it doesn't answer.
+ask() {
+    local try out
+    for try in 1 2 3; do
+        if out=$("$GH" api "$@"); then printf '%s\n' "$out"; return 0; fi
+        ((try == 3)) || sleep $((try * 2))
+    done
+    return 1
+}
 # Releases of the repository, as one JSON array (drafts too, which the tag alone doesn't find).
-releases_json() { "$GH" api "repos/$REPO/releases?per_page=100" --paginate --slurp; }
-# What a release holds: "<name> <size> <sha256 or -> <id>" a line, or nothing where there's no such release;
-# its state in RELEASE_STATE (missing, draft or published).
+releases_json() { ask "repos/$REPO/releases?per_page=100" --paginate --slurp; }
+# The tag of the release GitHub marks Latest.
+latest_tag() {
+    ask "repos/$REPO/releases/latest" | node -e 'const { tag_name } = JSON.parse(require("fs").readFileSync(0, "utf8")); if (!tag_name) process.exit(1); console.log(tag_name)' 2>/dev/null
+}
+# The commit a tag points to, or nothing where there's no such tag.
+tag_commit() {
+    ask "repos/$REPO/git/matching-refs/tags/$1" | node -e 'console.log(JSON.parse(require("fs").readFileSync(0, "utf8")).find(one => one.ref === `refs/tags/${process.argv[1]}`)?.object?.sha ?? "")' "$1" 2>/dev/null
+}
+# What a release holds: "<name> <size> <sha256 or -> <id> <state>" a line, or nothing where there's no such
+# release; its state in RELEASE_STATE (missing, draft or published).
 read_release() {
     local tag=$1 out
     out=$(releases_json | node -e '
 const all = JSON.parse(require("fs").readFileSync(0, "utf8")).flat();
 const release = all.find(one => one.tag_name === process.argv[1]);
-if (!release) { console.log("missing\n"); process.exit(0); }
+if (!release) { console.log("missing\n\n"); process.exit(0); }
 console.log(release.draft ? "draft" : "published");
 console.log(release.target_commitish ?? "");
+console.log(release.prerelease === true);
 for (const asset of release.assets) console.log(`${asset.name} ${asset.size} ${(asset.digest ?? "").replace(/^sha256:/, "") || "-"} ${asset.id} ${asset.state}`);
-' "$tag")
-    RELEASE_STATE=$(head -n 1 <<< "$out")
+' "$tag" 2>/dev/null) || die "GitHub's list of releases can't be read (above). Run the command again."
+    RELEASE_STATE=$(sed -n '1p' <<< "$out")
     RELEASE_TARGET=$(sed -n '2p' <<< "$out")
-    RELEASE_ASSETS=$(tail -n +3 <<< "$out")
+    RELEASE_PRERELEASE=$(sed -n '3p' <<< "$out")
+    RELEASE_ASSETS=$(tail -n +4 <<< "$out")
 }
 asset() { awk -v name="$1" '$1 == name' <<< "$RELEASE_ASSETS"; }
+asset_id() { awk '{ print $4 }' <<< "$1"; }
 sha_of() { shasum -a 256 "$1" | cut -d' ' -f1; }
 size_of() { wc -c < "$1" | tr -d ' '; }
 
-# Downloads a file of a release (a draft's too) and checks it's the bytes given.
-downloaded_is() {
-    local tag=$1 name=$2 file=$3 got="$R/tmp/download"
+# A release's file, as <to>: while publishing the very asset GitHub's record lists (a draft's too), never what
+# its public address gives; for a test's site, from its folder.
+fetch() {
+    local tag=$1 name=$2 to=$3 got="$R/tmp/fetched"
+    if [[ -z "${PUBLISHING:-}" ]]; then curl -fsSL -o "$to" "$FROM/download/$tag/$name" 2>/dev/null; return; fi
     rm -rf "$got"
     mkdir -p "$got"
-    "$GH" release download "$tag" --repo "$REPO" --pattern "$name" --dir "$got" >/dev/null 2>&1 || return 1
-    [[ "$(sha_of "$got/$name")" == "$(sha_of "$file")" ]]
+    "$GH" release download "$tag" --repo "$REPO" --pattern "$name" --dir "$got" >/dev/null 2>&1 && mv "$got/$name" "$to"
+}
+# Whether an asset, as its line in GitHub's record has it, is this file, whole. (GitHub gives most files'
+# SHA-256; for one it doesn't, it's the downloaded file's.)
+is_file() {
+    local tag=$1 line=$2 file=$3 name size sum id state
+    read -r name size sum id state <<< "$line"
+    [[ "$state" == uploaded ]] || return 1
+    if [[ "$sum" == - ]]; then
+        fetch "$tag" "$name" "$R/tmp/unsummed" || return 1
+        sum=$(sha_of "$R/tmp/unsummed")
+    fi
+    [[ "$sum" == "$(sha_of "$file")" ]]
+}
+# Whether a file just put on a release is in place there: under its name, as asset <id> where one is given, with
+# its SHA-256. A record that doesn't have the change yet (nothing under the name, or still asset <before>) is
+# read again; one with another file is a mismatch at once.
+placed() {
+    local tag=$1 name=$2 file=$3 before=$4 id=${5:-} try line
+    for try in 1 2 3 4 5; do
+        read_release "$tag"
+        line=$(asset "$name")
+        if [[ -n "$line" && "$(asset_id "$line")" != "$before" ]]; then
+            [[ -z "$id" || "$(asset_id "$line")" == "$id" ]] && is_file "$tag" "$line" "$file"
+            return
+        fi
+        sleep $((try * 2))
+    done
+    return 1
 }
 # A tag's list as `whole` reads it, each SHA-256 known: one GitHub doesn't give ("-") is the SHA-256 of
 # the file as it downloads now, so nothing is taken as checked that wasn't.
 summed() {
-    local tag=$1 name size sum id state got="$R/tmp/summed"
+    local tag=$1 name size sum id state
     while read -r name size sum id state; do
         [[ -n "$name" ]] || continue
-        if [[ "$sum" == - ]]; then
-            rm -rf "$got"
-            mkdir -p "$got"
-            if "$GH" release download "$tag" --repo "$REPO" --pattern "$name" --dir "$got" >/dev/null 2>&1 && [[ -f "$got/$name" ]]; then
-                sum=$(sha_of "$got/$name")
-            fi
-        fi
+        if [[ "$sum" == - ]] && fetch "$tag" "$name" "$R/tmp/unsummed"; then sum=$(sha_of "$R/tmp/unsummed"); fi
         echo "$name $size $sum $id $state"
     done <<< "$2"
 }
 
-# The public address of a file, as anyone downloads it, gives these bytes (GitHub may take a moment).
-public_is() {
-    local url=$1 file=$2 try
-    for try in 1 2 3 4 5 6; do
-        if curl -fsSL --retry 2 -o "$R/tmp/public" "$url" && [[ "$(sha_of "$R/tmp/public")" == "$(sha_of "$file")" ]]; then return 0; fi
-        sleep $((try * 5))
+# Every address people get this release from: "<tag> <name> <address> <the file it should give>" a line.
+public_addresses() {
+    local name old="${GITHUB/%kuvo\/releases/kuvo-code/releases}/latest/download/appcast.xml"
+    while read -r name _ _; do echo "v$VERSION $name $GITHUB/download/v$VERSION/$name $R/out/own/$name"; done < <(lanes entries "$PLAN" own)
+    while read -r name _ _; do echo "beta $name $GITHUB/download/beta/$name $R/out/channel/$name"; done < <(lanes entries "$PLAN" channel)
+    if [[ "$LANE" == before ]]; then
+        echo "v0.7.2 appcast.xml $GITHUB/latest/download/appcast.xml $R/out/latest/appcast.xml"
+        # (0.7.x and beta.1 ask under the repository's old name.)
+        [[ -n "$TEST" ]] || echo "v0.7.2 appcast.xml $old $R/out/latest/appcast.xml"
+    elif [[ "$(json "$PLAN" latest)" == true ]]; then
+        while read -r name _ _; do
+            case "$name" in
+                appcast*.xml|boxes.json|boxes-current.json) echo "v$VERSION $name $GITHUB/latest/download/$name $R/out/own/$name" ;;
+            esac
+        done < <(lanes entries "$PLAN" own)
+        [[ -n "$TEST" ]] || echo "v$VERSION appcast.xml $old $R/out/own/appcast.xml"
+    fi
+}
+
+# Do people get it yet? Asked when nothing is left to change, for all files together. An address that's behind
+# is named and looked at again until it's through: that can't undo or hold up anything, so there's no limit.
+# What GitHub's record has is read each time too: once another file is in place (a later release's), waiting
+# for this one would never end.
+look_until_public() {
+    local left="$R/tmp/public" tag name url file on latest code behind told=""
+    mkdir -p "$R/tmp"
+    PLAN="$R/tmp/plan.json"
+    lanes plan "$VERSION" "$R/release/files.txt" > "$PLAN" || die "no plan for $VERSION (above)."
+    public_addresses > "$left"
+    say "Everything of $VERSION is published. Looking whether people get it at each address ($(grep -c . "$left"))…"
+    while :; do
+        # (No connection: it waits for that as well.)
+        if ! latest=$(latest_tag 2>/dev/null); then
+            [[ "$told" == offline ]] || say "$(date +%H:%M) GitHub doesn't answer. $VERSION is published all the same. Looking again every minute."
+            told=offline
+            sleep 60
+            continue
+        fi
+        on=""
+        while read -r tag name url file; do
+            [[ -f "$file" ]] || die "$file is gone, so there's nothing to compare with. $VERSION is published; scripts/release.sh check $VERSION reads its links."
+            if [[ "$tag" != "$on" ]]; then read_release "$tag"; on=$tag; fi
+            [[ "$url" != */latest/* || "$latest" == "$tag" ]] ||
+                die "GitHub's Latest is $latest now, not $tag. All of $VERSION was published before that; there's nothing left to wait for."
+            is_file "$tag" "$(asset "$name")" "$file" ||
+                die "$tag has another $name now than $VERSION's, by GitHub's own record. All of $VERSION was published before that; there's nothing left to wait for."
+        done < "$left"
+        : > "$left.behind"
+        behind=""
+        while read -r tag name url file; do
+            rm -f "$R/tmp/given"
+            code=$(curl -sSL --connect-timeout 30 --speed-limit 1 --speed-time 60 --retry 2 -o "$R/tmp/given" -w '%{http_code}' "$url" 2>/dev/null) || code=000
+            if [[ "$code" == 200 && "$(sha_of "$R/tmp/given")" == "$(sha_of "$file")" ]]; then continue; fi
+            echo "$tag $name $url $file" >> "$left.behind"
+            case "$code" in 200) code="still an older file" ;; 000) code="no answer" ;; *) code="not there yet (HTTP $code)" ;; esac
+            behind+="  $url: $code"$'\n'
+        done < "$left"
+        mv "$left.behind" "$left"
+        [[ -n "$behind" ]] || break
+        if [[ "$behind" != "$told" ]]; then
+            say "$(date +%H:%M) GitHub doesn't give people these yet, though each is in place in its own record:"
+            printf '%s' "$behind"
+            say "  Looking again every minute. Closing this changes nothing, and the same command only looks again."
+            told=$behind
+        fi
+        sleep 60
     done
-    return 1
+    say "✓ people get every file of $VERSION, at each address"
 }
 
 # 0.7.x and beta.1 always read Latest. Only the shared feed on v0.7.2 was published
@@ -808,17 +913,45 @@ prepare_legacy() {
 }
 
 publish_legacy() {
-    # The plan and its confirmation can precede this replacement by several uploads.
+    # The plan can precede this replacement by several uploads.
     check_latest_appcast
-    replace_asset v0.7.2 appcast.xml "$R/tmp/legacy.xml"
-    local url="$GITHUB/latest/download/appcast.xml"
-    public_is "$url" "$R/tmp/legacy.xml" || die "The Macs reading $url aren't getting the merged feed. Run publish again."
+    replace_asset v0.7.2 appcast.xml "$R/out/latest/appcast.xml"
 }
 
-# After all GitHub changes, a failed verification only needs to read the links again.
+# What went public is what the plan said, by GitHub's own record. The beta channel isn't touched before.
+as_planned() {
+    local want=$latest pre=true now="" at="" try
+    if ((stable)); then want=$tag pre=false; fi
+    for try in 1 2 3 4 5; do
+        read_release "$tag"
+        now=$(latest_tag) || die "Couldn't read which release is GitHub's Latest. The beta channel wasn't changed. Run the command again."
+        at=$(tag_commit "$tag") || die "Couldn't read the tag $tag. The beta channel wasn't changed. Run the command again."
+        [[ "$RELEASE_STATE $RELEASE_PRERELEASE $now $at" != "published $pre $want $target" ]] || return 0
+        sleep $((try * 2))
+    done
+    [[ "$RELEASE_STATE" == published ]] || die "GitHub has $tag as $RELEASE_STATE, not published. The beta channel wasn't changed."
+    [[ "$RELEASE_PRERELEASE" == "$pre" ]] || die "$tag should be out as $what, and GitHub has it as $([[ "$RELEASE_PRERELEASE" == true ]] && echo "a pre-release" || echo "a stable release"). The beta channel wasn't changed."
+    [[ "$now" == "$want" ]] || die "GitHub's Latest is $now, and it should be $want. The beta channel wasn't changed."
+    die "The tag $tag is at ${at:-no commit}, and it should be at $target. The beta channel wasn't changed."
+}
+
+# How far an earlier run came: "verified", "made" (every change is made, people's links weren't all through
+# yet), or nothing.
+published_so_far() {
+    # Earlier publishers marked a beta uploaded after refreshing only the beta tag.
+    [[ "$LANE" != before || -s "$R/done/latest-appcast" ]] || return 0
+    if [[ -s "$R/done/publish" ]]; then echo verified
+    elif [[ -s "$R/done/upload" ]]; then echo made; fi
+}
+
+# The end of every publication. All GitHub changes are made: from here on it only reads, also when it's run again.
 verify_publication() {
     phase check
-    "$here/release.sh" check "$VERSION" ${TEST:+--test "$TEST"} || die "the published release didn't check (above)."
+    # (So another release may go out meanwhile.)
+    if [[ -n "$PUBLISH_LOCK" ]]; then rm -f "$PUBLISH_LOCK"; PUBLISH_LOCK=""; fi
+    look_until_public
+    "$here/release.sh" check "$VERSION" ${TEST:+--test "$TEST"} ||
+        die "all of $VERSION is published, but its links, read as a computer reads them, didn't check (above). The same command only reads them again."
     date -u +%FT%TZ > "$R/done/publish"
     say "Kuvo $VERSION is published: $GITHUB/tag/v$VERSION"
 }
@@ -844,17 +977,10 @@ if (!previous.test || previous.address !== address || previous.testKeys?.release
     previous.testKeys?.sparkle !== current.sparkle) process.exit(1);
 EOF
     fi
-    # Earlier publishers marked a beta uploaded after refreshing only the beta tag.
-    if [[ "$LANE" != before || -s "$R/done/latest-appcast" ]]; then
-        if [[ -s "$R/done/publish" ]]; then
-            say "$VERSION was published and verified. Nothing to do."
-            return
-        fi
-        if [[ -s "$R/done/upload" ]]; then
-            verify_publication
-            return
-        fi
-    fi
+    case "$(published_so_far)" in
+        verified) say "$VERSION was published and verified. Nothing to do."; return ;;
+        made) verify_publication; return ;;
+    esac
     preflight
     phase build
     build "$VERSION" ${TEST:+--test "$TEST"} </dev/null
@@ -864,15 +990,22 @@ EOF
 # Validate the destination before starting either a build or a standalone publication.
 publication() {
     release_of "$@"
-    local dry=0 trial="" i=0 target=""
+    local dry=0 trial="" i=0 target="" said_stable=0
     while ((i < ${#REST[@]})); do
         case "${REST[$i]}" in
             --target) ((i + 1 < ${#REST[@]})) || usage; target=${REST[$((i + 1))]}; [[ "$target" =~ ^[0-9a-f]{40}$ ]] || usage; i=$((i + 2)) ;;
             --dry-run) dry=1; i=$((i + 1)) ;;
+            --stable) said_stable=1; i=$((i + 1)) ;;
             --trial) ((i + 1 < ${#REST[@]})) || usage; trial=${REST[$((i + 1))]}; i=$((i + 2)) ;;
             *) usage ;;
         esac
     done
+    # A stable release goes to everyone, so it's published only where the command says that in words.
+    if [[ "$VERSION" == *-beta.* ]]; then
+        ((said_stable == 0)) || die "$VERSION is a beta, and the command says --stable. Nothing was done."
+    else
+        ((said_stable || dry)) || die "$VERSION is a stable release, which goes to everyone, and the command doesn't say so. Add --stable if you mean it. Nothing was done."
+    fi
     if [[ -n "$trial" ]]; then
         # A trial of publishing, against a stand-in for GitHub (a gh of the trial's own, and a web server on this
         # computer at the test's address): only a test release, so nothing it does can reach GitHub.
@@ -888,6 +1021,8 @@ publication() {
     else
         [[ -z "$TEST" ]] || die "a test release is never published."
     fi
+    FROM=$GITHUB
+    PUBLISHING=1
     if ((SHIPPING)); then
         ((dry == 0)) || usage
         ship
@@ -902,6 +1037,12 @@ publish() {
     /usr/bin/shlock -f "$BUILD_HOME/releases/publish.lock" -p $$ || die "a publish is running already: nothing was done."
     PUBLISH_LOCK="$BUILD_HOME/releases/publish.lock"
     [[ -d "$R/release" ]] || die "$VERSION isn't staged: scripts/release.sh build $VERSION."
+    if ((dry == 0)); then
+        case "$(published_so_far)" in
+            verified) say "$VERSION was published and verified. Nothing to do."; return ;;
+            made) verify_publication; return ;;
+        esac
+    fi
     COMMIT=$(json "$R/meta.json" commit)
     APP_ID=$(json "$R/meta.json" appId)
     mkdir -p "$R/tmp"
@@ -913,6 +1054,10 @@ publish() {
     check_release_key
     "$GH" auth status >/dev/null 2>&1 || die "gh isn't signed in: gh auth login."
     phase release-target
+    # The commit the files are built from, the one checked out here and the tag's have to be the same.
+    [[ "$(json "$R/meta.json" version)" == "$VERSION" ]] || die "$R holds $(json "$R/meta.json" version), not $VERSION. Nothing was done."
+    [[ -z "$(git status --porcelain --untracked-files=no)" ]] || die "This checkout has changes not committed, so it isn't the commit $VERSION is built from ($COMMIT). Nothing was done."
+    goes_on_from "$COMMIT" || die "$VERSION is built from $COMMIT, and this checkout is at $(git rev-parse HEAD). Publish it from the commit it's built from. Nothing was done."
     if [[ -s "$R/published/target" ]]; then
         local approved
         approved=$(cat "$R/published/target")
@@ -926,27 +1071,24 @@ publish() {
     else
         target=${target:-$COMMIT}
         [[ -z "$trial" || "$target" == "$COMMIT" ]] || die "A trial takes only its build commit."
-        if [[ -n "$trial" && "$SHIPPING" == 0 ]]; then
-            "$GH" api "repos/$REPO/commits/$COMMIT" >/dev/null
-        else
-            GH="$GH" node scripts/release-target.mjs "$REPO" "$VERSION" "$COMMIT" "$target" || die "Couldn’t verify the public commit. Nothing was published."
-        fi
+        GH="$GH" node scripts/release-target.mjs "$REPO" "$VERSION" "$COMMIT" "$target" || die "Couldn’t verify the public commit. Nothing was published."
     fi
     phase publish-plan
 
-    local tag="v$VERSION" name kind source plan=() stable=0 what="a beta"
+    local tag="v$VERSION" name kind source plan=() stable=0 what="a beta" latest
     [[ "$VERSION" == *-beta.* ]] || { stable=1; what="the latest release"; }
     PLAN="$R/tmp/plan.json"
     lanes plan "$VERSION" "$R/release/files.txt" > "$PLAN" || die "no plan for $VERSION (above): nothing was done."
-    FROM=$GITHUB
-    PUBLISHING=1
     # (After 0.8.0, its pinned feeds go on every release: without the pins, nothing is published.)
     if [[ "$LANE" == after ]] && ! node --input-type=module -e 'import { gatewayPins } from "./scripts/release-lanes.mjs"; process.exit(gatewayPins() ? 0 : 1)'; then
         die "0.8.0's appcast.xml and boxes.json aren't pinned in scripts/release-gateway.json: nothing after 0.8.0 is published before. Nothing was done."
     fi
+    latest=$(latest_tag) || die "Couldn't read which release is GitHub's Latest, and it has to stay known. Nothing was done."
+    ((stable)) || [[ "$latest" != "$tag" ]] || die "GitHub's Latest is $tag, and a beta never is. Nothing was done."
     read_release "$tag"
-    local own_state=$RELEASE_STATE own_assets=$RELEASE_ASSETS
-    if [[ "$own_state" == draft && -z "$trial" && "$RELEASE_TARGET" != "$target" ]]; then
+    local own_state=$RELEASE_STATE own_assets
+    own_assets=$(summed "$tag" "$RELEASE_ASSETS")
+    if [[ "$own_state" == draft && "$RELEASE_TARGET" != "$target" ]]; then
         die "The existing draft targets $RELEASE_TARGET instead of $target. Nothing was published."
     fi
     case "$own_state" in
@@ -961,7 +1103,7 @@ publish() {
             staged)
                 if [[ -z "$line" ]]; then
                     [[ "$own_state" != published ]] || die "$tag is published without $name: a published release's files never change. Nothing was done."
-                    plan+=("upload $name to $tag ($(size_of "$R/release/$source") bytes), and download it again to check it")
+                    plan+=("upload $name to $tag ($(size_of "$R/release/$source") bytes)")
                 elif [[ "$(awk '{print $3}' <<< "$line")" != "$(sha_of "$R/release/$source")" ]]; then
                     [[ "$own_state" != published ]] || die "$tag is published with another $name: a published release's files never change. Nothing was done."
                     plan+=("upload $name to $tag again: what's there isn't this file")
@@ -974,9 +1116,10 @@ publish() {
                 [[ -n "$line" ]] || plan+=("upload 0.8.0's own $name to $tag, as pinned, for every computer before 0.8.0") ;;
         esac
     done < <(lanes entries "$PLAN" own)
-    [[ "$own_state" == published ]] || plan+=("check $tag holds every file it should, then publish it as $what, and check each file at its public address")
+    [[ "$own_state" == published ]] || plan+=("check $tag holds every file it should, by GitHub's own record, then publish it as $what")
     read_release beta
     local beta_state=$RELEASE_STATE
+    [[ "$beta_state" != published || "$RELEASE_PRERELEASE" == true ]] || die "The beta tag's release isn't a pre-release on GitHub, and the beta channel has to be one. Nothing was done."
     # (Never a version older than the one the beta channel has: its computers wouldn't take it, and
     # install.sh and install.ps1 would put the older one on new computers.)
     # Every file that says it is read, the frozen 0.8.0 ones and the live ones (a publish that stopped between
@@ -985,17 +1128,17 @@ publish() {
     local said where said_on=()
     if [[ "$beta_state" == published ]]; then
         for said in boxes.json appcast.xml boxes-current.json appcast-current.xml; do
-            [[ -z "$(asset "$said")" ]] || said_on+=("$GITHUB/download/beta/$said")
+            [[ -z "$(asset "$said")" ]] || said_on+=("beta $said")
         done
     fi
     if ((stable)) && [[ "$LANE" == after ]]; then
-        said_on+=("$GITHUB/latest/download/boxes-current.json" "$GITHUB/latest/download/appcast-current.xml")
+        said_on+=("$latest boxes-current.json" "$latest appcast-current.xml")
     fi
     for where in ${said_on[@]+"${said_on[@]}"}; do
-        said=${where##*/}
-        curl -fsSL -o "$R/tmp/now-$said" "$where" ||
-            die "$where can't be read, so it isn't known which version it has: run publish again. Nothing was done."
-        node --input-type=module - "$R/tmp/now-$said" "$VERSION" <<'EOF' || die "$where has a newer release than $VERSION. Nothing was done."
+        said=${where#* }
+        fetch "${where% *}" "$said" "$R/tmp/now-$said" ||
+            die "$said on ${where% *} can't be read, so it isn't known which version it has: run the command again. Nothing was done."
+        node --input-type=module - "$R/tmp/now-$said" "$VERSION" <<'EOF' || die "$said on ${where% *} has a newer release than $VERSION. Nothing was done."
 import fs from "node:fs";
 import { newerVersion } from "./scripts/release-version.mjs";
 const [file, mine] = process.argv.slice(2);
@@ -1020,17 +1163,20 @@ EOF
         prepare_legacy
         plan+=("refresh appcast.xml on v0.7.2 (Latest) with $VERSION on beta and the original 0.7.2 stable item")
     fi
-    plan+=("check the beta tag holds every file it should, and the release from its links, as a computer sees it")
+    plan+=("check the beta tag holds every file it should, then look until people get each file at its address")
     say ""
     say "Publishing Kuvo $VERSION (built from $COMMIT, tag at $target) on github.com/$REPO:"
     local i=1
     for line in "${plan[@]}"; do say "  $i. $line"; i=$((i + 1)); done
+    say "Checked:"
+    if [[ "$target" == "$COMMIT" ]]; then say "  The files, this checkout and the tag: one commit, $COMMIT."
+    else say "  The files are built from $COMMIT, and the tag's commit $target holds the very same source."; fi
+    if ((stable == 0)); then say "  A beta: a pre-release, on the beta channel. GitHub's Latest stays $latest."
+    elif [[ "$latest" == "$tag" ]]; then say "  A stable release, for everyone: it's GitHub's Latest already."
+    elif ((said_stable)); then say "  A stable release, for everyone, as the command says: GitHub's Latest becomes $tag instead of $latest."
+    else say "  A stable release, for everyone: GitHub's Latest would become $tag instead of $latest. To publish it the command has to say --stable."; fi
     if ((dry)); then say "(A dry run: nothing was done.)"; return 0; fi
     phase publish
-    local typed
-    printf '\nType the version (%s) to publish it: ' "$VERSION"
-    if [[ -n "$trial" ]]; then read -r typed; else read -r typed < /dev/tty; fi
-    [[ "$typed" == "$VERSION" ]] || die "that isn't $VERSION: nothing was done."
 
     mkdir -p "$R/published"
     echo "$target" > "$R/published/target.new"
@@ -1038,6 +1184,7 @@ EOF
 
     # Every file as it goes up: the manifest signed as published now, 0.8.0's frozen feeds checked.
     prepare_files
+    if [[ "$LANE" == before ]]; then mkdir -p "$R/out/latest"; copy "$R/tmp/legacy.xml" "$R/out/latest/appcast.xml"; fi
 
     # 1. The release's own tag, as a draft no one sees, until every file is there and checked.
     if [[ "$own_state" == missing ]]; then
@@ -1045,36 +1192,33 @@ EOF
         ((stable)) && kind_flag=(--latest=false)
         notes=$(lanes notes "$VERSION")
         "$GH" release create "$tag" --repo "$REPO" --draft "${kind_flag[@]}" --target "$target" --title "Kuvo $VERSION" \
-            --notes "$notes" >/dev/null
+            --notes "$notes" >/dev/null || die "the draft $tag couldn't be made: nothing is public. Run the command again."
         own_state=draft
     fi
     if [[ "$own_state" == draft ]]; then
+        read_release "$tag"
         while read -r name _ _; do
             local file="$R/out/own/$name"
-            read_release "$tag"
             line=$(asset "$name")
-            # (GitHub gives most files' SHA-256; one it doesn't is checked by downloading it.)
-            if [[ -n "$line" && "$(awk '{print $3}' <<< "$line")" =~ ^($(sha_of "$file")|-)$ ]] && downloaded_is "$tag" "$name" "$file"; then
-                say "✓ $name is on $tag"; continue
-            fi
-            [[ -z "$line" ]] || "$GH" release delete-asset "$tag" "$name" --repo "$REPO" --yes >/dev/null
-            "$GH" release upload "$tag" "$file" --repo "$REPO" >/dev/null || die "$name couldn't be uploaded: run publish again."
-            downloaded_is "$tag" "$name" "$file" || die "$name, downloaded again, isn't the file: run publish again."
-            say "✓ uploaded $name to $tag, and checked it"
+            if is_file "$tag" "$line" "$file"; then say "✓ $name is on $tag"; continue; fi
+            [[ -z "$line" ]] || "$GH" release delete-asset "$tag" "$name" --repo "$REPO" --yes >/dev/null ||
+                die "the $name on the draft $tag couldn't be deleted to make way: nothing is public. Run the command again."
+            "$GH" release upload "$tag" "$file" --repo "$REPO" >/dev/null || die "$name couldn't be uploaded: nothing is public. Run the command again."
+            placed "$tag" "$name" "$file" "$(asset_id "$line")" ||
+                die "$name on $tag isn't the file that was uploaded, by GitHub's own record (its SHA-256): nothing is public. Run the command again."
+            say "✓ uploaded $name to $tag"
         done < <(lanes entries "$PLAN" own)
         # (Never published short of a file: a stable release becomes what every computer reads.)
         read_release "$tag"
-        summed "$tag" "$RELEASE_ASSETS" | lanes whole "$PLAN" own "$R/out/own" || die "$tag isn't whole (above), so it isn't published: run publish again."
-        if ((stable)); then "$GH" release edit "$tag" --repo "$REPO" --draft=false --prerelease=false --latest >/dev/null
-        else "$GH" release edit "$tag" --repo "$REPO" --draft=false --prerelease --latest=false >/dev/null; fi
+        summed "$tag" "$RELEASE_ASSETS" | lanes whole "$PLAN" own "$R/out/own" || die "$tag isn't whole (above), so it isn't published: run the command again."
+        local as=(--prerelease --latest=false)
+        ((stable)) && as=(--prerelease=false --latest)
+        "$GH" release edit "$tag" --repo "$REPO" --draft=false "${as[@]}" >/dev/null || die "GitHub didn't take the word to publish $tag. The beta channel wasn't changed. Run the command again."
         say "✓ published $tag as $what"
     else
-        summed "$tag" "$own_assets" | lanes whole "$PLAN" own "$R/out/own" || die "$tag is published, but not whole (above): a published release's files never change. Nothing on beta was changed."
+        lanes whole "$PLAN" own "$R/out/own" <<< "$own_assets" || die "$tag is published, but not whole (above): a published release's files never change. Nothing on beta was changed."
     fi
-    while read -r name _ _; do
-        public_is "$GITHUB/download/$tag/$name" "$R/out/own/$name" || die "$GITHUB/download/$tag/$name isn't the file: nothing on beta was changed. Run publish again."
-    done < <(lanes entries "$PLAN" own)
-    say "✓ every file of $tag, downloaded from its public address, is the one it should be"
+    as_planned
     if [[ "$LANE" == stone ]]; then
         lanes pins "$R/out/own/appcast.xml" "$R/out/own/boxes.json" > "$R/release-gateway.json"
         if [[ -n "$TEST" ]]; then cp "$R/release-gateway.json" "$TEST/release-gateway.json"
@@ -1084,11 +1228,12 @@ EOF
     # 2. The beta tag's files, each in one rename: the installers, the frozen feeds, the live ones, install.ps1 and install.sh last.
     if [[ "$beta_state" == missing ]]; then
         "$GH" release create beta --repo "$REPO" --prerelease --latest=false --target "$target" --title "Kuvo beta" \
-            --notes "The beta channel: its newest release's files. Each version's own are on its tag." >/dev/null
+            --notes "The beta channel: its newest release's files. Each version's own are on its tag." >/dev/null ||
+            die "the beta tag's release couldn't be made. Run the command again."
     fi
     while read -r name _ _; do replace_asset beta "$name" "$R/out/channel/$name"; done < <(lanes entries "$PLAN" channel)
     read_release beta
-    summed beta "$RELEASE_ASSETS" | lanes whole "$PLAN" channel "$R/out/channel" || die "the beta tag isn't whole (above): run publish again."
+    summed beta "$RELEASE_ASSETS" | lanes whole "$PLAN" channel "$R/out/channel" || die "the beta tag isn't whole (above): run the command again."
     mkdir -p "$R/done"
     if [[ "$LANE" == before ]]; then step latest-appcast publish_legacy; fi
     say ""
@@ -1100,50 +1245,48 @@ EOF
 # its place, so its address never gives half a file or another release's. (GitHub takes no file under a name
 # that's in use, so the old one is deleted first: for that one request its address gives nothing. Nothing
 # comes between the two: Ctrl-C and a closed Terminal wait, and the rename is tried again before it gives up.
-# Cut short there all the same, the file is missing until publish is run again.)
+# Cut short there all the same, the file is missing until the command is run again.)
 replace_asset() {
-    local tag=$1 name=$2 file=$3 line id
-    local next="$name.next"
+    local tag=$1 name=$2 file=$3 next="$2.next" line waiting before
     read_release "$tag"
     line=$(asset "$name")
+    waiting=$(asset "$next")
+    before=$(asset_id "$line")
     if [[ "$tag" != beta ]]; then
         [[ "$tag" == v0.7.2 && "$name" == appcast.xml && "$LANE" == before &&
-           "${line:-$(asset "$next")}" == "$LEGACY_SOURCE" ]] || die "The shared feed changed. Run publish again."
+           "${line:-$waiting}" == "$LEGACY_SOURCE" ]] || die "The shared feed changed. Run the command again."
     fi
-    if [[ -n "$line" && "$(awk '{print $3}' <<< "$line")" == "$(sha_of "$file")" ]]; then say "✓ $name on $tag is the one"; return; fi
-    # (Cut short between the delete and the rename before: the one waiting beside it, checked, goes in place now.)
-    if [[ -z "$line" && -n "$(asset "$next")" ]] && downloaded_is "$tag" "$next" "$file"; then
-        rename_asset "$tag" "$(asset "$next" | awk '{print $4}')" "$name" "$file"
-        return
+    if is_file "$tag" "$line" "$file"; then say "✓ $name on $tag is the one"; return; fi
+    # (Cut short before: the one waiting beside it, checked, goes in place now.)
+    if ! is_file "$tag" "$waiting" "$file"; then
+        [[ "$tag" == beta || -n "$line" ]] || die "Couldn't verify the waiting feed on $tag. Run the command again."
+        [[ -z "$waiting" ]] || "$GH" release delete-asset "$tag" "$next" --repo "$REPO" --yes >/dev/null ||
+            die "the $next left on $tag couldn't be deleted. Run the command again."
+        mkdir -p "$R/tmp/next"
+        copy "$file" "$R/tmp/next/$next"
+        "$GH" release upload "$tag" "$R/tmp/next/$next" --repo "$REPO" >/dev/null || die "$name couldn't be uploaded to $tag: run the command again."
+        placed "$tag" "$next" "$file" "$(asset_id "$waiting")" ||
+            die "$next on $tag isn't the file that was uploaded, by GitHub's own record (its SHA-256). The $name there is as it was. Run the command again."
+        waiting=$(asset "$next")
+        [[ "$tag" == beta || "$(asset "$name")" == "$line" ]] || die "The shared feed changed. Run the command again."
     fi
-    [[ "$tag" == beta || -n "$line" ]] || die "Couldn't verify the waiting feed on $tag. Run publish again."
-    [[ -z "$(asset "$next")" ]] || "$GH" release delete-asset "$tag" "$next" --repo "$REPO" --yes >/dev/null
-    mkdir -p "$R/tmp/next"
-    copy "$file" "$R/tmp/next/$next"
-    "$GH" release upload "$tag" "$R/tmp/next/$next" --repo "$REPO" >/dev/null || die "$name couldn't be uploaded to $tag: run publish again."
-    downloaded_is "$tag" "$next" "$file" || die "$name, downloaded again from $tag, isn't the file: run publish again."
-    read_release "$tag"
-    id=$(asset "$next" | awk '{print $4}')
-    [[ "$id" =~ ^[0-9]+$ ]] || die "$next isn't listed on $tag yet: run publish again (the one there is as it was)."
-    [[ "$tag" == beta || "$(asset "$name")" == "$line" ]] || die "The shared feed changed. Run publish again."
     trap '' INT TERM HUP
     if [[ -n "$line" ]] && ! "$GH" release delete-asset "$tag" "$name" --repo "$REPO" --yes >/dev/null; then
         trap 'exit 130' INT TERM HUP
-        die "the $name there couldn't be deleted to make way: run publish again (it's as it was)."
+        die "the $name on $tag couldn't be deleted to make way: run the command again (it's as it was)."
     fi
-    rename_asset "$tag" "$id" "$name" "$file"
+    rename_asset "$tag" "$(asset_id "$waiting")" "$name" "$file" "$before"
 }
-# The file waiting as asset <id> renamed <name>, tried again before it gives up; then checked at its address.
+# The file waiting as asset <id> renamed <name>, tried again before it gives up; then checked in GitHub's record.
 rename_asset() {
-    local tag=$1 id=$2 name=$3 file=$4 try renamed=0
-    trap '' INT TERM HUP
+    local tag=$1 id=$2 name=$3 file=$4 before=$5 try renamed=0
     for try in 1 2 3 4 5 6; do
         if "$GH" api -X PATCH "repos/$REPO/releases/assets/$id" -f name="$name" >/dev/null; then renamed=1; break; fi
         sleep $((try * 2))
     done
     trap 'exit 130' INT TERM HUP
-    ((renamed)) || die "$name.next couldn't be put in place of $name: run publish again."
-    public_is "$GITHUB/download/$tag/$name" "$file" || die "$GITHUB/download/$tag/$name isn't the file: run publish again."
+    ((renamed)) || die "$name.next couldn't be put in place of $name on $tag: run the command again."
+    placed "$tag" "$name" "$file" "$before" "$id" || die "$name on $tag isn't the file it should be, by GitHub's own record (its id and SHA-256). Run the command again."
     say "✓ $name on $tag"
 }
 
@@ -1170,6 +1313,11 @@ status_of() {
 status() { release_of "$@"; status_of; }
 
 SHIPPING=0
+# No release with the Marketplace list's test key, from its first step to its last. (The box doesn't
+# build with it either: box/crates/kuvo_keeper/src/marketplace_key.rs.)
+case "${1:-}" in
+    ship|build|sign|publish) ./scripts/marketplace-pin.sh >/dev/null || die "nothing was done." ;;
+esac
 phase() {
     PHASE=$1
     say "→ $PHASE"
@@ -1179,20 +1327,22 @@ finish_release() {
     [[ -z "${PUBLISH_LOCK:-}" ]] || rm -f "$PUBLISH_LOCK"
     [[ -z "${BUILD_LOCK:-}" ]] || rm -f "$BUILD_LOCK"
     [[ -z "${SHIP_LOCK:-}" ]] || rm -f "$SHIP_LOCK"
-    if ((SHIPPING && status)); then
+    if ((status)) && [[ "$PHASE" == check ]]; then
+        printf 'Stopped at check. All of %s is published; the same command only looks again: %s\n' "$VERSION" "$RESUME" >&2
+    elif ((SHIPPING && status)) && [[ "$PHASE" != arguments ]]; then
         printf 'Stopped at %s. Resume with %s\n' "$PHASE" "$RESUME" >&2
     fi
 }
 case "${1:-}" in
     ship|build|publish)
         PHASE=arguments BUILD_LOCK="" SHIP_LOCK="" PUBLISH_LOCK=""
+        printf -v RESUME '%q ' scripts/release.sh "$@"
         trap finish_release EXIT
         trap 'exit 130' INT TERM HUP ;;
 esac
 case "${1:-}" in
     ship) [[ $# -ge 2 ]] || usage
         SHIPPING=1
-        printf -v RESUME '%q ' scripts/release.sh "$@"
         shift
         publication "$@" ;;
     build) shift; [[ $# -ge 1 ]] || usage; build "$@" ;;

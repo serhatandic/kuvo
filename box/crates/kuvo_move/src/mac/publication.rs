@@ -768,7 +768,7 @@ impl Plan {
             .is_some_and(|meta| meta.is_file())
             .then_some(keys);
         let mut source_kind = Source::App07;
-        for name in [kuvo_store::link::NAME, "serve.json", "keeper.json", "setup-card.json"] {
+        for name in kuvo_store::link::HOME_MARKERS {
             if metadata(&source_box.join("run").join(name))?.is_some() {
                 source_kind = Source::AppBox;
                 break;

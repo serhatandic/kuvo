@@ -178,8 +178,7 @@ struct TranscriptCheckpoint {
     header: String,
     cursor: Option<TranscriptRevision>,
     decoded: u64,
-    /// The conversation's title and its bot's name in `header`: with only these changed, no
-    /// record is read again.
+    /// The newest event carries the title. A name change needs no transcript read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     title: Option<String>,
     #[serde(default, rename = "botName", skip_serializing_if = "Option::is_none")]

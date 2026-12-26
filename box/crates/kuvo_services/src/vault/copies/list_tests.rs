@@ -571,7 +571,9 @@ fn a_list_from_the_document_comes_over_as_it_is() {
     // The other one had it in the document too: it needs no mail.
     let signed = Signed::read(&setup.signed).unwrap();
     assert!(!setup.computers[1].list.follow(signed).unwrap());
+    assert!(setup.computers[1].list.wants_the_documents());
     assert!(!setup.computers[1].list.from_document(&Catalogue::default()).unwrap());
+    assert!(!setup.computers[1].list.wants_the_documents(), "one that isn't it is tried once");
     assert!(setup.computers[1].list.from_document(&old).unwrap());
     assert_eq!((setup.has(1).len(), setup.sent), (2_000, (0, 0)));
     assert!(setup.how(1, 3) == Some(How::Ask) && setup.computers[1].list.catalogue().unwrap().unwrap().paused_items.contains_key(&item(4).id));

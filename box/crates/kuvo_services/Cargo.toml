@@ -37,6 +37,7 @@ md-5 = "0.10"
 memchr = "2"
 kuvo_agents = { path = "../kuvo_agents" }
 kuvo_engine = { path = "../kuvo_engine" }
+kuvo_keeper = { path = "../kuvo_keeper" }
 kuvo_os = { path = "../kuvo_os" }
 kuvo_peers = { path = "../kuvo_peers" }
 kuvo_protocol = { path = "../kuvo_protocol" }

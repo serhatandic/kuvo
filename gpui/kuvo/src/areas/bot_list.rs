@@ -397,7 +397,7 @@ impl AreaView {
         let focus = crate::bot_face::focus_of(&entry.key, cx);
         let behind = entry.selected.then(|| c.sidebar.blend(c.selected));
         let on = behind.unwrap_or(c.sidebar);
-        let moving = entry.target.as_ref().and_then(|target| self.moves.as_ref()?.read(cx).row_status(target, cx));
+        let moving = self.moving_target(entry, cx).and_then(|target| self.moves.as_ref()?.read(cx).row_status(target, cx));
         let face = self.draw_face(entry, px(BOT_FACE), moving.is_some(), cx);
         let avatar = crate::bot_face::sidebar_avatar(&entry.id, &entry.name, face, entry.mark.as_ref());
         let trailing = entry.mark.as_ref().map(|mark| {
@@ -425,7 +425,7 @@ impl AreaView {
             None => (format!("{}-when-{}", entry.selector, entry.when), entry.when.as_str()),
         };
         let lines = bot_lines(entry.name.clone(), Some(beside), detail, trailing, entry.selected, cx);
-        let row = bot_row(entry.selector.clone(), avatar, lines, entry.selected, &focus, entry.said(), cx);
+        let row = bot_row(entry.selector.clone(), avatar, lines, entry.selected, &focus, self.row_said(entry, cx), cx);
         self.alive(entry, row, focus, false, cx)
     }
 
@@ -442,7 +442,8 @@ impl AreaView {
             beside: entry.computer.clone().filter(|_| twin),
             selected: entry.selected,
             quiet: entry.quiet(),
-            said: entry.said(),
+            progress: self.moving_target(entry, cx).and_then(|target| self.moves.as_ref()?.read(cx).moving(target)?.fraction()),
+            said: self.row_said(entry, cx),
         }.draw(&focus, cx);
         let cell = self.pin_keys(&entry.id, cell, cx).tooltip(self.tip(entry, cx));
         self.alive(entry, cell, focus, true, cx)
@@ -461,7 +462,7 @@ impl AreaView {
         let face = div().debug_selector(move || on).child(face);
         let face = div().when(selected, |d| d.debug_selector(move || over)).child(face).into_any_element();
         let mark = self.corner(entry, behind, cx);
-        let face = narrow_face(format!("bot-avatar-{}", entry.key), face, mark, selected, &focus, entry.said(), cx).tooltip(self.tip(entry, cx));
+        let face = narrow_face(format!("bot-avatar-{}", entry.key), face, mark, selected, &focus, self.row_said(entry, cx), cx).tooltip(self.tip(entry, cx));
         self.alive(entry, face, focus, pinned, cx)
     }
 
@@ -474,7 +475,21 @@ impl AreaView {
     }
 
     fn move_words(&self, entry: &Entry, cx: &App) -> Option<String> {
-        self.moves.as_ref()?.read(cx).row_status_words(entry.target.as_ref()?).map(str::to_owned)
+        self.moves.as_ref()?.read(cx).row_status_words(self.moving_target(entry, cx)?).map(str::to_owned)
+    }
+
+    /// All its row says, for a screen reader.
+    fn row_said(&self, entry: &Entry, cx: &App) -> String {
+        match self.move_words(entry, cx) {
+            Some(words) => format!("{}, {words}", entry.title()),
+            None => entry.said(),
+        }
+    }
+
+    /// What a move of it is told by, until its row is the one on the computer it goes to.
+    fn moving_target<'a>(&self, entry: &'a Entry, cx: &App) -> Option<&'a MoveTarget> {
+        let moves = self.moves.as_ref()?.read(cx);
+        entry.target.as_ref().filter(|target| !moves.arrived(target, entry.source.as_ref()))
     }
 
     fn is_moving(&self, entry: &Entry, cx: &App) -> bool {
@@ -567,7 +582,7 @@ impl AreaView {
                     let cell = PinnedFace {
                         selector: format!("pin-coming-{}", coming.id),
                         face: kuvo_ui::AvatarFrame::blank(PINNED_FACE).into_any_element(),
-                        mark: None, name: String::new(), beside: None, selected: false, quiet: true, said: coming.said(),
+                        mark: None, name: String::new(), beside: None, selected: false, quiet: true, progress: None, said: coming.said(),
                     }.draw(&focus, cx).tooltip(coming.tip());
                     self.unlisted(&coming.id, cell, cx)
                 }
