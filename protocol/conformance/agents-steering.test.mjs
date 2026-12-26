@@ -465,14 +465,15 @@ test("Cursor: messages from other agents, for the next step and for after the tu
   assert.equal(secondSteer.agentId, toolAgent, "Steered into another Cursor agent");
   assert.equal(cur.sent().filter(e => e.text.includes("Cursor next step")).length, 0, "Steered message started a turn of its own");
   assert.equal(cur.cancels().length, 0);
+  // (It takes the message at once, and hears it when its tool is over.)
+  cur.go("cursor-tool-ended");
+  await until(async () => texts(await cur.rows(target)).join("").includes("Still working second"), "The tool never completed");
   const nextRows = await until(async () => {
     const rows = await cur.rows(target);
     return texts(rows).join("").includes("Heard next step")
       && rows.some(row => row.type === "user" && row.id === "msg_cursorNextStep") && rows;
   }, "Cursor didn't hear the next-step message before the turn ended", 8000);
   assert.equal(nextRows.filter(row => row.type === "idle").length, 1, "The turn ended before the next-step message arrived");
-  cur.go("cursor-tool-ended");
-  await until(async () => texts(await cur.rows(target)).join("").includes("Still working second"), "The tool never completed");
   assert.equal(cur.cancels().length, 0);
   cur.go("cursor-second-ended");
   const secondRows = await cur.idles(target, 2);

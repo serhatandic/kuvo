@@ -323,6 +323,17 @@ impl Projection {
         events.push(TurnEvent::StepBoundary);
     }
 
+    /// Whether a call it made hasn't ended, as far as it says. (Not a read: it doesn't always say
+    /// how one ended.)
+    pub fn calls_run(&self) -> bool {
+        self.calls.iter().any(|(id, call)| {
+            !matches!(tools::status(call), "completed" | "failed" | "cancelled")
+                && tools::kind(call) != "read"
+                && !self.settled.contains(id)
+                && !self.declined.contains_key(id)
+        })
+    }
+
     fn tool(&mut self, events: &mut Vec<TurnEvent>, update: &Call, cx: &Context) {
         let id = tools::id(update).to_owned();
         if id.is_empty() {

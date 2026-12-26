@@ -8,6 +8,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - When another agent gives a bot something to do, the bot no longer notifies you of what it’s about to do. You hear from it for a result, a problem or a question of yours, and once it has started sessions or handed out work.
+- What you write while a browser step, a sign-in, a code or a Vault request waits for you reaches the agent at once, in the same turn, with every coding agent. The browser's card goes away; a Vault request stays for you to answer.
+- A long quiet step, like a build or a deployment, no longer ends the answer halfway as if the agent were done. Before, that could happen after you wrote to it while it worked.
+- A code you give for a page is typed like on a keyboard, so pages with a box for each digit get all of it. If a page takes only part of it, the agent knows, and it never sees the code itself.
+- When an agent needs you to do something on a page, Open Page on its card shows that page beside the chat. The card goes away if the page is closed.
 - On a Mac that several people use, Kuvo Helper is in the lists in System Settings from the first permission you allow, also right after moving from Kuvo Code 0.7. Before, it could be missing there.
 - On a Mac that had an early beta, Kuvo takes away the old Kuvo Helper that beta left behind.
 - If Kuvo Helper is on in System Settings and Kuvo still waits, the row says how to put that right.

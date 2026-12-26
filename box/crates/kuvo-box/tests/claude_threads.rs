@@ -18,7 +18,7 @@ use kuvo_agents::{
     session::{
         Answer, Decision, Delivery, EventEnvelope, ModelRef, Outcome, PermissionAsk,
         PermissionMode, PermissionReply, Preflight, Prompt, QuestionAsk, SessionContext, Steer,
-        SteerReceipt, TurnEvent, TurnInput, TurnKind, TurnSink, VendorState,
+        SteerReceipt, ToolState, TurnEvent, TurnInput, TurnKind, TurnSink, VendorState,
     },
 };
 use kuvo_store::home::Home;
@@ -37,6 +37,13 @@ fn claude_reconnects_with_the_same_pids_and_answers_an_open_ask_once() {
 #[test]
 fn a_slow_steer_is_answered_in_the_same_running_turn() {
     run_fixture("slow-steer");
+}
+
+/// The turn goes on with a message that reached Claude just as it answered: a call of it that says
+/// nothing for longer than a missed message is waited for isn't the turn's end (#7088).
+#[test]
+fn a_long_call_after_a_steer_taken_late_does_not_end_the_turn() {
+    run_fixture("quiet-call");
 }
 
 #[test]
@@ -274,10 +281,13 @@ fn run_claude_adapter() {
         .unwrap();
     runtime.block_on(async {
         let case = env::var("CLAUDE_FIXTURE_CASE").unwrap();
-        tokio::time::timeout(Duration::from_secs(40), async {
+        // (It moves its clock on ten minutes itself.)
+        let most = Duration::from_secs(if case == "quiet-call" { 3600 } else { 40 });
+        tokio::time::timeout(most, async {
             match case.as_str() {
                 "reconnect" => scenario(root).await,
                 "slow-steer" => slow_steer(root).await,
+                "quiet-call" => quiet_call(root).await,
                 "own-result" => own_result(root, false).await,
                 "own-result-handover" => own_result(root, true).await,
                 "drain-ask" => drain_ask(root).await,
@@ -1806,6 +1816,51 @@ async fn slow_steer(root: PathBuf) {
     agent.shutdown().await.unwrap();
 }
 
+async fn quiet_call(root: PathBuf) {
+    let (runtime, factory) = fixture_runtime(&root);
+    let roster = activate(&runtime, factory).await;
+    let agent = claude(&roster);
+    let holder = agent
+        .open_thread(context(&root, VendorState::default()))
+        .await
+        .unwrap();
+    let (sink, mut frames, _) = Sink::new();
+    let active = holder
+        .start(fixture_prompt("turn_quiet", "answer as a message comes"), sink)
+        .await
+        .unwrap();
+    let late = prompt("msg_quiet_late", "and the tests");
+    let receipt = active.steer_receipt(&late).unwrap();
+    assert_eq!(active.steer(late).await.unwrap(), Steer::Accepted);
+    // It took the message after its result, and its call runs.
+    loop {
+        if let TurnEvent::Tool { state: ToolState::Running { .. }, .. } = frames.recv().await.unwrap().event {
+            break;
+        }
+    }
+    // (Handled after that frame: whatever it set or cleared stands.)
+    let _ = holder.resolve_steer(receipt).await.unwrap();
+    tokio::time::pause();
+    let ended = tokio::time::timeout(Duration::from_secs(600), async {
+        loop {
+            if let TurnEvent::Finished(result) = frames.recv().await.unwrap().event {
+                break result;
+            }
+        }
+    })
+    .await;
+    tokio::time::resume();
+    assert!(ended.is_err(), "the turn ended with a call under way: {ended:?}");
+    fs::write(root.join("quiet-call-over"), "").unwrap();
+    let end = finish(&mut frames).await;
+    assert!(end.iter().any(|event| matches!(&event.event, TurnEvent::Tool { state: ToolState::Completed { .. }, .. })));
+    assert!(end.iter().any(|event| matches!(&event.event, TurnEvent::TextDelta { delta, .. } if delta == "The tests pass")));
+    assert!(matches!(&end.last().unwrap().event,
+        TurnEvent::Finished(result) if matches!(result.outcome, Outcome::Succeeded) && result.missed.is_empty()
+    ));
+    agent.shutdown().await.unwrap();
+}
+
 /// A skill removed in Marketplace (`removed-skills.json`, as the box's projection writes it) is
 /// turned off in Claude Code's own settings: one it finds itself (its built-in ones,
 /// ~/.claude/skills) too, by its name and as Anthropic's skills plugin names it. Restored, the
@@ -2141,6 +2196,7 @@ fn context(root: &Path, state: VendorState) -> SessionContext {
         directory: root.to_owned(),
         state,
         background: Default::default(),
+        person_waits: Default::default(),
         own_turns: Default::default(),
         completion_inbox: None,
     }
@@ -2344,6 +2400,7 @@ fn claude_wire_fixture() {
     let mut own_waiting = false;
     let mut update_approval = false;
     let mut slow = None;
+    let mut quiet = None;
     let mut steered = None;
     let mut late_task = false;
     let mut merged = false;
@@ -2393,7 +2450,20 @@ fn claude_wire_fixture() {
                 }
             }
             Some("user") if message["priority"] == "next" => {
-                if let Some(first) = slow.as_ref() {
+                if let Some(first) = quiet.take() {
+                    result(vec![first]);
+                    took(&message["uuid"]);
+                    emit(json!({"type":"assistant","message":{"id":"tests","model":"haiku","content":[
+                        {"type":"tool_use","id":"long-call","name":"Bash","input":{"command":"make test"}}]}}));
+                    let uuid = message["uuid"].clone();
+                    std::thread::spawn(move || {
+                        wait_for_file("quiet-call-over");
+                        emit(json!({"type":"user","message":{"role":"user","content":[
+                            {"type":"tool_result","tool_use_id":"long-call","content":"ok"}]}}));
+                        assistant("tests-over", "The tests pass");
+                        result(vec![uuid]);
+                    });
+                } else if let Some(first) = slow.as_ref() {
                     if let Some(steered) = steered.take() {
                         took(&steered);
                         took(&message["uuid"]);
@@ -2789,6 +2859,10 @@ fn claude_wire_fixture() {
                     "slow steer" => {
                         slow = Some(message["uuid"].clone());
                         assistant("slow-first", "Working on the first prompt");
+                    }
+                    "answer as a message comes" => {
+                        quiet = Some(message["uuid"].clone());
+                        assistant("quiet-first", "Here it is");
                     }
                     "leave own turn" => {
                         assistant("first", "First prompt");

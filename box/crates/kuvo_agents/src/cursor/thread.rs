@@ -109,7 +109,8 @@ enum Command {
         Arc<dyn TurnSink>,
         oneshot::Sender<io::Result<Arc<dyn ActiveTurn>>>,
     ),
-    Steer(u64, Prompt, oneshot::Sender<io::Result<Steer>>),
+    /// The first says the SDK was given it, the second what became of it.
+    Steer(u64, Prompt, oneshot::Sender<()>, oneshot::Sender<io::Result<Steer>>),
     /// The turn with this run has the message with this ID.
     Took(u64, String),
     Interrupt(u64, oneshot::Sender<io::Result<()>>),
@@ -169,10 +170,14 @@ struct TurnHandle {
 
 impl ActiveTurn for TurnHandle {
     fn steer(&self, prompt: Prompt) -> AdapterCall<'_, Steer> {
+        self.steer_handing(prompt, oneshot::channel().0)
+    }
+
+    fn steer_handing(&self, prompt: Prompt, handed: oneshot::Sender<()>) -> AdapterCall<'_, Steer> {
         let (run, commands) = (self.run, self.commands.clone());
         Box::pin(async move {
             let (tx, rx) = oneshot::channel();
-            if commands.send(Command::Steer(run, prompt, tx)).await.is_err() {
+            if commands.send(Command::Steer(run, prompt, handed, tx)).await.is_err() {
                 return Ok(Steer::Declined);
             }
             rx.await.unwrap_or(Ok(Steer::Declined))
@@ -405,7 +410,7 @@ impl Actor {
                     let Some(cmd) = cmd else { break };
                     match cmd {
                         Command::Start(i, s, r) => { let _ = r.send(self.start_turn(i, s).await); }
-                        Command::Steer(run, prompt, r) => { self.steer(run, prompt, r); }
+                        Command::Steer(run, prompt, handed, r) => { self.steer(run, prompt, handed, r); }
                         Command::Took(run, message) => { self.took(run, message).await; }
                         Command::Interrupt(run, r) => { let _ = r.send(self.interrupt(run).await); }
                         Command::Prepare(r) => { let _ = r.send(self.prepare_replacement().await); }
@@ -1010,7 +1015,7 @@ impl Actor {
 
     /// A message for the turn under way, at its next step (`Run.steer`). An older worker or
     /// SDK without it declines, so the message waits for the next turn as before.
-    fn steer(&mut self, run: u64, prompt: Prompt, reply: oneshot::Sender<io::Result<Steer>>) {
+    fn steer(&mut self, run: u64, prompt: Prompt, handed: oneshot::Sender<()>, reply: oneshot::Sender<io::Result<Steer>>) {
         let Some(text) = steer_text(&prompt) else {
             let _ = reply.send(Ok(Steer::Declined));
             return;
@@ -1035,9 +1040,15 @@ impl Actor {
             let message = prompt.id;
             // Without a limit of its own: the SDK holds the message until the turn has it or
             // ends, so giving up earlier would send it twice.
-            let answer = rpc
-                .request("steer", Some(json!({ "run": run, "text": text, "message": message })), None)
-                .await;
+            let steer = rpc.request("steer", Some(json!({ "run": run, "text": text, "message": message })), None);
+            // The worker takes what it's asked in order, so its answer to this one (a refusal from
+            // one of an earlier Kuvo) says the SDK was given the message.
+            let given = async {
+                if let Ok(_) | Err(Failure::Refused(_)) = rpc.request("handed", None, Some(Duration::from_secs(10))).await {
+                    let _ = handed.send(());
+                }
+            };
+            let (answer, ()) = tokio::join!(biased; steer, given);
             let steer = match answer {
                 Ok(answer) if answer["outcome"].as_str() == Some("complete_delivered") => {
                     let _ = commands.send(Command::Took(run, message)).await;

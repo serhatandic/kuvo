@@ -27,6 +27,10 @@ use tools::*;
 #[path = "page_sign_in.rs"]
 mod sign_in;
 use sign_in::*;
+#[path = "code.rs"]
+mod code;
+pub(super) use code::Codes;
+use code::Typed;
 
 fn bad(message: impl Into<String>) -> io::Error {
     io::Error::other(message.into())
@@ -308,6 +312,9 @@ struct Context<'a> {
     guard: Option<Guard>,
     accept_dialog: bool,
     cancel: &'a CancellationToken,
+    /// A card's wait ended without its answer (the person wrote, or a Vault request is still open):
+    /// the call is over, with nothing of a page in its answer.
+    left: bool,
 }
 impl Drop for Context<'_> {
     fn drop(&mut self) {
@@ -349,6 +356,7 @@ impl<'a> Context<'a> {
             guard: None,
             accept_dialog,
             cancel,
+            left: false,
         };
         ctx.engage().await?;
         Ok(ctx)
@@ -495,7 +503,8 @@ impl<'a> Context<'a> {
         let id = fresh();
         let args = json!({"kuvoSnapshot":id,"kuvoHandlers":if handlers.is_array(){handlers}else{json!([])}});
         let expression = format!(
-            "(async function({{kuvoSnapshot,kuvoHandlers}}){{\n{}\n}})({args})",
+            "(async function({{kuvoSnapshot,kuvoHandlers}}){{\n{}\n{}\n}})({args})",
+            self.live.config.script("hideCode"),
             self.live.config.script("snapshot")
         );
         let Ok(result) = self.live.evaluate(&self.p, &expression, true, true).await else {
@@ -575,6 +584,20 @@ impl<'a> Context<'a> {
         // Do not echo page/CDP messages from an operation containing a secret.
         Ok(if result == "ok" { result } else { "The page or field changed: nothing was filled. Take a fresh browser_snapshot and try again.".into() })
     }
+    /// The page's words, without what the user gave through Kuvo.
+    async fn words(&self) -> io::Result<String> {
+        self.run(&self.hiding_code("text"), json!({})).await
+    }
+    /// Script `name` once a code typed here is marked as secret, wherever the page shows it now.
+    fn hiding_code(&self, name: &str) -> String {
+        format!("{}\n{}", self.live.config.script("hideCode"), self.live.config.script(name))
+    }
+    /// Its arguments before a picture, for the next pages of the origin a code was typed into. (Read
+    /// in a world of Kuvo's own, but the marks are in the page: only one that had the code gets them.)
+    async fn codes(&self) -> Value {
+        let site = fill_site(&self.live.address(&self.p).await).unwrap_or_default();
+        json!({"codes":self.live.codes.typed(&site),"codesSite":site_of(&site)})
+    }
     async fn same_page(&self, host: &str, fields: &[(i64, &str)]) -> io::Result<Option<String>> {
         if fill_site(&self.live.address(&self.p).await).as_deref() != Some(host) {
             return Ok(Some(format!(
@@ -606,9 +629,15 @@ impl<'a> Context<'a> {
         params["targetId"] = json!(self.p.target);
         if let Some(caller) = self.caller {
             params["session"] = json!(caller);
+            params["root"] = json!(self.rights.resources.root());
         }
         self.pause().await;
         let answer = self.live.asks.ask(params, self.cancel).await;
+        // (The agent reads what they wrote now: the page can be another's, or gone.)
+        if answer["type"] == "wrote" {
+            self.left = true;
+            return Ok(answer);
+        }
         self.resume().await?;
         Ok(answer)
     }
@@ -622,6 +651,10 @@ impl<'a> Context<'a> {
         let answer = server
             .vault_fill(body, self.session_bound, self.cancel.clone())
             .await;
+        if let Some((409, said)) = &answer && crate::vault::asked_and_open(words(&said["message"])) {
+            self.left = true;
+            return Ok(answer);
+        }
         self.resume().await?;
         Ok(answer)
     }
@@ -638,8 +671,10 @@ impl<'a> Context<'a> {
         }
     }
 }
+/// What a call is told whose card what the person wrote took back.
+const WROTE: &str = "The user wrote to you instead of answering, so the card is gone: nothing was done or given. Read what they wrote before you go on, and ask again only if it's still needed. If you're a subagent, it went to the agent that started you: stop here and tell it.";
 fn no_answer(answer: &Value, what: &str) -> String {
-    match words(&answer["type"]){"autopilot"=>"This is on Autopilot: nothing was put to the user, and nothing was chosen for you. If only the user can do it, don't do it or ask again: leave that step undone, carry on with everything else, and list what's left for them in your final reply.".into(),"nobody"=>"No one has Kuvo open to answer now. Carry on with what you can without it, and say in your reply what you need; if you work on your own (a bot), schedule a wake-up to try again later.".into(),"timedOut"=>"The user didn't answer in time. Carry on with what you can without it, and say in your reply what you need; if you work on your own (a bot), schedule a wake-up to try again later.".into(),"lost"=>"The connection to the browser closed while the user was answering. Try again.".into(),_=>format!("The user didn't {what}. Ask them in the chat how to go on.")}
+    match words(&answer["type"]){"autopilot"=>"This is on Autopilot: nothing was put to the user, and nothing was chosen for you. If only the user can do it, don't do it or ask again: leave that step undone, carry on with everything else, and list what's left for them in your final reply.".into(),"nobody"=>"No one has Kuvo open to answer now. Carry on with what you can without it, and say in your reply what you need; if you work on your own (a bot), schedule a wake-up to try again later.".into(),"timedOut"=>"The user didn't answer in time. Carry on with what you can without it, and say in your reply what you need; if you work on your own (a bot), schedule a wake-up to try again later.".into(),"wrote"=>WROTE.into(),"lost"=>"The connection to the browser closed while the user was answering. Try again.".into(),_=>format!("The user didn't {what}. Ask them in the chat how to go on.")}
 }
 fn describe(target: &Target, rights: &Access) -> String {
     if empty(&target.url) {
@@ -687,6 +722,13 @@ async fn tab_list(live: &Living, rights: &Access, caller: Option<&str>) -> io::R
     }
     Ok(format!("Tabs:\n{}", listed.join("\n")))
 }
+/// Whether the page at `url` is one that `listed` (`tab_list`) has.
+pub(crate) fn lists_page(listed: &str, url: &str) -> bool {
+    listed.lines().filter(|line| line.starts_with('[')).filter_map(|line| line.rsplit_once(" — ")).any(|(_, address)| {
+        let address = address.trim_end_matches(" (in use)").trim_end_matches(" (user’s tab)");
+        address.trim_end_matches('/') == url.trim_end_matches('/')
+    })
+}
 impl Browser {
     pub(crate) async fn call(
         &self,
@@ -717,9 +759,30 @@ impl Browser {
             live.tabs.lock().await.tasks.insert(session.to_owned());
         }
         let result = perform(live, server, session, session_bound, rights, params, &cancel).await;
-        match result {
+        let mut said = match result {
             Ok(value) => value,
             Err(error) => text(format!("The browser ran into a problem: {error}"), true),
+        };
+        for part in said["content"].as_array_mut().into_iter().flatten().filter(|part| part["type"] == "text") {
+            part["text"] = json!(live.codes.hide(words(&part["text"])));
         }
+        said
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lists_page;
+
+    #[test]
+    fn a_page_is_the_conversations_where_its_tabs_list_it() {
+        let listed = "Tabs:\n[2] Check — https://bank.example/check\n[4] News — today — https://news.example/ (user’s tab) (in use)\n[5] New tab — empty";
+        for url in ["https://bank.example/check", "https://news.example", "https://news.example/"] {
+            assert!(lists_page(listed, url), "{url}");
+        }
+        for url in ["https://bank.example/", "https://bank.example/check?to=1", "today"] {
+            assert!(!lists_page(listed, url), "{url}");
+        }
+        assert!(!lists_page("No tabs are available to this conversation.", "https://bank.example/check"));
     }
 }

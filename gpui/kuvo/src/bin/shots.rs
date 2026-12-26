@@ -1005,6 +1005,16 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "asking", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-why", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-code", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-open", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-folded", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-several", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-code", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-code-open", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-gone", width: 1340., height: 840., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-narrow", width: 640., height: 760., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-narrow-open", width: 640., height: 760., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "asked-page-away", width: 1340., height: 840., session: Some("ses_releases"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-step", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-away", width: 1280., height: 820., session: Some("ses_releases"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "asking-taken-back", width: 1280., height: 820., session: Some("ses_limits"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -5370,6 +5380,17 @@ fn panel_file_unknown(workspace: &mut Workspace, window: &mut Window, cx: &mut C
     panel_preview(workspace, "archive.bin", false, window, cx);
 }
 
+/// A made-up page with a security check on it: a heading, two lines and a button, as plain blocks.
+fn asked_page_picture(width: u32, height: u32) -> image::RgbImage {
+    let mut picture = image::RgbImage::from_pixel(width, height, image::Rgb([250, 250, 250]));
+    for (x, y, w, h, color) in [(60, 90, 220, 22, [40, 44, 52]), (60, 130, 360, 10, [170, 174, 182]), (60, 150, 300, 10, [170, 174, 182]), (60, 200, 360, 120, [232, 234, 240]), (60, 350, 150, 38, [52, 96, 200])] {
+        for (px, py) in (x..x + w).flat_map(|px| (y..y + h).map(move |py| (px, py))) {
+            if px < width && py < height { picture.put_pixel(px, py, image::Rgb(color)); }
+        }
+    }
+    picture
+}
+
 /// Another computer's browser, live (its page's picture comes after it opens).
 fn panel_browser(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     workspace.show_panel(Kind::Browser(0), cx);
@@ -8085,6 +8106,26 @@ fn main() -> anyhow::Result<()> {
                     "from": { "name": "Codex", "provider": "codex-cli" }, "in": { "session": "ses_api", "title": "Fix the upload tests" } });
                 stand_in.set_asks("ses_limits", vec![ask]);
             },
+            // A step or a code on a page of its browser, which opens beside the chat.
+            _ if screen.slug.starts_with("asked-page") => {
+                use kuvo::stand_in::{page_code, page_step};
+                let page = |id: &str, url: &str, title: &str| serde_json::json!({ "targetId": id, "url": url, "title": title, "loading": false, "canGoBack": false, "canGoForward": false, "working": false });
+                let asks = match screen.slug {
+                    "asked-page-several" => vec![page_step("step", "P"), page_code("P")],
+                    "asked-page-gone" => vec![page_step("step", "GONE")],
+                    code if code.starts_with("asked-page-code") => vec![page_code("P")],
+                    _ => vec![page_step("step", "P")],
+                };
+                if screen.slug == "asked-page-away" {
+                    stand_in.share_setup_lists();
+                    stand_in.peer_box("key_devbox").expect("devbox").set_asks("ses_releases", asks);
+                } else {
+                    stand_in.set_elsewhere(true);
+                    stand_in.browser_overview();
+                    stand_in.browser_pages(serde_json::json!({ "active": "N", "pages": [page("N", "https://news.example/", "News"), page("P", "https://bank.example/transfer/check", "Security check")] }));
+                    stand_in.set_asks("ses_limits", asks);
+                }
+            },
             "asking-step" => {
                 let mut ask = kuvo::stand_in::redis_permission();
                 ask["title"] = serde_json::json!("Do one step on bank.example");
@@ -9175,7 +9216,7 @@ fn main() -> anyhow::Result<()> {
                             view.update(cx, |view, cx| view.change_answer("msg_ask_a", window, cx));
                         }
                         // (It asked, then its computer went away.)
-                        if screen.slug == "asking-away" || screen.slug.starts_with("project-starts-away") {
+                        if matches!(screen.slug, "asking-away" | "asked-page-away") || screen.slug.starts_with("project-starts-away") {
                             agents.peer_box("key_devbox").expect("devbox").set_down(true);
                             agents.setup_away("key_devbox", NOW - 23. * 60_000., false);
                             let nearest = workspace.client().clone();
@@ -9440,6 +9481,23 @@ fn main() -> anyhow::Result<()> {
                     printing.set_running("ses_dark", false);
                     read_again(&mut cx)?;
                 }
+            }
+            if screen.slug.starts_with("asked-page-") && screen.slug.ends_with("-open") || matches!(screen.slug, "asked-page-folded" | "asked-page-gone") {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let card = workspace.read(cx).conversation().expect("the conversation").read(cx).asks().clone();
+                    card.update(cx, |card, cx| {
+                        card.open_page(window, cx);
+                        if screen.slug.ends_with("-folded") { card.fold(cx); }
+                    });
+                })?;
+                cx.run_until_parked();
+                let (width, height) = (480, 700);
+                let picture = asked_page_picture(width, height);
+                let mut jpeg = Vec::new();
+                image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 90).encode_image(&picture).expect("a picture");
+                shell.browser_frame(serde_json::json!({ "targetId": "P", "frameId": 1, "width": width, "height": height, "scrollX": 0, "scrollY": 0 }), &jpeg);
+                cx.run_until_parked();
             }
             if screen.slug == "panel-browser-tabs" {
                 use base64::Engine as _;

@@ -96,6 +96,8 @@ async function answer(method, params) {
     if (outcome === "complete_delivered" && params.message) send({ method: "read", params: { run: params.run, message: params.message } })
     return { outcome }
   }
+  // Asked after a steer: that one's with the SDK by now.
+  if (method === "handed") return {}
   if (method === "cancel") { await runs.get(params.run)?.cancel(); return {} }
   if (method === "close") { const a = agents.get(params.agent); agents.delete(params.agent); a?.close?.(); return {} }
   if (method === "identity") {
