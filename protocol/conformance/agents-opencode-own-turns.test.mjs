@@ -422,3 +422,15 @@ test("Stop during a retry leaves a receipted first message in OpenCode's inbox",
     assert.ok(!next.text.includes("The words of msg_stalled."), next.text);
   }, {KUVO_TEST_RETRY_MS: "60000"});
 });
+
+test("Losing only the first POST response doesn't repeat an accepted OpenCode request", {skip, timeout: 60000}, async () => {
+  await scripted(async ({send, ended, heard, call, route}) => {
+    await send("msg_lostresponse");
+    const first = await ended(1);
+    assert.equal(first.find(row => row.type === "idle").outcome, "succeeded");
+    assert.deepEqual((await call("GET", route + "/queue?items=1")).json.items ?? [], []);
+    await send("msg_next");
+    await ended(2);
+    assert.equal(heard("prompt").filter(row => row.text.includes("The words of msg_lostresponse.")).length, 1);
+  });
+});

@@ -1015,10 +1015,12 @@ impl Live {
     async fn send(&self, prompt: &Prompt) -> Result<bool, server::Failure> {
         match self.submit(prompt).await {
             Ok(answer) => Ok(self.admitted(prompt, &answer)),
-            // A conflict alone isn't evidence that this particular prompt
-            // was admitted. Never wait forever for a turn that was refused.
-            Err(failure) if failure.status == Some(409)
-                && confirmed(&self.caller, &self.directory, &self.receipt(prompt)).await => Ok(true),
+            // A lost response or a conflict can follow admission. Only an
+            // exact receipt lets this listener wait for the native turn.
+            Err(failure) if failure.status.is_none_or(|status| matches!(status, 408 | 409 | 500..))
+                && tokio::time::timeout(ASKS_ITS_INBOX, confirmed(
+                    &self.caller, &self.directory, &self.receipt(prompt),
+                )).await.unwrap_or(false) => Ok(true),
             Err(failure) => Err(failure),
         }
     }

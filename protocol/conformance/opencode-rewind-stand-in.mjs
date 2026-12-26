@@ -377,7 +377,8 @@ const server = http.createServer(async (req, res) => {
     messages.push({id: answer, type: "assistant", nativeToolResult: `native result for ${body.id}`});
     keep();
     const data = {sessionID: id, assistantMessageID: answer};
-    reply(200, {});
+    if (body.id === "msg_lostresponse") res.destroy();
+    else reply(200, {});
     publish("session.inbox.delivered", {sessionID: id, inboxID: body.id});
     publish("session.step.started", data);
     if (fs.existsSync(file + ".failure")) {
