@@ -470,14 +470,12 @@ impl SessionStore {
                 let header = read_header(folder, &session)?.ok_or(io::ErrorKind::NotFound)?;
                 let mut agent = read_agent(folder)?;
                 let had_slots = agent.get("threads").is_some_and(Value::is_object);
-                let retired = receipts::reconcile(folder, &mut agent, &prompt, &waiting)?;
-                let mut changed = !had_slots || retired;
+                let mut changed = !had_slots;
                 // A pending native receipt covers the complete send, even
                 // if its original thread has since been replaced.
                 for id in checking {
                     waiting.extend(receipts::carried(&agent, &id));
                 }
-                changed |= receipts::legacy_handover(folder, &mut agent, &waiting)?;
                 let missed = agent.get("missedPrompts").and_then(Value::as_array).cloned().unwrap_or_default();
                 let threads = slots(folder, &header, &mut agent)?;
                 let slot = threads
@@ -512,7 +510,7 @@ impl SessionStore {
                         if !checkpoints.contains_key(&prompt) {
                             checkpoints.insert(
                                 prompt.clone(),
-                                json!({"seen": seen, "seenSteers": steers, "tracksDelivery": true}),
+                                json!({"seen": seen, "seenSteers": steers}),
                             );
                             changed = true;
                         }

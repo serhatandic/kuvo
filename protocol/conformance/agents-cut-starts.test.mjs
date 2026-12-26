@@ -303,13 +303,10 @@ for (const [name, agent] of Object.entries(agents)) for (const retry of [false, 
   });
 }
 
-const beta104 = process.env.KUVO_CONFORMANCE_BETA104_BOX_BIN;
-for (const rollback of [false, true]) test("A confirmed start after restart also settles the earlier request it carried" + (rollback ? " through beta 104" : ""), {
-  skip: agents.OpenCode.skip || (rollback && !beta104 && "Set KUVO_CONFORMANCE_BETA104_BOX_BIN"), timeout: 90000,
+test("A confirmed start after restart also settles the earlier request it carried", {
+  skip: agents.OpenCode.skip, timeout: 90000,
 }, async t => {
   const here = await opened(t, agents.OpenCode), { fixture } = here;
-  const trial = path.join(fixture.home, "run/test-storage-trial");
-  if (rollback) write(trial, "versions/0.8.0-beta.104-000000000000/bin\n");
   fixture.env.KUVO_TEST_PAUSE_HANDOVER = "msg_first";
   fixture.env.KUVO_TEST_SEND_STOP = "start-heard";
   await fixture.start();
@@ -323,11 +320,7 @@ for (const rollback of [false, true]) test("A confirmed start after restart also
   assert.equal(here.heard("Missed at first"), 1);
   delete fixture.env.KUVO_TEST_SEND_STOP;
   const state = () => JSON.parse(fs.readFileSync(path.join(fixture.home, "agents/sessions", fixture.id, "agent.json"), "utf8"));
-  if (rollback) {
-    assert.ok(state().missedPrompts?.includes("msg_first"));
-    fs.unlinkSync(trial);
-  }
-  await fixture.start(rollback ? boxBinary(beta104) : undefined);
+  await fixture.start();
   await here.answered("msg_second", "interrupted");
   // Before the first receipt check finishes, the queue can still omit
   // this start. Wait for the resident to settle the actual message.
@@ -338,13 +331,6 @@ for (const rollback of [false, true]) test("A confirmed start after restart also
     await until(() => !pending(), () => JSON.stringify([pending(), state().threads, fixture.log().slice(-500)]), 9000);
   } finally { db.close(); }
   assert.deepEqual(await here.waiting(), []);
-  if (rollback) {
-    await fixture.stop();
-    assert.equal(here.heard("Carrier"), 1);
-    await fixture.restartServer();
-    write(trial, "versions/0.8.0-beta.104-000000000000/bin\n");
-    await fixture.start();
-  }
   await here.send("msg_third", "After restart");
   await here.answered("msg_third");
   assert.equal(here.heard("Missed at first"), 1, here.told());
@@ -570,33 +556,4 @@ test("After a switch on retry, the new agent's native receipt settles the interr
   await here.send("msg_after", "New task");
   await here.answered("msg_after");
   assert.equal(sends().filter(row => promptWords(row.message).includes(words)).length, 1);
-});
-
-test("A request carried by a turn that beta 104 itself started is not carried again", {
-  skip: agents.OpenCode.skip || (!beta104 && "Set KUVO_CONFORMANCE_BETA104_BOX_BIN"), timeout: 90000,
-}, async t => {
-  const here = await opened(t, agents.OpenCode), { fixture } = here;
-  const trial = path.join(fixture.home, "run/test-storage-trial");
-  write(trial, "versions/0.8.0-beta.104-000000000000/bin\n");
-  fixture.env.KUVO_TEST_PAUSE_HANDOVER = message;
-  await fixture.start();
-  await here.send(message, words);
-  await until(() => fixture.log().includes("Waiting for Stop after preparing"), here.told, 15000);
-  await here.ask("POST", "stop", {});
-  await here.answered(message, "interrupted");
-  await fixture.stop();
-  delete fixture.env.KUVO_TEST_PAUSE_HANDOVER;
-  fs.unlinkSync(trial);
-  await fixture.restartServer();
-  await fixture.start(boxBinary(beta104));
-  await here.send("msg_old", "Old program");
-  await here.answered("msg_old");
-  assert.equal(here.heard(words), 1, here.told());
-  await fixture.stop();
-  await fixture.restartServer();
-  write(trial, "versions/0.8.0-beta.104-000000000000/bin\n");
-  await fixture.start();
-  await here.send("msg_after", "Back again");
-  await here.answered("msg_after");
-  assert.equal(here.heard(words), 1, here.told());
 });
