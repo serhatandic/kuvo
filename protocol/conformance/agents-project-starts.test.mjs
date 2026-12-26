@@ -7,6 +7,7 @@ import { test } from "node:test";
 import { request, write } from "./adapter.mjs";
 import { result, scriptedClaude, streams } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
+import { scriptedCursor } from "./cursor.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 
@@ -228,4 +229,74 @@ test("Codex starts as always in a project with nothing of its own for it", { tim
   assert.equal(params.config.projects, undefined);
   assert.equal(params.sandbox, undefined);
   assert.ok(!params.developerInstructions.includes("Be brief."));
+}));
+
+const EVERY_SOURCE = ["project", "user", "team", "mdm", "plugins"];
+
+async function grokBuildIn(files, run) {
+  const h = await scriptedCursor();
+  try {
+    const folder = project(h, "shop", files);
+    const id = "ses_projectStarts";
+    let turns = 0;
+    /** One turn: how its agent was made or resumed for it, if it was, and the turn's words. */
+    const turn = async () => {
+      const before = h.heard().length;
+      await h.prompt(id, `Turn ${++turns}`);
+      await h.idles(id, turns);
+      const heard = h.heard().slice(before);
+      return { opened: heard.findLast(line => ["create", "resume"].includes(line.op)), words: heard.find(line => line.op === "send").text };
+    };
+    h.seed(id, { directory: folder });
+    write(path.join(h.home, "config/opencode/skills/mine/SKILL.md"), "---\nname: mine\ndescription: The person's\n---\nMine.");
+    await h.start();
+    await run({ h, folder, turn });
+  } finally { await h.close(); }
+}
+
+test("Grok Build starts without a project's files until the person says yes, and again without them once they change", { timeout: 120000 }, () => grokBuildIn({
+  "tools/check.sh": "echo one",
+  "AGENTS.md": "Be brief.",
+  ".cursor/hooks.json": { version: 1, hooks: { stop: [{ command: "./tools/check.sh" }] } },
+  ".cursor/skills/ship/SKILL.md": "---\nname: ship\ndescription: Ships it\n---\nShip.",
+  ".cursor/agents/tester.md": "---\nname: tester\ndescription: Tests it\nmodel: sonnet\n---\nTest it.",
+}, async ({ h, folder, turn }) => {
+  const first = await turn();
+  assert.equal(first.opened.op, "create");
+  assert.ok((await standing(h, folder)).held);
+  assert.deepEqual(first.opened.sources, EVERY_SOURCE.slice(1));
+  assert.deepEqual(first.opened.agents, { tester: { description: "Tests it", prompt: "Test it.", model: "inherit" } });
+  // Its instructions, and where its skills and Kuvo's are, which the SDK lists as a project's.
+  for (const text of ["Be brief.", "- ship: Ships it (", "- mine: The person's ("]) assert.ok(first.words.includes(text), `${text} in ${first.words}`);
+
+  // Nothing changed, and a no: the same agent goes on, told once.
+  const second = await turn();
+  assert.equal(second.opened, undefined);
+  assert.ok(!second.words.includes("Be brief."));
+  await say(h, folder, "no");
+  assert.equal((await turn()).opened, undefined);
+
+  // A yes: the same agent, from the next turn, with the project's own files.
+  assert.equal((await say(h, folder, "yes")).held, false);
+  const allowed = await turn();
+  assert.deepEqual([allowed.opened.op, allowed.opened.agentId], ["resume", first.opened.agentId]);
+  assert.deepEqual(allowed.opened.sources, EVERY_SOURCE);
+  assert.equal(allowed.opened.agents, undefined);
+  assert.ok(!allowed.words.includes("no longer hold") && !allowed.words.includes("Be brief."), allowed.words);
+
+  // The script its hook runs changes: without them again, and told again what they say.
+  put(folder, "tools/check.sh", "echo two");
+  const changed = await turn();
+  assert.deepEqual([changed.opened.op, changed.opened.agentId], ["resume", first.opened.agentId]);
+  assert.deepEqual(changed.opened.sources, EVERY_SOURCE.slice(1));
+  assert.ok(changed.words.includes("Be brief."), changed.words);
+}));
+
+test("Grok Build starts as always in a project with nothing of its own for it", { timeout: 60000 }, () => grokBuildIn({
+  "AGENTS.md": "Be brief.",
+  ".claude/settings.json": { hooks: hooks("date") },
+}, async ({ turn }) => {
+  const { opened, words } = await turn();
+  assert.deepEqual(opened.sources, EVERY_SOURCE);
+  assert.ok(!words.includes("Be brief."));
 }));

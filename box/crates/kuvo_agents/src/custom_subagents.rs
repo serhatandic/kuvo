@@ -398,7 +398,7 @@ fn prompt(agent: &Definition) -> &str {
 
 /// What an agent that takes no rules for one role is told, for a role that may change nothing: it
 /// can't be held to it.
-const READS: &str = "You only read: change, create and delete no file, and run no command that does.";
+pub(crate) const READS: &str = "You only read: change, create and delete no file, and run no command that does.";
 
 /// `agent`'s prompt for an agent that can only be told what the role may do.
 fn told(agent: &Definition) -> String {

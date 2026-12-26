@@ -553,3 +553,43 @@ mod codex {
         assert_eq!(start, Default::default());
     }
 }
+
+mod cursor {
+    use super::{super::cursor_start::cursor_start, *};
+
+    #[test]
+    fn what_is_harmless_of_a_held_project_and_kuvos_skills_are_handed_over() {
+        let room = Room::new();
+        room.put("AGENTS.md", "At the top.");
+        room.put("app/CLAUDE.md", "In the app.");
+        room.put(".cursor/rules/always.mdc", "---\nalwaysApply: true\n---\nEvery time.");
+        room.put(".cursor/rules/style.mdc", "---\ndescription: How pages look\nglobs: *.css\nalwaysApply: false\n---\nBlue.");
+        room.put(".cursor/rules/named.mdc", "---\nalwaysApply: false\n---\nOnly by name.");
+        room.put(".cursor/skills/ship/SKILL.md", "---\nname: ship\ndescription: >\n  Ships\n  it\nhooks:\n  Stop:\n    - command: date\n---\nShip.");
+        room.put(".claude/skills/drop/SKILL.md", "---\ndescription: Drops it\ndisable-model-invocation: true\n---\nDrop.");
+        room.put(".claude/agents/tester.md", "---\nname: tester\ndescription: Another agent's\n---\nNo.");
+        room.put(".cursor/agents/tester.md", "---\nname: tester\ndescription: Tests it\nreadonly: true\nmodel: one\n---\nTest.");
+        let kuvos = room.home().join("set");
+        put(&kuvos.join("skills/mine/SKILL.md"), "---\nname: mine\ndescription: The person's\n---\nMine.");
+
+        let start = cursor_start(&room.view_at(&room.project().join("app"), NOW).found, Some(&kuvos));
+        assert!(start.held);
+        let said = &start.instructions;
+        let at = |text: &str| said.find(text);
+        assert!(at("At the top.").is_some() && at("At the top.") < at("Every time.") && at("Every time.") < at("In the app."), "{said}");
+        let line = |name: &str, about: &str, file: PathBuf| format!("\n- {name}: {about} ({})", file.display());
+        for line in [
+            format!("\n- {}: How pages look, for *.css", room.project().join(".cursor/rules/style.mdc").display()),
+            line("ship", "Ships it", room.project().join(".cursor/skills/ship/SKILL.md")),
+            line("drop", "Drops it (only when the user names it)", room.project().join(".claude/skills/drop/SKILL.md")),
+            line("mine", "The person's", kuvos.join("skills/mine/SKILL.md")),
+        ] {
+            assert!(said.contains(&line), "{line} in {said}");
+        }
+        for text in ["Blue.", "named.mdc", "Ship.", "command: date"] {
+            assert_eq!(at(text), None, "{text}");
+        }
+        let prompt = format!("Test.\n\n{}", crate::custom_subagents::READS);
+        assert_eq!(json!(start.agents), json!({"tester": {"description": "Tests it", "prompt": prompt, "model": {"id": "one"}}}));
+    }
+}

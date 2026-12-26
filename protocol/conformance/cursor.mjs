@@ -271,6 +271,7 @@ export const Agent = {
       model: options?.model,
       agents: options?.agents,
       dirs: options?.local?.dirs,
+      sources: options?.local?.settingSources,
       mcpServers: options?.mcpServers,
     });
     if (existsSync(join(root, "hold-create"))) await waitFile("finish-create");
@@ -283,6 +284,7 @@ export const Agent = {
       agentId: id,
       agents: options?.agents,
       dirs: options?.local?.dirs,
+      sources: options?.local?.settingSources,
       mode: options?.mode,
       autoReview: options?.local?.autoReview,
       sandbox: options?.local?.sandboxOptions?.enabled,

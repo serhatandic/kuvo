@@ -1,4 +1,5 @@
-//! Grok Build: `.cursor/hooks.json`, `mcp.json` and `permissions.json`.
+//! Grok Build: `.cursor/hooks.json`, `mcp.json` and `permissions.json`. (Of its `sandbox.json` the SDK takes
+//! only what narrows the sandbox.)
 
 use serde_json::{Value, json};
 

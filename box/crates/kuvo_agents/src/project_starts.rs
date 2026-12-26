@@ -29,6 +29,7 @@ pub(crate) mod opencode_start;
 mod codex;
 pub(crate) mod codex_start;
 mod cursor;
+pub(crate) mod cursor_start;
 mod markdown;
 mod opencode;
 #[cfg(test)]
@@ -594,6 +595,10 @@ fn plugin(reader: &mut Reader, agents: &[AgentKind], name: &str, what: String, d
 
 /// What an agent that's held is told of these instructions, which it doesn't find itself then.
 fn instructions(files: &[PathBuf]) -> String {
+    marked(&contents(files))
+}
+
+fn contents(files: &[PathBuf]) -> String {
     let said = files.iter().filter_map(|file| {
         let mut said = text(file).ok()??;
         if said.len() > LONGEST_INSTRUCTIONS {
@@ -602,7 +607,7 @@ fn instructions(files: &[PathBuf]) -> String {
         }
         (!said.trim().is_empty()).then(|| format!("Contents of {} (the user's instructions for this folder):\n\n{}", file.display(), said.trim()))
     });
-    marked(&said.collect::<Vec<_>>().join("\n\n"))
+    said.collect::<Vec<_>>().join("\n\n")
 }
 
 /// Marked as the project's, so a yes doesn't have the conversation told that they no longer hold

@@ -123,6 +123,18 @@ says its own).
 - When the answer changes, the thread is unloaded and resumed, as for changed limits. While a command it
   left running is at work, it goes on as it is until that ends.
 
+**Grok Build** (`cursor_start.rs`) takes all of a project's files or none (`settingSources`), so a held
+one starts without `"project"`. Kuvo's own skills reach it as an extra folder of the project's, so they'd
+go too.
+
+- The project's instructions and the rules that always apply go with Kuvo's instructions. So does a list
+  of its other rules, its skills and Kuvo's, each with its file for the agent to read.
+- Its agents are handed over as Kuvo's are, without their servers and hooks. One with a model Grok Build
+  doesn't have takes the conversation's.
+- When the answer changes, its worker starts again and resumes the same agent.
+- The SDK reads a project's `.cursor/sandbox.json` whichever sources it's given, and takes from it only
+  what narrows the sandbox (tried with 1.6.0). So it's no entry, and counts while the project is held too.
+
 What a held project's files say is between `<project-instructions>` marks. When a yes takes it out of
 Kuvo's instructions, the conversation isn't told that it no longer holds, as the agent reads the files
 itself then (`told::still`).

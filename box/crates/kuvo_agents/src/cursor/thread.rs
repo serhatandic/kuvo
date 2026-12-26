@@ -1,7 +1,7 @@
 //! Per-session Cursor actor owning its held Bun worker process and active turn.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::{
@@ -20,6 +20,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     hold::{Controller, HoldKind, Limits, Metadata, RequestId, Start, TurnNote},
+    project_starts::cursor_start,
     rpc::{Failure, Framing, Incoming, Options as RpcOptions, Rpc, RpcError},
     runtime::AdapterCall,
     session::{
@@ -562,15 +563,25 @@ impl Actor {
         let approving = permissions == PermissionMode::ApproveAll;
         let (mcp, mut tools_hash) = self.build_mcp_servers().await?;
         let mut agents = sink.custom_subagents().await?.cursor();
-        if !agents.is_empty() {
-            tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &agents))?));
-        }
+        let own: HashSet<String> = agents.keys().cloned().collect();
         let skills = crate::skills::for_turn(&self.shared.home, &self.directory, sink.as_ref())
             .await?
             .plugin(&self.shared.home)
             .await?;
+        // What the project would start by itself waits for the person's yes, asked about anew each turn.
+        let project = cursor_start::at_turn(&self.shared.home, &self.directory, skills.clone()).await?;
+        for (name, agent) in project.agents {
+            agents.entry(name).or_insert(agent);
+        }
+        let instructions = [instructions, project.instructions].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+        if !agents.is_empty() {
+            tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &agents))?));
+        }
         if let Some(skills) = &skills {
             tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &skills))?));
+        }
+        if project.held {
+            tools_hash = hex::encode(Sha256::digest(format!("{tools_hash} without the project's files")));
         }
         let restart = self.worker.as_ref().is_none_or(|w| {
             w.rpc.is_closed()
@@ -611,16 +622,18 @@ impl Actor {
             };
             let cat = self.shared.catalog_result(&credential, raw)?;
             // A subagent with a Cursor model of its own runs under the same rules.
-            for agent in agents.values_mut() {
-                if let Some(id) = agent["model"]["id"].as_str().map(str::to_owned)
-                    && let Ok(full) = self.shared.validated_selection(&cat, &ModelRef { provider: model.provider.clone(), id, variant: None })
-                {
-                    agent["model"] = full;
+            for (name, agent) in &mut agents {
+                let Some(id) = agent["model"]["id"].as_str().map(str::to_owned) else { continue };
+                match self.shared.validated_selection(&cat, &ModelRef { provider: model.provider.clone(), id, variant: None }) {
+                    Ok(full) => agent["model"] = full,
+                    // (A project's agent may name another agent's model.)
+                    Err(_) if !own.contains(name) => agent["model"] = json!("inherit"),
+                    Err(_) => {}
                 }
             }
             (self.shared.validated_selection(&cat, &model)?, self.shared.withdrawn_effort(&cat, &model))
         };
-        let mut options = self.agent_options(&api_key, &selection, approving, &mcp);
+        let mut options = self.agent_options(&api_key, &selection, approving, project.held, &mcp);
         if let Some(skills) = &skills { options["local"]["dirs"] = json!([skills]); }
         if !agents.is_empty() {
             options["agents"] = Value::Object(agents);
@@ -903,14 +916,16 @@ impl Actor {
         api_key: &str,
         selection: &Value,
         approving: bool,
+        held: bool,
         mcp: &Map<String, Value>,
     ) -> Value {
         let folder = self.folder();
+        let sources = ["project", "user", "team", "mdm", "plugins"];
         let mut obj = json!({
             "model": selection, "name": "Kuvo Code: session", "mode": "agent", "apiKey": api_key,
             "local": {
                 "cwd": self.directory.to_string_lossy(), "autoReview": !approving,
-                "settingSources": ["project", "user", "team", "mdm", "plugins"],
+                "settingSources": &sources[usize::from(held)..],
                 "sandboxOptions": { "enabled": !approving }, "enableAgentRetries": true,
                 "store": { "root": folder.store().to_string_lossy() },
             },
@@ -959,7 +974,10 @@ impl Actor {
             None if self.state.get("cursorInstructed") == Some(&Value::Bool(true)) => None,
             None => Some(""),
         };
-        let mut pending = None;
+        // (Kept as they are now, also where only a held project's part went, which isn't said.)
+        let mut pending = sent.filter(|sent| *sent != instructions && !sent.is_empty()).map(|_| instructions.to_owned());
+        let sent = sent.map(|sent| crate::told::still(sent, instructions));
+        let sent = sent.as_deref();
         if sent != Some(instructions)
             && (!instructions.is_empty() || sent.is_some_and(|s| !s.is_empty()))
         {
