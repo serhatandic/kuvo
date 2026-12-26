@@ -53,3 +53,8 @@ path = "src/bin/launcher.rs"
 [[bin]]
 name = "kuvo-setup-pack"
 path = "src/bin/pack.rs"
+
+# (Its program is also the stand-in app it installs: no harness of Cargo's in it.)
+[[test]]
+name = "coming_back"
+harness = false
