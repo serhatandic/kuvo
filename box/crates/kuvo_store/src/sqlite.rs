@@ -238,6 +238,17 @@ pub fn open_wal_in_batch(
     steps: &[fn(&Connection) -> rusqlite::Result<()>],
     batch: Option<&WalBatch>,
 ) -> Result<Connection, Error> {
+    open_for_schema(path, busy, family, steps, batch, None)
+}
+
+fn open_for_schema(
+    path: &Path,
+    busy: Duration,
+    family: &str,
+    steps: &[Step],
+    batch: Option<&WalBatch>,
+    page_size: Option<u32>,
+) -> Result<Connection, Error> {
     // (Where a disk keeps no access of its own, or the file is another's, it's opened as it is.)
     let _ = restrict(path);
     let mut connection = connect(
@@ -245,6 +256,10 @@ pub fn open_wal_in_batch(
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
         busy,
     )?;
+    // This only takes effect on an empty file, before the first transaction.
+    if let Some(bytes) = page_size {
+        connection.pragma_update(None, "page_size", bytes)?;
+    }
     connection.pragma_update(None, "synchronous", "FULL")?;
     if cfg!(target_os = "macos") {
         connection.pragma_update(None, "fullfsync", true)?;
@@ -379,6 +394,7 @@ pub trait Schema: Send + Sync + 'static {
     const FILE: &'static str;
     const FAMILY: &'static str;
     const STEPS: &'static [Step];
+    const PAGE_SIZE: Option<u32> = None;
     /// Its tables, on any connection: inside `Database::write` all of it is one transaction.
     type Tables<'a>;
     fn tables(db: &Connection) -> Self::Tables<'_>;
@@ -462,7 +478,9 @@ impl<S: Schema> Database<S> {
     fn connected<'a>(&self, kept: &'a mut Option<Connection>) -> Result<&'a mut Connection, Error> {
         if kept.is_none() {
             crate::files::create_private_dirs(crate::files::parent(&self.path)?)?;
-            *kept = Some(open_wal(&self.path, SCHEMA_BUSY, S::FAMILY, S::STEPS)?);
+            *kept = Some(open_for_schema(
+                &self.path, SCHEMA_BUSY, S::FAMILY, S::STEPS, None, S::PAGE_SIZE,
+            )?);
         }
         Ok(kept.as_mut().expect("just opened"))
     }

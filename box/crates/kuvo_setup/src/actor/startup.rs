@@ -394,6 +394,23 @@ pub(super) fn open(
     overlay: Option<mac_host::Overlay>,
 ) -> Result<(Link, Option<Identity>), Error> {
     let _lock = files.lock_link()?;
+    let opened = open_locked(home, files, name, kind, relay, overlay)?;
+    // Import only what the owner could open, still under the same lock.
+    // This includes a previously empty home acquiring its first setup.
+    kuvo_store::link::prepare(home).map_err(|source| Error::File {
+        action: "prepare", path: files.path(kuvo_store::link::FILE), source,
+    })?;
+    Ok(opened)
+}
+
+fn open_locked(
+    home: &Path,
+    files: &Files,
+    name: &str,
+    kind: ComputerKind,
+    relay: Option<String>,
+    overlay: Option<mac_host::Overlay>,
+) -> Result<(Link, Option<Identity>), Error> {
     validate_disk(files)?;
     let saved = files.link::<Link>()?;
     let fresh = saved.is_none() && !read_welcome(files)?
@@ -603,8 +620,8 @@ pub(crate) fn update_link(files: &Files, before: &Link, next: &mut Link, kind: C
             if let Some(relay) = &after.relay { current.insert("relay".into(), json!(relay)); }
         }
     }).or_else(|source| {
-        // A directory sync can fail after the atomic rename. The public
-        // key has already selected the new Keychain item at that point.
+        // Publishing the Helper's selection can fail after the commit.
+        // The saved public key already selects the new Keychain item.
         // Follow that exact replacement in memory too, under the lock.
         // The join re-seals the link before claiming the code.
         if installer::desktop::returning(&after)

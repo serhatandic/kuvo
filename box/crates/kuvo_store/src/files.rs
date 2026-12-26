@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 #[cfg(test)]
-mod power;
+pub(crate) mod power;
 
 pub(crate) const DRAFT_PREFIX: &str = ".kuvo-write-";
 
@@ -1256,7 +1256,12 @@ fn cut(_: &str, _: &Path) -> io::Result<()> {
 #[cfg(test)]
 thread_local! {
     pub(crate) static DIRECTORY_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static CUT: std::cell::RefCell<Option<(&'static str, PathBuf)>> = const { std::cell::RefCell::new(None) };
+    static CUT: std::cell::RefCell<Option<(&'static str, PathBuf, io::ErrorKind)>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn fail_next(step: &'static str, path: &Path, kind: io::ErrorKind) {
+    CUT.with(|fault| *fault.borrow_mut() = Some((step, path.to_owned(), kind)));
 }
 
 #[cfg(test)]
@@ -1266,12 +1271,8 @@ fn cut(step: &str, path: &Path) -> io::Result<()> {
     }
     CUT.with(|fault| {
         let mut fault = fault.borrow_mut();
-        if fault
-            .as_ref()
-            .is_some_and(|(at, file)| *at == step && file == path)
-        {
-            fault.take();
-            Err(io::Error::other("injected storage failure"))
+        if let Some((_, _, kind)) = fault.take_if(|(at, file, _)| *at == step && file == path) {
+            Err(io::Error::new(kind, "injected storage failure"))
         } else {
             Ok(())
         }
@@ -1283,7 +1284,7 @@ mod durability_scenarios {
     use super::*;
 
     fn fail(step: &'static str, path: &Path) {
-        CUT.with(|fault| *fault.borrow_mut() = Some((step, path.to_owned())));
+        fail_next(step, path, io::ErrorKind::Other);
     }
 
     #[test]

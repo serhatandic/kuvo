@@ -342,7 +342,7 @@ public final class BoxHelperHost {
 
     private func selection() -> LinkSelection? {
         guard let data = try? Data(contentsOf: run.appending(path: "link.json")) else { return nil }
-        guard let link = try? JSONDecoder().decode(LinkSelection.self, from: data), link.formatVersion == 1 else { return nil }
+        guard let link = try? JSONDecoder().decode(LinkSelection.self, from: data), (1...2).contains(link.formatVersion) else { return nil }
         return link
     }
 

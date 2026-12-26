@@ -127,6 +127,14 @@ async fn identity(
     let Some(host) = Session::connect(files).await? else {
         return Ok(None);
     };
+    // A cut after committing a key rotation can leave the Helper's
+    // selection file one change behind the owner.
+    if route == "/link/identity" {
+        let _lock = files.lock_link()?;
+        kuvo_store::link::repair(files.root()).map_err(|source| Error::File {
+            action: "recover", path: files.path(kuvo_store::link::FILE), source,
+        })?;
+    }
     let config = files.read::<Configuration>("run/mac-link.json")?;
     let device_on = config
         .as_ref()

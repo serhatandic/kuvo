@@ -1,0 +1,404 @@
+//! One commit for the setup, including the main and the keys it selects.
+//! A small receipt outside SQLite distinguishes an older, otherwise intact
+//! database from the last one saved. A crash may leave it one commit behind.
+use super::replica;
+use crate::{files, kuvo_updates, sqlite};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, io, path::Path};
+
+pub const FILE: &str = "run/setup.db";
+pub const RECEIPT: &str = "run/setup.head";
+pub struct Setup;
+pub type Database = sqlite::Database<Setup>;
+
+impl sqlite::Schema for Setup {
+    const FILE: &'static str = FILE;
+    const FAMILY: &'static str = "Link state";
+    // A receipt, a sequence number and a signature each touch a separate
+    // page. Keep those pages small even when the setup has years of history.
+    const PAGE_SIZE: Option<u32> = Some(512);
+    const STEPS: &'static [sqlite::Step] = &[|db| {
+        db.execute_batch(
+            "CREATE TABLE field (name TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE shared (kind TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE outcome (operation TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE leader (term TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;
+             CREATE TABLE piece (id INTEGER PRIMARY KEY, digest BLOB UNIQUE NOT NULL, bytes BLOB NOT NULL);
+             CREATE TABLE replica (id INTEGER PRIMARY KEY CHECK(id=1), envelope TEXT NOT NULL, pieces TEXT NOT NULL);
+             CREATE TABLE state (id INTEGER PRIMARY KEY CHECK(id=1), brought BLOB, prior BLOB,
+                                 revision BLOB NOT NULL, confirmed INTEGER NOT NULL);"
+        )
+    }];
+    type Tables<'a> = &'a Connection;
+    fn tables(db: &Connection) -> &Connection {
+        db
+    }
+}
+
+type Record = Map<String, Value>;
+type Digest32 = [u8; 32];
+type Group = BTreeMap<String, String>;
+const COLUMNS: [(&str, &str, &str); 4] = [
+    ("field", "name", ""),
+    ("shared", "kind", "shared"),
+    ("outcome", "operation", "sharedOutcomes"),
+    ("leader", "term", "leadership"),
+];
+
+#[derive(Default, PartialEq)]
+struct Rows {
+    groups: [Group; 4],
+    replica: Option<Value>,
+}
+
+fn invalid(why: &str) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("The saved setup database {why}. Kuvo left it in place."),
+    )
+}
+
+impl Rows {
+    fn split(record: &Record) -> Self {
+        let mut rows = Self::default();
+        for (key, value) in record {
+            if key == "setupReplica" {
+                rows.replica = Some(value.clone());
+            } else if let Some(i) = COLUMNS
+                .iter()
+                .position(|&(_, _, name)| !name.is_empty() && key == name)
+                && let Some(map) = value.as_object()
+            {
+                // Preserve the distinction between absent and present but empty.
+                rows.groups[0].insert(key.clone(), "{}".into());
+                rows.groups[i].extend(
+                    map.iter()
+                        .map(|(key, value)| (key.clone(), value.to_string())),
+                );
+            } else {
+                rows.groups[0].insert(key.clone(), value.to_string());
+            }
+        }
+        rows
+    }
+
+    fn join(&self, small: bool) -> io::Result<Record> {
+        let mut record = Record::new();
+        for (key, json) in &self.groups[0] {
+            if small && COLUMNS[1..].iter().any(|&(_, _, name)| name == key) {
+                continue;
+            }
+            record.insert(key.clone(), serde_json::from_str(json)?);
+        }
+        if small {
+            record.insert("formatVersion".into(), Value::from(2));
+        } else {
+            for (group, &(_, _, name)) in self.groups.iter().zip(&COLUMNS).skip(1) {
+                if group.is_empty() {
+                    continue;
+                }
+                let target = record
+                    .get_mut(name)
+                    .and_then(Value::as_object_mut)
+                    .ok_or_else(|| invalid("is missing fields"))?;
+                for (key, json) in group {
+                    target.insert(key.clone(), serde_json::from_str(json)?);
+                }
+            }
+            if let Some(value) = &self.replica {
+                record.insert("setupReplica".into(), value.clone());
+            }
+        }
+        Ok(record)
+    }
+
+    fn load(db: &Connection) -> io::Result<Self> {
+        let mut rows = Self::default();
+        for (group, &(table, key, _)) in rows.groups.iter_mut().zip(&COLUMNS) {
+            let mut query = db
+                .prepare(&format!("SELECT {key},json FROM {table}"))
+                .map_err(sqlite::Error::from)?;
+            let fields = query
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(sqlite::Error::from)?;
+            *group = fields
+                .collect::<rusqlite::Result<_>>()
+                .map_err(sqlite::Error::from)?;
+        }
+        rows.replica = replica::read(db)?;
+        Ok(rows)
+    }
+
+    fn change(&self, db: &Connection, before: &Self) -> rusqlite::Result<()> {
+        for ((old, new), &(table, column, _)) in
+            before.groups.iter().zip(&self.groups).zip(&COLUMNS)
+        {
+            if old == new {
+                continue;
+            }
+            let mut drop = db.prepare_cached(&format!("DELETE FROM {table} WHERE {column}=?1"))?;
+            for key in old.keys().filter(|key| !new.contains_key(*key)) {
+                drop.execute([key])?;
+            }
+            let mut put = db.prepare_cached(&format!(
+                "INSERT INTO {table} VALUES(?1,?2) ON CONFLICT({column}) DO UPDATE SET json=excluded.json"
+            ))?;
+            for (key, json) in new {
+                if old.get(key) != Some(json) {
+                    put.execute([key, json])?;
+                }
+            }
+        }
+        if self.replica != before.replica {
+            replica::replace(db, self.replica.as_ref())?;
+        }
+        Ok(())
+    }
+
+    // The forwarding cache has its own integrity check. Losing it must not
+    // invalidate the membership, accepted values or receipts.
+    fn revision(
+        &self,
+        prior: Option<Digest32>,
+        confirmed: bool,
+        brought: Option<Digest32>,
+    ) -> Digest32 {
+        let mut hash = Sha256::new();
+        hash.update([confirmed as u8]);
+        hash.update(prior.unwrap_or_default());
+        hash.update(brought.unwrap_or_default());
+        for group in &self.groups {
+            hash.update((group.len() as u64).to_le_bytes());
+            for (name, json) in group {
+                for text in [name, json] {
+                    hash.update((text.len() as u64).to_le_bytes());
+                    hash.update(text.as_bytes());
+                }
+            }
+        }
+        hash.finalize().into()
+    }
+}
+
+#[derive(Default)]
+struct Saved {
+    rows: Rows,
+    confirmed: bool,
+    revision: Option<Digest32>,
+    prior: Option<Digest32>,
+    brought: Option<Digest32>,
+}
+
+impl Saved {
+    fn load(db: &Connection) -> io::Result<Self> {
+        let state = db
+            .query_row(
+                "SELECT confirmed,revision,prior,brought FROM state WHERE id=1",
+                [],
+                |row| {
+                    Ok(Self {
+                        confirmed: row.get(0)?,
+                        revision: Some(row.get(1)?),
+                        prior: row.get(2)?,
+                        brought: row.get(3)?,
+                        ..Self::default()
+                    })
+                },
+            )
+            .optional()
+            .map_err(sqlite::Error::from)?;
+        let mut kept = state.unwrap_or_default();
+        kept.rows = Rows::load(db)?;
+        if let Some(rev) = kept.revision {
+            if rev != kept.rows.revision(kept.prior, kept.confirmed, kept.brought) {
+                return Err(invalid("is damaged"));
+            }
+        } else if kept.rows != Rows::default() {
+            return Err(invalid("has no record of its last change"));
+        }
+        Ok(kept)
+    }
+
+    fn get(home: &Path) -> io::Result<Self> {
+        let receipt = home.join(RECEIPT);
+        let read_head = || {
+            files::read_record(&receipt, |bytes| {
+                bytes
+                    .try_into()
+                    .map_err(|_| invalid("has a damaged receipt"))
+            })
+        };
+        let mut head: Option<Digest32> = read_head()?;
+        for _ in 0..3 {
+            let kept =
+                Database::saved::<_, io::Error>(home, |db| Self::load(db))?.unwrap_or_default();
+            if !kept.confirmed {
+                if head.is_some() {
+                    return Err(invalid("is missing or too old"));
+                }
+                // An empty database can be a migration interrupted before
+                // its first commit. Only the complete earlier file can
+                // establish what belongs there.
+                if kept.revision.is_none()
+                    && !home.join(super::PATH).try_exists()?
+                    && [FILE, "run/setup.db-wal", "run/setup.db-shm"]
+                        .iter()
+                        .any(|name| home.join(name).try_exists().unwrap_or(true))
+                {
+                    return Err(invalid("has no saved setup"));
+                }
+            } else if kept.revision != head && kept.prior != head {
+                // A reader may have spanned several commits. Only retry when
+                // publication actually advanced during this read.
+                let now = read_head()?;
+                if now != head {
+                    head = now;
+                    continue;
+                }
+                return Err(invalid("is missing or too old"));
+            }
+            return Ok(kept);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "The saved setup changed while reading it",
+        ))
+    }
+
+    fn publish(&self, home: &Path) -> io::Result<()> {
+        if !self.confirmed {
+            return Ok(());
+        }
+        let receipt = home.join(RECEIPT);
+        let revision = self.revision.ok_or_else(|| invalid("has no revision"))?;
+        if files::read(&receipt)?.as_deref() != Some(&revision) {
+            files::write_atomic(&receipt, &revision)?;
+            #[cfg(test)]
+            super::tests::cut("receipt");
+        }
+        let path = home.join(super::PATH);
+        let bytes = serde_json::to_vec(&self.rows.join(true)?)?;
+        if files::read(&path)?.as_ref() != Some(&bytes) {
+            files::write_atomic(&path, &bytes)?;
+            #[cfg(test)]
+            super::tests::cut("projection");
+        }
+        Ok(())
+    }
+
+    fn save(
+        &self,
+        home: &Path,
+        record: &Record,
+        brought: Option<Digest32>,
+        confirmed: bool,
+    ) -> io::Result<()> {
+        let rows = Rows::split(record);
+        if self.rows == rows && self.confirmed == confirmed && self.brought == brought {
+            return self.publish(home);
+        }
+        let prior = self.confirmed.then_some(self.revision).flatten();
+
+        let revision = rows.revision(prior, confirmed, brought);
+        Database::of(home).write::<_, io::Error>(|db| {
+            let current: Option<Digest32> = db
+                .query_row("SELECT revision FROM state WHERE id=1", [], |r| r.get(0))
+                .optional()
+                .map_err(sqlite::Error::from)?;
+            if current != self.revision {
+                return Err(invalid("changed while saving"));
+            }
+            rows.change(db, &self.rows).map_err(sqlite::Error::from)?;
+            db.execute(
+                "INSERT OR REPLACE INTO state VALUES(1,?1,?2,?3,?4)",
+                params![brought, prior, revision, confirmed],
+            )
+            .map_err(sqlite::Error::from)?;
+            Ok(())
+        })?;
+        // A FULL commit waits for the write-ahead log once, in SQLite.
+        kuvo_os::files::note_wait(&home.join(FILE));
+        Self {
+            rows,
+            confirmed,
+            revision: Some(revision),
+            prior,
+            brought,
+        }
+        .publish(home)
+    }
+}
+
+fn earlier(path: &Path, required: bool) -> io::Result<Option<(Record, Digest32)>> {
+    let old = files::read_record(path, |bytes| {
+        let record: Record = serde_json::from_slice(bytes)?;
+        if record
+            .get("formatVersion")
+            .is_some_and(|v| v.as_u64() == Some(2))
+        {
+            return Err(invalid("is missing or too old for the saved link"));
+        }
+        Ok((record, Sha256::digest(bytes).into()))
+    })?;
+    if required && old.is_none() {
+        return Err(invalid("is missing its trial file"));
+    }
+    Ok(old)
+}
+
+pub(super) fn read(path: &Path) -> io::Result<Option<Record>> {
+    let home = files::parent(files::parent(path)?)?;
+    let saved = Saved::get(home)?;
+    if saved.confirmed {
+        return saved.rows.join(false).map(Some);
+    }
+    Ok(earlier(path, saved.revision.is_some())?.map(|(record, _)| record))
+}
+
+/// Finish a confirmed commit before the Mac Helper selects an identity.
+/// A trial still belongs entirely to the earlier file.
+pub fn repair(home: &Path) -> io::Result<()> {
+    Saved::get(home)?.publish(home)
+}
+
+/// Called with the link lock after validation. Nothing is created for a home
+/// that doesn't have a setup yet.
+pub fn prepare(home: &Path) -> io::Result<()> {
+    let saved = Saved::get(home)?;
+    if saved.confirmed {
+        return saved.publish(home);
+    }
+    let Some((record, digest)) = earlier(&home.join(super::PATH), saved.revision.is_some())? else {
+        return Ok(());
+    };
+    saved.save(home, &record, Some(digest), !kuvo_updates::on_trial(home))
+}
+
+pub(super) fn write(path: &Path, record: &Record) -> io::Result<()> {
+    let home = files::parent(files::parent(path)?)?;
+    let saved = Saved::get(home)?;
+    if !saved.confirmed {
+        // Staged homes still belong to their original layout until the
+        // setup owner opens them. A trial file is always authoritative.
+        earlier(path, saved.revision.is_some())?;
+        let bytes = serde_json::to_vec(record)?;
+        files::write_atomic(path, &bytes)?;
+        #[cfg(test)]
+        super::tests::cut("earlier");
+        if saved.revision.is_none() {
+            return Ok(());
+        }
+        saved.save(
+            home,
+            record,
+            Some(Sha256::digest(&bytes).into()),
+            !kuvo_updates::on_trial(home),
+        )
+    } else {
+        // Finish any interrupted publication before advancing another step.
+        saved.publish(home)?;
+        saved.save(home, record, saved.brought, true)
+    }
+}
