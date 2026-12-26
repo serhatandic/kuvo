@@ -1,5 +1,7 @@
 //! The portable transcript of a running adapter turn.
 
+mod pieces;
+
 use crate::{
     runtime::AdapterCall,
     session::{
@@ -56,6 +58,7 @@ pub(crate) struct Projection {
     /// A recovered turn's rows as an earlier resident wrote them. Its
     /// replay writes them again, by the same IDs.
     prior: BTreeMap<String, Value>,
+    pieces: pieces::Pieces,
     /// Earlier native attempts in an old recovered turn are not replayed.
     replay_from: u64,
     /// How often its process went and it was tried again, under an earlier resident.
@@ -300,6 +303,7 @@ impl Projection {
             compact: None,
             just_compacted: false,
             last_notice: None,
+            pieces: pieces::Pieces::from_saved(&prior),
             prior,
             replay_from,
             restarts,
@@ -637,25 +641,35 @@ impl Projection {
     }
 
     fn keep_unsaved(&mut self, rows: Vec<Value>) {
-        for mut row in rows {
-            // Replayed steps start empty. Build on the last whole version of
-            // each row, including anything still waiting for its commit.
-            if let Some(saved) = row["id"].as_str().and_then(|id| self.prior.get_mut(id)) {
-                merge_replay(saved, &mut row);
-                for told in &mut self.told {
-                    if let Told::StepEnded { step, row: shown } = told
-                        && row["id"] == *step
-                    {
-                        *shown = row.clone();
-                    }
+        for row in rows {
+            if !self.prior.is_empty() && row["id"].as_str().is_some_and(|id| self.pieces.divided(id)) {
+                for piece in self.pieces.project(row) {
+                    self.keep_row(piece);
                 }
-                if *saved == row {
-                    continue;
-                }
-                *saved = row.clone();
+            } else {
+                self.keep_row(row);
             }
-            self.stage_row(row);
         }
+    }
+
+    fn keep_row(&mut self, mut row: Value) {
+        // Replayed steps start empty. Build on the last whole version of
+        // each row, including anything still waiting for its commit.
+        if let Some(saved) = row["id"].as_str().and_then(|id| self.prior.get_mut(id)) {
+            merge_replay(saved, &mut row);
+            for told in &mut self.told {
+                if let Told::StepEnded { step, row: shown } = told
+                    && row["id"] == *step
+                {
+                    *shown = row.clone();
+                }
+            }
+            if *saved == row {
+                return;
+            }
+            *saved = row.clone();
+        }
+        self.stage_row(row);
     }
 
     fn stage_row(&mut self, row: Value) {
@@ -726,8 +740,13 @@ impl Projection {
     }
 
     fn id(&mut self) -> String {
-        self.next += 1;
-        format!("{}{}", row_prefix(&self.turn), self.next)
+        loop {
+            self.next += 1;
+            let id = format!("{}{}", row_prefix(&self.turn), self.next);
+            if !self.prior.get(&id).is_some_and(|row| row["metadata"]["kuvo"]["splitFrom"].is_object()) {
+                return id;
+            }
+        }
     }
 
     fn start_step(&mut self, model: Option<ModelRef>) -> usize {
@@ -743,6 +762,7 @@ impl Projection {
         });
         self.steps.push(Step {
             id,
+            split_from: None,
             model,
             created,
             completed: None,
@@ -1334,6 +1354,10 @@ fn merge_replay(saved: &Value, row: &mut Value) {
             };
             if old["type"] != part["type"] || !advances {
                 *part = old.clone();
+            } else if old["text"].is_string() && old["text"] == part["text"] {
+                // The piece still has the same words even if the source
+                // block grew past a saved split during replay.
+                part["time"] = old["time"].clone();
             }
         }
     }
@@ -1429,6 +1453,8 @@ impl TurnWriter for Projection {
                 // Keep native progress before the idle row becomes visible. A crash between
                 // these writes leaves an absent cursor, which safely hands the history again.
                 self.note_seen(last, result).await?;
+                #[cfg(test)]
+                cuts::at("cursor");
             }
             let held = if finished {
                 Held::Finished
@@ -1438,7 +1464,11 @@ impl TurnWriter for Projection {
                 Held::Kept
             };
             let saved = self.write_checkpointed(rows, held).await?;
+            #[cfg(test)]
+            if finished { cuts::at("idle"); }
             self.update_header(&event.event).await?;
+            #[cfg(test)]
+            if finished { cuts::at("header"); }
             if accepted && saved {
                 self.settle_start().await;
             }
@@ -1573,6 +1603,7 @@ impl Projection {
         self.current.is_some_and(|step| {
             let step = &self.steps[step];
             self.breaks.contains(&step.id)
+                && !self.pieces.divided(&step.id)
                 && self.opens_part(event)
                 && self.prior.get(&step.id)
                     .and_then(|row| row["content"].as_array())
@@ -1700,7 +1731,7 @@ impl Projection {
 
     /// The last step ends before `(part, from)`, and what it did from there on is a step of its own,
     /// the last one now. The row of the one before.
-    fn split_step(&mut self, part: usize, from: usize) -> Value {
+    fn split_step(&mut self, part: usize, from: usize, origin: pieces::Start) -> Value {
         let id = self.id();
         let at = self.steps.len() - 1;
         // Move the saved parts at the same boundary as the live ones. The
@@ -1708,14 +1739,7 @@ impl Projection {
         // and usage belong to the original step alone.
         if let Some(saved) = self.prior.get_mut(&self.steps[at].id) {
             let parts = saved["content"].as_array_mut().expect("checked in before_an_answer");
-            let mut tail = parts.split_off(part);
-            if from > 0 {
-                let mut head = tail[0].clone();
-                let text = tail[0]["text"].as_str().expect("checked the split point");
-                head["text"] = json!(text[..from].trim_end());
-                tail[0]["text"] = json!(&text[from..]);
-                parts.push(head);
-            }
+            let tail = pieces::split(parts, part, from).expect("checked the split point");
             // The shortened original must be written even if replay
             // adds nothing else to it. Both halves go in one commit.
             let prefix = saved.clone();
@@ -1739,7 +1763,7 @@ impl Projection {
         let under_way = self.current.is_some();
         // (One that ended already keeps what it used: that's counted.)
         let row = self.finish_step(None, None, None).unwrap_or_else(|| self.steps[at].render(&self.agent));
-        self.steps.push(Step { id, model, created, completed, parts: rest, finish, usage: None, error: None });
+        self.steps.push(Step { id, split_from: Some(origin), model, created, completed, parts: rest, finish, usage: None, error: None });
         self.current = under_way.then_some(at + 1);
         row
     }
@@ -1760,6 +1784,8 @@ impl Projection {
                 None => rest.insert(0, input),
             }
         }
+        if places.is_empty() { return Ok(rest); }
+        let source = self.steps.last().expect("answer has a step").id.clone();
         let mut last = (0, 0);
         for (at, messages) in places {
             let part = at.0 - last.0;
@@ -1767,7 +1793,8 @@ impl Projection {
             last = at;
             let changed_since = self.steps.last().is_some_and(|step| step.parts.iter().skip(part).any(|part| matches!(part, Part::Tool { .. })));
             self.keep_files(&messages, self.live && !changed_since).await;
-            let mut rows = vec![self.split_step(part, from)];
+            let origin = pieces::Start { step: source.clone(), part: at.0, byte: at.1 };
+            let mut rows = vec![self.split_step(part, from, origin)];
             rows.extend(messages.into_iter().map(|input| self.left_unread(input, result)));
             let rest = self.steps.last().expect("just split");
             let (row, ended) = (rest.render(&self.agent), rest.completed.is_some());
@@ -1779,7 +1806,11 @@ impl Projection {
             }
             rows.push(row);
             self.write_saved(rows).await?;
+            #[cfg(test)]
+            cuts::at("split");
             self.leave_recorded().await;
+            #[cfg(test)]
+            cuts::at("line");
             // (Told after the messages it stands below.)
             self.told.extend(told);
         }
@@ -2033,6 +2064,7 @@ fn object<'a>(fields: &'a mut Map<String, Value>, key: &str) -> &'a mut Map<Stri
 
 struct Step {
     id: String,
+    split_from: Option<pieces::Start>,
     model: ModelRef,
     created: u64,
     completed: Option<u64>,
@@ -2048,6 +2080,9 @@ impl Step {
             "type":"assistant", "id":self.id, "agent":agent, "model":model(&self.model),
             "time":{"created":self.created}, "content":self.parts.iter().map(Part::render).collect::<Vec<_>>()
         });
+        if let Some(start) = &self.split_from {
+            body["metadata"] = json!({"kuvo":{"splitFrom":start}});
+        }
         if let Some(completed) = self.completed {
             body["time"]["completed"] = json!(completed);
         }
@@ -2349,6 +2384,9 @@ fn reason(error: &TurnError) -> Value {
 }
 
 pub(crate) use kuvo_store::now_ms_u64 as now;
+
+#[cfg(test)]
+mod cuts;
 
 #[cfg(test)]
 mod tests {
@@ -2691,7 +2729,7 @@ mod tests {
         assert_eq!(parts.last().unwrap()["questionID"], "codex-question-one");
     }
 
-    fn live(event: TurnEvent) -> EventEnvelope {
+    pub(super) fn live(event: TurnEvent) -> EventEnvelope {
         EventEnvelope { position: None, delivery: crate::session::Delivery::Live, event }
     }
 
@@ -2839,7 +2877,7 @@ mod tests {
         Projection::start(store, session.into(), "build".into(), &input, None, None).await.unwrap()
     }
 
-    fn replay(event: TurnEvent) -> EventEnvelope {
+    pub(super) fn replay(event: TurnEvent) -> EventEnvelope {
         EventEnvelope { event, position: None, delivery: crate::session::Delivery::Replay }
     }
 
@@ -3383,7 +3421,7 @@ mod tests {
         }
     }
 
-    fn input(id: &str) -> TurnInput {
+    pub(super) fn input(id: &str) -> TurnInput {
         TurnInput {
             id: id.into(),
             kind: TurnKind::AgentStarted,

@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Restarting twice while restoring a conversation keeps each part of an answer on its own side of your message and counts the step once.
 - If Kuvo stops while restoring an answer, the conversation’s totals still include the tokens and cost of every saved step.
 - After an update, a message you sent while Codex was working no longer makes its answer or a tool result appear on both sides of your message.
 - If you choose Stop and Send Now for two messages waiting on the same command, an update during the first answer no longer interrupts it to send the second.

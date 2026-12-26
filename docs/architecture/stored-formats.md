@@ -130,6 +130,15 @@ A list's number is the relay's term of its main (`relayTerm` in the leadership; 
 
 ### A conversation's transcript during a turn
 
+When a waiting message divides an answer, each continuation carries
+`metadata.kuvo.splitFrom` with the source step ID (`step`), zero-based content
+part (`part`) and UTF-8 byte offset within it (`byte`). The original row starts
+at (0, 0) and keeps the step's usage. Each piece runs up to the next start
+or the end of the step. The boundary, both pieces and the message commit
+together. Replay applies those cuts before merging progress, including when
+the agent groups the text differently across deltas. Older readers ignore
+the extra field. Rows without it still use the original block boundaries.
+
 Messages, handoffs, finished steps, tools, completion and idle commit with SQLite synchronous
 FULL. Pictures are in place before their references. A timer saving only live text in an
 unfinished step can commit with NORMAL. A process crash leaves that text readable. A power
