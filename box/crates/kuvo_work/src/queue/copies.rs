@@ -92,6 +92,7 @@ struct MainSide {
 struct WholeQueue {
     at: Position,
     check: String,
+    deletions_checked: bool,
     items: Items,
     /// What other computers asked for in them, by item.
     made: HashMap<String, Vec<String>>,
@@ -105,7 +106,9 @@ impl Whole for WholeQueue {
     }
 
     fn page(&self, rows: std::ops::Range<usize>, page: usize, of: usize) -> Value {
-        json!({"queue":{"at":self.at,"check":self.check,"from":self.from,"page":page,"of":of,"rows":files::made_rows(&self.items[rows], &self.made)}})
+        let mut value = json!({"queue":{"at":self.at,"check":self.check,"from":self.from,"page":page,"of":of,"rows":files::made_rows(&self.items[rows], &self.made)}});
+        if self.deletions_checked && page + 1 == of { value["deleted"] = true.into(); }
+        value
     }
 }
 
@@ -284,6 +287,7 @@ fn a_new_main_waits_for_a_changed_copy_after_a_refusal() {
 #[derive(Default)]
 struct MemberSide {
     asking: Asking,
+    checking_deletions: bool,
     merge: Option<(ComputerKey, Offer)>,
     checking_merge: bool,
     pages: QueuePages,
@@ -1086,6 +1090,7 @@ impl Copies {
         let last = last_check(said);
         let mut member = self.0.member.lock().await;
         member.in_setup(setup);
+        if said["deleted"] == true { member.checking_deletions = false; }
         let whole = if page.is_null() {
             if member.skip(main, last.as_deref(), None) { return Ok(()); }
             member.refused = None;
@@ -1155,7 +1160,9 @@ impl Copies {
                     // Keep asking until the main actually answers it.
                     let receipt = answers || said["check"].is_string() && said["hold"] != true;
                     if !member.checking_merge || receipt {
-                        member.asking.answered(main);
+                        // Queue data alone cannot acknowledge a separate exchange
+                        // of deletion receipts. Recheck the two summaries on timeout.
+                        if !member.checking_deletions { member.asking.answered(main); }
                         if member.checking_merge {
                             member.merge = None;
                             member.checking_merge = false;
@@ -1198,7 +1205,9 @@ impl Copies {
             }
         };
         let mut ask = json!({"ask":from});
-        if self.0.peers.view().advertises(&main, kuvo_peers::WORK_QUEUE_RECOVERY) {
+        let recovery = self.0.peers.view().advertises(&main, kuvo_peers::WORK_QUEUE_RECOVERY);
+        self.0.member.lock().await.checking_deletions = recovery;
+        if recovery {
             ask["deleted"] = self.deletion_check(setup).await?.into();
         }
         self.send_to(&main, ask);
@@ -1216,21 +1225,24 @@ impl Copies {
         };
         main.sent.insert(from, check.clone());
         if at == check {
-            if deleted.is_string() { self.compare_deleted(setup, from, deleted).await?; }
+            let mut answer = json!({"check":check});
+            if self.compare_before_steps(setup, from, deleted, &[]).await? {
+                answer["deleted"] = true.into();
+            }
             main.held = check.clone();
-            self.send(to, json!({"check":check}));
+            self.send(to, answer);
             return Ok(());
         }
         let steps = if at.is_empty() { None } else { self.changes(setup, at.into()).await? };
         let (mark, now, items) = self.counted(setup, term).await?;
         if let Some((steps, last)) = steps {
-            let value = json!({"steps":steps,"from":at});
+            let mut value = json!({"steps":steps,"from":at});
             let size = value.to_string().len();
             let whole = || items.iter().map(|item| serde_json::to_string(&*item.saved).map_or(0, |text| text.len())).sum::<usize>();
             if self.0.outbox.fits(&value) && (size < SMALL || size < whole()) {
                 main.sent.insert(from, last);
-                if deleted.is_string() {
-                    self.compare_before_steps(setup, from, deleted, &steps).await?;
+                if self.compare_before_steps(setup, from, deleted, &steps).await? {
+                    value["deleted"] = true.into();
                 }
                 self.send(to, value);
                 return Ok(());
@@ -1239,7 +1251,7 @@ impl Copies {
         if main.offers.get(&from).is_some_and(|offer| offer.answers(at, mark.position())) {
             return Ok(());
         }
-        if deleted.is_string() { self.compare_deleted(setup, from, deleted).await?; }
+        let deletions_checked = self.compare_before_steps(setup, from, deleted, &[]).await?;
         // (The queue and what was asked for in it of one moment. Where it has moved on since, the next
         // `publish` sends the change it moved on by.)
         let (mark, now, items, made) = match self.blocking(files::main_queue).await? {
@@ -1251,7 +1263,7 @@ impl Copies {
         };
         main.sent.insert(from, now.clone());
         let (offer, sent) = Offer::new(at, mark.position());
-        self.0.outbox.post(to, Post::Whole(Arc::new(WholeQueue { at: mark.position(), check: now, items, made, from: at.into() }), sent));
+        self.0.outbox.post(to, Post::Whole(Arc::new(WholeQueue { at: mark.position(), check: now, deletions_checked, items, made, from: at.into() }), sent));
         main.offers.insert(from, offer);
         Ok(())
     }

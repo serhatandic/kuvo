@@ -488,3 +488,44 @@ test("a beta 104 member keeps permanent removals when it opens on the next versi
   await start("Lab");
   await until(() => expired.every(row => savedFence(copy, "deleted", row.id)), logs, 15000, 100);
 });
+
+test("a lost deletion answer is requested again after the whole copy arrives", { timeout: 100000 }, async t => {
+  const old = item(2, { sessions: [], removed: stamp });
+  const { boxes, ask, start, runs, rows, level, logs, address, relay } =
+    await setUp(t, [item(1, { sessions: [] }), old]);
+  const main = root(boxes.Studio), copy = root(boxes.Lab);
+  const edit = await ask.Studio("PATCH", "kuvo/work-queue/items/1", { priority: "high" }, { "x-kuvo-from": "app" });
+  assert.equal(edit.status, 200, edit.text);
+  await until(() => savedFence(copy, "deleted", old.id), logs, 30000);
+  await level();
+  await Promise.all([runs.Studio.stop(), runs.Lab.stop()]);
+  forgetSteps(main);
+  forgetDeletion(main, old.id);
+  const { removed, ...live } = old;
+  saveItems(main, "usr_you", [...rows(), live]);
+  const before = savedState(copy, "copy").check;
+  await start("Studio");
+  await until(() => savedState(main, "main")?.ready, logs, 30000);
+  queueSaid.length = 0;
+  // A one-ID answer is 187–188 bytes on the relay. Hold that size until
+  // the sender confirms which packet was the answer. Let the usual copy through.
+  const held = [];
+  const release = relay.intercept(address.Lab, address.Studio, packet => {
+    const size = packet.payload.length + 17;
+    if (size < 183 || size > 196) return false;
+    held.push(size);
+    return true;
+  });
+  await start("Lab");
+  const answers = () => queueSaid.filter(row => row.from === "Lab" && row.kind === "copyDeletes");
+  await until(() => answers().length && held.includes(answers()[0].bytes), () => JSON.stringify({held,said:queueSaid}) + logs(), 15000);
+  release();
+  await until(() => savedState(copy, "copy")?.check !== before, logs, 20000);
+  assert.ok(queueSaid.some(row => row.kind === "queue"));
+  assert.ok(!savedRows(copy, "copy").some(row => row.json.id === old.id), "a permanent deletion returned in the whole copy");
+  await until(() => savedFence(main, "deleted", old.id), () => JSON.stringify(queueSaid) + logs(), 40000);
+  await level();
+  t.diagnostic("Lost deletion answer " + JSON.stringify(queueSaid));
+  assert.equal(answers().length, 2);
+  assert.ok(!rows().some(row => row.id === old.id));
+});

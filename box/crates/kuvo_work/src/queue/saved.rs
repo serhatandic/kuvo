@@ -586,7 +586,22 @@ impl Store {
     }
 
     /// A copy or a merge carries its own stamps. Receiving it isn't an edit.
-    pub(super) fn adopt(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
+    pub(super) fn adopt(&self, place: Place, put: Vec<Row>, mut gone: Vec<String>) -> Result<(), Error> {
+        // Copies, checked steps and pending returns can race a permanent
+        // removal. Reject the ID even if the sender lost its own receipt.
+        let put = if place == Place::Own || put.is_empty() {
+            put
+        } else {
+            let mut live = Vec::with_capacity(put.len());
+            for row in put {
+                if let Some(id) = row.id() && self.fence(Fence::Deleted, id)?.is_some() {
+                    gone.push(id.into());
+                } else {
+                    live.push(row);
+                }
+            }
+            live
+        };
         let steps = items_steps(&*self.view()?, place, put, gone)?;
         self.change(|| {
             for step in steps {

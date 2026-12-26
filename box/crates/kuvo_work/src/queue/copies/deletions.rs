@@ -43,7 +43,7 @@ impl Copies {
     /// An identical set takes one short check. Only differing sets need to compare
     /// addresses, and only an address the other side lacks goes with its stamp.
     pub(super) async fn compare_deleted(&self, setup: &str, from: ComputerKey, said: &Value) -> Result<(), Error> {
-        self.compare_before_steps(setup, from, said, &[]).await
+        self.compare_before_steps(setup, from, said, &[]).await.map(|_| ())
     }
 
     /// The reply may itself supply some of the missing receipts. Compare only
@@ -54,7 +54,8 @@ impl Copies {
         from: ComputerKey,
         said: &Value,
         diffs: &[Value],
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
+        if !said.is_string() && !said.is_object() { return Ok(false); }
         let included: HashSet<_> = diffs
             .iter()
             .flat_map(|diff| diff["items"].as_array().into_iter().flatten())
@@ -113,8 +114,9 @@ impl Copies {
             for mail in mails(setup, answer) {
                 self.send_to(&from, mail);
             }
+            return Ok(false);
         }
-        Ok(())
+        Ok(true)
     }
 
     pub(super) async fn take_deleted(&self, setup: &str, from: ComputerKey, said: &Value) -> Result<(), Error> {
@@ -134,15 +136,12 @@ impl Copies {
                         remember(store, &held, &id, at)?;
                         ids.insert(id);
                     }
-                    let place = Place::Merge(held);
-                    let gone = store
-                        .view()?
-                        .items(&place)
-                        .iter()
-                        .filter(|i| ids.contains(&i.id))
-                        .map(|i| i.id.clone())
-                        .collect();
-                    store.adopt(place, vec![], gone)?;
+                    for place in [Place::Merge(held), Place::Copy] {
+                        let gone = store.view()?.items(&place).iter()
+                            .filter(|i| ids.contains(&i.id))
+                            .map(|i| i.id.clone()).collect();
+                        store.adopt(place, vec![], gone)?;
+                    }
                     if main {
                         crate::queue::items::remove_deleted(store, &ids)?;
                     }

@@ -210,7 +210,6 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
     let done = applying.done(diffs)?;
     validate_rows(&done.rows)?;
     store.change(|| {
-        store.save_items(Place::Copy, done.rows, done.gone.clone())?;
         for (id, item) in done.made {
             if let Some(at) = steps::deleted_at(&item, &id) {
                 super::deletions::remember(store, setup, &item, at)?;
@@ -218,6 +217,7 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
             }
             store.put_made(&id, Made { item, answer: None, at: kuvo_store::now_ms() })?;
         }
+        store.save_items(Place::Copy, done.rows, done.gone.clone())?;
         for (before, diff) in kept { store.put_step(before, diff)?; }
         store.put_state(state::COPY, &Mark { setup: setup.into(), main: main.into(), term: at.0, seq: at.1, check })?;
         settle_merges(store, setup, &done.gone)

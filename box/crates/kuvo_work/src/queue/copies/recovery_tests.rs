@@ -405,6 +405,23 @@ fn an_offline_choice_and_its_receipt_survive_an_unrelated_edit_and_resolution() 
 }
 
 #[test]
+fn a_lost_deletion_reply_cannot_revive_a_row_delivered_by_whole_or_step() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path());
+    let mark = Mark { setup: "lab".into(), main: "restored".into(), term: 2, seq: 1, check: "first".into() };
+    let id = base().id().unwrap().to_owned();
+    store.put_fence(kuvo_store::work_queue::Fence::Deleted, &id, json!({"setup":"lab","id":id,"at":2})).unwrap();
+    replace_marked(&store, mark.clone(), vec![base()]).unwrap();
+    assert!(store.copy_items().unwrap().is_empty(), "whole copy resurrected it");
+    replace_marked(&store, mark.clone(), vec![]).unwrap();
+    let items = Arc::new(vec![Arc::new(store::Item::read(&base().owner, &base().item).unwrap())]);
+    let diff = steps::between(&Arc::new(vec![]), &items, &Default::default(), "first", (2,1), (2,2)).unwrap();
+    take_steps(&store, "lab", "restored", &[diff]).unwrap();
+    assert!(store.copy_items().unwrap().is_empty(), "a step resurrected it");
+    assert!(pending_merges(&store, "lab").unwrap().is_empty());
+}
+
+#[test]
 fn promotion_preserves_the_local_observation_of_a_future_hold() {
     let home = tempfile::tempdir().unwrap();
     let store = Store::new(home.path());
