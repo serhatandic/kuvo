@@ -10,6 +10,7 @@ mod sites;
 mod tabs;
 mod trial_profile;
 mod view;
+pub(crate) use page::lists_page;
 pub(crate) use prompts::client as is_manual_view_client;
 pub use sites::Sites;
 
@@ -230,6 +231,7 @@ struct Living {
     captures: Mutex<HashMap<view::ViewKey, std::sync::Weak<view::Capture>>>,
     _profile_lock: Arc<kuvo_store::locks::OwnedLock>,
     icons: Mutex<HashSet<String>>,
+    codes: page::Codes,
 }
 impl Living {
     async fn launch(
@@ -400,6 +402,7 @@ impl Living {
             captures: Mutex::default(),
             _profile_lock: profile_lock,
             icons: Mutex::default(),
+            codes: page::Codes::default(),
         });
         let mut events = live.pipe.events();
         for guid in pending {
@@ -1388,6 +1391,7 @@ impl Living {
                     tabs.frames.retain(|_, target| target != id);
                     tabs.notes.remove(id);
                     drop(tabs);
+                    self.asks.page_closed(id);
                     {
                         let mut rules = self
                             .preview_rules

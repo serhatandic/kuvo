@@ -1,4 +1,4 @@
-//! Private local byte streams for SSH forwarding and holders.
+//! Private local byte streams for SSH forwarding, holders and the agents' tools.
 
 use std::{
     io,
@@ -23,6 +23,8 @@ pub enum Channel {
     Keeper,
     Holder(String),
     VaultAgent(String),
+    /// Kuvo's tools, for the programs agents start.
+    Tools,
 }
 
 impl Channel {
@@ -30,6 +32,7 @@ impl Channel {
         match self {
             Self::Ssh => Ok("ssh".into()),
             Self::Keeper => Ok("keeper-stop".into()),
+            Self::Tools => Ok("tools".into()),
             Self::VaultAgent(name) => Ok(format!("vault-agent:{name}")),
             Self::Holder(id)
                 if id.len() == 12
@@ -80,6 +83,21 @@ impl Endpoint {
             let sid = sys::user_sid()?;
             let path = PathBuf::from(windows_pipe_name(&sid, home_key, &label));
             Ok(Self { path, sid })
+        }
+    }
+
+    /// The one a program was told of by its `path` (on Windows, the pipe's). Whoever listens there
+    /// is still checked before anything is said to it.
+    pub fn told(path: &Path, channel: Channel) -> io::Result<Self> {
+        #[cfg(unix)]
+        return Self::new(path, &[0; 32], channel);
+        #[cfg(windows)]
+        {
+            let _ = channel;
+            if !path.to_str().is_some_and(|path| path.starts_with(r"\\.\pipe\kuvo-")) {
+                return Err(io::Error::new(io::ErrorKind::InvalidInput, "not one of Kuvo's pipes"));
+            }
+            Ok(Self { path: path.to_owned(), sid: sys::user_sid()? })
         }
     }
 

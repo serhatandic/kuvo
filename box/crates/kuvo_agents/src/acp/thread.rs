@@ -131,6 +131,7 @@ impl Conversation {
                 directory: context.directory,
                 state: context.state,
                 background: context.background,
+                person_waits: context.person_waits,
                 own_turns: context.own_turns,
                 native,
                 process: None,
@@ -427,6 +428,7 @@ struct Actor {
     directory: PathBuf,
     state: VendorState,
     background: crate::background::Background,
+    person_waits: crate::person_waits::PersonWaits,
     own_turns: OwnTurns,
     /// Its session in the agent.
     native: Option<String>,
@@ -660,38 +662,23 @@ impl Actor {
     }
 
     /// The servers the session is given: Kuvo's tools, and the computer's MCP servers through the
-    /// relay (for an agent that takes them over HTTP); and what tells them apart.
-    async fn servers(&self, process: &Process) -> io::Result<(Vec<Value>, String)> {
+    /// relay; and what tells them apart.
+    async fn servers(&self) -> io::Result<(Vec<Value>, String)> {
         let Some(relay) = &self.relay else {
             return Ok((Vec::new(), String::new()));
         };
-        let http = process.capabilities().http_servers;
-        let headers = |list: Vec<(String, String)>| -> Vec<Value> {
-            list.into_iter()
-                .map(|(name, value)| json!({"name": name, "value": value}))
-                .collect()
-        };
-        // The computer's servers only for one that takes them over HTTP, and their starts brief:
-        // an ACP agent gives up its whole session when one doesn't start.
-        let wiring = Wiring { http_only: false, servers: http, brief: true };
+        // (Their starts brief: an ACP agent gives up its whole session when one doesn't start.)
+        let wiring = Wiring { servers: true, brief: true };
         let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
         let key = wired.key();
         let mut servers = Vec::new();
-        match wired.tools {
-            Some(AgentTools::Stdio { command, args, env, .. }) => {
-                let env: Vec<Value> = env_text(env)
-                    .into_iter()
-                    .map(|(name, value)| json!({"name": name, "value": value}))
-                    .collect();
-                servers.push(json!({"name": crate::tool_relay::TOOL_SERVER_NAME, "command": command, "args": args_text(&args), "env": env}));
-            }
-            Some(AgentTools::Http { url, headers: list, .. }) if http => {
-                servers.push(json!({"type": "http", "name": crate::tool_relay::TOOL_SERVER_NAME, "url": url, "headers": headers(list)}));
-            }
-            Some(AgentTools::Http { .. }) | None => {}
+        let named = |env: Vec<(String, String)>| env.into_iter()
+            .map(|(name, value)| json!({"name": name, "value": value})).collect::<Vec<_>>();
+        if let Some(AgentTools { command, args, env, .. }) = wired.tools {
+            servers.push(json!({"name": crate::tool_relay::TOOL_SERVER_NAME, "command": command, "args": args_text(&args), "env": named(env_text(env))}));
         }
-        for server in wired.servers {
-            servers.push(json!({"type": "http", "name": server.name, "url": server.url, "headers": [{"name": "Authorization", "value": server.authorization}]}));
+        for crate::tool_relay::RelayedServer { name, program } in wired.servers {
+            servers.push(json!({"name": name, "command": program.command, "args": program.args, "env": named(program.env.into_iter().collect())}));
         }
         Ok((servers, key))
     }
@@ -743,7 +730,7 @@ impl Actor {
                     .await?
             }
         };
-        let (servers, servers_key) = self.servers(&process).await?;
+        let (servers, servers_key) = self.servers().await?;
         if self.opened_with.as_ref() == Some(&(process.id, servers_key.clone())) {
             return Ok(false);
         }
@@ -1328,9 +1315,6 @@ impl Actor {
             }
             return Ok(());
         };
-        if active.own {
-            active.quiet = Some(Instant::now() + OWN_QUIET);
-        }
         let events = if ours {
             let native = self.native.clone().unwrap_or_default();
             let flavour = self.shared.flavour.clone();
@@ -1401,6 +1385,12 @@ impl Actor {
             }
             events
         };
+        if let Some(active) = self.active.as_mut().filter(|active| active.own && !active.stopping) {
+            // (A call of it can say nothing for long: that's no end.)
+            let calls = active.projection.calls_run()
+                || active.children.values().any(|child| child.projection.calls_run());
+            active.quiet = (!calls).then(|| Instant::now() + OWN_QUIET);
+        }
         self.emit(events).await
     }
 
@@ -1978,13 +1968,24 @@ impl Actor {
             .await
     }
 
-    /// A message for the turn under way: another prompt, while it only waits on what it left
-    /// running.
+    /// A message for the turn under way: the answer of Kuvo's own call that waits for the person,
+    /// or another prompt, while it only waits on what it left running.
     async fn steer(&mut self, turn: &str, prompt: Prompt) -> io::Result<Steer> {
+        let under_way = self.active.as_ref().is_some_and(|active| {
+            active.id == turn && !active.stopping && !active.own && !active.process.closed()
+        });
+        if under_way && self.person_waits.holds(&self.session) {
+            let told = self.state.get("acpInstructions").and_then(Value::as_str).unwrap_or_default().to_owned();
+            // (Its pictures as the files they're kept in: a tool's answer is words.)
+            let (content, _) = self.prompt_content(&prompt, &told, false).await;
+            let words = content.first().and_then(|part| part["text"].as_str()).unwrap_or_default();
+            if self.person_waits.give(&self.session, words) {
+                self.emit(vec![TurnEvent::Message { id: prompt.id, read: crate::session::MessageRead::AfterStep }]).await?;
+                return Ok(Steer::Accepted);
+            }
+        }
         let taken = self.steerable.load(Ordering::Relaxed)
-            && self.active.as_ref().is_some_and(|active| {
-                active.id == turn && !active.stopping && !active.own && !active.process.closed()
-            });
+            && under_way;
         if !taken {
             return Ok(Steer::Declined);
         }
@@ -2260,6 +2261,8 @@ impl Actor {
             return Ok(());
         };
         self.steerable.store(false, Ordering::Relaxed);
+        // (What a stopped call never answered with isn't a later call's answer.)
+        self.person_waits.take_words(&self.session);
         let native = self.native.clone().unwrap_or_default();
         if !active.process.closed() {
             active.process.close_children(&self.session);

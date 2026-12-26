@@ -134,14 +134,6 @@ fn with_home<T>(cx: &mut App, act: impl FnOnce(&mut Home, &mut Window, &mut Cont
 /// How often this computer's box is asked again whether it's in the menu bar, while it hasn't said.
 const MENU_BAR_ASKED_EVERY: Duration = Duration::from_secs(30);
 
-/// The app bundle `executable` runs from (`<bundle>.app/Contents/MacOS/<executable>`); none for a
-/// program in no bundle (`cargo run`).
-fn own_bundle(executable: &std::path::Path) -> Option<std::path::PathBuf> {
-    let contents = executable.parent().filter(|folder| folder.file_name().is_some_and(|name| name == "MacOS"))?.parent()?;
-    let bundle = contents.parent()?;
-    (contents.file_name()? == "Contents" && bundle.extension()? == "app" && bundle.is_absolute()).then(|| bundle.to_owned())
-}
-
 /// The nearest box's workspace, whatever its key turns out to be.
 const NEAREST: &str = "";
 
@@ -322,6 +314,7 @@ impl Home {
             self.in_menu_bar = nearest.at_work().ok().map(|said| said.applies);
             return;
         }
+        let this_app = crate::this_app::ThisApp::get(cx);
         self._menu_bar = Some(cx.spawn(async move |this, cx| {
             loop {
                 let client = nearest.clone();
@@ -330,9 +323,8 @@ impl Home {
                     // Kuvo on this Mac is told where this app is and its version, so its menu bar's
                     // Open Kuvo opens this very app (an older copy with the same ID never), and it
                     // says when it runs a newer Kuvo than this app (`appCheck`).
-                    if let Some(bundle) = std::env::current_exe().ok().and_then(|executable| own_bundle(&executable)) {
-                        let client = nearest.clone();
-                        cx.background_executor().spawn(async move { client.register_desktop(&bundle.to_string_lossy(), crate::updates::version()) }).await.ok();
+                    if let Some(app) = this_app {
+                        cx.background_executor().spawn(async move { app.register(&nearest) }).await;
                     }
                     return;
                 }

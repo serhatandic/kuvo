@@ -89,6 +89,8 @@ pub struct Bots {
     pub held_unsaid: bool,
     /// The setup's main bot, Chief, where the box names one.
     pub primary: Option<kuvo_box::bots::Primary>,
+    /// It names none yet, and says one's on its way.
+    pub primary_coming: bool,
     /// What's pinned on top; none: it couldn't be read, or an older box keeps none.
     pub pins: Option<kuvo_box::bots::Pins>,
     /// The bots by id, in the order to list them in.
@@ -97,14 +99,14 @@ pub struct Bots {
 
 impl Bots {
     fn of(said: BotsSaid) -> Bots {
-        let BotsSaid { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, pins, order } = said;
-        Bots { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, pins, order }
+        let BotsSaid { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, primary_coming, pins, order } = said;
+        Bots { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, primary_coming, pins, order }
     }
 
     /// The bots' part of it, as the box says it.
     fn said(&self) -> BotsSaid {
-        let Bots { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, pins, order, .. } = self.clone();
-        BotsSaid { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, pins, order }
+        let Bots { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, primary_coming, pins, order, .. } = self.clone();
+        BotsSaid { pending_computers, bots, elsewhere, held, refused, held_unsaid, primary, primary_coming, pins, order }
     }
 
     /// Whether `id` is Chief's, the setup's main bot, as the box names it.
@@ -272,6 +274,7 @@ pub struct AreaView {
     /// Where the column drew each bot's row last, by its key: the keyboard brings one into view by it.
     row_bounds: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, gpui::Bounds<gpui::Pixels>>>>,
     pins: pins::PinChanges,
+    on_top: std::cell::RefCell<bot_list::OnTop>,
 }
 
 struct FollowedDuringRead {
@@ -402,7 +405,7 @@ impl AreaView {
                 group_chats::Event::Session(id) => cx.emit(Go::Session(id.clone())),
             }));
         }
-        AreaView { group_chats, moves: None, workspace: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, window_away: false, arrived: None, left: Default::default(), followed_meanwhile: None, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default() }
+        AreaView { group_chats, moves: None, workspace: None, _bots_follow: bots_follow, reachability: Reachability::Unanswered, queue_starting: false, counts_unconfirmed: false, queue_retry: None, queue_retry_after: QUEUE_RETRY_FIRST, shown: true, chat_open: None, seen_told: None, window_away: false, arrived: None, left: Default::default(), followed_meanwhile: None, _groups: groups_subscriptions, computers_page, joining: Vec::new(), _computers_page: computers_subscriptions, queue_page, _queue_page: queue_subscriptions, page, _page: page_subscriptions, area, in_column: InColumn::default(), client, live, bots: Reading::NotYet, sandbox_bots: Default::default(), queue: Reading::NotYet, computers: Reading::NotYet, this_box: crate::launch::HERE.into(), this_kind: String::new(), selected, now: None, reading: None, settings, _settings_picks: picks, _settings_shows: shows, _settings_opens: opens, _settings_integrations: integrations, _settings_shortcuts: shortcuts, _settings_changes: changes, row_bounds: Default::default(), pins: Default::default(), on_top: Default::default() }
     }
 
     /// Settings' view, in the Settings area; a computer's settings, in Computers while they're
@@ -1064,7 +1067,8 @@ impl AreaView {
             "label" => ready(&self.queue).and_then(|queue| queue.labels.iter().find(|label| label.id == id).map(|label| label.name.clone())),
             _ if key == crate::queue::NO_LABEL_KEY => Some("No Label".into()),
             "computer" => ready(&self.computers).and_then(|computers| computers.iter().find(|computer| computer.key == id).map(|computer| computer.name.clone())),
-            "item" => ready(&self.queue).and_then(|queue| queue.items.iter().chain(&queue.removed).find(|item| item.id == id).map(|item| item.title.clone())),
+            "item" => ready(&self.queue).and_then(|queue| queue.items.iter().chain(&queue.removed).find(|item| item.id == id).map(|item| item.title.clone()))
+                .or_else(|| self.queue_page.as_ref()?.read(cx).item_title(id)).or_else(|| Some("Item".into())),
             "this" => Some(self.this_box.to_string()),
             _ => Some(key.to_owned()),
         };

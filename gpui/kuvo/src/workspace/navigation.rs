@@ -565,14 +565,6 @@ impl Workspace {
         }
     }
 
-    /// Its place in ⋯: the Marketplace as it was left, or its home from one of its pages.
-    pub(super) fn press_marketplace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.area == Area::Marketplace {
-            self.marketplace.update(cx, |view, cx| view.go_to(None, window, cx));
-        }
-        self.show_area(Area::Marketplace, window, cx);
-    }
-
     /// Every way to another place comes through here. (A page hidden by navigation won't see the
     /// keyboard leave its editor.)
     pub(super) fn switch_area(&mut self, area: Area, window: &Window, cx: &mut Context<Self>) {
@@ -690,22 +682,47 @@ impl Workspace {
         }
     }
 
-    /// A press on one of the column's places: opens it as it was left; open already, back to its first page.
-    pub fn open_place_of_column(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
-        if self.area != area {
-            return self.show_area(area, window, cx);
-        }
+    /// An area opened by its name: from the column, ⋯, its keys, the View menu, the search, What's
+    /// New, or the word before a page's title. Open already, that leads up from its page to its front
+    /// page. From elsewhere it opens as it was left, but for the Marketplace: its front page, unless
+    /// something is half done on the page that was open. A way to one page doesn't come through here.
+    pub fn open_by_name(&mut self, area: Area, window: &mut Window, cx: &mut Context<Self>) {
+        let here = self.area == area;
         match area {
-            Area::Marketplace => self.press_marketplace(window, cx),
-            Area::Queue => {
-                self.queue_opened(cx);
+            Area::Marketplace if here => self.marketplace.update(cx, |view, cx| view.go_to(None, window, cx)),
+            Area::Marketplace => self.marketplace.update(cx, |view, cx| view.open_front(window, cx)),
+            Area::Insights if here => self.insights.update(cx, |view, cx| view.show_all_usage(cx)),
+            Area::Library if here => self.library.update(cx, |view, cx| view.show_everyones(cx)),
+            Area::Queue if here => {
                 if let Some(queue) = self.area_view(Area::Queue).cloned() {
                     queue.update(cx, |queue, cx| queue.select(None, cx));
-                    self.area_picked(&queue, window, cx);
                 }
             }
             _ => {}
         }
+        self.show_area(area, window, cx);
+    }
+
+    /// Where the page open leads up to: its area's front page, or for a Work Queue item the list it
+    /// was opened from. The title bar says it before the page's title, and a press on it goes there
+    /// ([`Self::go_up`]). None on a front page, and in the areas without one: their pages are in the
+    /// column (Bots, Sessions, Settings).
+    pub fn up(&self, cx: &App) -> Option<Up> {
+        let (name, front) = match self.area {
+            Area::Queue => self.area_view(Area::Queue)?.read(cx).queue_page()?.read(cx).up()?,
+            Area::Marketplace | Area::Library | Area::Insights if self.title(cx).1.is_some() => (self.area.name().to_owned(), true),
+            _ => return None,
+        };
+        Some(Up { area: self.area, name: name.into(), front })
+    }
+
+    pub fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.area_view(Area::Queue).filter(|_| self.area == Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()) else {
+            return self.open_by_name(self.area, window, cx);
+        };
+        page.update(cx, |page, cx| page.go_up(cx));
+        // (What was pressed goes with the page: the keyboard stays in the window.)
+        window.focus(&self.focus, cx);
     }
 
     /// Folds the column away, or brings it back (its button in the title bar, or View › Show Sidebar).
@@ -897,7 +914,9 @@ impl Workspace {
     /// Opens where this computer's window was last time, as kept under `key` in your settings
     /// (`yours::Place`), and keeps where it goes from now on. Called once, as the window makes it.
     pub fn restore(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
-        let spot = crate::yours::place(cx).computers.get(&key).cloned().unwrap_or_default();
+        let kept = crate::yours::place(cx).computers.get(&key).cloned();
+        self.chief_first = kept.is_none();
+        let spot = kept.unwrap_or_default();
         self.landing.update(cx, |landing, cx| landing.set_new_on(&key, cx));
         self.place_key = Some(key);
         self.folded = spot.sidebar_folded;
@@ -1057,7 +1076,8 @@ impl Workspace {
     /// Keeps where the window is now in your settings, for the next time it opens: what's still
     /// to be restored is kept as it was.
     pub(super) fn keep_place(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.place_key.clone() else { return };
+        // (Still on its way to where it opens first: closed now, it goes there the next time.)
+        let Some(key) = self.place_key.clone().filter(|_| !self.chief_first) else { return };
         // (What's New is read once: the window opens where you were before it.)
         if self.area != Area::WhatsNew {
             self.kept_area = Some(self.area.slug().to_owned());
@@ -1102,6 +1122,7 @@ impl Workspace {
     /// Where the window is now is kept as it settles (`keep_place`).
     pub(super) fn record(&mut self, nav: Nav, cx: &mut Context<Self>) {
         self.opening_session = None;
+        self.chief_first = false;
         // A move of yours in Sessions: the conversation it was to open again goes unopened.
         if !self.restoring_now && matches!(nav, Nav::Session(_) | Nav::List(_) | Nav::Landing) {
             self.restoring.session = None;

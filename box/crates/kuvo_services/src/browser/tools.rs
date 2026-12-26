@@ -2,7 +2,7 @@
 //! the tool names and page scripts are built from the shared definitions.
 use http::Method;
 use http_body_util::BodyExt;
-use kuvo_agents::tool_relay::NativeTools;
+use kuvo_agents::{person_waits::PersonWaits, tool_relay::NativeTools};
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LocalOrigin, Transport, WeakDispatcher};
 use kuvo_store::own_tools;
 use serde::Deserialize;
@@ -63,6 +63,7 @@ pub struct ToolServer {
     marketplace: OnceLock<std::sync::Weak<crate::marketplace::routes::MarketplaceService>>,
     bots: OnceLock<Arc<dyn BotSessions>>,
     approval: OnceLock<Arc<dyn ToolApproval>>,
+    person_waits: OnceLock<PersonWaits>,
     home: PathBuf,
     mac: bool,
     version: String,
@@ -99,6 +100,7 @@ impl ToolServer {
             marketplace: OnceLock::new(),
             bots: OnceLock::new(),
             approval: OnceLock::new(),
+            person_waits: OnceLock::new(),
             home,
             mac,
             version,
@@ -130,6 +132,11 @@ impl ToolServer {
     /// may still be added (unknown where Marketplace isn't there).
     pub(super) fn help_apps_may_be_missing(&self) -> Option<bool> {
         Some(!self.marketplace.get()?.upgrade()?.list_state().confirmed())
+    }
+    /// What the person wrote while a call waited for them comes with its answer, where their
+    /// agent takes no message mid-turn.
+    pub fn attach_person_waits(&self, waits: PersonWaits) {
+        let _ = self.person_waits.set(waits);
     }
     pub fn attach(&self, dispatcher: &Dispatcher) {
         let _ = self.dispatcher.set(dispatcher.downgrade());
@@ -527,6 +534,13 @@ impl ToolServer {
         {
             content.push(json!({"type":"text","text":warning}));
         }
+        if let Some(waits) = self.person_waits.get()
+            && let Some(session) = session
+            && let Some(content) = answer["content"].as_array_mut()
+            && let Some(words) = waits.take_words(session)
+        {
+            content.push(json!({"type":"text","text":format!("The user's message:\n\n{words}")}));
+        }
         answer
     }
 
@@ -541,6 +555,20 @@ impl ToolServer {
         let name = params["name"].as_str().unwrap_or_default();
         if name == "kuvo_help" {
             return super::help::answer(self, &params["arguments"], cancel).await;
+        }
+        let given = |key: &str| params["arguments"][key].as_str().filter(|given| !given.is_empty());
+        if name == "show_in_panel" && given("path").is_none() && let Some(url) = given("url") {
+            // Shown to the person, a page of theirs is shared with the conversation, so an agent
+            // names only one it has.
+            let tabs = json!({"name":"browser_tabs","arguments":{}});
+            let tabs = self.browser(session, session_bound, &tabs, cancel.clone(), None).await;
+            let listed = tabs["content"][0]["text"].as_str().unwrap_or_default();
+            if tabs["isError"] == true {
+                return tabs;
+            }
+            if !super::manager::lists_page(listed, url) {
+                return text(format!("{url} isn't open in this conversation's browser, so nothing was shown. browser_tabs lists what is."), true);
+            }
         }
         let (route, fallback) = if name.starts_with("vault_") {
             (

@@ -260,6 +260,13 @@ impl Workspace {
         let ask_aside = std::rc::Rc::new(move |quote: String, _: &mut Window, cx: &mut App| {
             workspace.update(cx, |workspace, cx| workspace.arrive(panel::Arrival::NewSideChat(quote), cx)).ok();
         });
+        // The page a card asks for something on, in the panel beside it.
+        let workspace = cx.entity().downgrade();
+        let panel = self.panel.downgrade();
+        view.read(cx).asks().clone().update(cx, |card, _| card.pages(
+            move |page, ask, _, cx| { workspace.update(cx, |workspace, cx| workspace.show_asked_page(page, ask, cx)).ok(); },
+            move |page, cx| panel.upgrade().is_some_and(|panel| panel.read(cx).shows_page(page, cx)),
+        ));
         let now = self.now;
         view.update(cx, |view, cx| {
             view.set_computer_key(computer_key, cx);

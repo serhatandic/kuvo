@@ -91,6 +91,15 @@ pub enum Nav {
     BotChat { bot: String },
 }
 
+/// Where a page leads up to ([`Workspace::up`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Up {
+    pub area: Area,
+    pub name: SharedString,
+    /// The area's front page, which its keys open too.
+    pub front: bool,
+}
+
 /// A place in the window's history, as it was when it was left: Back and Forward bring back both.
 #[derive(Clone, Debug)]
 struct Step {
@@ -462,9 +471,11 @@ pub struct Workspace {
     in_bot_chat: bool,
     /// Chiefs whose checklist × put away here: gone at once, the box told once.
     chief_dismissed: HashSet<String>,
-    /// The first run just finished: Chief's conversation opens once the box's bots name it,
-    /// while you're still where the first run left you.
-    chief_after_first_run: bool,
+    /// The window hasn't been anywhere yet (the first run just had, or nothing kept from last
+    /// time): it opens on Chief's conversation once the box's bots name it.
+    chief_first: bool,
+    /// Until when it waits for that at most, once it does.
+    chief_waits: Option<Task<()>>,
     /// The first run once it's over, while an install or a sign-in it started is still going.
     first_run_left: Option<(Entity<FirstRun>, Subscription)>,
     /// Bots (or ⇧⌘C) was asked for before its list was read: Chief opens once it is.
@@ -609,6 +620,15 @@ impl Workspace {
         })));
         // (What the column offers follows what the setup's account holds as it's read.)
         area_subscriptions.push(cx.observe(&account, |_, _, cx| cx.notify()));
+        // A button that goes away as it's pressed hands the keyboard to what's around it (its page,
+        // or the window), or no key would do anything until the next click. (What still has a
+        // handle, like a field about to be drawn, was given the keyboard on purpose.)
+        area_subscriptions.push(cx.on_focus_lost(window, |this, window, cx| {
+            if window.focused(cx).is_none() {
+                let around = window.focus_lost_restore_target(cx).unwrap_or_else(|| this.focus.clone());
+                window.focus(&around, cx);
+            }
+        }));
         area_subscriptions.push(cx.observe(&moves, |_, _, cx| cx.notify()));
         // (The bell lists your computers' news shown in Kuvo: drawn again as it changes.)
         if let Some(notifier) = cx.try_global::<crate::notifications::Shared>().map(|shared| shared.0.clone()) {
@@ -836,7 +856,8 @@ impl Workspace {
             moved_chat: None,
             in_bot_chat: false,
             chief_dismissed: HashSet::new(),
-            chief_after_first_run: false,
+            chief_first: false,
+            chief_waits: None,
             first_run_left: None,
             chief_when_listed: false,
             groups_on_screen: false,

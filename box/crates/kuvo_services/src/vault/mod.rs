@@ -61,7 +61,7 @@ use std::{borrow::Cow, fmt, io};
 pub(crate) const ADD_ONLY_HERE: bool = false;
 
 pub const LOCKED: &str = "This computer's vault is locked. Its older key is needed once, or the computer's safe store isn't available. The saved items haven't been removed.";
-pub const TAMPERED: &str = "The vault's files were changed outside Kuvo, so it uses none of them. Add its items again.";
+pub const TAMPERED: &str = "The vault's files were damaged or changed outside Kuvo, so it uses none of them, and nothing can be added. The files and the passwords are left as they are.";
 
 #[derive(Debug)]
 pub struct Error {

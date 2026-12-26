@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { relayStandIn } from "./stand-ins/relay-stand-in.mjs";
 import { watchTestProcesses } from "./stand-ins/test-home-processes.mjs";
 import { scenarioParts } from "./scenario-parts.mjs";
+import { checkSeed } from "./setup-store.mjs";
 import { createHash, createHmac } from "node:crypto";
 
 const scratchFolders = new Set();
@@ -69,12 +70,17 @@ export function privateHome(home) {
 
 export function holderAddress(folder, id) {
   if (process.platform !== "win32") return path.join(folder, id + ".sock");
-  const homeKey = Buffer.from(fs.readFileSync(path.join(folder, "../../socket.key"), "utf8").trim(), "hex");
+  return pipeAddress(path.join(folder, "../../.."), `holder:${id}`);
+}
+
+/** The pipe a computer (its home) has for `channel` on Windows. */
+export function pipeAddress(home, channel) {
+  const homeKey = Buffer.from(fs.readFileSync(path.join(home, "run/socket.key"), "utf8").trim(), "hex");
   const whoami = path.join(process.env.SystemRoot, "System32", "whoami.exe");
   const user = execFileSync(whoami, ["/user", "/fo", "csv", "/nh"], { encoding: "utf8" });
   const sid = user.match(/"((?:S-1-)(?:\d+-)*\d+)"/)[1];
   return "\\\\.\\pipe\\kuvo-" + createHmac("sha256", homeKey)
-    .update(`kuvo-local-ipc-v1\0${sid}\0holder:${id}`).digest("hex");
+    .update(`kuvo-local-ipc-v1\0${sid}\0${channel}`).digest("hex");
 }
 
 export function write(file, data, options) {
@@ -445,6 +451,7 @@ export function boxCommand(binary, home, env, relay, args, extra = {}, stdout = 
 }
 
 export function startBox({ binary, home, env, relay, mac = false, args = [] }) {
+  checkSeed(home);
   const proc = boxCommand(binary, home, env, relay,
     ["serve", ...(binary.typescript ? ["--resident"] : []), ...args],
     mac ? { OPENCODE_PASSWORD: "conformance-local", KUVO_TEST_NO_PEERS: "1" } : {});

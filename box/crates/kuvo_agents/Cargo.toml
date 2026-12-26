@@ -16,7 +16,7 @@ getrandom = "0.4"
 hex = "0.4"
 http = "1"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 jiff = "0.2"
 kuvo_os = { path = "../kuvo_os" }
@@ -34,6 +34,7 @@ sha1 = "0.10"
 sha2 = "0.10"
 subtle = "2"
 tempfile = "3"
+toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 url = "2"

@@ -5,6 +5,8 @@
 //! token. A sign-in OpenCode made before is taken from its database (a stand-in one) once. OpenCode
 //! is never asked: the stand-in for its API counts every call.
 
+mod reach;
+
 use futures_util::{FutureExt, future::BoxFuture};
 use http::Method;
 use kuvo_agents::{
@@ -109,7 +111,7 @@ async fn sign_in(sign_ins: &Arc<McpSignIns>, server: &StandIn, integration: &str
 
 /// The token the relay adds to `tracker`'s calls for the folder.
 async fn token(host: &SettingsServers, folder: &Path) -> Option<String> {
-    let found = host.servers(folder, true).await;
+    let found = host.servers("ses_one", folder, true).await;
     let tracker = found.servers.iter().find(|server| server.name == "tracker")?;
     let ServerKind::Remote { headers, .. } = &tracker.kind else { panic!("a server on the web") };
     headers.iter().find(|(name, _)| name == "Authorization").map(|(_, value)| value.clone())
@@ -159,9 +161,9 @@ async fn the_box_signs_in_itself_and_an_agent_reaches_the_server_with_its_token_
     let opencode = Arc::new(OpenCode::default());
     let host = Arc::new(SettingsServers::new(home.path().to_owned(), opencode.clone()));
     let bearer = token(&host, &folder).await.expect("the relay adds the sign-in");
-    let relay = ToolRelay::with_host(None, Arc::new(ToolPlaces::default()), host.clone()).unwrap();
-    let found = relay.computer_servers(&folder).await;
-    let relayed = relay.relayed_servers("ses_one", 1, &folder, &found, false).await.unwrap();
+    let relay = reach::bench(|record| ToolRelay::with_host(record, Arc::new(ToolPlaces::default()), host.clone()));
+    let found = relay.computer_servers("ses_one", &folder).await;
+    let relayed = reach::servers(&relay, "ses_one", 1, &folder, &found, false).await;
     let tracker = relayed.iter().find(|server| server.name == "tracker").unwrap();
     let agent = reqwest::Client::builder().no_proxy().build().unwrap();
     let call = |body: Value, session: Option<String>| {
@@ -221,12 +223,12 @@ async fn a_server_that_turns_down_its_token_is_refreshed_and_one_whose_refresh_i
     token(&host, &folder).await.unwrap();
     // Turned down before its time (revoked): the relay asks the host again, which refreshes it.
     server.post("expire").await;
-    host.reconnect(&folder, "tracker").await;
+    host.reconnect("ses_one", &folder, "tracker").await;
     assert!(!sign_ins::wants_sign_in(home.path(), &integration, &server.url));
     assert_eq!(server.read("tokens").await.len(), 2);
     // Its refresh refused too: Sign In, and no token for agents.
     server.post("expire-refresh").await;
-    host.reconnect(&folder, "tracker").await;
+    host.reconnect("ses_one", &folder, "tracker").await;
     assert!(sign_ins::wants_sign_in(home.path(), &integration, &server.url));
     assert_eq!(sign_ins.access(&integration, &server.url, false).await, Access::Refused);
     assert_eq!(token(&host, &folder).await, None);

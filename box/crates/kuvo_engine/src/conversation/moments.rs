@@ -59,7 +59,7 @@ pub(crate) struct Moments {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Stopped {
     pub on: Blocked,
-    /// When it ended.
+    /// When it ended, as the row that ends it says: the queue's limit is as old.
     pub at: u64,
 }
 
@@ -281,7 +281,7 @@ mod tests {
         assert_eq!(limit(20).blocks("ses_a", &follow.moments()), Some(Blocked::Limit));
         // One from before the start that the queue doesn't hold is over.
         assert_eq!(limit(9).blocks("ses_a", &follow.moments()), None);
-        follow.limit_over("ses_a", 21);
+        follow.limit_over("ses_a", 20);
         assert_eq!(limit(20).blocks("ses_a", &follow.moments()), None);
         // It went on and stopped again, the news of which is late.
         assert_eq!(limit(30).blocks("ses_a", &follow.moments()), Some(Blocked::Limit));

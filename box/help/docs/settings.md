@@ -36,6 +36,8 @@ MCP servers and skills are in **Marketplace**.
 
 In **Settings › Permissions**, choose what new sessions start in: **Ask First**, **Accept Edits** or **Full Access**, which works without asking. It counts on all your computers. With **Different on One Computer…** one of them starts them another way.
 
+A project can bring programs of its own, like tool servers and hooks. Kuvo asks once before they start. In Full Access a project's own programs start without asking, unless you turned them off. **Project Tools**, further down, lists them, with **Turn Off** and **Review**.
+
 A session's own mode menu changes how much that session asks, and nothing else.
 
 **Asked Most This Week** lists what your agents asked you about most, on all your computers together. **Stop Asking** lets them go on without asking from then on, in every session, and **Undo** takes that back. Kuvo keeps only what a rule would name, like `npm test`, with how often and in which project, for eight days and only on your computers.

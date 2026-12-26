@@ -26,17 +26,47 @@ enum HelperInApp {
         return true
     }
 
-    /// Starts the one `app` carries, where it's Kuvo Helper itself (`isGenuine`) and for everyone.
-    static func ask(in app: URL, helper: String, opener: String) async {
+    /// What became of having the copy ask, as the box is told it (`copy`, `/permissions/ask`).
+    enum Asked: Equatable, Sendable {
+        case asked
+        /// None is there, only you can read it, or it isn't Kuvo Helper: never started.
+        case missing, onlyYours, notKuvos
+        /// macOS didn't open it, or it didn't end in time.
+        case failed(String)
+
+        var said: [String: String] {
+            switch self {
+            case .asked: ["state": "asked"]
+            case .missing: ["state": "missing"]
+            case .onlyYours: ["state": "private"]
+            case .notKuvos: ["state": "foreign"]
+            case .failed(let why): ["state": "failed", "why": why]
+            }
+        }
+    }
+
+    /// Starts the one `app` carries, where it's Kuvo Helper itself (`isGenuine`) and for everyone, and
+    /// waits until it has asked macOS and ended (`limit` at most: macOS checks a new one first).
+    static func ask(in app: URL, helper: String, opener: String, limit: Duration = .seconds(5)) async -> Asked {
         let bundle = place(in: app)
         #if DEBUG
         let adHoc = true
         #else
         let adHoc = false
         #endif
-        guard isForEveryone(bundle), BoxHelperBundle.isGenuine(bundle, identifier: helper, adHocMatch: adHoc) else { return }
-        // (By its own path, never by its ID; `-n`: whatever else of its ID runs, as this one does.)
-        _ = try? await ShortCommand.run(opener, ["-n", "-g", "-a", bundle.path(percentEncoded: false), "--args", "ask"], limit: .seconds(2))
+        guard FileManager.default.fileExists(atPath: bundle.path(percentEncoded: false)) else { return .missing }
+        guard isForEveryone(bundle) else { return .onlyYours }
+        guard BoxHelperBundle.isGenuine(bundle, identifier: helper, adHocMatch: adHoc) else { return .notKuvos }
+        do {
+            // (By its own path, never by its ID; `-n`: whatever else of its ID runs, as this one does;
+            // `-W`: until it has ended.)
+            let opened = try await ShortCommand.run(opener, ["-W", "-n", "-g", "-a", bundle.path(percentEncoded: false), "--args", "ask"], limit: limit)
+            if opened.succeeded { return .asked }
+            let said = opened.errorText.trimmingCharacters(in: .whitespacesAndNewlines)
+            return .failed(opened.timedOut ? "It didn’t end in time." : said.isEmpty ? "macOS refused." : said)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
     }
 }
 #endif

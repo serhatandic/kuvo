@@ -9,6 +9,8 @@ import { bench } from "./bench.mjs";
 import { boxBinary, relayAddress, until } from "./adapter.mjs";
 import { hasWire, loadWire, relayDesktop } from "./paired.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
+import { readSetup } from "./setup-store.mjs";
+import { changeGrants } from "./vault-rows.mjs";
 
 const VAULT = "kuvo/vault";
 const header = { "x-kuvo-from": "app" };
@@ -107,6 +109,31 @@ test("an add during first sync succeeds once and both computers keep all items",
       assert.ok(await same(ask, entry.id, secret(label)));
     }
   }
+});
+
+test("the person can still pause, from either computer, where the main's permissions were changed from outside", { timeout: 90000 }, async t => {
+  const fixture = await bench(t);
+  const main = await fixture.computer("Main");
+  const primary = main.connect(await main.start().ready());
+  main.key = (await primary("GET", "kuvo/setup")).json.you.key;
+  const shared = await add(primary, "Shared", secret("shared"));
+  const other = await add(primary, "Other", secret("other"));
+  const member = await connect(t, fixture, main, primary, "Desk");
+  await until(async () => (await same(member.ask, shared.id, secret("shared"))) && (await same(member.ask, other.id, secret("other"))), "the copies never came", 30000);
+  const state = async ask => (await ask("GET", VAULT, undefined, header)).json.state;
+  changeGrants(main.home);
+  assert.equal((await state(primary)).tampered, true);
+  for (const [ask, target, is] of [
+    [member.ask, { item: shared.id }, state => state.pausedItems?.[shared.id]],
+    [primary, { item: other.id }, state => state.pausedItems?.[other.id]],
+    [primary, { bot: "bot_one" }, state => state.pausedBots?.bot_one],
+    [member.ask, {}, state => state.paused],
+  ]) {
+    const paused = await ask("POST", VAULT + "/pause", { ...target, paused: true }, header);
+    assert.equal(paused.status, 200, `${JSON.stringify(target)}: ${paused.text}`);
+    for (const each of [primary, member.ask]) await until(async () => is(await state(each)), `${JSON.stringify(target)} isn't paused on both`, 30000);
+  }
+  assert.equal((await state(primary)).tampered, true);
 });
 
 test("a joining computer checks new names against the main's older items before saving", { timeout: 90000 }, async t => {
@@ -349,7 +376,7 @@ test("joined computers keep independent sealed copies, local-only items stay put
     fs.readFileSync(path.join(b.other.home, "box/vault/test-system-key")), "each computer has its own system-key stand-in");
   assert.notDeepEqual(fs.readFileSync(itemPath(main, shared.id)), fs.readFileSync(itemPath(b.other, shared.id)), "each computer seals its own copy");
   for (const computer of [main, b.other]) {
-    const link = fs.readFileSync(path.join(computer.home, "run/link.json"), "utf8");
+    const link = JSON.stringify(readSetup(path.join(computer.home, "run/link.json")));
     assert.ok(!link.includes(secret("shared")) && !link.includes(secret("dev-only")), "setup catalogue contains no values");
   }
 

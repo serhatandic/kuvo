@@ -66,6 +66,7 @@ export function writeStandInCursorSdk(home, controlDir, binary = boxBinary()) {
   );
   const rootLit = JSON.stringify(controlDir);
   const code = `import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
 import { dirname, isAbsolute, join } from "node:path";
 
 const root = ${rootLit};
@@ -128,6 +129,7 @@ export const Cursor = {
     async list({ apiKey }) {
       log({ op: "models", apiKey });
       if (apiKey === "bad-key") throw new AuthenticationError("Unauthorized");
+      if (existsSync(join(root, "models-slow"))) await new Promise((resolve) => setTimeout(resolve, 8500));
       if (existsSync(join(root, "models-unavailable"))) throw new Error("Cursor catalog temporarily unavailable");
       return readJson(join(root, "models.json"), [
         { id: "default", displayName: "Auto" },
@@ -185,12 +187,53 @@ function planRefuses(model) {
     message: "Model unavailable on Plus Plus includes Composer 2.5, Grok 4.7, Grok 4.6, and Grok 4.5 with fixed settings. Switch to an included model to continue.",
   } };
 }
+// As the SDK does: each server is a program it starts with a run's first message (its own few
+// variables, and what it's given), asked for its tools and told to stop with the agent. One that
+// says nothing is left out. (cursor-fenced: they run where they may not connect to the box.)
+const startServers = (servers) => Object.entries(servers ?? {}).filter(([, server]) => server.command).map(([name, server]) => {
+  const kept = Object.fromEntries(["HOME", "PATH", "USER", "SystemRoot", "TEMP"].flatMap(each => process.env[each] ? [[each, process.env[each]]] : []));
+  const fenced = existsSync(join(root, "cursor-fenced"));
+  const env = { ...kept, ...server.env, ...(fenced && { KUVO_TOOL_SOCKET: join(root, "cursor-fenced", "tools.sock") }) };
+  const child = spawn(server.command, server.args ?? [], { env, stdio: ["pipe", "pipe", "ignore"] });
+  const say = message => child.stdin.write(JSON.stringify({ jsonrpc: "2.0", ...message }) + "\\n");
+  const listed = new Promise((resolve) => {
+    let out = "";
+    child.once("error", () => resolve(null));
+    child.once("exit", () => resolve(null));
+    child.stdin.on("error", () => {});
+    child.stdout.setEncoding("utf8").on("data", (part) => {
+      out += part;
+      const lines = out.split("\\n");
+      out = lines.pop();
+      for (const line of lines) {
+        const answer = JSON.parse(line);
+        if (answer.id === 1) {
+          if (answer.error) { resolve(null); continue; }
+          say({ method: "notifications/initialized" });
+          say({ id: 2, method: "tools/list" });
+        }
+        if (answer.id === 2) resolve(answer.result?.tools?.map(tool => tool.name) ?? null);
+      }
+    });
+    say({ id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "cursor", version: "1" } } });
+  });
+  return { name, child, listed };
+});
+const running = new Map();
 let nextAgent = 1;
 const makeAgent = (agentId, options) => ({
   agentId,
-  close() { log({ op: "close", agentId }); },
+  close() {
+    log({ op: "close", agentId });
+    for (const { child } of running.get(agentId) ?? []) child.kill();
+    running.delete(agentId);
+  },
   async send(message, sendOptions) {
     validateModel(sendOptions.model);
+    if (!running.has(agentId)) {
+      running.set(agentId, startServers(options?.mcpServers));
+      for (const { name, listed } of running.get(agentId)) log({ op: "server", agentId, name, tools: await listed });
+    }
     const text = typeof message === "string" ? message : message?.text ?? "";
     const refused = planRefuses(sendOptions.model);
     log({
@@ -213,6 +256,15 @@ const makeAgent = (agentId, options) => ({
     let cancelled = false;
     let releaseHang = null;
     const cancelSignal = { get aborted() { return cancelled; } };
+    // The tools it runs now, and what waits for them to be over.
+    const calls = new Set();
+    let ended = false, stepOver = [];
+    const callsOver = () => { for (const go of stepOver.splice(0)) go(); };
+    const sayUpdate = async (update) => {
+      if (update.type === "tool-call-started") calls.add(update.callId);
+      await sendOptions.onDelta({ update });
+      if (update.type === "tool-call-completed" && calls.delete(update.callId) && !calls.size) callsOver();
+    };
     const runPromise = (async () => {
       for (const step of spec.steps ?? []) {
         if (cancelled) return { status: "cancelled" };
@@ -230,11 +282,11 @@ const makeAgent = (agentId, options) => ({
           await new Promise((resolve) => setTimeout(resolve, step.wait));
           continue;
         }
-        await sendOptions.onDelta({ update: step });
+        await sayUpdate(step);
       }
       if (cancelled) return { status: "cancelled" };
       return spec.result ?? { status: "finished" };
-    })();
+    })().finally(() => { ended = true; callsOver(); });
     return {
       wait: () => runPromise,
       async steer(message) {
@@ -243,10 +295,13 @@ const makeAgent = (agentId, options) => ({
         const steerScripts = readJson(scriptFile, {});
         const steerEntry = Object.entries(steerScripts).find(([key]) => message.includes(key))?.[1];
         const steerSpec = Array.isArray(steerEntry) ? { steps: steerEntry } : steerEntry;
-        // The turn has the message once its step ends ({until}), and what it says to it comes after.
+        // As the SDK, it answers once the turn has the message: when the tools it runs are over
+        // ({until}: only then), and what it says to it comes after.
         const steps = steerSpec?.steps ?? [];
         const held = steps[0]?.until;
         if (held && await waitFile(held, cancelSignal) === "aborted" || cancelled) return "revert_to_followup";
+        if (!held && calls.size) await new Promise((resolve) => stepOver.push(resolve));
+        if (ended || cancelled) return "revert_to_followup";
         setImmediate(async () => {
           for (const step of steps) if (!cancelled && step?.type) await sendOptions.onDelta({ update: step });
         });
@@ -256,6 +311,7 @@ const makeAgent = (agentId, options) => ({
         cancelled = true;
         log({ op: "cancel", agentId });
         releaseHang?.();
+        callsOver();
       },
     };
   },
@@ -275,6 +331,7 @@ export const Agent = {
       model: options?.model,
       agents: options?.agents,
       dirs: options?.local?.dirs,
+      sources: options?.local?.settingSources,
       mcpServers: options?.mcpServers,
     });
     if (existsSync(join(root, "hold-create"))) await waitFile("finish-create");
@@ -287,6 +344,7 @@ export const Agent = {
       agentId: id,
       agents: options?.agents,
       dirs: options?.local?.dirs,
+      sources: options?.local?.settingSources,
       mode: options?.mode,
       autoReview: options?.local?.autoReview,
       sandbox: options?.local?.sandboxOptions?.enabled,
@@ -306,7 +364,7 @@ export function seedCursorAuth(home, apiKey = "key-fixture-1") {
   );
 }
 
-export function seedCursorSession(home, id, { directory = home, model = "composer-2", variant, permissions, state } = {}) {
+export function seedCursorSession(home, id, { directory = home, model = "composer-2", variant, permissions, state, metadata } = {}) {
   write(
     path.join(home, "agents/sessions", id, "session.json"),
     JSON.stringify({
@@ -314,7 +372,7 @@ export function seedCursorSession(home, id, { directory = home, model = "compose
       title: "Cursor fixture",
       projectID: "fixture",
       agent: "build",
-      ...(permissions && { permissions }),
+      ...(permissions && { permissions }), ...(metadata && { metadata }),
       location: { directory },
       model: { providerID: CURSOR_PROVIDER, id: model, ...(variant && { variant }) },
       time: { created: 1, updated: 1 },

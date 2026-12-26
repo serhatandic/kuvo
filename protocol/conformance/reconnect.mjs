@@ -35,7 +35,9 @@ async function start(name, i, fresh = false) {
   const setup = seedPeerSetup(box.home, relay.url, i + 1, 3, undefined, fresh ? {} : shared);
   const peer = [setup.main, setup.member, setup.spare][i];
   if (!i) {
-    (older && i === olderIndex ? saveOlderItems : saveItems)(path.join(box.home, "run/work-queue"), "usr_you", items);
+    const queue = path.join(box.home, "run/work-queue");
+    if (older && i === olderIndex) saveOlderItems(queue, "usr_you", items, older);
+    else saveItems(queue, "usr_you", items);
     for (let n = 0; n < 180; n++) {
       box.agents.seed("ses_archived" + n, { title: "Review release changes for project " + n,
         directory: box.home, metadata: { "kuvo.archived": true } });

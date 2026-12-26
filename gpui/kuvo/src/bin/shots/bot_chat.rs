@@ -165,7 +165,7 @@ fn group_chats() -> Vec<(String, &'static str, Value)> {
         json!({ "state": "resting", "status": "", "end": "decided" }),
         json!({ "state": "resting", "status": "", "end": "open", "waitsForYou": 1 }),
         json!({ "state": "resting", "status": "", "end": "stopped" }),
-        json!({ "state": "resting", "status": "", "attention": "Mira stopped without a result." }),
+        json!({ "state": "resting", "status": "", "attention": "Mira ended its turn without asking anyone." }),
     ];
     GROUPS.iter().zip(said).map(|((id, name), said)| (format!("group_chat_{id}"), *name, said)).collect()
 }

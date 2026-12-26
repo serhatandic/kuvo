@@ -1,5 +1,8 @@
 //! A stand-in agent calls the same authenticated MCP relay as real agents.
 //! Other routes are a test setup's computer and sign-in readings.
+#[path = "../../kuvo_agents/tests/reach/mod.rs"]
+mod reach;
+
 use kuvo_agents::tool_relay::{ToolPlaces, ToolRelay};
 use kuvo_protocol::routes::{get_kuvo_accounts_catalog, get_kuvo_computers, get_kuvo_integrations};
 use kuvo_server::{Access, LineTiming, Registry, Reply, RouteReply};
@@ -51,14 +54,10 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
     });
     let dispatcher = routes.build(LineTiming::default());
     server.attach(&dispatcher);
-    let relay = ToolRelay::new(None, Arc::new(ToolPlaces::default())).unwrap();
+    let relay = reach::bench(|record| ToolRelay::new(record, Arc::new(ToolPlaces::default())));
     relay.set_native(server);
     let holder = relay.allocate_holder();
-    let tools = relay
-        .relayed_tools("ses_help", holder)
-        .await
-        .unwrap()
-        .unwrap();
+    let tools = reach::tools(&relay, "ses_help", holder).await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let call = |method: &'static str, params: Value| {
         let client = client.clone();
@@ -76,7 +75,13 @@ async fn help_an_agent_asks_offline_about_this_release_and_setup() {
             assert!(response.status().is_success());
             let value: Value = response.json().await.unwrap();
             assert!(value["error"].is_null(), "{value}");
-            value["result"].clone()
+            let mut result = value["result"].clone();
+            // (A long answer is shortened, with the whole of it in a file.)
+            let said = result["content"][0]["text"].as_str().unwrap_or_default();
+            if let Some((_, file)) = said.split_once("Full result on this computer (temporary file):\n") {
+                result["content"][0]["text"] = std::fs::read_to_string(file.trim()).unwrap().into();
+            }
+            result
         }
     };
     let opened = call("initialize", json!({"protocolVersion":"2025-06-18"})).await;

@@ -4,7 +4,7 @@
 
 use std::cmp::Reverse;
 
-use kuvo_ui::row::{NARROW_FACE, PINNED_FACE, PinnedFace, narrow_face, pinned_faces};
+use kuvo_ui::row::{LONE_FACE_MOVES, NARROW_FACE, PINNED_FACE, PinnedFace, narrow_face, pinned_faces, place_face};
 use kuvo_ui::{LoadingRows, RowShape};
 
 use super::*;
@@ -173,6 +173,14 @@ fn without_computer(name: &str, computer: Option<&str>) -> String {
 /// The group of a group chat's row, whose faces follow its hover.
 fn faces_group(id: &str) -> SharedString {
     format!("faces-{id}").into()
+}
+
+/// What stood on top of the bots as it was last drawn.
+#[derive(Default)]
+pub(super) struct OnTop {
+    ids: Vec<String>,
+    /// The face on its way to the middle or from it, from how many places away, and since when.
+    moves: Option<(String, f32, std::time::Instant)>,
 }
 
 impl AreaView {
@@ -369,7 +377,7 @@ impl AreaView {
             Face::Chat(places) => {
                 let (rest, hovered) = if entry.selected { (c.selected, c.selected) } else { (c.sidebar, c.hover) };
                 let behind = avatars::Behind { rest: c.sidebar.blend(rest), hovered: c.sidebar.blend(hovered), group: faces_group(&entry.id) };
-                avatars::pair(&entry.id, places.clone(), size, &behind, cx)
+                avatars::crew(&entry.id, places.clone(), size, &behind, cx)
             }
         }
     }
@@ -541,9 +549,11 @@ impl AreaView {
         rows.extend(self.pins_failed(cx));
         rows.extend(self.pins(&listing, cx));
         let none = bots.bots.is_empty() && bots.elsewhere.is_empty() && bots.pending_computers.is_empty();
-        if none {
+        if none && bots.primary_coming {
+            rows.push(loading("bots-loading", "Loading bots…"));
+        } else if none {
             // (Another computer that was never heard can have some.)
-            rows.push(Empty::new("bots-none", "No bots here yet.").dense().into_any_element());
+            rows.push(Empty::new("bots-none", "No bots here yet.").selector("bots-none").dense().into_any_element());
         }
         let (bot_rows, chat_rows): (Vec<_>, Vec<_>) = listing.rest.iter().partition(|entry| !entry.chat);
         let mut list: Vec<AnyElement> = bot_rows.into_iter().map(|entry| self.row(entry, cx)).collect();
@@ -564,9 +574,28 @@ impl AreaView {
         rows
     }
 
+    /// Notes what's on top, by id. The face that was alone there and no longer is, or is now, moves
+    /// for a moment: which one, and from how many places away.
+    fn lone_face_moves(&self, now_on_top: Vec<String>, cx: &App) -> Option<(usize, f32)> {
+        let now = cx.background_executor().now();
+        let place = |ids: &[String], id: &str| if ids.len() == 1 { Some(1) } else { ids.iter().position(|each| each == id).map(|at| at % 3) };
+        let mut on_top = self.on_top.borrow_mut();
+        if (on_top.ids.len() == 1) != (now_on_top.len() == 1) {
+            let lone = [&on_top.ids, &now_on_top].into_iter().find(|ids| ids.len() == 1).map(|ids| ids[0].clone());
+            on_top.moves = lone.filter(|id| on_top.ids.contains(id) && now_on_top.contains(id)).and_then(|id| {
+                let from = place(&on_top.ids, &id)? as f32 - place(&now_on_top, &id)? as f32;
+                (from != 0.).then_some((id, from, now))
+            });
+        }
+        on_top.ids = now_on_top;
+        let (id, from, at) = on_top.moves.as_ref().filter(|(.., at)| now.saturating_duration_since(*at) < LONE_FACE_MOVES)?;
+        Some((on_top.ids.iter().position(|each| each == id)?, *from))
+    }
+
     fn pins(&self, listing: &Listing, cx: &mut Context<Self>) -> Option<AnyElement> {
         let place = self.pin_slot(listing, cx);
         if listing.pinned.is_empty() && place.is_none() {
+            self.on_top.take();
             return None;
         }
         let names: Vec<&str> = listing.pinned.iter().filter_map(|pinned| match pinned {
@@ -574,6 +603,9 @@ impl AreaView {
             Pinned::Coming(_) => None,
         }).collect();
         let mut cells = Vec::new();
+        let on_top: Vec<String> = listing.pinned.iter().map(|pinned| pinned.id().to_owned()).chain(place.as_ref().map(|_| String::new())).collect();
+        let alone = on_top.len() == 1;
+        let moves = self.lone_face_moves(on_top, cx);
         for pinned in &listing.pinned {
             cells.push(match pinned {
                 Pinned::Entry(entry) => self.pinned_face(entry, names.iter().filter(|name| **name == entry.name).count() > 1, cx),
@@ -588,6 +620,7 @@ impl AreaView {
                 }
             });
         }
+        let cells = cells.into_iter().enumerate().map(|(at, face)| place_face(face, alone, moves.filter(|(moving, _)| *moving == at).map(|(_, from)| from)));
         Some(pinned_faces().debug_selector(|| "pins".into()).children(cells).children(place).into_any_element())
     }
 }

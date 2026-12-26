@@ -195,7 +195,6 @@ pub(crate) struct Capabilities {
     pub load: bool,
     pub resume: bool,
     pub close: bool,
-    pub http_servers: bool,
     pub logout: bool,
     /// It takes pictures in a prompt (`promptCapabilities.image`); else it's told their paths.
     pub images: bool,
@@ -215,7 +214,6 @@ impl Capabilities {
             load: agent["loadSession"] == true,
             resume: !session["resume"].is_null(),
             close: !session["close"].is_null(),
-            http_servers: agent["mcpCapabilities"]["http"] == true,
             logout: !matches!(agent["auth"]["logout"], Value::Null | Value::Bool(false)),
             images: agent["promptCapabilities"]["image"] == true,
         }
@@ -231,7 +229,6 @@ impl Capabilities {
                     "resume": if self.resume { serde_json::json!({}) } else { Value::Null },
                     "close": if self.close { serde_json::json!({}) } else { Value::Null },
                 },
-                "mcpCapabilities": {"http": self.http_servers},
                 "promptCapabilities": {"image": self.images},
             },
         })
@@ -330,13 +327,10 @@ mod tests {
             setup.portable(),
             json!({"sessionId":"s","configOptions":[{"id":"mode","currentValue":"default"}]})
         );
-        let init = json!({"authMethods":[{"id":"oauth-personal"}],"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}},"mcpCapabilities":{"http":true}}});
+        let init = json!({"authMethods":[{"id":"oauth-personal"}],"agentCapabilities":{"loadSession":true,"sessionCapabilities":{"resume":{}}}});
         let capabilities = Capabilities::read(&init);
         assert!(
-            capabilities.load
-                && capabilities.resume
-                && !capabilities.close
-                && capabilities.http_servers
+            capabilities.load && capabilities.resume && !capabilities.close
         );
         let again = Capabilities::read(&capabilities.to_value());
         assert_eq!(again.auth_methods, ["oauth-personal"]);

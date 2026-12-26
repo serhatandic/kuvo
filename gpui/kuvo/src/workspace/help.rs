@@ -117,6 +117,7 @@ impl Workspace {
             && self.on_this_computer()
             && matches!(self.welcome, Welcome::Had)
             && !self.is_restoring()
+            && !self.chief_first
             && self.restoring.bot.is_none()
             && window.is_window_active()
     }

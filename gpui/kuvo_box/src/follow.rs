@@ -1237,6 +1237,33 @@ pub enum Followed<T> {
     Failed(Error),
 }
 
+/// Apply every delta before handing the latest state to the view. A new source starts with
+/// a complete first line, including after the computer has restarted or the topic had a gap.
+pub(crate) fn follow_changes<D, T>(
+    client: &BoxClient, events: String, merge: impl Fn(&mut T, D) + Send + Sync + 'static,
+) -> Follow<Followed<T>>
+where D: serde::de::DeserializeOwned, T: Clone + Default + Send + 'static {
+    let line = client.line();
+    let state = Mutex::new(T::default());
+    let asked = Request::get(events.clone());
+    on_line(move |latest: Latest<Followed<T>>| {
+        line.watch(events, move |said| {
+            let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+            match said {
+                Said::Fresh | Said::Gap => *state = T::default(),
+                Said::Refused(why) => latest.put(Followed::Failed(Error::Refused(why))),
+                Said::Data(value) => match read_value::<D>(&asked, &value) {
+                    Ok(delta) => {
+                        merge(&mut state, delta);
+                        latest.put(Followed::Now(state.clone()));
+                    }
+                    Err(why) => latest.put(Followed::Failed(why)),
+                },
+            }
+        })
+    })
+}
+
 /// Follows `events` (ndjson: the state now, then a line as it changes) on the line.
 pub(crate) fn follow_lines<T: serde::de::DeserializeOwned + Send + 'static>(client: &BoxClient, events: String) -> Follow<Followed<T>> {
     follow_lines_filter_map(client, events, Some)

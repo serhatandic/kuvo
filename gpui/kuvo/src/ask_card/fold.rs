@@ -124,7 +124,7 @@ impl AskCard {
             return AskLead::Face(crate::areas::bot_face(id, look, size));
         }
         let proposed = matches!(ask, Ask::Other { proposal: Some(_), .. });
-        let own = matches!(ask, Ask::Vault(_) | Ask::Browser(_) | Ask::Elicitation(_)) || shown.about == "page";
+        let own = matches!(ask, Ask::Project { .. } | Ask::Vault(_) | Ask::Browser(_) | Ask::Elicitation(_)) || shown.about == "page";
         match &self.asker {
             _ if own => icon(&shown.about).into(),
             // (Another session's: the agent that works there.)

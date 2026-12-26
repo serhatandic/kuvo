@@ -11,6 +11,8 @@ mod fold;
 mod folder;
 mod integration;
 mod key;
+mod page;
+mod project;
 mod proposal;
 mod rest;
 mod several;
@@ -32,6 +34,7 @@ use kuvo_ui::{
     theme::space,
 };
 pub use fold::{Beside, on_box, open_over, over};
+pub use page::Pages;
 pub use several::Several;
 use sha2::{Digest as _, Sha256};
 
@@ -183,6 +186,7 @@ fn question_prefix(scope: &str, question: &Question) -> String {
 pub struct AskCard {
     client: BoxClient,
     session: String,
+    project: project::Start,
     asks: Vec<Ask>,
     /// Whether `asks` is the box's last list whole (none left out, none answered from here since):
     /// only then is where each is among them as its box says it (`of`).
@@ -251,6 +255,10 @@ pub struct AskCard {
     answers: Option<Answers>,
     /// Opens a session one of these is asked in, where that isn't this conversation.
     opens: Option<Opens>,
+    /// How the page one of these is about opens beside the chat, where there's room for it.
+    pages: Option<Pages>,
+    /// The ask whose page the person went to from here.
+    went: Option<String>,
     /// The computer that asks, by its name.
     computer: Option<String>,
     /// Why nothing can be answered now, while that computer is away.
@@ -305,6 +313,7 @@ impl AskCard {
             prefixes: HashMap::new(),
             client,
             session,
+            project: Default::default(),
             asks: Vec::new(),
             as_told: true,
             place: AskPlace::default(),
@@ -347,6 +356,8 @@ impl AskCard {
             faces: None,
             answers: None,
             opens: None,
+            pages: None,
+            went: None,
             tasks: Vec::new(),
             _words: subscription,
         }
@@ -434,6 +445,7 @@ impl AskCard {
         let mut now: Vec<Ask> = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
         now.retain(|ask| !self.untold.iter().any(|untold| untold.closed && untold.ask == ask.id()));
         now.splice(0..0, self.changing.clone().map(Ask::Question));
+        now.extend(self.asks.iter().filter(|ask| matches!(ask, Ask::Project { .. })).cloned());
         let was = std::mem::replace(&mut self.asks, now);
         self.as_told = self.asks.len() == told && self.changing.is_none();
         self.keep_taken_back(was, whole);
@@ -953,6 +965,11 @@ impl AskCard {
             return;
         }
         if self.in_field(window, cx) { return; }
+        if self.scroll_project(key) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let digit = key.parse::<usize>().ok().filter(|_| key.len() == 1 && key != "0");
         // (On one of its buttons, Return is that button's.)
         let enter = key == "enter" && self.focus.is_focused(window);
@@ -968,6 +985,7 @@ impl AskCard {
             return;
         }
         match self.shown().cloned() {
+            Some(Ask::Permission(_)) if enter && !self.instead && self.page_first(cx) => self.open_page(window, cx),
             Some(ask @ (Ask::Permission(_) | Ask::Vault(_))) if enter && !self.instead => {
                 let choices = self.choices();
                 let marked = ask.keys().and_then(|keys| keys.of(key)).filter(|answer| *answer != "always");
@@ -1006,6 +1024,7 @@ impl Render for AskCard {
             window.focus(&self.first_focus(cx), cx);
         }
         let card = match self.shown().cloned() {
+            Some(Ask::Project { .. }) => self.project_frame(window, cx).into_any_element(),
             Some(Ask::Permission(permission)) => self.permission(&permission, window, cx).into_any_element(),
             Some(Ask::Question(question) | Ask::Browser(question)) => self.question(&question, window, cx).into_any_element(),
             Some(Ask::Vault(vault)) => self.vault(&vault, window, cx).into_any_element(),

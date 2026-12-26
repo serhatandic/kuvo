@@ -329,7 +329,7 @@ impl Native {
         while !source.has_message(session, &prompt).await? {
             changes.changed().await.map_err(|_| GroupChatError::Missing)?;
         }
-        Ok(match voice::turn_end(&self.engine, session, &prompt, false).await? {
+        Ok(match voice::turn_end(&self.engine, session, &prompt).await?.outcome {
             Settlement::NoReply => TaskStatus::Completed,
             Settlement::Cancelled => TaskStatus::Cancelled,
             Settlement::Failed | Settlement::Unavailable | Settlement::Skipped => TaskStatus::Failed,

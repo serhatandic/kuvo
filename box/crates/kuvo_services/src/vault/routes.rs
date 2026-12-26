@@ -91,6 +91,10 @@ impl Resident {
         let _ = self.peers.set(peers);
     }
 
+    pub fn attach_person_waits(&self, waits: kuvo_agents::person_waits::PersonWaits) {
+        self.broker.asks.attach_person_waits(waits);
+    }
+
     pub fn attach_notices(&self, tell: Teller) {
         let _ = self.tell.set(tell);
     }
@@ -185,7 +189,7 @@ impl Resident {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             lane: kuvo_os::threads::Lane::new("kuvo-vault"),
-            changes: tokio::sync::watch::channel(0).0,
+            changes: vault.changes.clone(),
             local: Mutex::new(Local {
                 vault,
                 activity: Activity::new(home),

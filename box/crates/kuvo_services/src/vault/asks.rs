@@ -3,10 +3,11 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
+use kuvo_agents::person_waits::PersonWaits;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{oneshot, watch};
@@ -230,6 +231,7 @@ pub(super) struct Book {
     landed: Mutex<BTreeMap<String, serde_json::Value>>,
     changes: watch::Sender<Vec<Question>>,
     waiting: watch::Sender<Arc<Vec<VaultWaiting>>>,
+    person_waits: OnceLock<PersonWaits>,
 }
 
 struct Open {
@@ -322,6 +324,7 @@ impl Default for Book {
             landed: Mutex::default(),
             changes: watch::channel(Vec::new()).0,
             waiting: watch::channel(Arc::new(Vec::new())).0,
+            person_waits: OnceLock::new(),
         }
     }
 }
@@ -560,6 +563,11 @@ impl Book {
         }
     }
 
+    /// What the person writes to a conversation lets its calls go on, their requests still open.
+    pub fn attach_person_waits(&self, waits: PersonWaits) {
+        let _ = self.person_waits.set(waits);
+    }
+
     pub async fn ask(
         self: &Arc<Self>,
         question: Question,
@@ -579,6 +587,14 @@ impl Book {
         {
             return Ok(approved.swap_remove(index).1);
         }
+        let wait = self.person_waits.get().zip(question.session.as_deref())
+            .map(|(waits, root)| waits.begin(question.caller_session.as_deref().unwrap_or(root), root));
+        let wrote = async {
+            match &wait {
+                Some(wait) => wait.wrote().await,
+                None => std::future::pending().await,
+            }
+        };
         let (sender, receiver) = oneshot::channel();
         let id = self.open_request(question, Some(sender))?;
         let mut waiting = Waiting {
@@ -602,6 +618,8 @@ impl Book {
                 Err(_) => Ok(Answer::default()),
             },
             _ = cancel.cancelled() => Err(if durable { pending(&id) } else { unanswered() }),
+            // (They wrote instead: it's read now, and their answer to this comes as a message too.)
+            () = wrote => Err(pending(&id)),
             _ = tokio::time::sleep(patience()), if durable => Err(pending(&id)),
         }
     }
@@ -1199,6 +1217,19 @@ mod tests {
         let id = book.list()[0].id.clone();
         cancel.cancel();
         assert!(stopped(task.await.unwrap()).contains("hasn't answered yet"));
+
+        // One whose person writes instead goes on at once, and its request stays theirs to answer.
+        let waits = PersonWaits::default();
+        book.attach_person_waits(waits.clone());
+        let task = tokio::spawn({
+            let book = book.clone();
+            async move { book.ask(item(Some("ses_other")), &CancellationToken::new()).await }
+        });
+        changes.wait_for(|list| list.len() == 2).await.unwrap();
+        waits.tell("ses_other");
+        assert!(stopped(task.await.unwrap()).contains("hasn't answered yet"));
+        assert_eq!(book.list().len(), 2);
+        book.withdraw_session("ses_other").unwrap();
         drop(changes);
         drop(book);
         let book = Arc::new(Book::new(home.path()));

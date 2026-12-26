@@ -340,6 +340,21 @@ impl InsightsView {
         self.narrowed(cx);
     }
 
+    /// The window's title: "Insights", or what it's narrowed to and "Insights" with it.
+    pub fn title(&self) -> (gpui::SharedString, Option<gpui::SharedString>) {
+        match self.narrowing.last() {
+            Some(last) => (last.name.clone().into(), Some("Insights".into())),
+            None => ("Insights".into(), None),
+        }
+    }
+
+    /// All of it again, whatever it was narrowed to.
+    pub fn show_all_usage(&mut self, cx: &mut Context<Self>) {
+        if !self.narrowing.is_empty() {
+            self.back_to(0, cx);
+        }
+    }
+
     fn back_to(&mut self, steps: usize, cx: &mut Context<Self>) {
         self.narrowing.truncate(steps);
         if self.narrowing.is_empty() { self.ring = None; }
@@ -472,21 +487,18 @@ impl InsightsView {
 
     fn header(&self, room: Room, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let title = |muted: bool| div().text_ui(TypeSize::Title)
-            .when(muted, |d| d.regular().text_color(c.text_muted)).when(!muted, |d| d.medium().text_color(c.text));
         let place = match self.narrowing.split_last() {
-            None => title(false).child("Insights").into_any_element(),
+            None => div().text_ui(TypeSize::Title).medium().text_color(c.text).child("Insights").into_any_element(),
             Some((last, before)) => {
                 let chevron = kuvo_ui::OpensMark::new;
+                // (The way out to all of it is the title bar's.)
                 div().flex().items_center().gap(space::S2).min_w_0()
-                    .child(title(true).id("insights-crumb-root").debug_selector(|| "insights-crumb-root".into()).flex_none().cursor_pointer()
-                        .hover(|d| d.text_color(c.text)).on_click(cx.listener(|this, _, _, cx| this.back_to(0, cx))).child("Insights"))
-                    .children(before.iter().enumerate().map(|(i, narrow)| div().flex().items_center().gap(space::S2).min_w_0().child(chevron())
+                    .children(before.iter().enumerate().map(|(i, narrow)| div().flex().items_center().gap(space::S2).min_w_0()
                         .child(div().id(("insights-crumb", i)).debug_selector(move || format!("insights-crumb-{i}").into())
                             .min_w_0().max_w(px(180.)).truncate().cursor_pointer().text_ui(TypeSize::Small).text_color(c.text_muted)
                             .hover(|d| d.text_color(c.text)).on_click(cx.listener(move |this, _, _, cx| this.back_to(i + 1, cx)))
-                            .child(narrow.name.clone()))))
-                    .child(chevron())
+                            .child(narrow.name.clone()))
+                        .child(chevron())))
                     .child({
                         let view = cx.entity().downgrade();
                         let back = move |cx: &mut App| {

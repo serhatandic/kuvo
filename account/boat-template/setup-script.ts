@@ -38,7 +38,7 @@ export interface Release { version: string; pack: Pack; envelope: Buffer }
  */
 export function manifestPack(manifest: Buffer, target: string): { version: string; pack: Pack } {
   const body = JSON.parse(manifest.toString("utf8"));
-  if (body.kuvo !== "box/1" || body.launch !== "rust" || typeof body.version !== "string" || !/^[0-9A-Za-z.+-]{1,64}$/.test(body.version)) throw new Error("the release feed isn't a Rust box release");
+  if (!["box/1", "box/2"].includes(body.kuvo) || body.launch !== "rust" || typeof body.version !== "string" || !/^[0-9A-Za-z.+-]{1,64}$/.test(body.version)) throw new Error("the release feed isn't a Rust box release");
   const pack = body.packs?.[target];
   // Everything that goes into the shell script is plain: no quotes, spaces or $ can come from the feed.
   if (!pack || typeof pack.url !== "string" || !URL.canParse(pack.url) || !/^[a-f0-9]{64}$/.test(pack.sha256) || !Number.isSafeInteger(pack.size) || pack.size <= 0 || pack.size > 1_000_000_000) throw new Error(`the release has no ${target} pack`);
@@ -185,5 +185,55 @@ test ! -e /home/user/.kuvo-code
 test ! -e /var/lib/kuvo-rental
 sudo rm -f /tmp/kuvo-rental.env
 echo "kuvo rental template ready: ${version}"
+`;
+}
+
+/** The check's steps by the code it ends with where one fails: boat passes on only the code. */
+export const CHECK_STEPS: Record<number, string> = {
+  21: "service: kuvo-rental.service isn't enabled in the image",
+  22: "firewall: kuvo-firewall.service failed, or wasn't active after 60 seconds",
+  23: "clean: the image already has a .kuvo-code",
+  24: "install: Kuvo couldn't be installed from the image",
+  25: "version: another version was installed",
+  26: "selftest: the installed Kuvo failed its own test",
+};
+
+/**
+ * What a sandbox started from a new image runs before that image is used: the service and its rules
+ * are on, and Kuvo installs from the image with the command a rental's first start gives (`run`).
+ * It joins nothing: the sandbox is deleted after it.
+ *
+ * boat starts the image's services some seconds after this script, so it waits for the rules.
+ * kuvo-rental.service starts beside it, and stays in `prepare`: that waits for a rental's settings,
+ * which never come here, and until then nothing of the service touches kuvo's home.
+ */
+export function checkScript({ version }: Pick<Release, "version">): string {
+  if (!/^[0-9A-Za-z.+-]{1,64}$/.test(version)) throw new Error("the release isn't plain");
+  return `#!/bin/bash
+set -euo pipefail
+cd /
+M=/opt/kuvo-rental/media
+as_kuvo() { sudo -H -u kuvo env -i HOME=/home/kuvo USER=kuvo LOGNAME=kuvo SHELL=/bin/bash PATH=/usr/local/bin:/usr/bin:/bin timeout 300 "$@"; }
+code=1
+trap 'status=$?; [ "$status" = 0 ] || { echo "failed at $step (exit code $status)" >&2; exit "$code"; }' EXIT
+step=service code=21
+sudo systemctl is-enabled --quiet kuvo-rental.service
+step=firewall code=22
+waited=0
+while :; do
+  state=$(sudo systemctl is-active kuvo-firewall.service || true)
+  [ "$state" != active ] || break
+  [ "$state" != failed ] && [ "$waited" -lt 60 ] || { echo "kuvo-firewall.service is $state after $waited s" >&2; exit 1; }
+  sleep 1
+  waited=$((waited + 1))
+done
+step=clean code=23
+sudo test ! -e /home/kuvo/.kuvo-code
+step=install code=24
+as_kuvo "$M/kuvo-install-bin" install-linux hold "$M" .kuvo-code
+step=version code=25
+case "$(sudo readlink /home/kuvo/.kuvo-code/bin)" in "versions/${version}-"*) ;; *) echo "another version was installed" >&2; exit 1 ;; esac
+step=selftest code=26
+as_kuvo /home/kuvo/.kuvo-code/bin/kuvo-box selftest
 `;
 }

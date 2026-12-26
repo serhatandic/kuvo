@@ -6,7 +6,11 @@ impl Workspace {
     /// The main view's title and what's beside it, as the title bar shows them: a conversation's
     /// title and its project, or the page an area shows.
     pub fn title(&self, cx: &App) -> (Option<SharedString>, Option<SharedString>) {
-        if matches!(self.area, Area::Insights | Area::WhatsNew) { return (Some(self.area.name().into()), None); }
+        if self.area == Area::WhatsNew { return (Some(self.area.name().into()), None); }
+        if self.area == Area::Insights {
+            let (title, beside) = self.insights.read(cx).title();
+            return (Some(title), beside);
+        }
         if self.area == Area::Library {
             let (title, beside) = self.library.read(cx).title();
             return (Some(title), beside);
@@ -125,16 +129,11 @@ impl Render for Workspace {
                 .child(crate::chrome::plain_bar("window-waiting-title-bar", title_bar::HEIGHT))
                 .child(div().flex_1().flex().items_center().justify_center().pb(px(96.)).child(words));
         }
-        if std::mem::take(&mut self.focus_landing) {
+        let focus_landing = std::mem::take(&mut self.focus_landing);
+        if focus_landing {
             window.focus(&self.landing.focus_handle(cx), cx);
         }
-        // The first run done: you land in Chief's conversation, once the box names it (a box from
-        // before names none: its landing view stays), unless you've gone elsewhere meanwhile.
-        if self.chief_after_first_run {
-            if self.area != Area::Sessions || !matches!(self.open, Open::Landing) || self.open_chief(window, cx) || self.bots_read(cx) {
-                self.chief_after_first_run = false;
-            }
-        }
+        self.open_chief_first(focus_landing, window, cx);
 
         // Bots' main view on screen or not, whichever way the window got there.
         let groups_on_screen = self.area == Area::Bots && self.bot_chat().is_none() && !self.client.gate().is_held();
@@ -247,6 +246,9 @@ impl Render for Workspace {
             // Last time's conversation, till the list says whether it's there: nothing yet, not
             // the landing view first.
             _ if self.restoring.session.is_some() => div().debug_selector(|| "restoring".into()).size_full().into_any_element(),
+            // Chief's, till the box says it's there: as that conversation itself starts out.
+            _ if self.awaits_chief() => div().debug_selector(|| "awaiting-chief".into()).size_full().flex().flex_col()
+                .child(kuvo_ui::LoadingLabel::new("loading", "Loading the conversation…").fill()).into_any_element(),
             _ => landing::render(self, window, cx),
         } };
         let sessions_visible = layout.sidebar.is_some() && !compact && !self.settings_in_column() && !self.client.gate().is_held();
@@ -312,7 +314,7 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowSessions, window, cx| this.show_area(Area::Sessions, window, cx)))
             .on_action(cx.listener(|this, _: &ShowBots, window, cx| this.show_bots(window, cx)))
             .on_action(cx.listener(|this, _: &ShowChief, window, cx| this.show_chief(window, cx)))
-            .on_action(cx.listener(|this, _: &ShowQueue, window, cx| this.show_area(Area::Queue, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowQueue, window, cx| this.open_by_name(Area::Queue, window, cx)))
             .on_action(cx.listener(|this, _: &ShowComputers, window, cx| this.show_in_computers("this", window, cx)))
             .when(!matches!(crate::chrome::Frame::current(window, cx), crate::chrome::Frame::Mac), |d| {
                 d.on_action(cx.listener(|this, _: &crate::CheckForUpdates, window, cx| {
@@ -324,9 +326,9 @@ impl Render for Workspace {
                 }))
             })
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.open_settings(window, cx)))
-            .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_area(Area::Insights, window, cx)))
-            .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.show_area(Area::Library, window, cx))))
-            .when(market_here, |d| d.on_action(cx.listener(|this, _: &ShowMarketplace, window, cx| this.press_marketplace(window, cx))))
+            .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.open_by_name(Area::Insights, window, cx)))
+            .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.open_by_name(Area::Library, window, cx))))
+            .when(market_here, |d| d.on_action(cx.listener(|this, _: &ShowMarketplace, window, cx| this.open_by_name(Area::Marketplace, window, cx))))
             .on_action(cx.listener(|this, place: &OpenPlace, window, cx| {
                 if let Some(place) = crate::proposal::opens(&place.what) { this.open_place(&place, None, window, cx); }
             }))

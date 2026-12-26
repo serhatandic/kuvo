@@ -174,8 +174,8 @@ export async function relayStandIn({ addressOf }, { changed: told = () => {}, re
     // What it gave a device on it, from another (in order).
     delivered,
     // Whether a device is on it at `address`.
-    // How many connections were ever made to it, and how many are open.
-    connections: () => ({ dialed, open: sockets.size }),
+    // How many connections were ever made to it, how many are open, and whose they are (null: it hasn't said).
+    connections: () => ({ dialed, open: sockets.size, whose: [...sockets.values()].map(state => state.address) }),
     has: address => devices.has(address.toString("hex")),
     pause(from, to) {
       const key = route(from, to);

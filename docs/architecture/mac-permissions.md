@@ -5,8 +5,8 @@ in System Settings. Each user's own is in their `~/.kuvo-code`, which only they 
 
 **The copy in Kuvo.app** (`Contents/Library/Kuvo Helper.app`, `mac/helper/Sources/KuvoHelperInApp`).
 macOS looks a program up by its ID once for the whole Mac and picks one copy: the highest build number,
-and of equal ones the last it heard of. Where that is in another user's folder, System Settings can't
-read it and leaves Kuvo Helper out of its lists, though its entry is there. So Kuvo.app carries a copy
+and of equal ones the last it heard of. That settles it only between copies with one signature (below).
+Where that is in another user's folder, System Settings can't read it and leaves Kuvo Helper out of its lists, though its entry is there. So Kuvo.app carries a copy
 everyone can read. Kuvo Helper starts it for a moment, to ask macOS silently, before a list opens;
 macOS knows a copy only once that copy has asked. What you switch on then holds for your own Kuvo
 Helper, as both have one ID and one signature. These never change:
@@ -17,6 +17,45 @@ Helper, as both have one ID and one signature. These never change:
 - It's in `Contents/Library`, never `Contents/Helpers`, where a Kuvo from before looks for the box's own.
 - It's started only where everyone on the Mac can read it. In a folder of your own, macOS would pick it
   for the others too, and leave Kuvo Helper out of theirs.
+
+Before every ask the app tells its box where it is (`kuvo/box/app`, `ThisApp::register`), as after a move
+from 0.7 the permissions come before the app's window does. Kuvo Helper waits until its copy has asked and
+ended, then asks itself. What kept the copy from asking is `copy` in `kuvo/box/permissions`, and in the box's
+log.
+
+**One ID, one signature.** macOS keeps one entry for each permission and ID on the whole Mac, with the
+signature (the designated requirement) a program must meet to use it. A program with the same ID and another
+signature doesn't meet it, and is refused whatever the switch says. Seen on macOS 27.2 with two test programs
+of one ID, for Accessibility:
+
+- The first one that looks writes the entry, with its own signature. It doesn't matter which copy macOS picks
+  for the ID, nor which has the higher build number.
+- The other one looking changes nothing: "Failed to match existing code requirement" in `tccd`'s log, each time.
+- Taking the first one off the Mac changes nothing either. The entry has to go: whoever looks next then
+  writes it.
+
+The same on a MacBook with 27.0.1, where Accessibility's entry had the signature of an early beta, made with
+Kuvo's development certificate. While that beta's Helper was in the other user's folder, System Settings showed
+no row, and a drop was allowed and refused again within 81 ms. With it deleted the row showed and could be
+switched on, but kept the old signature: a switch changes only the entry's value, and macOS went on refusing.
+Taken out of the list with −, asked for again (Open Again) and switched on, it was allowed: seen on a real Mac
+(Dec 26).
+
+So nothing but a release may ever have Kuvo Helper's ID:
+
+- A build someone makes has IDs of its own (`run.kuvo.code.dev`, `run.kuvo.code.dev.box`), and
+  `scripts/build-helper.sh` signs the released ID with no certificate but the releases' (`helper-requirement.sh`).
+- The released ID and requirement never change: every Mac's permissions and Keychain items go by them.
+- The Helper early betas left at `~/.kuvo-code/helper` goes once this version has started and has the keys
+  (`old_helper.rs`): that one path, in the account Kuvo runs in, only where Kuvo's team signed it, nothing
+  runs it and no kept release leads to it. Without that, nobody else on the Mac sees the row. It doesn't mend
+  the entry.
+- Kuvo never resets a permission by itself, nor reads macOS's own database of them. Nothing tells it that an
+  entry is another build's, so a row that has waited 20 seconds says what to do if it's on already: take Kuvo
+  Helper out of the list with − and press Open Again, which has it asked for anew.
+
+To see whose signature an entry goes by, without changing anything:
+`log show --last 10m --info --debug --predicate 'process == "tccd" AND eventMessage CONTAINS "run.kuvo.code.box"'`.
 
 **Asking.** macOS adds Kuvo Helper to Screen Recording's list the moment it shows its own question, one
 question at a time: one left open, though hidden behind System Settings, keeps the next and its row from

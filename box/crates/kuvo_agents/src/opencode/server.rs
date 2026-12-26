@@ -30,6 +30,19 @@ use tokio::sync::{Mutex, broadcast, watch};
 
 use super::OpenCodeProgram;
 
+/// Kuvo's tools for its one server: what the program that forwards them is given, and how long a
+/// tool may take.
+async fn engine_forwarder(relay: &crate::tool_relay::ToolRelay) -> Option<(Vec<(&'static str, String)>, Duration)> {
+    let tools = relay.engine_tools().await.ok().flatten()?;
+    match relay.forwarder_env(&tools.authorization, tools.timeout) {
+        Ok(env) => Some((env, tools.timeout)),
+        Err(error) => {
+            eprintln!("Kuvo's tools couldn't be given to OpenCode: {error}");
+            None
+        }
+    }
+}
+
 /// How the password Kuvo makes for its own server starts.
 const PASSWORD: &str = "kuvo-";
 /// How long Kuvo's plugin may take to run in a server that has started.
@@ -295,6 +308,13 @@ struct Inner {
     /// for the life of this service. A separate record enables crash cleanup.
     native_sign_ins: Option<NativeOwnership>,
     legacy_private: bool,
+    /// The second one, for projects that are held (`held`): it lives as this one does.
+    held: Option<Server>,
+    /// Held while one of the two starts: both make or bring up to date the same database then, and
+    /// one of them would end over it.
+    starting: Arc<Mutex<()>>,
+    /// It's that second one: no project's own settings on it.
+    without_projects: bool,
     /// Where Kuvo's tools are, given to it as one of its MCP servers when it starts.
     relay: Plain<Option<crate::tool_relay::ToolRelay>>,
     client: reqwest::Client,
@@ -579,7 +599,8 @@ impl Server {
     /// `root`: the box's home, where the program and its folders are.
     pub fn new(root: &Path, program: OpenCodeProgram) -> Self {
         let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().unwrap_or_default();
-        Self::new_with_program(root, program, None, false, "run/agents/opencode", client)
+        let held = Self::new_with_program(root, program.clone(), None, false, super::held::FOLDER, client.clone());
+        Self::with_held(root, program, None, false, "run/agents/opencode", client, Some(held))
     }
 
     /// Explicit old runtime used for historical cutover rehearsals, never selected
@@ -632,6 +653,18 @@ impl Server {
         folder: &str,
         client: reqwest::Client,
     ) -> Self {
+        Self::with_held(root, program, native_sign_ins, legacy_private, folder, client, None)
+    }
+
+    fn with_held(
+        root: &Path,
+        program: OpenCodeProgram,
+        native_sign_ins: Option<NativeOwnership>,
+        legacy_private: bool,
+        folder: &str,
+        client: reqwest::Client,
+        held: Option<Self>,
+    ) -> Self {
         let (events, _) = broadcast::channel(1024);
         Self(Arc::new(Inner {
             folder: root.join(folder),
@@ -639,6 +672,9 @@ impl Server {
             program,
             native_sign_ins,
             legacy_private,
+            starting: held.as_ref().map(|held| held.0.starting.clone()).unwrap_or_default(),
+            held,
+            without_projects: folder == super::held::FOLDER,
             relay: Plain::new(None),
             client,
             state: Mutex::new(State::default()),
@@ -648,8 +684,43 @@ impl Server {
         }))
     }
 
+    /// The one for projects that are held; none on that one itself, or on a service's.
+    pub fn held(&self) -> Option<&Self> {
+        self.0.held.as_ref()
+    }
+
+    /// The one to ask in `directory` for `session`, or for none in particular: a project that's held
+    /// for whoever asks is never opened on the shared one.
+    pub async fn for_folder(&self, directory: &Path, session: Option<&str>) -> io::Result<&Self> {
+        let Some(held) = self.held() else { return Ok(self) };
+        let view = crate::project_starts::view_now(&kuvo_store::home::Home::new(self.0.root.clone())?, directory, session).await?;
+        if view.holds(crate::accounts::AgentKind::OpenCode) {
+            return Ok(held);
+        }
+        self.opens(directory, view).await?;
+        Ok(self)
+    }
+
+    /// Before `directory`, whose project isn't held, is opened on this one: the person's own servers
+    /// keep their names there.
+    pub(super) async fn opens(&self, directory: &Path, view: crate::project_starts::answers::View) -> io::Result<()> {
+        let (home, directory, env) = (self.0.root.clone(), directory.to_owned(), self.0.program.env.clone());
+        tokio::task::spawn_blocking(move || super::own::hand_over(&home, &directory, &view, &env)).await?
+    }
+
+    /// One that runs now, this one or the one for held projects: what's in their database, either says.
+    pub async fn use_any_running(&self) -> Option<Use> {
+        match (self.use_running().await, self.held()) {
+            (None, Some(held)) => held.use_running().await,
+            (used, _) => used,
+        }
+    }
+
     /// Kuvo's tools, from the relay: given to it as one of its MCP servers when it next starts.
     pub fn tools_from(&self, relay: crate::tool_relay::ToolRelay) {
+        if let Some(held) = self.held() {
+            held.tools_from(relay.clone());
+        }
         *self
             .0
             .relay
@@ -667,6 +738,11 @@ impl Server {
 
     pub fn executable(&self) -> PathBuf {
         self.0.executable()
+    }
+
+    /// Kuvo's folder.
+    pub(super) fn root(&self) -> &Path {
+        &self.0.root
     }
 
     /// Resolve the same login-shell overrides used at startup. Never edit the
@@ -697,6 +773,9 @@ impl Server {
         // A conversation server can have held turns across an update; adopt
         // it and let the existing idle policy retire it, rather than kill work.
         self.running().await;
+        if let Some(held) = self.held() {
+            held.running().await;
+        }
         // Sign-in and migration servers cannot resume their interrupted
         // operations. The service locks also protect a newly started service
         // from this startup task if it is already in use.
@@ -824,6 +903,9 @@ impl Server {
 
     /// The box is being replaced: it goes on running for the next one.
     pub async fn hand_over(&self) {
+        if let Some(held) = self.held() {
+            Box::pin(held.hand_over()).await;
+        }
         let mut state = self.0.state.lock().await;
         if let Some(running) = state.running.as_mut() {
             if let Some(feed) = &running.feed { feed.abort(); }
@@ -860,6 +942,9 @@ impl Server {
 
     /// Stopped now, whoever uses it (the box stops, or OpenCode's sign-in changed under it).
     pub async fn stop(&self) {
+        if let Some(held) = self.held() {
+            Box::pin(held.stop()).await;
+        }
         let mut state = self.0.state.lock().await;
         state.epoch += 1;
         self.0.stop_running(&mut state).await;
@@ -1132,6 +1217,9 @@ impl Inner {
         }
         // (No server runs here now: what one left when it was cut short goes with this one's.)
         super::told::forget(&self.folder);
+        if !self.without_projects {
+            super::own::forget(&self.root);
+        }
         let _texts = PendingTexts(self.folder.clone());
         // (No project can know it: it would say where Kuvo's rules end.)
         let mark = mark(&password);
@@ -1143,6 +1231,12 @@ impl Inner {
             super::told::settings(self.config(agents.as_ref(), &env, &mark).await?, &self.folder, &mark)?
         };
         env.insert("OPENCODE_CONFIG_CONTENT".into(), config.into());
+        if self.without_projects {
+            for name in super::held::WITHOUT_PROJECTS {
+                env.insert(name.into(), "1".into());
+            }
+            super::held::forget(&self.root);
+        }
         let mut ssh = if self.native_sign_ins.is_some() {
             None
         } else {
@@ -1177,6 +1271,7 @@ impl Inner {
             spawn.args.extend(["--log-level".into(), "none".into()]);
         }
         let record_name = format!("kuvo-opencode-{}", password.trim_start_matches(PASSWORD));
+        let starting = self.starting.lock().await;
         let mut child = spawn.spawn_recoverable(&record_name).map_err(|error| match super::told::too_long(&error) {
             true => io::Error::new(error.kind(), "OpenCode can't start: Kuvo has more settings for it than this computer can pass on. Turn off some MCP servers or subagents in Settings, then try again."),
             false => error,
@@ -1229,6 +1324,7 @@ impl Inner {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
+        drop(starting);
         if self.native_sign_ins.is_none() {
             self.withhold(&record).await;
         }
@@ -1324,9 +1420,17 @@ impl Inner {
         if config["experimental"]["location_idle_timeout"].is_null() {
             config["experimental"]["location_idle_timeout"] = Value::String(folder_idle());
         }
-        match super::withheld::plugin(&self.root, &mut config, mark) {
+        match super::withheld::plugin(&self.root, &mut config, mark, !self.without_projects) {
             Ok(plugin) => config["plugins"] = serde_json::json!([plugin]),
             Err(error) => eprintln!("Kuvo's plugin for OpenCode couldn't be written: {error}"),
+        }
+        if self.without_projects {
+            // (Without it, conversations there only lack their projects' skills, commands and agents.)
+            match (super::held::plugin(&self.root), config["plugins"].as_array_mut()) {
+                (Ok(plugin), Some(plugins)) => plugins.push(plugin),
+                (Ok(plugin), None) => config["plugins"] = serde_json::json!([plugin]),
+                (Err(error), _) => eprintln!("Kuvo's plugin for held projects in OpenCode couldn't be written: {error}"),
+            }
         }
         let relay = self
             .relay
@@ -1334,29 +1438,25 @@ impl Inner {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
         let (tools, signing) = match relay {
-            Some(relay) => (relay.engine_tools().await.ok().flatten(), relay.engine_servers(&self.root).await.unwrap_or_default()),
+            Some(relay) => (engine_forwarder(&relay).await, relay.engine_servers(&self.root).await.unwrap_or_default()),
             None => (None, Vec::new()),
         };
-        if let (Some(tools), Ok(program)) = (tools, std::env::current_exe()) {
-            let timeout = tools.timeout.as_millis();
+        if let (Some((env, timeout)), Ok(program)) = (tools, std::env::current_exe()) {
+            let timeout = timeout.as_millis();
             // (Its settings keep MCP servers under `mcp.servers`, as `opencode mcp add` writes them.)
             config["mcp"]["servers"][crate::tool_relay::TOOL_SERVER_NAME] = serde_json::json!({
                 "type": "local", "command": [program, "mcp"], "codemode": false,
-                "environment": {
-                    "KUVO_TOOL_RELAY": tools.url,
-                    "KUVO_TOOL_RELAY_KEY": tools.authorization,
-                    "KUVO_TOOL_TIMEOUT": timeout.to_string(),
-                },
+                "environment": env.into_iter().collect::<std::collections::BTreeMap<_, _>>(),
                 "timeout": {"execution": timeout},
             });
         }
         // The servers the box signs in to, through the relay with the box's sign-ins: OpenCode
         // doesn't sign in to them itself.
         for server in signing {
+            let program = server.program;
             config["mcp"]["servers"][&server.name] = serde_json::json!({
-                "type": "remote", "url": server.url, "oauth": false,
-                "headers": {"Authorization": server.authorization},
-                "timeout": {"execution": server.timeout.as_millis()},
+                "type": "local", "command": ([vec![program.command.to_string_lossy().into_owned()], program.args].concat()),
+                "environment": program.env, "timeout": {"execution": program.timeout.as_millis()},
             });
         }
         Ok(config)
@@ -1669,9 +1769,34 @@ fn same_file(found: &Path, expected: &Path) -> bool {
 /// The process of one running shell, as the shared server running it says (`api/shell/{id}`,
 /// asked in the conversation's folder, where its server keeps the shell), and when it started.
 /// None while its server isn't running, doesn't say, or the shell has ended.
-pub async fn shell_process(home: &Path, directory: &Path, shell: &str) -> Option<(u32, Option<u64>)> {
-    let bytes = fs::read(home.join("run/agents/opencode/server.json")).ok()?;
-    let record: Record = serde_json::from_slice(&bytes).ok()?;
+pub async fn shell_process(home: &Path, directory: &Path, session: &str, shell: &str) -> Option<(u32, Option<u64>)> {
+    // (Asked where the folder is open: the shared one would open a held project for it.)
+    let kuvo = kuvo_store::home::Home::new(home.to_owned()).ok()?;
+    let held = crate::project_starts::view_now(&kuvo, directory, Some(session)).await.ok()?.holds(crate::accounts::AgentKind::OpenCode);
+    let folders = if held { &FOLDERS[1..] } else { &FOLDERS[..] };
+    for folder in folders {
+        if let Some(record) = record_in(home, folder)
+            && let Some(found) = shell_process_on(&record, directory, shell).await
+        {
+            return Some(found);
+        }
+    }
+    None
+}
+
+const FOLDERS: [&str; 2] = ["run/agents/opencode", super::held::FOLDER];
+
+fn record_in(home: &Path, folder: &str) -> Option<Record> {
+    serde_json::from_slice(&fs::read(home.join(folder).join("server.json")).ok()?).ok()
+}
+
+/// The servers conversations run on, as they were last started: the shared one, and the one for
+/// held projects.
+pub fn records(home: &Path) -> impl Iterator<Item = Record> {
+    FOLDERS.iter().filter_map(move |folder| record_in(home, folder))
+}
+
+async fn shell_process_on(record: &Record, directory: &Path, shell: &str) -> Option<(u32, Option<u64>)> {
     // (One client for every ask: each check of a running command may ask. It keeps no idle
     // connection, which would belong to the runtime that opened it.)
     static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
