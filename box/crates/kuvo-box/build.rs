@@ -7,8 +7,9 @@ use std::{env, fs, path::PathBuf};
 fn main() {
     // Kuvo's own work runs on the main thread. Windows gives it 1 MiB, which a debug build's start
     // goes past; this is what it has on a Mac and Linux.
-    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") && env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "gnu") {
-        println!("cargo:rustc-link-arg-bins=-Wl,--stack,8388608");
+    if env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
+        let msvc = env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc");
+        println!("cargo:rustc-link-arg-bins={}", if msvc { "/STACK:8388608" } else { "-Wl,--stack,8388608" });
     }
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let changelog = manifest.join("../../../CHANGELOG.md");

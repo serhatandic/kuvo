@@ -10235,7 +10235,7 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     // (And #772's: a computer that can't be used, older or out of reach, as the window shows it.)
     for slug in ["elsewhere", "quit-note", "usage-note", "usage-note-hover", "update-older", "update-own-waiting", "update-own-running", "blocked-held", "blocked-unreached", "computer-pairing-waiting", "computer-pairing-readd", "bots-background-offline", "insights-needs-update", "bots-remote-wake", "settings-mac-machine", "fleet-header-updating", "fleet-header-failed", "fleet-header-done", "fleet-overview", "fleet-overview-failed", "fleet-detail-behind", "fleet-detail-failed", "fleet-phase-1", "fleet-phase-2", "fleet-phase-3", "fleet-phase-4", "fleet-phase-5", "fleet-phase-6", "fleet-phase-7", "fleet-header-spinner",
         "state-downloading", "state-getting-ready", "state-installing", "state-ready", "state-nothing-newer", "state-checking", "state-not-checked", "state-found", "state-check-failed", "state-blocked", "state-older", "state-offline", "state-asleep", "state-long-name", "state-settings-behind", "state-settings-updating", "state-settings-prepared", "state-settings-older", "state-settings-page",
-        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
+        "state-stopped", "state-starting", "state-couldnt-start", "state-silent", "state-moving", "state-no-answer", "state-settings-stopped", "state-settings-starting", "state-settings-couldnt-start", "restart-to-update", "restart-question", "restart-held", "restart-held-full", "fleet-phase-5-app-older", "fleet-phase-5-app-ready", "went-back", "went-back-panel", "went-back-group", "went-back-queue"] {
         if !only.is_empty() && !only.iter().any(|only| only == slug) {
             continue;
         }
@@ -10259,11 +10259,18 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
             }
             // The setup updating to beta.38 (#848's notifier and Computers' update states).
             if let Some(phase) = slug.strip_prefix("fleet-phase-") {
+                // (An app a version behind computers whose release retired a name it still looks for.)
+                let (phase, app) = phase.split_once('-').map_or((phase, None), |(phase, app)| (phase, Some(app)));
                 // (2026-11-23, option A: each of an update's phases, its card open.)
                 stand_in.fleet_release(phase.parse::<usize>().unwrap_or(1) - 1, "0.8.0-beta.65", "0.8.0-beta.64");
-                let current = if matches!(phase,"4"|"5"|"6"|"7") { "0.8.0-beta.65" } else { "0.8.0-beta.64" };
+                let current = if app.is_none() && matches!(phase,"4"|"5"|"6"|"7") { "0.8.0-beta.65" } else { "0.8.0-beta.64" };
                 let updater = kuvo::updates::stand_in::StandIn::installed(current, Some(NOW));
-                if phase == "3" {
+                if app.is_some() {
+                    for computer in [Some(stand_in.clone()), stand_in.peer_box("key_devbox"), stand_in.peer_box("key_studio"), stand_in.peer_box("key_old")].into_iter().flatten() {
+                        computer.set_lacks(&["bots.state"]);
+                    }
+                }
+                if phase == "3" || app == Some("app-ready") {
                     updater.facts.borrow_mut().ready = Some("0.8.0-beta.65".into());
                 }
                 cx.update(|cx| {
@@ -10356,7 +10363,13 @@ fn home_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
                 if slug.starts_with("went-back") {
                     updater.facts.borrow_mut().back = Some(("0.8.0-beta.63".into(), "Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62.".into()));
                 } else {
-                    updater.facts.borrow_mut().ready = Some("0.8.0-beta.63".into());
+                    let mut facts = updater.facts.borrow_mut();
+                    facts.ready = Some("0.8.0-beta.63".into());
+                    facts.held = match slug {
+                        "restart-held" => Some("Another copy of Kuvo was still open, so the update couldn’t go in. Quit every open Kuvo, then open it again.".into()),
+                        "restart-held-full" => Some("This Mac’s disk is full, so the update couldn’t go in. Free up some space, then choose Restart to Update.".into()),
+                        _ => None,
+                    };
                 }
                 cx.update(|cx| {
                     kuvo::updates::Updates::install(std::rc::Rc::new(updater), None, cx);

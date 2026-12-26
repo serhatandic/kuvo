@@ -116,10 +116,9 @@ export async function engineFeed(t, release, fixture, { damageFirst = !fixture, 
   };
 }
 
-export async function linuxInstallMedia(t, binary, root, key, beforeStart = "", engine = `#!/bin/sh\n[ "$1" = --version ] && echo 2.2.6\n`) {
+export async function linuxInstallMedia(t, binary, root, key, beforeStart = "", engine = `#!/bin/sh\n[ "$1" = --version ] && echo 2.2.6\n`, version = "0.8.0") {
   const media = path.join(root, "media");
   const tree = path.join(media, "files");
-  const version = "0.8.0";
   const pin = "2.2.6";
   const starter = fs.readFileSync(new URL("../../box/resources/keeper/kuvo-start", import.meta.url), "utf8")
     .replaceAll("@ENGINE@", pin).replace("#!/bin/sh\n", `#!/bin/sh\n${beforeStart}`);

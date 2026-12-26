@@ -45,6 +45,8 @@ pub struct Facts {
     pub ready: Option<String>,
     /// Why it isn't as new as it could be, in a sentence.
     pub notice: Option<String>,
+    /// Why that one still waits though this app restarted for it, in a sentence.
+    pub held: Option<String>,
     /// The version that didn't open, so the app went back from it, and a sentence of that.
     pub back: Option<(String, String)>,
 }
@@ -58,7 +60,7 @@ pub enum Can {
 impl Facts {
     /// A build that doesn't update itself, and why.
     pub fn without(version: impl Into<String>, why: impl Into<String>) -> Facts {
-        Facts { version: version.into(), can: Can::Not(why.into()), can_check: false, busy: false, checked: None, automatic: false, ready: None, notice: None, back: None }
+        Facts { version: version.into(), can: Can::Not(why.into()), can_check: false, busy: false, checked: None, automatic: false, ready: None, notice: None, held: None, back: None }
     }
 
     pub fn updates(&self) -> bool {
@@ -126,6 +128,10 @@ pub struct Updates {
     facts: Facts,
     /// This computer's own Kuvo, once the app reached it.
     kuvo: Option<kuvo_box::BoxClient>,
+    /// Why this app couldn't begin to restart.
+    stays: Option<String>,
+    /// What was said of a restart that didn't bring the update, and was closed.
+    read: Option<String>,
     _changes: Option<Task<()>>,
     _betas: Option<Task<()>>,
 }
@@ -147,7 +153,7 @@ impl Updates {
                     }
                 })
             });
-            Updates { facts: updater.facts(), updater, kuvo: None, _changes: task, _betas: None }
+            Updates { facts: updater.facts(), updater, kuvo: None, stays: None, read: None, _changes: task, _betas: None }
         });
         cx.set_global(Held(entity.clone()));
         entity
@@ -169,6 +175,24 @@ impl Updates {
             self.facts = facts;
             cx.notify();
         }
+    }
+
+    /// Why the version that's ready isn't what runs although a person restarted for it, until it's closed.
+    pub fn held(&self) -> Option<&String> {
+        self.stays.as_ref().or(self.facts.held.as_ref().filter(|_| self.facts.ready.is_some())).filter(|held| self.read.as_ref() != Some(held))
+    }
+
+    /// It was read, and closed.
+    pub fn close_held(&mut self, cx: &mut Context<Self>) {
+        self.read = self.held().cloned();
+        self.stays = None;
+        cx.notify();
+    }
+
+    /// This app couldn't begin to restart, and goes on.
+    pub fn stays(&mut self, why: String, cx: &mut Context<Self>) {
+        (self.stays, self.read) = (Some(why), None);
+        cx.notify();
     }
 
     /// Looks now; while an update is under way, Sparkle brings its window forward instead.
@@ -301,7 +325,7 @@ pub mod stand_in {
     impl StandIn {
         /// One that updates itself, at `version`, last checked at `checked`.
         pub fn new(version: &str, checked: Option<f64>) -> StandIn {
-            let facts = Facts { version: version.into(), can: Can::Update, can_check: true, busy: false, checked, automatic: false, ready: None, notice: None, back: None };
+            let facts = Facts { version: version.into(), can: Can::Update, can_check: true, busy: false, checked, automatic: false, ready: None, notice: None, held: None, back: None };
             StandIn { facts: RefCell::new(facts), asked: RefCell::new(Vec::new()), betas: Cell::new(super::is_beta(version)) }
         }
 

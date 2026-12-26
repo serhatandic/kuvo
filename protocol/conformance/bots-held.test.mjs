@@ -365,12 +365,16 @@ test("a computer deletes its own bot whatever another says of a move to or from 
   }));
   journal(lab.home, "mov_toLab", "bot_stays1", { role: "to", stage: "copying", complete: true, setUpAt: Date.now() });
   journal(studio.home, "mov_fromStudio", "bot_arrived1", { role: "from", stage: "switching", step: "switch", switchSince: Date.now() });
-  const told = (home, id) => fs.readFileSync(path.join(home, "run", "moves", "elsewhere.json"), "utf8").includes(id);
+  // (What a computer keeps of another's answer: no move it takes part in itself, only that it answered.)
+  const heard = (home, from) => JSON.parse(fs.readFileSync(path.join(home, "run", "moves", "elsewhere.json"), "utf8"))[from.key];
   const studioBox = studio.start(), labBox = lab.start();
   const there = asApp(studio.connect(await studioBox.ready()));
   const ask = asApp(lab.connect(await labBox.ready()));
-  await until(() => { try { return told(studio.home, "mov_toLab") && told(lab.home, "mov_fromStudio"); } catch { return false; } },
+  const moving = async (on, id) => JSON.stringify((await on("GET", "kuvo/moves")).json.moves).includes(id);
+  assert.ok(await moving(ask, "mov_toLab") && await moving(there, "mov_fromStudio"), "each still has its move to tell of");
+  await until(() => { try { return heard(studio.home, member) && heard(lab.home, main); } catch { return false; } },
     "The two never told each other of their moves.", 30000, 200);
+  assert.deepEqual([heard(studio.home, member).moves, heard(lab.home, main).moves], [[], []], "a move of its own isn't kept from another's word");
   const deleted = async (on, id, home) => {
     const answer = await on("DELETE", "kuvo/bots/" + id);
     assert.equal(answer.status, 200, answer.text);

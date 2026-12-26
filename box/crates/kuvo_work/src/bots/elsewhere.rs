@@ -5,6 +5,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
+    sync::Mutex,
 };
 
 use kuvo_peers::{
@@ -70,12 +71,37 @@ pub(super) struct Known<'a> {
     pub here: &'a BTreeSet<String>,
     pub arriving: &'a [String],
     pub left: &'a [Left],
+    pub places: &'a Mutex<Places>,
+}
+
+/// Where each bot two computers may tell of was last shown, and which of them told of it then.
+#[derive(Default)]
+pub(super) struct Places(BTreeMap<String, Place>);
+
+struct Place {
+    on: String,
+    tellers: BTreeSet<String>,
+}
+
+impl Places {
+    /// Which of `tellers` (each with when it was last heard) has a bot of which no move is known.
+    /// Its new computer begins to tell of it while its old one still does, and it stays there
+    /// whichever of them is heard from next.
+    fn on(&self, id: &str, tellers: &[(&str, Millis)]) -> Option<String> {
+        let latest = |among: &mut dyn Iterator<Item = &(&str, Millis)>| {
+            among.copied().reduce(|last, each| if each.1 > last.1 { each } else { last }).map(|(key, _)| key.to_owned())
+        };
+        let Some(place) = self.0.get(id) else { return latest(&mut tellers.iter()) };
+        latest(&mut tellers.iter().filter(|(key, _)| !place.tellers.contains(*key)))
+            .or_else(|| tellers.iter().any(|(key, _)| *key == place.on).then(|| place.on.clone()))
+            .or_else(|| latest(&mut tellers.iter()))
+    }
 }
 
 /// The bots your other computers list, each once; one that lives here is this box's own, whatever
 /// another still says. One that moves is its old computer's until its new one has it, then its new
 /// one's, also where only the old one (or this one) has said it so far. Of one two of them list
-/// with no move known, the one that told this box last counts. By computer, as this box knows
+/// with no move known, the one that began to last counts (`Places`). By computer, as this box knows
 /// them, then as each listed its own.
 pub(super) fn bots_elsewhere(view: &View, known: &Known<'_>, now: Millis) -> Vec<Elsewhere> {
     let told = view.bots_told(now);
@@ -87,6 +113,8 @@ pub(super) fn bots_elsewhere(view: &View, known: &Known<'_>, now: Millis) -> Vec
             listers.entry(bot.id.as_deref().unwrap_or_default()).or_default().push(at);
         }
     }
+    let mut places = known.places.lock().expect("where bots were shown");
+    let mut shown = BTreeMap::new();
     let mut listed = Vec::new();
     for (at, computer) in told.iter().enumerate() {
         for bot in &computer.bots {
@@ -101,13 +129,14 @@ pub(super) fn bots_elsewhere(view: &View, known: &Known<'_>, now: Millis) -> Vec
             if !arriving && gone_to.is_none() && BotHere::read(known.bots, id).is_some() {
                 continue;
             }
-            let Some((on, teller)) = owner(view, &told, &keys, tellers, &bot.session, gone_to, now) else {
+            let Some((on, teller)) = owner(view, &told, &keys, tellers, bot, gone_to, &places, now) else {
                 continue;
             };
             if teller != at || (!arriving && own.is_some() && own == on) {
                 continue;
             }
             let on = on.filter(|_| !arriving).and_then(|on| keys.iter().position(|key| *key == on)).unwrap_or(at);
+            shown.insert(id.to_owned(), Place { on: keys[on].clone(), tellers: tellers.iter().map(|at| keys[*at].clone()).collect() });
             listers.remove(id);
             let activity = [on, at].into_iter().chain(0..told.len())
                 .filter_map(|at| told[at].activity?.get(id))
@@ -117,6 +146,8 @@ pub(super) fn bots_elsewhere(view: &View, known: &Known<'_>, now: Millis) -> Vec
             listed.push(Elsewhere::on(&told[on], bot, activity));
         }
     }
+    places.0 = shown;
+    drop(places);
     for left in known.left {
         if known.here.contains(&left.id) || listed.iter().any(|bot| bot.id == left.id) {
             continue;
@@ -150,10 +181,12 @@ fn owner(
     told: &[BotsTold<'_>],
     keys: &[String],
     tellers: &[usize],
-    session: &str,
+    bot: &AnnouncedAgent,
     gone_to: Option<(String, Option<Millis>)>,
+    places: &Places,
     now: Millis,
 ) -> Option<(Option<String>, usize)> {
+    let session = bot.session.as_str();
     let latest = |among: &mut dyn Iterator<Item = usize>| {
         among.reduce(|last, each| if told[each].heard > told[last].heard { each } else { last })
     };
@@ -170,7 +203,10 @@ fn owner(
     }
     let sent_on = |at: usize| view.sent_on(&keys[at], session);
     if !matches!(went, Some((_, None)))
-        && let Some(at) = latest(&mut tellers.iter().copied().filter(|at| sent_on(*at).is_none()))
+        && let staying = tellers.iter().copied().filter(|at| sent_on(*at).is_none())
+            .map(|at| (keys[at].as_str(), told[at].heard)).collect::<Vec<_>>()
+        && let Some(on) = places.on(bot.id.as_deref().unwrap_or_default(), &staying)
+        && let Some(at) = keys.iter().position(|key| *key == on)
     {
         return Some((None, at));
     }
@@ -274,6 +310,25 @@ impl Elsewhere {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A move seen from a third computer that isn't told of it: its old computer and its new one
+    /// both tell of the bot for a moment, and either may be heard from last.
+    #[test]
+    fn a_moved_bot_never_goes_back_to_the_computer_it_left_for_being_heard_from_last() {
+        let mut places = Places::default();
+        let mut hear = |tellers: &[(&str, Millis)]| {
+            let on = places.on("bot_far1", tellers).unwrap();
+            places.0.insert("bot_far1".into(), Place { on: on.clone(), tellers: tellers.iter().map(|(key, _)| (*key).to_owned()).collect() });
+            on
+        };
+        assert_eq!(hear(&[("studio", 1)]), "studio");
+        assert_eq!(hear(&[("studio", 3), ("lab", 2)]), "lab");
+        assert_eq!(hear(&[("studio", 4), ("lab", 2)]), "lab");
+        assert_eq!(hear(&[("lab", 5)]), "lab");
+        // Back again, and a move that was given up.
+        assert_eq!(hear(&[("studio", 6), ("lab", 7)]), "studio");
+        assert_eq!(hear(&[("lab", 8)]), "lab");
+    }
 
     #[test]
     fn reply_crosses_the_existing_peer_list_and_both_bot_routes() {

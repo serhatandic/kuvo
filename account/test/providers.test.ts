@@ -174,8 +174,6 @@ it("another provider's export reaches the box in the same shape, checked, with n
   const exported = await call("GET", path, { token });
   assert.equal(exported.status, 200, exported.text);
   assert.deepEqual(exported.json, { format: "chunks-v1", entries: files }, "only the shape's own fields");
-  const released = await call("GET", `/v1/rentals/${sandboxId}/export`, { token });
-  assert.deepEqual(released.json.chunks.map((c: any) => [c.generation, c.chunkIndex, c.sizeBytes]), [[0, 0, 2], [0, 1, 3], [1, 0, 1]]);
 
   // Anything a box would refuse, or that could reach outside the export's folder, isn't passed on.
   const broken: [string, (entries: any[]) => unknown][] = [

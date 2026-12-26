@@ -27,17 +27,17 @@ const row = (id: string) => deps().db.get<{ machine_id: string | null; phase: st
 // (A grant's rental row is written on its first minute.)
 const machineOf = (id: string) => boat().machines.get(deps().db.get<{ machine_id: string | null }>("SELECT machine_id FROM rentals WHERE sandbox_id = ?", id)?.machine_id ?? "");
 
-/** Its machines' setup fails, `times` in a row (FAILED_MAKES of them: it can't be made, for good). */
-async function setupFails(id: string, times = FAILED_MAKES) {
+/** Its machines fail before they join, `times` in a row (FAILED_MAKES of them: it can't be made, for good). */
+async function machinesFail(id: string, times = FAILED_MAKES) {
   for (let i = 0; i < times; i++) {
     if (!machineOf(id)) await minute();
     const machine = machineOf(id);
     assert.ok(machine, `a machine is made for ${id}`);
-    machine.state = "ready"; machine.setupStatus = "failed";
+    machine.state = "error";
     await minute();
   }
 }
-const failsForGood = async (email: string) => { const rental = await bound(email); await setupFails(rental.sandboxId); return rental; };
+const failsForGood = async (email: string) => { const rental = await bound(email); await machinesFail(rental.sandboxId); return rental; };
 
 const tripped = async () => (await overview()).providerPauses.filter((p: any) => p.kind === "failures" && p.endedAt === null);
 const runMails = () => mail.to(ADMIN_EMAIL).filter((m) => m.subject === "Kuvo Account: Sandbox sales are paused: a run of failures");
@@ -99,7 +99,7 @@ it("a granted sandbox that couldn't be made doesn't count", async () => {
   const token = await signIn("granted@example.com");
   assert.equal((await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", setupId: "set_grantedgrantedgranted1" } })).status, 201);
   const granted = deps().db.get<{ id: string }>("SELECT s.id FROM sandboxes s JOIN accounts a ON a.id = s.account_id WHERE a.email = ?", "granted@example.com")!.id;
-  await setupFails(granted);
+  await machinesFail(granted);
   assert.equal(row(granted).phase, "failed");
   await failsForGood("paid@example.com");
   assert.deepEqual(await tripped(), []);
@@ -109,9 +109,9 @@ it("two failures from the same account count as one", async () => {
   await setCapacity(4);
   const token = await signIn("twice@example.com");
   const one = await bound("twice@example.com", token);
-  await setupFails(one.sandboxId);
+  await machinesFail(one.sandboxId);
   const two = await bound("twice@example.com", token);
-  await setupFails(two.sandboxId);
+  await machinesFail(two.sandboxId);
   assert.deepEqual([row(one.sandboxId).failure, row(two.sandboxId).failure], ["machine_failed", "machine_failed"]);
   assert.deepEqual(await tripped(), []);
 });
@@ -119,7 +119,7 @@ it("two failures from the same account count as one", async () => {
 it("a sandbox still being tried again doesn't count", async () => {
   await setCapacity(4);
   const trying = await bound("trying@example.com");
-  await setupFails(trying.sandboxId, FAILED_MAKES - 1);
+  await machinesFail(trying.sandboxId, FAILED_MAKES - 1);
   assert.equal(row(trying.sandboxId).phase, "getting_ready");
   await failsForGood("failed@example.com");
   assert.deepEqual(await tripped(), []);
