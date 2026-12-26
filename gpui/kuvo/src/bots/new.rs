@@ -139,6 +139,11 @@ impl NewBotPage {
         &self.composer
     }
 
+    /// What's wrong, as it's said under its box.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
     /// The look it shows and is made with. None until its computer says which there are.
     pub fn look(&self) -> Option<&Look> {
         self.look.as_ref()
@@ -323,26 +328,31 @@ impl NewBotPage {
         self.focus_composer(cx);
     }
 
-    /// The suggestion it started from changed: its new words are filled in where yours aren't. Yours
-    /// stay, and go with the new one once you were told it changed.
+    /// The suggestion it started from changed. Untouched, it's filled in again as it is now; with
+    /// words of yours it's no suggestion's any more. Either way that's said in place of any other
+    /// problem, so the next press is for what's here now.
     fn follow_suggestion(&mut self, cx: &mut Context<Self>) {
         let (Some(now), Some(was)) = (self.picked_template().cloned(), self.picked.clone()) else { return };
         if now.digest == was.digest || self.making {
             return;
         }
-        let told = self.error.clone();
-        if self.composer.read(cx).text(cx).trim() == was.instructions.trim() {
-            let named = self.name.read(cx).text() != was.name;
+        let what = if self.composer.read(cx).text(cx).trim() != was.instructions.trim() {
+            self.template = None;
+            "Your words stay, and the bot is made from them alone."
+        } else {
             let name = self.name.read(cx).text().to_owned();
             self.pick_template(&now.id, cx);
-            if named {
+            if name != was.name {
                 self.name.update(cx, |field, cx| field.set_text(name, cx));
             }
             self.filled = Some((self.name.read(cx).text().to_owned(), self.composer.read(cx).text(cx).to_owned()));
-        } else if told.is_some() {
-            self.picked = Some(now);
-        }
-        self.error = told;
+            if (&now.name, now.instructions.trim()) == (&was.name, was.instructions.trim()) {
+                "See what it comes with in Marketplace first."
+            } else {
+                "Its new words are filled in: read them first."
+            }
+        };
+        self.set_error(Some(format!("“{}” changed since you picked it. {what}", was.name)), cx);
     }
 
     /// Makes the bot from what's written, which stays until it's made.
