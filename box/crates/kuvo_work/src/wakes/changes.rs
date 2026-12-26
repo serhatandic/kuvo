@@ -363,7 +363,7 @@ fn room(tables: &Tables<'_>, place: &Place) -> Result<(), Not> {
 pub(crate) fn keep_with(folder: &std::path::Path, wakes: Vec<Wake>) -> std::io::Result<()> {
     match wakes.len() {
         0 => Ok(()),
-        1..=WAKE_LIMIT => Contents { wakes, ..Contents::default() }.save_as_files(folder),
+        1..=WAKE_LIMIT => Contents { wakes, ..Contents::default() }.save(folder),
         _ => Err(std::io::Error::other(format!("It would have more than {WAKE_LIMIT} wake-ups."))),
     }
 }

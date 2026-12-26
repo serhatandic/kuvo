@@ -143,7 +143,7 @@ pub(super) fn carry(run: &Path, row: &Journal) -> io::Result<()> {
     let Some(folder) = original(run, row)? else { return Ok(()) };
     let all = database(run).read(|tables| tables.all(&row.thing)).map_err(io::Error::other)?;
     Contents::leave(&folder)?;
-    all.map_or(Ok(()), |all| all.save_as_files(&folder))
+    all.map_or(Ok(()), |all| all.save(&folder))
 }
 
 /// They live on the other computer now, and here in the trash with its folder.

@@ -1,6 +1,6 @@
 //! Wake-ups and watches as they were kept before the database: a folder for each bot and
 //! conversation, a file for each wake-up (named for when it's due, its letters and its repeat), a
-//! folder for each watch. 0.7.2 and the betas of 0.8.0 kept them so.
+//! folder for each watch. 0.7.2 kept them so, and the bridge that it comes through.
 //!
 //! They're taken in as Kuvo starts. Until its version is confirmed the files stay as they are, for
 //! the version it may go back to, and each start takes them in afresh; then they go to the trash.
@@ -12,7 +12,7 @@
 
 use std::{collections::{BTreeMap, BTreeSet, HashSet}, fs, io, path::{Path, PathBuf}, sync::{LazyLock, Mutex, PoisonError}, time::UNIX_EPOCH};
 
-use super::{Alert, CARRIED, Contents, Database, Place, Reading, Tables, Wake, Watch, from_betas};
+use super::{Alert, CARRIED, Contents, Database, Place, Reading, Tables, Wake, Watch};
 use crate::{at_computer::BACK, files, sqlite};
 use kuvo_protocol::display_words::WHEN_BACK;
 
@@ -35,8 +35,7 @@ const ROOTS: [(&str, bool); 2] = [("bots", true), ("wakes", false)];
 /// How long what's in the trash stays there.
 pub const TRASH: std::time::Duration = std::time::Duration::from_secs(30 * 86_400);
 /// A bot's folder has other things too.
-const OF_A_BOT: [&str; 11] =
-    ["wakes", "watches", "summaries", "paused", ".retry", ".cancelled", ".occurrences", ".delivering", "inbox", ".taking", ".took"];
+const OF_A_BOT: [&str; 8] = ["wakes", "watches", "summaries", "paused", ".retry", "inbox", ".taking", ".took"];
 
 /// The files were taken in, by this process: they may be put away.
 #[derive(Clone, Copy, Debug)]
@@ -586,7 +585,6 @@ fn look(folder: &Path, id: &str, bot: bool) -> io::Result<Found> {
     if !bot && session.is_none() {
         return Ok(Found::default());
     }
-    let to = session.clone().unwrap_or_default();
     let retry = text(&folder.join(".retry"))?.unwrap_or_default();
     let mut retry = retry.split_whitespace().map_while(|number| number.parse().ok());
     let place = Place {
@@ -596,70 +594,54 @@ fn look(folder: &Path, id: &str, bot: bool) -> io::Result<Found> {
         hold,
         retry: retry.next().map(|at| (at, retry.next().unwrap_or(30))),
     };
-    let mut all = Contents { place, sent: from_betas::sent(folder, &to)?, ..Contents::default() };
+    let mut all = Contents { place, ..Contents::default() };
     let (mut known, mut damaged) = (BTreeSet::new(), Vec::new());
-    for root in from_betas::roots(folder)? {
-        // (A sandbox wrote the others: only real folders and plain files of those.)
-        let stage = root != folder;
-        let [wakes, watches, summaries] = ["wakes", "watches", "summaries"].map(|part| root.join(part));
-        let is_there = |part: &Path| if stage { from_betas::real_folder(part) } else { Ok(true) };
-        let read = |file: &Path| if stage { from_betas::plain_text(file) } else { text(file) };
-        for name in if is_there(&wakes)? { names(&wakes)? } else { Vec::new() } {
-            let file = wakes.join(&name);
-            let key = parsed(&name).map_or("", |parsed| parsed.1);
-            if letters(key) && (known.contains(key) || from_betas::cancelled(folder, key)?) {
-                continue;
-            }
-            let whole = if stage { from_betas::plain(&file)? && letters(key) && from_betas::plain_name(&name) } else { kind(&file)?.is_some_and(|kind| kind.is_file()) };
-            if !whole || parsed(&name).is_none() {
-                damaged.push(unclear("wake-up", key));
-                continue;
-            }
-            // (One without letters of its own gets some. It keeps its name, by which it's delivered.)
-            let key = if letters(key) { key.to_owned() } else { format!("Old{}", known.len()) };
-            let Some(name) = from_betas::still_due(folder, &name, &key)? else { continue };
-            let Some((due, _, repeat)) = parsed(&name) else {
-                damaged.push(unclear("wake-up", &key));
-                continue;
-            };
-            all.wakes.push(Wake {
-                due: (repeat != Some(BACK) || due != WHEN_BACK).then_some(due),
-                repeat: repeat.map(str::to_owned),
-                note: read(&file)?.unwrap_or_default(),
-                summary: match is_there(&summaries)? {
-                    true if stage => from_betas::staged_summary(&summaries.join(&key))?,
-                    true => text(&summaries.join(&key))?,
-                    false => None,
-                },
-                made: written(&file),
-                sending: text(&folder.join(".delivering").join(&name))?,
-                letters: key.clone(),
-                name,
-            });
-            known.insert(key);
+    let [wakes, watches, summaries] = ["wakes", "watches", "summaries"].map(|part| folder.join(part));
+    for name in names(&wakes)? {
+        let file = wakes.join(&name);
+        let key = parsed(&name).map_or("", |parsed| parsed.1);
+        if letters(key) && known.contains(key) {
+            continue;
         }
-        for key in if is_there(&watches)? { names(&watches)? } else { Vec::new() } {
-            if known.contains(&key) || letters(&key) && from_betas::cancelled(folder, &key)? {
-                continue;
-            }
-            let folder = watches.join(&key);
-            let found = match letters(&key) {
-                true if stage => from_betas::staged_watch(&folder, &key)?,
-                true if kind(&folder)?.is_some_and(|kind| kind.is_dir()) => watch(&folder, &key)?,
-                _ => None,
-            };
-            let Some(watch) = found else {
-                damaged.push(unclear("watch", &key));
-                continue;
-            };
-            all.watches.push(watch);
-            known.insert(key);
+        let whole = kind(&file)?.is_some_and(|kind| kind.is_file());
+        let Some((due, _, repeat)) = parsed(&name).filter(|_| whole) else {
+            damaged.push(unclear("wake-up", key));
+            continue;
+        };
+        // (One without letters of its own gets some. It keeps its name, by which it's delivered.)
+        let key = if letters(key) { key.to_owned() } else { format!("Old{}", known.len()) };
+        all.wakes.push(Wake {
+            due: (repeat != Some(BACK) || due != WHEN_BACK).then_some(due),
+            repeat: repeat.map(str::to_owned),
+            note: text(&file)?.unwrap_or_default(),
+            summary: text(&summaries.join(&key))?,
+            made: written(&file),
+            sending: None,
+            letters: key.clone(),
+            name: name.clone(),
+        });
+        known.insert(key);
+    }
+    for key in names(&watches)? {
+        if known.contains(&key) {
+            continue;
         }
+        let folder = watches.join(&key);
+        let found = match letters(&key) && kind(&folder)?.is_some_and(|kind| kind.is_dir()) {
+            true => watch(&folder, &key)?,
+            false => None,
+        };
+        let Some(watch) = found else {
+            damaged.push(unclear("watch", &key));
+            continue;
+        };
+        all.watches.push(watch);
+        known.insert(key);
     }
     all.wakes.sort_by(|a, b| (a.due.is_none(), a.due, &a.name).cmp(&(b.due.is_none(), b.due, &b.name)));
     // (A conversation that has none needs no word on being archived: its first one asks.)
     let held = all.place.hold.as_deref().is_some_and(|hold| bot || !["archived", ""].contains(&hold));
-    let empty = all.wakes.is_empty() && all.watches.is_empty() && all.sent.is_empty() && !held;
+    let empty = all.wakes.is_empty() && all.watches.is_empty() && !held;
     Ok(Found { all: (!empty).then_some(all), damaged })
 }
 
@@ -668,13 +650,9 @@ fn watch(folder: &Path, key: &str) -> io::Result<Option<Watch>> {
     let number = |name: &str| Ok::<_, io::Error>(field(name)?.and_then(|text| text.trim().parse::<i64>().ok()));
     let (Some(every), Some(check)) = (field("every")?, field("check")?) else { return Ok(None) };
     let (mut next, mut seen) = (number("next")?.unwrap_or_default(), number("seen")?);
-    let alert = match (from_betas::alert(folder)?, field("pending")?, field("message")?) {
-        (Some((alert, after)), ..) => {
-            next = after;
-            Some(alert)
-        }
-        (None, Some(sum), Some(message)) => Some(Alert { id: format!("legacy-{next}"), sum, message, observation: None, sending: None }),
-        (None, None, None) => None,
+    let alert = match (field("pending")?, field("message")?) {
+        (Some(sum), Some(message)) => Some(Alert { id: format!("legacy-{next}"), sum, message, observation: None, sending: None }),
+        (None, None) => None,
         // (Half written: its check runs again at once.)
         _ => {
             (next, seen) = (0, None);

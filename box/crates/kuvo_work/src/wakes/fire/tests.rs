@@ -380,7 +380,7 @@ async fn a_bots_own_are_taken_in_before_its_subagents() {
         home.chat("ses_child", &[wake(&format!("{}-Ab3", NOW + 900), "Later")]);
         let folder = home.bot("bot_ada", "ses_ada", &[]);
         home.places.database.write(|tables| tables.remove_place("bot_ada")).unwrap();
-        kept::Contents { wakes: vec![wake(&format!("{}-Own", NOW + 600), "Mine")], ..Default::default() }.save_as_files(&folder).unwrap();
+        kept::Contents { wakes: vec![wake(&format!("{}-Own", NOW + 600), "Mine")], ..Default::default() }.save(&folder).unwrap();
         home.round(&engine_with(&[("ses_child", json!({"id": "ses_child", "parentID": "ses_ada"}))]), NOW).wakes().await;
         assert_eq!(home.left("bot_ada"), [format!("{}-Own", NOW + 600), format!("{}-Ab3", NOW + 900)], "on trial: {trial}");
     }

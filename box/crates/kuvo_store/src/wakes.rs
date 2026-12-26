@@ -10,7 +10,6 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
-mod from_betas;
 pub mod from_files;
 
 pub const FILE: &str = "wakes/wakes.db";
@@ -212,12 +211,6 @@ impl Contents {
         let serde_json::Value::Object(fields) = serde_json::to_value(self)? else { unreachable!("a struct") };
         files::create_private_dirs(folder)?;
         files::write_atomic_through(&folder.join(CARRIED), &serde_json::to_vec(&CARRIED_FORMAT.encode(fields))?, folder)
-    }
-
-    /// As `save`, but as the older files: for a move, or a bot just made. A beta changes only those,
-    /// so there's no other copy beside them that it would leave as it was.
-    pub fn save_as_files(&self, folder: &Path) -> io::Result<()> {
-        from_betas::write(folder, self)
     }
 
     /// What `folder` brings for `id`; none where it brings none.
