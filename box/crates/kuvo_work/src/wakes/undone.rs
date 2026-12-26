@@ -168,7 +168,7 @@ mod tests {
         let bot = home.path().join("bots/bot_a");
         std::fs::create_dir_all(&bot).unwrap();
         std::fs::write(bot.join("session"), "ses_a").unwrap();
-        let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let (engine, _) = crate::wakes::stand_in::engine(home.path());
         let wakes = Wakes::new(home.path(), engine, Taken::No.go_on(home.path()).unwrap());
         (home, wakes)
     }
