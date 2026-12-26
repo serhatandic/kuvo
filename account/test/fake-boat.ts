@@ -54,12 +54,7 @@ export class FakeBoat {
   finishResumes() { for (const machine of this.machines.values()) if (machine.state === "resuming") machine.state = "ready"; }
   /** How a template build's setup script ends. */
   setupResult: "done" | "failed" = "done";
-  /** A template build's setup script that waits for a file written through the API runs until it's there. */
-  setupWaitsFor: string | null = null;
   private made = 0;
-  private files = new Map<string, Map<string, Buffer>>();
-  /** What was written into a sandbox through the file API, by path. */
-  written(id: string) { if (!this.files.has(id)) this.files.set(id, new Map()); return this.files.get(id)!; }
   private createGate: { arrived: () => void; release: Promise<void> } | null = null;
   pauseNextCreate() {
     let arrived!: () => void, release!: () => void;
@@ -139,8 +134,7 @@ export class FakeBoat {
       const id = `bx_${++this.made}`;
       if (body.labels?.["kuvo-template-build"] !== undefined) {
         // A template build: an ordinary sandbox whose setup script runs once after it's ready.
-        const waits = this.setupWaitsFor !== null;
-        const machine = { id, state: "ready", ...body, setupStatus: waits ? "running" : this.setupResult, ...(this.setupResult === "failed" && !waits ? { setupError: "exit 1" } : {}) };
+        const machine = { id, state: "ready", ...body, setupStatus: this.setupResult, ...(this.setupResult === "failed" ? { setupError: "exit 1" } : {}) };
         this.machines.set(id, machine);
         return reply(202, { ...sample("create-sandbox.202"), ttlSeconds: body.ttlSeconds, sandbox: shown(machine) });
       }
@@ -151,9 +145,8 @@ export class FakeBoat {
       assert.equal(body.visibility, undefined, "visibility is for organization sandboxes only");
       assert.deepEqual(body.network, this.expectNetwork);
       assert.deepEqual(body.files.map((f: any) => f.path), ["/tmp/kuvo-rental.env"]);
-      // From the template, or (INTERIM, BOAT_SETUP_*) from boat's default image with the setup script: never both.
-      assert.equal((body.from === undefined) !== (body.setupScript === undefined), true, "a template or a setup script");
-      if (body.setupScript !== undefined) assert.ok(Buffer.byteLength(body.setupScript) <= 64 * 1024, "boat's setup script limit");
+      assert.equal(typeof body.from, "string", "a rental starts from the saved image");
+      assert.equal(body.setupScript, undefined, "and runs no setup of its own");
       assert.ok(body.files.reduce((n: number, f: any) => n + Buffer.byteLength(f.content), 0) <= 256 * 1024, "boat's limit on files at create");
       if (this.createGate) {
         const gate = this.createGate;
@@ -165,8 +158,7 @@ export class FakeBoat {
       if (this.refuseCreates) { const { status, code, retryAfter, message, details } = this.refuseCreates; return fail(status, code, retryAfter, message, details); }
       // What the guest reads from its file, kept as `env` for the scenarios.
       const env = Object.fromEntries(body.files[0].content.trim().split("\n").map((line: string) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]));
-      // A setup script (INTERIM, BOAT_SETUP_*) runs in the background once the machine is up; a scenario sets how it ends.
-      const machine = { id, state: "provisioning", ...body, env, setupStatus: body.setupScript === undefined ? null : "running" };
+      const machine = { id, state: "provisioning", ...body, env, setupStatus: null };
       this.machines.set(id, machine);
       if (this.refuseAfterCreate) { this.refuseAfterCreate = false; return fail(402, "billing_required"); }
       if (this.loseCreate) { this.loseCreate = false; return req.socket.destroy(); }
@@ -219,19 +211,6 @@ export class FakeBoat {
       this.machines.delete(id!);
       const operation = sample("delete-sandbox.202");
       return reply(202, { ...operation, operation: { ...operation.operation, targetId: id } });
-    }
-    if (method === "PUT" && action === "files") {
-      // boat's file write: JSON, utf8 or base64, at most 5 MiB after decoding, under /home/user or /tmp.
-      if (typeof body?.path !== "string" || !/^\/(tmp|home\/user)\/[^\0]+$/.test(body.path) || body.path.includes("/../")) return fail(400, "invalid_path");
-      if (!["utf8", "base64", undefined].includes(body.encoding)) return fail(400, "invalid_request");
-      const bytes = Buffer.from(String(body.content ?? ""), body.encoding === "base64" ? "base64" : "utf8");
-      if (bytes.length > 5 * 1024 * 1024) return fail(413, "file_too_large");
-      this.written(id!).set(body.path, bytes);
-      if (body.path === this.setupWaitsFor && machine.setupStatus === "running") {
-        machine.setupStatus = this.setupResult;
-        if (this.setupResult === "failed") machine.setupError = "exit 1";
-      }
-      return reply(200, { ok: true, type: "file.written", success: true, path: body.path, encoding: body.encoding ?? "utf8", size: bytes.length });
     }
     if (method === "PATCH" && action === undefined) { machine.ttlSeconds = body.ttlSeconds; return reply(200, { ...sample("update-sandbox.200"), sandbox: shown(machine) }); }
     if (method === "POST" && action === "stop") {

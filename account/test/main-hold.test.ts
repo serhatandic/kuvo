@@ -286,7 +286,7 @@ it("ended while main: started only to hand main over, one start at a time and at
   assert.equal(handover(), asked + HANDOVER_WAKE, "one start at a time");
   await minuteJob();
   assert.equal(machine().state, "ready");
-  assert.notEqual((await call("GET", `/v1/rentals/${r.sandboxId}/export`, { token: r.token })).status, 200);
+  assert.notEqual((await call("GET", `/v1/rentals/${r.sandboxId}/export?format=chunks-v1`, { token: r.token })).status, 200);
   assert.equal(r.state().phase, "export");
 
   // Its time is up without handing main over: stopped, still main and kept.
