@@ -136,7 +136,11 @@ the server only holds signed files ([publishing](../../account/README.md#marketp
 
 - Until the owner makes it, a test key without a private half is pinned, and no release can be made:
   `scripts/release.sh` and `scripts/rust-release.sh` stop, the box doesn't compile with a version,
-  and a built program that holds the test key isn't packaged.
+  and a built program that holds the test key isn't packaged. Nor is there one until the pinned key
+  has signed a list (`scripts/marketplace-pin.sh`), so a key nobody has is never released.
+- **What's signed** is what's committed, as its sources make it, with a revision above the published
+  one, and the day it was signed. Whoever controls the address can still hold a list back; the day
+  is there for a later version to say so.
 - **Without a digest** an add is still taken from an app or computer from before digests, as this
   computer's list has the entry (`as_shown`, COMPAT). The list it comes from is signed either way.
 

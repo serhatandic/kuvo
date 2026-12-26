@@ -4,13 +4,14 @@ import http.server
 import json
 import os
 import platform
-import re
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import threading
 import unittest
+
+import marketplace_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.8.0-beta.101"
@@ -37,9 +38,7 @@ class Ship(unittest.TestCase):
         (repo/"box").mkdir()
         shutil.copy(ROOT/"box/rust-toolchain.toml", repo/"box")
         # A made-up Marketplace key: the real one's pinned only once its owner has made it.
-        self.key = Path("box/crates/kuvo_keeper/src/marketplace_key.rs")
-        (repo/self.key).parent.mkdir(parents=True)
-        self.pin("A" * 43 + "=")
+        marketplace_fixture.pin_marketplace_key(repo, home)
         executable(repo/"scripts/sparkle.sh", 'echo "$HOME"')
         (home/"bin").mkdir()
         executable(home/"bin/sign_update", 'echo sensitive-output; exit 4')
@@ -48,20 +47,21 @@ class Ship(unittest.TestCase):
         return subprocess.run(args, cwd=self.repo, env={**self.env, **env}, input=stdin, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
-    def pin(self, key):
-        text = (ROOT/self.key).read_text()
-        key = key or re.search(r'TEST_MARKETPLACE_KEY: &str = "(.*)"', text)[1]
-        (self.repo/self.key).write_text(re.sub(r'(?m)^(pub const MARKETPLACE_KEY: &str = )".*"', rf'\1"{key}"', text))
-
-    def test_the_marketplace_test_key_stops_every_step_of_a_release(self):
-        self.pin(None)
-        for step in ("build", "sign", "publish", "ship"):
-            result = self.call("scripts/release.sh", step, VERSION)
-            self.assertNotEqual(result.returncode, 0, step)
-            self.assertIn("still the test key", result.stdout, step)
-        self.assertFalse((self.home/".kuvo-code-build/releases").exists(), "nothing was begun")
-        self.pin("A" * 43 + "=")
-        self.assertNotIn("test key", self.call("scripts/release.sh", "publish", VERSION).stdout)
+    def test_a_marketplace_key_nobody_is_known_to_have_stops_every_step_of_a_release(self):
+        def stops(why):
+            for step in ("build", "sign", "publish", "ship"):
+                result = self.call("scripts/release.sh", step, VERSION)
+                self.assertNotEqual(result.returncode, 0, step)
+                self.assertIn(why, result.stdout, step)
+            self.assertFalse((self.home/"releases").exists(), "nothing was begun")
+        marketplace_fixture.sign(self.home)
+        stops("isn't signed with the Marketplace key")
+        marketplace_fixture.signed_list(self.home).unlink()
+        stops("no list signed with the pinned key")
+        marketplace_fixture.pin(self.repo, marketplace_fixture.PLACEHOLDER)
+        stops("still the test key")
+        marketplace_fixture.pin_marketplace_key(self.repo, self.home)
+        self.assertNotIn("Marketplace", self.call("scripts/release.sh", "publish", VERSION).stdout)
 
     def test_appcast_failure(self):
         for key in ["", "bad"]:

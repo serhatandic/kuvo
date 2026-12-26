@@ -12,6 +12,8 @@ import subprocess
 import tempfile
 import unittest
 
+import marketplace_fixture
+
 ROOT = Path(__file__).resolve().parent.parent
 RELEASE = ROOT / "scripts/rust-release.sh"
 FEED = ROOT / "scripts/private-feed.sh"
@@ -88,18 +90,14 @@ class Stamp(unittest.TestCase):
                     name = program + (".exe" if "windows" in target else "")
                     (path / name).write_text(commit[:12] + PIN)
             # (Checked in a copy with a made-up Marketplace key pinned: the real one's its owner's to make.)
-            key = Path("box/crates/kuvo_keeper/src/marketplace_key.rs")
             (home / "copy/scripts").mkdir(parents=True)
-            (home / "copy" / key).parent.mkdir(parents=True)
-            text = (RELEASE.parents[1] / key).read_text()
-            (home / "copy" / key).write_text(re.sub(r'(?m)^(pub const MARKETPLACE_KEY: &str = )".*"', rf'\1"{PIN}"', text))
+            marketplace_fixture.pin(home / "copy", PIN)
             for script in ["rust-release.sh", "marketplace-pin.sh"]:
                 shutil.copy2(RELEASE.with_name(script), home / "copy/scripts" / script)
             check = [str(home / "copy/scripts/rust-release.sh"), "check-stamp", str(programs), commit]
             subprocess.run(check, env=env, check=True)
-            placeholder = re.search(r'TEST_MARKETPLACE_KEY: &str = "(.*)"', text)[1]
             linux = programs / "rust-program-x86_64-unknown-linux-musl/kuvo-box"
-            for held, why in [(PIN + placeholder, "signed with the test key"), ("", "with the pinned key")]:
+            for held, why in [(PIN + marketplace_fixture.PLACEHOLDER, "signed with the test key"), ("", "with the pinned key")]:
                 linux.write_text(commit[:12] + held)
                 refused = subprocess.run(check, env=env, capture_output=True, text=True)
                 self.assertNotEqual(refused.returncode, 0)

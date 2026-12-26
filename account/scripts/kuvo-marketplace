@@ -48,6 +48,8 @@ if type(fmt) is not int or fmt != 1: sys.exit('"format" must be 1')
 revision = data.get("revision")
 if type(revision) is not int or not 0 < revision < 2**64:
     sys.exit('"revision" must be a positive 64-bit unsigned integer')
+if not isinstance(data.get("signed"), str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", data["signed"]):
+    sys.exit('"signed" must say when it was signed: sign it with scripts/marketplace-list.mjs')
 counts = []
 for key in ("apps", "agents", "skills"):
     items = data.get(key)

@@ -47,7 +47,13 @@ class MakeKey(unittest.TestCase):
             os.execve("/bin/bash", ["/bin/bash", str(self.script)],
                       {"HOME": str(self.home), "TMPDIR": str(self.home / "tmp"), "PATH": os.environ["PATH"], "TERM": "dumb"})
         self.addCleanup(os.close, terminal)
-        return pid, terminal, self.until(terminal, "press Return here")
+        said = self.until(terminal, "goes on the clipboard")
+        self.assertIn("KUVO_MARKETPLACE_KEY", said, "the item's name is there to copy")
+        self.assertEqual(self.held(), "", "and copying it takes no key's place")
+        os.write(terminal, b"\n")
+        after = self.until(terminal, "Then press Return here")
+        self.assertNotIn("KUVO_MARKETPLACE_KEY", after)
+        return pid, terminal, said + after
 
     def until(self, terminal, words=None):
         said, end = "", time.monotonic() + 30
@@ -81,8 +87,8 @@ class MakeKey(unittest.TestCase):
         said += self.until(terminal)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0, said)
         self.left_nothing(private, said)
-        public = said.strip().splitlines()[-1].strip()
-        self.assertRegex(public, r"^[A-Za-z0-9+/]{43}=$")
+        public = re.search(r"(?m)^([A-Za-z0-9+/]{43}=)\r?$", said)[1]
+        self.assertTrue(said.strip().endswith("node scripts/marketplace-list.mjs check-key"), "it isn't pinned for good before that passed")
         derived = subprocess.run(["node", "-e", """
 const key = require("crypto").createPrivateKey({ key: Buffer.from(process.env.KEY, "base64"), format: "der", type: "pkcs8" });
 process.stdout.write(Buffer.from(require("crypto").createPublicKey(key).export({ format: "jwk" }).x, "base64url").toString("base64"));"""],
@@ -97,6 +103,18 @@ process.stdout.write(Buffer.from(require("crypto").createPublicKey(key).export({
         said += self.until(terminal)
         self.assertNotEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
         self.left_nothing(private, said)
+        self.assertIsNone(re.search(r"[A-Za-z0-9+/]{43}=", said))
+
+    def test_anything_copied_after_the_key_ends_it_without_a_public_half(self):
+        pid, terminal, said = self.begin()
+        private = self.held()
+        self.ask("board.clearContents; board.setStringForType('KUVO_MARKETPLACE_KEY', $.NSPasteboardTypeString); ''")
+        os.write(terminal, b"\n")
+        said += self.until(terminal)
+        self.assertNotEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), 0)
+        self.assertIn("Something else was copied", said)
+        self.assertEqual(self.held(), "KUVO_MARKETPLACE_KEY", "what the person copied stays theirs")
+        self.assertNotIn(private, said)
         self.assertIsNone(re.search(r"[A-Za-z0-9+/]{43}=", said))
 
 

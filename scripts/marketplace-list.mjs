@@ -4,11 +4,17 @@
 //                                                     (~/.kuvo-code-build/marketplace/signed.json)
 //   node scripts/marketplace-list.mjs check-key       says whether the key is the pinned one
 //   node scripts/marketplace-list.mjs verify <file>   a signed list, as a Kuvo built from here takes it
+//   node scripts/marketplace-list.mjs release [file]  the same for a release: signed with the pinned
+//                                                     Marketplace key itself, so someone has it
+//
+// It signs only what's committed, as catalog/build.ts makes it, with each ID once and a revision above
+// the published one. The day it's signed goes in the list (`signed`): no Kuvo judges it yet.
 //
 // The key comes in KUVO_MARKETPLACE_KEY alone (its private half as scripts/make-marketplace-key.sh
 // makes it, or PEM), or in the file KUVO_MARKETPLACE_KEY_FILE names. It's never printed or written.
 // Only a key this checkout pins can sign: the Marketplace's own, or the offline update key.
 // Publishing the file: account/README.md, "Marketplace list".
+import { spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -17,18 +23,22 @@ import path from "node:path";
 const root = path.resolve(import.meta.dirname, "..");
 const DOMAIN = Buffer.from("kuvo-marketplace v1\n");
 const LARGEST = 2 * 1024 * 1024;
+const PUBLISHED = "https://api.kuvo.run/v1/marketplace/signed";
+const SIGNED = path.join(os.homedir(), ".kuvo-code-build/marketplace/signed.json");
 
 function die(words) {
   console.error(`marketplace-list: ${words}`);
   process.exit(1);
 }
 
+const constant = (file, name) => fs.readFileSync(path.join(root, "box/crates/kuvo_keeper/src", file), "utf8")
+  .match(new RegExp(`^pub const ${name}: &str = "([A-Za-z0-9+/]{43}=)";$`, "m"))?.[1] ?? die(`${name} couldn't be read from ${file}.`);
+const ownKey = () => constant("marketplace_key.rs", "MARKETPLACE_KEY");
+
 /** The keys a Kuvo built from here takes lists with, by what they are. */
 function pinned() {
-  const read = (file, name) => fs.readFileSync(path.join(root, "box/crates/kuvo_keeper/src", file), "utf8")
-    .match(new RegExp(`^pub const ${name}: &str = "([A-Za-z0-9+/]{43}=)";$`, "m"))?.[1] ?? die(`${name} couldn't be read from ${file}.`);
-  const own = read("marketplace_key.rs", "MARKETPLACE_KEY");
-  return { keys: [own, read("manifest.rs", "OFFLINE_UPDATE_KEY")], test: own === read("marketplace_key.rs", "TEST_MARKETPLACE_KEY") };
+  const own = ownKey();
+  return { keys: [own, constant("manifest.rs", "OFFLINE_UPDATE_KEY")], test: own === constant("marketplace_key.rs", "TEST_MARKETPLACE_KEY") };
 }
 
 const half = key => Buffer.from(key.export({ format: "jwk" }).x, "base64url").toString("base64");
@@ -57,17 +67,45 @@ function described(bytes) {
   if (bytes.length > LARGEST) die(`the list is ${bytes.length} bytes, over ${LARGEST}.`);
   const list = JSON.parse(bytes);
   if (list.format !== 1 || !Number.isSafeInteger(list.revision) || list.revision < 1) die("the list needs format 1 and a revision.");
-  const counts = ["apps", "agents", "skills"].map(kind => `${list[kind]?.length ?? die(`the list has no ${kind}.`)} ${kind}`);
-  return `revision ${list.revision}, ${counts.join(", ")}, SHA-256 ${crypto.createHash("sha256").update(bytes).digest("hex")}`;
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(list.signed) || Number.isNaN(Date.parse(list.signed))) die("the list doesn't say when it was signed.");
+  const counts = ["apps", "agents", "skills"].map(kind => {
+    if (!Array.isArray(list[kind])) die(`the list has no ${kind}.`);
+    const ids = list[kind].map(entry => entry?.id), twice = ids.find((id, at) => ids.indexOf(id) !== at);
+    if (twice !== undefined) die(`${kind} has "${twice}" twice.`);
+    return `${ids.length} ${kind}`;
+  });
+  return `revision ${list.revision}, signed ${list.signed}, ${counts.join(", ")}, SHA-256 ${crypto.createHash("sha256").update(bytes).digest("hex")}`;
 }
 
-function verified(file) {
+function verified(file, keys = pinned().keys) {
   const signed = JSON.parse(fs.readFileSync(file, "utf8"));
   const raw = Buffer.from(signed.key ?? "", "base64url"), bytes = Buffer.from(signed.list ?? "", "base64");
-  if (!pinned().keys.includes(raw.toString("base64"))) die(`${file} isn't signed with a key this checkout pins.`);
+  if (!keys.includes(raw.toString("base64"))) die(`${file} isn't signed with ${keys.length === 1 ? "the Marketplace key" : "a key"} this checkout pins.`);
   const key = crypto.createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: raw.toString("base64url") }, format: "jwk" });
   if (!crypto.verify(null, Buffer.concat([DOMAIN, bytes]), key, Buffer.from(signed.signature ?? "", "base64"))) die(`${file}'s signature doesn't match.`);
   return described(bytes);
+}
+
+/** The list to sign: what's committed here, as its sources make it, and newer than the published one. */
+async function toSign() {
+  const git = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" });
+  if (git.status !== 0) die("this isn't a checkout, so what's signed can't be told.");
+  if (git.stdout) die(`commit what changed here first:\n${git.stdout.trimEnd()}`);
+  const list = JSON.parse(fs.readFileSync(path.join(root, "catalog/index.json"), "utf8"));
+  list.signed = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+  const bytes = Buffer.from(JSON.stringify(list, null, 2) + "\n");
+  described(bytes);
+  const built = spawnSync(process.execPath, ["--experimental-strip-types", path.join(root, "catalog/build.ts"), "--check"], { encoding: "utf8" });
+  if (built.status !== 0) die("catalog/index.json isn't what catalog/build.ts makes of its sources: build it again.");
+  // (Only a floor, so who signed it doesn't matter. Nothing is published before the first one.)
+  let published;
+  try {
+    const answer = await fetch(PUBLISHED, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15_000) });
+    published = answer.status === 404 ? 0 : answer.ok ? JSON.parse(Buffer.from((await answer.json()).list, "base64")).revision : undefined;
+  } catch {}
+  if (!Number.isSafeInteger(published)) die(`the published list couldn't be read from ${PUBLISHED}, so nothing says this one is newer.`);
+  if (list.revision <= published) die(`revision ${published} is published: raise ${list.revision} in catalog/build.ts above it.`);
+  return bytes;
 }
 
 const [command, file, ...more] = process.argv.slice(2);
@@ -75,10 +113,9 @@ if (more.length) die("too many arguments.");
 switch (command) {
   case "sign": {
     const { key, name } = signingKey();
-    const bytes = fs.readFileSync(path.join(root, "catalog/index.json"));
-    described(bytes);
-    const out = path.resolve(file ?? path.join(os.homedir(), ".kuvo-code-build/marketplace/signed.json"));
+    const out = path.resolve(file ?? SIGNED);
     if (!path.relative(root, out).startsWith("..") && !path.isAbsolute(path.relative(root, out))) die("write the signed list outside the repository.");
+    const bytes = await toSign();
     const signature = crypto.sign(null, Buffer.concat([DOMAIN, bytes]), key);
     fs.mkdirSync(path.dirname(out), { recursive: true });
     fs.writeFileSync(`${out}.new`, JSON.stringify({
@@ -96,6 +133,12 @@ switch (command) {
     if (!file) die("give the signed list.");
     console.log(verified(file));
     break;
+  case "release": {
+    const at = path.resolve(file ?? SIGNED);
+    if (!fs.existsSync(at)) die(`there's no list signed with the pinned key at ${at}. Sign it (account/README.md), or put the published one there: ${PUBLISHED}`);
+    console.log(verified(at, [ownKey()]));
+    break;
+  }
   default:
-    die("sign [file], check-key, or verify <file>.");
+    die("sign [file], check-key, verify <file>, or release [file].");
 }

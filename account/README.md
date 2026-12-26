@@ -346,8 +346,10 @@ needs no reload or account service rebuild.
 **The key.** Its owner makes it once, in Terminal on a Mac: `scripts/make-marketplace-key.sh`. The
 private half goes from the clipboard into the owner's Vault, as the API key `KUVO_MARKETPLACE_KEY`;
 the command prints the public half, which is pinned as `MARKETPLACE_KEY` in
-`box/crates/kuvo_keeper/src/marketplace_key.rs`. Until then a test key is pinned there, and no
-release can be built, signed or published.
+`box/crates/kuvo_keeper/src/marketplace_key.rs`. The pin counts only once
+`node scripts/marketplace-list.mjs check-key` passed through `vault_run`: that shows the Vault holds
+the other half. While a test key is pinned, or the pinned key hasn't signed the list in
+`~/.kuvo-code-build/marketplace/signed.json`, no release can be built, signed or published.
 
 **Signing.** On a computer that has the Vault item, from a checkout with the list to publish, run
 through Kuvo's `vault_run` with `variables: { KUVO_MARKETPLACE_KEY: "KUVO_MARKETPLACE_KEY" }`:
@@ -356,7 +358,11 @@ through Kuvo's `vault_run` with `variables: { KUVO_MARKETPLACE_KEY: "KUVO_MARKET
 node scripts/marketplace-list.mjs sign   # catalog/index.json, into ~/.kuvo-code-build/marketplace/signed.json
 ```
 
-It refuses a key that isn't pinned. The key is never on the VPS: copy `signed.json` there.
+It refuses a key that isn't pinned, changes that aren't committed, a snapshot `catalog/build.ts`
+wouldn't make, an ID listed twice, and a revision that isn't above the published one. It adds the day
+it was signed to the list (`signed`): no Kuvo judges it yet, but one can later. The key is never on
+the VPS: copy `signed.json` there. On another computer that makes a release, put the published file
+in that same place.
 
 **Publishing.** From the repository checkout on the VPS, install the publish command, then:
 

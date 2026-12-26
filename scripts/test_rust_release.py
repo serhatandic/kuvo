@@ -4,12 +4,13 @@ The real archives are checked separately by fetch-tools in an empty BUILD_HOME."
 import json
 import os
 import platform
-import re
 import select
 import shutil
 import subprocess
 import tempfile
 import unittest
+
+import marketplace_fixture
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -41,18 +42,6 @@ TOOL_ENV_KEYS = [
     "CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER",
     "MACOSX_DEPLOYMENT_TARGET",
 ]
-
-
-# A made-up Marketplace key: the real one's pinned only once its owner has made it.
-PIN = "A" * 43 + "="
-
-
-def pin_marketplace_key(repo: Path) -> None:
-    """The box's source for the key, in a copied tree, with a real-looking one pinned."""
-    source = Path("box/crates/kuvo_keeper/src/marketplace_key.rs")
-    text = re.sub(r'(?m)^(pub const MARKETPLACE_KEY: &str = )".*";$', rf'\1"{PIN}";', (ROOT / source).read_text())
-    (repo / source).parent.mkdir(parents=True, exist_ok=True)
-    (repo / source).write_text(text)
 
 
 def write_executable(path: Path, body: str) -> None:
@@ -138,8 +127,8 @@ class ReleaseBuild(unittest.TestCase):
         self.repo = self.scratch / "repo"
         (self.repo / "scripts").mkdir(parents=True)
         (self.repo / "box").mkdir(parents=True)
-        pin_marketplace_key(self.repo)
-        for name in ("rust-release.sh", "marketplace-pin.sh", "cargo-box.sh", "cargo-worktree.sh", "sccache-server.sh", "heavy.sh", "release-version.mjs"):
+        self.marketplace_key = marketplace_fixture.pin_marketplace_key(self.repo, self.home)
+        for name in ("rust-release.sh", "marketplace-pin.sh", "marketplace-list.mjs", "cargo-box.sh", "cargo-worktree.sh", "sccache-server.sh", "heavy.sh", "release-version.mjs"):
             shutil.copy2(ROOT / "scripts" / name, self.repo / "scripts" / name)
         git_env = {
             "HOME": str(self.home),
@@ -274,7 +263,7 @@ if sleep_for > 0:
 if os.environ.get("TEST_CARGO_FAIL") == "1":
     sys.exit(1)
 
-commit12 = os.environ["GITHUB_SHA"][:12] + " {PIN}"
+commit12 = os.environ["GITHUB_SHA"][:12] + " {self.marketplace_key}"
 targets = []
 i = 0
 while i < len(args):
@@ -336,18 +325,21 @@ PY
             env=env,
         )
 
-    def test_the_marketplace_test_key_stops_a_release_before_anything_is_built(self):
-        source = Path("box/crates/kuvo_keeper/src/marketplace_key.rs")
-        shutil.copy2(ROOT / source, self.repo / source)
-        text = (self.repo / source).read_text()
-        placeholder = re.search(r'TEST_MARKETPLACE_KEY: &str = "(.*)"', text)[1]
-        text = re.sub(r'(?m)^(pub const MARKETPLACE_KEY: &str = )".*"', rf'\1"{placeholder}"', text)
-        (self.repo / source).write_text(text)
+    def test_a_release_stops_before_anything_is_built_unless_the_pinned_key_signed_a_list(self):
         log = self.scratch / "cargo.json"
-        refused = self.run_release("0.9.0-beta.1", log)
-        self.assertNotEqual(refused.returncode, 0)
-        self.assertIn("still the test key", refused.stderr)
-        self.assertFalse(log.exists() or self.out.exists())
+
+        def refused(why):
+            run = self.run_release("0.9.0-beta.1", log)
+            self.assertNotEqual(run.returncode, 0)
+            self.assertIn(why, run.stderr)
+            self.assertFalse(log.exists() or self.out.exists())
+
+        marketplace_fixture.sign(self.home)
+        refused("isn't signed with the Marketplace key")
+        marketplace_fixture.signed_list(self.home).unlink()
+        refused("no list signed with the pinned key")
+        marketplace_fixture.pin(self.repo, marketplace_fixture.PLACEHOLDER)
+        refused("still the test key")
 
     def test_waiting_session_runs_between_release_pairs_even_for_a_priority_release(self):
         order = self.scratch / "order"

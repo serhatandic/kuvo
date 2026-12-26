@@ -44,7 +44,8 @@ with noindex, no request logging and no account.
 
 Once publication is approved, sign the list where the key is, with
 `node scripts/marketplace-list.mjs sign` ([how](../account/README.md#marketplace-list)),
-and copy the `signed.json` it writes to the VPS. There, with the maintenance
+and copy the `signed.json` it writes to the VPS. It signs only what is committed, built as
+above and above the published revision. There, with the maintenance
 command installed, `kuvo-marketplace check signed.json` checks the file size, JSON
 structure, format and IDs without publishing. It does not check revision order.
 
