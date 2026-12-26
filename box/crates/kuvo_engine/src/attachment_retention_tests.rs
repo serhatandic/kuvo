@@ -81,8 +81,30 @@ impl Here {
     }
 }
 
-#[tokio::test]
-async fn a_deletion_reads_only_what_changed_and_a_file_another_conversation_names_stays_until_it_doesnt() {
+// The revision and writer lock protect one resident. Parallel tests in the same
+// process would make even an idle home look busy enough to abandon a sweep.
+macro_rules! resident_test {
+    ($name:ident, $body:block) => {
+        #[tokio::test]
+        async fn $name() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let test = format!("{module}::{}", stringify!($name));
+            if std::env::var("KUVO_TEST_SWEEP").as_deref() == Ok(test.as_str()) {
+                $body
+            } else {
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &test, "--nocapture"])
+                    .env("KUVO_TEST_SWEEP", &test)
+                    .output().unwrap();
+                let log = String::from_utf8_lossy(&child.stdout);
+                assert!(child.status.success() && log.contains("1 passed"),
+                    "{test}: {log}\n{}", String::from_utf8_lossy(&child.stderr));
+            }
+        }
+    };
+}
+
+resident_test!(a_deletion_reads_only_what_changed_and_a_file_another_conversation_names_stays_until_it_doesnt, {
     let here = Here::new();
     let (shared, orphan) = (here.files("ses_shared"), here.files("ses_orphan"));
     here.files("ses_b");
@@ -105,10 +127,9 @@ async fn a_deletion_reads_only_what_changed_and_a_file_another_conversation_name
     engine.reconcile_attachments().await.unwrap();
     assert_eq!(here.conversations.read(), ["ses_a", "ses_d"]);
     assert!(!shared.exists());
-}
+});
 
-#[tokio::test]
-async fn nothing_goes_while_a_conversation_cant_be_read_and_a_restart_goes_on_from_there() {
+resident_test!(nothing_goes_while_a_conversation_cant_be_read_and_a_restart_goes_on_from_there, {
     let here = Here::new();
     let (shared, orphan) = (here.files("ses_shared"), here.files("ses_orphan"));
     here.conversations.set("ses_c", Some("1"), None);
@@ -120,10 +141,9 @@ async fn nothing_goes_while_a_conversation_cant_be_read_and_a_restart_goes_on_fr
     here.engine().reconcile_attachments().await.unwrap();
     assert_eq!(here.conversations.read(), ["ses_c", "ses_d"]);
     assert!(orphan.exists() && shared.exists());
-}
+});
 
-#[tokio::test]
-async fn a_file_a_group_chat_names_stays() {
+resident_test!(a_file_a_group_chat_names_stays, {
     let here = Here::new();
     let (posted, orphan) = (here.files("ses_posted"), here.files("ses_orphan"));
     let group = here.home.path().join("groups/grp_x");
@@ -131,10 +151,9 @@ async fn a_file_a_group_chat_names_stays() {
     std::fs::write(group.join("messages.json"), json!([{ "text": format!("Look at {}", posted.display()) }]).to_string()).unwrap();
     here.engine().reconcile_attachments().await.unwrap();
     assert!(posted.exists() && !orphan.exists());
-}
+});
 
-#[tokio::test]
-async fn a_file_a_message_that_waits_has_stays_until_the_message_left() {
+resident_test!(a_file_a_message_that_waits_has_stays_until_the_message_left, {
     use kuvo_store::messages::{Messages, done, line::{self, Message, Of, State}};
     let here = Here::new();
     let [kept, waiting, sending, orphan] = ["ses_kept", "ses_waiting", "ses_sending", "ses_orphan"].map(|id| here.files(id));
@@ -157,10 +176,9 @@ async fn a_file_a_message_that_waits_has_stays_until_the_message_left() {
     }).await.unwrap();
     here.engine().reconcile_attachments().await.unwrap();
     assert_eq!([&kept, &waiting, &sending].map(|file| file.exists()), [false; 3]);
-}
+});
 
-#[tokio::test]
-async fn a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does() {
+resident_test!(a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does, {
     use kuvo_store::{files, sqlite, wakes::{Database, Done, Reading, Undo, Wake, Watch}};
     let here = Here::new();
     let home = here.home.path();
@@ -205,10 +223,9 @@ async fn a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does
     for (record, _) in records { std::fs::remove_file(home.join(record)).unwrap(); }
     here.engine().reconcile_attachments().await.unwrap();
     assert_eq!(is_there(), [false; 7]);
-}
+});
 
-#[tokio::test]
-async fn whats_kept_of_the_conversations_is_made_again_when_its_damaged() {
+resident_test!(whats_kept_of_the_conversations_is_made_again_when_its_damaged, {
     let here = Here::new();
     let shared = here.files("ses_shared");
     here.engine().reconcile_attachments().await.unwrap();
@@ -219,7 +236,7 @@ async fn whats_kept_of_the_conversations_is_made_again_when_its_damaged() {
     here.engine().reconcile_attachments().await.unwrap();
     assert_eq!(here.conversations.read().len(), 4);
     assert!(!orphan.exists() && shared.exists());
-}
+});
 
 #[test]
 fn a_file_is_found_however_its_path_is_written() {
