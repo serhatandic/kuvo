@@ -105,15 +105,6 @@ describe("release lists", () => {
     assert.ok(Number(limited.headers.get("retry-after")) > 0);
   });
 
-  it("a confirmation link mailed before single opt-in opens a page saying the person is on the list", async () => {
-    const page = await call("GET", "/v1/waitlist/confirm?token=rlc_x");
-    assert.equal(page.status, 200);
-    assert.match(page.text, /You're on the list\. There's nothing more to confirm\./);
-    assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'/);
-    // Its old button posted here: nothing to do any more.
-    assert.equal((await call("POST", "/v1/waitlist/confirm", { body: { token: "rlc_x" } })).status, 405);
-  });
-
   it("CORS: kuvo.run's pages may post a join, other sites' pages may not, and no other route answers them", async () => {
     const preflight = (origin: string, path = "/v1/waitlist") =>
       call("OPTIONS", path, { headers: { origin, "access-control-request-method": "POST", "access-control-request-headers": "content-type" } });
@@ -166,7 +157,7 @@ describe("release lists", () => {
 });
 
 describe("the mail when a release is out, and unsubscribing", () => {
-  it("one mail per list: what's out, where to get it, and an unsubscribe link and headers", () => {
+  it("each list's mail: what's out, where to get it, and an unsubscribe link and headers", () => {
     const subjects: Record<ReleaseList, [string, string]> = {
       launch: ["Kuvo is out", "https://www.kuvo.run/download/"],
       windows: ["Kuvo for Windows is out", "https://www.kuvo.run/download/windows/"],
@@ -188,7 +179,7 @@ describe("the mail when a release is out, and unsubscribing", () => {
     }
   });
 
-  it("opening the link takes the address off that list only, and lands on the website's page", async () => {
+  it("opening the link takes the address off every release list, as they share one mail, and lands on the website's page", async () => {
     await fromWebsite({ email: "una@example.com", list: "launch" });
     await fromWebsite({ email: "una@example.com", list: "windows" });
     await fromWebsite({ email: "other@example.com", list: "launch" });
@@ -198,11 +189,11 @@ describe("the mail when a release is out, and unsubscribing", () => {
     assert.equal(opened.status, 303);
     assert.equal(opened.headers.get("location"), "https://www.kuvo.run/unsubscribed/");
     assert.equal(opened.headers.get("referrer-policy"), "no-referrer");
-    assert.deepEqual(listsOf("una@example.com"), ["windows"]);
+    assert.deepEqual(listsOf("una@example.com"), []);
     assert.deepEqual(listsOf("other@example.com"), ["launch"]);
     // Opened again (or by a mail scanner): the same, nothing else changes.
     assert.equal((await call("GET", link)).status, 303);
-    assert.deepEqual(listsOf("una@example.com"), ["windows"]);
+    assert.deepEqual(listsOf("other@example.com"), ["launch"]);
   });
 
   it("the mail app's own button: RFC 8058's one-click POST to the List-Unsubscribe link", async () => {
@@ -325,13 +316,12 @@ describe("the two questions after joining: which system, and sandboxes too", () 
     );
   });
 
-  it("unsubscribing from the launch list takes the answers too; another list's doesn't", async () => {
+  it("unsubscribing takes the answers too, whichever list the link names", async () => {
     const token = await join("fay@example.com");
     await fromWebsite({ email: "fay@example.com", list: "linux" });
     await answer({ answerToken: token, system: "linux", sandboxes: true });
-    await call("GET", local(unsubscribeLink(deps(), "fay@example.com", "linux")));
     assert.equal(answersOf("fay@example.com")?.system, "linux");
-    await call("GET", local(unsubscribeLink(deps(), "fay@example.com", "launch")));
+    await call("GET", local(unsubscribeLink(deps(), "fay@example.com", "linux")));
     assert.equal(answersOf("fay@example.com"), undefined);
   });
 

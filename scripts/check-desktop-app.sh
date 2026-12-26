@@ -216,6 +216,7 @@ if ! signed "$HELPER" | grep -q '^Signature=adhoc$' || ! signed "$IN_APP" | grep
     [ "$(requirement "$IN_APP")" = "$(requirement "$HELPER")" ] || fail "its two Kuvo Helpers aren't one program to macOS: $(requirement "$IN_APP") and $(requirement "$HELPER")."
 fi
 [ "$(entitlements "$IN_APP")" = "$(entitlements "$HELPER")" ] || fail "its two Kuvo Helpers have different entitlements."
+for helper in "$HELPER" "$IN_APP"; do scripts/check-helper.sh "$helper" || fail "a Kuvo Helper couldn't ask macOS for what agents reach."; done
 INSTALLER="$RELEASE/kuvo-install-bin"
 if [ -e "$INSTALLER" ]; then
     [ -x "$INSTALLER" ] || fail "its release's kuvo-install-bin can't be run."

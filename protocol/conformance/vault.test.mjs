@@ -16,6 +16,7 @@ import { allDone, doneRows } from "./done-store.mjs";
 import { sessionOf } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { saveSettings } from "./settings-store.mjs";
+import { withBots } from "./vault-page.mjs";
 
 const run = promisify(execFile);
 const vault = "kuvo/vault";
@@ -1201,7 +1202,7 @@ test("the Vault page's Add… adds for only the bots picked, and Give… on a bo
   write(path.join(box.home, "bots", "bot_other", "session"), "ses_other");
   const { ask } = await create(box, value());
   const page = async () => (await ask("GET", "kuvo/settings/vault", undefined, header)).json;
-  const rows = async () => (await page()).groups.flatMap(group => group.rows.flatMap(row => [row, ...(row.items ?? [])]));
+  const rows = async () => withBots(await page()).groups.flatMap(group => group.rows.flatMap(row => [row, ...(row.items ?? [])]));
   const grants = async item => (await ask("GET", vault + "/grants", undefined, header)).json.grants.filter(grant => grant.item === item).map(grant => grant.who);
   const items = async () => (await ask("GET", vault, undefined, header)).json.items;
 

@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a command an agent runs on a Mac wants to control another app, macOS asks you once for each app. Before, it could refuse without asking.
+- Grok Build’s limits in Kuvo’s menu bar show Grok’s mark again, not a letter C.
 - A new sandbox installs Kuvo and joins your computers again. With beta 104 it never got past its first start.
 - Restart to Update brings Kuvo back within seconds, also while another account on your Mac has Kuvo open. The update goes in, and the other account’s Kuvo keeps running until it restarts.
 - If another account on your Mac has Kuvo open, quit it there before you update from beta 104. Later updates don’t need that.
@@ -15,10 +17,27 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - An app that’s older than your computers no longer calls them Unconfirmed. They show as up to date, and only the app is left to update.
 - Send Feedback has no checkbox any more. One line says that your Kuvo version and system are sent too, and which they are. If Kuvo updated since you wrote your message, it goes with the version you have now.
 - A checkbox’s words no longer turn blue under the pointer, as if they were a link. The box itself answers instead, also when it’s ticked.
+- If moving from Kuvo Code 0.7 fails on a Mac, you can start fresh beside trying again. Kuvo opens empty, and everything from 0.7 stays on your Mac as it was. Computers you added join again on their own.
+- Messages that were still waiting for another computer in Kuvo Code 0.7 are brought along.
+- While moving from Kuvo Code 0.7, Kuvo says when macOS is waiting for your password, and waits as long as you need. A move that gets nowhere for 10 minutes ends and can be tried again.
+- Removing Kuvo with everything on a Mac says when that includes what Kuvo Code 0.7 left there.
 - A new sandbox is ready in a few minutes. After five, Kuvo says it’s taking longer than expected; before, it waited half an hour to say so.
+- A checkout that was cancelled or ran out no longer says you weren’t charged: one you paid still counts, and Kuvo tells you to close its page in your browser if you didn’t.
+- Add a Computer shows renting one from Kuvo as a third way, under a computer with a screen and a server. In a narrow window Join Your Computers no longer squeezes the words beside it.
+- The work licence comes with Medium and Large, no longer with Small. Plans says so, and tells you before you buy or change a plan what happens to the licence you have. A Small you already rent keeps its licence.
+- Plans no longer marks prices as launch prices.
+- Computers from Kuvo has its own button at the foot of the sidebar, beside your plans’ rings.
+- Moving a sandbox to a bigger plan needs room for it. When there’s none, Kuvo says so before anything is charged. You can always move to a smaller plan.
+- While you pay for a sandbox it’s reserved for five minutes: Kuvo shows the time left, and what you can do when it ends. Cancel or quit, and the spot is free again. Others on your network never stop you from buying.
+- If Kuvo can’t check your payment for a moment, it says so and keeps trying.
+- The work licence can be on sale while sandboxes aren’t. Plans then shows it first, and you can still ask for an email when sandboxes are back.
 - After an update, a resumed agent’s new answer can replace its unfinished draft, even when it starts with different words.
 - After a restart, several messages sent during one answer stay beside the right words. Kuvo counts finished steps and Claude Code charges once, even if the turn was interrupted.
 - Marketplace takes Kuvo’s list only when it’s signed by Kuvo. If the list can’t be checked, Marketplace says so and shows the last good one.
+- In the Vault, you can pick any of your bots for “Only Some” and “Who Can Use It”, whichever computer it lives on. More than eight are a list you can search by name or computer.
+- A deleted bot’s access to a Vault item can be removed.
+- “Who Can Use It” follows changes made on another computer while it’s open, so saving doesn’t give back access that was just taken away.
+- When a Vault item is kept only on one computer, Kuvo says which bots live elsewhere and can’t use it.
 - An integration, a bot or a skill that changed after you were shown it isn’t added until you’ve looked at it again, also on another computer and when an agent asks.
 - A ready-made bot is added only with the skills shown with it: where you have another skill by the same name, Kuvo says so and adds nothing. A suggestion in New Bot that changed after you picked it says that before a bot is made.
 - When a bot works by itself, its chat stays quiet: its face and its row in the sidebar say that it’s at work. The working line shows once you write or answer, until you have your answer.
@@ -2502,3 +2521,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Any number of messages and Work Queue changes can wait for a computer that’s away. Kuvo refused more than 200.
 - A bot being moved to another computer stays in its place in the sidebar, among your pins and in its open conversation the whole time, on every computer, and its row says where it’s going. Before, it was gone from the lists until the move was over. Bots are now in the order you made them, Chief first, whichever computer each is on.
 - After a bot moved to another computer, what it’s told about its memory there comes with the memory itself. Before, it could read as if its memory were empty. Its watches run in its own folder there at once.
+- A bot can be made, changed or suggested with an effort on a model of an OpenCode account, like OpenCode Go. Before, Kuvo said that the model’s efforts can’t be read now, or asked you to sign in.
+- When you tell Chief you’d like someone for work that repeats, it suggests a new bot on a card more reliably, instead of taking the work into its own job. The card’s job says where the bot finds its files.
+- In a group chat, the bot that leads finds its way faster: it may call the others by name, a question goes to what that member was to answer, and each step says what comes next.
+- A member of a group chat that was deleted is shown as deleted. Before, its row said “Checking…” for good.
+- Kuvo’s own help knows more: installing with one line in a terminal, what happens at a plan’s limit, how to keep a Mac awake, and more fixes for common problems.

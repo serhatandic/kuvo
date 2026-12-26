@@ -1,4 +1,4 @@
-//! What the bot routes ask the coding agents: the models that run here, what a bot's
+//! What the bot routes ask the engine: the models that run here, what a bot's
 //! conversation is told, and telling it.
 
 use kuvo_engine::BotEngine;
@@ -35,9 +35,14 @@ impl Usable {
     }
 }
 
-/// The coding agents' models here: those that run, with their efforts.
-pub async fn usable_agent_models(engine: &BotEngine) -> Vec<Usable> {
-    engine.agent_models().await.iter().filter_map(Usable::of).collect()
+/// The models that run here, with their efforts.
+pub async fn usable_models(engine: &BotEngine) -> Vec<Usable> {
+    engine.models().await.iter().filter_map(Usable::of).collect()
+}
+
+/// The same, to look `wanted` up.
+pub async fn usable_models_with(engine: &BotEngine, wanted: &Value) -> Vec<Usable> {
+    engine.models_with(wanted).await.iter().filter_map(Usable::of).collect()
 }
 
 /// The model named `model` among `models`: by its own id, else one it's an alias of.
@@ -65,7 +70,7 @@ pub async fn starting_model(engine: &BotEngine) -> Option<Value> {
     if let Some(model) = engine.starting_model("").await {
         return model;
     }
-    let models = usable_agent_models(engine).await;
+    let models = usable_models(engine).await;
     let first = models.iter().find(|model| !model.retiring)?;
     Some(json!({"id": first.id, "providerID": first.provider}))
 }

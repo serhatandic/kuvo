@@ -23,6 +23,13 @@ question at a time: one left open, though hidden behind System Settings, keeps t
 coming. So for Accessibility nothing is asked on macOS 27, which lists a program that only looked. It hears
 only a process's first request for Screen Recording, so a new process asks each time.
 
+**Other apps.** An agent's command that controls another app is Kuvo Helper's to ask about too, not the
+shell's or `kuvo-box`'s. macOS asks once for each app, and only where the Helper is signed with
+`com.apple.security.automation.apple-events` and says why in `NSAppleEventsUsageDescription`: without the
+entitlement it refuses at once (not `osascript`, which Apple lets ask anyway). `scripts/check-helper.sh` checks
+each built Helper for these and the others. Where the keeper runs outside Kuvo Helper (a machine's home on a
+Mac that launchd started), `kuvo-box` itself is responsible. It has neither, so there macOS still refuses.
+
 **Quit & Reopen.** System Settings quits Kuvo Helper after some switches and opens it again, and macOS may
 open the copy. That quit gives logging out as its reason: who sent it tells the two apart. Kuvo comes back
 to the front only after it (`reopens`), as over that question the next list wouldn't open. Kuvo Helper tells

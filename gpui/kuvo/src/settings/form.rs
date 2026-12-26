@@ -6,6 +6,7 @@
 //! the same form. What's checked, filled in, refused and done is the box's.
 
 mod access;
+mod picks;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -16,7 +17,7 @@ use gpui::{
     Styled, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::BoxClient;
-use kuvo_box::settings_pages::{Changed, Check, Checked, Choice, Field, FieldKind, FieldWords, Folder, Form, MOST_FILE_BYTES, Sent, WordsTone, file_value, for_check};
+use kuvo_box::settings_pages::{Changed, Check, Checked, Choice, Field, FieldKind, FieldWords, Folder, Form, MOST_FILE_BYTES, Many, Sent, WordsTone, file_value, for_check};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextField, TextFieldEvent, TypeSize,
     button::{Button, ButtonSize},
@@ -132,6 +133,7 @@ pub struct FormSheet {
     target: Target,
     form: Form,
     access_picker: Option<access::Picker>,
+    picks: Option<picks::Picks>,
     /// The values of the fields without a text field (a pick, a switch).
     values: Map<String, Value>,
     texts: HashMap<String, Entity<TextField>>,
@@ -291,6 +293,7 @@ impl FormSheet {
             touched: false,
             form: form.clone(),
             access_picker: None,
+            picks: None,
         };
         for field in &form.fields {
             sheet.set_up(field, cx);
@@ -338,8 +341,8 @@ impl FormSheet {
     /// from the page, it says so, and nothing's sent.
     fn read_again(&mut self, page: &kuvo_box::settings_pages::Page, saving: bool, cx: &mut Context<Self>) {
         self.rereads += 1;
-        self.page_read(page, cx);
-        let found = page.action(&self.target.row, &self.target.action).and_then(|(row, action)| Some((row, action.form.clone()?)));
+        self.offers_read(page, cx);
+        let found = page.action(&self.target.row, &self.target.action).and_then(|(row, action)| Some((row, page.whole(action.form.as_ref()?))));
         let Some((row, mut fresh)) = found else {
             self.stale = true;
             self.reread = None;
@@ -389,6 +392,12 @@ impl FormSheet {
         self.values.retain(|id, _| ids.contains(id));
         self.opened.retain(|id, _| ids.contains(id));
         self.access_picker = None;
+        for field in &mut fresh.fields {
+            let was = self.form.fields.iter().find(|was| was.id == field.id).and_then(|was| was.many.clone());
+            if was.is_some() && let Some(many) = std::mem::replace(&mut field.many, was) {
+                Self::picks_read(field, &many, &self.values);
+            }
+        }
         self.form = fresh;
         self.fill(fill, cx);
         self.stale = false;
@@ -613,25 +622,91 @@ impl FormSheet {
     /// Show read goes from the sheet, and one still on its way never lands. Whether nothing's left
     /// to look at: a sheet with nothing to change here, whose row went or whose value moved.
     pub(super) fn page_read(&mut self, page: &kuvo_box::settings_pages::Page, cx: &mut Context<Self>) -> bool {
+        self.access_read(page, cx);
+        self.offers_read(page, cx)
+    }
+
+    /// Who may use an item, as the page has it now, under its open sheet: a row the person hasn't
+    /// touched is as it is now, one they changed keeps their choice, and bots heard of or gone since
+    /// come and go. Unless one they changed was changed there too (Save says so then), it's saved
+    /// against what it shows now.
+    fn access_read(&mut self, page: &kuvo_box::settings_pages::Page, cx: &mut Context<Self>) {
+        if !self.access_list() || self.sending {
+            return;
+        }
+        let Some((row, action)) = page.action(&self.target.row, &self.target.action) else { return };
+        let Some(mut fresh) = action.form.as_ref().map(|form| page.whole(form)).filter(|form| form.access_title.is_some()) else { return };
+        let was = fresh.revision.clone().unwrap_or_else(|| row.revision.clone());
+        if was == self.target.was && fresh.fields == self.form.fields && fresh.line == self.form.line {
+            return;
+        }
+        asks_first(&mut fresh, self.confirm.is_some(), &mut self.verified);
+        let mut both = false;
+        for field in &fresh.fields {
+            let then = as_opened(field);
+            let before = self.opened.get(&field.id).cloned();
+            let touched = before.is_some() && self.values.get(&field.id) != before.as_ref();
+            if touched {
+                both |= before.as_ref() != Some(&then);
+                continue;
+            }
+            if before.as_ref() != Some(&then) {
+                if let Some(opened) = self.verified.get_mut(&field.id) {
+                    *opened = field.value.clone().unwrap_or(Value::Null);
+                }
+                self.values.insert(field.id.clone(), then.clone());
+                self.opened.insert(field.id.clone(), then);
+            }
+        }
+        // (One that's gone and was given here stays to be seen, until it's saved or taken back.)
+        for field in std::mem::take(&mut self.form.fields) {
+            if fresh.fields.iter().any(|now| now.id == field.id) {
+                continue;
+            }
+            let value = self.values.get(&field.id);
+            if value != self.opened.get(&field.id) && value.is_some_and(|value| value != "no") {
+                both = true;
+                fresh.fields.push(field);
+            } else {
+                self.values.remove(&field.id);
+                self.opened.remove(&field.id);
+            }
+        }
+        if !both {
+            self.target.was = was;
+        }
+        self.form = fresh;
+        self.check_now(cx);
+        cx.notify();
+    }
+
+    /// What the form's fields offer from the page (an add's bots, where a kept value is read).
+    fn offers_read(&mut self, page: &kuvo_box::settings_pages::Page, cx: &mut Context<Self>) -> bool {
         // (Where it's read, not the check's words: an item renamed is still the same one.)
         fn place(shows: &Option<kuvo_box::settings_pages::Shows>) -> Option<(&str, &str, bool)> {
             shows.as_ref().map(|shows| (shows.route.as_str(), shows.field.as_str(), shows.local))
         }
-        let fresh = page.action(&self.target.row, &self.target.action).and_then(|(_, action)| action.form.as_ref());
+        let fresh = page.action(&self.target.row, &self.target.action).and_then(|(_, action)| action.form.as_ref()).map(|form| page.whole(form));
+        let fresh = fresh.as_ref();
         // A read-only token can be replaced at the same values route.
         // Its form revision covers the stored item, including same-ID edits.
         let replaced = self.all_locked() && fresh.is_some_and(|now| now.revision != self.form.revision);
         let mut moved = Vec::new();
         for field in &mut self.form.fields {
             let current = fresh.and_then(|form| form.fields.iter().find(|now| now.id == field.id));
-            // Add can open before the bot list arrives. Let the box supply
+            // Add can open before the bot list arrives, or all of it. Let the box supply
             // the picker without resetting the audience or any typed text.
             if self.target.section == "vault" && self.target.row == "items" && field.id == "who"
-                && field.many.is_none() && let Some(ready) = current && let Some(many) = &ready.many
+                && let Some(ready) = current && let Some(many) = &ready.many && field.many.as_ref().is_none_or(|was| was.choices != many.choices || was.line != many.line)
             {
                 field.choices.clone_from(&ready.choices);
-                field.many.clone_from(&ready.many);
+                Self::picks_read(field, many, &self.values);
                 self.values.entry(many.id.clone()).or_insert_with(|| json!([]));
+                cx.notify();
+            }
+            // (Which computers haven't said their bots yet, where there's none to pick.)
+            if self.target.section == "vault" && field.id == "who" && let Some(ready) = current && ready.line != field.line {
+                field.line.clone_from(&ready.line);
                 cx.notify();
             }
             let now = current.and_then(|now| now.shows.clone());
@@ -1341,28 +1416,7 @@ impl FormSheet {
             FieldKind::Choice => {
                 let chosen = values.get(&id).and_then(Value::as_str).unwrap_or_default().to_owned();
                 // Picks of several under it, while it's on the one they're for (some of your bots).
-                let many = field.many.clone().filter(|many| many.on == chosen).map(|many| {
-                    let picked: Vec<String> = values.get(&many.id).and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default();
-                    div()
-                        .debug_selector({ let id = many.id.clone(); move || format!("settings-form-{id}-picks") })
-                        .pt(space::S2)
-                        .flex()
-                        .flex_wrap()
-                        .gap(space::S2)
-                        .children(many.choices.iter().map(|choice| {
-                            let on = picked.contains(&choice.id);
-                            let (list, pick) = (many.id.clone(), choice.id.clone());
-                            let face = choice.face.as_ref().map(|face| crate::bot_face::bot_face(&face.bot, &face.look, px(20.)));
-                            Button::new(SharedString::from(format!("settings-form-{list}-{pick}")), choice.title.clone())
-                                .outlined()
-                                .pill()
-                                .when_some(face, |button, face| button.leading(face))
-                                .selected(on)
-                                .when(on, |button| button.icon_after(IconName::Check).icon_color(c.accent))
-                                .disabled(disabled)
-                                .on_click(cx.listener(move |this, _, _, cx| this.toggle_many(&list, &pick, cx)))
-                        }))
-                });
+                let many = field.many.clone().filter(|many| many.on == chosen).map(|many| self.picks(&many, values, disabled, cx));
                 div()
                     .flex()
                     .flex_col()

@@ -2,12 +2,13 @@
 import { randomId, secretsEqual } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
-import { isOwner, setPaidSales } from "./owner-settings.ts";
+import { isOwner, setSales, type Sale } from "./owner-settings.ts";
 import { spend } from "./rate-limits.ts";
 import { authenticate, revokeSession, WEB_LIFETIME, type Signedin } from "./sessions.ts";
 import { normalizeEmail, startSignIn, verifySignIn } from "./signin.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 import { loginPage, panel } from "./admin-pages.ts";
+import { goOnSending, pauseSending, releaseMailState, retryRefused, sendTest, startSending } from "./release-mail.ts";
 
 const COOKIE = "__Secure-kuvo-owner";
 const LOGIN = "/v1/signin/web";
@@ -77,7 +78,13 @@ export async function ownerPage(deps: Deps, request: Request, url: URL, owner: S
   const csrf = deps.hasher.hmac("csrf", `${owner.sessionId}:${deps.config.creem.mode}`);
   if (request.method === "GET") {
     if (url.pathname === "/admin" || url.pathname === "/admin/") return panel(deps, owner, csrf, "Overview");
-    if (url.pathname === "/admin/rentals") return panel(deps, owner, csrf, "Rentals", url.searchParams.get("page"));
+    if (url.pathname === "/admin/rentals") return panel(deps, owner, csrf, "Sales", url.searchParams.get("page"));
+    if (url.pathname === "/admin/release") {
+      const page = panel(deps, owner, csrf, "Release email", url.searchParams.get("page"));
+      // The numbers move while it's being sent, and the panel has no scripts.
+      if (releaseMailState(deps).phase === "sending") page.headers.set("refresh", "15");
+      return page;
+    }
     if (url.pathname === "/admin/health") return panel(deps, owner, csrf, "Health");
     refuse();
   }
@@ -87,14 +94,33 @@ export async function ownerPage(deps: Deps, request: Request, url: URL, owner: S
     revokeSession(deps, owner, owner.sessionId);
     return redirect(LOGIN, "");
   }
+  if (url.pathname === "/admin/release") {
+    const problem = await releaseAction(deps, fields);
+    return problem ? panel(deps, owner, csrf, "Release email", null, 409, problem)
+      : new Response(null, { status: 303, headers: { location: "/admin/release" } });
+  }
   const enabled = fields.get("enabled");
-  if (url.pathname !== "/admin/rentals" || (enabled !== "on" && enabled !== "off")) refuse();
+  const sale: Sale | undefined = ({ "/admin/rentals": "rentals", "/admin/licence": "licence" } as const)[url.pathname];
+  if (!sale || (enabled !== "on" && enabled !== "off")) refuse();
   const seenRun = fields.get("failureRun");
-  if (!setPaidSales(deps, enabled === "on", seenRun)) return panel(deps, owner, csrf, "Rentals", null, 409);
-  if (enabled === "on" && seenRun) {
+  if (!setSales(deps, sale, enabled === "on", seenRun)) return panel(deps, owner, csrf, "Sales", null, 409);
+  if (sale === "rentals" && enabled === "on" && seenRun) {
     // Reopening has already committed. Don't report a failed save or log private details.
     try { await notifyWaitlist(deps); }
     catch { console.error("Paid rentals reopened but waitlist notification failed"); }
   }
   return new Response(null, { status: 303, headers: { location: "/admin/rentals" } });
+}
+
+/** One press on Release email: null once it's done, or why it wasn't. */
+async function releaseAction(deps: Deps, fields: URLSearchParams): Promise<string | null> {
+  const stale = "Nothing changed. This is how it stands now.";
+  switch (fields.get("do")) {
+    case "test": return sendTest(deps);
+    case "send": return startSending(deps, Number(fields.get("until") ?? NaN)) ? null : stale;
+    case "pause": return pauseSending(deps) ? null : stale;
+    case "go-on": return goOnSending(deps) ? null : stale;
+    case "retry": return retryRefused(deps) ? null : stale;
+    default: refuse();
+  }
 }

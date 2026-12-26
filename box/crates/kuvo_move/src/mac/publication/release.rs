@@ -1,5 +1,5 @@
 //! COMPAT(2027-03-11): Handle the retired runtime programs during the staged Mac move. Goes when no supported upgrade or recovery starts from those installations.
-use super::Run;
+use super::{super::bounded, Run};
 use crate::{Error, metadata};
 use kuvo_store::format;
 use serde_json::Value;
@@ -115,11 +115,9 @@ pub(super) fn check(run: &Run<'_>, real: bool) -> Result<(), Error> {
         &run.account.join("Library/Application Support").join(id),
         NO_SOURCE,
     )?;
-    let output = Command::new("/bin/df")
-        .env_clear()
-        .args(["-Pk"])
-        .arg(&root)
-        .output()?;
+    let output = bounded::output(
+        Command::new("/bin/df").env_clear().args(["-Pk"]).arg(&root),
+    )?;
     let rows = String::from_utf8_lossy(&output.stdout);
     let disk: Vec<_> = rows
         .lines()
@@ -128,7 +126,7 @@ pub(super) fn check(run: &Run<'_>, real: bool) -> Result<(), Error> {
         .split_ascii_whitespace()
         .collect();
     let mount = disk.get(5..).unwrap_or_default().join(" ");
-    let mounts = Command::new("/sbin/mount").env_clear().output()?;
+    let mounts = bounded::output(Command::new("/sbin/mount").env_clear())?;
     let apfs = String::from_utf8_lossy(&mounts.stdout)
         .lines()
         .filter_map(|line| line.split_once(" on "))

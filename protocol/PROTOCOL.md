@@ -1954,10 +1954,15 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
 - A box that an earlier Kuvo Code installed in the app's folder moves itself into `~/.kuvo-code`
   (`box.rehome`, `kuvo-box rehome`). The box decides and does each step, journalled so the move
   can be cut short and resumed. The app only shows it.
-- `kuvo-install status|new|move|update|restart`, which a release carries, is how the app learns what a
+- `kuvo-install status|new|move|fresh|update|restart`, which a release carries, is how the app learns what a
   computer holds and puts a box there. It decides nothing itself. `status` says `"switching": true`
   while a release is put in place or tried: a box that's down then comes back by itself. It
   says `"moving": true` while the box that runs brings data over to its version and may not answer.
+  Where moving an earlier Kuvo Code's data failed on a Mac, the answer that says so, and `status`, carry
+  `startFresh: {title, says, confirm}`: what to ask, a paragraph each, before running `fresh`. That makes
+  a new box without the data, which stays where it is. Show it only on a move that stopped, beside
+  trying again. Once `fresh` has begun it's gone from the answers: `status` then names `new`, which goes on
+  with it. `fresh` is refused where no move was tried, or where the moved box was in use. A step of a move with `waits` (words to show) waits for the person, as for macOS's password.
   On Linux and Windows `status` names `new` for a box that's set up and doesn't run (quit, or stopped
   by anything else), unless something is bringing it back. `new` then starts it as it starts with the
   computer, with what it has: `failed` with a `message` to show, or `waits` while another starts it.
@@ -2016,6 +2021,11 @@ What a client must know that the routes don't say.
   `value.layout` is `add` is itself the button of its one action. A form's choice with `look: "menu"`
   is picked from a menu, and `deletes` names the row's action that its Delete button runs. A client
   that knows none of these draws the row as any other.
+  The Vault's page has every bot once, in `bots` (`elsewhere`: on another computer). A form with
+  `rest` has a field `bot-<id>` only for the bots that may use its item: a client adds one for each
+  other bot, with `rest`'s `value`, `choices` and `can` (with `here`, only for those not `elsewhere`).
+  A choice field whose `many` has `all` offers all of them, those in its `value` first. A form without
+  `rest` is an older computer's, and has them all.
   A page whose settings file can't be read has one row, `settings-unread`, which names the file and
   has what helps as its actions.
   Accounts' actions specify placement (button or menu); sign-in sheet actions carry
@@ -2148,8 +2158,8 @@ What a client must know that the routes don't say.
 - **Artifacts and the Library.** Each box keeps its agents' outputs and
   what was handed to you. The box passes those routes on as they are.
 - **Kuvo Account plans.** `kuvo/account/availability` decides what is on sale: with `sales: paused`
-  nothing can be bought (the licence too) and the waitlist stays; a plan or licence with
-  `launchPrice: true` is shown as a launch price, kept while its subscriber stays subscribed.
+  sandboxes can't be bought and the waitlist stays. A plan's `includesLicence` says whether the work
+  licence comes with it (Medium and Large).
   A plan's `pitch`, `points`, `note` and `recommended` are its words on Plans, drawn as sent; a
   plan without them (an older box or service) shows its name, price and size alone, none raised.
   `licence.available` says whether the licence alone can be picked; without it, while sales are open.
