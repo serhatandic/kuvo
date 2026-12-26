@@ -121,6 +121,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A Linux computer you had already worked on joins with the number you compared in **Add a Computer**. It used to join with another key than the one you approved.
 - A change to the Work Queue saves sooner on a very busy computer: it no longer waits behind another change that’s itself waiting for the computer.
 - The Work Queue is saved more safely and with less work for your disk. A change to an item, with its links and history, is saved whole or not at all, even if your computer goes off in the middle of it, and it’s never made twice.
+- Your computers send each other far less about the Work Queue. For a change goes only what changed, however long the item’s history is and however many items there are, and only to computers that are there. One that was away gets what it missed instead of the whole list.
+- If your main computer is put back from a backup, what was changed in the Work Queue since then comes back from your other computers. Before, it was gone on them too. If a new item got the number of one that comes back, the one made first keeps it and the other gets a new one.
+- An agent's import into the Work Queue isn't made twice, and keeps every item, also where Kuvo stopped in the middle of it or two items ask for the same number.
+- An item shows In progress while a session on it works and Needs you while it asks, without being changed for it: its history has only what you and your agents did, and your computers send nothing for it.
 - What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.
 - A bot’s work can be read again while the bot itself is at work.
 - The skills of a bot you bring over from another app work with every coding agent, stay that bot’s own and move with it.

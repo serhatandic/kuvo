@@ -198,11 +198,15 @@ impl Book {
         }
     }
 
-    pub fn save(self, writer: &Writer) -> Result<(), Refusal> {
+    /// With what it's made under, on which of its items, and what it answers.
+    pub fn save(self, writer: &Writer, once: Option<&super::tools::Once>, made: Option<usize>, answer: &Value) -> Result<(), Refusal> {
         let mut changes = replace::Changes::default();
-        for index in self.dirty {
+        for &index in &self.dirty {
             let item = &self.items[index];
             changes.put(&item.owner, Value::Object((*item.saved).clone()));
+        }
+        if let Some(made) = made {
+            changes.made(once, &self.items[made].id, Some(answer));
         }
         changes.save(&writer.store).map_err(storage_refusal)
     }

@@ -3,6 +3,7 @@
 // one that's running. A computer on 0.8.0-beta.103 or before keeps files there instead: those are
 // read the same way, for the scenarios with a released version.
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
@@ -57,7 +58,7 @@ export function putItem(root, owner, item, place = "own") {
   open(root, db => put(db, owner, item, place));
 }
 /** Items put there while Kuvo is off aren't in the main's count, so it counts on afresh and each copy is renewed. */
-const uncounted = (db, place) => place === "own" && db.exec("UPDATE state SET json = json_remove(json, '$.known') WHERE name = 'main'");
+const uncounted = (db, place) => place === "own" && db.exec("UPDATE state SET json = json_remove(json, '$.check') WHERE name = 'main'");
 function put(db, owner, item, place) {
   uncounted(db, place);
   db.prepare("INSERT OR REPLACE INTO item (place, id, owner, number, status, removed, json) VALUES (?, ?, ?, ?, ?, ?, ?)")
@@ -85,8 +86,6 @@ export function editItem(root, id, change, place = "own") {
   change(json);
   putItem(root, owner, json, place);
 }
-export const removeItem = (root, id, place = "own") =>
-  open(root, db => { uncounted(db, place); db.prepare("DELETE FROM item WHERE place = ? AND id = ?").run(place, id); });
 
 export const savedState = (root, name) => older(root) ? file(root, olderState[name]) : read(root, db => {
   const row = db.prepare("SELECT json FROM state WHERE name = ?").get(name);
@@ -109,6 +108,15 @@ export function saveChange(root, kind, id, record) {
     if (record === undefined) db.prepare("DELETE FROM change WHERE kind = ? AND id = ?").run(kind, id);
     else db.prepare("INSERT OR REPLACE INTO change (kind, id, json) VALUES (?, ?, ?)").run(kind, id, JSON.stringify(record));
   });
+}
+/** A change the main has made waits on a computer again, whose answer never came: it's known by the
+ * change of the item, which came by itself. */
+export function waitAgain(root, id, record) {
+  const operation = record.act.name ? record.act.operation ?? record.shown.operation : id.replace("wqm_", "wqa_");
+  const made = createHash("sha256").update(operation).digest().subarray(0, 8).toString("base64url");
+  const item = read(root, db => db.prepare("SELECT item FROM made WHERE id = ?").get(made)?.item);
+  if (!item) throw new Error("The main's change of " + id + " isn't here.");
+  saveChange(root, "to-main", id, { ...record, shown: { ...record.shown, made: item } });
 }
 
 export const savedReceipts = (root, kind) => read(root, db => db.prepare("SELECT id FROM receipt WHERE kind = ?").all(kind).map(row => row.id), []);
@@ -137,6 +145,10 @@ export function holdQueue(root) {
 }
 /** Another computer's request can't be told from one that never came. */
 export const forgetActs = root => open(root, db => db.exec("DELETE FROM receipt WHERE kind = 'act'"));
+/** The changes kept for computers that lack them, in order. */
+export const savedSteps = root => read(root, db => db.prepare("SELECT json FROM step ORDER BY n").all().map(row => JSON.parse(row.json)), []);
+/** As if so many changes came after them that they're no longer kept. */
+export const forgetSteps = root => open(root, db => db.exec("DELETE FROM step"));
 export const savedFence = (root, kind, id) => read(root, db => {
   const row = db.prepare("SELECT json FROM fence WHERE kind = ? AND id = ?").get(kind, id);
   return row && JSON.parse(row.json);

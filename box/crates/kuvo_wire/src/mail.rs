@@ -9,6 +9,10 @@ use crate::noise::{self, MAIL_PROLOGUE};
 pub const MAX_FRAME: usize = MAX_RELAY_PAYLOAD - 17;
 /// What a computer names that reads `Envelope::seal_bytes`.
 pub const BYTES: &str = "line.mail-bytes";
+/// What a computer names that reads `Envelope::seal_packed`.
+pub const PACKED: &str = "line.mail-packed";
+/// JSON never starts with it either: what follows is deflated.
+const DEFLATED: u8 = 1;
 /// JSON never starts with it, so an envelope with bytes after its JSON is told apart by it.
 const WITH_BYTES: u8 = 0;
 /// A text shorter than this is left as it is: saying where it was would cost what it saves.
@@ -51,6 +55,12 @@ impl Envelope {
     }
 
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let unpacked_whole = match bytes.strip_prefix(&[DEFLATED]) {
+            // (Anyone can have written this: it's never read past what fits in mail.)
+            Some(packed) => Some(inflated(packed).ok_or(Error::Shape)?),
+            None => None,
+        };
+        let bytes = unpacked_whole.as_deref().unwrap_or(bytes);
         let mut fields: Map<String, Value> = match bytes.strip_prefix(&[WITH_BYTES]) {
             Some(rest) => unpacked(rest).ok_or(Error::Shape)?,
             None => serde_json::from_slice(bytes).map_err(|_| Error::Shape)?,
@@ -89,6 +99,24 @@ impl Envelope {
         }
         let bytes = if plain.len() < WORTH_IT { None } else { Some(self.encode_bytes()).filter(|bytes| bytes.len() < plain.len()) };
         self.seal_with(bytes.unwrap_or(plain), local, remote, false, None)
+    }
+
+    /// For a computer that names `PACKED`: as `seal_bytes`, deflated where that's less. What fits is
+    /// the same as for any other.
+    pub fn seal_packed(&self, local: &[u8; 32], remote: &[u8; 32]) -> Result<Vec<u8>, Error> {
+        self.seal_with(self.encode_packed()?, local, remote, false, None)
+    }
+
+    fn encode_packed(&self) -> Result<Vec<u8>, Error> {
+        let plain = self.encode();
+        if plain.len() > MAX_PLAINTEXT {
+            return Err(Error::Size);
+        }
+        let bytes = if plain.len() < WORTH_IT { None } else { Some(self.encode_bytes()).filter(|bytes| bytes.len() < plain.len()) };
+        let least = bytes.unwrap_or(plain);
+        let mut packed = flate2::write::DeflateEncoder::new(vec![DEFLATED], flate2::Compression::best());
+        let packed = std::io::Write::write_all(&mut packed, &least).and_then(|()| packed.finish());
+        Ok(packed.ok().filter(|packed| packed.len() < least.len()).unwrap_or(least))
     }
 
     pub fn seal_removal(&self, local: &[u8; 32], remote: &[u8; 32]) -> Result<Vec<u8>, Error> {
@@ -184,6 +212,15 @@ fn take_bytes(value: &mut Value, at: String, taken: &mut Vec<Value>, tail: &mut 
     }
 }
 
+fn inflated(packed: &[u8]) -> Option<Vec<u8>> {
+    use std::io::Read;
+    // (What fits in mail, and where the bytes in it were.)
+    const MOST: u64 = 2 * MAX_PLAINTEXT as u64;
+    let mut whole = Vec::new();
+    flate2::read::DeflateDecoder::new(packed).take(MOST + 1).read_to_end(&mut whole).ok()?;
+    (whole.len() as u64 <= MOST && whole.first() != Some(&DEFLATED)).then_some(whole)
+}
+
 fn unpacked(rest: &[u8]) -> Option<Map<String, Value>> {
     let (length, rest) = rest.split_at_checked(4)?;
     let (json, mut tail) = rest.split_at_checked(u32::from_be_bytes(length.try_into().ok()?) as usize)?;
@@ -248,6 +285,31 @@ mod tests {
             let sealed = envelope(json!({})).seal_with(body, &[3; 32], &noise::public_of(&[2; 32]), true, None).unwrap();
             assert!(Envelope::open_removal(&sealed[FRAME_HEADER..], &[2; 32]).is_none(), "{json}");
         }
+    }
+
+    #[test]
+    fn mail_goes_packed_where_thats_less_and_comes_back_as_it_was() {
+        let words = envelope(json!({"workQueue":{"steps":[{"items":[["wqi_a",{"status":"done","updated":{"at":1}}],["wqi_b",{"status":"done","updated":{"at":1}}]]}]}}));
+        let file = envelope(json!({"d":STANDARD.encode((0..9_000u32).flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes()).collect::<Vec<_>>())}));
+        for mail in [words.clone(), file.clone(), envelope(json!({"a":1}))] {
+            let packed = mail.encode_packed().unwrap();
+            assert!(packed.len() <= mail.encode().len() && packed.len() <= mail.encode_bytes().len());
+            assert_eq!(Envelope::decode(&packed).unwrap(), mail);
+            let sealed = mail.seal_packed(&[1; 32], &noise::public_of(&[2; 32])).unwrap();
+            let (_, _, body) = crate::frames::read_frame(&sealed).unwrap();
+            assert_eq!(Envelope::open(body, &[2; 32], &noise::public_of(&[1; 32])).unwrap(), mail);
+        }
+        assert!(words.encode_packed().unwrap().len() < words.encode().len());
+        assert_eq!(envelope(json!({"a":1})).encode_packed().unwrap(), envelope(json!({"a":1})).encode(), "as it is where that's less");
+        // What unpacks to more than mail holds, or to something packed again, is never read.
+        let pack = |bytes: &[u8]| {
+            let mut to = flate2::write::DeflateEncoder::new(vec![DEFLATED], flate2::Compression::best());
+            std::io::Write::write_all(&mut to, bytes).unwrap();
+            to.finish().unwrap()
+        };
+        assert_eq!(Envelope::decode(&pack(&vec![b' '; 40_000_000])), Err(Error::Shape));
+        assert_eq!(Envelope::decode(&pack(&pack(b"{}"))), Err(Error::Shape));
+        assert_eq!(Envelope::decode(&[DEFLATED, 7, 7]), Err(Error::Shape));
     }
 
     #[test]

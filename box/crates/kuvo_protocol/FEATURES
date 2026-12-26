@@ -376,12 +376,12 @@ work-queue.forward.agent
 work-queue.forward.memory
 work-queue.labels.restore
 work-queue.labels.restore.preview
-work-queue.lifecycle
 work-queue.main
 work-queue.move
 work-queue.notes.edit
 work-queue.pages
 work-queue.preferences
+work-queue.steps
 work.background.items
 work.background.output
 work.elsewhere

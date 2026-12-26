@@ -5,12 +5,12 @@
 //! that made it, and the main's count of it go to disk together, and only then into the view.
 
 use super::{
-    copies::{files::{MainMark, Row}, waiting::Waiting},
+    copies::{older, files::{MainMark, Mark, Row}, steps::{self, Diff}, waiting::{self, Waiting}},
     store::{self, Error, Item, Items, Store},
 };
 use kuvo_store::{
     format::Fields,
-    work_queue::{self as tables, COPY, Database, Fence, OWN, Receipt, Tables, change, state},
+    work_queue::{self as tables, COPY, Database, Fence, Made, OWN, Receipt, Tables, change, state},
 };
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -165,7 +165,7 @@ impl View {
                 self.set_waiting(all);
             }
             Step::Change { kind: change::OUTCOME, .. } => self.outcomes = Arc::new(0),
-            Step::Change { .. } | Step::Fence { .. } | Step::Receipt { .. } | Step::ActsUntil(_) | Step::AnswersBefore(_) => {}
+            Step::Change { .. } | Step::Fence { .. } | Step::Receipt { .. } | Step::Made { .. } | Step::MadeBefore(_) | Step::Counted { .. } | Step::ActsUntil(_) | Step::AnswersBefore(_) => {}
         }
         Ok(())
     }
@@ -174,6 +174,27 @@ impl View {
 fn items_of(tables: &Tables<'_>, place: &Place) -> Result<Items, Error> {
     let rows = tables.items(&place.name())?;
     Ok(Arc::new(rows.iter().filter_map(|row| Some(Arc::new(shown_at(place, Item::read(&row.owner, &row.json)?)))).collect()))
+}
+
+/// What saves these items in a place that has `kept`: what others asked for in them, and those that
+/// aren't there as they are already. Every item goes through here, so none is kept with what an
+/// earlier version kept in it.
+fn items_steps(kept: &Items, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<Vec<Step>, Error> {
+    let put: Vec<_> = put.into_iter().map(older::read).collect();
+    let now = kuvo_store::now_ms();
+    let mut steps: Vec<_> = put.iter().flat_map(|row| {
+        row.made.iter().map(|id| Step::Made { id: id.clone(), made: Made { item: row.id().unwrap_or_default().into(), answer: None, at: now } })
+    }).collect();
+    let same = |row: &Row| kept.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, row.id().unwrap_or_default())))
+        .is_ok_and(|at| row.item.as_object() == Some(&*kept[at].saved));
+    let put = put.into_iter().filter(|row| !same(row)).map(|row| {
+        Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|item| Arc::new(shown_at(&place, item)))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid saved Work Queue row"))
+    }).collect::<Result<Vec<_>, _>>()?;
+    if !put.is_empty() || !gone.is_empty() {
+        steps.push(Step::Items { place, put, gone });
+    }
+    Ok(steps)
 }
 
 fn shown_at(place: &Place, mut item: Item) -> Item {
@@ -196,6 +217,10 @@ enum Step {
     Change { kind: &'static str, id: String, value: Option<Value> },
     Fence { kind: Fence, id: String, value: Value },
     Receipt { kind: &'static str, id: String, receipt: Option<Receipt> },
+    Made { id: String, made: Made },
+    MadeBefore(i64),
+    /// A change of the main's queue, for the computers that lack it: from this check on.
+    Counted { before: String, diff: Diff },
     ActsUntil(i64),
     AnswersBefore(i64),
 }
@@ -220,6 +245,12 @@ impl Step {
             Self::Fence { kind, id, value } => tables.put_fence(*kind, id, value),
             Self::Receipt { kind, id, receipt: Some(receipt) } => tables.put_receipt(kind, id, receipt),
             Self::Receipt { kind, id, receipt: None } => tables.remove_receipt(kind, id),
+            Self::Made { id, made } => tables.put_made(id, made),
+            Self::MadeBefore(at) => {
+                tables.remove_receipts_before(ADDED, *at)?;
+                tables.remove_made_before(*at)
+            }
+            Self::Counted { before, diff } => tables.put_step(before, &diff.check, &serde_json::to_value(diff).map_err(io::Error::other)?),
             Self::ActsUntil(now) => tables.remove_receipts_before(ACT, *now),
             Self::AnswersBefore(at) => tables.let_answers_go(TOOL, *at),
         }
@@ -227,7 +258,7 @@ impl Step {
 
     /// Whether what follows the queue has to look again. (No list shows a receipt.)
     fn told(&self) -> bool {
-        !matches!(self, Self::Receipt { .. } | Self::Fence { .. } | Self::ActsUntil(_) | Self::AnswersBefore(_))
+        !matches!(self, Self::Receipt { .. } | Self::Made { .. } | Self::MadeBefore(_) | Self::Counted { .. } | Self::Fence { .. } | Self::ActsUntil(_) | Self::AnswersBefore(_))
     }
 }
 
@@ -236,6 +267,8 @@ pub(super) const TOOL: &str = "tool";
 /// A request another computer sent here to be made. Kept while it can still come again: one sent
 /// longer ago is refused by its own time.
 pub(super) const ACT: &str = "act";
+/// An item the app added, by the item's ID, which its request names: kept as long as `Made`.
+pub(super) const ADDED: &str = "added";
 
 pub(super) struct Saved {
     database: Arc<Database>,
@@ -298,10 +331,13 @@ impl Saved {
         let before = self.view()?;
         let _saving = self.saving.lock().unwrap_or_else(PoisonError::into_inner);
         let before = self.view.read().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or(before);
-        steps.extend(counted(&before, &steps)?);
         let mut view = (*before).clone();
         for step in &steps {
             view.apply(step)?;
+        }
+        for step in counted(&before, &view, &steps, |id| Ok(self.database.read(|tables| tables.made(id))?.is_some()))? {
+            view.apply(&step)?;
+            steps.push(step);
         }
         self.database.write(|tables| steps.iter().try_for_each(|step| step.save(tables)))?;
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(view));
@@ -315,18 +351,49 @@ impl Saved {
     }
 }
 
-/// A change of the main's own items is counted with it, where the count goes on from what the
-/// others follow (`copies`).
-fn counted(before: &View, steps: &[Step]) -> Result<Option<Step>, Error> {
-    let changes = steps.iter().any(|step| matches!(step, Step::Items { place: Place::Own, put, gone } if !(put.is_empty() && gone.is_empty())));
-    if !changes || steps.iter().any(|step| matches!(step, Step::State { name, .. } if name == state::MAIN)) {
-        return Ok(None);
+/// A change of the main's own items is counted with it, and kept for the computers that lack it: what
+/// it changed, and what others asked for by it that isn't `known` yet. So is another computer taking
+/// the queue over, from what the others hold: its copy, or its own from before.
+fn counted(before: &View, after: &View, steps: &[Step], known: impl Fn(&str) -> Result<bool, Error>) -> Result<Vec<Step>, Error> {
+    let changes = steps.iter().any(|step| matches!(step, Step::Items { place: Place::Own, .. } | Step::Made { .. }));
+    let marks = steps.iter().any(|step| matches!(step, Step::State { name, .. } if name == state::MAIN));
+    if !changes && !marks {
+        return Ok(Vec::new());
     }
-    let Some(mut mark) = before.state::<MainMark>(state::MAIN)?.filter(|mark| mark.ready && mark.known.is_some()) else {
-        return Ok(None);
+    let Some(mut mark) = after.state::<MainMark>(state::MAIN)?.filter(|mark| mark.ready) else {
+        return Ok(Vec::new());
     };
-    mark.seq += 1;
-    Ok(Some(Step::State { name: state::MAIN.into(), value: Some(Arc::new(serde_json::to_value(mark).map_err(io::Error::other)?)) }))
+    let was = before.state::<MainMark>(state::MAIN)?.filter(|was| was.setup == mark.setup);
+    let copy = before.state::<Mark>(state::COPY)?.filter(|copy| copy.setup == mark.setup);
+    let from = match (was, copy) {
+        (Some(was), _) if was.ready && was.term == mark.term => Some((&before.own, was.position(), was.checked(&before.own))),
+        (_, Some(copy)) => Some((&before.copy, copy.position(), copy.checked(&before.copy))),
+        (Some(was), None) => Some((&before.own, was.position(), was.checked(&before.own))),
+        (None, None) => None,
+    };
+    let mark_of = |mark: &MainMark| -> Result<Step, Error> {
+        Ok(Step::State { name: state::MAIN.into(), value: Some(Arc::new(serde_json::to_value(mark).map_err(io::Error::other)?)) })
+    };
+    let Some((items, position, check)) = from else {
+        // The first of its setup: no one follows it yet.
+        mark.check = steps::check_of(&after.own, mark.position());
+        return Ok(vec![mark_of(&mark)?]);
+    };
+    let mut made = BTreeMap::<String, Vec<String>>::new();
+    for step in steps {
+        if let Step::Made { id, made: Made { item, .. } } = step
+            && !known(id)? && !made.get(item).is_some_and(|all| all.contains(id))
+        {
+            made.entry(item.clone()).or_default().push(id.clone());
+        }
+    }
+    // (A new main counts on past every place the others are at in its term.)
+    let at = (mark.term, mark.seq.max(position.1) + 1);
+    let Some(diff) = steps::between(items, &after.own, &made, &check, position, at) else {
+        return Ok(Vec::new());
+    };
+    (mark.seq, mark.check) = (at.1, diff.check.clone());
+    Ok(vec![mark_of(&mark)?, Step::Counted { before: check, diff }])
 }
 
 /// Puts the thread's change back as it was where a part of it fails or panics.
@@ -435,7 +502,13 @@ impl Store {
     /// Reads the queue for the first time.
     pub(super) fn open(&self) -> Result<(), Error> {
         let left = self.left_in_files();
-        self.saved.view()?;
+        let view = self.saved.view()?;
+        let places = [Place::Own, Place::Copy].into_iter().chain(view.merges.keys().map(|setup| Place::Merge(setup.clone())));
+        for place in places {
+            let kept: Vec<_> = view.items(&place).iter().filter(|item| older::kept_more(&item.saved))
+                .map(|item| Row::new(item.owner.clone(), Value::Object((*item.saved).clone()))).collect();
+            if !kept.is_empty() { self.saved.commit(items_steps(&view.items(&place), place, kept, Vec::new())?)?; }
+        }
         if left {
             eprintln!("Work Queue: the list an earlier version kept in files here was never moved into queue.db, so this computer starts with an empty one. The files in {} are as they were.", self.root.display());
         }
@@ -444,23 +517,22 @@ impl Store {
 
     /// Whether an earlier version's list is here in its files, and no database yet: nothing reads them.
     fn left_in_files(&self) -> bool {
-        !self.root.join("queue.db").exists() && ["queues", "copy"].iter().any(|folder| self.root.join(folder).is_dir())
+        !self.root.join("queue.db").exists() && self.has_older_files()
+    }
+
+    /// Whether an earlier version kept a list here, in files.
+    pub(super) fn has_older_files(&self) -> bool {
+        ["queues", "copy"].iter().any(|folder| self.root.join(folder).is_dir())
     }
 
     /// Items put in a place, each instead of any of its ID there, and IDs taken out of it. (One that's
-    /// there as it is already isn't saved again.)
+    /// there as it is already isn't saved again.) With each, what other computers asked for in it.
     pub(super) fn save_items(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
-        let kept = self.view()?.items(&place);
-        let same = |row: &Row| kept.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, row.id().unwrap_or_default())))
-            .is_ok_and(|at| row.item.as_object() == Some(&*kept[at].saved));
-        let put = put.into_iter().filter(|row| !same(row)).map(|row| {
-            Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|item| Arc::new(shown_at(&place, item)))
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid saved Work Queue row"))
-        }).collect::<Result<Vec<_>, _>>()?;
-        if put.is_empty() && gone.is_empty() {
-            return Ok(());
-        }
-        self.step(Step::Items { place, put, gone })
+        let steps = items_steps(&self.view()?.items(&place), place, put, gone)?;
+        self.change(|| steps.into_iter().try_for_each(|step| match step {
+            Step::Made { id, made } => self.put_made(&id, made),
+            step => self.step(step),
+        }))
     }
 
     pub(super) fn state<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
@@ -532,6 +604,63 @@ impl Store {
         )
     }
 
+    pub(super) fn made(&self, id: &str) -> Result<Option<Made>, Error> {
+        self.latest(
+            |step| match step {
+                Step::Made { id: of, made } if of == id => Some(Some(made.clone())),
+                _ => None,
+            },
+            |tables| tables.made(id),
+        )
+    }
+
+    /// The queue and the IDs of the changes made in it, by item, of one moment: another computer
+    /// must have a change where it's told it was made, and the other way round. (Not within a change.)
+    pub(super) fn view_and_made(&self) -> Result<(Arc<View>, HashMap<String, Vec<String>>), Error> {
+        self.view()?;
+        let _saving = self.saved.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let view = self.saved.view.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Error::Busy)?;
+        let mut by_item = HashMap::<String, Vec<String>>::new();
+        for (id, item) in self.saved.database.read(|tables| tables.all_made())? {
+            by_item.entry(item).or_default().push(id);
+        }
+        Ok((view, by_item))
+    }
+
+    /// Saved with the change it's of. One of this computer's own that waits for the main is made by
+    /// this: it shows no more.
+    pub(super) fn put_made(&self, id: &str, made: Made) -> Result<(), Error> {
+        self.change(|| {
+            for entry in self.view()?.waiting().iter().filter(|entry| entry.shown.made.is_none() && entry.made_id().as_deref() == Some(id)) {
+                waiting::mark_made(self, &entry.id, &made.item)?;
+            }
+            self.step(Step::Made { id: id.into(), made })
+        })
+    }
+
+    /// Keeps a change of the main's that this computer took in, for whichever is the main later.
+    pub(super) fn put_step(&self, before: String, diff: &Diff) -> Result<(), Error> {
+        self.step(Step::Counted { before, diff: diff.clone() })
+    }
+
+    /// The main's changes since its queue was at `check`, oldest first. None: that's not known here.
+    pub(super) fn steps_since(&self, check: &str) -> Result<Option<Vec<Value>>, Error> {
+        self.check_ready()?;
+        Ok(self.saved.database.read(|tables| tables.steps_since(check))?)
+    }
+
+    /// The queue and those changes, of one moment. (Not within a change.)
+    pub(super) fn view_and_steps(&self, check: &str) -> Result<(Arc<View>, Option<Vec<Value>>), Error> {
+        self.view()?;
+        let _saving = self.saved.saving.lock().unwrap_or_else(PoisonError::into_inner);
+        let view = self.saved.view.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Error::Busy)?;
+        Ok((view, self.saved.database.read(|tables| tables.steps_since(check))?))
+    }
+
+    pub(super) fn forget_made_before(&self, at: i64) -> Result<(), Error> {
+        self.step(Step::MadeBefore(at))
+    }
+
     pub(super) fn put_receipt(&self, kind: &'static str, id: &str, receipt: Receipt) -> Result<(), Error> {
         self.step(Step::Receipt { kind, id: id.into(), receipt: Some(receipt) })
     }
@@ -557,7 +686,7 @@ mod tests {
     use serde_json::json;
 
     fn row(id: &str) -> Row {
-        Row { owner: "usr_you".into(), item: json!({"id": format!("wqi_{id:a<20}"), "title": id, "status": "todo"}) }
+        Row::new("usr_you", json!({"id": format!("wqi_{id:a<20}"), "title": id, "status": "todo"}))
     }
 
     fn titles(store: &Store) -> Vec<String> {
@@ -574,6 +703,54 @@ mod tests {
         store.open().unwrap();
         assert!(!store.left_in_files());
         assert!(titles(&store).is_empty());
+    }
+
+    /// What an earlier version kept in an item is never in one here, whoever it comes from and also
+    /// where it was saved with it: a change of it is as small as any, and others get there by it.
+    #[test]
+    fn no_item_is_kept_with_what_an_earlier_version_kept_in_it() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let old = |id: &str| {
+            let mut row = row(id);
+            row.item["status"] = "in-progress".into();
+            row.item["sessions"] = json!([{"session":"ses_one","since":1,"activeTurn":{"running":true},"firstTurn":true}]);
+            row.item["automaticProgress"] = json!({"from":"todo","to":"in-progress","session":"ses_one","at":5});
+            row.item["needsYouAutomatically"] = json!(["ses_one"]);
+            row.item["creationReceipt"] = json!({"operation":"op"});
+            row.item["toolReplies"] = json!({(format!("op-{id}")):{"text":"Done."}});
+            row.item["routeWrites"] = json!({"sender":[format!("wqa_{id}")]});
+            row
+        };
+        let one = old("one");
+        store.saved.database.write(|tables| tables.put_item(OWN, &one.owner, one.item.as_object().unwrap())).unwrap();
+        let mark = MainMark { setup: "lab".into(), term: 3, seq: 7, ready: true, check: String::new() };
+        store.saved.database.write(|tables| tables.put_state(state::MAIN, &serde_json::to_value(&mark).unwrap())).unwrap();
+        store.open().unwrap();
+        store.save_items(Place::Own, vec![old("two")], Vec::new()).unwrap();
+        store.save_items(Place::Copy, vec![old("copied")], Vec::new()).unwrap();
+        drop(store);
+        let store = Store::new(home.path());
+        for place in [OWN, COPY] {
+            for item in store.saved.database.read(|tables| tables.items(place)).unwrap() {
+                let mut plain = row(item.json["title"].as_str().unwrap());
+                plain.item["sessions"] = json!([{"session":"ses_one","since":1}]);
+                assert_eq!(item.json, plain.item);
+            }
+        }
+        for made in ["op-one", "wqa_one", "op-two", "wqa_two", "op-copied"] {
+            assert!(store.made(&waiting::made_id(made)).unwrap().is_some(), "{made} would be made again");
+        }
+        let was = store.view().unwrap();
+        let mut edited = Value::Object((*was.items(&Place::Own)[0].saved).clone());
+        edited["title"] = "Reaped".into();
+        store.save_items(Place::Own, vec![Row::new("usr_you", edited)], Vec::new()).unwrap();
+        let before = was.state::<MainMark>(state::MAIN).unwrap().unwrap();
+        let steps = store.steps_since(&before.check).unwrap().unwrap();
+        assert_eq!(steps.len(), 1);
+        assert_eq!(steps[0]["items"][0][1], json!({"title":"Reaped"}));
+        let diff = serde_json::from_value(steps[0].clone()).unwrap();
+        assert!(steps::Applying::new(&was.items(&Place::Own), before.position(), before.check).take(&diff));
     }
 
     #[test]

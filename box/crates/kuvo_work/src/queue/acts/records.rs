@@ -100,6 +100,27 @@ impl Act {
         .then_some(act)
     }
 
+    /// What a main on this version is sent: the mail itself says when it's from, and a write on
+    /// the main is always a POST.
+    pub fn mailed(&self) -> Result<Value, serde_json::Error> {
+        let mut said = serde_json::to_value(self)?;
+        if matches!(self.kind(), Some(RequestKind::Main)) && let Some(said) = said.as_object_mut() {
+            said.remove("at");
+            said.remove("method");
+        }
+        Ok(said)
+    }
+
+    /// One that came in `envelope`, whole or as `mailed` says it.
+    pub fn from_mail(envelope: &Value) -> Option<Self> {
+        let mut raw = envelope["workQueue"].get("act")?.clone();
+        if raw["area"] == crate::queue::items::MAIN_AREA && let Some(said) = raw.as_object_mut() {
+            said.entry("at").or_insert_with(|| envelope["at"].clone());
+            said.entry("method").or_insert_with(|| "POST".into());
+        }
+        Self::parse(&raw)
+    }
+
     pub fn kind(&self) -> Option<RequestKind<'_>> {
         // (Another computer's items were read and changed on the computer that kept them, before
         // the Work Queue lived on the main: those acts are gone, #5340.)
@@ -419,6 +440,26 @@ mod tests {
             id: "wqa_0123456789abcdef".into(), at: 1_000, item: item.into(), method: Method::Post, action: None,
             name: None, area: Some(area.into()), body: None, operation: None,
         }
+    }
+
+    /// A write on the main goes without what the mail says already, and is read as it was made;
+    /// one from a computer that still says it, and a request about something else, as before.
+    #[test]
+    fn a_write_on_the_main_is_mailed_without_what_the_mail_says() {
+        let mail = |act: &Value| json!({"at": 1_000, "workQueue": {"act": act}});
+        for (area, item, goes) in [(crate::queue::items::MAIN_AREA, "tool", true), ("marketplace", "options/scout", false)] {
+            let act = act(area, item);
+            let whole = serde_json::to_value(&act).unwrap();
+            let mailed = act.mailed().unwrap();
+            assert_eq!(mailed.get("at").is_none() && mailed.get("method").is_none(), goes, "{area}");
+            for said in [&whole, &mailed] {
+                let read = Act::from_mail(&mail(said)).unwrap();
+                assert_eq!(serde_json::to_value(&read).unwrap(), whole);
+            }
+        }
+        let mut other = act("marketplace", "options/scout").mailed().unwrap();
+        other.as_object_mut().unwrap().remove("at");
+        assert!(Act::from_mail(&mail(&other)).is_none(), "only a write on the main is said shorter");
     }
 
     /// A request about something else is known and answered once also while the Work Queue isn't

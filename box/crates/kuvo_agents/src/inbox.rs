@@ -535,10 +535,12 @@ pub enum InboxEvent {
         revision: u32,
     },
     /// A turn started.
-    /// `turn`: the id of what began it.
+    /// `turn`: the id of what began it. `at`: when. `goes_on`: an earlier resident began it.
     Started {
         session: String,
         turn: String,
+        at: i64,
+        goes_on: bool,
     },
     /// A turn ended: as its agent said, unless you stopped it (`stopped`).
     Ended {
@@ -638,11 +640,13 @@ impl InboxEvent {
                 let (kind, data) = told.words(session);
                 (session, kind, data)
             }
-            Self::Started { session, turn } => (
-                session,
-                "session.execution.started",
-                json!({"sessionID": session, "turn": turn}),
-            ),
+            Self::Started { session, turn, at, goes_on } => {
+                let mut data = json!({"sessionID": session, "turn": turn, "at": at});
+                if *goes_on {
+                    data["goesOn"] = true.into();
+                }
+                (session, "session.execution.started", data)
+            }
             Self::Ended {
                 session,
                 outcome,

@@ -42,7 +42,7 @@ try {
     box.agents.seed(session, { title: "Helper", directory: folder });
     const resident = box.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
     createInterface({ input: resident.child.stderr }).on("line", line => {
-      const match = line.match(/relay-frame (\w+) (\d+)/);
+      const match = line.match(/relay-frame (\w+)\S* (\d+)/);
       if (!match) return;
       const entry = frames[match[1]] ??= [0, 0];
       entry[0]++;

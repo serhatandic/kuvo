@@ -41,6 +41,12 @@ fn told_first(name: &str) -> bool {
     NAMES.contains(name)
 }
 
+/// What a conversation on another computer does (`View::peer_turn`).
+pub struct PeerTurn {
+    pub at_work: bool,
+    pub asked: Option<i64>,
+}
+
 #[derive(Clone)]
 pub struct View {
     pub roster: Arc<Roster>,
@@ -634,6 +640,19 @@ impl View {
         Some(&self.lists.get(key)?.value.sessions)
     }
 
+    /// What a conversation on another of your computers does now, as that computer last told: whether
+    /// it's at work, and since when it waits for the person. None where that isn't known: the
+    /// computer is away, or hasn't told its list yet.
+    pub fn peer_turn(&self, session: &str, now: Millis) -> Option<PeerTurn> {
+        self.lists.iter().find_map(|(key, copy)| {
+            let rows = &copy.value.sessions;
+            let row = &rows[rows.binary_search_by(|row| row.id.as_str().cmp(session)).ok()?];
+            if row.facts.away == Some(true) || self.copy_standing(*key, copy.seen, now).away() { return None; }
+            let asked = copy.value.waiting.iter().find(|ask| ask.session == session && !ask.ask_for_bot);
+            Some(PeerTurn { at_work: lists::at_work(&row.facts), asked: asked.and_then(|ask| ask.since.as_f64()).map(|at| at as i64) })
+        })
+    }
+
     /// Whether that computer last told that `session` waits for the person.
     pub fn peer_waits(&self, key: &ComputerKey, session: &str) -> bool {
         self.lists.get(key).is_some_and(|lists| lists.value.waiting.iter().any(|row| row.session == session))
@@ -716,6 +735,7 @@ impl View {
         features.push(USAGE_ON_DEMAND);
         features.push(crate::session_follow::TOGETHER_FEATURE);
         features.push(kuvo_wire::mail::BYTES);
+        features.push(kuvo_wire::mail::PACKED);
         features.push(crate::ownership::TELLS_HELD);
         features.push(lists::accounts::FEATURE);
         features.push(lists::asked::FEATURE);

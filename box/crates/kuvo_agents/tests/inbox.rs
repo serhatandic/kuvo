@@ -1249,7 +1249,7 @@ async fn a_stop_for_the_turn_under_way_stops_it() {
     let turn = case.send(&id, "work", Delivery::Steer).await;
     let said = answered(async {
         loop {
-            if let InboxEvent::Started { session, turn } = events.recv().await.unwrap() && session == id {
+            if let InboxEvent::Started { session, turn, .. } = events.recv().await.unwrap() && session == id {
                 break turn;
             }
         }
@@ -3120,7 +3120,7 @@ async fn agent_exit_retry_keeps_its_approvals_and_its_limit_under_the_next_resid
     let mut events = case.runs.events();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if let InboxEvent::Started { session, turn: started } = events.recv().await.unwrap() {
+            if let InboxEvent::Started { session, turn: started, .. } = events.recv().await.unwrap() {
                 assert_eq!(session, id);
                 assert_eq!(started, turn);
                 break;

@@ -419,6 +419,8 @@ struct Conversation {
     step_seen_while_starting: bool,
     /// The turn an earlier resident left under way, being taken up here.
     recovered: Option<AdoptedTurn>,
+    /// The turn that gets ready is one an earlier resident began.
+    goes_on: bool,
     /// A turn its agent began on its own, taken: it starts before what waits in line.
     own: Option<line::OwnStart>,
     /// Explicit Stop also declines an agent's late autonomous continuation.
@@ -1975,11 +1977,11 @@ impl Service {
             command => command,
         };
         let Some((session, needs)) = command.conversation() else {
-            return self.run_command(state, command).await;
+            return Box::pin(self.run_command(state, command)).await;
         };
         let session = session.to_owned();
         if self.goes_now(state, &session, needs).await {
-            return self.run_command(state, command).await;
+            return Box::pin(self.run_command(state, command)).await;
         }
         match command {
             Command::Line(line::Request::Interrupt { session, resume: false, only, reply }) => {
@@ -2067,7 +2069,7 @@ impl Service {
             return false;
         };
         // (With what it passes on, as if from inside it.)
-        self.run_command(state, command).await;
+        Box::pin(self.run_command(state, command)).await;
         self.pass_on(state).await;
         if let Some(started) = state.parked.get_mut(session) {
             started.commands.extend(rest.commands);
@@ -2192,7 +2194,7 @@ impl Service {
     async fn run_command(&self, state: &mut State, command: Command) {
         debug_assert!(!state.running, "A command started inside another: pass it on (State::passed_on).");
         state.running = true;
-        self.execute(state, command).await;
+        Box::pin(self.execute(state, command)).await;
         state.running = false;
     }
 
@@ -2299,7 +2301,7 @@ impl Service {
                 if state.after_ends.contains_key(&session) {
                     self.follow_end(state, &session).await;
                 } else {
-                    self.advance(state, &session, None).await;
+                    Box::pin(self.advance(state, &session, None)).await;
                     if idle {
                         self.emit_idle(state, &session);
                     } else {
@@ -2679,7 +2681,7 @@ impl Service {
                     )
                 });
             }
-            Command::Line(request) => self.line_request(state, request).await,
+            Command::Line(request) => Box::pin(self.line_request(state, request)).await,
             Command::Steered(steered) => self.steered(state, *steered).await,
             Command::RetryAnswer { session, id, turn } => {
                 self.retry_answer(state, &session, &id, &turn).await;
@@ -2699,7 +2701,7 @@ impl Service {
             // (One whose end was since followed, or replaced by a later end's, is let go of.)
             Command::AfterRestart { session } => {
                 if state.conversation(&session).recovery == line::Recovery::Question {
-                    self.after_restart(state, &session).await;
+                    Box::pin(self.after_restart(state, &session)).await;
                 }
             }
             Command::AfterEnd { session, wait } => {
@@ -2779,6 +2781,7 @@ impl Service {
         conversation.asked = None;
         conversation.recovery = line::Recovery::None;
         conversation.switching = None;
+        conversation.goes_on = false;
         conversation.doing = Doing::Starting {
             stop: input.start_cancel.clone(),
             id: input.id.clone(),
@@ -2847,9 +2850,12 @@ impl Service {
             .turns
             .spawn(async move { (ended, turn.finished().await) });
         self.publish(state);
+        let goes_on = std::mem::take(&mut state.conversation(&session).goes_on);
         let _ = self.events.send(InboxEvent::Started {
             session: session.clone(),
             turn: id,
+            at: kuvo_store::now_ms(),
+            goes_on,
         });
         // (What was steered meanwhile waits for a busy conversation, before its steps.)
         Box::pin(self.handle(state, Command::Started { session })).await;
@@ -3112,7 +3118,7 @@ impl Service {
             if summarize && advance {
                 self.summarize_when_full(state, session).await;
             }
-            self.advance(state, session, Some(advance)).await;
+            Box::pin(self.advance(state, session, Some(advance))).await;
             self.emit_idle(state, session);
         }
     }

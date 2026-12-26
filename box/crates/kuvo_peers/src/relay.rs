@@ -3,7 +3,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     sync::Arc,
     time::Duration,
 };
@@ -173,9 +173,16 @@ impl From<&Event> for RelayEvent {
 
 /// A passive peer mail receiver (group chats and usage): no second relay listener or idle task.
 type PeerMailReceiver = Arc<dyn Fn([u8; 32], &Envelope) + Send + Sync>;
-/// The computers that read files in mail as bytes (`mail::BYTES`), as each said since it last came:
-/// one that's back may run an earlier version than before.
-type TakesBytes = Arc<std::sync::Mutex<HashSet<[u8; 32]>>>;
+/// How a computer reads mail beside plain JSON: files in it as bytes (`mail::BYTES`), or all of it
+/// packed too (`mail::PACKED`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    Bytes,
+    Packed,
+}
+/// How each computer reads mail, as it said since it last came: one that's back may run an earlier
+/// version than before.
+type TakesBytes = Arc<std::sync::Mutex<HashMap<[u8; 32], Reads>>>;
 type PeerMailSlot = Arc<std::sync::OnceLock<PeerMailReceiver>>;
 
 /// Access for the setup and engine crates to the existing connection. A handle can subscribe
@@ -240,10 +247,13 @@ impl RelayHandle {
         let _ = self.peer_mail.set(receiver);
     }
 
-    /// Whether a computer reads files in mail as bytes, as it says now. Forgotten once it's gone.
-    pub fn takes_bytes(&self, key: [u8; 32], takes: bool) {
+    /// How a computer reads mail, as it says now. Forgotten once it's gone.
+    pub fn takes_bytes(&self, key: [u8; 32], reads: Option<Reads>) {
         let mut all = self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if takes { all.insert(key); } else { all.remove(&key); }
+        match reads {
+            Some(reads) => { all.insert(key, reads); }
+            None => { all.remove(&key); }
+        }
     }
 
     pub(crate) fn nobody_takes_bytes(&self) {
@@ -1076,10 +1086,11 @@ impl Owner {
     }
 
     fn seal(&self, envelope: &Envelope, to: &[u8; 32]) -> Result<Vec<u8>, kuvo_wire::mail::Error> {
-        if self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(to) {
-            envelope.seal_bytes(&self.config.key, to)
-        } else {
-            envelope.seal(&self.config.key, to)
+        let reads = self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(to).copied();
+        match reads {
+            Some(Reads::Packed) => envelope.seal_packed(&self.config.key, to),
+            Some(Reads::Bytes) => envelope.seal_bytes(&self.config.key, to),
+            None => envelope.seal(&self.config.key, to),
         }
     }
 

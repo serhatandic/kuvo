@@ -106,6 +106,8 @@ const OPENS_WITHIN: Duration = Duration::from_secs(10);
 pub(super) struct Store {
     pub root: PathBuf,
     pub(super) saved: Arc<Saved>,
+    /// What the sessions on the items do, once that's followed here (`turns`).
+    pub(super) turns: Arc<std::sync::OnceLock<super::turns::Turns>>,
     startup: tokio::sync::watch::Sender<Startup>,
 }
 
@@ -125,7 +127,7 @@ enum Startup {
 impl Store {
     pub fn new(home: &Path) -> Self {
         let root = home.join("run").join("work-queue");
-        Self { saved: Saved::of(&root), root, startup: tokio::sync::watch::channel(Startup::Ready).0 }
+        Self { saved: Saved::of(&root), root, turns: Default::default(), startup: tokio::sync::watch::channel(Startup::Ready).0 }
     }
 
     pub(super) fn deferred(home: &Path) -> Self {
@@ -227,8 +229,55 @@ impl Store {
 
     /// Every item this computer shows: the main's queue on the main, its read copy of it elsewhere
     /// (with its own items, until they've moved there), and the changes waiting for the main shown
-    /// on them. Lists, `queue_list`, `queue_show` and every lookup read this.
+    /// on them, each with the status it shows while sessions work on it (`turns`). Lists,
+    /// `queue_list`, `queue_show` and every lookup read this.
     pub fn items(&self) -> Result<Items, Error> {
+        let all = self.kept_items()?;
+        Ok(match self.turns.get() {
+            Some(turns) => super::turns::shown(turns, all),
+            None => all,
+        })
+    }
+
+    /// These items, each as it shows.
+    pub fn all_shown(&self, items: &[Arc<Item>]) -> Items {
+        let items = Arc::new(items.to_vec());
+        match self.turns.get() {
+            Some(turns) => super::turns::shown(turns, items),
+            None => items,
+        }
+    }
+
+    /// Which items here show another status than they keep, and why: what a list compares.
+    pub fn covered(&self) -> Result<Vec<(String, super::turns::Covered)>, Error> {
+        let Some(turns) = self.turns.get() else { return Ok(Vec::new()) };
+        let all = self.kept_items()?;
+        Ok(super::turns::covered(turns, &all).into_iter().map(|(at, covered)| (all[at].id.clone(), covered)).collect())
+    }
+
+    /// An item as it shows. `working`: the session whose call this is, at work on what it's on.
+    pub fn as_shown<'a>(&self, item: &'a Item, working: Option<&str>) -> std::borrow::Cow<'a, Item> {
+        let covered = self.turns.get().and_then(|turns| turns.now(working).covers(item).filter(|_| turns.followed()));
+        let Some(covered) = covered else { return std::borrow::Cow::Borrowed(item) };
+        let mut item = item.clone();
+        super::turns::show(&mut item, covered);
+        std::borrow::Cow::Owned(item)
+    }
+
+    /// Whether sessions at work show their items In progress by themselves.
+    pub fn follows_turns(&self) -> bool {
+        self.turns.get().is_some_and(super::turns::Turns::followed)
+    }
+
+    /// The status in `row` was just chosen (`turns::hold`).
+    pub fn hold(&self, owner: &str, row: &mut Value, working: Option<&str>, at: i64) {
+        let (Some(turns), Some(mut item)) = (self.turns.get(), Item::read(owner, row)) else { return };
+        super::turns::hold(&mut item, &super::turns::Chosen::Now(&turns.now(working), at));
+        row["sessions"] = item.sessions.into();
+    }
+
+    /// `items`, each with the status it keeps.
+    pub fn kept_items(&self) -> Result<Items, Error> {
         let own = self.shared_items()?;
         let copy = self.copy_items()?;
         let mut all = if copy.is_empty() {
@@ -258,16 +307,6 @@ impl Store {
 
 /// Every item of a view, shared with its other readers: one that's to be changed is copied first.
 pub(super) type Items = Arc<Vec<Arc<Item>>>;
-
-/// A row's stable fingerprint, unlike DefaultHasher, even across new builds.
-pub(super) fn fingerprint(owner: &str, item: &impl Serialize) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hasher = Sha256::new();
-    hasher.update(owner.as_bytes());
-    hasher.update([0]);
-    hasher.update(serde_json::to_vec(item).expect("serializing a saved JSON item"));
-    kuvo_wire::keys::encode(&hasher.finalize())
-}
 
 /// When an item last changed: its last edit, or its deletion.
 pub(super) fn changed_at(item: &Item) -> f64 {
@@ -331,7 +370,12 @@ pub(super) struct Item {
     pub owner: String,
     pub title: String,
     pub body: Arc<str>,
+    /// As it shows, in what's read for showing (`Store::items`): else the one it keeps.
     pub status: String,
+    /// The status it keeps, where it shows another.
+    pub own_status: Option<String>,
+    /// Since when a session on it waits for the person, where that's why it shows Needs you.
+    pub asked: Option<i64>,
     pub order: f64,
     pub priority: String,
     pub labels: Vec<String>,
@@ -349,10 +393,10 @@ pub(super) struct Item {
     pub on_main: bool,
     /// A change made here waits for the main to take it (`copies::waiting`).
     pub waiting: bool,
-    /// Its fingerprint (`fingerprint`), made once for the saved fields it was read with (named
+    /// Its digest, made once for the saved fields it was read with (named
     /// by their address) and shared with each copy of it. (Only the store's own lists are
-    /// fingerprinted, and they're never changed: a copy changed to be written isn't.)
-    pub(super) digest: Arc<std::sync::OnceLock<(usize, String)>>,
+    /// hashed, and they're never changed: a copy changed to be written isn't.)
+    pub(super) digest: Arc<std::sync::OnceLock<(usize, [u8; 32])>>,
 }
 
 impl Item {
@@ -457,6 +501,8 @@ impl Item {
             handed: list("handed", |entry| {
                 entry["from"].is_string() && entry["to"].is_string()
             }),
+            own_status: None,
+            asked: None,
             saved: Arc::new(saved.clone()),
             on_main: false,
             waiting: false,
@@ -472,7 +518,7 @@ impl Item {
             ("owner", self.owner.into()),
             ("title", self.title.into()),
             ("body", Value::from(&*self.body)),
-            ("status", self.status.into()),
+            ("status", self.own_status.unwrap_or(self.status).into()),
             ("order", self.order.into()),
             ("labels", self.labels.into()),
             ("notes", Arc::unwrap_or_clone(self.notes).into()),
@@ -551,18 +597,23 @@ impl Item {
         Value::Object(saved)
     }
 
-    /// Its fingerprint as the main counts it for its copies (`copies::publish`): made once for
-    /// the fields it was read with, again for a copy whose fields were changed since.
-    pub(super) fn digest(&self) -> String {
+    /// What its fields and whose it is come to, whatever order they're kept in: made once for the
+    /// fields it was read with, again for a copy whose fields were changed since.
+    pub(super) fn digest(&self) -> [u8; 32] {
         let fields = Arc::as_ptr(&self.saved) as usize;
         if let Some((made, digest)) = self.digest.get()
             && *made == fields
         {
-            return digest.clone();
+            return *digest;
         }
-        let digest = fingerprint(&self.owner, &*self.saved);
-        let _ = self.digest.set((fields, digest.clone()));
+        let digest = kuvo_wire::json::digest(&super::copies::steps::document(&self.owner, &self.saved));
+        let _ = self.digest.set((fields, digest));
         digest
+    }
+
+    /// Since when it's Needs you, or later: its last change, or the question that shows it so.
+    pub fn needs_you_at(&self) -> i64 {
+        self.asked.unwrap_or_default().max(self.updated.at as i64)
     }
 
     pub fn source(&self) -> Option<&Value> {
@@ -731,7 +782,7 @@ mod costs {
             time("clone every row", &mut || { std::hint::black_box(rows.clone()); });
             time("clone every Item", &mut || { std::hint::black_box(items.clone()); });
             time("compare every row", &mut || { std::hint::black_box(rows == rows.clone()); });
-            time("hash every item", &mut || { std::hint::black_box(items.iter().map(|item| fingerprint(&item.owner, &*item.saved)).count()); });
+            time("hash every item", &mut || { std::hint::black_box(items.iter().map(|item| kuvo_wire::json::digest(&super::super::copies::steps::document(&item.owner, &item.saved))).count()); });
         }
     }
 }

@@ -1,5 +1,7 @@
 //! Session links and participation in Work Queue items.
 use super::*;
+use super::tools::said;
+use crate::queue::turns::HELD;
 
 impl Writer {
     /// Adding a link only changes this item. Other links stay until explicitly removed.
@@ -21,19 +23,6 @@ impl Writer {
         sessions.push(link);
         row["sessions"] = sessions.into();
         true
-    }
-
-    pub(super) fn here_computer(&self) -> Value {
-        json!(self.peers.view().roster.here.map(|key| kuvo_wire::keys::encode(&key)))
-    }
-
-    pub(super) fn turn_from_owner(&self, session: &str, computer: &Value) -> bool {
-        self.owners.scope(session, None).is_ok_and(|scope| {
-            !scope.held && scope.owner.is_none_or(|owner| {
-                let owner = if owner.local { scope.here } else { owner.key };
-                json!(owner.map(|key| kuvo_wire::keys::encode(&key))) == *computer
-            })
-        })
     }
 
     /// The computer a conversation is on, by key: links name it with the conversation (#5340).
@@ -78,74 +67,25 @@ pub(super) fn named_sessions(value: &Value) -> impl Iterator<Item = &str> {
         .filter(|name| store::session_id(name))
 }
 
-/// Decide the status once, after removing every requested link and its questions.
-/// Only an explicit unlink can undo an automatic move to In progress.
-pub(super) fn unlink_sessions(
-    owner: &str,
-    row: &mut Value,
-    args: &Value,
-    who: &Value,
-    now: i64,
-    all: &[Arc<Item>],
-    live_work: impl FnOnce(&Item) -> bool,
-) {
-    if args["working"] != false && args.get("unlink").is_none() {
-        return;
-    }
-    let mut asking = store::array(row.get("needsYouAutomatically")).to_vec();
-    let questions_before = asking.len();
+/// Takes off the links an agent asked for: its own with working: false, others by name.
+pub(super) fn unlink_sessions(row: &mut Value, args: &Value, who: &Value, now: i64) {
     let mut remove = |session: &str| {
-        let Some(links) = row.get_mut("sessions").and_then(Value::as_array_mut) else { return false };
+        let Some(links) = row.get_mut("sessions").and_then(Value::as_array_mut) else { return };
         let count = links.len();
         links.retain(|link| link["session"] != session);
-        if links.len() == count {
-            return false;
-        }
-        asking.retain(|id| id != session);
-        if last_word(row, session) == Some("started") {
+        if links.len() != count && last_word(row, session) == Some("started") {
             let mut stop = json!({"at":now,"by":who,"kind":"stopped"});
             if who["session"] != session {
                 stop["session"] = session.into();
             }
             append_event(row, stop);
         }
-        true
     };
     if args["working"] == false && let Some(session) = who["session"].as_str() {
         remove(session);
     }
-    let mut unlinked = false;
     for session in named_sessions(&args["unlink"]) {
-        unlinked |= remove(session);
-    }
-    if !asking.is_empty() {
-        if asking.len() != questions_before {
-            row["needsYouAutomatically"] = asking.into();
-        }
-        return;
-    }
-    if questions_before != 0 {
-        row.as_object_mut().expect("queue item").remove("needsYouAutomatically");
-    }
-    let released = questions_before != 0 && row["status"] == "needs-you";
-    if !released && !(unlinked && row["status"] == "in-progress") {
-        return;
-    }
-
-    let item = Item::read(owner, row).expect("unlinked item");
-    let previous = previous_status(&item);
-    let target = match previous {
-        Some(status) if unlinked && !recorded_work(&item, None) && !live_work(&item) => status,
-        _ if released => "in-progress",
-        _ => return,
-    };
-    row["status"] = target.into();
-    row["order"] = json!(place(all, Some(&item.id), target, false));
-    append_event(row, json!({"at":now,"by":who,"kind":"moved","from":item.status,"to":target}));
-    if previous.is_some() {
-        row["automaticProgress"]["lastMove"] = json!({
-            "at":now,"session":who["session"],"from":item.status,"to":target
-        });
+        remove(session);
     }
 }
 
@@ -153,12 +93,7 @@ pub(super) fn unlink_sessions(
 /// the call names (`item`), else the first its task mentions. Nothing where it's closed, gone, or
 /// can't be changed here.
 #[derive(Clone)]
-pub struct StartLink(
-    pub(super) Writer,
-    // A main's acknowledged link may precede our read copy reaching us.
-    // Remember only the item IDs of starts made here until their first idle.
-    Arc<std::sync::Mutex<std::collections::HashMap<String, HashSet<String>>>>,
-);
+pub struct StartLink(pub(super) Writer);
 
 /// Whether the person wrote this open task, all of it, and it's this bot's.
 fn given(item: &Item, session: &str, bot: &str) -> bool {
@@ -212,7 +147,7 @@ fn words_of(item: &Item) -> String {
 
 impl StartLink {
     pub(super) fn new(writer: Writer) -> Self {
-        Self(writer, Default::default())
+        Self(writer)
     }
 
     /// Pin a visible number to its stable ID once. Later note delivery uses
@@ -300,14 +235,7 @@ impl StartLink {
             },
         };
         if writer.store.wait_ready().await.is_err() { return; }
-        if writer.link_on_main(item, task, &starter, session).await {
-            if let Ok(Some(id)) = writer.item_id(Some(&reference)).await {
-                self.1.lock().unwrap_or_else(|error| error.into_inner())
-                    .entry(session.to_owned()).or_default().insert(id);
-            }
-            self.start_if_running(session).await;
-            return;
-        }
+        if writer.link_on_main(item, task, &starter, session).await { return; }
         let session_id = session.to_owned();
         let _ = writer.in_turn(move |writer| {
             let session = session_id;
@@ -336,327 +264,95 @@ impl StartLink {
             compaction.finish(&writer)
         })
         .await;
-        self.start_if_running(session).await;
     }
 
-    async fn start_if_running(&self, session: &str) {
-        if self.0.engine.session_running(session) {
-            let catalog = self.0.sessions.catalog();
-            self.session_activity(session, catalog.title(session).unwrap_or(session), Activity::Started).await;
-        }
-    }
-}
-
-/// Lifecycle changes are conditional on the authoritative item, not a read copy.
-#[derive(Clone, Copy)]
-pub enum Activity {
-    Started,
-    LegacyStarted,
-    Idle,
-    Asked,
-    Answered,
-}
-
-impl Activity {
-    pub(super) fn phase(self) -> &'static str {
-        match self {
-            Self::Started | Self::LegacyStarted => "started",
-            Self::Idle => "turn-idle",
-            Self::Asked => "asked",
-            Self::Answered => "answered",
-        }
-    }
-
-    pub(super) fn from_args(args: &Value) -> Option<Self> {
-        match args["_kuvoLifecycle"].as_str()? {
-            "started" if args.get("_kuvoTurnComputer").is_some() => Some(Self::Started),
-            "started" => Some(Self::LegacyStarted),
-            "turn-idle" if args.get("_kuvoTurnComputer").is_some() => Some(Self::Idle),
-            "asked" => Some(Self::Asked),
-            "answered" => Some(Self::Answered),
-            _ => None, // Older computers' "ended" must not move an item to review.
-        }
-    }
-
-    fn target(self) -> &'static str {
-        match self {
-            Self::Asked => "needs-you",
-            _ => "in-progress",
-        }
-    }
-}
-
-/// A start's move is kept separately from explicit status choices. The history
-/// is the source of the previous status; the small receipt also survives the
-/// bounded history dropping that entry.
-pub(super) fn remember_start(row: &mut Value, previous: &str, session: &Value, now: i64) {
-    row["automaticProgress"] = json!({"from":previous,"to":"in-progress","session":session,"at":now});
-}
-
-fn previous_status(item: &Item) -> Option<&'static str> {
-    let start = item.saved.get("automaticProgress")?;
-    // A rollback might have changed the status without clearing the receipt.
-    // A later move must match the last automatic movement we recorded.
-    let last = start.get("lastMove").unwrap_or(start);
-    if item.events.iter().rev()
-        .find(|event| event["kind"] == "moved" && event["from"] != event["to"])
-        .is_some_and(|event| {
-            event["at"] != last["at"] || event["by"]["session"] != last["session"]
-                || event["from"] != last["from"] || event["to"] != last["to"]
-        })
-    {
-        return None;
-    }
-    let prior = item.events.iter().rev()
-        .find(|event| {
-            event["kind"] == "moved" && event["at"] == start["at"]
-                && event["by"]["session"] == start["session"]
-                && event["to"] == "in-progress" && event["from"] == start["from"]
-        })
-        .map_or(&start["from"], |event| &event["from"]);
-    match prior.as_str()? {
-        "todo" => Some("todo"),
-        "backlog" => Some("backlog"),
-        "waiting" => Some("waiting"),
-        _ => None,
-    }
-}
-
-/// Whether a recorded turn is the one `args` speak of: on the same computer, and begun by the same
-/// message. A turn right behind another has no idle between them, so only its id tells them apart.
-/// One without an id counts as the same.
-fn is_turn(recorded: &Value, args: &Value) -> bool {
-    recorded["running"] == true && recorded["computer"] == args["_kuvoTurnComputer"]
-        && (recorded["turn"].is_null() || args["_kuvoTurn"].is_null() || recorded["turn"] == args["_kuvoTurn"])
-}
-
-fn recorded_work(item: &Item, except: Option<&str>) -> bool {
-    item.sessions.iter().any(|link| {
-        link["session"].as_str() != except && link["activeTurn"]["running"] == true
-            && crate::queue::view::on_it(item, link)
-    })
-}
-
-/// `args`: the lifecycle write's own, naming its computer and turn.
-pub(super) fn activity_status<'a>(
-    item: &'a Item,
-    session: &str,
-    activity: Activity,
-    args: &Value,
-    other_work: bool,
-) -> Option<&'a str> {
-    if item.removed.is_some() {
-        return None;
-    }
-    let link = item.sessions.iter().find(|link| link["session"] == session)?;
-    let on_it = crate::queue::view::on_it(item, link);
-    let active = link["activeTurn"]["running"] == true;
-    let this_turn = is_turn(&link["activeTurn"], args);
-    // A link isn't necessarily work on this item. An idle only clears a turn
-    // recorded by this computer, not a later turn on a different computer.
-    if !matches!(activity, Activity::Answered | Activity::Idle) && !on_it {
-        return None;
-    }
-    let started = link["firstTurn"] == true || item.events.iter().any(|event| {
-        event["kind"] == "started"
-            && event["by"]["session"] == session
-            && event["at"].as_f64().unwrap_or_default() >= link["since"].as_f64().unwrap_or_default()
-    });
-    let other_active = other_work || recorded_work(item, Some(session));
-    match (activity, item.status.as_str()) {
-        (Activity::Started, "todo" | "backlog" | "waiting") if !this_turn => Some("in-progress"),
-        (Activity::LegacyStarted, "todo" | "backlog" | "waiting") => Some("in-progress"),
-        (Activity::Started, "in-progress") if !this_turn => Some("in-progress"),
-        (Activity::Started, "needs-you") if !this_turn && !automatic_asks(item).is_empty() => Some("needs-you"),
-        (Activity::LegacyStarted, "in-progress") if !started => Some("in-progress"),
-        (Activity::Idle, "in-progress") if this_turn && !other_active => {
-            Some(previous_status(item).unwrap_or("in-progress"))
-        }
-        (Activity::Idle, _) if this_turn => Some(&item.status),
-        (Activity::Asked, "in-progress") => Some("needs-you"),
-        (Activity::Asked, "todo" | "backlog" | "waiting")
-            if previous_status(item) == Some(item.status.as_str()) => Some("needs-you"),
-        (Activity::Asked, "needs-you") if !automatic_asks(item).is_empty() && !automatic_asks(item).iter().any(|id| id == session) => Some("needs-you"),
-        (Activity::Answered, "needs-you") if automatic_asks(item).iter().any(|id| id == session) =>
-            Some(if automatic_asks(item).len() != 1 { "needs-you" }
-                else if !active && !other_active { previous_status(item).unwrap_or("in-progress") }
-                else { "in-progress" }),
-        _ => None,
-    }
-}
-
-impl Writer {
-    /// Do not put an item down while another linked session is live here, even
-    /// if that session's start event is still in the line.
-    pub(super) fn other_work(&self, item: &Item, except: Option<&str>) -> bool {
-        let running = self.engine.running_sessions();
-        let peers = self.peers.view();
-        item.sessions.iter().any(|link| {
-            let Some(id) = link["session"].as_str() else { return false; };
-            if Some(id) == except || !crate::queue::view::on_it(item, link) { return false; }
-            if running.contains(id) { return true; }
-            // A computer before turn-idle may still have started work on a
-            // linked item. A known turn record wins over its lagging list.
-            if link.get("activeTurn").is_some() { return false; }
-            peers.owner_of(kuvo_peers::directory::RecordScope::Session, id, self.peers.now())
-                .filter(|owner| !owner.local)
-                .and_then(|owner| peers.peer_sessions(&owner.key?))
-                .is_some_and(|rows| rows.iter().any(|row| row.id == id
-                    && row.facts.at_work.unwrap_or(row.facts.running == Some(true))))
-        })
-    }
-}
-
-pub(super) fn automatic_asks(item: &Item) -> Vec<String> {
-    store::array(item.saved.get("needsYouAutomatically"))
-        .iter().filter_map(Value::as_str).map(str::to_owned).collect()
-}
-
-impl StartLink {
-    /// Recover the automatic waiting state after a restart, including an ask
-    /// that was answered just before the previous resident stopped.
-    pub(crate) async fn waiting_sessions(&self) -> HashSet<String> {
-        if self.0.store.wait_ready().await.is_err() { return HashSet::new(); }
-        let store = self.0.store.clone();
-        blocking(move || {
-            Ok(store.items()?.iter()
-                .filter(|item| item.removed.is_none() && item.status == "needs-you")
-                .flat_map(|item| automatic_asks(item)).collect())
-        }).await.unwrap_or_default()
-    }
-
-    pub(crate) fn turn_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+    pub(crate) fn queue_changes(&self) -> tokio::sync::watch::Receiver<u64> {
         store::writes()
     }
 
-    /// On restart, the runtime knows which holders were taken up. A saved
-    /// active turn belonging here but not taken up needs its usual idle write.
-    /// Also follow queue writes: a member's read copy may arrive after startup.
-    /// Do not continually send the same idle while an offline write waits.
-    /// True where an agent the last box stopped is still on its way out: look again soon, since
-    /// its turn won't go on here and nothing says when it's gone.
-    pub(crate) async fn recover_turns(&self, settled: &mut HashSet<(String, String, i64)>) -> bool {
-        if self.0.store.wait_ready().await.is_err() { return false; }
-        let writer = self.0.clone();
-        let computer = writer.here_computer();
-        let Ok(candidates) = blocking(move || {
-            Ok(writer.store.items()?.iter().filter(|item| item.removed.is_none()).flat_map(|item| {
-                let computer = &computer;
-                item.sessions.iter()
-                    .filter(move |link| link["activeTurn"]["running"] == true
-                        && link["activeTurn"]["computer"] == *computer)
-                    .filter_map(move |link| Some((item.id.clone(), link["session"].as_str()?.to_owned(),
-                        link["activeTurn"]["at"].as_i64()?)))
-            }).collect::<HashSet<_>>())
-        }).await else { return false; };
-        settled.retain(|turn| candidates.contains(turn));
-        let live = self.0.engine.running_sessions();
-        if candidates.difference(settled).all(|(_, session, _)| live.contains(session)) { return false; }
-        let Ok(running) = self.0.engine.recovered_queue_turns().await else { return false; };
-        let leaving = candidates.difference(settled)
-            .any(|(_, session, _)| running.contains(session) && !live.contains(session));
-        let sessions = candidates.difference(settled)
-            .filter(|(_, session, _)| !running.contains(session))
-            .map(|(_, session, _)| session.clone()).collect::<HashSet<_>>();
-        let mut handled = HashSet::new();
-        for session in sessions {
-            if self.0.turn_from_owner(&session, &self.0.here_computer()) {
-                let catalog = self.0.sessions.catalog();
-                if self.session_activity(&session, catalog.title(&session).unwrap_or(&session), Activity::Idle).await {
-                    handled.insert(session);
-                }
+    /// A turn of a session here began, at `began`: the statuses chosen before it, as far as this
+    /// computer knows of them, show no longer in place of its turns (`turns`). They're added to `over`,
+    /// for `end_held`. (One that's chosen during it, or is only heard of then, shows until the next:
+    /// the turn can have done that already by the time its start is looked at here.)
+    pub(crate) async fn turn_began(&self, session: &str, began: i64, over: &mut HashSet<Held>) {
+        let held = self.held().await;
+        over.extend(held.into_iter().flatten().filter(|mark| mark.is_over(session, began)));
+    }
+
+    /// Every status that shows in place of a session's turns.
+    async fn held(&self) -> Option<HashSet<Held>> {
+        let writer = &self.0;
+        if writer.store.wait_ready().await.is_err() || !writer.store.follows_turns() { return None; }
+        let store = writer.store.clone();
+        blocking(move || {
+            Ok(store.items()?.iter().flat_map(|item| {
+                item.sessions.iter().filter_map(move |link| {
+                    let session = link["session"].as_str()?.to_owned();
+                    Some(Held { item: item.id.clone(), session, at: held(item, link)? })
+                })
+            }).collect())
+        }).await.ok()
+    }
+
+    /// The main takes these marks away, each asked for once, now or as soon as it's there.
+    pub(crate) async fn end_held(&self, over: &mut HashSet<Held>) {
+        if over.is_empty() { return; }
+        let Some(held) = self.held().await else { return };
+        let writer = &self.0;
+        for mark in std::mem::take(over).into_iter().filter(|mark| held.contains(mark)) {
+            let caller = kuvo_engine::ActiveTool {
+                root: mark.session.clone(), session: mark.session.clone(),
+                name: None, seat: false, group: None, directory: None, call: None,
+            };
+            let args = json!({"item":mark.item,"_kuvoLifecycle":"started","held":mark.at});
+            if let Err(error) = writer.run_tool("queue_update", args, caller, None, &writer.engine, true).await {
+                eprintln!("Work Queue: a turn's start wasn't told ({}). It's tried again with the queue's next change.", error.status());
+                over.insert(mark);
             }
         }
-        settled.extend(candidates.into_iter().filter(|(_, session, _)| handled.contains(session)));
-        leaving
     }
+}
 
-    pub(crate) async fn session_idle(&self, session: &str) {
-        let catalog = self.0.sessions.catalog();
-        self.session_activity(session, catalog.title(session).unwrap_or(session), Activity::Idle).await;
-        if self.0.store.wait_ready().await.is_err() { return; }
-        let known = self.1.lock().unwrap_or_else(|error| error.into_inner()).get(session).cloned();
-        let Some(known) = known else { return; };
-        let store = self.0.store.clone();
-        let session_id = session.to_owned();
-        let Ok(pending) = blocking(move || {
-            Ok(store.items()?.iter()
-                .filter(|item| known.contains(&item.id) && !item.sessions.iter().any(|row| row["session"] == session_id))
-                .map(|item| item.id.clone()).collect::<HashSet<_>>())
-        }).await else { return; };
-        let mut links = self.1.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(ids) = links.get_mut(session) {
-            ids.retain(|id| pending.contains(id));
-            if ids.is_empty() { links.remove(session); }
-        }
+/// A status that was chosen while this session was at the item.
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Held {
+    item: String,
+    session: String,
+    at: i64,
+}
+
+impl Held {
+    /// Whether the turn of `session` that began at `began` shows from now on.
+    fn is_over(&self, session: &str, began: i64) -> bool {
+        self.session == session && self.at < began
     }
+}
 
-    /// Use the ordinary queue write path, including forwarding and the offline outbox.
-    pub(crate) async fn session_activity(&self, session: &str, title: &str, activity: Activity) -> bool {
-        let turn = match activity {
-            Activity::Started => self.0.engine.queue_turn(session).await,
-            _ => None,
-        };
-        self.turn_activity(session, title, activity, turn.as_deref()).await
-    }
+/// When the status shown in place of this session's turn was chosen.
+fn held(item: &Item, link: &Value) -> Option<i64> {
+    let open = matches!(item.status.as_str(), "todo" | "backlog" | "waiting") && item.removed.is_none();
+    link[HELD].as_i64().filter(|_| open)
+}
 
-    /// `turn`: the id of the turn that started, where it's known.
-    pub(crate) async fn turn_activity(&self, session: &str, title: &str, activity: Activity, turn: Option<&str>) -> bool {
-        let writer = &self.0;
-        if writer.store.wait_ready().await.is_err() { return false; }
-        let home = writer.store.root.parent().and_then(Path::parent).expect("Work Queue under home");
-        let known = self.1.lock().unwrap_or_else(|error| error.into_inner()).get(session).cloned().unwrap_or_default();
-        // Idle only settles a turn the queue already recorded. Its session
-        // may now be deleted (or have stopped using the queue).
-        if !kuvo_store::queue_preferences::enabled(home)
-            || (!matches!(activity, Activity::Idle) && !writer.engine.queue_session_enabled(session).await)
-        {
-            return false;
-        }
-        let mut written = json!({"_kuvoLifecycle":activity.phase(),"_kuvoTurnComputer":writer.here_computer()});
-        if let Some(turn) = turn {
-            written["_kuvoTurn"] = turn.into();
-        }
-        let source = written.clone();
-        let store = writer.store.clone();
-        let session_id = session.to_owned();
-        let Ok(items) = blocking(move || {
-            Ok(store.items()?.iter().filter_map(|item| {
-                let status = activity_status(item, &session_id, activity, &source, false).or_else(|| {
-                    // The authority can already have the link or start absent in our copy. (Not a
-                    // link our copy shows as off the item: it moves nothing, #5568. A session that
-                    // took it up a moment ago, before our copy heard, waits for its next turn.)
-                    let linked = item.sessions.iter().any(|row| row["session"] == session_id
-                        && (matches!(activity, Activity::Answered | Activity::Idle) || crate::queue::view::on_it(item, row)));
-                    (item.on_main && item.removed.is_none() && (known.contains(&item.id) || linked))
-                        .then_some(activity.target())
-                })?;
-                let status = status.to_owned();
-                Some((item.id.clone(), status))
-            }).collect::<Vec<_>>())
-        }).await else { return false; };
-        if items.is_empty() { return true; }
-        let name = limit(&plain_name(title), 200);
-        let name = if name.is_empty() { session } else { &name };
-        let mut accepted = true;
-        for (id, status) in items {
-            let caller = kuvo_engine::ActiveTool {
-                root: session.to_owned(),
-                session: session.to_owned(),
-                name: Some(name.to_owned()),
-                seat: false,
-                group: None,
-                directory: None,
-                call: None,
-            };
-            let mut arguments = written.clone();
-            arguments["item"] = id.into();
-            arguments["status"] = status.into();
-            accepted &= writer.run_tool("queue_update", arguments, caller, None, &writer.engine, true)
-                .await.is_ok_and(|answer| answer["isError"] != true);
-        }
-        writer.copies.confirm().await;
-        accepted
+impl Writer {
+    /// On the main: the session's next turn began (`StartLink::turn_began`), unless the status was
+    /// chosen anew since. Nobody changed the item, so it says nothing of it.
+    pub(in crate::queue::items) async fn turn_began(&self, args: Value, caller: kuvo_engine::ActiveTool) -> Result<Value, Refusal> {
+        self.in_turn(move |writer| {
+            let (all, compaction) = writer.changes()?;
+            let found = all.iter().find(|item| args["item"] == *item.id).and_then(|item| {
+                let link = item.sessions.iter().position(|link| link["session"] == *caller.root)?;
+                (held(item, &item.sessions[link])? == args["held"].as_i64()?).then_some((item, link))
+            });
+            if let Some((item, link)) = found {
+                let mut row = Value::Object((*item.saved).clone());
+                row["sessions"][link].as_object_mut().expect("queue link").remove(HELD);
+                let updated = Item::read(&item.owner, &row).expect("linked queue item");
+                writer.replace_item(item, updated)?;
+            }
+            compaction.finish(writer)?;
+            Ok(said(""))
+        }).await
     }
 }
 
@@ -677,46 +373,9 @@ fn set_on_it(row: &mut Value, session: &str, on: bool) {
         .and_then(|links| links.iter_mut().find(|link| link["session"] == session))
     {
         link["onIt"] = on.into();
-    }
-}
-
-/// A link's first working turn has been seen, also for older computers which
-/// send only starts and do not record the lifetime of each turn.
-pub(super) fn mark_first_turn(row: &mut Value, session: &str) {
-    if let Some(link) = row["sessions"].as_array_mut()
-        .and_then(|links| links.iter_mut().find(|link| link["session"] == session))
-    {
-        link["firstTurn"] = true.into();
-    }
-}
-
-/// Record a running turn on the authority, so another session's idle cannot
-/// mistake a late session list or read copy for proof that everyone stopped.
-/// Taking the item up again in the same turn leaves its record as it is.
-pub(super) fn record_turn(row: &mut Value, session: &str, args: &Value, active: bool, now: i64) {
-    if let Some(link) = row["sessions"].as_array_mut()
-        .and_then(|links| links.iter_mut().find(|link| link["session"] == session))
-    {
-        if active && is_turn(&link["activeTurn"], args) {
-            return;
-        }
-        link["activeTurn"] = json!({"computer":args["_kuvoTurnComputer"],"running":active,"at":now});
-        if active && args["_kuvoTurn"].is_string() {
-            link["activeTurn"]["turn"] = args["_kuvoTurn"].clone();
-        }
-    }
-}
-
-/// A new item taken up without a chosen status would otherwise start in Todo.
-/// Keep that default in its history, just as for a previously saved Todo.
-pub(super) fn record_new_work(row: &mut Value, args: &Value, who: &Value, auto_start: bool, now: i64) {
-    if args.get("_kuvoTurnComputer").is_some()
-        && let Some(session) = who["session"].as_str()
-    {
-        record_turn(row, session, args, true, now);
-        if auto_start {
-            append_event(row, json!({"at":now,"by":who,"kind":"moved","from":"todo","to":"in-progress"}));
-            remember_start(row, "todo", &who["session"], now);
+        if on {
+            // (Whatever was chosen before, it's at it now.)
+            link.as_object_mut().expect("queue link").remove(HELD);
         }
     }
 }
@@ -755,131 +414,33 @@ mod tests {
     }
 
     fn working_item() -> Value {
-        let mut row = json!({
+        json!({
             "id": format!("wqi_{}", "u".repeat(20)),
             "title": "Shared work", "status": "in-progress", "order": 5,
-            "sessions": [{"session":"ses_one","since":1,"onIt":true,"activeTurn":{"running":true}}],
-            "events": [{"at":1,"by":{"session":"ses_one","name":"One"},"kind":"moved",
-                "from":"waiting","to":"in-progress"}]
-        });
-        remember_start(&mut row, "waiting", &json!("ses_one"), 1);
-        row
+            "sessions": [{"session":"ses_one","since":1,"onIt":true}],
+            "events": [{"at":1,"by":{"session":"ses_one","name":"One"},"kind":"started"}]
+        })
     }
 
-    fn update(row: &mut Value, args: Value) -> Item {
-        let who = json!({"session":"ses_one","name":"One"});
-        unlink_sessions("usr_you", row, &args, &who, 3, &[], |_| false);
-        Item::read("usr_you", row).unwrap()
+    /// The start of a turn is looked at after it, so a status the turn chose already is there by then.
+    #[test]
+    fn a_turns_start_ends_only_what_was_chosen_before_it() {
+        let chosen = |at| Held { item: "wqi_one".into(), session: "ses_one".into(), at };
+        assert!(chosen(9).is_over("ses_one", 10));
+        assert!(!chosen(10).is_over("ses_one", 10));
+        assert!(!chosen(11).is_over("ses_one", 10));
+        assert!(!chosen(9).is_over("ses_two", 10));
     }
 
     #[test]
-    fn unlinking_the_last_worker_restores_waiting() {
-        let item = update(&mut working_item(), json!({"unlink":["ses_one"]}));
-        assert!(item.sessions.is_empty());
-        assert_eq!(item.status, "waiting");
-        assert_eq!(item.order, 0.0);
-        let moved = item.events.last().unwrap();
-        assert_eq!(moved["from"], "in-progress");
-        assert_eq!(moved["to"], "waiting");
-    }
-
-    #[test]
-    fn unlinking_leaves_another_turn_in_progress_until_it_too_is_unlinked() {
-        let mut row = working_item();
-        row["sessions"].as_array_mut().unwrap().push(json!({"session":"ses_two","onIt":true,"activeTurn":{"running":true}}));
-        let item = update(&mut row, json!({"unlink":["ses_one"]}));
-        assert_eq!(item.status, "in-progress");
-        assert_eq!(item.sessions[0]["session"], "ses_two");
-        assert_eq!(update(&mut row, json!({"unlink":["ses_two"]})).status, "waiting");
-    }
-
-    #[test]
-    fn unlinking_leaves_needs_you_until_the_last_question_is_unlinked() {
-        let mut row = working_item();
-        row["sessions"].as_array_mut().unwrap().push(json!({"session":"ses_two","onIt":true,"activeTurn":{"running":false}}));
-        row["status"] = "needs-you".into();
-        row["needsYouAutomatically"] = json!(["ses_one","ses_two"]);
-        row["automaticProgress"]["lastMove"] =
-            json!({"at":2,"session":"ses_two","from":"in-progress","to":"needs-you"});
-        append_event(&mut row, json!({"kind":"moved","at":2,"by":{"session":"ses_two","name":"Two"},
-            "from":"in-progress","to":"needs-you"}));
-        assert_eq!(update(&mut row, json!({"unlink":["ses_one"]})).status, "needs-you");
-        let item = update(&mut row, json!({"unlink":["ses_two"]}));
-        assert_eq!(item.status, "waiting");
-        assert_eq!(item.events.last().unwrap()["from"], "needs-you");
-    }
-
-    #[test]
-    fn unlinking_respects_a_later_manual_move_even_with_an_old_receipt() {
-        let mut row = working_item();
-        append_event(&mut row, json!({"kind":"moved","at":2,"by":{"user":true},
-            "from":"in-progress","to":"in-review"}));
-        append_event(&mut row, json!({"kind":"moved","at":3,"by":{"user":true},
-            "from":"in-review","to":"in-progress"}));
-        assert_eq!(update(&mut row, json!({"unlink":["ses_one"]})).status, "in-progress");
-    }
-
-    #[test]
-    fn working_false_keeps_the_status_when_the_last_worker_stops() {
-        let item = update(&mut working_item(), json!({"working":false}));
-        assert!(item.sessions.is_empty());
-        assert_eq!(item.status, "in-progress");
-    }
-
-    /// A question posted durably can outlive its turn (the turn's Idle moves the item back to
-    /// Todo first); when the question's Asked arrives, the linked item still moves to Needs you.
-    #[test]
-    fn an_open_question_moves_a_linked_item_from_todo_to_needs_you() {
-        let item = Item::read(
-            "usr_you",
-            &json!({
-                "id": format!("wqi_{}", "q".repeat(20)),
-                "title": "Decision",
-                "status": "todo",
-                "order": 1,
-                "sessions": [{"session": "ses_q", "since": 1, "onIt": true}],
-                "events": [
-                    {"at": 1, "by": {"session": "ses_q", "name": "Decision"}, "kind": "moved", "from": "todo", "to": "in-progress"},
-                    {"at": 2, "by": {"session": "ses_q", "name": "Decision"}, "kind": "moved", "from": "in-progress", "to": "todo"},
-                ],
-                "automaticProgress": {
-                    "from": "todo", "to": "in-progress", "session": "ses_q", "at": 1,
-                    "lastMove": {"at": 2, "session": "ses_q", "from": "in-progress", "to": "todo"},
-                },
-            }),
-        )
-        .unwrap();
-        let args = json!({"_kuvoLifecycle": "asked", "_kuvoTurnComputer": "lab"});
-        assert_eq!(
-            activity_status(&item, "ses_q", Activity::Asked, &args, false),
-            Some("needs-you")
-        );
-    }
-
-    /// A person moving a linked item to Todo, Backlog or Waiting by hand clears its automatic
-    /// receipt: an open question must not override their choice, nor move it again when answered.
-    #[test]
-    fn a_hand_moved_item_is_not_overridden_by_a_question_or_its_answer() {
-        for status in ["todo", "backlog", "waiting"] {
-            let item = Item::read(
-                "usr_you",
-                &json!({
-                    "id": format!("wqi_{}", "q".repeat(20)),
-                    "title": "Decision",
-                    "status": status,
-                    "order": 1,
-                    "sessions": [{"session": "ses_q", "since": 1, "onIt": true}],
-                    "events": [
-                        {"at": 1, "by": {"session": "ses_q", "name": "Decision"}, "kind": "moved", "from": "todo", "to": "in-progress"},
-                        {"at": 2, "by": {"user": true}, "kind": "moved", "from": "in-progress", "to": status},
-                    ],
-                }),
-            )
-            .unwrap();
-            let args = json!({"_kuvoLifecycle": "asked", "_kuvoTurnComputer": "lab"});
-            assert_eq!(activity_status(&item, "ses_q", Activity::Asked, &args, false), None, "{status}");
-            let answered = json!({"_kuvoLifecycle": "answered", "_kuvoTurnComputer": "lab"});
-            assert_eq!(activity_status(&item, "ses_q", Activity::Answered, &answered, false), None, "{status}");
+    fn unlinking_takes_off_the_link_and_leaves_the_status() {
+        for args in [json!({"working":false}), json!({"unlink":["ses_one"]})] {
+            let mut row = working_item();
+            unlink_sessions(&mut row, &args, &json!({"session":"ses_one","name":"One"}), 3);
+            let item = Item::read("usr_you", &row).unwrap();
+            assert!(item.sessions.is_empty());
+            assert_eq!(item.status, "in-progress");
+            assert_eq!(item.events.last().unwrap()["kind"], "stopped");
         }
     }
 }

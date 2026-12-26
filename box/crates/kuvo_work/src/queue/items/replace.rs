@@ -4,7 +4,7 @@
 //! Where the queue isn't that one any more by its turn, a writer went first, so it's planned again
 //! from its result.
 
-use super::*;
+use super::{tools::Once, *};
 use crate::queue::{copies::files::Row, saved::Place};
 use std::collections::BTreeMap;
 
@@ -12,6 +12,8 @@ use std::collections::BTreeMap;
 pub(super) struct Changes {
     rows: BTreeMap<String, (String, Value)>,
     gone: Vec<String>,
+    /// What this change is made under, on which item, and what it answers.
+    once: Option<(Once, String, Option<Value>)>,
 }
 
 impl Changes {
@@ -32,12 +34,20 @@ impl Changes {
         self.gone.push(id.into());
     }
 
+    /// Kept with the change, so the same one asked for again is known.
+    pub(super) fn made(&mut self, once: Option<&Once>, item: &str, answer: Option<&Value>) {
+        self.once = once.map(|once| (once.clone(), item.to_owned(), answer.cloned()));
+    }
+
     pub(super) fn save(self, store: &Store) -> Result<(), Error> {
         let rows = self.rows.into_values().map(|(owner, row)| {
             let item = Item::read(&owner, &row).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?.normalized();
-            Ok(Row { owner, item })
+            Ok(Row::new(owner, item))
         }).collect::<Result<_, Error>>()?;
-        store.save_items(Place::Own, rows, self.gone)
+        store.change(|| {
+            store.save_items(Place::Own, rows, self.gone)?;
+            self.once.map_or(Ok(()), |(once, item, answer)| once.record(store, &item, answer.as_ref()))
+        })
     }
 }
 
