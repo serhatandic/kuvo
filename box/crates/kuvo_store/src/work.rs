@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 use std::{collections::HashMap, io, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, PoisonError}};
 use tokio::sync::watch;
 
-mod began_anew;
-use began_anew::{added, worktrees_added};
+mod since;
+use since::{added, worktrees_added};
 
 /// Under `run`.
 pub const FILE: &str = "work/work.db";
@@ -23,12 +23,9 @@ pub struct Kept {
     old: &'static str,
     /// Where that can't be read, it's an error until it can; else it's as nothing.
     needed: bool,
-    /// Puts an earlier version's list that began with nothing over the one that's here.
+    /// Puts what an earlier version changed over the list that's here.
     over: fn(&Path, &mut Map<String, Value>, &Map<String, Value>),
 }
-
-/// In a list's mark: the file it's of was let go of since. One that's there later began with nothing.
-const BEGAN_ANEW: &str = " anew";
 
 /// What each session's starter was told of it (`kuvo_work`'s `watch/told.rs`).
 pub const TOLD: Kept = Kept { table: "told", old: "run/work/told.json", needed: false, over: added };
@@ -52,7 +49,8 @@ impl sqlite::Schema for Work {
         "CREATE TABLE told (part TEXT NOT NULL, key TEXT NOT NULL, place INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (part, key)) WITHOUT ROWID;
          CREATE TABLE worktree (part TEXT NOT NULL, key TEXT NOT NULL, place INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (part, key)) WITHOUT ROWID;
          CREATE TABLE taken (name TEXT PRIMARY KEY, mark TEXT NOT NULL) WITHOUT ROWID;",
-    )];
+    // (`list`: that file as it was taken in, until it goes.)
+    ), |db| db.execute_batch("ALTER TABLE taken ADD COLUMN list TEXT")];
     type Tables<'a> = Tables<'a>;
 
     fn tables(db: &Connection) -> Tables<'_> {
@@ -156,7 +154,7 @@ impl Kept {
     /// went back and came again finds it changed. (It's there until the update is over.)
     fn not_taken_in(&self, run: &Path, database: &Database) -> Result<Option<(String, Value)>, Error> {
         let Some((file, mark)) = self.old_mark(run)? else { return Ok(None) };
-        if database.read(|tables| self.taken(tables.0))?.is_some_and(|taken| taken.of(&mark)) {
+        if database.read(|tables| self.taken(tables.0))?.is_some_and(|(taken, _)| taken == mark) {
             return Ok(None);
         }
         Ok(Some((mark, self.old_value(&file)?)))
@@ -187,60 +185,60 @@ impl Kept {
     }
 
     fn old_value(&self, file: &Path) -> Result<Value, Error> {
-        match serde_json::from_slice(&std::fs::read(file)?) {
-            Err(_) if self.needed => Err(io::Error::new(io::ErrorKind::InvalidData, format!("Kuvo can’t read {}", file.display())).into()),
-            old => Ok(old.unwrap_or_default()),
-        }
+        let old: Value = serde_json::from_slice(&std::fs::read(file)?).unwrap_or_default();
+        if self.needed && !old.is_object() { return Err(self.damaged()); }
+        Ok(old)
     }
 
-    fn taken(&self, db: &Connection) -> Result<Option<Taken>, Error> {
-        Ok(db.prepare_cached("SELECT mark FROM taken WHERE name = ?1")?.query_row([self.table], |row| row.get(0)).optional()?.map(Taken))
+    fn damaged(&self) -> Error {
+        io::Error::new(io::ErrorKind::InvalidData, format!("Kuvo can’t read {}", self.old)).into()
     }
 
-    fn set_taken(&self, db: &Connection, mark: &str, anew: bool) -> Result<(), Error> {
+    /// The mark of the file that was taken in last, and its list while it's there.
+    fn taken(&self, db: &Connection) -> Result<Option<(String, Option<String>)>, Error> {
+        Ok(db.prepare_cached("SELECT mark, list FROM taken WHERE name = ?1")?.query_row([self.table], |row| Ok((row.get(0)?, row.get(1)?))).optional()?)
+    }
+
+    fn set_taken(&self, db: &Connection, mark: &str, list: Option<&str>) -> Result<(), Error> {
         db.execute(
-            "INSERT INTO taken (name, mark) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET mark = excluded.mark",
-            params![self.table, format!("{mark}{}", if anew { BEGAN_ANEW } else { "" })],
+            "INSERT INTO taken (name, mark, list) VALUES (?1, ?2, ?3) ON CONFLICT (name) DO UPDATE SET mark = excluded.mark, list = excluded.list",
+            params![self.table, mark, list],
         )?;
         Ok(())
     }
 
     /// The earlier version's file, once all of it is here: never on `read`'s word, which can be
-    /// that file's own. It's to go now: whatever is in its place later only adds to what's here.
+    /// that file's own. It's to go now, and one that's in its place later began with nothing.
     pub(crate) fn let_go(&self, run: &Path) -> Result<Option<PathBuf>, Error> {
         let Some((file, mark)) = self.old_mark(run)? else { return Ok(None) };
         self.read(run)?;
         database(run).write(|tables| {
-            if !self.taken(tables.0)?.is_some_and(|taken| taken.of(&mark)) { return Ok(None); }
-            self.set_taken(tables.0, &mark, true)?;
+            if self.taken(tables.0)?.is_none_or(|(taken, _)| taken != mark) { return Ok(None); }
+            self.set_taken(tables.0, &mark, None)?;
             Ok(Some(file))
         })
     }
 
-    /// False where another took the same file in since it was read: what changed here meanwhile stays.
+    /// Only what that version changed since its file was taken in last counts, so nothing made here
+    /// goes. False where another took the same file in since it was read.
     fn take_in(&self, run: &Path, tables: &Tables<'_>, (mark, old): (String, Value)) -> Result<bool, Error> {
-        let taken = self.taken(tables.0)?;
-        if taken.as_ref().is_some_and(|taken| taken.of(&mark)) { return Ok(false); }
-        let mut old = match old { Value::Object(old) => old, _ => Map::new() };
+        let (taken, was) = self.taken(tables.0)?.unzip();
+        if taken.as_ref() == Some(&mark) { return Ok(false); }
+        let was = was.flatten();
         let before = self.rows(tables)?;
-        // (With none taken in, what's here was all made since: that version had no list.)
-        let anew = taken.map_or(!before.is_empty(), |taken| taken.0.ends_with(BEGAN_ANEW));
-        if anew && let Some(Value::Object(mut kept)) = value(&before)? {
-            (self.over)(run, &mut kept, &old);
-            old = kept;
-        }
-        self.save(tables, &before, Some(&Value::Object(old)))?;
-        self.set_taken(tables.0, &mark, anew)?;
+        let mut kept = match value(&before)? { Some(Value::Object(kept)) => kept, _ => Map::new() };
+        let Some(file) = since::sound(old, &kept) else {
+            if self.needed { return Err(self.damaged()); }
+            // (It says nothing.)
+            self.set_taken(tables.0, &mark, was.as_deref())?;
+            return Ok(false);
+        };
+        let base: Map<String, Value> = was.map(|was| serde_json::from_str(&was)).transpose().map_err(io::Error::from)?.unwrap_or_default();
+        since::gone(&mut kept, &base, &file);
+        (self.over)(run, &mut kept, &since::news(&base, &file));
+        self.save(tables, &before, Some(&Value::Object(kept)))?;
+        self.set_taken(tables.0, &mark, Some(&Value::Object(file).to_string()))?;
         Ok(true)
-    }
-}
-
-/// The mark of the file that was taken in last.
-struct Taken(String);
-
-impl Taken {
-    fn of(&self, mark: &str) -> bool {
-        self.0.strip_suffix(BEGAN_ANEW).unwrap_or(&self.0) == mark
     }
 }
 
@@ -310,7 +308,24 @@ mod tests {
         std::fs::write(&old, "{").unwrap();
         let needed = Kept { needed: true, ..TOLD };
         assert!(needed.read(&run).is_err() && needed.change(&run, |_| Ok::<_, Error>(())).is_err(), "what's needed is never taken for nothing");
-        assert_eq!(TOLD.read(&run).unwrap(), None);
+        assert_eq!(TOLD.read(&run).unwrap().unwrap()["since"], 7, "a damaged one takes nothing away");
+    }
+
+    /// The update went back before the file was let go of, and that version told of more before it came again.
+    #[test]
+    fn what_was_told_here_stays_when_an_earlier_version_tells_more_with_its_file_in_place() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        std::fs::create_dir_all(run.join("work")).unwrap();
+        let theirs = |list: Value| std::fs::write(run.join("work/told.json"), list.to_string()).unwrap();
+        let told = || TOLD.read(&run).unwrap().unwrap();
+        theirs(json!({"since": 5, "sessions": {"ses_a": "one", "ses_b": "one", "ses_c": "one"}}));
+        assert_eq!(told()["sessions"].as_object().unwrap().len(), 3);
+        TOLD.change(&run, |kept| { let named = kept.as_mut().unwrap()["sessions"].as_object_mut().unwrap(); named.insert("ses_a".into(), json!("here")); named.insert("ses_new".into(), json!("here")); named.shift_remove("ses_c"); Ok::<_, Error>(()) }).unwrap();
+        theirs(json!({"since": 5, "sessions": {"ses_a": "one", "ses_c": "one", "ses_later": "theirs"}}));
+        assert_eq!(told()["sessions"], json!({"ses_a": "here", "ses_new": "here", "ses_later": "theirs"}), "each one's own changes, and no more");
+        theirs(json!({"since": 6, "sessions": {"ses_a": "two", "ses_c": "one", "ses_later": "theirs"}}));
+        assert_eq!(told(), json!({"since": 6, "sessions": {"ses_a": "two", "ses_new": "here", "ses_later": "theirs"}}));
     }
 
     /// Two read the earlier version's file before either took it in, as the first start's readers do.
