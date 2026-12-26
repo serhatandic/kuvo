@@ -154,18 +154,22 @@ test("a code goes into any page's field as if typed there", { timeout: 300000, s
 
   // A picture and a PDF of a page that shows one code are those of one that shows another: blank
   // where it is.
+  const sends = (length = 6) => `<input class=d name=code maxlength=${length}><script>document.querySelector(".d").addEventListener("input", event => { if (event.target.value.length === ${length}) event.target.form.requestSubmit(); });</script>`;
+  const pdf = path.join(directory, "page.pdf");
+  /** Its picture, once its PDF was made too. */
+  const pictured = async () => {
+    fs.rmSync(pdf, { force: true });
+    said(await mcp.call("browser_save_pdf", { path: pdf }));
+    return (await mcp.call("browser_screenshot")).content.find(part => part.type === "image").data;
+  };
   await t.test("the next page's picture and PDF don't show it", async () => {
-    const sends = `<input class=d name=code maxlength=6><script>document.querySelector(".d").addEventListener("input", event => { if (event.target.value.length === 6) event.target.form.requestSubmit(); });</script>`;
     const looks = async (code, shape) => {
       next = "<!doctype html><title>In</title><style>* { font: 30px monospace }</style>" + shape(code);
-      await give(sends, code);
-      const { content } = await mcp.call("browser_screenshot");
-      const pdf = path.join(directory, "page.pdf");
-      fs.rmSync(pdf, { force: true });
-      said(await mcp.call("browser_save_pdf", { path: pdf }));
+      await give(sends(), code);
+      const picture = await pictured();
       const drawn = [...fs.readFileSync(pdf).toString("latin1").matchAll(/stream\r?\n([\s\S]*?)\r?\nendstream/g)]
         .map(([, bytes]) => { try { return zlib.inflateSync(Buffer.from(bytes, "latin1"), { finishFlush: zlib.constants.Z_SYNC_FLUSH }).toString("latin1"); } catch { return ""; } });
-      return { picture: content.find(part => part.type === "image").data, pdf: drawn.filter(each => /\bBT\b|\bcm\b/.test(each)).join() };
+      return { picture, pdf: drawn.filter(each => /\bBT\b|\bcm\b/.test(each)).join() };
     };
     const shapes = {
       "in a sentence": code => `<p>You entered <b>${code.slice(0, 3)} ${code.slice(3)}</b></p>`,
@@ -180,6 +184,46 @@ test("a code goes into any page's field as if typed there", { timeout: 300000, s
     // (Told apart where it isn't hidden.)
     const [one, other] = [await looks("739146", () => "<p>111111</p>"), await looks("204863", () => "<p>222222</p>")];
     assert.ok(one.picture !== other.picture && one.pdf !== other.pdf);
+    next = "";
+  });
+
+  // The page says what of Kuvo's it ever saw in itself, and what's still there.
+  const watches = words => `<!doctype html><meta charset=utf-8><title>In</title>${words}<button onclick="report()">Report</button><script>
+    const seen = new Set();
+    new MutationObserver(all => { for (const each of all) for (const name of [each.attributeName, ...[...each.addedNodes].map(node => node.id)]) if (/kuvo/.test(name)) seen.add(name); })
+      .observe(document, { attributes: true, childList: true, subtree: true });
+    function report() { fetch("/report?" + new URLSearchParams({ seen: [...seen].join(), left: [...document.querySelectorAll("*")].flatMap(each => [each.id, ...each.getAttributeNames()]).filter(name => /kuvo/.test(name)).join() })); }</script>`;
+
+  await t.test("a page of another site can't tell which code it was", async () => {
+    await give(sends(), "739146");
+    next = watches("<p>317520</p><p>739146</p><p>581170</p><input value=739146>");
+    said(await mcp.call("browser_navigate", { url: `http://127.0.0.1:${server.address().port}/other` }));
+    await pictured();
+    for (const words of [said(await mcp.call("browser_text")), said(await mcp.call("browser_snapshot"))]) {
+      assert.doesNotMatch(words, /739146/);
+      assert.match(words, /317520[^]*581170/);
+    }
+    assert.deepEqual(await reported(), { seen: "", left: "" });
+    next = "";
+  });
+
+  await t.test("after a picture, the page has no mark left and its words are all read", async () => {
+    next = watches("<p>Order 739146 ships on Tuesday</p>");
+    await give(sends(), "739146");
+    await pictured();
+    assert.match(said(await mcp.call("browser_snapshot")), /Order ••• ships on Tuesday/);
+    assert.equal((await reported()).left, "");
+    next = "";
+  });
+
+  await t.test("numbers in neighbouring cells aren't the code they'd make together", async () => {
+    next = "<!doctype html><title>In</title><table border=1><tr><td>12</td><td>34</td></tr></table>";
+    await give(sends(4), "5678");
+    const plain = await pictured();
+    await give(sends(4), "1234");
+    assert.ok(await pictured() === plain, "The picture hides them");
+    assert.match(said(await mcp.call("browser_text")), /12\s+34/);
+    assert.match(said(await mcp.call("browser_snapshot")), /12\s+34/);
     next = "";
   });
 

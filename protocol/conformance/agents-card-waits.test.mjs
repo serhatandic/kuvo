@@ -140,17 +140,21 @@ function withChrome(fixture) {
 
 /** `agent` at its call's card, on a page of its own where the card is the browser's. */
 async function atItsCard(t, agent, card, before) {
-  const opens = card.kind === "permission" && { name: "browser_navigate", arguments: { url: card.url ?? await page(t) } };
+  const opens = (card.kind === "permission" || card.url) && { name: "browser_navigate", arguments: { url: card.url ?? await page(t) } };
   const it = await agents[agent](t, [opens, { name: card.name, arguments: card.args }].filter(Boolean), card.later);
   const { fixture } = it;
   if (card.kind === "permission" || card.browser) withChrome(fixture);
   if (card.settings) saveSettings(fixture.home, card.settings);
   await fixture.start();
   if (card.kind === "vault") {
-    await until(async () => {
-      const added = await request(fixture.listener, "POST", "kuvo/vault/items", { kind: "key", name: "STAGING_TOKEN", values: { value: "made-up-value" } }, headers);
-      return added.status !== 503 && (assert.equal(added.status, 200, added.text), true);
+    const item = await until(async () => {
+      const added = await request(fixture.listener, "POST", "kuvo/vault/items", card.item ?? { kind: "key", name: "STAGING_TOKEN", values: { value: "made-up-value" } }, headers);
+      return added.status !== 503 && (assert.equal(added.status, 200, added.text), added.json.item);
     }, "The Vault never got ready", 30000, 500);
+    if (card.grant) {
+      const granted = await request(fixture.listener, "POST", "kuvo/vault/grants", { item: item.id, ...card.grant }, headers);
+      assert.equal(granted.status, 200, granted.text);
+    }
   }
   await fixture.prompt(id, "Get the prices");
   const server = await until(() => it.given(), () => "The agent was never given Kuvo's tools. " + fixture.log().slice(-3000), 30000);
@@ -246,23 +250,45 @@ test("Claude Code: Kuvo starting again while the card waits still lets a message
   await reached(it, { ...vault, told: /claimed this operation/ }, "msg_restart0001");
 });
 
-const noChrome = !chrome && "Set KUVO_CONFORMANCE_CHROME_BUILD to a Chrome for Testing build.";
-
-test("a page that went on to a site you're asked about meanwhile doesn't keep the message waiting", { timeout: 120000, skip: noChrome }, async t => {
+/** A page at `from` that goes on to `to` once `go()` said so. */
+async function moving(t, from, to, words = "") {
   let moves = false, moved = false;
   const url = await page(t, req => {
     if (req.url === "/moves") return String(moves);
     if (req.url === "/inside") { moved = true; return "<title>Inside</title>"; }
-    return `<title>Check</title><script>setInterval(async () => { if (await (await fetch("/moves")).text() === "true") location = "http://localhost:" + location.port + "/inside"; }, 100)</script>`;
+    return `<title>Check</title>${words}<script>setInterval(async () => { if (await (await fetch("/moves")).text() === "true") location = "http://${to}:" + location.port + "/inside"; }, 100)</script>`;
   });
+  return { url: url.replace("127.0.0.1", from), go: async () => {
+    moves = true;
+    await until(() => moved, "The page never went on");
+    await new Promise(done => setTimeout(done, 500));
+  } };
+}
+const noChrome = !chrome && "Set KUVO_CONFORMANCE_CHROME_BUILD to a Chrome for Testing build.";
+
+test("a page that went on to a site you're asked about meanwhile doesn't keep the message waiting", { timeout: 120000, skip: noChrome }, async t => {
+  const { url, go } = await moving(t, "127.0.0.1", "localhost");
   const card = { ...cards["a browser card"], url, settings: { permissions: [{ action: "webfetch", resource: "localhost", effect: "ask" }] } };
   const it = await atItsCard(t, "Codex", card);
   await shown(it, card);
-  moves = true;
-  await until(() => moved, "The page never went on");
-  await new Promise(done => setTimeout(done, 500));
+  await go();
   await send(it.fixture, "msg_meanwhile01", WORDS);
   await reached(it, card, "msg_meanwhile01");
+});
+
+test("nor does one that went on while a Vault request waited to sign in on it", { timeout: 120000, skip: noChrome }, async t => {
+  const { url, go } = await moving(t, "localhost", "127.0.0.1", "<input type=password aria-label=Password>");
+  const card = {
+    ...vault, name: "browser_sign_in", args: { password: 0, item: "Check login" }, url, browser: true,
+    item: { kind: "login", name: "Check login", sites: [url], values: { password: "made-up-value" } }, grant: { who: { everyone: true }, how: "ask" },
+    settings: { permissions: [{ action: "webfetch", resource: "127.0.0.1", effect: "ask" }] },
+  };
+  const it = await atItsCard(t, "Codex", card);
+  await shown(it, card);
+  await go();
+  await send(it.fixture, "msg_meanwhile01", WORDS);
+  await reached(it, card, "msg_meanwhile01");
+  assert.deepEqual(await asksOf(it.fixture, "permission"), []);
 });
 
 test("a late answer to a Vault request leaves an open browser card alone", { timeout: 120000, skip: noChrome }, async t => {

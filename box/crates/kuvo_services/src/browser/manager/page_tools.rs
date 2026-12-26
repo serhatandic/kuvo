@@ -116,7 +116,7 @@ pub(super) async fn perform(
     .await?;
     let result = run_tool(&mut context, server, name, args).await;
     // (Looking at the page again could ask the person something else first.)
-    if context.wrote { return result; }
+    if context.left { return result; }
     if context.rights.checks_addresses() {
         drop(context.rights.requests.write().await);
     }

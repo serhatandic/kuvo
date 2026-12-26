@@ -23,30 +23,47 @@ pub(super) enum Typed {
 /// How long a code typed here is kept out of what agents read: longer than any site takes one.
 const SECRET: Duration = Duration::from_secs(900);
 
+/// A code typed lately, and the page's origin it was typed into (`fill_site`).
+struct Lately {
+    at: Instant,
+    site: String,
+    code: String,
+    shown: regex::Regex,
+}
+
 /// The codes typed lately. A page can put one in its next page, or in its address.
 #[derive(Default)]
-pub(in super::super) struct Codes(std::sync::Mutex<Vec<(Instant, String, regex::Regex)>>);
+pub(in super::super) struct Codes(std::sync::Mutex<Vec<Lately>>);
 impl Codes {
-    fn keep(&self, code: &[char]) {
+    fn keep(&self, code: &[char], site: &str) {
         // (Shorter, it would hide any number.)
         if code.len() < 4 { return; }
         let letters: Vec<String> = code.iter().map(|letter| regex::escape(&letter.to_string())).collect();
-        let Ok(shown) = regex::Regex::new(&format!("(?i){}", letters.join(r"[^\p{L}\p{N}]{0,3}"))) else { return };
+        // (As `shownAs` in the page has it: together, a character in each box, or in groups of three
+        // or four. "12" and "34" in neighbouring cells are two numbers, not 1234.)
+        let mut ways = vec![letters.join(r"[^\p{L}\p{N}\t\r\n]{0,3}"), letters.join(r"[^\p{L}\p{N}]{1,3}")];
+        for size in [3, 4] {
+            if letters.len() > size && letters.len() % size == 0 {
+                ways.push(letters.chunks(size).map(|group| group.concat()).collect::<Vec<_>>().join(r"[^\p{L}\p{N}]{1,3}"));
+            }
+        }
+        let Ok(shown) = regex::Regex::new(&format!("(?i){}", ways.join("|"))) else { return };
         let mut codes = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        codes.retain(|(at, ..)| at.elapsed() < SECRET);
-        codes.push((Instant::now(), code.iter().collect::<String>().to_lowercase(), shown));
+        codes.retain(|one| one.at.elapsed() < SECRET);
+        codes.push(Lately { at: Instant::now(), site: site.to_owned(), code: code.iter().collect::<String>().to_lowercase(), shown });
     }
 
     /// `words` without them.
     pub(super) fn hide(&self, words: &str) -> String {
         let codes = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        codes.iter().filter(|(at, ..)| at.elapsed() < SECRET).fold(words.to_owned(), |words, (.., code)| code.replace_all(&words, "•••").into_owned())
+        codes.iter().filter(|one| one.at.elapsed() < SECRET).fold(words.to_owned(), |words, one| one.shown.replace_all(&words, "•••").into_owned())
     }
 
-    /// Them, for what marks them in a page before it's pictured.
-    pub(super) fn typed(&self) -> Vec<String> {
+    /// Those typed into a page of `site`, for what marks them in its next one before it's pictured:
+    /// a page of another could tell a code by its mark.
+    pub(super) fn typed(&self, site: &str) -> Vec<String> {
         let codes = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        codes.iter().filter(|(at, ..)| at.elapsed() < SECRET).map(|(_, code, _)| code.clone()).collect()
+        codes.iter().filter(|one| one.site == site && one.at.elapsed() < SECRET).map(|one| one.code.clone()).collect()
     }
 }
 
@@ -75,7 +92,7 @@ impl Context<'_> {
         if let Some(takes) = start["takes"].as_u64() {
             return Ok(Typed::Unfit(code.len(), takes));
         }
-        self.live.codes.keep(&code);
+        self.live.codes.keep(&code, host);
         let boxes = start["boxes"].as_u64().unwrap_or(1) > 1;
         let focus = Focus(self.live, &self.p.session);
         focus.set(true).await.map_err(|_| bad("The browser couldn't type into the field."))?;
@@ -182,12 +199,16 @@ mod tests {
     #[test]
     fn a_typed_code_stays_out_of_what_is_read_later() {
         let codes = Codes::default();
-        codes.keep(&['7', '3', '9', '1', '4', '6']);
-        codes.keep(&['K', '4', 'x', 'Q']);
-        codes.keep(&['1', '2']);
+        codes.keep(&['7', '3', '9', '1', '4', '6'], "shop.example");
+        codes.keep(&['K', '4', 'x', 'Q'], "bank.example");
+        codes.keep(&['1', '2'], "shop.example");
         assert_eq!(codes.hide("https://shop.example/in?code=739146&step=12"), "https://shop.example/in?code=•••&step=12");
         assert_eq!(codes.hide("You entered 739 - 146, then k4XQ"), "You entered •••, then •••");
         assert_eq!(codes.hide("Order 739147"), "Order 739147");
-        assert_eq!(codes.typed(), ["739146", "k4xq"]);
+        assert_eq!(codes.hide("7\n3\n9\n1\n4\n6, 739\n146"), "•••, •••");
+        assert_eq!(codes.hide("K4\txQ"), "K4\txQ", "neighbouring cells");
+        assert_eq!(codes.typed("shop.example"), ["739146"]);
+        assert_eq!(codes.typed("bank.example"), ["k4xq"]);
+        assert!(codes.typed("evil.example").is_empty());
     }
 }

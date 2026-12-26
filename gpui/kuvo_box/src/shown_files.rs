@@ -36,13 +36,17 @@ pub fn panel_shows(step: &Step) -> Vec<PanelShow> {
         .filter_map(|content| match content {
             Content::Tool { id, name, state, .. } if crate::own_tools::is(name, SHOW_IN_PANEL) && state.get("status").and_then(Value::as_str) == Some("completed") => {
                 let input = |name: &str| state.pointer(name).and_then(Value::as_str);
-                let path = input("/input/path").map(|path| path.trim_end_matches('/')).filter(|path| !path.is_empty()).or_else(|| input("/input/url").filter(|url| is_page(url)))?;
+                let path = match input("/input/path").filter(|path| !path.is_empty()) {
+                    Some(path) => Some(path.trim_end_matches('/')).filter(|path| !path.is_empty()).unwrap_or("/"),
+                    // (Its box checked the address only where no path came with it.)
+                    None => input("/input/url").filter(|url| is_page(url))?,
+                };
                 // (Its box's answer names "the folder" or "the file" it went ahead with.)
                 let said = state.get("output").and_then(Value::as_str).map(str::to_owned).or_else(|| {
                     state.get("content")?.as_array()?.iter().find_map(|part| part.get("text")?.as_str().map(str::to_owned))
                 });
                 let folder = said.is_some_and(|said| said.contains(": the folder "));
-                (!path.is_empty()).then(|| PanelShow { id: id.clone(), path: path.to_owned(), folder })
+                Some(PanelShow { id: id.clone(), path: path.to_owned(), folder })
             }
             _ => None,
         })
@@ -259,9 +263,10 @@ mod tests {
             show("c", json!({ "url": "https://bank.example/check/" }), "Sent"),
             show("d", json!({ "url": "javascript:alert(1)" }), "Sent"),
             show("e", json!({ "path": "", "url": "https://shop.example/" }), "Sent"),
+            show("f", json!({ "path": "/", "url": "https://mail.example/" }), "Shown: the folder / is open"),
         ] })).unwrap();
         let shown: Vec<_> = panel_shows(&step).into_iter().map(|show| (show.id, show.path, show.folder)).collect();
-        assert_eq!(shown, [("a".into(), "/work/plan.md".into(), false), ("b".into(), "/work".into(), true), ("c".into(), "https://bank.example/check/".to_owned(), false), ("e".into(), "https://shop.example/".to_owned(), false)] as [(String, String, bool); 4]);
+        assert_eq!(shown, [("a".into(), "/work/plan.md".into(), false), ("b".into(), "/work".into(), true), ("c".into(), "https://bank.example/check/".to_owned(), false), ("e".into(), "https://shop.example/".to_owned(), false), ("f".into(), "/".into(), true)] as [(String, String, bool); 5]);
     }
 
     #[test]

@@ -312,8 +312,9 @@ struct Context<'a> {
     guard: Option<Guard>,
     accept_dialog: bool,
     cancel: &'a CancellationToken,
-    /// The person wrote instead of answering: the call is over, with nothing of a page in its answer.
-    wrote: bool,
+    /// A card's wait ended without its answer (the person wrote, or a Vault request is still open):
+    /// the call is over, with nothing of a page in its answer.
+    left: bool,
 }
 impl Drop for Context<'_> {
     fn drop(&mut self) {
@@ -355,7 +356,7 @@ impl<'a> Context<'a> {
             guard: None,
             accept_dialog,
             cancel,
-            wrote: false,
+            left: false,
         };
         ctx.engage().await?;
         Ok(ctx)
@@ -585,15 +586,17 @@ impl<'a> Context<'a> {
     }
     /// The page's words, without what the user gave through Kuvo.
     async fn words(&self) -> io::Result<String> {
-        self.run(&self.hiding_code("text"), self.codes()).await
+        self.run(&self.hiding_code("text"), json!({})).await
     }
-    /// Script `name` once every code typed here is marked as secret, wherever the page shows it now.
+    /// Script `name` once a code typed here is marked as secret, wherever the page shows it now.
     fn hiding_code(&self, name: &str) -> String {
         format!("{}\n{}", self.live.config.script("hideCode"), self.live.config.script(name))
     }
-    /// Its arguments. (Read in a world of Kuvo's own, which the page can't see into.)
-    fn codes(&self) -> Value {
-        json!({"codes":self.live.codes.typed()})
+    /// Its arguments before a picture, for the next pages of the origin a code was typed into. (Read
+    /// in a world of Kuvo's own, but the marks are in the page: only one that had the code gets them.)
+    async fn codes(&self) -> Value {
+        let site = fill_site(&self.live.address(&self.p).await).unwrap_or_default();
+        json!({"codes":self.live.codes.typed(&site),"codesSite":site_of(&site)})
     }
     async fn same_page(&self, host: &str, fields: &[(i64, &str)]) -> io::Result<Option<String>> {
         if fill_site(&self.live.address(&self.p).await).as_deref() != Some(host) {
@@ -632,7 +635,7 @@ impl<'a> Context<'a> {
         let answer = self.live.asks.ask(params, self.cancel).await;
         // (The agent reads what they wrote now: the page can be another's, or gone.)
         if answer["type"] == "wrote" {
-            self.wrote = true;
+            self.left = true;
             return Ok(answer);
         }
         self.resume().await?;
@@ -648,6 +651,10 @@ impl<'a> Context<'a> {
         let answer = server
             .vault_fill(body, self.session_bound, self.cancel.clone())
             .await;
+        if let Some((409, said)) = &answer && crate::vault::asked_and_open(words(&said["message"])) {
+            self.left = true;
+            return Ok(answer);
+        }
         self.resume().await?;
         Ok(answer)
     }
