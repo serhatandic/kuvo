@@ -303,11 +303,37 @@ impl Bots {
     /// Every bot told what it is now where that changed, and its rules put right: as the box
     /// starts, and as its app asks after a change to its words.
     pub async fn freshen_all(&self) {
+        self.freshen_those(|_| true).await;
+    }
+
+    /// A bot that came from another computer is told what it is here, and its rules put right, as
+    /// its move ends: not only at the next start.
+    pub fn follow_arrivals(&self) -> tokio::task::JoinHandle<()> {
+        let bots = self.clone();
+        // (A move holds the bot's wake-ups until it's over.)
+        let mut holds = self.inner.wakes.changes();
+        tokio::spawn(async move {
+            while holds.changed().await.is_ok() {
+                let came = |here: &BotHere| {
+                    told_of(&here.folder).get("rules").and_then(Value::as_str)
+                        .is_some_and(|rules| rules != here.folder.display().to_string())
+                };
+                if bots.freshen_those(came).await {
+                    // Its model is followed from now on too.
+                    bots.changed();
+                }
+            }
+        })
+    }
+
+    /// Whether there was one.
+    async fn freshen_those(&self, which: impl Fn(&BotHere) -> bool) -> bool {
+        let mut any = false;
         let Some(engine) = self.inner.engine.bot_engine() else {
-            return;
+            return any;
         };
         for id in crate::wakes::folder::names(&self.inner.bots) {
-            let Some(here) = BotHere::read(&self.inner.bots, &id).filter(|here| !here.moving())
+            let Some(here) = BotHere::read(&self.inner.bots, &id).filter(|here| !here.moving() && which(here))
             else {
                 continue;
             };
@@ -317,7 +343,9 @@ impl Bots {
                 continue;
             }
             self.freshen(&engine, &here).await;
+            any = true;
         }
+        any
     }
 
     /// `POST kuvo/bots/<id>/arrived`: a bot just brought here from another computer, made this

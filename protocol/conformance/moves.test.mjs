@@ -1051,6 +1051,7 @@ for (const older of [undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN]) 
     const saved = readJSON(file);
     saved.metadata = { kuvo: { bot } };
     if(parent) saved.parentID = parent;
+    else saved.permissions = [{ action: "external_directory", resource: path.join(folder, "*"), effect: "allow" }];
     write(file, JSON.stringify(saved));
   }
   write(path.join(source.home,"agents/sessions",id,"agent.json"), JSON.stringify({ threads: { "claude-code": { state: { claudeSession: native, claudeStarted: true } } } }));
@@ -1073,6 +1074,8 @@ for (const older of [undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN]) 
   seedClaudeSession(source.home, projectSession, { directory: projectDirectory, model: "default" });
   const projectHeader = path.join(source.home, "agents/sessions", projectSession, "session.json");
   write(projectHeader, JSON.stringify({ ...readJSON(projectHeader), metadata: { kuvo: { bot: projectBot } } }));
+  // (What a bot is told is made from these words: a home without them has no bots to tell.)
+  write(path.join(target.home,"bin/bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   const srcProcess=source.start(),targetProcess=target.start();
   const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
   // The source's public move view says when the destination is ready.
@@ -1135,6 +1138,14 @@ for (const older of [undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN]) 
   assert.equal((brought.json.data??brought.json).parentID,id);
   assert.equal(readJSON(path.join(placed,"bot.json")).model.id,"opus");
   assert.equal((session.json.data??session.json).model.id,"opus");
+  // Its own rules name its folder here, with nothing restarted: its memory is its own to change.
+  if(!older) {
+    const own=home=>(readJSON(path.join(home,"agents/sessions",id,"session.json")).permissions??[])
+      .filter(rule=>rule.action==="external_directory"&&rule.resource.endsWith(path.join(bot,"*"))).map(rule=>rule.resource);
+    await until(()=>own(target.home).includes(path.join(placed,"*")),()=>"Its rules name "+JSON.stringify(own(target.home)),15000);
+    assert.deepEqual(own(target.home),[path.join(placed,"*")]);
+    assert.equal(readJSON(path.join(placed,"told.json")).rules,placed);
+  }
   write(path.join(placed,"memory","there.md"),"Learned there.");
   for(const [to,body] of [["/cancel",{wake:"4102444800-Port01-1d"}],["",{due:4102444900,note:"Set there."}]]){
     const changed=await request(dest,"POST",`kuvo/wakes/${id}${to}`,body,{"x-kuvo-from":"app"});

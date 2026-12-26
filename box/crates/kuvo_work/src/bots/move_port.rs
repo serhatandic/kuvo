@@ -48,6 +48,8 @@ impl BotMovePort for Port {
             .ok_or_else(|| {
                 io::Error::other("The moved bot's conversation did not come through.")
             })?;
+        // (Its rules and what it's told name its folder there, whatever that was: `follow_arrivals`.)
+        super::tell::note_told(&bot.folder, &[("rules", "")]);
         if let Some(model) = model {
             super::here::change_description(
                 &bot.folder,
