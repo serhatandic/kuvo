@@ -107,10 +107,11 @@ signature and origin before forwarding it. The accepted values and membership st
 
 While an update from the file format can still go back, writers first replace the **complete** v1
 `run/link.json` under the existing lock. That file counts during the trial. The database records its
-digest so a change in an earlier release is taken in on the next attempt. If the imported rows are
-damaged, Kuvo rebuilds them only with a complete v1 file, a readable unconfirmed import record
-and no confirmation receipt. The first confirmed open or
-save makes the database authoritative. A later trial between database versions keeps that format.
+digest so a change in an earlier release is taken in on the next attempt. If the mirror or its state record is damaged,
+Kuvo can rebuild it only with a complete v1 file and no confirmation receipt. Under the setup
+lock it moves the damaged database and its journals to a private `run/setup-damaged-*` folder
+before importing again. A read-only inspection leaves the files alone. The first confirmed open
+or save makes the database authoritative. A later trial between database versions keeps that format.
 The v2 file supplies the fields needed before startup, including the public key that selects a staged
 Keychain identity. It omits the shared values, receipts, leadership history and forwarding copy. Kuvo
 repairs it from the database on startup and replaces it only when its contents change. Even if 0.7.2
