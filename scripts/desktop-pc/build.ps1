@@ -61,8 +61,10 @@ if ($Target -like 'linux-*') {
             # The setup (docs/architecture/windows-app.md): the app's version folder, packed, inside it.
             # (Packed by a program of this PC's own CPU, whichever the app is for.)
             $sign = Join-Path $PSScriptRoot 'sign.ps1'
-            Build $arch "-p kuvo_windows_setup --bin kuvo-launcher --target $triple"
             Build 'x64' '-p kuvo_windows_setup --bin kuvo-setup-pack'
+            # The setup and its launcher run without a separate VC runtime.
+            $env:RUSTFLAGS = "$env:RUSTFLAGS -C target-feature=+crt-static"
+            Build $arch "-p kuvo_windows_setup --bin kuvo-launcher --target $triple"
             $app = Join-Path $out 'app'
             Copy-Item "$out\kuvo.exe" "$app\kuvo.exe" -Force
             Copy-Item "$built\kuvo-launcher.exe" "$app\launcher.exe" -Force

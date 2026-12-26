@@ -17,6 +17,15 @@ use windows::{
     core::HSTRING,
 };
 
+/// Keep later loads under the same rule as the program's imports.
+pub fn use_system_libraries() {
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+    // SAFETY: a documented search flag, set once on entering the program.
+    if unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }.is_err() {
+        std::process::exit(1);
+    }
+}
+
 /// Windows 11's first build; everything before it is Windows 10 or older.
 const WINDOWS_11: u32 = 22_000;
 

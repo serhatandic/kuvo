@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Windows Setup and Kuvo’s launcher use the system’s libraries and include the runtime they need.
 - The terminal installer on a Mac checks Kuvo’s signature before it opens a copy you already have.
 - Storage can put away a worktree while checking what deleting its session would remove. That check could make Git say the worktree was busy or had changed.
 - Opening the model picker no longer starts Codex a second time to check a version Kuvo already knows.

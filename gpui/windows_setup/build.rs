@@ -24,6 +24,9 @@ fn main() {
     let from = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("resources");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     for (program, says) in [("KuvoSetup", "Kuvo Setup"), ("kuvo-launcher", "Kuvo")] {
+        if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!("cargo::rustc-link-arg-bin={program}=/DEPENDENTLOADFLAG:0x800");
+        }
         let script = fs::read_to_string(from.join("program.rc")).unwrap().replace("@NUMBERS@", &numbers).replace("@VERSION@", &version).replace("@SAYS@", says);
         let file = out.join(format!("{program}.rc"));
         fs::write(&file, script).unwrap();
