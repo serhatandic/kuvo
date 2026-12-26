@@ -14,12 +14,17 @@ use crate::{Engine, State, lifetime::Demand};
 /// Requests to its routes, made as it makes every one (its address and password).
 pub type Requests = Arc<dyn Fn(Method, &str) -> reqwest::RequestBuilder + Send + Sync>;
 
+/// Whether a folder may be opened on it, for a conversation or for none: not a project whose own
+/// things wait for the person's yes (`kuvo_agents::project_starts`), which it would start.
+pub type Opens = Arc<dyn Fn(String, Option<String>) -> BoxFuture<'static, bool> + Send + Sync>;
+
 /// A use of the server: which run of it, its requests, held until dropped.
 pub struct ServerUse {
     pub pid: u32,
     pub port: u16,
     pub version: String,
     pub requests: Requests,
+    pub opens: Opens,
     pub held: Box<dyn Any + Send + Sync>,
 }
 
@@ -34,12 +39,31 @@ pub(crate) struct Run {
 pub(crate) struct Lease {
     pub(crate) run: Run,
     requests: Requests,
+    opens: Opens,
     _held: Box<dyn Any + Send + Sync>,
 }
 
 impl Lease {
     pub(crate) fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
         (self.requests)(method, path)
+    }
+
+    /// Whether the folder `headers` name may be opened on it (or they name none).
+    pub(crate) async fn opens(&self, headers: &HeaderMap) -> bool {
+        let folder = headers.get(crate::proxy::DIRECTORY).and_then(|value| value.to_str().ok()).unwrap_or_default();
+        folder.is_empty() || self.opens_folder(percent_encoding::percent_decode_str(folder).decode_utf8_lossy().into_owned(), None).await
+    }
+
+    pub(crate) async fn opens_folder(&self, folder: String, session: Option<String>) -> bool {
+        (self.opens)(folder, session).await
+    }
+
+    /// The same without a folder that mustn't be opened: OpenCode's own answers for it.
+    pub(crate) async fn placed(&self, mut headers: HeaderMap) -> HeaderMap {
+        if !self.opens(&headers).await {
+            headers.remove(crate::proxy::DIRECTORY);
+        }
+        headers
     }
 
     /// One of its routes' answers, its `data`, for the folder `headers` name.
@@ -54,7 +78,7 @@ impl Lease {
             data: T,
         }
         let mut request = self.request(Method::GET, path).timeout(timeout);
-        if let Some(directory) = headers.get(crate::proxy::DIRECTORY) {
+        if let Some(directory) = self.placed(headers.clone()).await.get(crate::proxy::DIRECTORY) {
             request = request.header(crate::proxy::DIRECTORY, directory);
         }
         let answer: Envelope<T> = request.send().await?.error_for_status()?.json().await?;
@@ -161,6 +185,7 @@ impl Engine {
                 port: used.port,
             },
             requests: used.requests,
+            opens: used.opens,
             _held: used.held,
         }))
     }

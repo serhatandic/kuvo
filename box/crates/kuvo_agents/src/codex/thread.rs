@@ -24,6 +24,7 @@ use tokio::{
 
 use crate::{
     hold::TurnNote,
+    project_starts::codex_start::{self, CodexStart},
     rpc::{Asked, Failure, Rpc, RpcError},
     runtime::AdapterCall,
     session::{
@@ -377,6 +378,8 @@ struct Loaded {
     bot: bool,
     /// What has its steps weighed by the box, where you said something about them.
     weighs: Option<Value>,
+    /// What its project's own files may start, and what's handed over instead.
+    project: CodexStart,
 }
 
 /// A turn under way: one of yours, and the native turns it takes (your answers to its questions
@@ -943,7 +946,36 @@ impl Actor {
             self.terminals.reset();
         }
         self.route();
-        let instructions = [instructions, ASKING_WORDS]
+        // The MCP servers Kuvo gives this thread, by name.
+        let mut given = Map::new();
+        let mut tools_key = None;
+        let mut servers_key = String::new();
+        if let Some(relay) = &self.relay {
+            let wiring = Wiring { servers: true, brief: false };
+            let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
+            tools_key = wired.tools_key().map(str::to_owned);
+            servers_key = wired.servers_key;
+            // Kuvo's own tools, as the engine's models have them (for this thread alone).
+            if let Some(AgentTools { command, args, env, timeout, .. }) = wired.tools {
+                let env: Map<String, Value> =
+                    env_text(env).into_iter().map(|(name, value)| (name, json!(value))).collect();
+                given.insert(
+                    super::projection::TOOLS_SERVER.into(),
+                    json!({ "command": command, "args": args_text(&args), "env": env, "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 }),
+                );
+            }
+            // The computer's MCP servers, through the relay, which keeps their keys.
+            for crate::tool_relay::RelayedServer { name, program } in wired.servers {
+                given.insert(name, json!({
+                    "command": program.command, "args": program.args, "env": program.env,
+                    "tool_timeout_sec": program.timeout.as_secs_f64().ceil() as u64, "startup_timeout_sec": 120,
+                }));
+            }
+        }
+        // What the project would start by itself waits for the person's yes, asked about anew each
+        // turn: a yes or a change counts from the next one.
+        let project = codex_start::at_turn(&self.shared.program.home, &self.directory, &self.session, self.shared.program.codex_home(), given.clone()).await?;
+        let instructions = [instructions, ASKING_WORDS, &project.instructions]
             .into_iter()
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
@@ -959,7 +991,10 @@ impl Actor {
         let (plugin, disabled_skills) = skill_set.codex_plugin(&self.shared.program.home).await?;
         let skills = plugin.map(|folder| folder.join("skills"));
         server.use_skills(skills.clone()).await?;
-        let mut config = subagents.clone();
+        // (An agent of Kuvo's counts before the project's of that name.)
+        let mut config: Map<_, _> = given.into_iter().map(|(name, server)| (format!("mcp_servers.{name}"), server)).collect();
+        config.extend(project.config.clone());
+        config.extend(subagents.clone());
         // Codex caps this at 90% of the model window. Without it, Codex chooses its limit.
         if let Compaction::At(tokens) = compaction {
             config.insert("model_auto_compact_token_limit".into(), json!(tokens));
@@ -994,30 +1029,6 @@ impl Actor {
             }
             socket
         } else { None };
-        let mut tools_key = None;
-        let mut servers_key = String::new();
-        if let Some(relay) = &self.relay {
-            let wiring = Wiring { servers: true, brief: false };
-            let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
-            tools_key = wired.tools_key().map(str::to_owned);
-            servers_key = wired.servers_key;
-            // Kuvo's own tools, as the engine's models have them (for this thread alone).
-            if let Some(AgentTools { command, args, env, timeout, .. }) = wired.tools {
-                let env: Map<String, Value> =
-                    env_text(env).into_iter().map(|(name, value)| (name, json!(value))).collect();
-                config.insert(
-                    format!("mcp_servers.{}", super::projection::TOOLS_SERVER),
-                    json!({ "command": command, "args": args_text(&args), "env": env, "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 }),
-                );
-            }
-            // The computer's MCP servers, through the relay, which keeps their keys.
-            for crate::tool_relay::RelayedServer { name, program } in wired.servers {
-                config.insert(format!("mcp_servers.{name}"), json!({
-                    "command": program.command, "args": program.args, "env": program.env,
-                    "tool_timeout_sec": program.timeout.as_secs_f64().ceil() as u64, "startup_timeout_sec": 120,
-                }));
-            }
-        }
         // (With no tools of Kuvo's there's no one its hook could ask.)
         let weighs = match tools_key.is_some() && sink.said().await? {
             true => server.weighs(&self.directory).await?,
@@ -1037,6 +1048,7 @@ impl Actor {
             disabled_skills,
             bot,
             weighs,
+            project,
         };
         if self.native.is_some()
             && self.loaded
@@ -1048,7 +1060,7 @@ impl Actor {
         // An already-loaded thread can keep its previous native configuration on resume.
         // Reload this thread alone, not its account's server or its other conversations.
         if (self.loaded || self.loaded_with.is_some())
-            && self.loaded_with.as_ref().is_none_or(|old| old.compaction != loaded.compaction || old.weighs != loaded.weighs)
+            && self.loaded_with.as_ref().is_none_or(|old| old.compaction != loaded.compaction || old.weighs != loaded.weighs || old.project != loaded.project)
             && let Some(native) = self.native.as_ref()
         {
             // Like a changed server setting, a thread with background work stays alive
@@ -1132,9 +1144,15 @@ impl Actor {
                     .await;
             }
         }
+        let mut start = common;
+        if loaded.project.trusted.is_some() {
+            // (For a thread that may write, Codex notes the folder as trusted by itself. Each turn
+            // says its own sandbox: `policy`.)
+            start["sandbox"] = json!("read-only");
+        }
         let started = server
             .rpc
-            .request("thread/start", Some(common), Some(LOAD))
+            .request("thread/start", Some(start), Some(LOAD))
             .await?;
         let id = started["thread"]["id"]
             .as_str()

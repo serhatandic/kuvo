@@ -318,6 +318,7 @@ export const Agent = {
       model: options?.model,
       agents: options?.agents,
       dirs: options?.local?.dirs,
+      sources: options?.local?.settingSources,
       mcpServers: options?.mcpServers,
     });
     if (existsSync(join(root, "hold-create"))) await waitFile("finish-create");
@@ -330,6 +331,7 @@ export const Agent = {
       agentId: id,
       agents: options?.agents,
       dirs: options?.local?.dirs,
+      sources: options?.local?.settingSources,
       mode: options?.mode,
       autoReview: options?.local?.autoReview,
       sandbox: options?.local?.sandboxOptions?.enabled,
@@ -349,7 +351,7 @@ export function seedCursorAuth(home, apiKey = "key-fixture-1") {
   );
 }
 
-export function seedCursorSession(home, id, { directory = home, model = "composer-2", variant, permissions, state } = {}) {
+export function seedCursorSession(home, id, { directory = home, model = "composer-2", variant, permissions, state, metadata } = {}) {
   write(
     path.join(home, "agents/sessions", id, "session.json"),
     JSON.stringify({
@@ -357,7 +359,7 @@ export function seedCursorSession(home, id, { directory = home, model = "compose
       title: "Cursor fixture",
       projectID: "fixture",
       agent: "build",
-      ...(permissions && { permissions }),
+      ...(permissions && { permissions }), ...(metadata && { metadata }),
       location: { directory },
       model: { providerID: CURSOR_PROVIDER, id: model, ...(variant && { variant }) },
       time: { created: 1, updated: 1 },

@@ -2072,6 +2072,22 @@
     "GET kuvo/projects/startable": {
       "area": "projects",
       "description": "The projects a session can be started in on the computer named (computer): its own, then this computer's it has none of yet, with what to start it with (start)."
+    },
+    "GET kuvo/project-starts": {
+      "area": "projects",
+      "description": "What the files of the project a folder is in (folder) would start or change by themselves once an agent works there, for every agent: servers, hooks, plugins, sign-in helpers, addresses and more, each with the person's yes or no to exactly that. Until everything that asks has a yes, agents start without it (held). With a conversation there (session), as that one goes by it: in Full Access nothing is asked, and only a no holds the project."
+    },
+    "GET kuvo/project-starts/events": {
+      "area": "projects",
+      "description": "The same for a conversation that's open: everything first, then a line whenever something changes, with only what changed and the digests that are gone."
+    },
+    "GET kuvo/project-starts/saved/events": {
+      "area": "projects",
+      "description": "The choices saved on this computer, and what conversations in Full Access started that nobody was asked about (unasked), for Settings while Permissions is open. The first line lists the folders and each later line has only the changes. No project file is read."
+    },
+    "POST kuvo/project-starts": {
+      "area": "projects",
+      "description": "The person's yes or no (answers: digest, answer), all of them or none, for this project on this computer. One that isn't there any more as it was shown is refused. It counts from each conversation's next turn."
     }
   }
 }

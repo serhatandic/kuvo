@@ -112,15 +112,15 @@ async fn the_computers_servers_for_a_folder_reach_agents_while_opencode_isnt_run
     sign_in(&database, "kept", now_ms() + 3_600_000.0);
     let engine = Arc::new(Engine::default());
     let host = SettingsServers::new(home.path().to_owned(), engine.clone());
-    let found = host.servers(&folder, false).await;
+    let found = host.servers("ses_one", &folder, false).await;
     assert_eq!(found.key, "files linear marketplace-kept");
     let names = found.servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>();
     assert_eq!(names, ["files", "linear", "marketplace-kept"]);
-    // The folder's settings in place of the computer's.
+    // The computer's, whatever the folder has under that name.
     let ServerKind::Local { command, cwd, env } = &found.servers[0].kind else { panic!() };
-    assert_eq!(command, &["files-here"].map(std::ffi::OsString::from));
-    assert_eq!((cwd, env.len()), (&None, 0));
-    assert_eq!(found.servers[0].timeout, Duration::from_secs(300));
+    assert_eq!(command, &["npx", "files"].map(std::ffi::OsString::from));
+    assert_eq!((cwd, env.len()), (&None, 1));
+    assert_eq!(found.servers[0].timeout, Duration::from_secs(5));
     // Your sign-in, as OpenCode keeps it; a server that signs in no way has none.
     let ServerKind::Remote { headers, expires, .. } = &found.servers[1].kind else { panic!() };
     assert_eq!(headers, &[("Authorization".to_owned(), "Bearer kept".to_owned())]);
@@ -129,6 +129,13 @@ async fn the_computers_servers_for_a_folder_reach_agents_while_opencode_isnt_run
     assert!(headers.is_empty());
     // OpenCode isn't asked, nor started.
     assert!(engine.asked.lock().unwrap().is_empty());
+}
+
+/// The person's yes to all the project brings.
+fn yes(home: &std::path::Path, folder: &std::path::Path) {
+    use kuvo_agents::project_starts::{Answer, answer, read};
+    let answers: Vec<_> = read(home, folder, None).entries.into_iter().map(|entry| (entry.digest, Answer::Yes)).collect();
+    answer(home, folder, None, &answers, now_ms() as i64).unwrap();
 }
 
 /// OpenCode's sign-in, taken by the box: one it can't refresh (no refresh token) is used until it
@@ -141,15 +148,15 @@ async fn a_sign_in_opencode_made_is_used_until_it_runs_out_and_opencode_isnt_ask
     *engine.database.lock().unwrap() = Some(database.clone());
     *engine.running.lock().unwrap() = true;
     let host = SettingsServers::new(home.path().to_owned(), engine.clone());
-    let found = host.servers(&folder, true).await;
+    let found = host.servers("ses_one", &folder, true).await;
     let ServerKind::Remote { headers, expires, .. } = &found.servers[1].kind else { panic!() };
     assert_eq!(headers, &[("Authorization".to_owned(), "Bearer stale".to_owned())]);
     assert!(expires.is_some_and(|at| at < SystemTime::now() + Duration::from_secs(11)));
     assert!(engine.asked.lock().unwrap().is_empty(), "OpenCode was asked: {:?}", engine.asked.lock().unwrap());
     // Read again only every few seconds; the last known while a file can't be read.
-    host.servers(&folder, false).await;
+    host.servers("ses_one", &folder, false).await;
     std::fs::write(folder.join("opencode.jsonc"), "{ not json").unwrap();
-    assert_eq!(host.servers(&folder, true).await.key, "files linear marketplace-kept");
+    assert_eq!(host.servers("ses_one", &folder, true).await.key, "files linear marketplace-kept");
 }
 
 #[tokio::test]
@@ -161,8 +168,9 @@ async fn opencodes_variables_in_the_settings_are_filled_in() {
         "{\"mcp\":{\"servers\":{\"docs\":{\"type\":\"remote\",\"url\":\"https://docs.example/mcp\",\"oauth\":false,\"headers\":{\"Authorization\":\"Bearer {file:token.txt}\",\"X-Unset\":\"[{env:KUVO_TEST_SURELY_UNSET}]\"}}}}}",
     )
     .unwrap();
+    yes(home.path(), &folder);
     let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()));
-    let found = host.servers(&folder, false).await;
+    let found = host.servers("ses_one", &folder, false).await;
     let docs = found.servers.iter().find(|server| server.name == "docs").expect("the folder's server");
     let ServerKind::Remote { headers, .. } = &docs.kind else { panic!() };
     assert_eq!(
@@ -236,8 +244,10 @@ async fn read_tilde_settings() {
         json!({"mcp":{"servers":{"fixture":entry}}}).to_string(),
     )
     .unwrap();
+    std::fs::create_dir_all(root.join("box-home/box")).unwrap();
+    yes(&root.join("box-home"), &folder);
     let host = SettingsServers::new(root.join("box-home"), Arc::new(Engine::default()));
-    let found = host.servers(&folder, true).await;
+    let found = host.servers("ses_one", &folder, true).await;
     let oauth = kuvo_agents::mcp_oauth::Settings::of(
         &json!({"oauth":{"clientId":"{file:~/fictional-token}"}}),
         &folder,
@@ -265,7 +275,7 @@ async fn a_server_that_turns_down_its_sign_in_is_connected_again_for_the_folder_
     let engine = Arc::new(Engine::default());
     *engine.running.lock().unwrap() = true;
     let host = SettingsServers::new(PathBuf::from("/nowhere"), engine.clone());
-    host.reconnect(&PathBuf::from("/work/a b"), "linear").await;
+    host.reconnect("ses_one", &PathBuf::from("/work/a b"), "linear").await;
     assert_eq!(
         *engine.asked.lock().unwrap(),
         [
@@ -282,11 +292,11 @@ async fn a_server_that_turns_down_its_sign_in_is_connected_again_for_the_folder_
 async fn a_server_that_turns_down_its_sign_in_wants_one_until_you_sign_in_again() {
     let (home, folder, _) = machine();
     let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()));
-    host.servers(&folder, false).await;
+    host.servers("ses_one", &folder, false).await;
     assert_eq!(sign_ins::integration_id("linear", "https://linear.example/mcp"), LINEAR);
     assert!(!sign_ins::wants_sign_in(home.path(), LINEAR, "https://linear.example/mcp"));
-    host.reconnect(&folder, "linear").await;
-    host.reconnect(&folder, "marketplace-kept").await;
+    host.reconnect("ses_one", &folder, "linear").await;
+    host.reconnect("ses_one", &folder, "marketplace-kept").await;
     assert!(sign_ins::wants_sign_in(home.path(), LINEAR, "https://linear.example/mcp"));
     assert_eq!(sign_ins::turned_down(home.path()).keys().collect::<Vec<_>>(), [LINEAR], "only one you sign in to through OpenCode");
     // Signed in since: it doesn't any more.
@@ -351,10 +361,13 @@ async fn a_missing_credential_file_never_becomes_an_empty_credential() {
         folder.join("opencode.json"),
         r#"{"mcp":{"servers":{"docs":{"type":"remote","url":"https://docs.example/mcp","oauth":false,"headers":{"Authorization":"Bearer {file:missing-token}"}}}}}"#,
     ).unwrap();
+    yes(home.path(), &folder);
     let host = SettingsServers::new(home.path().to_owned(), Arc::new(Engine::default()));
-    assert!(host.servers(&folder, true).await.servers.is_empty());
+    assert!(host.servers("ses_one", &folder, true).await.servers.is_empty());
     std::fs::write(folder.join("missing-token"), "readable-token").unwrap();
-    let found = host.servers(&folder, true).await;
+    // (What a file it names has is part of what the yes was to.)
+    yes(home.path(), &folder);
+    let found = host.servers("ses_one", &folder, true).await;
     let docs = found.servers.iter().find(|server| server.name == "docs").unwrap();
     let ServerKind::Remote { headers, .. } = &docs.kind else { panic!() };
     assert_eq!(headers, &[("Authorization".to_owned(), "Bearer readable-token".to_owned())]);
