@@ -16,7 +16,9 @@ pub(super) fn read<T: Said>(run: &Path, roster: &Roster) -> BTreeMap<ComputerKey
     // One that can't be is shown all the same.)
     old.retain(|key, copy| copies.get(key).is_none_or(|kept| kept.at < copy.at));
     for (key, copy) in &old {
-        if let Err(error) = keep(run, *key, copy) { eprintln!("Couldn't take in what's archived on another computer yet: {error}"); }
+        let kept = PeerCopies::open(&copy_path(run, key, "")).map_err(io::Error::other)
+            .and_then(|mut copies| copies.keep_later(NAME, &apart(copy.whole()?), copy.at).map_err(io::Error::other));
+        if let Err(error) = kept { eprintln!("Couldn't take in what's archived on another computer yet: {error}"); }
     }
     copies.extend(old);
     copies

@@ -6,10 +6,8 @@ use crate::{files, kuvo_updates::on_trial};
 use kuvo_os::timer_fires::{self, Timer};
 use std::{fs, io, path::{Path, PathBuf}, time::Duration};
 
-/// Each, and what's to be there before it goes.
+/// Each, and what's to be there before it goes: nothing in these is taken in.
 const REPLACED: &[(&str, &str)] = &[
-    ("run/lists/sessions.json", "run/lists/sessions-v2.sqlite"),
-    ("run/lists/sessions-v1.sqlite", "run/lists/sessions-v2.sqlite"),
     ("run/work/background.json", "run/work/background"),
     ("agents/usage/insights-kept-rust.json", "agents/usage/answers"),
 ];
@@ -39,6 +37,14 @@ pub fn remove(home: &Path) -> io::Result<()> {
             if !on_trial(home) && home.join(new).exists() && file.exists() { each(files::remove_file_synced(&file)); }
         }
     }
+    // (Its database can be there without the list in it, as on a full disk.)
+    let lists = ["lists/sessions.json", "lists/sessions-v1.sqlite", "lists/sessions-v1.sqlite-wal", "lists/sessions-v1.sqlite-shm"];
+    if !on_trial(home) && lists.iter().any(|old| home.join("run").join(old).exists()) {
+        each(crate::session_seed::taken_in(&home.join("run")).map_err(io::Error::other).and_then(|taken| {
+            if !taken { return Ok(()); }
+            lists.iter().map(|old| home.join("run").join(old)).filter(|old| old.exists()).try_for_each(|old| files::remove_file_synced(&old))
+        }));
+    }
     for kept in crate::work::ALL {
         if on_trial(home) { break; }
         each(kept.taken_in(&home.join("run")).map_err(io::Error::other).and_then(|old| old.map_or(Ok(()), |old| files::remove_file_synced(&old))));
@@ -63,7 +69,6 @@ mod tests {
             fs::write(at(file), "{}").unwrap();
         };
         for (old, _) in REPLACED { write(old); }
-        write("run/lists/sessions-v1.sqlite-wal");
         remove(home.path()).unwrap();
         assert!(REPLACED.iter().all(|(old, _)| at(old).exists()), "nothing took its place yet");
         for (_, new) in REPLACED { write(new); }
@@ -72,7 +77,7 @@ mod tests {
         assert!(REPLACED.iter().all(|(old, _)| at(old).exists()), "the update can still go back");
         fs::remove_file(at("run/previous")).unwrap();
         remove(home.path()).unwrap();
-        assert!(!REPLACED.iter().any(|(old, _)| at(old).exists()) && !at("run/lists/sessions-v1.sqlite-wal").exists());
+        assert!(!REPLACED.iter().any(|(old, _)| at(old).exists()));
         assert!(REPLACED.iter().all(|(_, new)| at(new).exists()));
 
         for file in ["library-v1.json", "conversations/ses_a.json", "lists-v1.json"] { write(&format!("run/peers/key/{file}")); }
@@ -87,5 +92,21 @@ mod tests {
         assert!(remove(home.path()).is_err());
         assert!(!at("run/work/told.json").exists() && at("run/work/work.db").exists());
         assert!(at("box/worktrees.json").exists() && !at("run/peers/key/library-v1.json").exists());
+    }
+
+    #[test]
+    fn an_earlier_versions_session_list_goes_only_once_todays_has_a_list() {
+        let home = tempfile::tempdir().unwrap();
+        let (run, lists) = (home.path().join("run"), home.path().join("run/lists"));
+        fs::create_dir_all(&lists).unwrap();
+        let old = ["sessions.json", "sessions-v1.sqlite", "sessions-v1.sqlite-wal"].map(|file| lists.join(file));
+        for file in &old { fs::write(file, "{}").unwrap(); }
+        // Made, but nothing could be saved in it: a full disk.
+        let mut writer = crate::session_seed::Writer::open(&run).unwrap();
+        remove(home.path()).unwrap();
+        assert!(old.iter().all(|file| file.exists()));
+        writer.all(&serde_json::json!({"seq": 1}), []).unwrap();
+        remove(home.path()).unwrap();
+        assert!(!old.iter().any(|file| file.exists()));
     }
 }

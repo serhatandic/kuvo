@@ -190,10 +190,13 @@ impl Kept {
         Ok(db.prepare_cached("SELECT mark FROM taken WHERE name = ?1")?.query_row([self.table], |row| row.get(0)).optional()?)
     }
 
-    /// The earlier version's file, once all of it is here.
+    /// The earlier version's file, once all of it is here: never on `read`'s word, which can be
+    /// that file's own.
     pub(crate) fn taken_in(&self, run: &Path) -> Result<Option<PathBuf>, Error> {
+        let Some((file, mark)) = self.old_mark(run)? else { return Ok(None) };
         self.read(run)?;
-        Ok(self.old_file(run).filter(|file| file.exists()))
+        let taken = database(run).read(|tables| self.taken(tables.0))?;
+        Ok(Some(file).filter(|_| taken == Some(mark)))
     }
 
     /// False where another took the same file in since it was read: what changed here meanwhile stays.
@@ -302,6 +305,8 @@ mod tests {
         std::fs::write(run.join("work"), "").unwrap();
         assert_eq!(WORKTREES.read(&run).unwrap().unwrap()["worktrees"][0]["root"], "/w");
         assert!(WORKTREES.change(&run, |_| Ok::<_, Error>(())).is_err());
+        assert!(crate::replaced::remove(home.path()).is_err());
+        assert!(home.path().join("box/worktrees.json").exists(), "it's the only place that has them");
         std::fs::remove_file(run.join("work")).unwrap();
         WORKTREES.change(&run, |kept| { kept.as_mut().unwrap()["worktrees"] = json!([]); Ok::<_, Error>(()) }).unwrap();
         assert_eq!(WORKTREES.read(&run).unwrap().unwrap()["worktrees"], json!([]));

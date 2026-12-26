@@ -128,6 +128,11 @@ fn kept(run: &Path) -> Result<Option<Value>, Error> {
     Ok(Some(list))
 }
 
+/// Whether today's database holds the list, and not only what an earlier Kuvo kept.
+pub(crate) fn taken_in(run: &Path) -> Result<bool, Error> {
+    Ok(kept(run)?.is_some())
+}
+
 /// A damaged database is set aside, whole, and a new one begun.
 fn quarantine(path: &Path) -> std::io::Result<()> {
     let folder = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;

@@ -5,7 +5,7 @@
 use crate::{by_rows::{Rows, apart, value}, sqlite::{self, Error}};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
-use std::{path::Path, time::Duration};
+use std::{io, path::{Path, PathBuf}, time::Duration};
 
 const FILE: &str = "copies.db";
 const VERSION: u32 = 1;
@@ -28,9 +28,7 @@ impl PeerCopies {
 
     /// One field of the copy, without reading the rest.
     pub fn field(&self, name: &str, field: &str) -> Result<Option<Value>, Error> {
-        let json: Option<String> = self.0.prepare_cached("SELECT json FROM line WHERE name = ?1 AND part = '' AND key = ?2")?
-            .query_row([name, field], |row| row.get(0)).optional()?;
-        Ok(json.map(|json| serde_json::from_str(&json)).transpose().map_err(std::io::Error::from)?)
+        self::field(&self.0, name, field)
     }
 
     pub fn read(&self, name: &str) -> Result<Option<Value>, Error> {
@@ -48,19 +46,25 @@ impl PeerCopies {
         // (A damaged one is as none, as it was.)
         let Ok(copy) = serde_json::from_slice::<Value>(&std::fs::read(old)?) else { return Ok(()) };
         let Some(at) = copy["at"].as_i64() else { return Ok(()) };
-        if self.field(name, "at")?.and_then(|kept| kept.as_i64()).is_some_and(|kept| kept >= at) { return Ok(()); }
         let came = file.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_millis() as i64);
-        self.keep_from(name, &copy, came, latest)
+        self.keep_from(name, &copy, came, latest, Some(at))
+    }
+
+    /// COMPAT(0.8.1): keeps `copy`, of `at`, unless the one that's here is as late.
+    pub fn keep_later(&mut self, name: &str, copy: &Value, at: i64) -> Result<(), Error> {
+        self.keep_from(name, copy, crate::now_ms() as i64, None, Some(at))
     }
 
     /// Keeps `copy` in place of the one before. With `latest`, only so many of those whose name
     /// starts so stay, the last to come.
     pub fn keep(&mut self, name: &str, copy: &Value, latest: Option<(&str, usize)>) -> Result<(), Error> {
-        self.keep_from(name, copy, crate::now_ms() as i64, latest)
+        self.keep_from(name, copy, crate::now_ms() as i64, latest, None)
     }
 
-    fn keep_from(&mut self, name: &str, copy: &Value, came: i64, latest: Option<(&str, usize)>) -> Result<(), Error> {
+    /// With `over`, only over one from before then.
+    fn keep_from(&mut self, name: &str, copy: &Value, came: i64, latest: Option<(&str, usize)>, over: Option<i64>) -> Result<(), Error> {
         let transaction = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if let Some(over) = over && at(&transaction, name)?.is_some_and(|kept| kept >= over) { return Ok(()); }
         let before = rows(&transaction, name)?;
         let after = apart(&before, Some(copy));
         for (part, key) in before.keys().filter(|row| !after.contains_key(*row)) {
@@ -95,6 +99,7 @@ pub const CONVERSATIONS: usize = 64;
 /// COMPAT(0.8.1): the files of the earlier versions, in the same folder.
 const OLD_LIBRARY: &str = "library-v1.json";
 const OLD_CONVERSATIONS: &str = "conversations";
+const OLD_ARCHIVE: [&str; 2] = ["archives-v1.json", "archives-changes-v1.jsonl"];
 
 /// The copy `name` in `folder`, from an earlier version's file where that's the one there is.
 pub fn read(folder: &Path, name: &str) -> Option<Value> {
@@ -109,28 +114,59 @@ pub fn read(folder: &Path, name: &str) -> Option<Value> {
     taken.ok().flatten().or_else(|| serde_json::from_slice(&std::fs::read(&old).ok()?).ok())
 }
 
-/// COMPAT(0.8.1): takes in the earlier versions' files in `folder` and removes each once it's here.
-/// The archive's is taken in as it's first read (`kuvo_peers`), and goes once it is.
-pub(crate) fn take_in_all(folder: &Path) -> std::io::Result<()> {
-    let old: Vec<_> = std::fs::read_dir(folder.join(OLD_CONVERSATIONS)).into_iter().flatten().flatten().map(|file| file.path()).collect();
+/// COMPAT(0.8.1): takes in the earlier versions' files in `folder` and removes each once it's here
+/// and on the disk. The archive's is taken in as it's first read (`kuvo_peers`), and goes once it is.
+pub(crate) fn take_in_all(folder: &Path) -> io::Result<()> {
+    let conversations = folder.join(OLD_CONVERSATIONS);
+    let old: Vec<_> = match std::fs::read_dir(&conversations) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        files => files?.map(|file| Ok(file?.path())).collect::<io::Result<_>>()?,
+    };
     let library = folder.join(OLD_LIBRARY);
-    let archive = ["archives-v1.json", "archives-changes-v1.jsonl"].map(|file| folder.join(file));
-    if old.is_empty() && !library.exists() && !archive.iter().any(|file| file.exists()) { return Ok(()); }
-    let mut copies = PeerCopies::open(folder).map_err(std::io::Error::other)?;
+    let archive = OLD_ARCHIVE.map(|file| folder.join(file));
+    let mut done: Vec<_> = [conversations, library.clone()].into_iter().filter(|old| old.exists()).collect();
+    if done.is_empty() && !archive.iter().any(|file| file.exists()) { return Ok(()); }
+    let mut copies = PeerCopies::open(folder).map_err(io::Error::other)?;
     for file in &old {
         let Some(session) = file.file_name().and_then(|name| name.to_str()?.strip_suffix(".json")) else { continue };
-        copies.take_in(&format!("{CONVERSATION}{session}"), file, Some((CONVERSATION, CONVERSATIONS))).map_err(std::io::Error::other)?;
+        copies.take_in(&format!("{CONVERSATION}{session}"), file, Some((CONVERSATION, CONVERSATIONS))).map_err(io::Error::other)?;
     }
-    copies.take_in(LIBRARY, &library, None).map_err(std::io::Error::other)?;
-    let readable = |file: &Path| std::fs::read(file).ok().and_then(|kept| serde_json::from_slice::<Value>(&kept).ok()).is_some_and(|kept| kept["at"].is_i64());
-    let archived = copies.field(ARCHIVE, "at").map_err(std::io::Error::other)?.is_some() || !readable(&archive[0]);
-    let done = [folder.join(OLD_CONVERSATIONS), library].into_iter().chain(archive.into_iter().filter(|_| archived));
-    for old in done.filter(|old| old.exists()) { crate::files::remove_tree_synced(&old)?; }
-    Ok(())
+    copies.take_in(LIBRARY, &library, None).map_err(io::Error::other)?;
+    let kept = at(&copies.0, ARCHIVE).map_err(io::Error::other)?;
+    if old_archive(&archive)?.is_none_or(|old| kept.is_some_and(|kept| kept >= old)) {
+        done.extend(archive.into_iter().filter(|file| file.exists()));
+    }
+    // (What's saved here reaches the disk only as its log is folded into it.)
+    if !done.is_empty() && !sqlite::empty_log(&copies.0).map_err(io::Error::other)? {
+        return Err(io::Error::other("Another computer's copies are being read, so the earlier ones stay for now."));
+    }
+    done.iter().try_for_each(|old| crate::files::remove_tree_synced(old))
+}
+
+/// When an earlier version's archive is from, by its last change. None: there's nothing in it to read.
+fn old_archive([whole, changes]: &[PathBuf; 2]) -> io::Result<Option<i64>> {
+    let read = |file: &Path| match std::fs::read(file) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        read => read,
+    };
+    let said = |json: &[u8]| serde_json::from_slice::<Value>(json).ok()?["at"].as_i64();
+    let Some(first) = said(&read(whole)?) else { return Ok(None) };
+    Ok(read(changes)?.split(|byte| *byte == b'\n').filter_map(said).chain([first]).max())
 }
 
 /// The archive's name among the copies.
 pub const ARCHIVE: &str = "archive";
+
+fn field(db: &Connection, name: &str, field: &str) -> Result<Option<Value>, Error> {
+    let json: Option<String> = db.prepare_cached("SELECT json FROM line WHERE name = ?1 AND part = '' AND key = ?2")?
+        .query_row([name, field], |row| row.get(0)).optional()?;
+    Ok(json.map(|json| serde_json::from_str(&json)).transpose().map_err(std::io::Error::from)?)
+}
+
+/// When the copy `name` is from.
+fn at(db: &Connection, name: &str) -> Result<Option<i64>, Error> {
+    Ok(field(db, name, "at")?.and_then(|at| at.as_i64()))
+}
 
 fn rows(db: &Connection, name: &str) -> Result<Rows, Error> {
     let mut query = db.prepare_cached("SELECT part, key, place, json FROM line WHERE name = ?1")?;
@@ -199,8 +235,33 @@ mod tests {
         assert_eq!(read(folder, LIBRARY).unwrap()["at"], 7);
         assert!(!folder.join("conversations").exists() && !folder.join("library-v1.json").exists());
         assert!(folder.join("archives-v1.json").exists(), "nothing took it in yet");
-        PeerCopies::open(folder).unwrap().keep(ARCHIVE, &json!({"at": 7}), None).unwrap();
+        // One that's here is from before the last change to that file.
+        PeerCopies::open(folder).unwrap().keep(ARCHIVE, &json!({"at": 8}), None).unwrap();
+        std::fs::write(folder.join("archives-changes-v1.jsonl"), "{\"at\":9}\n").unwrap();
         take_in_all(folder).unwrap();
-        assert!(!folder.join("archives-v1.json").exists());
+        assert!(folder.join("archives-v1.json").exists() && folder.join("archives-changes-v1.jsonl").exists());
+        PeerCopies::open(folder).unwrap().keep(ARCHIVE, &json!({"at": 9}), None).unwrap();
+        // While something reads it, what's saved may not be on the disk yet.
+        let reader = PeerCopies::open(folder).unwrap();
+        PeerCopies::open(folder).unwrap().keep(LIBRARY, &json!({"at": 7, "items": []}), None).unwrap();
+        reader.0.execute_batch("BEGIN; SELECT * FROM copy;").unwrap();
+        PeerCopies::open(folder).unwrap().keep(LIBRARY, &json!({"at": 8, "items": []}), None).unwrap();
+        assert!(take_in_all(folder).is_err());
+        assert!(folder.join("archives-v1.json").exists());
+        reader.0.execute_batch("COMMIT").unwrap();
+        take_in_all(folder).unwrap();
+        assert!(!folder.join("archives-v1.json").exists() && !folder.join("archives-changes-v1.jsonl").exists());
+    }
+
+    /// Another took a later one in since the old one was looked at.
+    #[test]
+    fn an_older_copy_never_goes_over_a_later_one() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut copies = PeerCopies::open(folder.path()).unwrap();
+        copies.keep(ARCHIVE, &json!({"at": 9}), None).unwrap();
+        for at in [8, 9] { copies.keep_later(ARCHIVE, &json!({"at": at, "old": true}), at).unwrap(); }
+        assert_eq!(copies.read(ARCHIVE).unwrap(), Some(json!({"at": 9})));
+        copies.keep_later(ARCHIVE, &json!({"at": 10}), 10).unwrap();
+        assert_eq!(copies.read(ARCHIVE).unwrap(), Some(json!({"at": 10})));
     }
 }
