@@ -15,6 +15,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - The relay has room for 250,000 setups. Daily limits on new setups from one network leave room for others, and returning computers keep their place.
 
 - Messages you queued while an agent was working go on in order if Kuvo restarts or an update interrupts the turn. If you pressed Stop, the queue has been quiet for over a day, or Kuvo can’t tell how long it’s been, the messages wait for you to press Resume.
+- A sandbox joins your computers only for a checkout started on them, and only as many as you chose there. Kuvo’s account service alone can’t add one. A sandbox bought with an earlier beta that hasn’t joined yet when you update doesn’t join by itself any more.
 - Your computers follow, and are removed or erased by, only a computer that your own setup added. Before, they took the word of Kuvo’s relay server for who the main computer is, so someone in control of that server could have taken them over.
 - The Vault holds tens of thousands of logins, and all your computers have them. Each login is saved by itself, so bringing over a whole password manager takes seconds, not minutes, and adding or changing one stays quick.
 - You can bring over a password manager’s export also where you have several computers and the Vault is still empty.

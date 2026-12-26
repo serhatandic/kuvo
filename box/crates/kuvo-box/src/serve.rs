@@ -3,6 +3,7 @@ mod analytics;
 mod account_plans;
 pub(crate) mod rental;
 mod rental_export;
+mod rental_places;
 mod rental_shown;
 mod found;
 mod features;
