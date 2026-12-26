@@ -1912,6 +1912,14 @@ impl Projection {
                     // (A summary is no turn of its work: how the conversation ended stays.)
                     if !summary {
                         header.insert("outcome".into(), json!(outcome));
+                        // (What a failed one stopped on, in the same write: its row says both at once.)
+                        match &result.outcome {
+                            Outcome::Failed(error) => {
+                                let limit = kuvo_protocol::usage_limit::scope(&reason(error)).is_some();
+                                header.insert("stoppedOn".into(), json!(if limit { "limit" } else { "error" }));
+                            }
+                            _ => { header.remove("stoppedOn"); }
+                        }
                     }
                     let time = object(header, "time");
                     let at = now();
@@ -2999,6 +3007,28 @@ mod tests {
             }
             let header = Value::Object(store.read(session).await.unwrap().unwrap().into_fields());
             assert_eq!(header["time"]["replied"].as_u64(), noted, "after {id}");
+        }
+    }
+
+    /// The write that ends a turn says what stopped it, and a next one that ends well says no more of it.
+    #[tokio::test]
+    async fn a_failed_turns_header_says_what_stopped_it_as_it_ends() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        store.create(json!({
+            "id": "ses_a", "location": {"directory": home.path()}, "time": {"created": 1, "updated": 1}, "metadata": {}
+        }).as_object().unwrap().clone()).await.unwrap();
+        let failed = |kind: &str, message: &str| Outcome::Failed(TurnError { kind: kind.into(), message: message.into(), status: None, limit: None });
+        for (id, outcome, on) in [
+            ("msg_a", failed("limit", "Usage limit reached"), Some("limit")),
+            ("msg_b", failed("unknown", "It broke"), Some("error")),
+            ("msg_c", Outcome::Succeeded, None),
+        ] {
+            let mut projection = Projection::start(store.clone(), "ses_a".into(), "build".into(), &input(id), None, None).await.unwrap();
+            projection.finish(TurnResult { outcome, took_prompt: true, missed: vec![] }).await.unwrap();
+            let header = Value::Object(store.read("ses_a").await.unwrap().unwrap().into_fields());
+            assert!(header["time"]["idle"].is_u64());
+            assert_eq!(header.get("stoppedOn").and_then(Value::as_str), on, "{id}");
         }
     }
 

@@ -199,6 +199,31 @@ fn moved(before: &SessionCatalog, after: &SessionCatalog) -> BTreeSet<String> {
         .collect()
 }
 
+/// The news of a turn's end is held back for good here (`Stand` tells no events): the row that says
+/// a turn ended says why it stopped, in the same change.
+#[tokio::test]
+async fn a_row_never_says_a_failed_turn_ended_without_why() {
+    for why in ["limit", "error"] {
+        let home = tempfile::tempdir().unwrap();
+        let stand = Arc::new(Stand::new());
+        stand.write(header("ses_work", "Exports", "/scratch/chat", json!({})));
+        stand.run("ses_work", true);
+        let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand.clone());
+        let list = LocalSessions::start(engine);
+        until(&list, "it runs", |list| list.rows().any(|(_, row)| row.flag("running"))).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let at = crate::disk::now();
+        stand.write(header("ses_work", "Exports", "/scratch/chat", json!({
+            "outcome": "failed", "stoppedOn": why, "time": {"created": 1_700_000_000_000u64, "activity": at, "idle": at},
+        })));
+        stand.run("ses_work", false);
+        let ended = until(&list, "it ended", |list| list.rows().any(|(_, row)| row.fact("unread").is_some() && !row.flag("running"))).await;
+        let row = ended.rows().next().unwrap().1;
+        assert_eq!(row.fact("blocked"), Some(&json!(why)));
+        assert!(row.failed());
+    }
+}
+
 #[tokio::test]
 async fn the_list_kept_from_changes_is_the_list_made_again_and_changes_only_what_changed() {
     let home = tempfile::tempdir().unwrap();
