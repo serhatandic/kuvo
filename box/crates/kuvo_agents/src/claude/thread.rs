@@ -1789,6 +1789,9 @@ impl Actor {
             .filter(|own| !own.turned_away)
             .map(|own| notification_ids(&own.notifications))
             .unwrap_or_default();
+        if !explicit_compaction {
+            sink.sending().await?;
+        }
         for id in &completion_ids {
             self.tasks.mark_handling(id);
         }
@@ -1828,10 +1831,11 @@ impl Actor {
         if !completion_ids.is_empty() || pending_own {
             meta.extend(pipe.task_meta(self.tasks.snapshot(), None));
         }
-        pipe.input
-            .note(meta)
-            .await
-            .map_err(|error| pipe.classify_loss(error))?;
+        if let Err(error) = pipe.input.note(meta).await {
+            // We didn't get as far as the user's frame.
+            sink.refused();
+            return Err(pipe.classify_loss(error));
+        }
         // One it began on its own that nobody took: what it asked is asked in this turn, and its
         // end, if it's still to come, isn't this turn's.
         let mut notification = Vec::new();

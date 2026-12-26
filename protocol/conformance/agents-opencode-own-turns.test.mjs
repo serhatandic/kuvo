@@ -402,3 +402,23 @@ test("Send Now leaves a first message still in OpenCode's inbox to OpenCode", {s
     assert.ok(!next.text.includes("The words of msg_stalled."), next.text);
   });
 });
+
+test("Stop during a retry leaves a receipted first message in OpenCode's inbox", {skip, timeout: 90000}, async () => {
+  await scripted(async ({log, heard, waits, send, call, route, rows, ended}) => {
+    await send("msg_before");
+    await ended(1);
+    write(log + ".start-stall", "");
+    write(log + ".exit-after-admitting", "");
+    await send("msg_stalled");
+    await waits(async () => (await rows()).some(row => row.metadata?.kuvo?.nativeAttempt),
+      "The lost OpenCode process didn't lead to a retry.");
+    const stop = await call("POST", route + "/stop", {});
+    assert.equal(stop.status, 200, stop.text);
+    await ended(2);
+    await send("msg_next");
+    const next = await waits(() => heard("prompt").find(row => row.id === "msg_next"), "The next message never arrived.");
+    assert.equal(prompts(heard, "msg_stalled"), 1);
+    assert.deepEqual(heard("take-back"), []);
+    assert.ok(!next.text.includes("The words of msg_stalled."), next.text);
+  }, {KUVO_TEST_RETRY_MS: "60000"});
+});

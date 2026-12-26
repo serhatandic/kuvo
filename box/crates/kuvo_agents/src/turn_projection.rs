@@ -3,7 +3,7 @@
 use crate::{
     runtime::AdapterCall,
     session::{
-        Again, EventEnvelope, MessageRead, ModelRef, Outcome, PlanLimitReading, Prompt, TextKind, ToolOutput,
+        Again, EventEnvelope, MessageRead, ModelRef, Outcome, PlanLimitReading, Prompt, PromptDelivery, TextKind, ToolOutput,
         ToolState, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, Usage,
     },
     session_store::{SessionStore, close_rows},
@@ -71,8 +71,8 @@ pub(crate) struct Projection {
     child: bool,
     /// A bot's: its words are told without the mark a note of its begins with (`bot_note`).
     bot: bool,
-    /// A turn its agent began by itself (`TurnKind::AgentStarted`), handed nothing as it began.
-    began_itself: bool,
+    pub(crate) delivery: PromptDelivery,
+    pub(crate) submission: Option<Arc<crate::turn_sink::Submission>>,
     summary_started: Option<u64>,
     snapshots: Option<crate::session_store::TurnSnapshots>,
     limits: Arc<dyn PlanLimits>,
@@ -303,7 +303,12 @@ impl Projection {
             summary_reason: "manual",
             child,
             bot: input.bot,
-            began_itself: matches!(input.kind, TurnKind::AgentStarted),
+            submission: None,
+            delivery: match input.kind {
+                TurnKind::AgentStarted => PromptDelivery::AgentStarted,
+                TurnKind::Recover { .. } => PromptDelivery::Sent,
+                _ => PromptDelivery::Unsent,
+            },
             summary_started: None,
             snapshots: None,
             limits: Arc::new(Unheard),
@@ -336,6 +341,11 @@ impl Projection {
                     .store
                     .turn_messages(&projection.session, input.id.clone())
                     .await?;
+                if replay_from == 0 && saved.iter().any(|row| row["id"] == input.id
+                    && row["type"] == "synthetic" && row["metadata"]["source"] == "agent")
+                {
+                    projection.delivery = PromptDelivery::AgentStarted;
+                }
                 let summary = saved
                     .iter()
                     .find(|row| row["id"] == input.id.as_str() && row["type"] == "compaction");
@@ -394,6 +404,9 @@ impl Projection {
     pub(crate) async fn restart_attempt(&mut self, why: Again) -> io::Result<String> {
         self.calls.clear();
         self.just_compacted = false;
+        // Stop can arrive during the delay, before the next adapter even opens.
+        self.delivery = PromptDelivery::Unsent;
+        self.heard = false;
         // The next holder replays only its own native attempt.
         let id = self.id();
         let mut kuvo = json!({"notice":true,"nativeAttempt":true});
@@ -672,7 +685,7 @@ impl Projection {
                 last,
                 result,
                 replay_from.as_deref(),
-                self.began_itself,
+                self.delivery,
             ).await {
                 Ok(()) => {
                     self.held_since = None;
@@ -1336,8 +1349,16 @@ impl TurnWriter for Projection {
             };
             // (An agent's start going well only says that the message was written to it.)
             if accepted && !std::mem::replace(&mut self.heard, true) {
+                if self.delivery == PromptDelivery::Unsent {
+                    self.delivery = PromptDelivery::Sent;
+                }
                 #[cfg(debug_assertions)]
                 kuvo_store::test_stop::at("start-heard");
+                if self.delivery == PromptDelivery::Sent && self.submission.as_ref()
+                    .is_some_and(|start| start.carries.load(std::sync::atomic::Ordering::Acquire))
+                {
+                    self.store.confirm_start(&self.session, &self.model.provider, &self.turn).await?;
+                }
                 self.started(false).await;
             }
             let mut ended = None;
@@ -2864,10 +2885,12 @@ mod tests {
                 position: None, delivery: crate::session::Delivery::Live,
                 event: TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: "The first part.".into() },
             }).await.unwrap();
+            // Long enough that ordinary history would be summarized.
+            let paste = "The missed one. ".repeat(1400);
             // The handoff went through: its row written, noted as taken by this agent.
             let handoff = || async {
                 store.write_messages(session, vec![
-                    json!({"type":"user","id":"msg_missed","text":"The missed one","time":{"created":5}}),
+                    json!({"type":"user","id":"msg_missed","text":paste,"time":{"created":5}}),
                 ]).await.unwrap();
                 let provider = provider.clone();
                 store.edit_line(session, move |line| {
@@ -2892,9 +2915,37 @@ mod tests {
             ]).await.unwrap();
             let told = store.handover(session, &provider, "msg_next", false, None).await.unwrap();
             let history = told.history.unwrap_or_default();
-            assert!(history.contains("The missed one"), "handoff first: {handoff_first}\n{history}");
+            assert_eq!(history.matches(&paste).count(), 1, "handoff first: {handoff_first}");
             assert!(!history.contains("First task"), "handoff first: {handoff_first}\n{history}");
         }
+    }
+
+    #[tokio::test]
+    async fn recovering_an_agents_own_turn_doesnt_consume_an_unsent_request() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let session = "ses_recovered";
+        let mut own = input("msg_own");
+        let provider = own.model.provider.clone();
+        store.create(json!({
+            "id": session, "location": {"directory": home.path()},
+            "model": {"providerID": provider, "id": own.model.id},
+            "time": {"created": 1, "updated": 1}
+        }).as_object().unwrap().clone()).await.unwrap();
+        store.write_messages(session, vec![
+            json!({"type":"user","id":"msg_first","text":"First task"}),
+            json!({"type":"synthetic","id":own.id,"text":"Agent started","metadata":{"source":"agent"}}),
+        ]).await.unwrap();
+        let missed = TurnResult { outcome: Outcome::Interrupted, took_prompt: false, missed: vec![] };
+        store.note_seen(session, &provider, "msg_first", "idle", &missed, None, PromptDelivery::Unsent).await.unwrap();
+        own.kind = TurnKind::Recover { note: crate::hold::TurnNote {
+            session: session.into(), from: 0, turn: Some(own.id.clone()),
+            request: None, earlier: Vec::new(), sent_at: None, state: None, replay_gap: false,
+        }};
+        let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &own, None, None).await.unwrap();
+        projection.finish(TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] }).await.unwrap();
+        let next = store.handover(session, &provider, "msg_next", false, None).await.unwrap();
+        assert!(next.history.unwrap_or_default().contains("First task"));
     }
 
     /// A turn the agent began by itself (a background command it ran ended) is its own: its next

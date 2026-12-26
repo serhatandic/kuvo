@@ -130,6 +130,8 @@ A list's number is the relay's term of its main (`relayTerm` in the leadership; 
 
 ### The messages' database
 
+The session's `agent.json` can keep `missedPrompts`, the IDs of messages still owed in full, across agent changes. A prompt that includes earlier missed messages lists their IDs in its existing `beforePrompts` checkpoint under `carried`. Receipt settles just those messages and the prompt itself. Undo restores the carried IDs whose rows remain and drops the ones it removes. Older versions ignore both optional fields and use their usual history summary.
+
 `kuvo_store::messages` has the tables and the one thread that uses them.
 
 - `message (session, id, state, place, input, at, sent)`: a message from when it's accepted until its conversation goes. `place` is its place in the line, none once it left. `input` (its words and files) goes once it was sent; the ID stays.

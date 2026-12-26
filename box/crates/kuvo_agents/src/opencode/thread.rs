@@ -340,17 +340,6 @@ impl Inner {
             TurnKind::Prompt(prompt) => prompt.id.clone(),
             TurnKind::Recover { .. } | TurnKind::AgentStarted => unreachable!(),
         };
-        // (Carried to the next resident, should this one make way while it runs.)
-        self.carried.begun(&Under {
-            session: self.session.clone(),
-            turn: input.id.clone(),
-            native: native.clone(),
-            directory: self.directory.to_string_lossy().into_owned(),
-            first: first.clone(),
-            sent: vec![first.clone()],
-            compact: matches!(input.kind, TurnKind::Compact { .. }),
-            children: vec![],
-        });
         let sent = self
             .send_first(&input, &sink, &turn, &mut listener, &native, &first, fresh)
             .await;
@@ -378,9 +367,21 @@ impl Inner {
         first: &str,
         fresh: bool,
     ) -> io::Result<()> {
+        // (Carried to the next resident, should this one make way while it runs.)
+        let carry = || self.carried.begun(&Under {
+            session: self.session.clone(),
+            turn: input.id.clone(),
+            native: native.to_owned(),
+            directory: self.directory.to_string_lossy().into_owned(),
+            first: first.to_owned(),
+            sent: vec![first.to_owned()],
+            compact: matches!(input.kind, TurnKind::Compact { .. }),
+            children: vec![],
+        });
         match &input.kind {
             TurnKind::Compact { .. } => {
                 let id = first;
+                carry();
                 listener.note_sent(id);
                 sink.event(envelope(TurnEvent::CompactionStarted)).await?;
                 turn.caller
@@ -409,8 +410,23 @@ impl Inner {
                     sink.save_state(state.clone()).await?;
                 }
                 prompt.id = first.to_owned();
+                sink.sending().await?;
+                carry();
                 listener.note_sent(&prompt.id);
-                turn.send(&prompt).await.map_err(io::Error::from)?;
+                match turn.send(&prompt).await {
+                    Ok(true) => { listener.admitted.insert(prompt.id); }
+                    Ok(false) => {}
+                    Err(error) => {
+                        // Timeouts, conflicts and server failures can leave a
+                        // prompt in the native inbox even without a receipt.
+                        if error.status.is_some_and(|status|
+                            (400..500).contains(&status) && !matches!(status, 408 | 409))
+                        {
+                            sink.refused();
+                        }
+                        return Err(error.into());
+                    }
+                }
             }
             TurnKind::Recover { .. } | TurnKind::AgentStarted => {}
         }
@@ -590,6 +606,15 @@ impl Inner {
             commands: Some(self.commands.clone()),
             turn: turn.clone(),
         };
+        // A resident change can fall between admission and delivery. Only
+        // this recovery needs a lookup when the transcript didn't answer.
+        if listener.waiting_for_first() && listener.sent.contains(&listener.first)
+            && tokio::time::timeout(ASKS_ITS_INBOX, has(
+                &turn.caller, &turn.directory, &native, &listener.first,
+            )).await.is_ok_and(|has| has.unwrap_or(false))
+        {
+            listener.admitted.insert(listener.first.clone());
+        }
         self.carried.begun(&under);
         for child in &under.children {
             let input = rows.iter().flat_map(|row| row["content"].as_array().into_iter().flatten())
@@ -981,13 +1006,19 @@ impl Live {
             .await
     }
 
-    async fn send(&self, prompt: &Prompt) -> Result<(), server::Failure> {
+    fn admitted(&self, prompt: &Prompt, answer: &Value) -> bool {
+        answer["data"]["id"] == prompt.id
+            && answer["data"]["sessionID"] == self.native
+            && answer["data"]["type"] == "user"
+    }
+
+    async fn send(&self, prompt: &Prompt) -> Result<bool, server::Failure> {
         match self.submit(prompt).await {
-            Ok(_) => Ok(()),
+            Ok(answer) => Ok(self.admitted(prompt, &answer)),
             // A conflict alone isn't evidence that this particular prompt
             // was admitted. Never wait forever for a turn that was refused.
             Err(failure) if failure.status == Some(409)
-                && confirmed(&self.caller, &self.directory, &self.receipt(prompt)).await => Ok(()),
+                && confirmed(&self.caller, &self.directory, &self.receipt(prompt)).await => Ok(true),
             Err(failure) => Err(failure),
         }
     }
@@ -1090,9 +1121,7 @@ impl ActiveTurn for Live {
             }
             let answer = self.submit(&prompt).await;
             // This POST's exact native input receipt is a durable admission.
-            let admitted = answer.is_ok_and(|answer| answer["data"]["id"] == prompt.id
-                && answer["data"]["sessionID"] == self.native
-                && answer["data"]["type"] == "user");
+            let admitted = answer.is_ok_and(|answer| self.admitted(&prompt, &answer));
             let _ = self.control.send(Control::Submitted(prompt.id.clone(), admitted));
             if admitted {
                 Ok(Steer::Accepted)
@@ -1754,6 +1783,10 @@ impl Listener {
                 &format!("api/session/{}/inbox/{}", self.native, server::encode(&self.first)),
                 None, Some(&self.turn.directory),
             ).await.map(drop).map_err(io::Error::from);
+            if taken.is_ok() {
+                self.admitted.remove(&self.first);
+                self.sink.refused();
+            }
         }
         self.stop_root().await.and(taken)
     }
@@ -2249,7 +2282,9 @@ impl Listener {
             let keeps = TurnEvent::Message { id: id.clone(), read: MessageRead::NextTurn };
             let _ = self.sink.event(envelope(keeps)).await;
         }
-        let took_prompt = self.delivered.contains(&self.first);
+        // A receipt proves ownership even when the process died before
+        // the delivery event. The start deadline still needs actual work.
+        let took_prompt = self.delivered.contains(&self.first) || self.admitted.contains(&self.first);
         let ran = matches!(outcome, Outcome::Succeeded);
         self._used.release().await;
         let _ = self

@@ -586,6 +586,12 @@ async fn run<F, Fut>(
     let completion = loop {
         let previous = attempt.input.clone();
         let retirement = attempt.sink.retirement();
+        // An adopted turn doesn't call handover again. Its first reply
+        // must still settle any messages the earlier resident carried.
+        if matches!(previous.kind, TurnKind::Recover { .. }) {
+            attempt.sink.submission.carries.store(true, Ordering::Release);
+        }
+        writer.submission = Some(attempt.sink.submission.clone());
         let mut end = drive_attempt(
             attempt,
             &controls,
@@ -600,6 +606,9 @@ async fn run<F, Fut>(
             &stop,
         )
         .await;
+        if writer.submission.take().is_some_and(|start| start.sent.load(Ordering::Acquire)) {
+            writer.delivery = crate::session::PromptDelivery::Sent;
+        }
         // A native background terminal may already be listed. Remove the
         // temporary foreground entry before the portable idle row can be read.
         foreground.end_all();
@@ -780,7 +789,7 @@ where
     let native_steer = thread.takes_steers();
     // Cancel an unresolved native startup without pretending the person asked
     // to Stop. If it already returned a controller, take back that attempt.
-    let startup = input.start_cancel.child_token();
+    let startup = sink.startup.get_or_init(|| input.start_cancel.child_token()).clone();
     input.start_cancel = startup.clone();
     let start = thread.start(input, sink);
     tokio::pin!(start);

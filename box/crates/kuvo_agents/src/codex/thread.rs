@@ -1339,6 +1339,13 @@ impl Actor {
             .map(|active| active.lane.take())
             .unwrap_or_default();
         self.emit_all(events).await?;
+        if !compact && let Some(active) = self.active.as_ref().filter(|a| !a.took_prompt)
+            && let Err(error) = active.sink.sending().await
+        {
+            self.answering.none();
+            self.active = None;
+            return Err(error);
+        }
         // Under its holder: where this turn's lines begin, for a resident taking it up.
         let from = server.rpc.seen();
         let mut turn_note = self.active.as_ref().filter(|_|!compact).map(|active|json!({
@@ -1452,7 +1459,12 @@ impl Actor {
                     .as_ref()
                     .is_some_and(|active| !active.took_prompt);
                 if first {
-                    self.active = None;
+                    if let Some(active) = self.active.take()
+                        && matches!(error, Failure::Refused(_))
+                    {
+                        active.sink.refused();
+                    }
+                    self.answering.none();
                     return Err(error.into());
                 }
                 self.finish(Outcome::Failed(failure(error.to_string())))

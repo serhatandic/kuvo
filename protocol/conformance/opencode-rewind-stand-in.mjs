@@ -336,6 +336,15 @@ const server = http.createServer(async (req, res) => {
       record.inbox = [item];
       keep();
       heard({kind: "start-stalled", id: body.id});
+      if (fs.existsSync(file + ".exit-after-admitting")) {
+        // The inbox is durable. The process dies after the HTTP receipt
+        // and before OpenCode starts a step for this message.
+        record.active = false;
+        item.payload = {text: body.text};
+        keep();
+        res.once("finish", () => process.exit(1));
+        return reply(200, {data: item});
+      }
       reply(200, {data: item});
       // Progress from the older native execution is not acceptance of this
       // queued wake. No inbox.delivered for msg_stalled follows.
