@@ -144,6 +144,7 @@ const ONLY_READ: &[&str] = &[
     "box/run/keeper.json", "agents/x/agent/auth-profiles.json", "agents/usage/cursor-history", "run/adding.json", "run/awaited.json",
     "run/background.json", "run/decided.json", "run/deleted-there.json", "run/engine-swap.json", "run/keep-up.json",
     "run/machine-helper-job.json", "run/phone-trust.json", "run/reviews.json", "run/rows.json", "run/tools.json",
+    "run/fleet-engine-hold.json", "run/mac-installing",
 ];
 
 /// Whether what's named so, a file or a folder, has an entry.
@@ -159,6 +160,8 @@ fn known(place: &str) -> bool {
 #[test]
 fn what_the_code_names_has_an_entry() {
     let spelt = regex::Regex::new(r#""(?:home/)?((?:run/[^"\s\\]+)|(?:(?:agents|artifacts|bots|box|browser|group_chats|library|search-index|wakes)/[^"\s\\]+\.(?:json|jsonl|db|sqlite|log)))""#).unwrap();
+    // (One spelt without `run/`, as it is or by its constant's name.)
+    let joined = regex::Regex::new(r#"\brun(?:\(\))?\s*\.join\(\s*(?:"([^"{}\\]+)"|([A-Z][A-Z_]+))\s*\)"#).unwrap();
     let mut missing = BTreeMap::new();
     for (source, text) in sources() {
         // (The move reads what 0.7.2 and older kept; the documentation's map names our own sources.)
@@ -168,6 +171,17 @@ fn what_the_code_names_has_an_entry() {
             // (A name that's all in another constant is checked where that's written or read.)
             if file != "run/x" && !known(file.trim_end_matches("-wal").trim_end_matches("-shm")) {
                 missing.insert(place, source.clone());
+            }
+        }
+        for found in joined.captures_iter(&text) {
+            let name = found.get(1).map(|name| name.as_str().to_owned()).or_else(|| {
+                let constant = regex::Regex::new(&format!(r#"const {}: &str = "([^"]+)""#, &found[2])).unwrap();
+                Some(constant.captures(&text)?[1].to_owned())
+            });
+            // (Of these a test build reads what a test puts there.)
+            let of_a_test = |name: &str| name.starts_with("test-") || ["plan-limit-rows-fixture.json", "stage-blocker-ready"].contains(&name);
+            if let Some(name) = name.filter(|name| !of_a_test(name) && !known(&format!("run/{name}"))) {
+                missing.insert(format!("run/{name}"), source.clone());
             }
         }
     }

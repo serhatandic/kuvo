@@ -15,6 +15,7 @@ kuvo_agents/src/hold/worker/next_box.rs 2
 kuvo_agents/src/hold/worker/stand_in.rs 2
 kuvo_agents/src/opencode.rs 1
 kuvo_agents/src/opencode/from_agents.rs 2
+kuvo_agents/src/opencode/held.rs 1
 kuvo_agents/src/opencode/migration.rs 1
 kuvo_agents/src/opencode/old_store.rs 3
 kuvo_agents/src/opencode/server.rs 1
@@ -57,6 +58,7 @@ kuvo_keeper/src/update_status.rs 1
 kuvo_keeper/src/updater.rs 1
 kuvo_keeper/src/worker.rs 1
 kuvo_move/src/mac/new_install.rs 2
+kuvo_move/src/mac/old_helper.rs 1
 kuvo_move/src/status.rs 3
 kuvo_os/src/files.rs 2
 kuvo_os/src/files/unix.rs 20
@@ -86,6 +88,7 @@ kuvo_services/src/git/trees.rs 2
 kuvo_services/src/git/worktrees/room.rs 1
 kuvo_services/src/library/thumbnails.rs 1
 kuvo_services/src/mac_app.rs 2
+kuvo_services/src/marketplace/connections.rs 1
 kuvo_services/src/marketplace/skill_chat.rs 1
 kuvo_services/src/marketplace/skill_sources.rs 1
 kuvo_services/src/usage/insight_keep.rs 1

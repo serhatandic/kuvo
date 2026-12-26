@@ -109,6 +109,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `wakes/` | by others | — | Its bot or conversation is deleted |
 | `box/settings.db` | by rows | — | Kuvo's folder: there's one |
 | `box/settings-*.db` | by rows | — | The next start with a whole one |
+| `box/vault/vault.db` | by rows | — | Kuvo's folder: there's one |
+| `box/project-starts.json` | whole | 4 KB | Kuvo's folder: there's one |
 | `box/vault/activity.jsonl` | by lines | 1 MB | Its oldest half goes |
 | `box/vault/lists/*.db` | by rows | — | Its list is over |
 | `box/vault/**` | one each | 4 MB | Its item is deleted |
@@ -162,7 +164,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/.*/*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `run/*.lock` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `run/*.pid` | one each | 1 KB | Its program ends |
-| `run/{serve,update,update-engine-hold,next-resident,keeper,keeper-resident,keeper-restarts,keeper-feed,keeper-feed-failure,repair,app,app-attached,app-update,app-wipe-roots,agents-handover,seeded,host,engine}.json` | whole | 256 KB | Kuvo's folder: there's one |
+| `run/{serve,update,update-engine-hold,next-resident,keeper,keeper-resident,keeper-restarts,keeper-feed,keeper-feed-failure,repair,app,app-attached,app-open-failed,app-opening,app-update,app-wipe-roots,agents-handover,helper-handover,seeded,host,engine}.json` | whole | 256 KB | Kuvo's folder: there's one |
 | `run/{fleet-finished,fleet-ready,fleet-cannot,setup-card,setup-local-numbers,setup-relay-lease,set-up-on,welcomed}.json` | whole | 256 KB | Kuvo's folder: there's one |
 | `run/{agents,mac-agents,mac-link,peer-reach,peer-reach-checked,peer-switches,reach-again,archived,bridge}.json` | whole | 1 MB | The computer is removed |
 | `run/{answers,asks,at-computer,homes,oversight,pages,permissions,started-elsewhere,stopped,unanswering,vault-asks,work-awake,usage-attribution,marketplace-waits,mcp-sign-ins,skill-updates,tool-limits,tray,browser-install,browser-tabs}.json` | whole | 1 MB | What it's about is over |
@@ -189,6 +191,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/resident-epoch` | one each | 1 KB | Kuvo's folder: there's one |
 | `run/rescue-installed` | one each | 1 KB | Kuvo's folder: there's one |
 | `run/keeper-room` | one each | 1 MB | Kuvo's folder: there's one |
+| `run/{app-updating,keeper.asked,keeper.asked.*,keeper.taken,paused.low,updater.gives-way,wsl-task.keeper}` | one each | 1 KB | Kuvo's folder: there's one |
+| `run/helper-trouble` | by others | — | Kuvo Helper starts Kuvo |
 | `run/keeper-{update-step,check-now,check-peer,checking,handover,owner,rollback,stop,updater-owner,verified}` | one each | 16 KB | Kuvo's folder: there's one |
 | `run/{removal-asked,removal-failed,removed,removing}.json` | whole | 256 KB | The computer is set up again |
 | `run/{rental-broker,route-inventory,ended-sign-ins,models-due,named,session-settings,subagents-import-v1}.json` | whole | 1 MB | Kuvo's folder: there's one |
@@ -370,6 +374,10 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `wakes/wakes.db` | `watch` | It's over, or its bot or conversation is deleted |
 | `box/settings.db` | `setting` | The setting is taken back |
 | `box/settings-*.db` | `setting` | The setting is taken back |
+| `box/vault/vault.db` | `row` | The item is deleted, or the permission taken back |
+| `box/vault/vault.db` | `part` | Kuvo's folder: there's one |
+| `box/vault/vault.db` | `head` | Kuvo's folder: there's one |
+| `box/vault/vault.db` | `pending` | The change is made |
 | `box/vault/lists/*.db` | `*` | Its list is whole, or a newer one takes its place |
 | `data/opencode-migration/kept*.db` | `*` | Never: it's what today's database lacks |
 | `search-index/conversations.sqlite` | `*` | Its conversation is deleted |
@@ -396,7 +404,13 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/work/work.db` | `told` | Its conversation is deleted |
 | `run/work/work.db` | `worktree` | No conversation goes on in it, and what was kept of it a week later |
 | `run/work/work.db` | `taken` | One row a list |
-| `run/work-queue/queue.db` | `item` | It's deleted, and 30 days **Not yet: 9.** |
+| `run/work-queue/queue.db` | `item` | Its item is deleted, and 30 days |
+| `run/work-queue/queue.db` | `note` | Its item is deleted, and 30 days |
+| `run/work-queue/queue.db` | `event` | Its item is deleted, and 30 days |
+| `run/work-queue/queue.db` | `mention` | Its item is deleted, and 30 days |
+| `run/work-queue/queue.db` | `part` | Its item is deleted, and 30 days |
+| `run/work-queue/queue.db` | `version` | Its item is deleted, and 30 days |
+| `run/work-queue/queue.db` | `said` | Its item is deleted, and 30 days |
 | `run/work-queue/queue.db` | `change` | Every computer has it |
 | `run/work-queue/queue.db` | `fence` | 30 days |
 | `run/work-queue/queue.db` | `made` | 30 days |
