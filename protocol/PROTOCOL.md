@@ -2,7 +2,7 @@
 
 How boxes and clients talk. Every computer runs a box (`box/crates`). Kuvo's desktop app
 (`gpui/kuvo_box`) reaches its own computer's box over loopback HTTP, and your other computers' boxes
-through the paired relay. SSH is used for setup and recovery, not app requests. Boxes talk to each
+through the paired relay. A computer is added with a code and an approval, never over SSH. Boxes talk to each
 other as peers, by end-to-end encrypted mail through the relay. Read [How Kuvo works](../docs/architecture/how-kuvo-works.md) first.
 
 **What's where.** The route schema and descriptions live in `box/crates/kuvo_protocol`: each route names its
@@ -513,6 +513,27 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   it after 30 seconds, 1, 2 minutes and so on up to 2 hours, and follows it as before once it has told it
   three times over two minutes and that main's numbers have passed its own. The Marketplace's list isn't
   in it.
+- **What a main changed alone.** A main can save under its lease while its members are off and then go
+  away, so that another takes over from an older copy. A computer that has those changes, that main or a
+  member that had heard, compares its own values with the new main's checkpoint before it takes it, and
+  keeps what the other doesn't know in the same write.
+  - Removals always win. Where its own list has a computer or a paired device as removed and the new main's
+    list still has it, it gives that one nothing, takes nothing from it, and doesn't follow it as a main. It
+    asks the main to remove it again: a `computers` act with `DELETE` and the same `operation` and `wipe`, and
+    a `device-save` with `revoke`. At once, after 5, 10, 20 seconds and so on up to an hour, until the
+    main's list says so; from the third time under another operation, the same from whoever asks, as the
+    main may know the first one from the list it was in. If it becomes the main itself, it does that itself. An
+    erase is asked for as long as it would have held, a year. A key that was removed never comes back.
+  - Any other setting is asked for again, as a change made there now, where the main's value is still the
+    one it was changed from: field by field for names, choices, labels, starred models, subagents and
+    usage settings. That goes once the main's own `setup-shared` is there, ten times since the last one it
+    took, and none after 30 days. Where both changed the same one, the main's stays.
+  - Where the new main's checkpoint has changes of its own in it already (it signed a new one, or a third
+    computer took over from it), nothing says what they were made from. For each kind that both changed,
+    all of the main's stays then, also what only the other changed. Labels added on the other are kept all
+    the same, unless the main removed them or has one of that name.
+  - Until such a computer is back, the new main can't know. A computer added by that main alone has to be
+    added again, and so does a personality.
 - **Who can lead.** The relay says who holds the lease and nothing more: that it's a computer of this
   setup is for the setup's own lists to say. A computer takes a certificate, and with it a new main,
   only where its own list names that computer with the signing key that signed it. One that was off
@@ -603,7 +624,7 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   Older computers may still advertise them; new clients should not offer them. Existing files
   and the safety copies before format changes and moves remain untouched.
 - **Reaching a computer.** The app uses the local connection on its own computer and the paired
-  relay for every other computer. SSH is for setup and recovery of computers, not app requests.
+  relay for every other computer. SSH only brings a released 0.7.2 or beta.1 computer its update.
   So `kuvo/computers` rows no longer say `via`; a client treats a missing one as nothing to show.
   Older clients' `route-to` remains compatible: Noise IK (prologue `kuvo-ssh v1`), paired devices only.
 - An older authority model (standby, ranks) is still read (`box/crates/kuvo_setup/src/actor/predecessor.rs`) until a setup
@@ -1414,7 +1435,7 @@ request alongside it still counts immediately.
 
 ### What a turn is doing
 
-A running conversation says what its turn does now as one `activity: {line, steps?, order, phase,
+A running conversation says what its turn does now as one `activity: {line, steps?, unasked?, order, phase,
 mark, title, elapsed?}`: on `kuvo/sessions/:session/open`, `kuvo/peer-session/.../location` and
 each of `kuvo/agents/api/session/active`, and as `session.activity.updated` (`data.activity`, null
 when it isn't known any more) in `kuvo/agents/api/event`, told only as it changes.
@@ -1450,6 +1471,12 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
   adds no wait of its own.
 - `steps` are those the turn has finished; none where the box didn't hear its start. A bot's chat
   shows none.
+- `unasked` is there (true) while a bot is at work by itself: something other than the person
+  started its turn, and they haven't written or answered a card in it. A client then draws no line in
+  the chat, as nothing there is on its way to them. In a bot's conversation `session.execution.started`
+  and `session.inbox.delivered` say it too (`unasked`, true or false), so it's known before anything
+  of the turn is drawn. A turn that became the person's stays theirs. Without it (a session, an older
+  box), the line is drawn.
 - The higher `order` is the newer: a read never puts back what an event replaced.
 - `title`, `mark` (`think`, `look`, `make`, `other`, `you`, `none`), `phase` and `elapsed` say the same
   as one sentence, for an app from before `line`. A box from before it sends only these: the client
@@ -1747,7 +1774,8 @@ the next resident takes them up again. Clients reconnect to the resident as usua
   `apps` in the manifest is optional, and a reader passes over an entry it can't read. The app
   writes that it's open in its own folder; one from before that posts its version and process to
   `kuvo/box/app`, which writes it there. `update.waiting` in that route's answer is the version that
-  opens once the app restarts, and `update.back` says once that a version didn't open. `appCheck` on this computer's own row changes when the
+  opens once the app restarts, `update.held` why it still waits though the app restarted for it (a Mac's),
+  and `update.back` says once that a version didn't open. `appCheck` on this computer's own row changes when the
   app should ask again.
 
 ### OpenCode program updates
@@ -2285,6 +2313,10 @@ What a client must know that the routes don't say.
   reviewed skill bytes, and publishes them in signed setup state, so an offline computer shows the
   last accepted copy and catches up later. Credentials stay in each computer's vault. A refresh never
   changes what you installed. Retries of an agent's add carry the same `request`.
+  Kuvo's list is taken only signed ([its key](../docs/architecture/security.md#the-marketplace-lists-key)).
+  Its integrations, bots and New Bot's templates carry `digest`, and an add names the one shown: 409
+  when the list has another by now, with an integration's card as it is in `app`. A skill's add names
+  its `version` and `revision` the same way. `page.catalogLate` says that the list couldn't be checked.
   With `marketplace.sign-in-all`, use the coordinator's current computer to open each sign-in
   and send the browser return directly to that computer, never to the coordinator or shared state.
   With `marketplace.skills.add-to-kuvo`, POST `kuvo/marketplace/skills/add-to-kuvo` with

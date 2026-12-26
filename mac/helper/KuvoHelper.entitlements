@@ -9,5 +9,9 @@
 	<!-- And the microphone, as the app's keeper has it today, for what an agent's command records. -->
 	<key>com.apple.security.device.audio-input</key>
 	<true/>
+	<!-- And other apps, for an agent's command that controls one: macOS holds Kuvo Helper responsible
+	     for it, and without this refuses it unasked. (Not osascript, which Apple lets ask anyway.) -->
+	<key>com.apple.security.automation.apple-events</key>
+	<true/>
 </dict>
 </plist>

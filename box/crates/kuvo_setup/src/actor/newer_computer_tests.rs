@@ -86,6 +86,9 @@ async fn the_vaults_list_moves_out_of_the_setup_on_every_computer_for_good() {
     for doc in [moved, before] {
         member.take_from_main(doc).await.unwrap();
         assert_eq!((member.link.value(KIND), member.link.value(SharedKind::VaultList)), (None, Some(&new)));
+        // The Vault still gets the old one here, which it makes the new one from.
+        let vault = member.handle.vault_setup().unwrap();
+        assert_eq!((vault.value.as_deref(), vault.list.as_ref().map(|list| &*list.1)), (Some(&old), Some(&new)));
     }
     // One that was away leads, and moves the list again: its entry starts over, its number goes on.
     let mut link = member.link.clone();

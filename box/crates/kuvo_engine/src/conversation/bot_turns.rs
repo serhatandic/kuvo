@@ -183,30 +183,35 @@ impl Engine {
             return Ok(None);
         }
         let source = self.agent_source().ok_or(())?;
-        let mut rows = source.recent(session, LIVE).await.map_err(drop)?;
-        rows.reverse();
-        bot_note::read(&mut rows);
-        let from = turns(&rows.iter().collect::<Vec<_>>()).last().map_or(0, |(from, _)| *from);
-        rows.drain(..from.saturating_sub(1));
-        if rows.is_empty() {
-            return Ok(Some(LiveTurn { theirs: false, shown: 0 }));
-        }
-        let (mut all, whole) = before(&*source, session, &rows).await;
-        all.append(&mut rows);
-        let all: Vec<&Value> = all.iter().collect();
-        let (start, begun) = start_of(&all, all.len() - 1);
-        let turn = &all[start..];
-        let Judged { says, shows, asked, .. } = judged(turn, begun || whole);
-        let mut shown = 0;
-        if says == Says::Message {
-            let mut hasher = DefaultHasher::new();
-            for (row, shows) in turn.iter().zip(&shows).filter(|(_, shows)| **shows != Shows::Nothing) {
-                (id(row), format!("{shows:?}")).hash(&mut hasher);
-            }
-            shown = hasher.finish();
-        }
-        Ok(Some(LiveTurn { theirs: asked.is_some() || says == Says::Private, shown }))
+        live_turn(&*source, session).await.map(Some)
     }
+}
+
+/// What of a bot's latest turn is for the person by now ([`Engine::live_turn`]).
+pub(super) async fn live_turn(source: &dyn AgentSessionSource, session: &str) -> Result<LiveTurn, ()> {
+    let mut rows = source.recent(session, LIVE).await.map_err(drop)?;
+    rows.reverse();
+    bot_note::read(&mut rows);
+    let from = turns(&rows.iter().collect::<Vec<_>>()).last().map_or(0, |(from, _)| *from);
+    rows.drain(..from.saturating_sub(1));
+    if rows.is_empty() {
+        return Ok(LiveTurn { theirs: false, shown: 0 });
+    }
+    let (mut all, whole) = before(source, session, &rows).await;
+    all.append(&mut rows);
+    let all: Vec<&Value> = all.iter().collect();
+    let (start, begun) = start_of(&all, all.len() - 1);
+    let turn = &all[start..];
+    let Judged { says, shows, asked, .. } = judged(turn, begun || whole);
+    let mut shown = 0;
+    if says == Says::Message {
+        let mut hasher = DefaultHasher::new();
+        for (row, shows) in turn.iter().zip(&shows).filter(|(_, shows)| **shows != Shows::Nothing) {
+            (id(row), format!("{shows:?}")).hash(&mut hasher);
+        }
+        shown = hasher.finish();
+    }
+    Ok(LiveTurn { theirs: asked.is_some() || says == Says::Private, shown })
 }
 
 /// A bot's latest turn as clients that follow it are told of it.

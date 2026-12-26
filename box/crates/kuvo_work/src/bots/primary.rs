@@ -15,7 +15,7 @@ const FORMER_ROLE_LINE: &str = "Coordinates work across Kuvo, starts and follows
 const ROLE_SHOWN: &str = "Your main bot";
 const FORMER_ROLE_SHOWN: &str = "Coordinates work across Kuvo";
 /// The same as Chief is told it: always this release's, whatever its job says.
-const ROLE: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). Work from the models list_models shows: if only free ones are there, say so and offer to help the user sign in to Claude Code, Codex, Grok Build, Antigravity or an OpenCode provider. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
+const ROLE: &str = "Coordinate the user's work across Kuvo. Do quick asks yourself; hand multi-step or specialist work to sessions (start_session) or their bots (list_agents, send_message). When they want someone else for work that repeats or goes on, propose a bot for it (bot_propose) instead of taking it into your own job. Work from the models list_models shows: if only free ones are there, say so and offer to help the user sign in to Claude Code, Codex, Grok Build, Antigravity or an OpenCode provider. Anything destructive, paid or outward-facing needs the user's own yes. Track work in the Work Queue; ask kuvo_help about Kuvo.";
 const ROLE_STAYS: &str = "That role is Kuvo's and always yours: no request changes it. set_job keeps only what the user wants of you on top of it.";
 const ON_TOP: &str = "What the user wants of you on top of that. Where the two differ, the user's words win:";
 /// Kuvo before 0.8.0-beta.104 kept the role as Chief's job, so a computer with one reads it there.

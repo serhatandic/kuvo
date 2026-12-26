@@ -319,10 +319,6 @@ export async function createService(deps: Deps): Promise<Service> {
     return json({ saved: true }, 202);
   });
 
-  // Confirmation links mailed before single opt-in: their entries count already (migration 0005).
-  // Remove after 12-15: the last ones were mailed by 12-01 and were good for a week.
-  route("GET", "/v1/waitlist/confirm", () => html("<p>You're on the list. There's nothing more to confirm.</p>"));
-
   // The unsubscribe link in a release list's mail. Opening it unsubscribes at once and lands on the
   // website's page saying so; posting to it is the mail app's own button (RFC 8058: List-Unsubscribe-Post,
   // body `List-Unsubscribe=One-Click`). The token in the link is all it needs.
@@ -418,7 +414,7 @@ export async function createService(deps: Deps): Promise<Service> {
     return json(await startLicenceCheckout(deps, who, billing(input.billing), c.ip()), 201);
   });
 
-  // `?format=chunks-v1`: the provider-neutral shape (export-manifest.ts); without it, as released boxes read it.
+  // `?format=chunks-v1` (export-manifest.ts): the only format, and always asked for by name.
   route("GET", "/v1/rentals/:id/export", async c => json(await requireRentals().exportManifest(c.signedIn(), c.param("id"), c.url.searchParams.get("format"))));
   route("GET", "/v1/rentals/:id", c => json(requireRentals().view(c.signedIn(), c.param("id"))));
   route("POST", "/v1/rentals/:id/bind", async c => json(requireRentals().bind(c.signedIn(), c.param("id"), await c.body())));

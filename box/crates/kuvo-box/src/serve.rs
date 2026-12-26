@@ -468,7 +468,7 @@ pub async fn run(
     let mut agent_turns = None;
     let mut agent_reads = None;
     let mut carrying = None;
-    let plan_book = agents::suggestions::PlanBook::new(limits.clone());
+    let plan_book = agents::suggestions::PlanBook::new(limits.clone(), home.join("bots"));
     let mut suggestions = None;
     kuvo_services::mac_permissions::register(&mut routes, home, kind == ComputerKind::Mac);
     crate::box_app::register(
@@ -1261,6 +1261,7 @@ pub async fn run(
             }
         })
     };
+    let bots_arriving = bots.follow_arrivals();
     let bots_settled = bots.settle_at_start();
     let primary_checklist = bots.follow_primary_checklist();
     let models_followed = bots.follow_models();
@@ -1918,6 +1919,7 @@ pub async fn run(
     primary_bot_made.abort();
     primary_checklist.abort();
     models_followed.abort();
+    bots_arriving.abort();
     bots_retold.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);
     approvals_kept.abort();

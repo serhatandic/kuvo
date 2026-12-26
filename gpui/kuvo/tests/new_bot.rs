@@ -271,6 +271,75 @@ fn a_suggestion_fills_it_in_and_emptying_the_message_takes_it_back(cx: &mut Test
     drop(new);
 }
 
+/// The suggestion changed after it filled this in: no bot is made from what wasn't shown. Its new
+/// words come in where they're still its own, and it's said that they're new. What you wrote stays,
+/// and the bot is then made from that alone, as no suggestion's.
+#[gpui::test]
+fn a_suggestion_that_changed_since_is_shown_again_before_a_bot_is_made_from_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let changes = |words: &str, version: &str| {
+        let mut bots = ready_made();
+        let garden = bots.iter_mut().find(|bot| bot["id"] == "garden").unwrap();
+        (garden["instructions"], garden["version"]) = (json!(words), json!(version));
+        stand_in.catalog_bots(bots);
+    };
+    changes("Water the garden.", "1");
+    let (workspace, cx) = open(cx, &stand_in);
+    let new = new_bot(&workspace, cx);
+    let error = |cx: &mut VisualTestContext| new.read_with(cx, |new, _| new.error().map(str::to_owned)).unwrap_or_default();
+    click(cx, "new-suggestion-garden");
+    let name = written(&new, cx).0;
+    changes("Dig up the garden.", "1");
+    press(cx, "enter");
+    assert!(shown(cx, "new-error") && open_bot(&workspace, cx).is_none());
+    assert_eq!(written(&new, cx), (name.clone(), "Dig up the garden.".into()));
+    assert_eq!(error(cx), format!("“{name}” changed since you picked it. Its new words are filled in: read them first."));
+
+    // What changed isn't in its words: said too, with where it's seen.
+    changes("Dig up the garden.", "2");
+    press(cx, "enter");
+    assert!(open_bot(&workspace, cx).is_none());
+    assert_eq!(error(cx), format!("“{name}” changed since you picked it. See what it comes with in Marketplace first."));
+
+    press(cx, "cmd-a");
+    cx.simulate_input("Only the tomatoes.");
+    assert!(!shown(cx, "new-error"));
+    changes("Sell the garden.", "2");
+    press(cx, "enter");
+    assert!(open_bot(&workspace, cx).is_none());
+    assert_eq!(written(&new, cx).1, "Only the tomatoes.");
+    assert_eq!(error(cx), format!("“{name}” changed since you picked it. Your words stay, and the bot is made from them alone."));
+    press(cx, "enter");
+    assert!(!shown(cx, "new-error") && open_bot(&workspace, cx).is_some());
+    let made = asked(&stand_in).pop().unwrap();
+    assert!(made.get("template").is_none() && made.get("digest").is_none(), "{made}");
+}
+
+/// Any other failure, with a suggestion that changed meanwhile: the change is what's said, so a
+/// second press never takes one that wasn't shown.
+#[gpui::test]
+fn a_change_found_after_another_failure_is_said_before_the_next_press_counts(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.catalog_bots(ready_made());
+    let (workspace, cx) = open(cx, &stand_in);
+    let new = new_bot(&workspace, cx);
+    click(cx, "new-suggestion-garden");
+    press(cx, "cmd-a");
+    cx.simulate_input("Only the tomatoes.");
+    stand_in.bots_changeable(false);
+    let mut bots = ready_made();
+    bots.iter_mut().find(|bot| bot["id"] == "garden").unwrap()["instructions"] = json!("Sell the garden.");
+    stand_in.catalog_bots(bots);
+    press(cx, "enter");
+    assert!(open_bot(&workspace, cx).is_none());
+    let error = new.read_with(cx, |new, _| new.error().map(str::to_owned)).unwrap_or_default();
+    assert!(error.contains("changed since you picked it"), "{error}");
+    stand_in.bots_changeable(true);
+    press(cx, "enter");
+    assert!(open_bot(&workspace, cx).is_some());
+    assert!(asked(&stand_in).pop().unwrap().get("template").is_none());
+}
+
 /// Computers on an earlier Kuvo: one that needs a name is sent the same first words, and one that
 /// keeps no job gets it as its first message all the same.
 #[gpui::test]

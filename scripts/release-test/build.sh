@@ -45,8 +45,8 @@ build-desktop-app.sh)
         [[ $folder == "$app" ]] || exe="Kuvo Helper"
         [[ $folder != "$in_app" ]] || id="$APP_ID.box"
         info="$folder/Info.plist"
-        plutil -create xml1 "$info"
-        plutil -insert CFBundleExecutable -string "$exe" "$info"
+        if [[ $folder == "$app" ]]; then plutil -create xml1 "$info"; else cp mac/helper/Info.plist "$info"; fi
+        plutil -replace CFBundleExecutable -string "$exe" "$info"
         plutil -insert CFBundleIdentifier -string "$id" "$info"
         plutil -insert CFBundleShortVersionString -string "$VERSION" "$info"
         plutil -insert CFBundleIconFile -string icon "$info"

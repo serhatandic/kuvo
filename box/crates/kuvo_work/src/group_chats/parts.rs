@@ -6,7 +6,6 @@ use super::{
     service::GroupChats,
     *,
 };
-use kuvo_peers::directory::RecordScope;
 use std::time::Duration;
 
 /// A computer that's away holds a part up for this long before the leader hears of it. A nap, a
@@ -429,16 +428,11 @@ impl GroupChats {
     fn place_of(&self, group_chat: &GroupChat, id: &MemberId, sent_to: Option<&str>) -> Place {
         let view = self.0.reader.view();
         let Some(member) = group_chat.member(id) else { return Place::Fine };
-        let (scope, record) = match id {
-            MemberId::Bot(id) => (RecordScope::Bot, id),
-            MemberId::Session(id) => (RecordScope::Session, id),
-        };
         let owner = view::owner(&self.0.reader, id).ok();
         let Some(key) = sent_to.map(str::to_owned).or_else(|| owner.clone()).or_else(|| member.admission.computer.clone()) else {
             return Place::Fine;
         };
-        let now = self.0.reader.now();
-        let nowhere = owner.is_none() && view.held_nowhere(scope, record, &key, now);
+        let nowhere = view::deleted(&self.0.reader, id, &key);
         if key == self.here() {
             return if nowhere { Place::Gone(Why::Deleted) } else { Place::Fine };
         }
