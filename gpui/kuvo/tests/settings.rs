@@ -3937,6 +3937,91 @@ fn general_shows_and_hides_the_local_icon(cx: &mut TestAppContext) {
     assert!(stand_in.peer_box("key_devbox").unwrap().seen_at("PUT", "kuvo/box/tray").is_empty());
 }
 
+/// The page says each bot once: an item's sheet still offers every one, by its name or computer, also
+/// one heard of while it's open, and the import sheet says whose bots may be missing.
+#[gpui::test]
+fn an_items_sheet_offers_the_pages_bots_and_those_heard_of_since(cx: &mut TestAppContext) {
+    let _asked = confirming(cx, true);
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    stand_in.with_vault(|vault| {
+        vault.access_list(2, false);
+        vault.bots_on_three(6, true);
+    });
+    view.update(cx, |view, cx| view.try_again_tab(cx));
+    park(cx);
+    click(cx, "row-items-heading-more");
+    click(cx, "menu-item-Import from a Password Manager…");
+    let sheet = view.read_with(cx, |view, _| view.vault_sheet().cloned()).expect("the import sheet");
+    sheet.update(cx, |sheet, cx| sheet.read_export("/made-up/1Password-export.1pux".into(), cx));
+    park(cx);
+    assert!(shown(cx, "vault-import-bots-missing"));
+    cx.simulate_keystrokes("escape");
+    park(cx);
+
+    assert!(view.read_with(cx, |view, _| view.vault_sheet().is_none()));
+    let page: kuvo_box::settings_pages::Page = serde_json::from_value(stand_in.with_vault(|vault| vault.page())).unwrap();
+    let (row, who) = page.action("item-v_github0001", "who").expect("Who Can Use It…");
+    let form = who.form.clone().expect("its form");
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", row), action: "who".into(), form: form.into() }, cx));
+    park(cx);
+    click(cx, "access-add");
+    cx.simulate_input("hetzner");
+    park(cx);
+    assert!(shown(cx, "access-pick-bot-bot_5") && !shown(cx, "access-pick-bot-bot_0"), "found by its computer");
+    cx.simulate_keystrokes("escape");
+    // All of them now.
+    stand_in.with_vault(|vault| vault.bots_on_three(32, false));
+    view.update(cx, |view, cx| view.try_again_tab(cx));
+    park(cx);
+    click(cx, "access-add");
+    cx.simulate_input("Watchman");
+    park(cx);
+    click(cx, "access-pick-bot-bot_31");
+    click(cx, "access-accept");
+    click(cx, "settings-form-submit");
+    stand_in.with_vault(|vault| assert_eq!(vault.sent.last().expect("saved").2["bot-bot_31"], "ask"));
+}
+
+/// Access changed from another computer while an item's sheet is open: a row nobody touched here is
+/// as it is now, so saving never gives back what was just taken; one picked here keeps its pick.
+#[gpui::test]
+fn an_open_access_sheet_follows_what_changed_elsewhere(cx: &mut TestAppContext) {
+    let _asked = confirming(cx, true);
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    stand_in.with_vault(|vault| {
+        vault.access_list(2, false);
+        vault.bots_on_three(6, false);
+    });
+    view.update(cx, |view, cx| view.try_again_tab(cx));
+    park(cx);
+    let page: kuvo_box::settings_pages::Page = serde_json::from_value(stand_in.with_vault(|vault| vault.page())).unwrap();
+    let (row, who) = page.action("item-v_github0001", "who").expect("Who Can Use It…");
+    let form = who.form.clone().expect("its form");
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", row), action: "who".into(), form: form.into() }, cx));
+    park(cx);
+    let values = |cx: &mut VisualTestContext| {
+        let values = view.read_with(cx, |view, cx| view.form().expect("still open").read(cx).values(cx));
+        ["bot-bot_1", "bot-bot_3", "bot-bot_5"].map(|id| values[id].as_str().unwrap().to_owned())
+    };
+    assert_eq!(values(cx), ["own", "ask", "no"]);
+    let sheet = view.read_with(cx, |view, _| view.form().cloned()).unwrap();
+    sheet.update(cx, |sheet, cx| sheet.pick("bot-bot_5", json!("ask"), cx));
+    let change = |cx: &mut VisualTestContext, bot: &str, how: &str| {
+        stand_in.with_vault(|vault| vault.access_changed("item-v_github0001", bot, how));
+        view.update(cx, |view, cx| view.try_again_tab(cx));
+        park(cx);
+    };
+    change(cx, "bot_1", "ask");
+    assert_eq!(values(cx), ["ask", "ask", "ask"]);
+    // Taken away there: gone here too, and still among those that can be added.
+    change(cx, "bot_3", "no");
+    assert_eq!(values(cx), ["ask", "no", "ask"]);
+    assert!(shown(cx, "access-mode-bot-bot_1") && !shown(cx, "access-mode-bot-bot_3"));
+    click(cx, "settings-form-submit");
+    let sent = stand_in.with_vault(|vault| vault.sent.last().expect("saved").2.clone());
+    assert_eq!((&sent["bot-bot_1"], &sent["bot-bot_3"], &sent["bot-bot_5"]), (&json!("ask"), &json!("no"), &json!("ask")));
+}
+
 #[gpui::test]
 fn vault_access_list_adds_edits_and_removes_before_saving(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -3955,9 +4040,10 @@ fn vault_access_list_adds_edits_and_removes_before_saving(cx: &mut TestAppContex
     click(cx, "access-accept");
     click(cx, "access-mode-bot-bot_2");
     click(cx, "menu-item-Without asking");
+    // (The next with the keyboard alone, from the search.)
     click(cx, "access-add");
-    click(cx, "access-pick-bot-bot_0");
-    click(cx, "access-accept");
+    cx.simulate_keystrokes("down enter");
+    park(cx);
     click(cx, "access-mode-bot-bot_0");
     click(cx, "menu-item-Remove");
     assert!(!shown(cx, "access-mode-bot-bot_0"));

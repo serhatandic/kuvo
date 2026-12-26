@@ -93,10 +93,11 @@ fn mac_link(stage: &Disk, prefs: &Fields, home: &Path) -> Result<(), Error> {
             return Ok(());
         }
     }
-    let output = Command::new("/usr/sbin/scutil")
-        .env_clear()
-        .args(["--get", "ComputerName"])
-        .output()?;
+    let output = super::bounded::output(
+        Command::new("/usr/sbin/scutil")
+            .env_clear()
+            .args(["--get", "ComputerName"]),
+    )?;
     let name = String::from_utf8_lossy(&output.stdout);
     let name: String = name.trim().chars().take(100).collect();
     save_json(
@@ -338,7 +339,14 @@ fn worktrees(stage: &Disk, prefs: &Fields) -> Result<(), Error> {
     pretty(&file, &WORKTREES.encode(fields), false)
 }
 
-fn machines(stage: &Disk, prefs: &Fields) -> Result<(), Error> {
+/// Whether the earlier app had added computers.
+pub(super) fn has_machines(prefs: &Fields) -> bool {
+    ["machines.unsaved", "machines"].iter().any(|&name| {
+        list(prefs.get(name)).iter().any(|machine| machine["destination"].as_str().is_some_and(|name| !name.is_empty()))
+    })
+}
+
+pub(super) fn machines(stage: &Disk, prefs: &Fields) -> Result<(), Error> {
     let file = stage.path("machines.json")?;
     let existing: Option<Vec<Value>> = json_at(&file)?;
     let mut changed = existing.is_none();

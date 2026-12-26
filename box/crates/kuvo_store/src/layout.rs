@@ -5,7 +5,7 @@ use thiserror::Error;
 
 pub const VERSION: u32 = 23;
 pub const FILE: &str = "folder-version.json";
-const LOCK: &str = ".folder-upgrade.lock";
+pub const LOCK: &str = ".folder-upgrade.lock";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Layout {

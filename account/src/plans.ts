@@ -25,8 +25,6 @@ export interface Plan {
   spec: PlanSpec;
   /** Comes with one work licence for its owner. */
   includesLicence: boolean;
-  /** Its price is a launch price: whoever subscribes at it keeps it while they stay subscribed. */
-  launchPrice: boolean;
   /** What it's for, in one line, as Plans says it under its name. */
   pitch: string;
   /** The plan Plans raises as the one to pick. */
@@ -35,24 +33,30 @@ export interface Plan {
 
 export const PLANS: Record<PlanId, Plan> = {
   starter: {
-    id: "starter", name: "Small", units: 1, cents: { monthly: 1900, yearly: 19000 }, spec: { vcpu: 2, memoryGb: 4, diskGb: 50 }, includesLicence: true, launchPrice: true,
+    id: "starter", name: "Small", units: 1, cents: { monthly: 1900, yearly: 19000 }, spec: { vcpu: 2, memoryGb: 4, diskGb: 50 }, includesLicence: false,
     pitch: "For overnight jobs and builds.",
     recommended: false,
   },
   pro: {
-    id: "pro", name: "Medium", units: 2, cents: { monthly: 4900, yearly: 49000 }, spec: { vcpu: 4, memoryGb: 8, diskGb: 50 }, includesLicence: true, launchPrice: true,
+    id: "pro", name: "Medium", units: 2, cents: { monthly: 4900, yearly: 49000 }, spec: { vcpu: 4, memoryGb: 8, diskGb: 50 }, includesLicence: true,
     pitch: "For running several agents at once.",
     recommended: true,
   },
   max: {
-    id: "max", name: "Large", units: 4, cents: { monthly: 9900, yearly: 99000 }, spec: { vcpu: 8, memoryGb: 16, diskGb: 110 }, includesLicence: true, launchPrice: true,
+    id: "max", name: "Large", units: 4, cents: { monthly: 9900, yearly: 99000 }, spec: { vcpu: 8, memoryGb: 16, diskGb: 110 }, includesLicence: true,
     pitch: "For big repos, long builds and full bot teams.",
     recommended: false,
   },
 };
 
 /** The work licence: per person, its own subscription, no capacity. */
-export const LICENCE = { name: "Work licence", cents: { monthly: 1200, yearly: 12000 } as Record<Billing, number>, launchPrice: true };
+export const LICENCE = { name: "Work licence", cents: { monthly: 1200, yearly: 12000 } as Record<Billing, number> };
+
+const licensed = Object.values(PLANS).filter((plan) => plan.includesLicence).map((plan) => `'${plan.id}'`).join(", ");
+/** SQL: whether sandbox `s` comes with the work licence (`licence_kept`: a Small bought while it did). */
+export const WITH_LICENCE = `(s.plan IN (${licensed}) OR s.licence_kept = 1)`;
+/** SQL: whether it still will at its next renewal, when a plan waiting to change starts. */
+export const WITH_LICENCE_NEXT = `(CASE WHEN s.pending_plan IS NULL OR s.pending_plan = s.plan THEN ${WITH_LICENCE} ELSE s.pending_plan IN (${licensed}) END)`;
 
 export const PLAN_IDS = Object.keys(PLANS) as PlanId[];
 export const BILLINGS: Billing[] = ["monthly", "yearly"];

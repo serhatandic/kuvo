@@ -24,6 +24,11 @@ pub fn stop(home: &Home, agent: Option<&LaunchAgent>) -> io::Result<()> {
     if ["kuvo-box", "kuvo-start"].iter().any(|name| home.bin().join(name).exists()) || left(home)?.is_empty() {
         return Ok(());
     }
+    stop_all(home, agent)
+}
+
+/// Stop whatever runs of the Kuvo in `home`, whether its programs are there or not.
+pub fn stop_all(home: &Home, agent: Option<&LaunchAgent>) -> io::Result<()> {
     if let Some(agent) = agent {
         agent.unload()?;
     }
@@ -34,7 +39,7 @@ pub fn stop(home: &Home, agent: Option<&LaunchAgent>) -> io::Result<()> {
             return Ok(());
         }
         for process in &running {
-            eprintln!("Stopping what still runs of the Kuvo deleted from {}: {}", home.root().display(), process.pid);
+            eprintln!("Stopping what still runs of the Kuvo in {}: {}", home.root().display(), process.pid);
         }
         if let Err(error) = stop_processes(&running, STOPS_WITHIN) {
             eprintln!("Stopping them: {error}");

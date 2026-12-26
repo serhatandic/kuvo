@@ -12,7 +12,7 @@ use super::{Caller, Said, receipts::{Claimed, Operation}, refused, said, session
 use crate::{
     bots::here::BotHere,
     wakes::{
-        command,
+        By, command,
         verbs::{Names, Verb},
     },
     work::Work,
@@ -127,7 +127,7 @@ impl Work {
                 Verb::Cancel { id: owned(id) }
             }
         };
-        let answer = self.wakes_of(owner, verb, Names::tools(), Some((session, cancel))).await;
+        let answer = self.wakes_of(owner, verb, Names::tools(), By::Tool(session, cancel)).await;
         match standing {
             Some(standing) if !answer.refused => Said { text: format!("{standing} {}", answer.text), ..answer },
             _ => answer,
@@ -186,7 +186,12 @@ impl Work {
                 None => UNKNOWN.to_owned(),
             });
         };
-        let said = self.wakes_of(&owner, verb, names, None).await;
+        // (What a shell of another conversation was asked, or not, isn't this one's answer.)
+        let by = match self.root_of(&self.list.engine().work_engine(), given["session"].as_str()).await {
+            Some((typed_in, ..)) if typed_in == owner => By::Shell,
+            _ => By::Other,
+        };
+        let said = self.wakes_of(&owner, verb, names, by).await;
         (if said.refused { 2 } else { 0 }, said.text)
     }
 
@@ -210,10 +215,10 @@ impl Work {
         owner: &str,
         verb: Verb,
         names: Names,
-        tool: Option<(&str, &tokio_util::sync::CancellationToken)>,
+        by: By<'_>,
     ) -> Said {
         let mut wake = Default::default();
-        match self.list.wakes().run_verb_for(owner, verb, &names, &mut wake, tool).await {
+        match self.list.wakes().run_verb(owner, verb, &names, &mut wake, by).await {
             Ok(text) => Said { wake, ..said(text) },
             Err(why) => refused(why),
         }

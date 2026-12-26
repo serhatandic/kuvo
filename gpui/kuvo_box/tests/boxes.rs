@@ -340,6 +340,31 @@ fn a_device_thats_removed_stays_out_until_you_pair_it_again_yourself() {
     assert_eq!(whoami(&boxes, "Mac mini").unwrap()["name"], "Mac mini");
 }
 
+/// One computer turns it away while its own can't ask the main one: the others are looked at as
+/// before, and the one that turned it away is once it takes it again.
+#[test]
+fn an_app_waiting_to_be_paired_again_still_reaches_computers_that_take_it() {
+    let setup = Setup::new();
+    let boxes = setup.boxes();
+    boxes.read_list().unwrap();
+    boxes.settle();
+    let key: [u8; 32] = keys::decode_exact(setup.pair_asks()[0]["key"].as_str().unwrap()).unwrap();
+    setup.devbox.1.remove(&key);
+    let away = "Mac mini isn’t answering. This app reaches your other computers once it does.";
+    setup.pairs(move |_| (503, json!({ "message": away })));
+    assert!(kuvo_box::link::is_unpaired(&whoami(&boxes, "devbox").unwrap_err()));
+    boxes.settle();
+    boxes.settle();
+    assert_eq!(boxes.pairing(), Pairing::Waiting(away.into()));
+    assert_eq!(reach(&boxes)[1..], [("Mac mini".to_owned(), Reach::Connected), ("devbox".to_owned(), Reach::NotPaired)]);
+
+    setup.devbox.1.pair(key);
+    boxes.settle();
+    assert_eq!(boxes.pairing(), Pairing::Waiting(away.into()));
+    assert_eq!(reach(&boxes)[2], ("devbox".to_owned(), Reach::Connected));
+    assert_eq!(whoami(&boxes, "devbox").unwrap()["name"], "devbox");
+}
+
 #[test]
 fn a_cached_pairing_checks_again_but_a_readd_requires_the_users_action() {
     let setup = Setup::new();

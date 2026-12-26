@@ -67,6 +67,15 @@ pub fn owner(reader: &Reader, member: &MemberId) -> Reply<String> {
     }
 }
 
+/// Whether it's known to be gone: nobody has it, and `computer`, where it was, says so.
+pub(super) fn deleted(reader: &Reader, member: &MemberId, computer: &str) -> bool {
+    let (scope, id) = match member {
+        MemberId::Bot(id) => (RecordScope::Bot, id),
+        MemberId::Session(id) => (RecordScope::Session, id),
+    };
+    owner(reader, member).is_err() && reader.view().held_nowhere(scope, id, computer, reader.now())
+}
+
 /// The bot as the computer it's on tells of it. None: it's on this one.
 pub fn bot_elsewhere(reader: &Reader, bot: &str) -> Reply<Option<kuvo_peers::directory::AnnouncedAgent>> {
     let there = owner(reader, &MemberId::Bot(bot.to_owned()))?;
@@ -619,9 +628,10 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, before: Optio
                 && computer.freshness == Freshness::Fresh
                 && a.status == Admission::Joined
                 && m.unavailable.is_none();
-            let words = a
-                .reason
-                .clone()
+            let gone = a.computer.as_deref().is_some_and(|computer| deleted(reader, &id, computer));
+            let words = gone
+                .then(|| format!("{name} was deleted."))
+                .or_else(|| a.reason.clone())
                 .or_else(|| m.unavailable.clone())
                 .or_else(|| computer.notice.clone())
                 .or_else(|| match a.status {

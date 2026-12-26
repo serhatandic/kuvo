@@ -5,7 +5,7 @@ use kuvo_engine::Engine;
 use crate::tool_access::ToolAccess;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
-use kuvo_store::secret_places::SecretPlaces;
+use kuvo_store::{secret_places::SecretPlaces, session_rules};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use url::Url;
@@ -40,33 +40,19 @@ impl Access {
             id = data["parentID"].as_str().or(data["metadata"]["kuvo"]["engineFor"].as_str()).map(str::to_owned);
             found = Some(data);
         }
-        let anywhere = found.as_ref().is_some_and(|data| {
-            if let Some(mode) = kuvo_store::session_rules::Approval::of(&data["metadata"]["kuvo"]["applied"]) {
-                return !mode.asks_before_commands();
-            }
-            // Sessions from earlier versions have only the generated rules.
-            !data["permissions"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|rule| {
-                    let action = rule["permission"]
-                        .as_str()
-                        .or_else(|| rule["action"].as_str());
-                    let effect = rule["effect"].as_str().or_else(|| {
-                        rule["permission"]
-                            .is_string()
-                            .then(|| rule["action"].as_str())
-                            .flatten()
-                    });
-                    let resource = rule["resource"]
-                        .as_str()
-                        .or_else(|| rule["pattern"].as_str());
-                    action == Some("shell")
-                        && (effect == Some("ask")
-                            || effect == Some("deny") && resource == Some("*"))
+        // (By the mode it goes by here now: what it's set to may be more than this computer allows.)
+        let anywhere = match found.clone() {
+            Some(data) => {
+                let home = home.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    let here = session_rules::Here::read(&home, kuvo_os::mac_box::mac_home(&home));
+                    !session_rules::mode(&data, &here).now.asks_before_commands()
                 })
-        });
+                .await
+                .unwrap_or(false)
+            }
+            None => false,
+        };
         let mut places = vec![std::env::temp_dir()];
         if !kuvo_os::platform::ON_WINDOWS {
             places.push(PathBuf::from("/tmp"));

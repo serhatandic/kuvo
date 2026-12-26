@@ -112,15 +112,31 @@ pub struct Reading {
     /// When a change was first seen (s): a second look is to agree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seen: Option<i64>,
-    /// Digest of the command, its directory and the matching asks at creation.
+    /// What the person allowed its check with (a digest of the command, its folder and your rules
+    /// that ask about it), where one is needed. (Only on this computer: it doesn't go along when
+    /// they move.)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consent: Option<String>,
+    /// Why its check may not run on its own now (its conversation was told), until it may.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub waits: Option<Waits>,
     /// Why it no longer runs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<String>,
     /// A change on its way to the conversation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alert: Option<Alert>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Waits {
+    /// Its conversation asks before commands here, and the person didn't allow this one.
+    Asks,
+    /// A rule of theirs asks before this one, and they didn't allow it since.
+    Ruled,
+    /// The person's rules here refuse it.
+    Refused,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]

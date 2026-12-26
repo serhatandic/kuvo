@@ -825,6 +825,17 @@ fn the_page_reads_its_owner_and_keeps_the_last_read_without_editing_offline(cx:&
     assert!(shown(cx,"bot-keep") && shown(cx,"bot-stop"));
     click(cx,"bot-keep");
     assert!(!shown(cx,"bot-stop") && owner.seen_at("POST","kuvo/wakes/ses_docs/cancel").is_empty());
+    // A check that waits is allowed there too, on the computer the bot is on.
+    let paused=json!({"letters":"ci","every":"1h","summary":"Watch CI","check":"gh run list","waits":{"words":"Paused until you allow it","allow":{"question":"Let this check run every hour?","about":"Watch CI. This bot asks before it runs commands.","check":"gh run list"}}});
+    owner.set_bot_wakes("bot_docs",vec![],vec![paused]);
+    let refreshed=page(&workspace,cx);
+    refreshed.update(cx,|view,cx|view.read_overview(cx));
+    cx.run_until_parked();
+    click(cx,"work-ci-allow");
+    assert!(shown(cx,"work-ci-command") && owner.seen_at("POST","kuvo/wakes/ses_docs/allow").is_empty());
+    click(cx,"work-ci-go");
+    assert_eq!(owner.seen_at("POST","kuvo/wakes/ses_docs/allow").into_iter().filter_map(|seen|seen.body).collect::<Vec<_>>(),[json!({"watch":"ci","check":"gh run list"})]);
+    assert!(shown(cx,"work-ci") && !shown(cx,"work-ci-allow") && !shown(cx,"work-ci-command"));
     click(cx,"bot-tab-settings");
     assert!(shown(cx,"bot-job-line"));
     owner.bots_readable(false);

@@ -1,4 +1,4 @@
-use super::Plan;
+use super::{CutoverStep, Plan, super::bounded::Working};
 use crate::Error;
 use kuvo_os::process::{Spawn, Stdio};
 use serde::Deserialize;
@@ -10,9 +10,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const HELPER: &str = "bin/Kuvo Helper.app";
-const HELPER_PROGRAM: &str = "Contents/MacOS/Kuvo Helper";
-const COPY_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+pub(in crate::mac) const HELPER: &str = "bin/Kuvo Helper.app";
+pub(in crate::mac) const HELPER_PROGRAM: &str = "Contents/MacOS/Kuvo Helper";
+/// (Not counting how long macOS waits for the person.)
+const COPY_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const FRESH_TIMEOUT: Duration = Duration::from_secs(60);
 const SHORT_TIMEOUT: Duration = Duration::from_secs(180);
 
 #[derive(Default, Deserialize)]
@@ -33,7 +35,7 @@ struct Reply {
     set_aside: Vec<String>,
 }
 
-pub(super) fn copy(plan: &Plan, account: &Path, complete: impl FnOnce()) -> Result<(), Error> {
+pub(super) fn copy(plan: &Plan, account: &Path, complete: &mut impl FnMut(CutoverStep)) -> Result<(), Error> {
     let Some(keys) = &plan.keys else {
         return Ok(());
     };
@@ -47,7 +49,7 @@ pub(super) fn copy(plan: &Plan, account: &Path, complete: impl FnOnce()) -> Resu
         "--helper".into(),
         bundle.into_os_string(),
     ];
-    let (mut copied, mut reply) = call(keys, &arguments, account, COPY_TIMEOUT)?;
+    let (mut copied, mut reply) = call(keys, &arguments, account, COPY_TIMEOUT, Some(&mut |asks| complete(CutoverStep::Asked(asks))))?;
     if !copied && matches!(reply.reason.as_str(), "leftovers" | "journal") {
         let action = if reply.reason == "leftovers" {
             "clear"
@@ -63,7 +65,7 @@ pub(super) fn copy(plan: &Plan, account: &Path, complete: impl FnOnce()) -> Resu
             );
         }
         if cleared {
-            (copied, reply) = call(keys, &arguments, account, COPY_TIMEOUT)?;
+            (copied, reply) = call(keys, &arguments, account, COPY_TIMEOUT, Some(&mut |asks| complete(CutoverStep::Asked(asks))))?;
         }
     }
     if !copied {
@@ -91,7 +93,7 @@ pub(super) fn copy(plan: &Plan, account: &Path, complete: impl FnOnce()) -> Resu
             _ => "Kuvo couldn't take this Mac's keys along, so nothing was moved. Try again.",
         }));
     }
-    complete();
+    complete(CutoverStep::KeyCopies);
     let (checked, reply) = helper_command(&helper, "check", plan, account)?;
     if !checked {
         let message = match reply.unreadable.len() {
@@ -127,6 +129,20 @@ pub(super) fn uncopy(plan: &Plan, account: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+/// Kuvo Helper's `action` on this Mac's keys as Kuvo starts fresh, which never waits on how it ends:
+/// a key left where it is keeps nothing from starting.
+pub(in crate::mac) fn for_fresh(helper: &Path, action: &str, home: &Path, account: &Path) {
+    if !helper.is_file() {
+        return;
+    }
+    let arguments = ["keys".into(), action.into(), "--home".into(), home.as_os_str().to_owned()];
+    match call(helper, &arguments, account, FRESH_TIMEOUT, None) {
+        Ok((true, _)) => {}
+        Ok((false, said)) => eprintln!("Starting fresh: Kuvo Helper keys {action}: {}", said.error.as_deref().unwrap_or("it said nothing")),
+        Err(error) => eprintln!("Starting fresh: Kuvo Helper keys {action}: {error}"),
+    }
+}
+
 pub(super) fn delete_originals(plan: &Plan, account: &Path) -> bool {
     let Some(keys) = &plan.keys else { return true };
     delete_at(keys, &plan.to, account)
@@ -142,6 +158,7 @@ pub(super) fn delete_at(keys: &Path, home: &Path, account: &Path) -> bool {
         ],
         account,
         SHORT_TIMEOUT,
+        None,
     )
     .is_ok_and(|(success, _)| success)
 }
@@ -162,6 +179,7 @@ fn helper_command(
         ],
         account,
         SHORT_TIMEOUT,
+        None,
     )
 }
 
@@ -172,6 +190,7 @@ fn call(
     arguments: &[OsString],
     account: &Path,
     timeout: Duration,
+    asking: Option<&mut dyn FnMut(bool)>,
 ) -> Result<(bool, Reply), Error> {
     let mut command = Spawn::new(
         PathBuf::from(executable),
@@ -197,12 +216,14 @@ fn call(
             .last()
             .unwrap_or_default()
     });
-    let start = Instant::now();
+    // (Only `kuvo-keys copy` ever has macOS ask the person, whose time isn't counted.)
+    let started = Instant::now();
+    let mut working = asking.map(|asking| Working::new(timeout, asking));
     while !child.has_exited()? {
-        if start.elapsed() >= timeout {
+        if working.as_mut().map_or_else(|| started.elapsed() >= timeout, Working::over) {
             child.stop(Duration::from_secs(1), |_| {})?;
             let _ = reader.join();
-            return Err(super::invalid("The Mac's Keychain tool did not finish."));
+            return Err(super::invalid("Your Mac’s Keychain took too long to answer, so nothing was moved. Try again."));
         }
         thread::sleep(Duration::from_millis(25));
     }

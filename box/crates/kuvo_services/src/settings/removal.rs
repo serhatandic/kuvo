@@ -133,6 +133,10 @@ async fn choices(answer: &mut Value, places: &Places, shown: &str, here: bool, a
     let mut all = json!({"id": "all", "title": "Delete everything",
         "line": "Sessions, bots, settings, the Vault, sign-ins and the worktrees Kuvo made are gone for good.",
         "size": leaving::size_words(facts.bytes)});
+    #[cfg(target_os = "macos")]
+    if let Some(kept) = earlier_data(places) {
+        all["line"] = json!(format!("{} The earlier Kuvo Code’s data goes too, in {kept}.", all["line"].as_str().unwrap_or_default()));
+    }
     if let Some(why) = all_waits {
         all["why"] = json!(why);
     }
@@ -149,6 +153,13 @@ async fn choices(answer: &mut Value, places: &Places, shown: &str, here: bool, a
             "line": format!("{} · {} · {} {}", tree.project, tree.worktree, tree.files, if tree.files == 1 { "file" } else { "files" }),
         })).collect::<Vec<_>>());
     }
+}
+
+/// An earlier Kuvo Code's own folder, which goes with everything else.
+#[cfg(target_os = "macos")]
+fn earlier_data(places: &Places) -> Option<String> {
+    let folder = places.mac_folders().into_iter().find(|folder| folder.parent().is_some_and(|parent| parent.ends_with("Application Support")))?;
+    kuvo_move::mac::fresh::earlier_data(&folder, &places.account)
 }
 
 /// What's said once each choice is done, where the app is on this computer: it sees Kuvo stop.
@@ -442,6 +453,19 @@ mod tests {
         let mut here = sheet(0);
         here["why"] = json!(leaving::NOT_HERE);
         assert_eq!(refusal(&here, Choice::Keep, None).as_deref(), Some(leaving::NOT_HERE));
+    }
+
+    /// What an earlier Kuvo Code left on this Mac is named only while it's there.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn deleting_everything_names_the_earlier_apps_folder_where_its_there() {
+        let account = tempfile::tempdir().unwrap();
+        let places = Places::scratch(account.path(), kuvo_os::platform::Platform::Mac).unwrap();
+        let folder = account.path().join("Library/Application Support/run.kuvo.code");
+        std::fs::create_dir_all(folder.join("Browser")).unwrap();
+        assert_eq!(earlier_data(&places), None, "this app's own folder");
+        std::fs::write(folder.join("bots.json"), "[]").unwrap();
+        assert_eq!(earlier_data(&places).as_deref(), Some("~/Library/Application Support/run.kuvo.code"));
     }
 
     /// A rented sandbox is never removed, either choice: it's cancelled from its page.
