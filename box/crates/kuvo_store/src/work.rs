@@ -4,7 +4,7 @@
 
 use crate::{by_rows::{Rows, apart, value}, sqlite};
 pub use sqlite::Error;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde_json::{Map, Value};
 use std::{collections::HashMap, io, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, PoisonError}};
 use tokio::sync::watch;
@@ -63,9 +63,17 @@ impl Kept {
     /// It as it's kept, none where nothing is yet.
     pub fn read(&self, run: &Path) -> Result<Option<Value>, Error> {
         let database = database(run);
-        if let Some(old) = self.not_taken_in(run, &database)? {
-            database.write(|tables| self.take_in(tables, old))?;
-            self.changed(run);
+        let taken = self.not_taken_in(run, &database).and_then(|old| {
+            let Some(old) = old else { return Ok(()) };
+            if database.write(|tables| self.take_in(tables, old))? { self.changed(run); }
+            Ok(())
+        });
+        if let Err(error) = taken {
+            // (No room to take it in, as on a full disk: the earlier version's file has it all.)
+            let Some((_, old)) = self.old_alone(run) else { return Err(error) };
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| eprintln!("Kuvo couldn't take in {} yet: {error}", self.old));
+            return Ok(Some(old));
         }
         database.read(|tables| Ok(value(&self.rows(tables)?)?))
     }
@@ -75,10 +83,10 @@ impl Kept {
         let database = database(run);
         let old = self.not_taken_in(run, &database)?;
         let (done, changed) = database.write(|tables| {
-            let mut changed = old.is_some();
-            if let Some(old) = old {
-                self.take_in(tables, old)?;
-            }
+            let mut changed = match old {
+                Some(old) => self.take_in(tables, old)?,
+                None => false,
+            };
             let rows = self.rows(tables)?;
             let before = value(&rows).map_err(Error::from)?;
             let mut kept = before.clone();
@@ -139,22 +147,47 @@ impl Kept {
     /// What the earlier version's file has, where it isn't the one taken in already: an update that
     /// went back and came again finds it changed. (It's there until the update is over.)
     fn not_taken_in(&self, run: &Path, database: &Database) -> Result<Option<(String, Value)>, Error> {
-        let Some(file) = self.old_file(run) else { return Ok(None) };
-        let mark = match std::fs::metadata(&file) {
-            Ok(found) => format!("{} {:?}", found.len(), found.modified()?),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
-        let taken = database.read(|tables| Ok::<_, Error>(tables.0.prepare_cached("SELECT mark FROM taken WHERE name = ?1")?
-            .query_row([self.table], |row| row.get::<_, String>(0)).optional()?))?;
-        if taken.as_ref() == Some(&mark) {
+        let Some((file, mark)) = self.old_mark(run)? else { return Ok(None) };
+        if database.read(|tables| self.taken(tables.0))?.as_ref() == Some(&mark) {
             return Ok(None);
         }
-        let old = match serde_json::from_slice(&std::fs::read(&file)?) {
-            Err(_) if self.needed => return Err(io::Error::new(io::ErrorKind::InvalidData, format!("Kuvo can’t read {}", file.display())).into()),
-            old => old.unwrap_or_default(),
-        };
-        Ok(Some((mark, old)))
+        Ok(Some((mark, self.old_value(&file)?)))
+    }
+
+    /// The earlier version's file where nothing here can be newer than it: it was never taken in.
+    fn old_alone(&self, run: &Path) -> Option<(String, Value)> {
+        let (file, mark) = self.old_mark(run).ok()??;
+        let path = run.join(FILE);
+        if std::fs::metadata(&path).is_ok_and(|kept| kept.len() > 0) {
+            let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+            match self.taken(&db) {
+                Ok(None) => {}
+                Err(Error::Sql(rusqlite::Error::SqliteFailure(_, Some(why)))) if why.starts_with("no such table") => {}
+                _ => return None,
+            }
+        }
+        Some((mark, self.old_value(&file).ok()?))
+    }
+
+    fn old_mark(&self, run: &Path) -> Result<Option<(PathBuf, String)>, Error> {
+        let Some(file) = self.old_file(run) else { return Ok(None) };
+        match std::fs::metadata(&file) {
+            Ok(found) => { let mark = format!("{} {:?}", found.len(), found.modified()?); Ok(Some((file, mark))) }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn old_value(&self, file: &Path) -> Result<Value, Error> {
+        match serde_json::from_slice(&std::fs::read(file)?) {
+            Err(_) if self.needed => Err(io::Error::new(io::ErrorKind::InvalidData, format!("Kuvo can’t read {}", file.display())).into()),
+            old => Ok(old.unwrap_or_default()),
+        }
+    }
+
+    /// The mark of the file that was taken in.
+    fn taken(&self, db: &Connection) -> Result<Option<String>, Error> {
+        Ok(db.prepare_cached("SELECT mark FROM taken WHERE name = ?1")?.query_row([self.table], |row| row.get(0)).optional()?)
     }
 
     /// The earlier version's file, once all of it is here.
@@ -163,13 +196,15 @@ impl Kept {
         Ok(self.old_file(run).filter(|file| file.exists()))
     }
 
-    fn take_in(&self, tables: &Tables<'_>, (mark, old): (String, Value)) -> Result<(), Error> {
+    /// False where another took the same file in since it was read: what changed here meanwhile stays.
+    fn take_in(&self, tables: &Tables<'_>, (mark, old): (String, Value)) -> Result<bool, Error> {
+        if self.taken(tables.0)?.as_ref() == Some(&mark) { return Ok(false); }
         let old = if old.is_object() { old } else { Value::Object(Map::new()) };
         self.save(tables, &self.rows(tables)?, Some(&old))?;
         tables.0.execute(
             "INSERT INTO taken (name, mark) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET mark = excluded.mark", params![self.table, mark],
         )?;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -240,5 +275,36 @@ mod tests {
         let needed = Kept { needed: true, ..TOLD };
         assert!(needed.read(&run).is_err() && needed.change(&run, |_| Ok::<_, Error>(())).is_err(), "what's needed is never taken for nothing");
         assert_eq!(TOLD.read(&run).unwrap(), None);
+    }
+
+    /// Two read the earlier version's file before either took it in, as the first start's readers do.
+    #[test]
+    fn a_file_read_before_another_took_it_in_undoes_nothing_changed_since() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        std::fs::create_dir_all(run.join("work")).unwrap();
+        std::fs::write(run.join("work/told.json"), json!({"sessions": {"ses_a": "before"}}).to_string()).unwrap();
+        let database = database(&run);
+        let late = TOLD.not_taken_in(&run, &database).unwrap().unwrap();
+        TOLD.change(&run, |kept| { kept.as_mut().unwrap()["sessions"]["ses_a"] = json!("since"); Ok::<_, Error>(()) }).unwrap();
+        database.write(|tables| TOLD.take_in(tables, late).map(drop)).unwrap();
+        assert_eq!(TOLD.read(&run).unwrap().unwrap()["sessions"]["ses_a"], "since");
+    }
+
+    #[test]
+    fn an_earlier_versions_file_is_read_while_theres_no_room_to_take_it_in() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(home.path().join("box")).unwrap();
+        std::fs::write(home.path().join("box/worktrees.json"), json!({"worktrees": [{"root": "/w"}]}).to_string()).unwrap();
+        // (A file where its folder goes: the database can't be made.)
+        std::fs::write(run.join("work"), "").unwrap();
+        assert_eq!(WORKTREES.read(&run).unwrap().unwrap()["worktrees"][0]["root"], "/w");
+        assert!(WORKTREES.change(&run, |_| Ok::<_, Error>(())).is_err());
+        std::fs::remove_file(run.join("work")).unwrap();
+        WORKTREES.change(&run, |kept| { kept.as_mut().unwrap()["worktrees"] = json!([]); Ok::<_, Error>(()) }).unwrap();
+        assert_eq!(WORKTREES.read(&run).unwrap().unwrap()["worktrees"], json!([]));
+        assert!(WORKTREES.old_alone(&run).is_none(), "today's is newer");
     }
 }

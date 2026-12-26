@@ -297,6 +297,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/agents/grok/**` | one each | 1 MB | Replaced by the next one |
 | `run/agents/commands/*` | one each | 64 KB | Replaced by the next one |
 | `run/agents/hold/*.json` | one each | 64 KB | Its agent ends |
+| `run/agents/*/*.json` | one each | 1 MB | Its agent ends |
 | `run/agents/*/*.journal` | by lines | 64 MB | Its agent ends |
 | `run/agents/hold/evidence/*` | one each | 64 MB | 7 days |
 | `run/agents/hold/lifecycle.log` | by lines | 64 MB | Past 1 MB it starts again, once a day |
@@ -328,11 +329,15 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/attachment-uses.sqlite` | `*` | Its conversation is deleted |
 | `agents/sessions/*/messages-v1.sqlite` | `message` | Its conversation is deleted |
 | `agents/sessions/*/messages-v1.sqlite` | `message_alias` | Its conversation is deleted |
+| `agents/sessions/*/messages-v1.sqlite` | `message_alias_build` | The new list of aliases is whole, and takes its place |
+| `agents/sessions/*/messages-v1.sqlite` | `message_alias_progress` | The new list of aliases is whole |
 | `agents/sessions/*/messages-v1.sqlite` | `continuity_v1` | Its conversation is deleted |
 | `agents/sessions/*/messages-v1.sqlite` | `insight_change` | Insights has read it |
 | `agents/sessions/*/messages-v1.sqlite` | `insight_revision` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `message` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `message_alias` | Its conversation is deleted |
+| `agents/sessions/*/.tmp*/messages-v1.sqlite` | `message_alias_build` | The new list of aliases is whole, and takes its place |
+| `agents/sessions/*/.tmp*/messages-v1.sqlite` | `message_alias_progress` | The new list of aliases is whole |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `continuity_v1` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `insight_change` | Insights has read it |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `insight_revision` | Its conversation is deleted |

@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     io,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 
@@ -1367,10 +1367,13 @@ impl Delivery {
                 "The conversation’s owner changed.",
             ));
         }
-        let rows = pending(&self.store).await.map_err(store_error)?;
-        let at = rows.last().map_or(disk::now(), |(prior, _)| {
-            disk::now().max(prior.at.saturating_add(1))
-        });
+        // (Only the first here reads those that wait.)
+        let mut last = engine.last_waiting.load(Ordering::Relaxed);
+        if last == 0 {
+            last = pending(&self.store).await.map_err(store_error)?.last().map_or(0, |(prior, _)| prior.at);
+        }
+        let at = disk::now().max(last.saturating_add(1));
+        engine.last_waiting.store(at, Ordering::Relaxed);
         let receipt = Receipt {
             operation: key.clone(),
             owner: owner.clone(),

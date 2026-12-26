@@ -14,9 +14,6 @@ const REPLACED: &[(&str, &str)] = &[
     ("agents/usage/insights-kept-rust.json", "agents/usage/answers"),
 ];
 
-/// What each computer's folder of copies had (`run/peers/<key>/`): `peer_copies` begins anew.
-const COPIES: [&str; 4] = ["library-v1.json", "conversations", "archives-v1.json", "archives-changes-v1.jsonl"];
-
 /// Every start reads what it needs of them well before.
 const FIRST: Duration = Duration::from_secs(10 * 60);
 
@@ -31,28 +28,26 @@ pub async fn follow(home: PathBuf) {
     }
 }
 
-/// Removes those whose replacement is there. The others stay for the next start.
+/// Removes those whose replacement is there. The others stay for the next start: one that can't be
+/// read or removed leaves the rest to go, and the first error is told.
 pub fn remove(home: &Path) -> io::Result<()> {
+    let mut failed = None;
+    let mut each = |done: io::Result<()>| if let Err(error) = done { failed.get_or_insert(error); };
     for (old, new) in REPLACED {
-        if on_trial(home) || !home.join(new).try_exists()? { continue; }
         for beside in ["", "-wal", "-shm"] {
             let file = home.join(format!("{old}{beside}"));
-            if file.try_exists()? {
-                files::remove_file_synced(&file)?;
-            }
+            if !on_trial(home) && home.join(new).exists() && file.exists() { each(files::remove_file_synced(&file)); }
         }
     }
     for kept in crate::work::ALL {
-        if !on_trial(home) && let Some(old) = kept.taken_in(&home.join("run")).map_err(io::Error::other)? {
-            files::remove_file_synced(&old)?;
-        }
+        if on_trial(home) { break; }
+        each(kept.taken_in(&home.join("run")).map_err(io::Error::other).and_then(|old| old.map_or(Ok(()), |old| files::remove_file_synced(&old))));
     }
     for peer in fs::read_dir(home.join("run/peers")).into_iter().flatten().flatten() {
-        for old in COPIES.map(|old| peer.path().join(old)) {
-            if !on_trial(home) && old.try_exists()? { files::remove_tree_synced(&old)?; }
-        }
+        if on_trial(home) { break; }
+        each(crate::peer_copies::take_in_all(&peer.path()));
     }
-    Ok(())
+    failed.map_or(Ok(()), Err)
 }
 
 #[cfg(test)]
@@ -84,8 +79,13 @@ mod tests {
         remove(home.path()).unwrap();
         assert_eq!(["library-v1.json", "conversations", "lists-v1.json"].map(|file| at("run/peers/key").join(file).exists()), [false, false, true]);
 
+        // One that can't be read stays, and the rest goes all the same.
         write("run/work/told.json");
-        remove(home.path()).unwrap();
+        write("box/worktrees.json");
+        fs::write(at("box/worktrees.json"), "{").unwrap();
+        write("run/peers/key/library-v1.json");
+        assert!(remove(home.path()).is_err());
         assert!(!at("run/work/told.json").exists() && at("run/work/work.db").exists());
+        assert!(at("box/worktrees.json").exists() && !at("run/peers/key/library-v1.json").exists());
     }
 }

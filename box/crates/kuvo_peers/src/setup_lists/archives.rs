@@ -1,13 +1,28 @@
 //! Another computer's archive list, a row for each conversation in it (`PeerCopies`): a change of it
 //! saves the rows it changed.
 use super::*;
-use kuvo_store::peer_copies::PeerCopies;
+use kuvo_store::peer_copies::{ARCHIVE as NAME, PeerCopies};
 
-const NAME: &str = "archive";
 const GROUPS: &str = "groups";
 const ROWS: &str = "rows";
 
+/// COMPAT(0.8.1): where 0.7.2 and the betas of 0.8.0 kept it, with its changes beside it.
+const OLD: &str = "archives-v1.json";
+
 pub(super) fn read<T: Said>(run: &Path, roster: &Roster) -> BTreeMap<ComputerKey, Arc<Copy<T>>> {
+    let mut old = copy_changes::CopyChanges::default().read::<T>(run, roster, OLD);
+    let mut copies = kept::<T>(run, roster);
+    // (Taken in where there's none yet, or that version made a later one after an update went back.
+    // One that can't be is shown all the same.)
+    old.retain(|key, copy| copies.get(key).is_none_or(|kept| kept.at < copy.at));
+    for (key, copy) in &old {
+        if let Err(error) = keep(run, *key, copy) { eprintln!("Couldn't take in what's archived on another computer yet: {error}"); }
+    }
+    copies.extend(old);
+    copies
+}
+
+fn kept<T: Said>(run: &Path, roster: &Roster) -> BTreeMap<ComputerKey, Arc<Copy<T>>> {
     roster.members.iter().filter_map(|peer| {
         let kept = PeerCopies::kept(&copy_path(run, &peer.key, ""))?.read(NAME).ok()??;
         Some((peer.key, Arc::new(Copy::of(together(kept)?)?)))

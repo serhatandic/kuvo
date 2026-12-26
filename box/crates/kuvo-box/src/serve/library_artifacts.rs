@@ -12,7 +12,7 @@ use std::{
 
 use kuvo_os::watch::{WatchHub, FileSet};
 use sha2::{Digest, Sha256};
-use kuvo_store::peer_copies::PeerCopies;
+use kuvo_store::peer_copies::{self, LIBRARY, PeerCopies};
 use kuvo_peers::{
     copy_delta,
     memory_read::{Answer, Handle as MemoryReads, Kind as ReadKind, Read},
@@ -49,8 +49,6 @@ use tokio::{
 const LIBRARY_FEATURE: &str = "library";
 const MERGED_LIBRARY_FEATURE: &str = "line.merged-library";
 const CHANGES_FEATURE: &str = "data.library-change-copy";
-/// The name of its copy among those of that computer (`PeerCopies`).
-const LIBRARY: &str = "library";
 /// Where an older computer's whole copy of its outputs is kept: computers now ask each other for
 /// the page they show (#5206), and one that does has its old copy removed. (Until every computer
 /// answers for its own outputs.)
@@ -971,7 +969,7 @@ impl Stream {
 }
 
 fn kept_library(folder: &Path) -> Option<Value> {
-    PeerCopies::kept(folder)?.read(LIBRARY).ok()?
+    peer_copies::read(folder, LIBRARY)
 }
 
 fn saved_library(folder: &Path) -> Option<Map<String, Value>> {
@@ -1319,6 +1317,20 @@ mod copy_tests {
         for request in [true, false] {
             assert!(!copies.ready_mail(&key, request).0.contains_key("libraryDigest"));
         }
+    }
+
+    /// What 0.7.2 kept of a computer that's off.
+    #[test]
+    fn a_library_kept_by_an_earlier_kuvo_is_there_after_the_update() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("run/peers/key");
+        let kept = json!({"at": 20, "seen": 30, "items": [{"id": "it"}]});
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("library-v1.json"), kept.to_string()).unwrap();
+        assert_eq!(kept_library(&folder), Some(kept.clone()));
+        kuvo_store::replaced::remove(home.path()).unwrap();
+        assert!(!folder.join("library-v1.json").exists());
+        assert_eq!(kept_library(&folder), Some(kept));
     }
 
     #[test]

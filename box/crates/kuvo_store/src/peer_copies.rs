@@ -37,9 +37,29 @@ impl PeerCopies {
         Ok(value(&rows(&self.0, name)?)?)
     }
 
+    /// COMPAT(0.8.1): the copy `name` that 0.7.2 and the betas of 0.8.0 kept in `old`, taken in
+    /// where there's none yet, or that version made a later one after an update went back. Goes
+    /// with `replaced`.
+    pub fn take_in(&mut self, name: &str, old: &Path, latest: Option<(&str, usize)>) -> Result<(), Error> {
+        let file = match std::fs::metadata(old) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            file => file?,
+        };
+        // (A damaged one is as none, as it was.)
+        let Ok(copy) = serde_json::from_slice::<Value>(&std::fs::read(old)?) else { return Ok(()) };
+        let Some(at) = copy["at"].as_i64() else { return Ok(()) };
+        if self.field(name, "at")?.and_then(|kept| kept.as_i64()).is_some_and(|kept| kept >= at) { return Ok(()); }
+        let came = file.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |at| at.as_millis() as i64);
+        self.keep_from(name, &copy, came, latest)
+    }
+
     /// Keeps `copy` in place of the one before. With `latest`, only so many of those whose name
     /// starts so stay, the last to come.
     pub fn keep(&mut self, name: &str, copy: &Value, latest: Option<(&str, usize)>) -> Result<(), Error> {
+        self.keep_from(name, copy, crate::now_ms() as i64, latest)
+    }
+
+    fn keep_from(&mut self, name: &str, copy: &Value, came: i64, latest: Option<(&str, usize)>) -> Result<(), Error> {
         let transaction = self.0.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let before = rows(&transaction, name)?;
         let after = apart(&before, Some(copy));
@@ -53,7 +73,7 @@ impl PeerCopies {
             )?.execute(params![name, part, key, place, json])?;
         }
         transaction.prepare_cached("INSERT INTO copy (name, came) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET came = excluded.came")?
-            .execute(params![name, crate::now_ms()])?;
+            .execute(params![name, came])?;
         if let Some((among, most)) = latest {
             let old: Vec<String> = transaction.prepare_cached(
                 "SELECT name FROM copy WHERE substr(name, 1, length(?1)) = ?1 AND name <> ?2 ORDER BY came DESC, name LIMIT -1 OFFSET ?3",
@@ -67,6 +87,50 @@ impl PeerCopies {
         Ok(())
     }
 }
+
+/// The Library's name among the copies, and what a conversation's begins with.
+pub const LIBRARY: &str = "library";
+pub const CONVERSATION: &str = "conversation/";
+pub const CONVERSATIONS: usize = 64;
+/// COMPAT(0.8.1): the files of the earlier versions, in the same folder.
+const OLD_LIBRARY: &str = "library-v1.json";
+const OLD_CONVERSATIONS: &str = "conversations";
+
+/// The copy `name` in `folder`, from an earlier version's file where that's the one there is.
+pub fn read(folder: &Path, name: &str) -> Option<Value> {
+    let old = folder.join(match name.strip_prefix(CONVERSATION) {
+        Some(session) => format!("{OLD_CONVERSATIONS}/{session}.json"),
+        None => OLD_LIBRARY.to_owned(),
+    });
+    if !old.is_file() { return PeerCopies::kept(folder)?.read(name).ok()?; }
+    let latest = name.starts_with(CONVERSATION).then_some((CONVERSATION, CONVERSATIONS));
+    let taken = PeerCopies::open(folder).and_then(|mut copies| { copies.take_in(name, &old, latest)?; copies.read(name) });
+    // (One that can't be taken in now, as on a full disk, or that 64 newer ones left out.)
+    taken.ok().flatten().or_else(|| serde_json::from_slice(&std::fs::read(&old).ok()?).ok())
+}
+
+/// COMPAT(0.8.1): takes in the earlier versions' files in `folder` and removes each once it's here.
+/// The archive's is taken in as it's first read (`kuvo_peers`), and goes once it is.
+pub(crate) fn take_in_all(folder: &Path) -> std::io::Result<()> {
+    let old: Vec<_> = std::fs::read_dir(folder.join(OLD_CONVERSATIONS)).into_iter().flatten().flatten().map(|file| file.path()).collect();
+    let library = folder.join(OLD_LIBRARY);
+    let archive = ["archives-v1.json", "archives-changes-v1.jsonl"].map(|file| folder.join(file));
+    if old.is_empty() && !library.exists() && !archive.iter().any(|file| file.exists()) { return Ok(()); }
+    let mut copies = PeerCopies::open(folder).map_err(std::io::Error::other)?;
+    for file in &old {
+        let Some(session) = file.file_name().and_then(|name| name.to_str()?.strip_suffix(".json")) else { continue };
+        copies.take_in(&format!("{CONVERSATION}{session}"), file, Some((CONVERSATION, CONVERSATIONS))).map_err(std::io::Error::other)?;
+    }
+    copies.take_in(LIBRARY, &library, None).map_err(std::io::Error::other)?;
+    let readable = |file: &Path| std::fs::read(file).ok().and_then(|kept| serde_json::from_slice::<Value>(&kept).ok()).is_some_and(|kept| kept["at"].is_i64());
+    let archived = copies.field(ARCHIVE, "at").map_err(std::io::Error::other)?.is_some() || !readable(&archive[0]);
+    let done = [folder.join(OLD_CONVERSATIONS), library].into_iter().chain(archive.into_iter().filter(|_| archived));
+    for old in done.filter(|old| old.exists()) { crate::files::remove_tree_synced(&old)?; }
+    Ok(())
+}
+
+/// The archive's name among the copies.
+pub const ARCHIVE: &str = "archive";
 
 fn rows(db: &Connection, name: &str) -> Result<Rows, Error> {
     let mut query = db.prepare_cached("SELECT part, key, place, json FROM line WHERE name = ?1")?;
@@ -108,5 +172,35 @@ mod tests {
         drop(copies);
         std::fs::write(folder.path().join(FILE), "damaged").unwrap();
         assert_eq!(PeerCopies::kept(folder.path()).unwrap().read("library").unwrap(), None);
+    }
+
+    #[test]
+    fn what_an_earlier_version_kept_is_there_at_once_and_its_files_go_only_once_its_taken_in() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path();
+        let write = |file: &str, value: Value| {
+            std::fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+            std::fs::write(folder.join(file), value.to_string()).unwrap();
+        };
+        let page = json!({"at": 5, "data": [{"id": "msg_a"}]});
+        write("conversations/ses_a.json", page.clone());
+        write("conversations/ses_b.json", page.clone());
+        write("library-v1.json", json!({"at": 7, "seen": 8, "items": [{"id": "it"}]}));
+        write("archives-v1.json", json!({"at": 7, "seen": 8, "groups": []}));
+        assert_eq!(read(folder, "conversation/ses_a"), Some(page.clone()));
+        assert_eq!(read(folder, LIBRARY).unwrap()["items"][0]["id"], "it");
+        assert!(folder.join("conversations/ses_a.json").exists(), "the version before still finds it");
+        // A newer one that came since stays.
+        PeerCopies::open(folder).unwrap().keep("conversation/ses_a", &json!({"at": 9, "data": []}), None).unwrap();
+
+        take_in_all(folder).unwrap();
+        assert_eq!(read(folder, "conversation/ses_a").unwrap()["at"], 9);
+        assert_eq!(read(folder, "conversation/ses_b"), Some(page));
+        assert_eq!(read(folder, LIBRARY).unwrap()["at"], 7);
+        assert!(!folder.join("conversations").exists() && !folder.join("library-v1.json").exists());
+        assert!(folder.join("archives-v1.json").exists(), "nothing took it in yet");
+        PeerCopies::open(folder).unwrap().keep(ARCHIVE, &json!({"at": 7}), None).unwrap();
+        take_in_all(folder).unwrap();
+        assert!(!folder.join("archives-v1.json").exists());
     }
 }
