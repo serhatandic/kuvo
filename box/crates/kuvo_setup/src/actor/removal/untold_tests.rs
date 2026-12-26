@@ -16,7 +16,7 @@ async fn copies() -> (tempfile::TempDir, Link, Link) {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("box");
     SetupRuntime::prepare(&home, "Studio".into(), false, None).await.unwrap();
-    let mut older: Link = Files::new(home).read("run/link.json").unwrap().unwrap();
+    let mut older: Link = Files::new(home).link().unwrap().unwrap();
     let mut roster = older.member_list().unwrap();
     for n in [1, 2] {
         roster.boxes.push(serde_json::from_value(json!({"key": key(n), "sign": key(n + 50), "address": short(n), "name": format!("Lab {n}"), "kind": "machine"})).unwrap());

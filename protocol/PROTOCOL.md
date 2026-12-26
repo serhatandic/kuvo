@@ -528,6 +528,10 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
     one it was changed from: field by field for names, choices, labels, starred models, subagents and
     usage settings. That goes once the main's own `setup-shared` is there, ten times since the last one it
     took, and none after 30 days. Where both changed the same one, the main's stays.
+  - Where the new main's checkpoint has changes of its own in it already (it signed a new one, or a third
+    computer took over from it), nothing says what they were made from. For each kind that both changed,
+    all of the main's stays then, also what only the other changed. Labels added on the other are kept all
+    the same, unless the main removed them or has one of that name.
   - Until such a computer is back, the new main can't know. A computer added by that main alone has to be
     added again, and so does a personality.
 - **Who can lead.** The relay says who holds the lease and nothing more: that it's a computer of this

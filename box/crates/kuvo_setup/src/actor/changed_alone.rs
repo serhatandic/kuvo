@@ -1,7 +1,8 @@
 //! Settings changed on a main computer while no other was there, which the next main never heard of:
 //! it took over from an older copy. Whoever has them asks the new main for each again, as a change made
 //! here, where the main's value is still the one it was changed from. Where both changed the same one,
-//! the main's stays.
+//! the main's stays; so it does for all of a kind where the main's copy has its own changes in it already
+//! and nothing says what they were made from, except labels added here.
 use std::collections::BTreeMap;
 
 use super::analytics::SetupAnalytics;
@@ -105,11 +106,20 @@ pub(super) fn note(files: &Files, before: &Link, next: &mut Link, outcomes: &Out
         let theirs = next.shared.get(&kind);
         let sequence = theirs.map_or(0, |entry| entry.sequence);
         // (Without a time zone or personalities of the setup's, a computer has its own.)
-        let apart = forked(&before.shared_outcomes, outcomes, kind, sequence)
+        let apart = forked(&before.shared_outcomes, outcomes, kind, sequence.min(ours.sequence))
             || sequence == 0 && matches!(kind, SharedKind::SetupTimeZone | SharedKind::SetupPersonalities);
         if ours.sequence <= sequence || apart {
             if (apart || ours.sequence == sequence) && theirs.is_none_or(|theirs| theirs.value != ours.value) {
                 eprintln!("A setting was changed here and on the new main computer: the main one's stays ({})", json!(kind));
+            }
+            if apart && kind == SharedKind::QueueLabels {
+                let (there, removed) = (fields(files, next, kind)?, theirs.map_or(&Value::Null, |theirs| &theirs.value["removed"]));
+                for (id, label) in fields(files, before, kind)? {
+                    let gone = removed.as_array().is_some_and(|removed| removed.contains(&json!(id)));
+                    if !gone && !there.contains_key(&id) && !there.values().any(|other| other["name"] == label["name"]) {
+                        untold.kinds.entry(kind).or_default().insert(id, Change { was: fingerprint(&Value::Null), now: label });
+                    }
+                }
             }
             continue;
         }

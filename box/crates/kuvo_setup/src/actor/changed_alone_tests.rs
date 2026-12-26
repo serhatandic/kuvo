@@ -7,7 +7,7 @@ async fn copies() -> (tempfile::TempDir, Files, Link, Link) {
     let home = root.path().join("box");
     crate::SetupRuntime::prepare(&home, "Studio".into(), false, None).await.unwrap();
     let files = Files::new(home);
-    let link: Link = files.read("run/link.json").unwrap().unwrap();
+    let link: Link = files.link().unwrap().unwrap();
     let own = link.member_list().unwrap().boxes[0].key.clone();
     let with = |sequence, rows: Value| {
         let mut link = link.clone();
@@ -74,6 +74,33 @@ async fn a_value_the_new_main_changed_apart_from_this_one_is_not_told_as_if_it_h
     let mut next = older.clone();
     note(&files, &before, &mut next, &outcomes("here")).unwrap();
     assert!(next.extra[FIELD]["kinds"].get("setupInstructions").is_some());
+}
+
+/// The new main's copy has its own label in it already, as where a third computer took over from it.
+#[tokio::test]
+async fn labels_added_on_two_mains_are_both_kept() {
+    let (_root, files, older, later) = copies().await;
+    let label = |id: &str, name: &str| json!({"id": id, "name": name, "color": "sky"});
+    let outcomes = |operation: &str| -> Outcomes {
+        serde_json::from_value(json!({(operation): {"kind": "queueLabels", "epoch": 1, "sequence": 8, "baseRevision": 7, "proposal": "x", "status": "committed"}})).unwrap()
+    };
+    let with = |link: &Link, sequence, operation: &str, labels: Vec<Value>, removed: Value| {
+        let mut link = link.clone();
+        link.shared.insert(SharedKind::QueueLabels, Entry { sequence, value: json!({"labels": labels, "removed": removed}), offline_edits: None });
+        link.shared_outcomes = outcomes(operation);
+        link
+    };
+    let before = with(&later, 8, "here", vec![label("lbl_a", "Kept"), label("lbl_b", "Gone"), label("lbl_c", "New"), label("lbl_d", "Same")], json!([]));
+    for sequence in [8, 9] {
+        let mut next = with(&older, sequence, "there", vec![label("lbl_a", "Renamed"), label("lbl_e", "Same"), label("lbl_f", "Theirs")], json!(["lbl_b"]));
+        let there = next.shared_outcomes.clone();
+        note(&files, &before, &mut next, &there).unwrap();
+        assert_eq!(next.extra[FIELD]["kinds"]["queueLabels"], json!({"lbl_c": {"was": fingerprint(&Value::Null), "now": label("lbl_c", "New")}}));
+        // An older copy of the main's own adds nothing.
+        let mut next = with(&older, sequence, "here", vec![label("lbl_a", "Kept")], json!([]));
+        note(&files, &before, &mut next, &outcomes("here")).unwrap();
+        assert!(next.extra.get(FIELD).is_none_or(|kept| kept["kinds"].get("queueLabels").is_none()));
+    }
 }
 
 #[tokio::test]
