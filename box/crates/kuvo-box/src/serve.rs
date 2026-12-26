@@ -487,6 +487,11 @@ pub async fn run(
         || kuvo_agents::session_store::SessionStore::new(home.join("agents/sessions")),
         |(runtime, _)| runtime.sessions().clone(),
     );
+    vault.attach_person_waits(sessions.person_waits().clone());
+    browser_asks.attach_person_waits(sessions.person_waits().clone());
+    if let Some(tools) = &browser_tools {
+        tools.attach_person_waits(sessions.person_waits().clone());
+    }
     let saved_sessions = sessions.clone();
     let unsettled = kuvo_work::work::unsettled(home);
     sessions.expect_settled(unsettled.clone());

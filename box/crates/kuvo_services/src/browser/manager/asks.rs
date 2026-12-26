@@ -1,6 +1,7 @@
 //! Browser asks are presented by the existing asks routes. Their answers are
 //! delivered to just the waiting tool, not to its model or the other tools.
 use kuvo_engine::{ExternalAsk, ExternalAskKind, ExternalCard, ExternalDecision, ExternalWaiting};
+use kuvo_agents::person_waits::PersonWaits;
 use kuvo_protocol::browser::passkey_card;
 use kuvo_protocol::routes::types::GetKuvoPeerSessionComputerSessionAsksStatus200AsksItemPermission as PermissionCard;
 use kuvo_store::files;
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -30,6 +31,7 @@ struct Inner {
     state: Mutex<State>,
     events: broadcast::Sender<Value>,
     changes: watch::Sender<u64>,
+    waits: OnceLock<PersonWaits>,
 }
 #[derive(Default)]
 struct State {
@@ -163,7 +165,12 @@ impl BrowserAsks {
             state: Mutex::default(),
             events,
             changes: watch::channel(0).0,
+            waits: OnceLock::new(),
         }))
+    }
+    /// What the person writes to a conversation ends what waits for them there.
+    pub fn attach_person_waits(&self, waits: PersonWaits) {
+        let _ = self.0.waits.set(waits);
     }
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.0.changes.subscribe()
@@ -224,6 +231,12 @@ impl BrowserAsks {
         ask.reply.send(given).is_ok()
     }
 
+    /// Whether an ask's answer is being taken, or was.
+    fn answering(&self, id: &str) -> bool {
+        let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.waiting.get(id).is_none_or(|pending| pending.claimed)
+    }
+
     pub(super) fn mark_passkey(&self, host: &str) {
         let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
         state
@@ -243,10 +256,17 @@ impl BrowserAsks {
         state.sites.clear();
         self.record(&state.waiting);
     }
+    /// The person's answer; `wrote` where they wrote to the conversation instead, which takes the
+    /// card back. `root` in `params`: the conversation the asking one works for.
     pub(super) async fn ask(&self, mut params: Value, cancel: &CancellationToken) -> Value {
         if cancel.is_cancelled() {
             return json!({"type":"cancelled"});
         }
+        let root = params.as_object_mut().and_then(|params| params.remove("root"));
+        let session = params["session"].as_str();
+        let wait = self.0.waits.get().zip(session).map(|(waits, session)| {
+            waits.begin(session, root.as_ref().and_then(Value::as_str).unwrap_or(session))
+        });
         let mut bytes = [0; 16];
         let _ = getrandom::fill(&mut bytes);
         let id = hex::encode(bytes);
@@ -277,13 +297,24 @@ impl BrowserAsks {
                 .events
                 .send(json!({"method":"Kuvo.asked","params":params}));
         }
-        let _guard = Guard {
+        let guard = Guard {
             asks: self.clone(),
             id,
         };
+        let wrote = async {
+            let Some(wait) = &wait else { return std::future::pending().await };
+            wait.wrote().await;
+            // (An answer they gave already counts, unless it falls through.)
+            let mut changes = self.changes();
+            while self.answering(&guard.id) {
+                if changes.changed().await.is_err() { return; }
+            }
+        };
         tokio::select! {
+            biased;
             reply=answer=>reply.unwrap_or_else(|_|json!({"type":"lost"})),
             ()=cancel.cancelled()=>json!({"type":"cancelled"}),
+            ()=wrote=>json!({"type":"wrote"}),
             // A code is tied to a live challenge; sign-in and manual approval
             // remain available for the lifetime of their originating page.
             ()=tokio::time::sleep(CODE_WAITS), if params["kind"] == "code" =>json!({"type":"timedOut"}),
@@ -323,7 +354,11 @@ impl Drop for Claim {
             .get_mut(&self.id)
         {
             pending.claimed = false;
+        } else {
+            return;
         }
+        // (What waited for this answer hears that it fell through.)
+        self.asks.0.changes.send_modify(|revision| *revision += 1);
     }
 }
 
@@ -377,6 +412,55 @@ mod tests {
         assert!(asks.answer_card("ses_growth", &id, ExternalDecision::Once, Some(&answer)));
         assert_eq!(pending.await.unwrap(), json!({"type":"signIn","username":"fixture"}));
         assert!(asks.card_waiting().is_empty());
+    }
+
+    /// What the person writes takes the card back, a subagent's as its conversation's: nothing given
+    /// is told, and what they'd already answered still counts.
+    #[tokio::test]
+    async fn a_message_takes_back_the_cards_it_would_have_waited_for() {
+        let home = tempfile::tempdir().unwrap();
+        let asks = BrowserAsks::for_home(home.path());
+        let waits = PersonWaits::default();
+        asks.attach_person_waits(waits.clone());
+        let ask = |kind: &'static str, session: &'static str| {
+            let asks = asks.clone();
+            tokio::spawn(async move {
+                asks.ask(json!({"kind":kind,"host":"x.com","session":session,"root":"ses_lead"}), &CancellationToken::new()).await
+            })
+        };
+        let shown = |count: usize| {
+            let (asks, mut changes) = (asks.clone(), asks.changes());
+            async move {
+                while asks.pending().len() != count { changes.changed().await.unwrap(); }
+                asks.pending()
+            }
+        };
+        let (code, step) = (ask("code", "ses_lead"), ask("action", "ses_child"));
+        assert!(shown(2).await.iter().all(|ask| ask["root"].is_null()), "the card says only who asks");
+        waits.tell("ses_other");
+        assert_eq!(asks.pending().len(), 2);
+        waits.tell("ses_lead");
+        for call in [code, step] {
+            assert_eq!(call.await.unwrap(), json!({"type":"wrote"}));
+        }
+        assert!(asks.pending().is_empty());
+
+        let answered = ask("code", "ses_lead");
+        let id = shown(1).await[0]["id"].as_str().unwrap().to_owned();
+        let claim = asks.claim(&id).unwrap();
+        waits.tell("ses_lead");
+        tokio::task::yield_now().await;
+        assert!(!answered.is_finished());
+        assert!(claim.answer(json!({"type":"code","code":"000000"})));
+        assert_eq!(answered.await.unwrap()["type"], "code");
+
+        let fell_through = ask("code", "ses_lead");
+        let id = shown(1).await[0]["id"].as_str().unwrap().to_owned();
+        let claim = asks.claim(&id).unwrap();
+        waits.tell("ses_lead");
+        tokio::task::yield_now().await;
+        drop(claim);
+        assert_eq!(fell_through.await.unwrap(), json!({"type":"wrote"}));
     }
 
     #[tokio::test]

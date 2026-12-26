@@ -167,6 +167,8 @@ pub struct SessionStore {
     rewinding: own_changes::Lines,
     /// What the agents keep going besides each conversation's turn, given to each thread.
     background: crate::background::Background,
+    /// Kuvo's own calls that wait for the person, by conversation.
+    person_waits: crate::person_waits::PersonWaits,
     /// Where agents offer turns they began on its own, given to each thread.
     own_turns: crate::session::OwnTurns,
     /// How the resident takes a message its agent read out of the line, while there is one.
@@ -216,6 +218,7 @@ impl SessionStore {
             unsettled: Default::default(),
             rewinding: Default::default(),
             background: crate::background::Background::default(),
+            person_waits: Default::default(),
             own_turns: crate::session::OwnTurns::deferred(),
             reads: Default::default(),
             unrepaired: Default::default(),
@@ -457,6 +460,11 @@ impl SessionStore {
         &self.background
     }
 
+    /// Kuvo's own calls that wait for the person, which what they write ends.
+    pub fn person_waits(&self) -> &crate::person_waits::PersonWaits {
+        &self.person_waits
+    }
+
     pub async fn read(&self, id: &str) -> io::Result<Option<SessionHeader>> {
         let Some(folder) = self.folder(id) else {
             return Ok(None);
@@ -681,6 +689,7 @@ impl SessionStore {
         let id = id.to_owned();
         let provider = crate::accounts::Provider::slot(provider);
         let background = self.background.clone();
+        let person_waits = self.person_waits.clone();
         let own_turns = self.own_turns.clone();
         let completion_inbox = Some(self.clone());
         tokio::task::spawn_blocking(move || {
@@ -714,6 +723,7 @@ impl SessionStore {
                 directory: PathBuf::from(directory),
                 state,
                 background,
+                person_waits,
                 own_turns,
                 completion_inbox,
             }))

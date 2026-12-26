@@ -91,6 +91,10 @@ impl Resident {
         let _ = self.peers.set(peers);
     }
 
+    pub fn attach_person_waits(&self, waits: kuvo_agents::person_waits::PersonWaits) {
+        self.broker.asks.attach_person_waits(waits);
+    }
+
     pub fn attach_notices(&self, tell: Teller) {
         let _ = self.tell.set(tell);
     }

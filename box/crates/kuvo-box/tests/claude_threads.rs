@@ -2141,6 +2141,7 @@ fn context(root: &Path, state: VendorState) -> SessionContext {
         directory: root.to_owned(),
         state,
         background: Default::default(),
+        person_waits: Default::default(),
         own_turns: Default::default(),
         completion_inbox: None,
     }

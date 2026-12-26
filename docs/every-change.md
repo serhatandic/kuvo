@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- What you write while a browser step, a sign-in, a code or a Vault request waits for you reaches the agent at once, in the same turn, with every coding agent. The browser's card goes away; a Vault request stays for you to answer.
 - After an update, a resumed agent’s new answer can replace its unfinished draft, even when it starts with different words.
 - After a restart, several messages sent during one answer stay beside the right words. Kuvo counts finished steps and Claude Code charges once, even if the turn was interrupted.
 - Opening, closing or resizing a side panel keeps your place in the chat, even halfway through a long paragraph.

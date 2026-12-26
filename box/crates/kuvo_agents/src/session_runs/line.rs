@@ -1232,7 +1232,7 @@ impl Service {
                     && (!routine || live_result)
                     && input.delivery != Delivery::Queue
                     && live.turn.accepts_steers()
-                    && live.turn.control().thread.takes_steers() =>
+                    && self.reaches(session, live, &input) =>
             {
                 Some(live.clone())
             }
@@ -1725,6 +1725,9 @@ impl Service {
         };
         // Gone: its agent has read it already, or the conversation is being deleted.
         let gone = !line.iter().any(|waiting| waiting.id == id);
+        if gone && persons(&input) {
+            self.store.person_waits().tell(&session);
+        }
         let taken = match answer {
             _ if gone => true,
             Steer::Accepted => true,
@@ -2002,15 +2005,46 @@ impl Service {
     async fn mark_taken(&self, session: &str, id: &str) -> bool {
         let id = id.to_owned();
         let marked = self.store.edit_line(session, move |line| {
-            let receipt = line.find_mut(&id).and_then(|input| input.steer_receipt.as_mut());
+            let Some(input) = line.find_mut(&id) else { return (None, false) };
+            let person = persons(input);
+            let receipt = input.steer_receipt.as_mut();
             let found = receipt.is_some();
             if let Some(receipt) = receipt {
                 receipt.under_way = true;
                 receipt.taken = true;
             }
-            (found, found)
+            (found.then_some(person), found)
         }).await;
-        matches!(marked, Ok(Some(true)))
+        let Ok(Some(Some(person))) = marked else { return false };
+        // It's read once its agent's step is over: one that waits for the person ends now.
+        if person {
+            self.store.person_waits().tell(session);
+        }
+        true
+    }
+
+    /// Whether a message goes into the turn under way: where its agent takes one, and the person's
+    /// where a call of Kuvo's own waits for them, which it then answers.
+    fn reaches(&self, session: &str, live: &Live, input: &Input) -> bool {
+        live.turn.control().thread.takes_steers() || persons(input) && self.store.person_waits().holds(session)
+    }
+
+    /// A call of Kuvo's own began to wait for the person in `session`: what they wrote before it did
+    /// (sent as the agent was about to ask, or before Kuvo started again) ends it at once.
+    pub(super) async fn waits_for_person(&self, state: &mut State, session: &str) {
+        let Ok(Some((line, held, _))) = self.store.admitted_line(session).await else { return };
+        if line.iter().any(|input| persons(input) && input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken)) {
+            self.store.person_waits().tell(session);
+            return;
+        }
+        if !line.iter().any(|input| persons(input) && input.delivery == Delivery::Steer && !held.contains(&input.id)) {
+            return;
+        }
+        let conversation = state.conversation(session);
+        conversation.step_waiting = true;
+        if let Some(turn) = conversation.doing.turn().map(str::to_owned) {
+            self.step_boundary(state, session, &turn).await;
+        }
     }
 
     /// A message its agent took, in a turn that's over: its row is written now, unless the turn's
@@ -2745,7 +2779,7 @@ impl Service {
         if into
             && let Doing::Running(live) = &conversation.doing
             && input.can_steer_now()
-            && live.turn.control().thread.takes_steers()
+            && self.reaches(session, live, &input)
             && live.turn.accepts_steers()
         {
             let live = live.clone();
@@ -3053,7 +3087,7 @@ impl Service {
         if self.now_waits(state, session).await && self.stop_for_now(state, session).await {
             return;
         }
-        if live.turn.control().thread.takes_steers() {
+        if live.turn.control().thread.takes_steers() || self.store.person_waits().holds(session) {
             self.steer_waiting(state, session, live).await;
         } else if seen {
             self.step_boundary(state, session, &live.id).await;
@@ -3071,7 +3105,9 @@ impl Service {
                     && input.start_state.is_none()
                     && (!input.is_routine() || input.is_background_result())
             }) {
-                if !state.conversation(session).handing.contains_key(&input.id) {
+                if !self.reaches(session, &live, &input) {
+                    state.conversation(session).step_waiting = true;
+                } else if !state.conversation(session).handing.contains_key(&input.id) {
                     self.steer_now(state, session, live.clone(), input, SteerMode::CurrentTurn);
                 }
             }
@@ -3157,7 +3193,7 @@ impl Service {
         if self.now_waits(state, session).await && self.stop_for_now(state, session).await {
             return;
         }
-        if live.turn.control().thread.takes_steers() {
+        if live.turn.control().thread.takes_steers() || self.store.person_waits().holds(session) {
             self.steer_waiting(state, session, live).await;
         }
     }

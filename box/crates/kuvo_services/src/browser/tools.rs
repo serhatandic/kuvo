@@ -2,7 +2,7 @@
 //! the tool names and page scripts are built from the shared definitions.
 use http::Method;
 use http_body_util::BodyExt;
-use kuvo_agents::tool_relay::NativeTools;
+use kuvo_agents::{person_waits::PersonWaits, tool_relay::NativeTools};
 use kuvo_server::{Caller, DispatchRequest, Dispatcher, LocalOrigin, Transport, WeakDispatcher};
 use kuvo_store::own_tools;
 use serde::Deserialize;
@@ -63,6 +63,7 @@ pub struct ToolServer {
     marketplace: OnceLock<std::sync::Weak<crate::marketplace::routes::MarketplaceService>>,
     bots: OnceLock<Arc<dyn BotSessions>>,
     approval: OnceLock<Arc<dyn ToolApproval>>,
+    person_waits: OnceLock<PersonWaits>,
     home: PathBuf,
     mac: bool,
     version: String,
@@ -99,6 +100,7 @@ impl ToolServer {
             marketplace: OnceLock::new(),
             bots: OnceLock::new(),
             approval: OnceLock::new(),
+            person_waits: OnceLock::new(),
             home,
             mac,
             version,
@@ -130,6 +132,11 @@ impl ToolServer {
     /// may still be added (unknown where Marketplace isn't there).
     pub(super) fn help_apps_may_be_missing(&self) -> Option<bool> {
         Some(!self.marketplace.get()?.upgrade()?.list_state().confirmed())
+    }
+    /// What the person wrote while a call waited for them comes with its answer, where their
+    /// agent takes no message mid-turn.
+    pub fn attach_person_waits(&self, waits: PersonWaits) {
+        let _ = self.person_waits.set(waits);
     }
     pub fn attach(&self, dispatcher: &Dispatcher) {
         let _ = self.dispatcher.set(dispatcher.downgrade());
@@ -526,6 +533,13 @@ impl ToolServer {
             && let Some(content) = answer["content"].as_array_mut()
         {
             content.push(json!({"type":"text","text":warning}));
+        }
+        if let Some(waits) = self.person_waits.get()
+            && let Some(session) = session
+            && let Some(content) = answer["content"].as_array_mut()
+            && let Some(words) = waits.take_words(session)
+        {
+            content.push(json!({"type":"text","text":format!("The user's message:\n\n{words}")}));
         }
         answer
     }

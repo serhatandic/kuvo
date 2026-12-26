@@ -20,6 +20,8 @@ pub struct SessionContext {
     /// Where its agent says what it keeps going besides its turn: commands it left running, and
     /// other tasks.
     pub background: crate::background::Background,
+    /// Kuvo's own calls that wait for the person, which what they write ends.
+    pub person_waits: crate::person_waits::PersonWaits,
     /// Where its agent offers a turn it began on its own, between prompts.
     pub own_turns: OwnTurns,
     /// The resident’s durable inbox, for background completions it must deliver itself.
