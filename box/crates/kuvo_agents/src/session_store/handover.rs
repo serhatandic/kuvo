@@ -4,7 +4,11 @@ pub(super) mod summary;
 mod switch;
 
 use super::{SessionStore, TRANSCRIPT, read_agent, read_header, slots};
-use crate::{accounts::Provider, roster::Roster, session::TurnResult};
+use crate::{
+    accounts::Provider,
+    roster::Roster,
+    session::{Outcome, TurnResult},
+};
 use kuvo_store::{files, sqlite};
 use serde_json::{Value, json};
 use std::{collections::HashMap, io, path::Path, time::Duration};
@@ -551,17 +555,22 @@ impl SessionStore {
             let Some(slot) = slot.as_object_mut() else {
                 return Ok(());
             };
-            let failed = matches!(
-                result.outcome,
-                crate::session::Outcome::Failed(_) | crate::session::Outcome::AgentExited(_)
-            );
+            let needs_evidence = !result.took_prompt && match result.outcome {
+                Outcome::Failed(_) | Outcome::AgentExited(_) => true,
+                // Each adapter asks for handover before sending. Stop before that point
+                // leaves this message for the next turn. After it, even a silent agent
+                // may already have the message (including in OpenCode's own inbox).
+                Outcome::Interrupted => !began_itself
+                    && slot.get("beforePrompts").and_then(|saved| saved.get(&turn)).is_none(),
+                Outcome::Succeeded => false,
+            };
             // A turn the agent began by itself was handed nothing as it began: what came before
             // it that the agent hasn't been told yet stays to be told, so the cursor stays.
             let untold = began_itself && untold_before(folder, slot, &turn)?;
             // A missed steer whose handoff the box hasn't heard yet (Stop just after it went to
             // the agent): its row comes later and is noted as taken then; it isn't.
             let had_missed = slot.remove("missedSteers").is_some();
-            let seen = if result.missed.is_empty() && (!failed || result.took_prompt) {
+            let seen = if result.missed.is_empty() && !needs_evidence {
                 Some(final_row.clone())
             } else {
                 let rows = after(folder, Some(&turn))?;
@@ -589,7 +598,7 @@ impl SessionStore {
                                     && !text(&part["text"]).trim().is_empty())
                         })
                 });
-                if failed && !result.took_prompt && !worked {
+                if needs_evidence && !worked {
                     if had_missed || !unheard.is_empty() {
                         files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                     }
