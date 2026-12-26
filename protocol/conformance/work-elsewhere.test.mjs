@@ -363,11 +363,14 @@ test("a lead on another computer starts a session here as if it lived here, then
   const models = await tool("list_models", { computer: "Lab" });
   assert.equal(models.isError, false, models.text);
   assert.match(models.text, /antigravity\/acp-test \(ACP Test \(Antigravity\)\)/);
-  // From here, the lead stops it as one of its own.
+  // From here, the lead stops it as one of its own. (Its agent said nothing to its task yet.)
   assert.deepEqual(await until(async () => {
     const stopped = await tool("stop_session", { session: made.id });
     return !stopped.isError && stopped;
-  }, "The lead never stopped it.", 30000, 500), { text: "Stopped \"Sign-in\".", isError: false });
+  }, "The lead never stopped it.", 30000, 500), {
+    text: "Stopped \"Sign-in\". The message it was just given may not have arrived. If read_conversation shows no answer to it, send it again.",
+    isError: false,
+  });
   await until(() => lab.agents.sent("session/cancel").length === 1, "stopped on Lab");
 
   // A model it names that Lab has no account for: refused, saying so; nothing made.
