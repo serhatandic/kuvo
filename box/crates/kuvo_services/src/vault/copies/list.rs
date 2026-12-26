@@ -9,7 +9,8 @@
 use super::*;
 use super::rows::{asks_first, is_pause, login};
 use kuvo_peers::copies::{ASKING_AGAIN, PAGE_BYTES, Pages, page_ends};
-use kuvo_store::vault_list::{self, At, Change, GROUPS, Head, Missing, Recent, Row, Settled, VaultList, carried, changed_groups};
+use kuvo_store::row_groups::GROUPS;
+use kuvo_store::vault_list::{self, At, Change, Head, Missing, Recent, Row, Settled, VaultList, carried, changed_groups};
 use kuvo_wire::json::canonical;
 use std::collections::{BTreeSet, HashSet};
 
