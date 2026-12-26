@@ -166,6 +166,7 @@ pub struct Computer {
     pub alone: bool,
     /// Why no coding agent can work there.
     pub idle: Option<kuvo_protocol::settings_pages::computer::NoAgent>,
+    pub browser: Option<kuvo_protocol::settings_pages::computer::UnprotectedBrowser>,
     /// Keep this Mac awake while agents work, and on battery too where it has one.
     pub keeps_awake: bool,
     pub battery: bool,
@@ -180,7 +181,7 @@ pub struct Computer {
 
 impl Default for Computer {
     fn default() -> Computer {
-        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, keeps_awake: true, battery: false, awake_on_battery: true, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
+        Computer { disk: Some(kuvo_protocol::settings_pages::storage::Disk { free: 214_000_000_000, total: 494_000_000_000, almost_full: false }), done_with: None, alone: false, idle: None, browser: None, keeps_awake: true, battery: false, awake_on_battery: true, permissions: super::permissions::Permissions::default(), nobody_at_screen: false, opened_panes: Vec::new() }
     }
 }
 

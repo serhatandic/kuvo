@@ -1117,12 +1117,12 @@ test("a page that moves on as it loads is in history under its own title, and so
 // How the box keeps its browser's tabs, against a stand-in Chrome the test steers (Windows has no
 // executable fixture for Chrome's pipe). The box, its view socket and its tools are real.
 const tabCases = {timeout:60000,skip:process.platform==="win32"};
-async function tabsBench(t, idle = "15") {
+async function tabsBench(t, idle = "15", failures) {
   const {tabsBrowser}=await import("./stand-ins/browser-tabs-stand-in.mjs");
   const {computer}=await bench(t);
   const box=await computer("Tabs",undefined,()=>({KUVO_BROWSER_IDLE:idle}));
   conversation(box,{id:"ses_browser",title:"Browser",directory:box.home});
-  const chrome=tabsBrowser(box.home);
+  const chrome=tabsBrowser(box.home, failures);
   const record=await box.start().ready();
   await box.connect(record)("GET","kuvo/info");
   return {box,record,chrome};
@@ -1145,6 +1145,69 @@ async function watchTabs(record) {
   return {view,ask,next,told,page,close:()=>view.close()};
 }
 const site="http://tabs.test";
+
+const noSandbox = "[1:1:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:133] No usable sandbox!";
+for (const failure of ["user namespace available, browser failed for another reason", noSandbox])
+  test("a passing Chrome start failure keeps protection on the next attempt: " + failure,
+    { ...tabCases, skip: process.platform === "win32" || process.geteuid() === 0 }, async t => {
+      const {box,record} = await tabsBench(t, "15", [failure]);
+      const tabs = await watchTabs(record);
+      try {
+        await tabs.told(f => f.active);
+        assert.equal(readFileSync(path.join(box.home,"browser","home","attempts"), "utf8"), "on\non\n");
+      } finally { await tabs.close(); }
+    });
+
+// The Linux container run also covers a kernel that denies namespace creation
+// and a system helper installed (or deliberately misconfigured) in the image.
+test("the computer describes browser protection only while Chrome runs without it",
+  { ...tabCases, skip: process.platform !== "linux" }, async t => {
+    const {openLine,until} = await import("./adapter.mjs");
+    const blocked = process.env.KUVO_TEST_BROWSER_BLOCKED === "1";
+    const root = process.geteuid() === 0;
+    const {box,record,chrome} = await tabsBench(t, "1", blocked ? [noSandbox,noSandbox] : []);
+    const read = async () => {
+      const page = await box.connect(record)("GET","kuvo/settings/computer");
+      assert.equal(page.status, 200, page.text);
+      return page.json.line;
+    };
+    assert.equal(await read(), undefined);
+    const stream = await openLine(record,"?lines=1","kuvo/settings/tabs/overview/events",{},45000);
+    t.after(() => stream.close());
+    const frames = stream.frames();
+    const ready = await until(async () => {
+      const tab = (await frames.next()).value;
+      return tab.retryAfter === 10000 && tab.sections[0];
+    }, "the computer never finished loading");
+    assert.equal(ready.line, undefined);
+    const tabs = await watchTabs(record);
+    try {
+      await tabs.told(f => f.active);
+      const started = await chrome.step("launch");
+      assert.equal(started.protected, !(root || blocked));
+      const helper = process.env.KUVO_TEST_BROWSER_HELPER;
+      if (helper !== undefined) assert.equal(started.helper, helper || null);
+      const line = await read();
+      if (root || blocked) {
+        assert.match(line, /Chrome/);
+        const update = (await frames.next()).value;
+        assert.equal(update.firstLine,line);
+        assert.deepEqual(update.sections,[]);
+        assert.ok(Buffer.byteLength(JSON.stringify(update)) < 200);
+      } else assert.equal(line, undefined);
+    } finally { await tabs.close(); }
+    await chrome.stopped();
+    if (root || blocked) assert.equal((await frames.next()).value.firstLine, "");
+    assert.equal(await read(), undefined);
+    if (blocked && !root) {
+      const again = await watchTabs(record);
+      try {
+        await again.told(f => f.active);
+        assert.equal((await chrome.step("launch")).protected, true);
+        assert.equal(await read(), undefined);
+      } finally { await again.close(); }
+    }
+  });
 
 for(const replaced of [true,false])test(replaced
   ? "a redirect keeps the original title when the navigation entry is already replaced"

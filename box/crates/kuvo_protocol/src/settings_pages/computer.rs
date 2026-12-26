@@ -38,8 +38,30 @@ pub struct Computer<'a> {
     pub opened: &'a [String],
     /// What keeps every coding agent from working there; none where one can, or it isn't certain.
     pub idle: Option<NoAgent>,
+    pub browser: Option<UnprotectedBrowser>,
     /// Rented: it's cancelled, never removed.
     pub rented: bool,
+}
+
+/// Why the browser currently running on this computer has no Chrome sandbox.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnprotectedBrowser {
+    Root,
+    Ubuntu,
+    Container,
+    Restricted,
+}
+
+impl UnprotectedBrowser {
+    fn line(self) -> String {
+        let line = match self {
+            Self::Root => "Run Kuvo as a regular user instead of root.",
+            Self::Ubuntu => "Installing Google Chrome on it turns it on.",
+            Self::Container => "Run Kuvo outside the container as a regular user.",
+            Self::Restricted => "Allow user namespaces for Kuvo’s browser.",
+        };
+        format!("The browser here runs without Chrome's own protection. {line}")
+    }
 }
 
 /// No coding agent can work on a computer.
@@ -103,7 +125,11 @@ pub fn page(computer: &Computer) -> Value {
             "line": if computer.here { "Kuvo stops here. You choose whether your sessions and bots stay." } else { "Kuvo stops there. You choose whether its sessions and bots stay." },
             "kind": "actions", "keywords": ["uninstall", "delete", "erase", "wipe"], "actions": [{ "id": REMOVE.action, "title": REMOVE.button, "sheet": "remove-kuvo" }] })]));
     }
-    made("computer", computer.title, groups)
+    let mut page = made("computer", computer.title, groups);
+    if let Some(browser) = computer.browser {
+        page["line"] = json!(browser.line());
+    }
+    page
 }
 
 /// How much is free, opening Storage; almost full, what there is to win by it.

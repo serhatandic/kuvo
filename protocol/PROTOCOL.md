@@ -1907,6 +1907,8 @@ What a client must know that the routes don't say.
   name. Changes are checked against the revision read, and go through the box's own routes.
   With `settings.tabs`, GET `kuvo/settings/tabs/:tab` and its `/events` give ordered snapshots
   `{id, sections, retryAfter}`. Each event replaces the snapshot as independent reads finish.
+  With `?lines=1` on Overview’s event stream, a later event with `firstLine` changes only the
+  first section’s `line` (empty clears it). Apply it before coalescing events for the display.
   A busy status marks work in progress. Section IDs and action revisions still govern changes.
   Treat an older computer’s `timedOut` section as pending and ask again. Without streaming,
   read again after `retryAfter` milliseconds. A cached tab from an unreachable computer is read-only.

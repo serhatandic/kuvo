@@ -761,6 +761,12 @@ pub async fn run(
     setup_routes.register_management(&mut routes, Some(work_queue.record_edits()));
     setup.handle().register_add_page(&mut routes);
     let worktrees = kuvo_services::git::Worktrees::new(engine.clone(), home.to_owned());
+    kuvo_services::browser::register(&mut routes, home);
+    let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;
+    browser_install.register(&mut routes);
+    let browser_task = browser_install.browser_task(engine.clone(), browser_asks)?;
+    let browser = browser_task.browser();
+    browser.attach_vault(&vault);
     let archives = kuvo_services::settings::register(
         &mut routes,
         home.to_owned(),
@@ -778,6 +784,7 @@ pub async fn run(
         work_queue.archive_forward(),
         worktrees.clone(),
         library_artifacts.artifacts.clone(),
+        browser.unprotected(),
     );
     let auto_archive = tokio::spawn({
         let engine = engine.clone();
@@ -898,12 +905,6 @@ pub async fn run(
     }
     let terminals = kuvo_services::terminals::register(&mut routes, home, engine.folders().clone());
     kuvo_services::programs::register(&mut routes, account.clone());
-    kuvo_services::browser::register(&mut routes, home);
-    let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;
-    browser_install.register(&mut routes);
-    let browser_task = browser_install.browser_task(engine.clone(), browser_asks)?;
-    let browser = browser_task.browser();
-    browser.attach_vault(&vault);
     let browser_downloads = {
         let mut notes = browser.events();
         let library = library_artifacts.clone();
