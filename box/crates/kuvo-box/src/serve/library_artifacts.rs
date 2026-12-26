@@ -22,7 +22,7 @@ use kuvo_server::Registry;
 use kuvo_services::{
     artifacts::{
         ArtifactHandle, ArtifactStore, AskedFuture, AskedOutputs, OUTPUTS_PAGE,
-        OUTPUTS_KIND_FEATURE, OUTPUTS_PAGES_FEATURE, OutputsAsk, OutputsPage, OutputsPeers, PeerOutputRow, PeerOutputs,
+        OUTPUTS_PAGES_FEATURE, OutputsAsk, OutputsPage, OutputsPeers, PeerOutputRow, PeerOutputs,
         PendingComputer, StoreOptions,
         folders::{BotFolders, wire_record},
         outputs_page, page_of_rows,
@@ -532,29 +532,8 @@ impl OutputsPeers for PeerAdapter {
                     }
                     Ok(asked)
                 };
-                let supports_kind = view.advertises(&key, OUTPUTS_KIND_FEATURE);
                 async move {
                     let outputs = match outputs {
-                        Ok(ask) if ask.kind.is_some() && !supports_kind => {
-                            // Older page readers order pinned rows first and don't filter kinds.
-                            // Filter their unfiltered first page locally, in the new answer's order.
-                            let mut unfiltered = OutputsAsk { kind: None, before: None, ..ask.clone() };
-                            let mut rows = Vec::new();
-                            loop {
-                                match self.ask_outputs(key, &name, unfiltered.clone()).await {
-                                    PeerOutputs::There(page) => {
-                                        let next = page.artifacts.last().map(|row| kuvo_services::artifacts::routes::order_of(row, &unfiltered.computer, None));
-                                        rows.extend(page.artifacts);
-                                        if !page.more { break PeerOutputs::There(page_of_rows(rows, &ask, OUTPUTS_PAGE)) }
-                                        if next.is_none() || next == unfiltered.before {
-                                            break PeerOutputs::Failed(unreadable_outputs_message(&name))
-                                        }
-                                        unfiltered.before = next;
-                                    }
-                                    other => break other,
-                                }
-                            }
-                        }
                         Ok(ask) => self.ask_outputs(key, &name, ask).await,
                         Err(outputs) => outputs,
                     };

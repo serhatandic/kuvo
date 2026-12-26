@@ -6,7 +6,6 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync,
 import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { pathToFileURL } from "node:url";
 import { boxBinary, boxCommand, isolatedEnv, openLine, request, scratch, until } from "./adapter.mjs";
 import { seedArtifacts, seedNewerArtifacts } from "./artifacts-db.mjs";
 import { bench } from "./bench.mjs";
@@ -1025,39 +1024,6 @@ test("recent pictures are not buried by newer documents on either computer", {ti
   assert.deepEqual(limited.json.artifacts.map(row=>row.name), ["picture-4.png","picture-3.png"]);
   const next = await ask("GET", route+"&kind=picture&limit=2&before="+encodeURIComponent(limited.json.next));
   assert.deepEqual(next.json.artifacts.map(row=>row.name), ["picture-2.png","picture-1.png"]);
-});
-
-// Use the previous Rust executable for the older computer, not a mock of its output route.
-test("recent pictures include matching rows from an older computer's page", {
-  timeout:60000, skip:!process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN
-}, async t => {
-  const {computer, relay} = await bench(t);
-  const a = await computer("PicturesNew");
-  const b = await computer("PicturesOld", boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
-  const {main, member} = seedPeerSetup(a.home, relay.url, 1, 2);
-  seedPeerSetup(b.home, relay.url, 2, 2);
-  const seed = (box, name, kind, second) => {
-    const file = path.join(realpathSync(box.home), name);
-    const at = new Date(Date.UTC(2026,10,20,0,0,second)).toISOString();
-    return {a:{id:artId(file),path:file,name,kind,type:kind==="image"?"image/png":"text/markdown",
-      where:{bots:[],sessions:["ses_pictures"],groups:[]},pinned:null,gone:null,updated:at},
-      v:{n:1,at,by:{kind:"agent",session:"ses_pictures"},via:["write"],status:"added",edits:1,size:5,hash:null,kept:false}};
-  };
-  seedArtifacts(a.home,[seed(a,"new.png","image",1)]);
-  seedArtifacts(b.home,[seed(b,"old.png","image",2),
-    ...Array.from({length:250},(_,i)=>seed(b,`notes-${i}.md`,"document",i+3))]);
-  const ask = a.connect(await a.start().ready());
-  const old = b.connect(await b.start().ready());
-  if ((await old("GET","kuvo/info")).json.features.includes("outputs.kind")) return t.skip("The previous executable already supports the kind filter.");
-  await waitForConnectedOutputPeers(ask, old, main, member);
-  const route = "kuvo/setup/outputs?session=ses_pictures";
-  await until(async () => (await ask("GET",route)).json?.artifacts?.some(row=>row.name==="notes-249.md"),"The older page never arrived.");
-  const pics = await ask("GET",route+"&kind=picture");
-  assert.equal(pics.status,200,pics.text);
-  assert.deepEqual(pics.json.artifacts.map(row=>row.name),["old.png","new.png"]);
-  assert.equal(pics.json.next,null);
-  assert.equal(pics.json.total,2);
-  assert.equal(pics.json.imageTotal,2);
 });
 
 test("conversation outputs count and page past hundreds of pasted pictures", {timeout:60000}, async t => {
