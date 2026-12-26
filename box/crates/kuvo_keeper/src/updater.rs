@@ -445,6 +445,8 @@ impl PreparationError {
 #[derive(PartialEq, Eq)]
 struct Channel {
     url: String,
+    /// The confirmed version only counts against a list on its own channel.
+    installed: Option<String>,
     name: &'static str,
 }
 
@@ -453,6 +455,7 @@ fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
     let (version, working) = fleet::installed(home).ok()?;
     let betas = kuvo_updates::gets_betas(kuvo_updates::betas(home.root()), version.as_deref().unwrap_or_default());
     let name = if betas { "beta" } else { "stable" };
+    let installed = version.filter(|v| kuvo_updates::gets_betas(None, v) == betas);
     // A scratch home reads a test's feed, or picks its channel's feed under a test's stand-in
     // for the releases (KUVO_TEST_RELEASES) as it would on GitHub.
     let releases = if crate::prepare_command::is_scratch(home).ok()? {
@@ -461,6 +464,7 @@ fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
             Err(_) => {
                 return Some(Channel {
                     name,
+                    installed,
                     url: std::env::var("KUVO_TEST_RELEASE_FEED").ok()?,
                 });
             }
@@ -475,6 +479,7 @@ fn channel(home: &Home, keys: &[String]) -> Option<Channel> {
         .and_then(|candidate| candidate.private_feed(past));
     Some(Channel {
         name,
+        installed,
         url: private.unwrap_or_else(|| public_feed(&releases, betas, past)),
     })
 }
@@ -546,10 +551,9 @@ impl Updater {
         let home = &self.home;
         let seen = update_status::seen(home, channel.name);
         // Older keepers only have the signed offer, which records its exact feed URL.
-        let offered = read_feed(home, &self.keys)
-            .filter(|offered| offered.newer_than(seen.as_deref()))
-            .map(|offered| offered.version().to_owned());
-        let known = offered.as_deref().or(seen.as_deref());
+        let offered = read_feed(home, &self.keys);
+        let known = [channel.installed.as_deref(), seen.as_deref(), offered.as_ref().map(Candidate::version)]
+            .into_iter().flatten().max_by_key(|version| crate::prepare_command::version_order(version));
         let answer = self.fetcher.check_newest(&channel.url, &self.keys, known).await?;
         if let Some(release) = &answer
             && release.newer_than(seen.as_deref())

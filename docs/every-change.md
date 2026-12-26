@@ -20,7 +20,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - If macOS can’t verify an installed Kuvo, the terminal installer explains how to replace it and keep your work.
 - Removing a computer clears its cached lists and conversation pages from the other computers.
 - The Vault pauses comparisons for a minute after repeated mismatches.
-- Kuvo reports a failed check if the update list goes missing or falls behind a release it has already seen.
+- Kuvo reports a failed check if the update list goes missing or falls behind a known release on that channel, including the installed version on the first check.
 - Kuvo limits the memory used while a Work Queue or Vault list arrives in pages.
 - Grok Build refreshes an earlier install once on next use and then uses the package versions shipped with Kuvo.
 - Each computer can follow up to 64 conversation streams from another computer, leaving room for the rest of your setup.

@@ -1249,11 +1249,11 @@ test("the live update status reports checks, downloading and their actual saved 
     assert.deepEqual(busy.json, { message: "It's updating already." });
     const at = Date.now();
     checks[0].writeHead(404).end();
-    const empty = await waitStatus(s => s.last?.result === "current" && s.updating === null, "the channel is empty before the first signed feed");
-    assert.deepEqual(empty, { ...expectedBase, last: { at: empty.last.at, result: "current", version }, updating: null });
+    const empty = await waitStatus(s => s.last?.result === "failed" && s.updating === null, "the installed release counts on the first check");
+    assert.deepEqual(empty, { ...expectedBase, last: { at: empty.last.at, result: "failed", message: "The update list wasn’t found (404)." }, updating: null });
     assert.ok(empty.last.at >= at && empty.last.at <= Date.now());
     const round = readJSON(state).round;
-    assert.deepEqual(await look(), { check: "nothing-newer", at: empty.last.at, problem: undefined }, "nothing to prepare, and it says so");
+    assert.deepEqual(await look(), { check: "failed", at: empty.last.at, problem: undefined });
     await begin(true);
     await until(() => checks.length === 2, "the manual check is in flight");
     checks[1].end(encode(envelope(body, keypair())));
@@ -1632,7 +1632,7 @@ test("a member preparing a release prompts the main to check its own signed feed
   const first = main.start(binary, { KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${channel.address().port}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key });
   await first.ready();
   const run = name => path.join(main.home, "run", name);
-  await until(() => fs.existsSync(run("update.json")) && readJSON(run("update.json")).last?.result === "current", () => first.log());
+  await until(() => fs.existsSync(run("update.json")) && readJSON(run("update.json")).last?.result === "failed", () => first.log());
   assert.equal(checks, 1);
   const second = member.start(binary, offer.updateEnv);
   await second.ready();

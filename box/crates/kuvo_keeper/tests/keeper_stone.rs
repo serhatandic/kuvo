@@ -591,6 +591,29 @@ fn a_release_and_its_stop_come_from_the_second_address_where_the_first_has_them_
     }
 }
 
+#[test]
+fn the_installed_release_counts_on_its_own_channel_from_the_first_check() {
+    for (installed, path) in [
+        ("0.9.0", "/releases/latest/download/boxes-current.json"),
+        ("0.9.0-beta.2", "/releases/download/beta/boxes-current.json"),
+    ] {
+        for release in [Some("0.8.1"), None] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path().join("state");
+            let selected = on(&home, installed, "ab", &requiring(installed, "ab", "0.8.0"));
+            let (address, _asked) = releases(release.into_iter().map(|v| (path.to_owned(), requiring(v, "cd", "0.8.0"))).collect());
+            let keeper = keeper(dir.path(), &home, &address);
+            let status = || fs::read(home.join("run/update.json")).ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+            let checked = until("the first check", || status()["last"]["result"].is_string());
+            stop(keeper, &home);
+            checked.unwrap();
+            assert_eq!(status()["last"]["result"], "failed", "{installed}, {release:?}");
+            assert_eq!(fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap(), selected);
+        }
+    }
+}
+
 fn takes_release_with_bad_status(problem: &str) {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
@@ -696,23 +719,18 @@ fn nothing_at_the_second_address_takes_a_computer_back() {
     let forged = signed(&public("box/2", "0.9.1", "ef")).replacen(&STANDARD.encode(key().verifying_key().as_bytes()), &STANDARD.encode([9; 32]), 1);
     let closed = || format!("http://{}/releases", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
     let empty = || releases(HashMap::new()).0;
-    for (first, there, says, unreachable) in [
-        (empty(), Some(requiring("0.8.1", "cd", "0.8.0")), "failed", false),
-        (empty(), Some(forged), "current", false),
-        (empty(), None, "current", false),
-        (closed(), Some(requiring("0.8.1", "cd", "0.8.0")), "failed", false),
-        (closed(), None, "failed", true),
+    for (first, there, unreachable) in [
+        (empty(), Some(requiring("0.8.1", "cd", "0.8.0")), false),
+        (empty(), Some(forged), false),
+        (empty(), None, false),
+        (closed(), Some(requiring("0.8.1", "cd", "0.8.0")), false),
+        (closed(), None, true),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("state");
         let run = home.join("run");
         let selected = on(&home, "0.9.0", "ab", &requiring("0.9.0", "ab", "0.8.0"));
         made_ready(&home, "0.8.1", "cd");
-        if says == "failed" && !unreachable {
-            let state = kuvo_store::format::ObjectFormat::additive("Box update state");
-            let fields = json!({"seen":{"stable":"0.9.0"}});
-            fs::write(run.join("update.json"), state.encode(fields.as_object().unwrap().clone()).to_string()).unwrap();
-        }
         let second = there.map_or_else(closed, |there| releases(HashMap::from([(live.to_owned(), there)])).0);
         let keeper = keeper_with_second(dir.path(), &home, &first, &second);
         let last = || fs::read(run.join("update.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).map(|status| status["last"].clone()).filter(|last| !last.is_null());
@@ -722,7 +740,7 @@ fn nothing_at_the_second_address_takes_a_computer_back() {
         stop(keeper, &home);
         result.unwrap();
         let last = last.unwrap();
-        assert_eq!(last["result"], says, "{last}");
+        assert_eq!(last["result"], "failed", "{last}");
         assert!(!last.to_string().contains(&second), "{last}");
         assert_eq!(fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap(), selected);
         assert!(!run.join("keeper-feed.json").exists() && !run.join("previous").exists());
