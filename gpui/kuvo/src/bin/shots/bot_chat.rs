@@ -29,13 +29,18 @@ const STATES: [(&str, f32); 35] = [
 ];
 
 /// A bot's job, and what one request changed of it.
-const JOB: [JobLine; 13] = [
+const JOB: [JobLine; 23] = [
     ("Lead the website to its 2.0: keep the Work Queue in order, hand the work out, and tell Sam when it’s ready. Bugs come first, then what was agreed for 2.0. Keep going while Sam is away.", "", "", ""), ("", "", "", ""),
     ("The release: Sam tests each build and sends what they find. Finish what’s started rather than cut the list to be sooner.", "", "", ""), ("", "", "", ""),
     ("Pace: at most ", "3 sessions", "1 session", " at once on the Claude plan, and beside that 3 on Copilot. Claude Opus 5.6 on "), ("", "", "", ""),
     ("Whatever Sam asks for goes into the next release, unless they say otherwise. Work that needs Sam’s pick on drafts goes first, so they can pick in the evening and the build runs overnight.", "", "", ""), ("", "", "", ""),
     ("Only on Sam’s word: a release, a new domain, deleting branches, and design decisions. Merges and fixes to what’s live are yours.", "", "", ""), ("", "", "", ""),
     ("When something is being reworked, its older version isn’t fixed any more.", "", "", ""), ("", "", "", ""),
+    ("Read the reports from everyone who tried the latest build. Group reports of the same problem together and keep the steps that worked for each person.", "", "", ""), ("", "", "", ""),
+    ("For a problem that happens on one computer, record the operating system, the browser and the window size. Check the same page on a phone.", "", "", ""), ("", "", "", ""),
+    ("Keep the person who reported a problem in the loop. When a fix is ready, tell them where to try it and what to look for.", "", "", ""), ("", "", "", ""),
+    ("Before a release, walk through the changes with a new account and an older one. Check the pages that visitors can use without signing in, too.", "", "", ""), ("", "", "", ""),
+    ("Keep a short list of what changed for the people using the site. Link each entry to the page where they can try it.", "", "", ""), ("", "", "", ""),
     ("Every evening, say in a few lines what’s done, what’s next and what waits for Sam.", "", "", ""),
 ];
 const ASKED: &str = "go easy on the claude plan now (1 slot). also switch worker sessions to medium thinking from now on.";

@@ -192,14 +192,7 @@ fn archive(kept: Option<Archive>) -> Value {
     if id == ONLY_MERGED {
         choices.push(json!({ "id": ONLY_MERGED, "title": "Once merged" }));
     }
-    let mut row = json!({ "id": ARCHIVE, "title": title, "kind": "choice", "value": id, "choices": choices, "can": true });
-    if kept != Archive::default() {
-        row["line"] = json!(match kept {
-            Archive { days: Some(_), merged: true } => "Sooner once the pull request is merged. Continue one and it’s back.",
-            _ => "Continue one and it’s back.",
-        });
-    }
-    row
+    json!({ "id": ARCHIVE, "title": title, "kind": "choice", "value": id, "choices": choices, "can": true })
 }
 
 /// What the page is made from: the settings (`kuvo/config`), the models offered (none: they
@@ -333,13 +326,17 @@ mod tests {
         assert_eq!((&never["value"], &never["line"], never["choices"].as_array().unwrap().len()), (&json!(NEVER), &Value::Null, 5));
         let picked = Archive::picked("30").unwrap();
         assert_eq!(picked, Archive { days: Some(30), merged: true });
-        assert_eq!(shown(Some(picked))["line"], "Sooner once the pull request is merged. Continue one and it’s back.");
-        // From when they were a switch each: what's kept is what's said.
-        assert_eq!(shown(Some(Archive { days: Some(7), merged: false }))["line"], "Continue one and it’s back.");
+        for choice in ["7", "14", "30", "90", NEVER] {
+            assert!(shown(Archive::picked(choice)).get("line").is_none(), "{choice}");
+        }
+        // From when they were a switch each.
+        assert!(shown(Some(Archive { days: Some(7), merged: false })).get("line").is_none());
         let merged = shown(Some(Archive { days: None, merged: true }));
+        assert!(merged.get("line").is_none());
         assert_eq!((&merged["value"], merged["choices"].as_array().unwrap().len()), (&json!(ONLY_MERGED), 6));
         assert_eq!([Archive::picked(NEVER), Archive::picked(ONLY_MERGED), Archive::picked("8")], [Some(Archive::default()), None, None]);
         assert_eq!(shown(None)["kind"], "status", "one that couldn't be read is never shown as Never");
+        assert_eq!(shown(None)["line"], "This couldn’t be read.");
     }
 
     #[test]
