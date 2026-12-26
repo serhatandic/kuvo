@@ -470,3 +470,57 @@ fn a_beta_restore_survives_the_history_window_and_a_second_merge() {
     assert_eq!(reconcile::join(&again, &kept).item["removed"]["at"], 60);
     assert_eq!(reconcile::join(&base(), &trash).item["removed"]["at"], 2);
 }
+
+#[test]
+fn a_filtered_copy_never_claims_the_senders_check_even_after_restart() {
+    for route in ["whole", "steps", "apply", "step_down"] {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let mark = Mark { setup: "lab".into(), main: "remote".into(), term: 2, seq: 1, check: "first".into() };
+        let row = base();
+        let id = row.id().unwrap().to_owned();
+        store.put_fence(kuvo_store::work_queue::Fence::Deleted, &id, json!({"setup":"lab","id":id,"at":2})).unwrap();
+        let mut incoming = mark.clone();
+        match route {
+            "whole" => replace_marked(&store, mark, vec![row]).unwrap(),
+            "steps" => {
+                replace_marked(&store, mark, vec![]).unwrap();
+                let items = Arc::new(vec![Arc::new(store::Item::read(&row.owner, &row.item).unwrap())]);
+                let diff = steps::between(&Arc::new(vec![]), &items, &Default::default(), "first", (2,1), (2,2)).unwrap();
+                incoming.seq = 2;
+                incoming.check = diff.check.clone();
+                assert_eq!(take_steps(&store, "lab", "remote", &[diff]).unwrap(), Took::In);
+            }
+            "apply" => apply_marked(&store, mark, vec![row], &[]).unwrap(),
+            _ => {
+                put_own(&store, vec![row]);
+                write_main(&store, &MainMark { setup:"lab".into(), term:2, seq:1, ready:true, check:"first".into() }).unwrap();
+                incoming.check = checked_main(&store).unwrap().unwrap().check;
+                step_down(&store, "lab".into(), "remote".into(), mark.position()).unwrap();
+            }
+        }
+        drop(store);
+        let reopened = Store::new(home.path());
+        let held = reopened.copy_items().unwrap();
+        assert!(held.is_empty());
+        let actual = copy_check(&reopened, "lab").unwrap();
+        assert_ne!(actual, incoming.check, "{route} saved a check for a withheld row");
+        assert_eq!(actual, steps::check_of(&held, incoming.position()), "{route}");
+        assert!(!stands(&reopened, "lab", "remote", &incoming.check).unwrap());
+        assert!(changes_since(&reopened, "lab", &incoming.check).unwrap().is_none());
+    }
+}
+
+#[test]
+fn retiring_an_already_copied_row_invalidates_its_check() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path());
+    let mark = Mark { setup: "lab".into(), main: "remote".into(), term: 2, seq: 1, check: "was-live".into() };
+    replace_marked(&store, mark.clone(), vec![base()]).unwrap();
+    let id = base().id().unwrap().to_owned();
+    store.change(|| {
+        crate::queue::copies::deletions::remember(&store, "lab", &id, 2)?;
+        store.adopt(Place::Copy, vec![], vec![id])
+    }).unwrap();
+    assert_eq!(copy_check(&store, "lab").unwrap(), steps::check_of(&store.copy_items().unwrap(), mark.position()));
+}

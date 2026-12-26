@@ -170,11 +170,20 @@ pub fn copy_rows(store: &Store) -> Result<Vec<Row>, Error> {
     rows(store, &Place::Copy)
 }
 
+fn absent(store: &Store, place: &Place, rows: &[Row]) -> Result<Vec<String>, Error> {
+    let ids: HashSet<&str> = rows.iter().filter_map(Row::id).collect();
+    Ok(store.view()?.items(place).iter().filter(|item| !ids.contains(item.id.as_str())).map(|item| item.id.clone()).collect())
+}
+
 /// Exactly `rows` in a place.
 fn replace(store: &Store, place: Place, rows: Vec<Row>) -> Result<(), Error> {
-    let ids: HashSet<&str> = rows.iter().filter_map(Row::id).collect();
-    let gone = store.view()?.items(&place).iter().filter(|item| !ids.contains(item.id.as_str())).map(|item| item.id.clone()).collect();
+    let gone = absent(store, &place, &rows)?;
     store.adopt(place, rows, gone)
+}
+
+fn replace_copy(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), Error> {
+    let gone = absent(store, &Place::Copy, &rows)?;
+    store.adopt_copy(mark, rows, gone).map(drop)
 }
 
 /// What became of changes another computer sent.
@@ -218,9 +227,10 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
             }
             store.put_made(&id, Made { item, answer: None, at: kuvo_store::now_ms() })?;
         }
-        store.save_items(Place::Copy, done.rows, done.gone.clone())?;
-        for (before, diff) in kept { store.put_step(before, &diff)?; }
-        store.put_state(state::COPY, &Mark { setup: setup.into(), main: main.into(), term: at.0, seq: at.1, check })?;
+        let mark = Mark { setup: setup.into(), main: main.into(), term: at.0, seq: at.1, check };
+        if store.adopt_copy(mark, done.rows, done.gone.clone())? {
+            for (before, diff) in kept { store.put_step(before, &diff)?; }
+        }
         settle_merges(store, setup, &done.gone)
     })?;
     Ok(Took::In)
@@ -230,8 +240,7 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
 pub fn apply_marked(store: &Store, mark: Mark, rows: Vec<Row>, gone: &[String]) -> Result<(), Error> {
     validate_rows(&rows)?;
     store.change(|| {
-        store.save_items(Place::Copy, rows, gone.to_vec())?;
-        store.put_state(state::COPY, &mark)?;
+        store.adopt_copy(mark.clone(), rows, gone.to_vec())?;
         settle_merges(store, &mark.setup, gone)
     })
 }
@@ -376,8 +385,7 @@ pub fn replace_marked(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), E
                 }
             }
         }
-        replace(store, Place::Copy, rows)?;
-        store.put_state(state::COPY, &mark)?;
+        replace_copy(store, mark.clone(), rows)?;
         settle_merges(store, &mark.setup, &[])
     })
 }
@@ -714,8 +722,8 @@ pub fn step_down(store: &Store, setup: String, main: String, (term, seq): steps:
             Some(main) if view.items(&Place::Copy).is_empty() => main.checked(&view.items(&Place::Own)),
             _ => String::new(),
         };
-        replace(store, Place::Copy, merged_rows(copy_rows(store)?, own_rows(store)?))?;
-        store.put_state(state::COPY, &Mark { setup, main, term, seq, check })?;
+        let rows = merged_rows(copy_rows(store)?, own_rows(store)?);
+        replace_copy(store, Mark { setup, main, term, seq, check }, rows)?;
         replace(store, Place::Own, Vec::new())?;
         store.remove_state(state::MAIN)
     })

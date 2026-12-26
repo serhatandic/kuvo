@@ -1093,7 +1093,6 @@ impl Copies {
         let last = last_check(said);
         let mut member = self.0.member.lock().await;
         member.in_setup(setup);
-        if said["deleted"] == true { member.checking_deletions = false; }
         let whole = if page.is_null() {
             if member.skip(main, last.as_deref(), None) { return Ok(()); }
             member.refused = None;
@@ -1140,13 +1139,20 @@ impl Copies {
             if let Some((mark, rows, from)) = whole {
                 if files::replaces(store, &held, &mark.check, &from)? {
                     files::replace_marked(store, mark, rows)?;
+                    if files::checked_mark(store)?.is_some_and(|mark| mark.check.is_empty()) {
+                        return Ok(Some(Took::Not(files::copy_check(store, &held)?)));
+                    }
                 } else {
                     files::stands(store, &held, &sender, &mark.check)?;
                 }
                 return Ok(Some(Took::In));
             }
             if let files::Said::Changes(diffs) = &what {
-                return files::take_steps(store, &held, &sender, diffs).map(Some);
+                let took = files::take_steps(store, &held, &sender, diffs)?;
+                if took == Took::In && files::checked_mark(store)?.is_some_and(|mark| mark.check.is_empty()) {
+                    return Ok(Some(Took::Not(files::copy_check(store, &held)?)));
+                }
+                return Ok(Some(took));
             }
             if matches!(what, files::Said::At) && let Some(ahead) = files::ahead_of(store, &held, &check)? {
                 return Ok(Some(Took::Not(ahead)));
@@ -1159,6 +1165,7 @@ impl Copies {
                 self.0.moved.send_replace(());
                 if answers || said["steps"].is_null() {
                     let mut member = self.0.member.lock().await;
+                    if said["deleted"] == true { member.checking_deletions = false; }
                     // A request to hold the current check may cross the receipt check.
                     // Keep asking until the main actually answers it.
                     let receipt = answers || said["check"].is_string() && said["hold"] != true;
@@ -1190,12 +1197,16 @@ impl Copies {
 
     /// Asks the main for what this computer's copy lacks, unless an ask is still to be answered.
     async fn ask(&self, setup: &str, main: ComputerKey, from: Option<String>) -> Result<(), Error> {
+        let recovery = self.0.peers.view().advertises(&main, kuvo_peers::WORK_QUEUE_RECOVERY);
         {
             let mut member = self.0.member.lock().await;
             member.in_setup(setup);
             if member.skip(main, None, None) || !member.asking.asks(main, Instant::now()) {
                 return Ok(());
             }
+            // Reserve both checks before yielding to read the copy. A
+            // matching announcement during that read answers neither one.
+            member.checking_deletions = recovery;
         }
         if self.asked_older(setup, main).await? {
             return Ok(());
@@ -1208,8 +1219,6 @@ impl Copies {
             }
         };
         let mut ask = json!({"ask":from});
-        let recovery = self.0.peers.view().advertises(&main, kuvo_peers::WORK_QUEUE_RECOVERY);
-        self.0.member.lock().await.checking_deletions = recovery;
         if recovery {
             ask["deleted"] = self.deletion_check(setup).await?.into();
         }

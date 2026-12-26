@@ -136,7 +136,9 @@ impl Asking {
 
     /// It has what it asked for, or the main said it lacks nothing.
     pub fn answered(&mut self, main: ComputerKey) {
-        *self = Self { contacted: Some(main), asked: None };
+        // An unsolicited announcement can arrive before the first request
+        // on this connection, or from the previous main after a handover.
+        if self.contacted == Some(main) { self.asked = None; }
     }
 
     /// A part of a long answer came in.
@@ -182,6 +184,18 @@ pub fn page_ends(sizes: impl IntoIterator<Item = usize>, bytes: usize) -> Vec<us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unsolicited_check_cannot_cancel_the_first_ask_after_restart() {
+        let mut member = Asking::default();
+        let main = [1; 32];
+        member.answered(main);
+        assert_eq!(member.due(main, Instant::now()), Some(Duration::ZERO));
+        let next = [2; 32];
+        assert!(member.asks(next, Instant::now()));
+        member.answered(main);
+        assert!(member.due(next, Instant::now()).is_some_and(|delay| !delay.is_zero()));
+    }
 
     #[test]
     fn a_member_asks_once_on_each_connection_and_again_until_its_answered() {

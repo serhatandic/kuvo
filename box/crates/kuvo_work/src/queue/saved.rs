@@ -353,6 +353,20 @@ impl Saved {
         for step in &steps {
             view.apply(step)?;
         }
+        // A receipt can remove a row without a new copy arriving. Older row
+        // normalization can also change a copy on opening. Neither operation
+        // has a sender's check for the resulting rows.
+        if steps.iter().rev().find_map(|step| match step {
+            Step::State { name, .. } if name == state::COPY => Some(false),
+            Step::Items { place: Place::Copy, .. } => Some(true),
+            _ => None,
+        }) == Some(true) && let Some(mut mark) = view.state::<Mark>(state::COPY)?.filter(|m| !m.check.is_empty()) {
+            mark.check.clear();
+            let value = serde_json::to_value(mark).map_err(io::Error::other)?;
+            let invalidate = Step::State { name: state::COPY.into(), value: Some(Arc::new(value)) };
+            view.apply(&invalidate)?;
+            steps.push(invalidate);
+        }
         for step in counted(&before, &view, &steps, |id| Ok(self.database.read(|tables| tables.made(id))?.is_some()))? {
             view.apply(&step)?;
             steps.push(step);
@@ -586,7 +600,24 @@ impl Store {
     }
 
     /// A copy or a merge carries its own stamps. Receiving it isn't an edit.
-    pub(super) fn adopt(&self, place: Place, put: Vec<Row>, mut gone: Vec<String>) -> Result<(), Error> {
+    pub(super) fn adopt(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
+        self.adopt_rows(place, put, gone).map(drop)
+    }
+
+    /// The position still belongs to this delivery when a local receipt
+    /// withholds a row. Its check and any steps leading to it no longer do.
+    /// An empty check is the existing instruction to count the actual rows.
+    pub(super) fn adopt_copy(&self, mut mark: Mark, put: Vec<Row>, gone: Vec<String>) -> Result<bool, Error> {
+        self.change(|| {
+            let exact = self.adopt_rows(Place::Copy, put, gone)?;
+            if !exact { mark.check.clear(); }
+            self.put_state(state::COPY, &mark)?;
+            Ok(exact)
+        })
+    }
+
+    fn adopt_rows(&self, place: Place, put: Vec<Row>, mut gone: Vec<String>) -> Result<bool, Error> {
+        let mut exact = true;
         // Copies, checked steps and pending returns can race a permanent
         // removal. Reject the ID even if the sender lost its own receipt.
         let put = if place == Place::Own || put.is_empty() {
@@ -595,8 +626,10 @@ impl Store {
             let mut live = Vec::with_capacity(put.len());
             for row in put {
                 if let Some(id) = row.id() && self.fence(Fence::Deleted, id)?.is_some() {
+                    exact = false;
                     gone.push(id.into());
                 } else {
+                    exact &= !row.item.as_object().is_some_and(older::kept_more);
                     live.push(row);
                 }
             }
@@ -618,7 +651,7 @@ impl Store {
                     step => self.step(step)?,
                 }
             }
-            Ok(())
+            Ok(exact)
         })
     }
 
