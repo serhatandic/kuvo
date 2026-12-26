@@ -1,5 +1,6 @@
 //! macOS discovery for the app being moved. Only processes identified by
 //! their executable or bundle are eligible to receive a signal.
+use super::bounded;
 use crate::Error;
 use kuvo_os::{
     platform::Account,
@@ -39,10 +40,9 @@ impl<'a> Discovery<'a> {
             .nth(3)
             .filter(|source| *source != account)
             .map(Path::to_owned);
-        let list = Command::new("/bin/ps")
-            .env_clear()
-            .args(["-axo", "pid=,ppid="])
-            .output()?;
+        let list = bounded::output(
+            Command::new("/bin/ps").env_clear().args(["-axo", "pid=,ppid="]),
+        )?;
         let parents: HashMap<_, _> = String::from_utf8_lossy(&list.stdout)
             .lines()
             .filter_map(|line| {
@@ -70,11 +70,12 @@ impl<'a> Discovery<'a> {
     }
 
     fn scan(&self) -> Result<Vec<Toucher>, Error> {
-        let result = Command::new("/usr/sbin/lsof")
-            .env_clear()
-            .args(["-n", "-P", "-w", "-F0pcfan", "-u"])
-            .arg(Account::current()?.name)
-            .output()?;
+        let result = bounded::open_files(
+            Command::new("/usr/sbin/lsof")
+                .env_clear()
+                .args(["-n", "-P", "-w", "-F0pcfan", "-u"])
+                .arg(Account::current()?.name),
+        )?;
         let mut found = Vec::new();
         let mut executable = false;
         let mut write = false;
@@ -170,12 +171,13 @@ fn app_of(program: &Path) -> Option<PathBuf> {
 }
 
 fn plist(bundle: &Path, key: &str) -> Option<String> {
-    let output = Command::new("/usr/bin/plutil")
-        .env_clear()
-        .args(["-extract", key, "raw", "-o", "-"])
-        .arg(bundle.join("Contents/Info.plist"))
-        .output()
-        .ok()?;
+    let output = bounded::output(
+        Command::new("/usr/bin/plutil")
+            .env_clear()
+            .args(["-extract", key, "raw", "-o", "-"])
+            .arg(bundle.join("Contents/Info.plist")),
+    )
+    .ok()?;
     output
         .status
         .success()
@@ -195,15 +197,16 @@ pub(super) fn quiesce(source: &Path, bundle: &Path, id: &str, real: bool) -> Res
         return refuse_writers(&active);
     }
     if real {
-        let uid = Command::new("/usr/bin/id").env_clear().arg("-u").output()?;
+        let uid = bounded::output(Command::new("/usr/bin/id").env_clear().arg("-u"))?;
         let target = format!(
             "gui/{}/{id}.box",
             String::from_utf8_lossy(&uid.stdout).trim()
         );
-        let _ = Command::new("/bin/launchctl")
-            .env_clear()
-            .args(["bootout", &target])
-            .output();
+        let _ = bounded::output(
+            Command::new("/bin/launchctl")
+                .env_clear()
+                .args(["bootout", &target]),
+        );
     }
     let mut identities = HashMap::new();
     for item in predecessors {
@@ -236,10 +239,11 @@ pub(super) fn quiesce(source: &Path, bundle: &Path, id: &str, real: bool) -> Res
         }
         for item in &live {
             if item.state() == ProcessState::Live {
-                let _ = Command::new("/bin/kill")
-                    .env_clear()
-                    .args([signal, &item.pid.to_string()])
-                    .output();
+                let _ = bounded::output(
+                    Command::new("/bin/kill")
+                        .env_clear()
+                        .args([signal, &item.pid.to_string()]),
+                );
             }
         }
         let began = Instant::now();
@@ -356,10 +360,11 @@ fn stop_keeper(discovery: &Discovery<'_>, id: &str, real: bool) -> Result<(), Er
         return Ok(());
     }
     if is_keeper()? {
-        let _ = Command::new("/bin/kill")
-            .env_clear()
-            .args(["-TERM", &keeper.pid.to_string()])
-            .output();
+        let _ = bounded::output(
+            Command::new("/bin/kill")
+                .env_clear()
+                .args(["-TERM", &keeper.pid.to_string()]),
+        );
         if wait(Duration::from_secs(15)) {
             return Ok(());
         }

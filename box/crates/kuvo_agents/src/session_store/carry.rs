@@ -572,9 +572,11 @@ impl Carrying {
             keep.to_owned(),
             directory.to_owned(),
         );
+        let settings = self.store.child_settings().await?;
         let placed = placement_work(placing, move || {
+            let here = kuvo_store::session_rules::Here::read(&settings.home, matches!(settings.location, crate::permissions::ConfigLocation::Desktop));
             let result = place_now(
-                &store, &roster, &hosts, &verified, &from, &keep, &directory, &rewritten, &queued, chat,
+                &store, &roster, &hosts, &verified, &from, &keep, &directory, &rewritten, &queued, chat, &here,
             );
             if result.is_err() {
                 let _ = undo_now(&store, &keep);
@@ -731,7 +733,7 @@ fn read(
         // (Those its agents had before stay on this computer, and so does their record.)
         agent.shift_remove(super::native_earlier::KEY);
         if let Some(line) = store.kept_lines.read(id)? {
-            line.put_in(&mut agent)?;
+            line.put_in_to_move(&mut agent)?;
         }
         let fields = header.into_fields();
         let metadata = fields.get("metadata").cloned();
@@ -1220,6 +1222,7 @@ fn place_now(
     rewritten: &BTreeMap<String, Vec<Value>>,
     queued: &BTreeSet<String>,
     chat: bool,
+    here: &kuvo_store::session_rules::Here,
 ) -> io::Result<Placement> {
     let manifest = &verified.manifest;
     files::private_folder(keep)?;
@@ -1260,6 +1263,7 @@ fn place_now(
             came = selected_model(&header);
         }
         place_header(&mut header, directory, chat);
+        kuvo_store::session_rules::arrive(&mut header, here);
         let mut agent = read_agent(&source)?;
         for key in ["snapshots", super::own_changes::NOTES, super::native_earlier::KEY].into_iter().chain(super::snapshot_notes::REVERT) {
             agent.remove(key);
@@ -1665,7 +1669,7 @@ pub(super) mod tests {
             let verified = manifest(&source, id).unwrap();
             blocking(|| place_now(
                 &target, &roster, &BTreeMap::new(), &verified, &source, &root.join("keep"),
-                &root.join("work"), &BTreeMap::new(), &BTreeSet::new(), true,
+                &root.join("work"), &BTreeMap::new(), &BTreeSet::new(), true, &kuvo_store::session_rules::Here::read(&root, true),
             )).unwrap();
             panic!("missed cut");
         }
@@ -1714,7 +1718,7 @@ pub(super) mod tests {
                 let retry = home.path().join("retry");
                 blocking(|| place_now(
                     &target, &roster, &BTreeMap::new(), &verified, &bundle, &retry,
-                    &home.path().join("work"), &BTreeMap::new(), &BTreeSet::new(), true,
+                    &home.path().join("work"), &BTreeMap::new(), &BTreeSet::new(), true, &kuvo_store::session_rules::Here::read(home.path(), true),
                 )).unwrap();
                 blocking(|| undo_now(&target, &retry)).unwrap();
             }
@@ -1829,11 +1833,12 @@ pub(super) mod tests {
         )
         .unwrap();
         let checked = manifest(&stage, &ids[0]).unwrap();
+        let here = kuvo_store::session_rules::Here::read(temp.path(), true);
         let dest = temp.path().join("new");
         let keep = temp.path().join("undo");
         let placed = blocking(|| {
             place_now(
-                &target, &roster, &BTreeMap::new(), &checked, &stage, &keep, &dest, &BTreeMap::new(), &BTreeSet::new(), true,
+                &target, &roster, &BTreeMap::new(), &checked, &stage, &keep, &dest, &BTreeMap::new(), &BTreeSet::new(), true, &here,
             )
         })
         .unwrap();
@@ -1931,7 +1936,7 @@ pub(super) mod tests {
         fs::write(&picture, b"ab").unwrap();
         blocking(|| place_now(
             &target, &roster, &BTreeMap::new(), &verified, &bundle, &temp.path().join("keep"),
-            &temp.path().join("work"), &BTreeMap::new(), &BTreeSet::new(), true,
+            &temp.path().join("work"), &BTreeMap::new(), &BTreeSet::new(), true, &kuvo_store::session_rules::Here::read(temp.path(), true),
         )).unwrap();
         let page = target.message_page(id, None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap();
         assert_eq!(page.messages, rows);
@@ -1954,7 +1959,7 @@ pub(super) mod tests {
         let checked = manifest(&stage, id).unwrap();
         blocking(|| place_now(
             &target, &roster, &BTreeMap::new(), &checked, &stage, &temp.path().join("keep"),
-            &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true,
+            &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true, &kuvo_store::session_rules::Here::read(temp.path(), true),
         )).unwrap();
         let folder = target.folder(id).unwrap();
         assert!(target.message_page(id, None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap().messages.is_empty());
@@ -1963,6 +1968,34 @@ pub(super) mod tests {
         let row = json!({"id":"msg_first","type":"user","text":"Hello"});
         target.write_messages(id, vec![row.clone()]).await.unwrap();
         assert_eq!(target.message_page(id, None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap().messages, [row]);
+    }
+
+    /// An earlier Kuvo asks the agent about any message with a start, and begins it again where the
+    /// agent says no: one that was stopped moves without, and waits for the person there.
+    #[tokio::test]
+    async fn only_a_message_that_may_begin_again_moves_with_its_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = SessionStore::new(temp.path().join("source"));
+        let id = "ses_stopped";
+        let header = json!({"id":id,"location":{"directory":temp.path()}});
+        source.create(header.as_object().unwrap().clone()).await.unwrap();
+        for (message, absent) in [("msg_retry", "retry"), ("msg_wait", "wait"), ("msg_carry", "carry")] {
+            let input = serde_json::from_value(json!({
+                "id":message,"text":"Ship it","files":[],"delivery":"steer","held":true,"startState":"handing",
+                "starts":{"agent":"codex-cli","handed":[message],"ifAbsent":absent},
+            })).unwrap();
+            source.edit_line(id, move |line| (line.inputs.push(input), true)).await.unwrap().unwrap();
+        }
+        let stage = temp.path().join("stage");
+        files::private_folder(&stage).unwrap();
+        let roster = Roster::default();
+        let (packed, _) = blocking(|| read(&source, &roster, id, &[id.to_owned()], false, Some(&stage), u64::MAX)).unwrap();
+        assert_eq!(packed.sessions.len(), 1);
+        let agent: Value = serde_json::from_slice(&fs::read(stage.join("sessions").join(id).join("agent.json")).unwrap()).unwrap();
+        let moved = agent["inbox"].as_array().expect("the line moves");
+        let starts: Vec<_> = moved.iter().map(|input| (input["id"].as_str().unwrap(), input["starts"].is_object())).collect();
+        assert_eq!(starts, [("msg_retry", true), ("msg_wait", false), ("msg_carry", false)]);
+        assert!(moved.iter().all(|input| input["startState"] == "handing"));
     }
 
     #[tokio::test]
@@ -1983,11 +2016,12 @@ pub(super) mod tests {
         let (packed, _) = blocking(|| read(&source, &roster, &ids[0], &ids, false, Some(&stage), u64::MAX)).unwrap();
         files::write_new(&stage.join("carry.json"), &serde_json::to_vec(&packed).unwrap()).unwrap();
         let checked = manifest(&stage, &ids[0]).unwrap();
+        let here = kuvo_store::session_rules::Here::read(temp.path(), true);
         let place = |keep: &str| {
             blocking(|| {
                 place_now(
                     &target, &roster, &BTreeMap::new(), &checked, &stage, &temp.path().join(keep),
-                    &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true,
+                    &temp.path().join("new"), &BTreeMap::new(), &BTreeSet::new(), true, &here,
                 )
             })
         };

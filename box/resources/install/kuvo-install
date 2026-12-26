@@ -1,11 +1,12 @@
 #!/bin/sh
 # Installs this computer's box from the release an app carries (protocol/PROTOCOL.md, "Installing
 # this computer's box"): run from the folder that holds it, beside `boxes.json` and the pack.
-#   sh kuvo-install status|new|move|join|again|restart [--app <bundle>] [--root <name>]
+#   sh kuvo-install status|new|move|fresh|join|again|restart [--app <bundle>] [--root <name>]
 #     status   what this computer holds (a verdict), and what to run next
 #     new      a new box, made in its home and started
 #     join     install with the setup code from Add a Computer
 #     move     the old app's box and data moved into its home
+#     fresh    (a Mac) a new box beside the old app's data, which stays as it is, where its move failed
 #     again    (Linux) a computer that has Kuvo already: put right, started, and looking for updates
 #     restart  Restart Kuvo, where it runs but doesn't answer: its keeper starts it again
 #   --app <bundle>   the app that runs it (a Mac's: its bundle says whose folder holds the old data)
@@ -19,7 +20,7 @@
 set -u
 
 usage() {
-    echo "Usage: sh kuvo-install status|new|move|join|again|restart [--app <bundle>] [--root <name>]" >&2
+    echo "Usage: sh kuvo-install status|new|move|fresh|join|again|restart [--app <bundle>] [--root <name>]" >&2
     exit 2
 }
 # (Its words hold no quotes or backslashes, so they're JSON as they are.)
@@ -32,7 +33,7 @@ refuse() {
     exit 1
 }
 VERB=${1:-}
-case "$VERB" in status | new | move | join | again | restart | released-machine) shift ;; *) usage ;; esac
+case "$VERB" in status | new | move | fresh | join | again | restart | released-machine) shift ;; *) usage ;; esac
 APP="" ROOT=.kuvo-code IDENTITY="" HOLD=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -119,6 +120,7 @@ if [ "$SYSTEM" = darwin ] && [ -x "$D/kuvo-install-bin" ]; then
         status) KUVO_HOME="$HOME/$ROOT" exec "$D/kuvo-install-bin" install --status --root "$ROOT" --app "$APP" --media "$D" ;;
         move) exec "$D/kuvo-install-bin" install-media "$D" "$ROOT" "$APP" ;;
         new) exec "$D/kuvo-install-bin" install-media "$D" "$ROOT" "$APP" --start ;;
+        fresh) exec "$D/kuvo-install-bin" install-media "$D" "$ROOT" "$APP" --fresh ;;
     esac
 fi
 if [ "$SYSTEM" = linux ] && [ -x "$D/kuvo-install-bin" ]; then

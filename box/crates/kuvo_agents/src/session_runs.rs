@@ -416,6 +416,11 @@ struct Conversation {
     waiting_files: Vec<Command>,
     editing: bool,
     checking: bool,
+    /// Steers its agent said here that it took. (Only the turn's writer hears what it read.)
+    accepted: BTreeSet<String>,
+    /// The line was to go on while its agent was still asked what it read, and how the turn before
+    /// ended (`advance`).
+    behind_asked: Option<Option<bool>>,
     /// Messages its agent was asked about and nobody could settle: they wait for the person.
     left_to_person: BTreeSet<String>,
     /// A next-step delivery may be waiting; idle step notifications do not read disk.
@@ -2669,6 +2674,7 @@ impl Service {
                 conversation.doing = Doing::Files;
                 conversation.editing = true;
                 conversation.asked = None;
+                conversation.behind_asked = None;
                 let service = self.clone();
                 state.files.spawn(async move {
                     let result = async {
@@ -2823,6 +2829,7 @@ impl Service {
             conversation.routine_stopped = false;
         }
         conversation.asked = None;
+        conversation.behind_asked = None;
         conversation.recovery = line::Recovery::None;
         conversation.switching = None;
         conversation.goes_on = false;
@@ -3597,6 +3604,7 @@ impl Service {
                     {
                         return Err(io::Error::new(ErrorKind::PermissionDenied, message));
                     }
+                    service.settle_between(&session).await;
                     service.make_attempt(&session, input, policy, remembered, why).await
                 })
             })
@@ -3648,9 +3656,16 @@ impl Service {
         .telling(self.tell(session));
         #[cfg(debug_assertions)]
         kuvo_store::test_stop::at("start-shown");
-        // The user row now durably confirms the handoff. Until that write,
-        // the selected input remains in the saved line. The agent hasn't
-        // received the prompt, so the repository capture is still before it.
+        #[cfg(debug_assertions)]
+        if std::env::var("KUVO_TEST_PAUSE_SNAPSHOT").as_deref() == Ok(input.id.as_str())
+            && std::env::var("KUVO_TEST_SEND_STOP").as_deref() == Ok("start-stopped")
+        {
+            // The crash test ends the process in Stop. Keep the snapshot
+            // blocked so leave_line cannot save the request for it.
+            eprintln!("Waiting for Stop during snapshot");
+            std::future::pending::<()>().await;
+        }
+        // The row is staged, but the agent hasn't received the prompt.
         // Settle the before mark before telling the user row's editability.
         let snapshots = self.capture_snapshot(session, input, &directory).await;
         let pending_start = if matches!(input.kind, TurnKind::Prompt(_) | TurnKind::Recover { .. }) {

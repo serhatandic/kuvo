@@ -63,7 +63,8 @@ impl ActivityCard {
             Section::WakeUps => match read(&self.wakes, blank) {
                 Ok(schedule) => {
                     let line = schedule.line(now);
-                    (line.count > 0).then(|| self.said(blank(), &line))
+                    let waits = line.mark.as_deref() == Some("waiting") && !bars.background_failed;
+                    (line.count > 0).then(|| self.said(blank(), &line)).map(|said| if waits { said.lead(Dot::NeedsYou.row(cx)) } else { said })
                 }
                 Err(line) => line,
             },

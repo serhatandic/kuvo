@@ -285,22 +285,21 @@ impl Resident {
     }
 
     /// Whether the conversation's mode asks before `command` (Ask First, Accept Edits, Auto, or a
-    /// mode that can't be read: yes; Full Access: no), after Settings › Permissions and the
+    /// mode that can't be read or that nobody chose: yes; Full Access: no), after Settings › Permissions and the
     /// conversation's rules have their say by the check its agent's own commands go through: a
     /// Block refuses (`Err`, noted for each item), an Allow rule for it skips the mode's ask.
     async fn command_standing(&self, caller: &Identity, items: &[Item], place: &Where, command: &str) -> Result<std::result::Result<bool, String>> {
         use kuvo_agents::permissions::{ConfigLocation, Standing, command_standing};
         // (A subagent works under its conversation's mode and rules.)
-        let (applied, session) = self.broker.reader.conduct(&caller.root).await.unwrap_or_default();
+        let session = self.broker.reader.conduct(&caller.root).await.unwrap_or_default();
         let location = if self.broker.desktop { ConfigLocation::Desktop } else { ConfigLocation::Machine };
         let folder = caller.folder.as_ref().filter(|folder| folder.is_dir()).unwrap_or(&self.broker.account);
         let standing = command_standing(&self.broker.home, location, folder, &session, command).await;
         let refused = match standing {
             Ok(Standing::Refused) => "Settings › Permissions don't let this command run.",
             Err(_) => "Kuvo couldn’t check this computer’s permissions for this command, so it didn’t run.",
-            Ok(Standing::Asks) => return Ok(Ok(true)),
+            Ok(Standing::Asks | Standing::AsBefore) => return Ok(Ok(true)),
             Ok(Standing::Allowed) => return Ok(Ok(false)),
-            Ok(Standing::ByMode) => return Ok(Ok(applied.as_deref() != Some("fullAccess"))),
         };
         let (items, caller, place) = (items.to_vec(), caller.clone(), place.clone());
         self.block(move |local| items.iter().try_for_each(|item| local.note_agent(Action::Refused, Some(item), &caller, &place, Some("blocked"), None))).await?;

@@ -262,7 +262,7 @@ fn read(db: &Connection) -> rusqlite::Result<Option<(i64, Summary)>> {
 
 /// Only skip a prefix if the summary covers it and ends before this
 /// request. Keep the exact short handover and the entire live attempt.
-pub(super) fn prefix(folder: &Path, seen: Option<&str>, prompt: &str) -> Option<(String, String)> {
+pub(super) fn prefix(folder: &Path, seen: Option<&str>, prompt: &str, missed: &[Value]) -> Option<(String, String)> {
     let db = kuvo_store::sqlite::open_agent_index(
         &folder.join(TRANSCRIPT),
         std::time::Duration::from_secs(1),
@@ -272,11 +272,16 @@ pub(super) fn prefix(folder: &Path, seen: Option<&str>, prompt: &str) -> Option<
         Some(id) => position(&db, id).ok()??,
         None => -1,
     };
-    let at = position(&db, prompt).ok()?.unwrap_or(i64::MAX);
+    let mut at = position(&db, prompt).ok()?.unwrap_or(i64::MAX);
+    for id in missed.iter().filter_map(Value::as_str) {
+        if let Some(row) = position(&db, id).ok()? {
+            at = at.min(row);
+        }
+    }
     if since >= at {
         return None;
     }
-    let (next, summary) = match read(&db).ok().flatten() {
+    let (next, summary) = match read(&db).ok().flatten().filter(|(next, _)| *next <= at) {
         Some(saved) => saved,
         None => {
             // Older conversations and interrupted checkpoints. Stream the

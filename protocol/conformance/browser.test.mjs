@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { bench as benchOf } from "./bench.mjs";
 import { browserMcp, indexOf, said, openView } from "./browser-mcp.mjs";
+import { toolDoor } from "./tool-door.mjs";
 import { chosen, saveSettings } from "./settings-store.mjs";
 
 // A conversation here as the box keeps one: a coding agent's.
@@ -131,7 +132,7 @@ test("the tool server lists browser and show tools and answers an attributed sho
   assert.equal((await resident("GET","kuvo/info")).status,200);
   let client;
   const record = JSON.parse(readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
-  client = launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TOOL_RELAY:`http://127.0.0.1:${record.port}/mcp`,KUVO_TOOL_RELAY_KEY:`Bearer ${record.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
+  client = launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,...toolDoor(box.home,record),KUVO_TOOL_RELAY_KEY:`Bearer ${record.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
   t.after(()=>client.stop());
   const lines = createInterface({input:client.child.stdout})[Symbol.asyncIterator]();
   let id = 0;
@@ -1121,11 +1122,12 @@ test("a page that moves on as it loads is in history under its own title, and so
 // How the box keeps its browser's tabs, against a stand-in Chrome the test steers (Windows has no
 // executable fixture for Chrome's pipe). The box, its view socket and its tools are real.
 const tabCases = {timeout:60000,skip:process.platform==="win32"};
-async function tabsBench(t, idle = "15", failures, fields = {}) {
+// (`confirmed`: whether the person confirmed Full Access on it, as the mode a scenario gives its session needs.)
+async function tabsBench(t, idle = "15", failures, { confirmed, ...fields } = {}) {
   const {tabsBrowser}=await import("./stand-ins/browser-tabs-stand-in.mjs");
   const {computer}=await bench(t);
   const box=await computer("Tabs",undefined,()=>({KUVO_BROWSER_IDLE:idle}));
-  if (fields.metadata) await confirmModes(box);
+  if (confirmed ?? fields.metadata) await confirmModes(box);
   box.agents.seed("ses_browser", {title:"Browser",directory:box.home, ...fields});
   const chrome=tabsBrowser(box.home, failures);
   const record=await box.start().ready();
@@ -1227,6 +1229,30 @@ for(const replaced of [true,false])test(replaced
     assert.deepEqual(sites.map(s=>[s.url,s.title,s.visits]).sort(),[[next,"Page /receipt",1],[url,"Moving page",1]]);
     assert.equal((await chrome.step("calls"))["Runtime.enable"]??0,0,"ordinary browsing subscribed to the runtime");
   }finally{await tabs.close();}
+});
+
+test("the browser opens files outside a session's folder only while the session has Full Access here",tabCases,async t=>{
+  const {box,record}=await tabsBench(t,"15",undefined,{confirmed:false,permissions:[],metadata:{kuvo:{approval:"fullAccess",applied:"fullAccess"}}});
+  const {pathToFileURL}=await import("node:url");
+  const ask=box.connect(record),mcp=await browserMcp(box),app={"x-kuvo-from":"app"};
+  const url=pathToFileURL(path.resolve("/kuvo-fixture-elsewhere/notes.html")).href;
+  const opens=async()=>{
+    const answer=await mcp.call("browser_navigate",{url}),words=answer.content.map(c=>c.text??"").join("\n");
+    if(answer.isError)assert.match(words,/is outside this conversation's folder, and this session asks before reading files elsewhere/);
+    return !answer.isError;
+  };
+  const change=async(route,body)=>{const answer=await ask("PATCH",route,body,app);assert.equal(answer.status,200,answer.text);};
+  try{
+    // Set to it, on a computer where the person hasn't confirmed it: as one that moved here is.
+    assert.equal(await opens(),false);
+    await change("kuvo/approval",{fullAccess:true});
+    assert.equal(await opens(),true);
+    await change("kuvo/approval",{fullAccess:false});
+    assert.equal(await opens(),false);
+    await change("kuvo/approval",{fullAccess:true});
+    const chosen=await ask("PUT","kuvo/sessions/ses_browser/approval",{approval:"askFirst"},app);assert.equal(chosen.status,200,chosen.text);
+    assert.equal(await opens(),false);
+  }finally{await mcp.close();}
 });
 
 test("an agent sees the most recently used local pane on a shared page",tabCases,async t=>{

@@ -92,11 +92,11 @@ it("a paid sandbox resubscribed through Creem inside its window comes back; afte
   const held = await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } });
   assert.equal(held.status, 201, held.text);
   assert.ok(held.json.checkoutUrl, "a paid plan goes through Creem's checkout");
-  const calls = creem().calls.length;
-  const duplicate = await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } });
-  assert.equal(duplicate.json.error, "hold_open");
-  assert.equal(creem().calls.length, calls);
-  const again = await paid(token, held.json);
+  // Asked again (the app was closed meanwhile): a checkout of its own, and the first gives up its spot.
+  const second = await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } });
+  assert.equal(second.status, 201, second.text);
+  assert.equal((await call("GET", `/v1/holds/${held.json.id}`, { token })).json.state, "cancelled");
+  const again = await paid(token, second.json);
   assert.equal(again.sandboxId, sandboxId);
   assert.notEqual(again.subscriptionId, subscriptionId);
   assert.equal(db().get<{ plan: string; state: string }>("SELECT plan, state FROM sandboxes WHERE id = ?", sandboxId)?.plan, "pro");
@@ -195,6 +195,24 @@ it("a resubscribe paid after disk expiry stops billing even if the first cancell
   assert.equal(creem().sub(late).status, "canceled");
   assert.equal(boat().machines.size, 0);
   assert.equal((await subscriptions(token)).find(s => s.id === late).sandbox, null);
+});
+
+it("paid after sales closed, the owner hears a sandbox was made only when one was", async () => {
+  await setCapacity(3);
+  const token = await signIn("gone@example.test");
+  const { sandboxId, subscriptionId } = await buy(token, "starter");
+  await call("POST", `/v1/rentals/${sandboxId}/bind`, { token, body: { setupId: SETUP } });
+  await minuteJob();
+  await deliver(creem().setStatus(subscriptionId, "canceled"));
+  await minuteJob();
+  const gone = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", resubscribe: sandboxId } });
+  const fresh = await call("POST", "/v1/holds", { token: await signIn("new@example.test"), body: { plan: "starter", billing: "monthly" } });
+  db().run("UPDATE owner_settings SET new_rentals = 'off'");
+  clock.advance(3 * DAY);
+  await minuteJob();
+  const told = (id: string) => mail.to(ADMIN_EMAIL).filter((m) => m.text.includes(id)).map((m) => m.text.includes("its sandbox is made"));
+  assert.deepEqual(told(await pay(gone.json.checkoutUrl)), [false], "its disk is gone: cancelled, and said once");
+  assert.deepEqual(told(await pay(fresh.json.checkoutUrl)), [true]);
 });
 
 it("with sales paused, a grant's ended sandbox says it can come back, though its plan isn't on sale again", async () => {

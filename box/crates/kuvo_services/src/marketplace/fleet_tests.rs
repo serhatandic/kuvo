@@ -688,25 +688,73 @@ fn shown_words(card: &Value) -> String {
     words
 }
 
+/// Between two runs the old address may be anyone's: what Kuvo calls is moved to the new one before
+/// it's read, with the keys it had.
 #[tokio::test]
-async fn a_restart_keeps_the_same_marketplace_relay_record_until_its_address_changes() {
+async fn each_run_has_its_own_marketplace_address_and_the_tools_move_to_it() {
     let root = tempfile::tempdir().unwrap();
     let (service, _, relay) = computer(
         root.path(), "Studio", older_skills::network(false), reqwest::Client::new(), None,
     ).await;
-    let path = root.path().join("Studio/box/marketplace/mcp-relay-v1.json");
-    let saved = kuvo_store::files::file_stamp(&path).unwrap().unwrap();
     let port = service.connections.relay_port().unwrap();
+    let index = root.path().join("Studio/box/marketplace/mcp-tools-v1.json");
+    let tool = |port: u16| json!({"marketplace-one": {"type": "remote", "oauth": false, "url": format!("http://127.0.0.1:{port}/marketplace/mcp/one"), "headers": {"Authorization": "Bearer kept"}},
+        "marketplace-off": {"disabled": true, "off": "It's off."}});
+    kuvo_store::files::write_atomic(&index, &serde_json::to_vec(&tool(port)).unwrap()).unwrap();
     relay.stop().await;
+    let stranger = tokio::net::TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     let again = service.connections.start_relay().await.unwrap();
-    assert_eq!(service.connections.relay_port(), Some(port));
-    assert_eq!(kuvo_store::files::file_stamp(&path).unwrap(), Some(saved.clone()));
-    // With the first listener still running, another has to choose a different port.
-    let changed = service.connections.start_relay().await.unwrap();
-    assert_ne!(service.connections.relay_port(), Some(port));
-    assert_ne!(kuvo_store::files::file_stamp(&path).unwrap(), Some(saved));
-    changed.stop().await;
+    let now = service.connections.relay_port().unwrap();
+    assert_ne!(now, port);
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&index).unwrap()).unwrap(), tool(now));
+    drop(stranger);
     again.stop().await;
+    // Also where the old one was free again.
+    let last = service.connections.start_relay().await.unwrap();
+    assert_ne!(service.connections.relay_port(), Some(port));
+    last.stop().await;
+}
+
+/// A start writes only what changed. Where nothing can be saved, integrations work all the same, at
+/// the new address, and it's saved once it can be.
+#[cfg(unix)]
+#[tokio::test]
+async fn marketplace_connections_work_while_nothing_can_be_saved() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let (service, _, relay) = computer(
+        root.path(), "Studio", older_skills::network(false), reqwest::Client::new(), None,
+    ).await;
+    let folder = root.path().join("Studio/box/marketplace");
+    let (record, index) = (folder.join("mcp-relay-v1.json"), folder.join("mcp-tools-v1.json"));
+    let read = |path: &Path| serde_json::from_slice::<Value>(&std::fs::read(path).unwrap()).unwrap();
+    let port = service.connections.relay_port().unwrap();
+    let off = json!({"marketplace-off": {"disabled": true, "off": "It's off."}});
+    kuvo_store::files::write_atomic(&index, &serde_json::to_vec(&off).unwrap()).unwrap();
+    relay.stop().await;
+    let stamps = || [&record, &index].map(|path| kuvo_store::files::file_stamp(path).unwrap());
+    let before = stamps();
+    service.connections.start_relay().await.unwrap().stop().await;
+    assert_eq!(stamps(), before, "nothing changed, so nothing is written");
+
+    let tool = |port: u16| json!({"marketplace-one": {"type": "remote", "url": format!("http://127.0.0.1:{port}/marketplace/mcp/one")}});
+    kuvo_store::files::write_atomic(&index, &serde_json::to_vec(&tool(port)).unwrap()).unwrap();
+    std::fs::remove_file(&record).unwrap();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let again = service.connections.start_relay().await.expect("it listens all the same");
+    let now = service.connections.relay_port().expect("signing in works");
+    assert_eq!(read(&index), tool(now));
+    assert!(!record.exists());
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for _ in 0..200 {
+        if record.exists() { break; }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(read(&record)["port"], now);
+    let key = read(&record)["key"].clone();
+    again.stop().await;
+    service.connections.start_relay().await.unwrap().stop().await;
+    assert_eq!(read(&record)["key"], key, "the next run has the same key");
 }
 
 #[tokio::test]
@@ -957,8 +1005,10 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
         }
     }
     let home = root.path().join("Studio");
+    std::fs::create_dir_all(home.join("run/agents")).unwrap();
+    std::fs::write(home.join("run/socket.key"), "ab".repeat(32)).unwrap();
     let relay = ToolRelay::with_host(
-        None,
+        Some(home.join("run/agents/relay.json")),
         Arc::new(ToolPlaces::default()),
         Arc::new(SettingsServers::new(home.clone(), Arc::new(Engine))),
     )

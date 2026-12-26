@@ -1789,6 +1789,9 @@ impl Actor {
             .filter(|own| !own.turned_away)
             .map(|own| notification_ids(&own.notifications))
             .unwrap_or_default();
+        if !explicit_compaction {
+            sink.sending().await?;
+        }
         for id in &completion_ids {
             self.tasks.mark_handling(id);
         }
@@ -1828,10 +1831,11 @@ impl Actor {
         if !completion_ids.is_empty() || pending_own {
             meta.extend(pipe.task_meta(self.tasks.snapshot(), None));
         }
-        pipe.input
-            .note(meta)
-            .await
-            .map_err(|error| pipe.classify_loss(error))?;
+        if let Err(error) = pipe.input.note(meta).await {
+            // We didn't get as far as the user's frame.
+            sink.refused();
+            return Err(pipe.classify_loss(error));
+        }
         // One it began on its own that nobody took: what it asked is asked in this turn, and its
         // end, if it's still to come, isn't this turn's.
         let mut notification = Vec::new();
@@ -3907,9 +3911,21 @@ impl Actor {
         self.cancel_all().await?;
         self.deadline = None;
         self.notification = None;
-        let Some(turn) = self.running.take() else {
+        let Some(mut turn) = self.running.take() else {
             return Ok(());
         };
+        // This actor also answers has_message. Look up the UUID before
+        // waiting for the resident to acknowledge the exit event.
+        if !turn.took_prompt && matches!(outcome, Outcome::AgentExited(_))
+            && let Some(message) = turn.prompt.clone()
+        {
+            let receipt = SteerReceipt { thread: self.session.clone(), turn: String::new(), message, holder: None };
+            match self.resolve(receipt).await {
+                Ok(Some(true)) => turn.took_prompt = true,
+                Ok(Some(false)) => turn.sink.refused(),
+                _ => {}
+            }
+        }
         self.native_turn_ended(position.map(|position| position.sequence));
         self.last_rules = turn.sink.after_turn();
         let ended: Vec<_> = self
@@ -4370,13 +4386,17 @@ async fn tool_servers(
         servers.insert(crate::tool_relay::TOOL_SERVER_NAME.into(), entry);
     }
     for server in wired.servers {
-        servers.insert(
-            server.name,
-            json!({
+        let entry = match server.program {
+            Some(program) => json!({
+                "type":"stdio", "command":program.command, "args":program.args, "env":program.env,
+                "timeout":millis(program.timeout),
+            }),
+            None => json!({
                 "type":"http", "url":server.url, "headers":{ "Authorization":server.authorization },
                 "timeout":millis(server.timeout),
             }),
-        );
+        };
+        servers.insert(server.name, entry);
     }
     Ok((Value::Object(servers), key))
 }

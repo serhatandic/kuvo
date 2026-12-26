@@ -890,17 +890,14 @@ impl Local {
         }
     }
 
-    fn bot_here(&self, id: &str) -> bool {
+    pub(super) fn bot_here(&self, id: &str) -> bool {
         super::identity::Bot::read(&self.bots, id).is_some()
     }
 
+    /// Every permission given, a bot's that isn't on this computer too (it lives on another one, or
+    /// was deleted): what can't be seen can't be taken away.
     fn grants(&mut self) -> Result<Vec<Grant>> {
-        Ok(self
-            .vault
-            .grants()?
-            .into_iter()
-            .filter(|grant| !matches!(&grant.who, Who::Bot { bot } if !self.bot_here(bot)))
-            .collect())
+        self.vault.grants()
     }
 
     fn state(&mut self) -> Result<State> {

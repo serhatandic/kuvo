@@ -586,6 +586,12 @@ async fn run<F, Fut>(
     let completion = loop {
         let previous = attempt.input.clone();
         let retirement = attempt.sink.retirement();
+        // An adopted turn doesn't call handover again. Its first reply
+        // must still settle any messages the earlier resident carried.
+        if matches!(previous.kind, TurnKind::Recover { .. }) {
+            attempt.sink.submission.carries.store(true, Ordering::Release);
+        }
+        writer.submission = Some(attempt.sink.submission.clone());
         let mut end = drive_attempt(
             attempt,
             &controls,
@@ -600,15 +606,39 @@ async fn run<F, Fut>(
             &stop,
         )
         .await;
+        if writer.submission.as_ref().is_some_and(|start| start.sent.load(Ordering::Acquire)) {
+            writer.delivery = crate::session::PromptDelivery::Sent;
+        }
         // A native background terminal may already be listed. Remove the
         // temporary foreground entry before the portable idle row can be read.
         foreground.end_all();
         let result = end.result();
+        writer.ended_by_agent = matches!(&end, End::Reported(_, result) if !matches!(result.outcome, Outcome::AgentExited(_)));
+        // A confirmed process exit allows a negative history answer
+        // to settle the write. Give a busy adapter a bounded chance.
+        // The durable queue checks again after the adapter retires.
+        if writer.delivery == crate::session::PromptDelivery::Sent && !writer.heard
+            && matches!(result, Some(TurnResult { outcome: Outcome::AgentExited(_), took_prompt: false, .. }))
+            && let TurnKind::Prompt(prompt) = &previous.kind
+        {
+            if let Ok(Ok(Some(false))) = tokio::time::timeout(
+                Duration::from_secs(3), controls.thread.has_message(&prompt.id),
+            ).await {
+                writer.delivery = crate::session::PromptDelivery::Unsent;
+            }
+        }
+        // A broken transport proves neither delivery nor refusal. Do not
+        // start another attempt while the first may still be admitted.
+        let uncertain = writer.delivery == crate::session::PromptDelivery::Sent && !writer.heard
+            && result.as_ref().is_some_and(|result| !result.took_prompt && !matches!(result.outcome, Outcome::Succeeded));
+        if uncertain {
+            writer.delivery = crate::session::PromptDelivery::Unconfirmed;
+        }
         // Its agent was left for another model: that isn't the turn's end, nor a lost process.
         let left = switch.models().left
             && matches!(&result, Some(TurnResult { outcome: Outcome::Interrupted | Outcome::AgentExited(_), .. }));
         if let Some(TurnResult { outcome: outcome @ (Outcome::AgentExited(_) | Outcome::Interrupted), .. }) = result
-            && (left || matches!(outcome, Outcome::AgentExited(_)))
+            && !uncertain && (left || matches!(outcome, Outcome::AgentExited(_)))
         {
             let why = if left { Again::Switched } else { Again::Process };
             if !left && !stop.is_cancelled() && let Some(facts) = &mut moments.facts {
@@ -780,7 +810,7 @@ where
     let native_steer = thread.takes_steers();
     // Cancel an unresolved native startup without pretending the person asked
     // to Stop. If it already returned a controller, take back that attempt.
-    let startup = input.start_cancel.child_token();
+    let startup = sink.startup.get_or_init(|| input.start_cancel.child_token()).clone();
     input.start_cancel = startup.clone();
     let start = thread.start(input, sink);
     tokio::pin!(start);

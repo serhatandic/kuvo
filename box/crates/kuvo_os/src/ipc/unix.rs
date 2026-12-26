@@ -26,7 +26,7 @@ fn permission_error() -> io::Error {
 fn check_socket(endpoint: &Endpoint) -> io::Result<Metadata> {
     let info = fs::symlink_metadata(&endpoint.path)?;
     let permitted = match endpoint.channel {
-        Channel::Ssh | Channel::Keeper | Channel::VaultAgent(_) => private(&info),
+        Channel::Ssh | Channel::Keeper | Channel::VaultAgent(_) | Channel::Tools => private(&info),
         // COMPAT(2027-03-11): Legacy holders had the default umask, inside a mode-0700 directory.
         // Goes when no supported predecessor holder can remain running or be resumed.
         Channel::Holder(_) => info.uid() == rustix::process::getuid().as_raw(),
@@ -47,14 +47,14 @@ fn check_folder(path: &Path) -> io::Result<File> {
 }
 
 /// Unix's socket address is much shorter than a filesystem path. Keep the
-/// actual holder socket (and its records) in the box's private folder, but
+/// actual socket (and a holder's records) in the box's private folder, but
 /// reach long paths through a temporary, owner-only alias. The alias is needed
-/// just for the bind or connect syscall, not for the lifetime of a holder.
+/// just for the bind or connect syscall, not for the lifetime of a socket.
 /// Existing sockets at short paths keep exactly the same address.
 fn socket_address(endpoint: &Endpoint) -> io::Result<(PathBuf, Option<tempfile::TempDir>)> {
     let path = &endpoint.path;
     let capacity = if cfg!(target_os = "macos") { 104 } else { 108 };
-    if !matches!(endpoint.channel, Channel::Holder(_))
+    if !matches!(endpoint.channel, Channel::Holder(_) | Channel::Tools)
         || path.as_os_str().as_encoded_bytes().len() < capacity
     {
         return Ok((path.clone(), None));

@@ -25,7 +25,7 @@ use std::time::Duration;
 use gpui::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, prelude::FluentBuilder as _, px};
 use kuvo_box::BoxClient;
 use kuvo_box::boxes::Boxes;
-use kuvo_box::install::{Download, End, Installer, MoveFacts, OnlyAttaches, Outcome, Progress, Ran, Step, Verb};
+use kuvo_box::install::{Download, End, Installer, MoveFacts, OnlyAttaches, Outcome, Progress, Ran, StartFresh, Step, Verb};
 use kuvo_ui::{ActiveTheme, Button, ButtonSize, Icon, IconName, IconSize, StyledType, TypeSize, small::spinner, theme::space};
 
 use crate::first_run::{card_alone, card_frame, heading, icon_tile, list, two_lines};
@@ -121,6 +121,8 @@ pub struct Moving {
     pub at: Option<u32>,
     pub of: Option<u32>,
     pub title: Option<SharedString>,
+    /// What it waits for you to do, in the box's words.
+    pub waits: Option<SharedString>,
     /// Past its last step: Kuvo is being started.
     pub finishing: bool,
     /// The step it stopped at, from 1.
@@ -138,6 +140,7 @@ impl Moving {
         self.at = step.index.or(self.at);
         self.of = step.of.or(self.of);
         self.title = step.title.clone().map(SharedString::from);
+        self.waits = step.waits.clone().map(SharedString::from);
         self.finishing = step.step == "done";
     }
 
@@ -188,6 +191,12 @@ pub struct Launch {
     moving: Option<Moving>,
     /// What the box said of what's here that it left as it is: said once its Kuvo answers.
     left: Option<SharedString>,
+    /// What's asked before starting fresh, where the box offers that beside Try Again; and whether
+    /// it's asked now.
+    fresh: Option<StartFresh>,
+    asks_fresh: bool,
+    /// How it stopped couldn't say whether that's offered: the box is asked once it's drawn.
+    looks_fresh: bool,
     /// The program this Mac's agents run under, as its Kuvo names it (said once a move is done).
     helper: Option<SharedString>,
     /// What macOS allows this Mac's agents, asked once a move is done: a step before the app
@@ -207,7 +216,7 @@ impl Launch {
     /// `live`: whether the app it opens follows your boxes (the app), or shows what it's handed
     /// (tests and shots).
     pub fn new(opens: Opens, live: bool, window: &mut Window, cx: &mut Context<Self>) -> Launch {
-        let mut launch = Launch { opens, live, again: false, stage: Stage::Asking, card: false, setting_up: false, waited: Duration::ZERO, moving: None, left: None, helper: None, allow: None, focus: cx.focus_handle(), wants_focus: true, _work: None, _home: None };
+        let mut launch = Launch { opens, live, again: false, stage: Stage::Asking, card: false, setting_up: false, waited: Duration::ZERO, moving: None, left: None, fresh: None, asks_fresh: false, looks_fresh: false, helper: None, allow: None, focus: cx.focus_handle(), wants_focus: true, _work: None, _home: None };
         launch.begin(window, cx);
         if live {
             // (Its computer's Kuvo is slow, or being set up: the app is open all the same.)
@@ -257,6 +266,8 @@ impl Launch {
             self.stage = Stage::SettingUp { verb: Verb::Move, title: None, at: None };
         }
         self.left = None;
+        self.fresh = None;
+        self.asks_fresh = false;
         self.setting_up = false;
         self.waited = Duration::ZERO;
         cx.notify();
@@ -280,12 +291,52 @@ impl Launch {
         if !matches!(self.stage, Stage::ReinstallOffered) {
             return;
         }
+        self.make(Installer::reinstall, window, cx);
+    }
+
+    /// Start Fresh…: asked first, in the box's words.
+    pub fn ask_fresh(&mut self, cx: &mut Context<Self>) {
+        self.asks_fresh = self.offers_fresh().is_some();
+        self.wants_focus = true;
+        cx.notify();
+    }
+
+    /// Go Back from that question: Try Again is still there.
+    pub fn keep_trying(&mut self, cx: &mut Context<Self>) {
+        self.asks_fresh = false;
+        self.wants_focus = true;
+        cx.notify();
+    }
+
+    /// Start Fresh, once it was asked: a new Kuvo, its steps drawn as a first setup's are.
+    pub fn start_fresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking_fresh().is_none() {
+            return;
+        }
+        self.fresh = None;
+        self.asks_fresh = false;
+        self.moving = None;
+        self.make(Installer::start_fresh, window, cx);
+    }
+
+    /// What the box asks before starting fresh, where it's offered beside Try Again.
+    pub fn offers_fresh(&self) -> Option<&StartFresh> {
+        self.fresh.as_ref().filter(|_| matches!(self.stage, Stage::Stopped { download: None, .. }))
+    }
+
+    /// That question, while it's asked.
+    fn asking_fresh(&self) -> Option<&StartFresh> {
+        self.offers_fresh().filter(|_| self.asks_fresh)
+    }
+
+    /// Sets this computer up without looking at what's on it first, as was chosen.
+    fn make(&mut self, how: fn(&Installer, &mut dyn FnMut(Progress)) -> Outcome, window: &mut Window, cx: &mut Context<Self>) {
         let Ok(installer) = self.opens.installer.clone() else { return };
         self.stage = Stage::SettingUp { verb: Verb::New, title: None, at: None };
         self.card = true;
         cx.notify();
         let (said, drawn) = async_channel::unbounded();
-        let work = cx.background_spawn(async move { installer.reinstall(&mut |progress| drop(said.send_blocking(progress))) });
+        let work = cx.background_spawn(async move { how(&installer, &mut |progress| drop(said.send_blocking(progress))) });
         self._work = Some(cx.spawn_in(window, async move |this, cx| {
             while let Ok(progress) = drawn.recv().await {
                 if this.update(cx, |this, cx| this.progress(progress, cx)).is_err() {
@@ -356,6 +407,9 @@ impl Launch {
     /// How the installer's run ended.
     fn ended(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
         let said = outcome.message.clone().map(SharedString::from);
+        self.fresh = outcome.start_fresh.clone();
+        self.asks_fresh = false;
+        self.looks_fresh = outcome.end == End::Broken && outcome.ran.is_some();
         // What a move watched here didn't carry over, as the box says it now.
         if let Some(moving) = &mut self.moving {
             if moving.steps.is_empty() {
@@ -457,6 +511,7 @@ impl Launch {
                 let line = if stuck { "Couldn’t finish moving" } else { "Couldn’t move your sessions" };
                 self.attach(Some(line.into()), said, None, outcome.download, window, cx)
             }
+            End::Stopped if outcome.ran == Some(Verb::Fresh) => self.attach(Some("Couldn’t start fresh".into()), said, None, None, window, cx),
             End::Stopped => self.attach(Some("Couldn’t set up Kuvo".into()), said, None, outcome.download, window, cx),
             // (An installer that broke under a move's card: said there.)
             End::Broken if self.moving.is_some() => self.attach(Some("Couldn’t move your sessions".into()), Some(format!("Kuvo couldn’t go on with the move on {HERE_IN_WORDS}. {}", outcome.message.unwrap_or_default()).trim().to_owned().into()), None, None, window, cx),
@@ -521,8 +576,8 @@ impl Launch {
                     this.update_in(cx, |this, window, cx| match reached {
                         Ok((boxes, first)) if here => this.reached(boxes, first, window, cx),
                         _ if again && let Some(why) = refused => this.stop("Kuvo didn’t start".into(), why.into(), None, cx),
-                        Ok(_) => this.stop("Kuvo didn’t start".into(), NOT_ANSWERING.into(), wait_more, cx),
-                        Err(why) => this.stop("Kuvo didn’t start".into(), why.into(), Some("It may still be starting. Try again in a moment.".into()), cx),
+                        Ok(_) => this.didnt_start(NOT_ANSWERING.into(), wait_more, cx),
+                        Err(why) => this.didnt_start(why.into(), wait_more, cx),
                     })
                     .ok();
                     return;
@@ -533,6 +588,29 @@ impl Launch {
         }));
     }
 
+    /// It didn't answer in time. Where that's one just moved that has never come up, the box offers to
+    /// start fresh: it says so only now that this was waited for.
+    fn didnt_start(&mut self, message: SharedString, note: Option<SharedString>, cx: &mut Context<Self>) {
+        self.looks_fresh = !self.again;
+        self.stop("Kuvo didn’t start".into(), message, note, cx);
+    }
+
+    /// Asks the box whether it offers to start fresh, where how it stopped didn't say.
+    fn look_for_fresh(&mut self, cx: &mut Context<Self>) {
+        let Ok(installer) = self.opens.installer.clone() else { return };
+        let asked = cx.background_spawn(async move { installer.offers_fresh() });
+        self._work = Some(cx.spawn(async move |this, cx| {
+            let offer = asked.await;
+            this.update(cx, |this, cx| {
+                if matches!(this.stage, Stage::Stopped { .. }) {
+                    this.fresh = offer;
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
     fn stop(&mut self, line: SharedString, message: SharedString, note: Option<SharedString>, cx: &mut Context<Self>) {
         self.stop_offering(line, message, note, None, cx);
     }
@@ -540,6 +618,9 @@ impl Launch {
     fn stop_offering(&mut self, line: SharedString, message: SharedString, note: Option<SharedString>, download: Option<Download>, cx: &mut Context<Self>) {
         self.stage = Stage::Stopped { line, message, note, download };
         self.wants_focus = true;
+        if std::mem::take(&mut self.looks_fresh) && self.fresh.is_none() {
+            self.look_for_fresh(cx);
+        }
         cx.notify();
     }
 
@@ -654,6 +735,14 @@ impl Launch {
         self.show(Stage::Allow { boxes, first }, true, cx);
     }
 
+    /// Draws what the box offers beside Try Again, or that question asked (shots).
+    #[cfg(feature = "stand-in")]
+    pub fn show_fresh(&mut self, offer: StartFresh, asked: bool, cx: &mut Context<Self>) {
+        self.fresh = Some(offer);
+        self.asks_fresh = asked;
+        cx.notify();
+    }
+
     /// Draws a move as it stands, with nothing run (shots).
     #[cfg(feature = "stand-in")]
     pub fn show_move(&mut self, stage: Stage, moving: Moving, helper: Option<&str>, cx: &mut Context<Self>) {
@@ -729,6 +818,35 @@ impl Launch {
         Button::new("launch-again", "Try Again").primary().shortcut("↵").size(ButtonSize::Medium).on_click(cx.listener(|this, _, window, cx| this.begin(window, cx)))
     }
 
+    /// Beside Try Again, where the box offers it: the way past what trying again doesn't mend.
+    fn fresh_button(&self, cx: &mut Context<Self>) -> Option<Button> {
+        self.offers_fresh()?;
+        Some(Button::new("launch-fresh", "Start Fresh…").ghost().size(ButtonSize::Medium).on_click(cx.listener(|this, _, _, cx| this.ask_fresh(cx))))
+    }
+
+    /// The question before starting fresh, in the card's place.
+    fn fresh_card(&self, asks: &StartFresh, cx: &mut Context<Self>) -> gpui::Div {
+        let c = cx.theme().colors.clone();
+        let says = asks.says.iter().map(|words| div().text_ui(TypeSize::Body).text_color(c.text).child(SharedString::from(words.clone())));
+        let foot = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(space::S2)
+            .pt(space::S1)
+            .child(div().flex_1())
+            .child(Button::new("launch-fresh-back", "Go Back").ghost().size(ButtonSize::Medium).on_click(cx.listener(|this, _, _, cx| this.keep_trying(cx))))
+            .child(Button::new("launch-fresh-go", asks.confirm.clone()).primary().shortcut("↵").size(ButtonSize::Medium).on_click(cx.listener(|this, _, window, cx| this.start_fresh(window, cx))));
+        card_alone(
+            vec![
+                heading(&asks.title, None, cx),
+                div().id("launch-body").debug_selector(|| "launch-fresh-says".into()).min_h_0().flex().flex_col().gap(space::S3).overflow_y_scroll().children(says).into_any_element(),
+                foot.into_any_element(),
+            ],
+            cx,
+        )
+    }
+
     /// The first run's card, its row for this computer saying how setting up goes.
     fn in_card(&self, cx: &mut Context<Self>) -> gpui::Div {
         let c = cx.theme().colors.clone();
@@ -748,7 +866,7 @@ impl Launch {
         }
         // Where the welcome's Get Started is: waiting while it works, Try Again once it stopped.
         let way_on = if stopped { self.try_again(cx) } else { Button::new("launch-next", "Get Started").primary().shortcut("↵").size(ButtonSize::Medium).loading(true).disabled(true) };
-        card.push(div().flex().flex_none().items_center().pt(space::S1).child(div().flex_1()).child(way_on).into_any_element());
+        card.push(div().flex().flex_none().items_center().gap(space::S2).pt(space::S1).child(div().flex_1()).children(self.fresh_button(cx)).child(way_on).into_any_element());
         card_frame(card, 0, cx)
     }
 
@@ -810,6 +928,10 @@ impl Launch {
         if let Some((_, message, _)) = &stopped {
             card.push(div().flex_none().child(kuvo_ui::Notice::inline("launch-message", kuvo_ui::Tone::Error, message.clone()).callout()).into_any_element());
         }
+        // What it waits for you to do is the first thing seen.
+        if let Some(waits) = moving.waits.clone().filter(|_| stopped.is_none()) {
+            card.push(div().flex_none().child(kuvo_ui::Notice::inline("launch-waits", kuvo_ui::Tone::Info, waits).callout()).into_any_element());
+        }
         // Where it's past its steps: Kuvo being started, in the box's words.
         // And before its first step (the box asked, or getting what it needs): said too, so a
         // list of steps not begun never looks stuck.
@@ -830,7 +952,7 @@ impl Launch {
                 .gap(space::S3)
                 .pt(space::S1)
                 .child(div().flex_1().min_w_0().children(note.clone().map(|note| div().debug_selector(|| "launch-note".into()).text_ui(TypeSize::Caption).text_color(c.text_faint).child(note))))
-                .child(self.try_again(cx)),
+                .child(div().flex().flex_none().items_center().gap(space::S2).children(self.fresh_button(cx)).child(self.try_again(cx))),
             None => div()
                 .flex()
                 .flex_none()
@@ -952,13 +1074,18 @@ impl Launch {
     fn quiet(&self, cx: &mut Context<Self>) -> gpui::Div {
         let c = cx.theme().colors.clone();
         let words: AnyElement = match &self.stage {
-            Stage::Stopped { message, note, .. } => kuvo_ui::Empty::new("launch-stopped", message.clone())
-                .selector("launch-message")
-                .then(note.clone().unwrap_or_default())
-                .then_selector("launch-note")
-                .action(self.try_again(cx))
-                .quiet()
-                .into_any_element(),
+            Stage::Stopped { message, note, .. } => {
+                let stopped = kuvo_ui::Empty::new("launch-stopped", message.clone())
+                    .selector("launch-message")
+                    .then(note.clone().unwrap_or_default())
+                    .then_selector("launch-note")
+                    .action(self.try_again(cx));
+                let stopped = match self.fresh_button(cx) {
+                    Some(fresh) => stopped.action(fresh),
+                    None => stopped,
+                };
+                stopped.quiet().into_any_element()
+            }
             _ => kuvo_ui::LoadingLabel::new("launch-starting", self.waiting_words()).into_any_element(),
         };
         div()
@@ -994,6 +1121,7 @@ impl Render for Launch {
             (Stage::Said { what, .. }, _) => self.said_card(&what.clone(), cx),
             (Stage::Allow { .. }, _) => self.allow_card(cx),
             (Stage::ReinstallOffered, _) => self.reinstall_card(cx),
+            _ if let Some(asks) = self.asking_fresh().cloned() => self.fresh_card(&asks, cx),
             (_, Some(moving)) if self.card => self.move_card(&moving, cx),
             _ if self.card => self.in_card(cx),
             _ => self.quiet(cx),
@@ -1005,10 +1133,14 @@ impl Render for Launch {
             .track_focus(&self.focus)
             // Return tries again, where that's the way on.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && this.asking_fresh().is_some() {
+                    return this.keep_trying(cx);
+                }
                 if event.keystroke.key != "enter" || event.keystroke.modifiers.modified() {
                     return;
                 }
                 match &this.stage {
+                    _ if this.asking_fresh().is_some() => this.start_fresh(window, cx),
                     Stage::Stopped { download: Some(download), .. } => cx.open_url(&download.url),
                     Stage::Stopped { .. } => this.begin(window, cx),
                     Stage::Said { .. } | Stage::Allow { .. } => this.go_on(window, cx),

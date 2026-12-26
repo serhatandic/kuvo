@@ -3,7 +3,7 @@
 
 use super::{Cancelled, Command, Compacting, Doing, Edited, LineEdit, Live, Reply, Service, State};
 use crate::{
-    inbox::{Delivery, InboxEvent, Input, Left, SavedReceipt, Start, StartState, next_in_line},
+    inbox::{Delivery, IfAbsent, InboxEvent, Input, Left, SavedReceipt, Start, StartState, next_in_line},
     session::{Steer, TurnKind},
     session_view,
     turn_runtime::{RunningTurn, SwitchWaits},
@@ -439,6 +439,8 @@ pub(super) struct Again {
 /// The turn a conversation has, as its uncertain handoffs are looked at.
 enum Under {
     None,
+    /// Between two attempts at it: its agent's process went.
+    Between,
     /// Getting ready: after a restart, to go on with what an earlier resident left under way.
     Starts,
     Way(Live),
@@ -1266,8 +1268,9 @@ impl Service {
         // doesn't wait behind it, and a later round of the same wake-up takes its place, as it does
         // that of one whose turn was turned away. (The earlier is in the conversation already, with
         // how its turn ended. One given to a turn under way isn't: it stays.)
-        let left_there = |waiting: &Input| (!conversation.checking || conversation.left_to_person.contains(&waiting.id))
-            && conversation.doing.turn() != Some(waiting.id.as_str())
+        let left_there = |waiting: &Input| (!conversation.checking || conversation.left_to_person.contains(&waiting.id)
+            || waiting.starts.as_ref().is_some_and(|start| start.if_absent == IfAbsent::Wait))
+            && conversation.doing.turn() != Some(waiting.handoff_turn())
             && (waiting.begins_unanswered() || waiting.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed));
         let replaced: Vec<_> = line.iter().filter(|earlier| input.follows(earlier) && earlier.steer_receipt.is_none()
                 && (left_there(earlier) || earlier.turned_away(conversation.doing.turn())))
@@ -1446,7 +1449,7 @@ impl Service {
                 }
                 // (In its line before it's sent, for the turn that reads it. Its card stands until
                 // the agent takes it, and a restart before then leaves only that.)
-                self.hold_for_child(session, &input, provider, false).await?;
+                self.hold_for_child(session, &input, provider).await?;
                 let accepted = match send(input.prompt(), resume).await {
                     Ok(accepted) => accepted,
                     Err(error) => {
@@ -1457,9 +1460,8 @@ impl Service {
                 in_flight.insert(input.id.clone());
                 return Ok(Some(PassOn::ChildAnswer { parent: parent.into(), input, accepted }));
             }
-            // In its line until its agent reads it. (Noted as taken before it's sent: one the agent
-            // may have is in the conversation in the end, with a note where it turned it down.)
-            self.hold_for_child(session, &input, provider, true).await?;
+            // The child hasn't accepted the message until the native reply arrives.
+            self.hold_for_child(session, &input, provider).await?;
             let _ = self.events.send(InboxEvent::Enqueued {
                 session: session.into(),
                 input: Box::new(input.clone()),
@@ -1481,7 +1483,9 @@ impl Service {
                     Err(_) => None,
                 };
                 // (One it turned down isn't told it later: the note below asks you to write elsewhere.)
-                if took != Some(ChildTook::Later) && !service.record_taken(&child, &id, Left::Began).await {
+                if took == Some(ChildTook::Later) {
+                    service.with_child(&child, &id).await;
+                } else if !service.record_taken(&child, &id, Left::Began).await {
                     eprintln!("Kuvo could not keep a subagent's message in {child}.");
                 }
                 let taken = took.is_some_and(|took| took != ChildTook::No);
@@ -1664,6 +1668,7 @@ impl Service {
                     order: None,
                     under_way: true,
                     taken: false,
+                    missed: false,
                 };
                 let id = input.id.clone();
                 let keep = saved.clone();
@@ -1780,6 +1785,7 @@ impl Service {
                         order: None,
                         under_way: false,
                         taken: false,
+                        missed: false,
                     })
                 } else {
                     kept
@@ -1902,32 +1908,38 @@ impl Service {
             return;
         }
         // Its agent has it, and says in its turn when it reads it: until then it's in line, its row
-        // not in the conversation.
-        if !gone && !self.mark_taken(&session, &id, !given).await {
-            self.check_steers_soon(state, &session);
-            return;
+        // not in the conversation. (Where its turn ended without it meanwhile, its agent is asked.)
+        if !gone {
+            if !self.mark_taken(&session, &id, true, !given).await {
+                self.check_steers_soon(state, &session);
+                return;
+            }
+            state.conversation(&session).accepted.insert(id);
         }
-        Box::pin(self.settle_unread(state, &session)).await;
+        Box::pin(self.settle_taken(state, &session)).await;
     }
 
-    /// When a message a turn here took counts as read, whatever became of the turn since (a Stop, a
-    /// failure, a restart): where that turn's agent says so, or goes on to its next step, which
-    /// only the turn's writer hears (`Projection`). With no turn here any more it's unread: it
-    /// stands in the conversation now, and the agent's next turn is told it. (While one starts or
-    /// goes on, it's that one's: read there, or unread as it ends.)
-    async fn settle_unread(&self, state: &mut State, session: &str) {
+    /// A steer accepted just as its turn ended still needs a row: its agent is there and has it.
+    /// One taken before a restart says nothing of whether it was read: its agent is asked.
+    async fn settle_taken(&self, state: &mut State, session: &str) {
         let closing = state.closing;
         let conversation = state.conversation(session);
-        // (A subagent's turn isn't here: `settle_child_line`.)
         if closing || conversation.retired || !matches!(conversation.doing, Doing::Idle)
             || self.store.background().has_child(session)
         {
             return;
         }
         let Ok(Some(line)) = self.store.line(session).await else { return };
-        for input in line.iter().filter(|input| input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken)) {
-            if !self.record_taken(session, &input.id, Left::Unread).await {
-                eprintln!("Kuvo could not keep an unread message in {session}.");
+        let accepted = std::mem::take(&mut conversation.accepted);
+        for input in line {
+            let Some(saved) = input.steer_receipt.as_ref().filter(|saved| saved.taken && saved.under_way) else { continue };
+            let settled = if accepted.contains(&input.id) {
+                self.record_taken(session, &input.id, Left::Accepted(saved.provider.clone())).await
+            } else {
+                let _ = self.store.steers_ended(session, Vec::new(), vec![input.id.clone()]).await;
+                false
+            };
+            if !settled {
                 self.check_steers_soon(state, session);
             }
         }
@@ -1955,6 +1967,9 @@ impl Service {
         row: Value,
         how: Left,
     ) -> io::Result<bool> {
+        // The writer announces its staged row exactly once, even if Stop
+        // already retired the input while the snapshot was being captured.
+        let staged = matches!(how, Left::Starts(_));
         let taken = id.to_owned();
         let left = self
             .store
@@ -1964,15 +1979,14 @@ impl Service {
             })
             .await?
             == Some(true);
-        if left {
+        if left || staged {
             self.delivered(session, id, row).await;
         }
         Ok(left)
     }
 
-    /// A message for a subagent, in its own line until its agent reads it. `taken`: whether it
-    /// counts as taken already.
-    async fn hold_for_child(&self, child: &str, input: &Input, provider: &str, taken: bool) -> io::Result<()> {
+    /// A message for a subagent, in its own line while the native call is in flight.
+    async fn hold_for_child(&self, child: &str, input: &Input, provider: &str) -> io::Result<()> {
         let mut input = input.clone();
         input.steer_receipt = Some(SavedReceipt {
             provider: provider.to_owned(),
@@ -1985,7 +1999,8 @@ impl Service {
             unconfirmed: true,
             order: None,
             under_way: true,
-            taken,
+            taken: false,
+            missed: false,
         });
         self.store.edit_line(child, move |line| {
             line.take(&input.id);
@@ -1996,13 +2011,13 @@ impl Service {
 
     /// The subagent's turn took it: read where that turn says so.
     async fn with_child(&self, child: &str, id: &str) {
-        if !self.mark_taken(child, id, true).await {
+        if !self.mark_taken(child, id, true, true).await {
             return;
         }
         // (Looked at a moment after: a turn that ended meanwhile didn't find the mark.)
         tokio::time::sleep(CHECK_STEERS).await;
         if !self.store.background().has_child(child) {
-            self.record_taken(child, id, Left::Unread).await;
+            self.record_taken(child, id, Left::Refused).await;
         }
     }
 
@@ -2019,30 +2034,47 @@ impl Service {
     }
 
     /// What an earlier resident left in a subagent's line: with its turn while that goes on, in
-    /// the conversation once it's over. An answer nobody took goes, its card still open. Whether
-    /// any is left.
+    /// the conversation once it's over, for its next turn if it never said it read it. An answer
+    /// nobody took goes, its card still open. Whether any is left.
     async fn settle_child_line(&self, child: &str, line: Vec<Input>) -> bool {
         if self.store.background().has_child(child) {
             return true;
         }
         for input in line {
-            match input.steer_receipt {
-                Some(receipt) if receipt.taken => { self.record_taken(child, &input.id, Left::Unread).await; }
-                Some(_) => self.not_with_child(child, &input.id).await,
-                None => {}
+            let Some(receipt) = &input.steer_receipt else { continue };
+            let Ok(recorded) = self.store.has_message(child, &input.id).await else { return true };
+            if recorded || receipt.taken {
+                let how = if receipt.missed || !recorded { Left::Refused } else { Left::Began };
+                if self.finish_delivery(child, &input, how, recorded).await.is_err() {
+                    return true;
+                }
+            } else if input.card_answer.is_some() {
+                self.not_with_child(child, &input.id).await;
+            } else if receipt.under_way {
+                // No card to retry from. Leave the unconfirmed message for its sender.
+                if self.store.edit_line(child, move |line| {
+                    let saved = line.find_mut(&input.id).and_then(|m| m.steer_receipt.as_mut());
+                    let Some(saved) = saved.filter(|r| !r.taken && r.under_way) else { return ((), false) };
+                    saved.under_way = false;
+                    ((), true)
+                }).await.is_err() {
+                    return true;
+                }
             }
         }
         false
     }
 
     /// Notes that the turn under way has the message, read once it says so. False where it isn't
-    /// in line any more (read already), or that couldn't be saved.
-    async fn mark_taken(&self, session: &str, id: &str, ends_waits: bool) -> bool {
+    /// in line any more (read already), or that couldn't be saved. `just_now`: only while it's being
+    /// handed over, as a turn that ended meanwhile has left it to be asked about. `ends_waits`: the
+    /// person's ends a call that waits for them.
+    async fn mark_taken(&self, session: &str, id: &str, just_now: bool, ends_waits: bool) -> bool {
         let id = id.to_owned();
         let marked = self.store.edit_line(session, move |line| {
             let Some(input) = line.find_mut(&id) else { return (None, false) };
             let person = wrote(input);
-            let receipt = input.steer_receipt.as_mut();
+            let receipt = input.steer_receipt.as_mut().filter(|receipt| !just_now || receipt.under_way);
             let found = receipt.is_some();
             if let Some(receipt) = receipt {
                 receipt.under_way = true;
@@ -2090,8 +2122,19 @@ impl Service {
     async fn record_taken(&self, session: &str, id: &str, how: Left) -> bool {
         let Ok(Some(line)) = self.store.line(session).await else { return false };
         let Some(input) = line.into_iter().find(|input| input.id == id) else { return true };
-        let Ok(row) = self.record(session, &input).await else { return false };
-        self.leave_line(session, id, row, how).await.is_ok()
+        let Ok(recorded) = self.store.has_message(session, id).await else { return false };
+        self.finish_delivery(session, &input, how, recorded).await.is_ok()
+    }
+
+    // The transcript and queue are separate stores. A committed steer row
+    // is the receipt even if the queue still has its pre-crash copy.
+    async fn finish_delivery(&self, session: &str, input: &Input, how: Left, recorded: bool) -> io::Result<()> {
+        // (Cut short between the two, a row alone would say that its agent read it.)
+        if matches!(how, Left::Refused) && !recorded {
+            self.store.steers_ended(session, vec![input.id.clone()], Vec::new()).await?;
+        }
+        let row = if recorded { input.row() } else { self.record(session, input).await? };
+        self.leave_line(session, &input.id, row, how).await.map(drop)
     }
 
     /// Takes a message out of the line for the turn that wrote its row.
@@ -2217,7 +2260,14 @@ impl Service {
         });
     }
 
-    async fn start_seen(&self, session: &str, id: &str) -> io::Result<bool> {
+    async fn start_seen(&self, session: &str, input: &Input) -> io::Result<bool> {
+        if let Some(start) = input.starts.as_ref().filter(|start| start.carrier.is_some()) {
+            return self.store.carrier_confirmed(session, start).await;
+        }
+        let id = input.id.as_str();
+        if self.store.start_proven(session, id).await? {
+            return Ok(true);
+        }
         // The user row was staged before the adapter was invoked. Only a
         // response from that turn can settle a start after an interrupted handoff.
         Ok(self.store.turn_messages(session, format!("msg_{id}_")).await?
@@ -2246,6 +2296,12 @@ impl Service {
             }
             if start.handed.is_empty() {
                 return Ok(Has::No);
+            }
+            if let Some(native) = &start.thread
+                && self.store.native_thread(session, &start.agent).await?.as_ref() != Some(native)
+            {
+                // A new thread cannot speak for the one the write went to.
+                return Ok(Has::Unknown);
             }
             let thread = self.thread(session, &start.agent).await?;
             let mut has = Has::No;
@@ -2307,17 +2363,32 @@ impl Service {
         false
     }
 
+    /// The attempt before took messages it may not have read, and its process is gone: settled before
+    /// the next begins, which is told those it missed.
+    pub(super) async fn settle_between(&self, session: &str) {
+        let asks = self.store.line(session).await.ok().flatten().is_some_and(|line| {
+            line.iter().any(|input| input.steer_receipt.as_ref().is_some_and(SavedReceipt::asks_if_read))
+        });
+        if asks {
+            let settled = self.reconcile_steers(session, &Under::Between).await;
+            if let Some(commands) = self.commands.upgrade() {
+                let _ = commands.send(Command::Reconciled { session: session.to_owned(), settled }).await;
+            }
+        }
+    }
+
     /// Settle uncertain handoffs from the agent's own conversation, and send none again that it
     /// may have. (Kuvo's own word does go again, once, where the agent can never say and nothing
     /// of it is there: nobody else would send it.)
     /// `turn`: the one there is as this was asked, which settles what it took itself.
     async fn reconcile_steers(&self, session: &str, turn: &Under) -> Settled {
         let goes_on = || match turn {
-            Under::None => false,
+            Under::None | Under::Between => false,
             Under::Starts => true,
             Under::Way(live) => live.turn.goes_on(live.turn.control().replay_from),
         };
-        let with_turn = |input: &Input| input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken) && goes_on();
+        // (One taken as its turn ended is settled as this is heard: `settle_taken`.)
+        let with_turn = |input: &Input| input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken && receipt.under_way);
         let line = match self.store.line(session).await {
             Ok(Some(line)) => line,
             Ok(None) => return Settled::default(),
@@ -2354,12 +2425,16 @@ impl Service {
                 _ => {}
             }
         }
+        let mut declined = BTreeSet::new();
         for input in line
             .into_iter()
             .filter(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing))
         {
             if input.start_state == Some(StartState::Handing) {
-                let seen = self.start_seen(session, &input.id).await;
+                if declined.contains(input.handoff_turn()) {
+                    continue;
+                }
+                let seen = self.start_seen(session, &input).await;
                 let mut began = matches!(seen, Ok(true)) || input.starts.as_ref().is_some_and(|start| start.heard);
                 // (Its start was cut short by a restart, and no turn of it goes on here.)
                 if !began && let (Some(start), Under::None) = (&input.starts, turn) {
@@ -2367,13 +2442,28 @@ impl Service {
                     let once = has == Has::NeverSays && matches!(seen, Ok(false)) && input.is_kuvos_own() && !input.sent_again;
                     match has {
                         Has::Yes => began = true,
-                        _ if once || has == Has::No => {
+                        Has::No if start.if_absent == IfAbsent::Carry || start.carrier.is_some() => {
+                            declined.insert(input.handoff_turn().to_owned());
+                            let (id, saved) = (input.id.clone(), start.clone());
+                            if let Err(error) = self.store.edit_line(session, move |line| {
+                                ((), line.declined_start(&id, &saved))
+                            }).await {
+                                eprintln!("Kuvo could not keep the declined request in {session}: {error}");
+                            }
+                        }
+                        _ if start.if_absent == IfAbsent::Retry && (once || has == Has::No) => {
                             again.push(Again { id: input.id.clone(), start: start.clone(), once });
                         }
                         _ => {}
                     }
                 }
                 if began {
+                    if let (Some(start), Under::None) = (&input.starts, turn)
+                        && let Err(error) = self.store.confirm_start(session, &start.agent, input.handoff_turn()).await
+                    {
+                        eprintln!("Kuvo could not record what reached the agent in {session}: {error}");
+                        continue;
+                    }
                     let _ = self.leave_line(session, &input.id, input.row(), Left::Began).await;
                 }
                 continue;
@@ -2398,7 +2488,9 @@ impl Service {
                     continue;
                 }
             };
-            let delivered = if recorded {
+            let delivered = if saved.missed {
+                Some(false)
+            } else if recorded {
                 Some(true)
             } else if saved.receipt.thread.is_empty() {
                 None
@@ -2414,30 +2506,29 @@ impl Service {
             };
             // Positive-only receipts cannot establish a refusal, hence can never
             // automatically release a message for another attempt.
-            let Some(delivered) = delivered.filter(|taken| *taken || !saved.unconfirmed) else {
-                // (One its agent had: `settle_unread`, as this is heard.)
+            let conclusive = saved.missed || !saved.unconfirmed || !saved.receipt.turn.is_empty();
+            let Some(delivered) = delivered.filter(|taken| *taken || conclusive) else {
+                // (Its agent took it, and can't say whether it read it: that's the person's to settle.)
+                if saved.asks_if_read()
+                    && let Err(error) = self.leave_to_person(session, &input.id).await
+                {
+                    eprintln!("Kuvo could not keep the unconfirmed message in {session}: {error}");
+                }
                 continue;
             };
-            if delivered && !recorded && goes_on() && self.mark_taken(session, &input.id, true).await && goes_on() {
+            if delivered && !recorded && goes_on() && self.mark_taken(session, &input.id, false, true).await && goes_on() {
+                continue;
+            }
+            // Its agent took it and its turn ended before it was read: it stands in the conversation,
+            // and the next turn is told it. (With a turn going on, it goes to that one instead.)
+            if !delivered && (recorded || saved.asks_if_read() && !goes_on()) {
+                if let Err(error) = self.finish_delivery(session, &input, Left::Refused, recorded).await {
+                    eprintln!("Kuvo could not keep the missed message in {session}: {error}");
+                }
                 continue;
             }
             if delivered {
-                // (Written now, or before a crash cut it short: it leaves the line either way.)
-                let row = if recorded {
-                    Ok(input.row())
-                } else {
-                    self.record(session, &input).await
-                };
-                let changed = match row {
-                    // (Its row there doesn't say its agent read it: a turn cut short between the two
-                    // may not have, and the next is told it.)
-                    Ok(row) => self
-                        .leave_line(session, &input.id, row, if recorded && saved.taken { Left::Unread } else { Left::Read(saved.provider.clone()) })
-                        .await
-                        .map(|_| ()),
-                    Err(error) => Err(error),
-                };
-                if let Err(error) = changed {
+                if let Err(error) = self.finish_delivery(session, &input, Left::Accepted(saved.provider), recorded).await {
                     eprintln!("Kuvo could not keep the settled message in {session}: {error}");
                 }
                 continue;
@@ -2493,6 +2584,19 @@ impl Service {
         }
     }
 
+    async fn leave_to_person(&self, session: &str, id: &str) -> io::Result<()> {
+        let id = id.to_owned();
+        self.store.edit_line(session, move |line| {
+            let receipt = line.find_mut(&id).and_then(|input| input.steer_receipt.as_mut())
+                .filter(|receipt| receipt.asks_if_read());
+            let found = receipt.is_some();
+            if let Some(receipt) = receipt {
+                (receipt.taken, receipt.unconfirmed) = (false, true);
+            }
+            ((), found)
+        }).await.map(drop)
+    }
+
     /// Kuvo's own message that's next, where only ones left to the person wait before it.
     async fn behind_the_left(&self, state: &mut State, session: &str) -> Option<String> {
         let conversation = state.conversation(session);
@@ -2539,6 +2643,8 @@ impl Service {
         if conversation.retired {
             return;
         }
+        // (It goes to the turn under way at its next step.)
+        conversation.step_waiting |= retry && matches!(conversation.doing, Doing::Running(_));
         for again in again {
             match self.start_again(state, session, again).await {
                 Ok(goes) => retry |= goes,
@@ -2549,14 +2655,23 @@ impl Service {
             }
         }
         if !self.started_by_one_starting(state, session).await {
-            Box::pin(self.settle_unread(state, session)).await;
+            Box::pin(self.settle_taken(state, session)).await;
         }
         if remaining {
             self.check_steers_soon(state, session);
         }
+        // What was to start waited for this. (One that goes again is ahead of it.)
+        let behind = state.conversation(session).behind_asked.take();
+        if let Some(ended) = behind.filter(|_| !retry) {
+            Box::pin(self.advance(state, session, ended)).await;
+            let conversation = state.conversation(session);
+            if !matches!(conversation.doing, Doing::Idle) || conversation.behind_asked.is_some() {
+                return;
+            }
+        }
         // Even a definite refusal can be about a message from weeks ago.
         // Decide what may go on before retrying it or taking its successor.
-        if state.conversation(session).recovery == Recovery::Checking {
+        if state.conversation(session).recovery == Recovery::Checking && !(retry && behind.is_some()) {
             if !remaining {
                 return Box::pin(self.after_restart(state, session)).await;
             }
@@ -2762,20 +2877,19 @@ impl Service {
         }
         if delivery == Delivery::Steer {
             let input = self.store.line(session).await?.and_then(|line| line.into_iter().find(|input| input.id == id));
-            let recorded = retry && match input.as_ref().and_then(|input| input.start_state) {
-                Some(StartState::Handing) => self.start_seen(session, id).await?,
-                Some(StartState::Preparing) => false,
-                // (Its row can be from a start that a restart cut short: `advance` settles it.)
-                None if input.as_ref().is_some_and(|input| input.starts.is_some()) => false,
-                None => self.store.has_message(session, id).await?,
+            let recorded = retry && match input.as_ref() {
+                Some(waiting) if waiting.begins_unanswered() => self.start_seen(session, waiting).await?,
+                // Its row may be staged before the write. Advance settles it.
+                Some(waiting) if waiting.start_state.is_some() || waiting.starts.is_some() => false,
+                _ => self.store.has_message(session, id).await?,
             };
-            if recorded
-            {
+            if recorded {
                 let _ = self.leave_line(session, id, Value::Null, Left::Began).await?;
                 return Ok(());
             }
-            if input.as_ref().is_some_and(|input| input.start_state == Some(StartState::Handing))
-                && matches!(&state.conversation(session).doing, Doing::Running(live) | Doing::Stopping(live) if live.id == id && !live.turn.is_finishing())
+            if let Some(waiting) = input.as_ref().filter(|input| input.begins_unanswered())
+                && matches!(&state.conversation(session).doing, Doing::Running(live) | Doing::Stopping(live)
+                    if live.id == waiting.handoff_turn() && !live.turn.is_finishing())
             {
                 // The saved input is already going now. Do not send it a
                 // second time or report a disk failure for a live handoff.
@@ -2863,12 +2977,15 @@ impl Service {
         }
         // One whose start was cut short, with no turn of it here any more: the person's to take
         // out, with the row it left.
-        let cut = state.conversation(session).doing.turn() != Some(id)
-            && self.store.line(session).await?.is_some_and(|line| line.iter().any(|input| {
-                input.id == id && (input.starts.is_some() || input.start_state == Some(StartState::Handing))
-            }));
-        if cut {
-            if self.start_seen(session, id).await? {
+        let start = self.store.line(session).await?.unwrap_or_default().into_iter().find(|input| {
+            input.id == id && (input.starts.is_some() || input.begins_unanswered())
+        });
+        let cut = start.is_some();
+        if let Some(start) = start {
+            if state.conversation(session).doing.turn() == Some(start.handoff_turn()) {
+                return Ok(Cancelled::Busy);
+            }
+            if self.start_seen(session, &start).await? {
                 return Ok(Cancelled::Missing);
             }
             self.store.remove_messages(session, self.staged(session, id).await?).await?;
@@ -3361,6 +3478,7 @@ impl Service {
             conversation.decline_own = true;
             conversation.recovery = Recovery::None;
             conversation.now_waits.clear();
+            conversation.behind_asked = None;
             if conversation.asked.take().is_some() {
                 self.emit_idle(state, session);
             }
@@ -3392,6 +3510,8 @@ impl Service {
         {
             eprintln!("Kuvo could not keep that the start in {session} was stopped: {error}");
         }
+        #[cfg(debug_assertions)]
+        kuvo_store::test_stop::at("start-stopped");
         let conversation = state.conversation(session);
         match std::mem::take(&mut conversation.doing) {
             Doing::Running(live) | Doing::Stopping(live) => {
@@ -3483,8 +3603,8 @@ impl Service {
     pub(super) async fn advance(&self, state: &mut State, session: &str, ended: Option<bool>) {
         let Ok(_rental) = self.admit_turn() else { return; };
         let closing = state.closing;
-        // (First, so the turn started here is told it.)
-        Box::pin(self.settle_unread(state, session)).await;
+        // Record late acceptances before collecting history for the next prompt.
+        Box::pin(self.settle_taken(state, session)).await;
         let conversation = state.conversation(session);
         if conversation.retired || closing || conversation.stopped_ahead {
             return;
@@ -3516,6 +3636,16 @@ impl Service {
                 return;
             }
         };
+        // What starts next is told what the last turn never read, once its agent has said.
+        if parked.is_none() && line.iter().any(|input| input.steer_receipt.as_ref().is_some_and(SavedReceipt::asks_if_read)) {
+            let ended = ended.or(state.conversation(session).behind_asked.flatten());
+            state.conversation(session).behind_asked = Some(ended);
+            self.check_steers_soon(state, session);
+            return;
+        }
+        if ended.is_some() && line.iter().any(|input| input.begins_unanswered() && input.starts.is_some()) {
+            self.check_steers_soon(state, session);
+        }
         if line.iter().any(|input| stopped_answer(input) && input.steer_receipt.is_none() && input.start_state.is_none()) {
             self.check_steers_soon(state, session);
             return;
@@ -3578,7 +3708,7 @@ impl Service {
         if sent {
             let staged = input.start_state == Some(StartState::Preparing) || input.starts.is_some();
             let recorded = if staged {
-                match self.start_seen(session, &id).await {
+                match self.start_seen(session, &input).await {
                     Ok(seen) => seen,
                     Err(_) => return,
                 }
@@ -4102,10 +4232,11 @@ impl Service {
             }
             // Nobody hands these over any more: each is settled by its receipt, or with the turn
             // that took it where that goes on here.
-            if line.iter().any(|input| input.steer_receipt.as_ref().is_some_and(|receipt| receipt.under_way && !receipt.taken)) {
-                let settling = self.store.edit_line(&session, |line| {
+            let goes_on = going_on.contains(&session);
+            if line.iter().any(|input| input.steer_receipt.as_ref().is_some_and(|receipt| receipt.under_way && !(receipt.taken && goes_on))) {
+                let settling = self.store.edit_line(&session, move |line| {
                     for receipt in line.inputs.iter_mut().filter_map(|input| input.steer_receipt.as_mut()) {
-                        receipt.under_way = receipt.taken;
+                        receipt.under_way = receipt.taken && goes_on;
                     }
                     ((), true)
                 }).await;
@@ -4116,7 +4247,7 @@ impl Service {
             for input in &line {
                 if input.start_state == Some(StartState::Handing)
                     && matches!(&state.conversation(&session).doing, Doing::Running(live) | Doing::Stopping(live) if live.id == input.id)
-                    && matches!(self.start_seen(&session, &input.id).await, Ok(true))
+                    && matches!(self.start_seen(&session, input).await, Ok(true))
                 {
                     let _ = self.leave_line(&session, &input.id, input.row(), Left::Began).await;
                 }

@@ -1,9 +1,11 @@
 // Release lists: people who asked for one mail when Kuvo (launch), or its Windows or Linux app, is
 // out. Apart from the sandbox waitlist (waitlist.ts): no plan, no place in line, and never mailed
 // when room opens. Single opt-in: a sign-up counts at once and nothing is mailed for it; the one
-// mail each list gets carries a link (and List-Unsubscribe headers) that takes the address off.
+// mail each person gets (release-mail.ts), however many lists they're on, carries a link (and
+// List-Unsubscribe headers) that takes the address off.
 
 import { randomToken, secretsEqual, sha256Hex } from "./crypto.ts";
+import { DAY } from "./clock.ts";
 import type { Deps } from "./deps.ts";
 
 export type ReleaseList = "launch" | "windows" | "linux";
@@ -107,9 +109,9 @@ export function releaseListCounts(deps: Deps): ReleaseListCounts {
 }
 
 // Unsubscribing. A link's token names one address and one list, signed with the server secret, so
-// nothing about it is stored and it keeps working for as long as that secret does. It only ever
-// takes that address off that list: each list gets one mail, so a mail scanner opening the link
-// after delivery takes off nothing that was still to come.
+// nothing about it is stored and it keeps working for as long as that secret does. It takes the
+// address off every release list: they share one mail, so nothing on another could still be to come,
+// and a mail scanner opening the link after delivery takes off nothing either.
 
 /** The token in an unsubscribe link: `<list:email, base64url>.<its HMAC, base64url>`. */
 export function unsubscribeToken(deps: Deps, email: string, list: ReleaseList): string {
@@ -140,14 +142,32 @@ export function readUnsubscribeToken(deps: Deps, token: string): { email: string
   return list && email ? { email, list } : null;
 }
 
-/** Takes the address a token names off its list: that list, or null for a token that isn't ours. A good token works again (nothing to take off). */
+/** Takes the address a token names off the release lists: the list it names, or null for a token that isn't ours. A good token works again (nothing to take off). */
 export function unsubscribe(deps: Deps, token: string): ReleaseList | null {
   const named = readUnsubscribeToken(deps, token);
   if (!named) return null;
   deps.db.transaction(() => {
-    deps.db.run("DELETE FROM release_lists WHERE email = ?1 AND list = ?2", named.email, named.list);
-    // The answers came with the launch sign-up, and go with it.
-    if (named.list === "launch") deps.db.run("DELETE FROM waitlist_answers WHERE email = ?1", named.email);
+    deps.db.run("DELETE FROM release_lists WHERE email = ?1", named.email);
+    deps.db.run("DELETE FROM waitlist_answers WHERE email = ?1", named.email);
+    deps.db.run("DELETE FROM release_mail WHERE email = ?1 AND outcome IS NULL", named.email);
+    deps.db.run(`UPDATE release_mail SET ${NAMELESS} WHERE email = ?1`, named.email);
   });
   return named.list;
+}
+
+/** What's left of someone's mail once their address goes: that it was sent, for the counts. */
+const NAMELESS = "email = 'gone_' || hex(randomblob(16))";
+
+/** The privacy page's promise: sign-ups' addresses are kept at most 12 months after launch, the day the mail was first sent. */
+export const KEEP_RELEASE_LISTS_MS = 365 * DAY;
+
+/** Deletes every address on the release lists, and what came with it, once those 12 months are over. */
+export function eraseReleaseLists(deps: Deps): void {
+  if (!deps.db.get("SELECT 1 FROM release_run WHERE started_at <= ?1", deps.clock.now() - KEEP_RELEASE_LISTS_MS)) return;
+  deps.db.transaction(() => {
+    deps.db.run("DELETE FROM release_lists");
+    deps.db.run("DELETE FROM waitlist_answers");
+    deps.db.run("DELETE FROM release_mail WHERE outcome IS NULL");
+    deps.db.run(`UPDATE release_mail SET ${NAMELESS} WHERE email LIKE '%@%'`);
+  });
 }
