@@ -230,6 +230,9 @@ impl Resident {
                 question.item = Some(item.id.clone());
                 question.item_name = Some(item.name.clone());
                 question.site = place.site.clone();
+                if place.site.as_deref().is_some_and(|site| item.needs_port_approval(site)) {
+                    question.always = false;
+                }
                 question.why = place.why.clone();
                 question.words = place.words.clone();
                 question.context = Some(super::asks::context(&serde_json::json!([
@@ -276,13 +279,15 @@ impl Resident {
                 local.note_agent(Action::Refused, Some(item), caller, &refusal, Some("ambiguous holder"), None)?;
                 return Ok(Weighed::Refused(why));
             }
-            if grant == Some(How::Own) {
+            let port = place.site.as_deref().is_some_and(|site| item.needs_port_approval(site));
+            if grant == Some(How::Own) && !port {
                 return Ok(Weighed::Allowed(Allowed::Own));
             }
-            if resident.broker.has_once(caller, item, true) {
+            let once = resident.broker.has_once(caller, item, true);
+            if once && !port {
                 return Ok(Weighed::Allowed(Allowed::Once));
             }
-            if grant.is_none() && !ask_without {
+            if grant.is_none() && !once && !ask_without {
                 local.note_agent(
                     Action::Refused,
                     Some(item),

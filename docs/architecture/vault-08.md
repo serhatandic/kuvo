@@ -237,8 +237,10 @@ only, not an agent API. A request from another site is refused and recorded. A u
 the page changes never fills the password into the new page.
 
 The saved site includes a non-default port. A host saved without a port matches the default
-port only. The browser checks the original origin again when approval returns and in the
-document containing the field immediately before filling it.
+port only for automatic use. Older logins kept just the host. For another port on that same
+host, the browser offers the login for an explicit choice. An agent needs approval for that
+one sign-in, even with a standing grant. The card names the port. The browser checks the
+original origin again when approval returns and in the document immediately before filling it.
 
 A conversation’s asks include live browser sign-ins as `kind: "browser"` on the local and peer
 routes. The fields use the question card with a `masked` flag. Keep every field out of drafts,

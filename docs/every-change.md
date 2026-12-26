@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Kuvo offers older saved logins on the same host and asks before using one on a different port. A login saved for that port takes priority.
 - Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.
 - Kuvo keeps updating when it can’t read or save the last update check.
 - Kuvo can open and update while macOS asks about moving saved sign-ins.

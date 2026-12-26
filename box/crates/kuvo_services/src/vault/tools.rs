@@ -889,6 +889,24 @@ mod tests {
         assert_eq!(told[0], told[1]);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_browser_offers_an_earlier_login_for_the_same_host_on_a_port() {
+        let root = tempfile::tempdir().unwrap();
+        let here = resident(root.path());
+        here.with(|local| local.vault.make().map(drop)).unwrap();
+        let login = |name: &str, site: &str| add(&here, json!({
+            "kind":"login", "name":name, "sites":[site], "username":"Lee", "values":{"password":PASSWORD}
+        }), None);
+        let old = login("Local", "localhost");
+        login("Another port", "localhost:3001");
+        login("Another host", "example.org");
+        let choices = here.browser_saved_choices("http://localhost:3000").await.unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["id"], old.id);
+        assert!(!choices[0].to_string().contains(PASSWORD));
+        assert!(!old.usable_on("localhost:3000"));
+    }
+
     /// A yes that comes late is for the call that asked: the same one uses it, one that only shows
     /// the same asks on its own.
     #[tokio::test(flavor = "multi_thread")]
