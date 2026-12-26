@@ -104,19 +104,23 @@ pub fn running_in(folder: &Path) -> io::Result<Vec<u32>> {
 
 /// Ends what runs a program in `folder`: only once Kuvo is being taken away, and it didn't end.
 pub fn end_in(folder: &Path) -> io::Result<()> {
-    let folders = spellings(folder);
     for id in running_in(folder)? {
-        // SAFETY: a process opened to end it, where it may be.
-        if let Ok(process) = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, id) } {
-            let process = Handle(process);
-            // (Asked again now that it's open: its number can't go to another program meanwhile.)
-            if program_of(id).is_some_and(|program| folders.iter().any(|folder| inside(&program, folder))) {
-                // SAFETY: as above.
-                let _ = unsafe { TerminateProcess(process.0, 1) };
-            }
-        }
+        end_one(folder, id);
     }
     Ok(())
+}
+
+/// Ends process `id`, where it runs a program in `folder`.
+pub fn end_one(folder: &Path, id: u32) {
+    // SAFETY: a process opened to end it, where it may be.
+    if let Ok(process) = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, id) } {
+        let process = Handle(process);
+        // (Asked again now that it's open: its number can't go to another program meanwhile.)
+        if program_of(id).is_some_and(|program| spellings(folder).iter().any(|folder| inside(&program, folder))) {
+            // SAFETY: as above.
+            let _ = unsafe { TerminateProcess(process.0, 1) };
+        }
+    }
 }
 
 impl App {

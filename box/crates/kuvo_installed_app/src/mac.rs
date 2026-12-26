@@ -14,6 +14,7 @@
 //!     versions/v_0.8.1/shared  identity of a bundle kept beside the app during a same-folder exchange
 //!     updater.json             what the updater says to the app: whether it updates it here, and how, and
 //!                              whether Kuvo here runs 0.8.0 or later, confirmed and moved (`past`)
+//!     held                     what kept the chosen version from being put in place at the last restart
 //!     sparkle                  the app that opened last updates with Sparkle (its version before this)
 //! ```
 //!
@@ -43,6 +44,10 @@ const UPDATER: &str = "updater.json";
 const SPARKLE: &str = "sparkle";
 /// The app's own program that brings it back as it restarts: it runs from the bundle, and isn't the app.
 const HELPER: &str = "restarting";
+/// What kept the version that's chosen from being put in place as the app restarted.
+const HELD: &str = "held";
+/// The processes a test's app takes for another account's ([`App::mac_fixture`]).
+const TEST_ANOTHER_ACCOUNT: &str = "test-another-account";
 /// Beside the app, where an administrator's swap keeps the two versions it swaps: only the
 /// administrator writes there.
 const KEPT: &str = ".kuvo-update";
@@ -115,6 +120,39 @@ pub enum Spot {
     Not(String),
 }
 
+/// What keeps the version that's chosen from being put where the app is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InTheWay {
+    /// This account has a copy of the app open.
+    Open,
+    /// Something else changes the app now.
+    Changing,
+    /// Another put there what's there now, or updates it.
+    NotOurs,
+}
+
+impl InTheWay {
+    /// As a person is told it, once the app is back as it was.
+    fn words(self) -> &'static str {
+        match self {
+            Self::Open => "Another copy of Kuvo was still open, so the update couldn’t go in. Quit every open Kuvo, then open it again.",
+            Self::Changing => "Kuvo was still busy with another change, so the update couldn’t go in. Choose Restart to Update to try again.",
+            Self::NotOurs => "The update couldn’t go in. Choose Restart to Update to try again.",
+        }
+    }
+}
+
+/// What a swap that failed is told as.
+fn failed_words(error: &io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "This Mac’s disk is full, so the update couldn’t go in. Free up some space, then choose Restart to Update.",
+        io::ErrorKind::PermissionDenied => "macOS didn’t let Kuvo replace its app. Allow Kuvo under App Management in System Settings › Privacy & Security, then choose Restart to Update.",
+        _ => InTheWay::NotOurs.words(),
+    }
+}
+
+const NOT_APPROVED: &str = "The update needs an administrator’s approval, and it didn’t go in. Choose Restart to Update to try again.";
+
 /// A process of the app, told by its program's file wherever its bundle goes meanwhile.
 #[derive(Clone, Debug)]
 pub struct Running {
@@ -134,11 +172,15 @@ impl Running {
 
     /// Asks it to end.
     pub fn end(&self) {
+        self.signal(libc::SIGTERM);
+    }
+
+    fn signal(&self, signal: libc::c_int) {
         if self.still()
             && let Ok(id) = i32::try_from(self.id)
         {
             // SAFETY: a plain call, with the number of a process this account runs.
-            unsafe { libc::kill(id, libc::SIGTERM) };
+            unsafe { libc::kill(id, signal) };
         }
     }
 }
@@ -148,13 +190,14 @@ impl Running {
 impl App {
     /// The app's folder of a Mac (`~/.kuvo-code/app`).
     pub fn mac(folder: impl Into<PathBuf>) -> Self {
-        Self { folder: folder.into(), mac: true, simulated_admin: false }
+        Self { folder: folder.into(), mac: true, fixture: false }
     }
 
     /// For the stand-in and its scratch keeper only. This simulates the UI
-    /// choice, never the authorization command or the privileged checks.
+    /// choice, never the authorization command or the privileged checks, and
+    /// takes the processes the test names for another account's.
     pub fn mac_fixture(folder: impl Into<PathBuf>) -> Self {
-        Self { simulated_admin: true, ..Self::mac(folder) }
+        Self { fixture: true, ..Self::mac(folder) }
     }
 
     /// Where the app says where it is.
@@ -264,15 +307,48 @@ impl App {
         Ok(())
     }
 
-    /// The app's programs that run now, each by its number and its program: the bundle's, wherever it is, and a
-    /// version's that's kept.
+    /// The app's programs this account runs now, each by its number and its program: the bundle's, wherever it
+    /// is, and a version's that's kept. (Another account's Kuvo runs from the same bundle, and never counts: it
+    /// goes on where the bundle under it is exchanged, and says nothing of whether this account has an app.)
     pub(crate) fn mac_running(&self) -> Vec<(u32, PathBuf)> {
+        let account = self.account();
+        let mine = |id: u32| self.account_of(id).is_none_or(|of| of == account);
+        let mut running: Vec<_> = self.mac_running_anywhere().into_iter().filter(|(id, _)| mine(*id)).collect();
+        // (The one that said it's open went with its bundle, where another account put a newer one there.)
+        if let Some((_, id)) = self.open()
+            && id != std::process::id() && Some(id) != self.helper()
+            && running.iter().all(|(other, _)| *other != id)
+            && let Some(program) = program_of(id)
+            && program.parent().is_some_and(|folder| folder.ends_with("Contents/MacOS"))
+            && program.file_name().is_some_and(|name| self.bundle_info().is_some_and(|info| name == info.executable.as_str()))
+            && mine(id)
+        {
+            running.push((id, program));
+        }
+        running
+    }
+
+    /// The same of every account on this Mac: what a version isn't taken away under.
+    pub(crate) fn mac_running_anywhere(&self) -> Vec<(u32, PathBuf)> {
         let bundle = self.bundle().map(|bundle| bundle.canonicalize().unwrap_or(bundle));
         let versions = self.versions().canonicalize().unwrap_or_else(|_| self.versions());
         let ours = |program: &Path| is_app_program(program, bundle.as_deref(), &versions);
         let mine = std::process::id();
         let helper = self.helper();
         all_processes().into_iter().filter(|(id, program)| *id != mine && Some(*id) != helper && ours(program)).collect()
+    }
+
+    /// The account whose app this is, by its folder: what an administrator runs isn't run as it.
+    fn account(&self) -> u32 {
+        fs::metadata(&self.folder).map_or_else(|_| effective_uid(), |folder| folder.uid())
+    }
+
+    /// The account process `id` runs as; none where that can't be told.
+    fn account_of(&self, id: u32) -> Option<u32> {
+        if self.fixture && fs::read_to_string(self.folder.join(TEST_ANOTHER_ACCOUNT)).is_ok_and(|ids| ids.split_whitespace().any(|other| other.parse() == Ok(id))) {
+            return Some(u32::MAX);
+        }
+        account_of(id)
     }
 
     /// The app's own program that brings it back as it restarts, where it runs: noted by its number, which
@@ -297,32 +373,40 @@ impl App {
         if self.exchange_failed(&bundle) {
             return Spot::Not("Kuvo couldn’t replace this copy in Applications. Update it from the account that installed it, or install a new copy from kuvo.run/download.".into());
         }
-        location(&bundle, &self.versions(), self.simulated_admin)
+        location(&bundle, &self.versions(), self.fixture)
     }
 
-    /// Puts the version that's chosen where the app is, in one swap, where the app isn't open. Whether it's
-    /// there now.
+    /// Puts the version that's chosen where the app is, in one swap, where this account doesn't have the app
+    /// open. Whether it's there now.
     pub fn put_in_place(&self) -> io::Result<bool> {
-        let (Some(bundle), Some(want)) = (self.bundle(), self.current()) else { return Ok(false) };
-        let Some(info) = Info::of(&bundle) else { return Ok(false) };
+        self.place().map(|way| way.is_none())
+    }
+
+    /// The same; what's in the way where it isn't there now.
+    fn place(&self) -> io::Result<Option<InTheWay>> {
+        let (Some(bundle), Some(want)) = (self.bundle(), self.current()) else { return Ok(Some(InTheWay::NotOurs)) };
+        let Some(info) = Info::of(&bundle) else { return Ok(Some(InTheWay::NotOurs)) };
         if info.version == want {
-            return Ok(true);
+            return Ok(None);
         }
-        let Some(_lock) = self.lock(Duration::ZERO)? else { return Ok(false) };
+        let Some(_lock) = self.lock(Duration::ZERO)? else { return Ok(Some(InTheWay::Changing)) };
         // (Asked again under the lock: another may have done it meanwhile.)
-        let (Some(info), Some(want)) = (Info::of(&bundle), self.current()) else { return Ok(false) };
+        let (Some(info), Some(want)) = (Info::of(&bundle), self.current()) else { return Ok(Some(InTheWay::NotOurs)) };
         if info.version == want {
-            return Ok(true);
+            return Ok(None);
         }
         // (Never over what this didn't put there, or a build to try: it's taken as what opens instead.)
-        if self.sparkle() || self.spot() != Spot::Writable || !self.placed().contains(&info.version) || !updates_itself(&bundle) || !self.mac_running().is_empty() {
-            return Ok(false);
+        if self.sparkle() || self.spot() != Spot::Writable || !self.placed().contains(&info.version) || !updates_itself(&bundle) {
+            return Ok(Some(InTheWay::NotOurs));
+        }
+        if !self.mac_running().is_empty() {
+            return Ok(Some(InTheWay::Open));
         }
         let new = self.kept_bundle(&want);
         if !new.try_exists()? && self.shared_bundle(&bundle, &want).is_some() {
             self.note_placed(&[&info.version, &want])?;
             self.exchange_beside(&bundle, &info, &want, None)?;
-            return Ok(true);
+            return Ok(None);
         }
         if Info::of(&new).is_none_or(|kept| kept.version != want || kept.id != info.id) {
             return Err(io::Error::new(io::ErrorKind::NotFound, format!("Kuvo {want} isn’t ready to be put in place")));
@@ -334,7 +418,7 @@ impl App {
         self.note_placed(&[&info.version, &want])?;
         if !writable(&bundle) {
             self.exchange_beside(&bundle, &info, &want, Some(&new))?;
-            return Ok(true);
+            return Ok(None);
         }
         swap(&bundle, &new)?;
         fs::rename(self.version_folder(&want), &displaced)?;
@@ -342,7 +426,7 @@ impl App {
         sync(&self.versions());
         self.note_placed(&[&want])?;
         touch(&bundle);
-        Ok(true)
+        Ok(None)
     }
 }
 
@@ -417,8 +501,8 @@ impl App {
         !writable(bundle) && identity(bundle).is_ok_and(|id| id == held)
     }
 
-    fn place_from_app(&self) -> io::Result<bool> {
-        let result = self.put_in_place();
+    fn place_from_app(&self) -> io::Result<Option<InTheWay>> {
+        let result = self.place();
         if result.is_err()
             && let (Some(bundle), Some(want), Some(previous)) = (self.bundle(), self.current(), self.previous())
             && !writable(&bundle)
@@ -574,41 +658,96 @@ impl App {
     }
 }
 
+// MARK: What kept it from being put in place
+
+impl App {
+    /// What a restart notes for the app that opens as it was, for a person.
+    fn note_held(&self, words: &str) -> io::Result<()> {
+        let Some(want) = self.current() else { return Ok(()) };
+        write_whole(&self.folder.join(HELD), &format!("{want}\n{words}\n"))
+    }
+
+    /// Why the version that waits isn't in place although the app restarted for it. None once it is, or once
+    /// another version waits.
+    pub fn held(&self) -> Option<String> {
+        let text = fs::read_to_string(self.folder.join(HELD)).ok()?;
+        let (version, words) = text.trim_end().split_once('\n')?;
+        let waits = self.current().is_some_and(|want| want == version) && self.bundle_info().is_some_and(|info| info.version != version);
+        (waits && !words.is_empty()).then(|| words.to_owned())
+    }
+}
+
 // MARK: Coming back as the new version
 
-/// How long the app that goes has to be gone.
-const GOES: Duration = Duration::from_secs(60);
+/// How long the app that closes has to be gone.
+const CLOSES: Duration = Duration::from_secs(60);
+/// The same for one that restarts, before it's ended: a person waits for it to come back.
+const GOES: Duration = Duration::from_secs(20);
+/// How long one that's asked to end has for that.
+const ENDS: Duration = Duration::from_secs(5);
 /// How long the version that's chosen has to be put in place before the app opens as it is.
-const PLACES: Duration = Duration::from_secs(60);
+const PLACES: Duration = Duration::from_secs(10);
 /// How long the updater has to decide: longer than a version has to open, twice.
 const DECIDES: Duration = Duration::from_secs(6 * 60);
 /// How long nothing of the app is open before it's opened again.
 const GONE: Duration = Duration::from_secs(3);
+/// How long the updater has to go back from a version that crashes, before this does.
+const GOES_BACK: Duration = Duration::from_secs(20);
+/// How often the app is opened until it runs.
+const OPENS: u32 = 5;
+const LOOKS: Duration = Duration::from_millis(250);
 
 /// What brings the app back once process `goes` is gone (`--bring-back`), or puts the version that's chosen
 /// in place only, as the app closes (`reopen` false). It's the app's own program, so macOS lets it change
-/// the app as it lets the app. It decides nothing: the updater does, in the app's folder.
+/// the app as it lets the app. It decides nothing that the updater does, in the app's folder. Whatever comes
+/// of the update, a person who pressed Restart has an app again ([`opens`]).
 pub fn bring_back(app: &App, goes: u32, reopen: bool, admin: &(dyn Fn(&[String]) -> bool + Sync)) -> i32 {
-    let began = Instant::now();
-    while runs(goes) {
-        if began.elapsed() > GOES {
-            return 1;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
     if !reopen {
-        return i32::from(!app.place_from_app().unwrap_or(false));
+        return i32::from(!is_gone(goes, CLOSES) || !app.put_from_app());
     }
-    let Some(bundle) = app.bundle() else { return 1 };
+    let going = Running::of(goes).filter(|_| app.mac_running().iter().any(|(id, _)| *id == goes));
+    if !is_gone(goes, GOES)
+        && let Some(going) = going
+    {
+        // (It was told to quit, and what's typed is kept as it's typed: Force Quit is all that's left.)
+        for signal in [libc::SIGTERM, libc::SIGKILL] {
+            going.signal(signal);
+            if is_gone(goes, ENDS) {
+                break;
+            }
+        }
+    }
+    let Some(bundle) = app.bundle().or_else(own_bundle) else { return 1 };
+    let _ = fs::remove_file(app.folder.join(HELD));
     let _ = write_whole(&app.folder.join(HELPER), &format!("{}\n", std::process::id()));
     let done = brought_back(app, &bundle, admin);
     let _ = fs::remove_file(app.folder.join(HELPER));
-    done
+    i32::from(!done)
 }
 
-fn brought_back(app: &App, bundle: &Path, admin: &(dyn Fn(&[String]) -> bool + Sync)) -> i32 {
-    // (Where only an administrator may change it, they're asked now, as a person pressed Restart.)
-    let for_admin = (app.spot() == Spot::Administrator).then(|| {
+/// Whether process `id` went within `limit`.
+fn is_gone(id: u32, limit: Duration) -> bool {
+    let until = Instant::now() + limit;
+    while runs(id) {
+        if Instant::now() >= until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// The bundle this program was opened from.
+fn own_bundle() -> Option<PathBuf> {
+    let own = std::env::current_exe().ok()?;
+    own.ancestors().find(|folder| folder.extension().is_some_and(|kind| kind == "app")).map(Path::to_path_buf)
+}
+
+/// Whether a person has an app now.
+fn brought_back(app: &App, bundle: &Path, admin: &(dyn Fn(&[String]) -> bool + Sync)) -> bool {
+    // (Where only an administrator may change it, they're asked now, as a person pressed Restart. Not while
+    // another copy of this account's is open: the swap would wait for that one.)
+    let for_admin = (app.spot() == Spot::Administrator && app.mac_running().is_empty()).then(|| {
         let (have, want) = (Info::of(bundle)?.version, app.current()?);
         (have != want).then_some(())?;
         let _ = app.note_placed(&[&have, &want]);
@@ -616,81 +755,143 @@ fn brought_back(app: &App, bundle: &Path, admin: &(dyn Fn(&[String]) -> bool + S
     });
     std::thread::scope(|scope| {
         let asked = for_admin.flatten().map(|arguments| scope.spawn(move || admin(&arguments)));
-        follow(app, bundle, asked.as_ref())
+        match follow(app, bundle, asked.as_ref()) {
+            Came::Back | Came::Closed => true,
+            Came::NotYet => opens(app, bundle),
+        }
     })
 }
 
+/// How the app stands as nothing is left to follow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Came {
+    /// It ran since it was opened.
+    Back,
+    /// A person closed it.
+    Closed,
+    /// Nothing says that a person has an app.
+    NotYet,
+}
+
+fn open(bundle: &Path) {
+    let _ = std::process::Command::new("/usr/bin/open").arg(bundle).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+}
+
+/// Opens the app until it runs: every way out that doesn't know of an app that does ends here.
+fn opens(app: &App, bundle: &Path) -> bool {
+    use std::os::unix::process::CommandExt as _;
+    for time in 1..=OPENS {
+        // (Its own program at last, where macOS can't open the bundle.)
+        match Info::of(bundle).filter(|_| time == OPENS) {
+            Some(info) => drop(std::process::Command::new(info.program(bundle)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).process_group(0).spawn()),
+            None => open(bundle),
+        }
+        let until = Instant::now() + GONE;
+        while Instant::now() < until {
+            if !app.mac_running().is_empty() {
+                return true;
+            }
+            std::thread::sleep(LOOKS);
+        }
+    }
+    false
+}
+
 /// Opens the app once the version that's chosen is in place, and again where the updater goes back.
-fn follow(app: &App, bundle: &Path, asked: Option<&std::thread::ScopedJoinHandle<'_, bool>>) -> i32 {
-    let open = || std::process::Command::new("/usr/bin/open").arg(bundle).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|done| done.success());
+fn follow(app: &App, bundle: &Path, asked: Option<&std::thread::ScopedJoinHandle<'_, bool>>) -> Came {
     let (mut began, mut seen) = (Instant::now(), Instant::now());
     let mut opened: Option<(String, u32)> = None;
-    let finish = |code: i32| code;
+    let mut came = Came::NotYet;
+    let mut held = InTheWay::NotOurs.words();
+    let mut crashes: Option<Instant> = None;
     loop {
+        // (Before what's in place is read: it may be put there as this ends.)
+        let answered = asked.is_none_or(|task| task.is_finished());
         // The scoped thread waits for approval however long it takes. Keep
         // following it so a late swap still gets an opening and a rollback.
-        if opened.is_none() && asked.is_some_and(|task| !task.is_finished()) {
+        if opened.is_none() && !answered {
             began = Instant::now();
         }
         let (at, want) = (Info::of(bundle).map(|info| info.version), app.current());
         let running = !app.mac_running().is_empty();
         if running {
             seen = Instant::now();
+            if opened.is_some() {
+                came = Came::Back;
+            }
         }
         let gone = seen.elapsed() > GONE;
-        if !running && at != want && asked.is_none()
-            && app.place_from_app().is_err() && app.exchange_failed(bundle)
-        {
-            open();
-            return finish(1);
+        if at != want && asked.is_none() {
+            match if running { Ok(Some(InTheWay::Open)) } else { app.place_from_app() } {
+                Ok(None) => {}
+                Ok(Some(way)) => held = way.words(),
+                Err(error) => {
+                    held = failed_words(&error);
+                    if app.exchange_failed(bundle) {
+                        return Came::NotYet;
+                    }
+                }
+            }
         }
         let at = Info::of(bundle).map(|info| info.version);
         let decided = app.previous().is_none() && at == want;
         match (&mut opened, at.as_ref().filter(|at| Some(*at) == want.as_ref())) {
             // (It's in place: opened, and once more where it went before it said that it's open.)
-            (None, Some(at)) if !running => {
+            (None, Some(at)) => {
                 // Only now can the trial open. Waiting for a password or copying the
                 // bundle must never use up the time it has to prove itself.
                 let _ = app.note_restarts();
-                open();
+                open(bundle);
                 opened = Some((at.clone(), 1));
                 seen = Instant::now();
             }
             (Some((version, times)), Some(at)) if !running && gone && (version != at || *times < 2 && !decided) => {
-                if version == at && was_closed(app, at) {
-                    return finish(0);
+                if version == at && app.was_closed() {
+                    return Came::Closed;
                 }
                 *times = if version == at { *times + 1 } else { 1 };
                 *version = at.clone();
-                open();
+                open(bundle);
                 seen = Instant::now();
             }
             _ => {}
         }
         if decided && opened.as_ref().is_some_and(|(version, _)| Some(version) == at.as_ref()) && (running || gone) {
-            return finish(0);
+            return came;
         }
-        // (It wasn't put in place: the app opens as it is, and the updater goes on later.)
-        // (Or an administrator didn't let it, or what they ran ended: it's as it is.)
-        if opened.is_none() && !running && (asked.is_none() && began.elapsed() > PLACES || asked.is_some_and(|asked| asked.is_finished()) && at != want) {
-            open();
-            return finish(0);
+        // (It wasn't put in place, or an administrator didn't let it: the app opens as it is, says so, and
+        // the updater goes on later.)
+        if opened.is_none() && answered && (asked.is_some() || began.elapsed() > PLACES) {
+            let _ = app.note_held(if asked.is_some() { NOT_APPROVED } else { held });
+            return Came::NotYet;
+        }
+        // (Nothing decides that it doesn't open: as the launcher elsewhere, the one before opens.)
+        if running || !app.crashes() {
+            crashes = None;
+        } else if crashes.get_or_insert_with(Instant::now).elapsed() > GOES_BACK {
+            let _ = app.back_from_crashes();
+            crashes = None;
         }
         if began.elapsed() > DECIDES {
-            return finish(0);
+            return if running { Came::Back } else if app.was_closed() { Came::Closed } else { Came::NotYet };
         }
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(LOOKS);
     }
 }
 
-/// Whether the version that opens was opened last and ended as it should.
-fn was_closed(app: &App, current: &str) -> bool {
-    let notes = app.openings();
-    let last = notes.iter().rev().find_map(|note| match note {
-        crate::openings::Note::Began { version, id, .. } if version == current => Some(*id),
-        _ => None,
-    });
-    last.is_some_and(|id| notes.contains(&crate::openings::Note::Ended { id }))
+impl App {
+    fn put_from_app(&self) -> bool {
+        self.place_from_app().is_ok_and(|way| way.is_none())
+    }
+
+    /// Chooses the version before the one that crashes, where the updater doesn't.
+    fn back_from_crashes(&self) -> io::Result<()> {
+        let Some(_lock) = self.lock(Duration::ZERO)? else { return Ok(()) };
+        match self.previous().filter(|_| self.crashes()) {
+            Some(previous) => self.select(&previous, None),
+            None => Ok(()),
+        }
+    }
 }
 
 /// A protected parent alone doesn't make a program safe to run as root.
@@ -1085,6 +1286,16 @@ fn program_of(id: u32) -> Option<PathBuf> {
     let read = unsafe { libc::proc_pidpath(libc::c_int::try_from(id).ok()?, path.as_mut_ptr().cast(), path.len() as u32) };
     let read = usize::try_from(read).ok().filter(|read| *read > 0)?;
     Some(PathBuf::from(std::ffi::OsStr::from_bytes(&path[..read])))
+}
+
+/// The account process `id` runs as, which any account may ask.
+fn account_of(id: u32) -> Option<u32> {
+    // SAFETY: a plain C struct, all zeroes, for proc_pidinfo to fill.
+    let mut info: libc::proc_bsdshortinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_bsdshortinfo>() as libc::c_int;
+    // SAFETY: a struct and its size.
+    let read = unsafe { libc::proc_pidinfo(libc::c_int::try_from(id).ok()?, libc::PROC_PIDT_SHORTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (read == size).then_some(info.pbsi_uid)
 }
 
 /// Every process this account may see, by its number and its program.
@@ -1487,6 +1698,108 @@ mod tests {
         assert!(fs::read_to_string(app.folder().join(UPDATER)).unwrap().contains("\"past\":true"));
         app.say(&says(false)).unwrap();
         assert!(fs::read_to_string(app.folder().join(UPDATER)).unwrap().contains("\"past\":false"));
+    }
+
+    /// `version` made ready and chosen in `app`, with `from` to go back to.
+    fn chosen(app: &App, version: &str, from: &str) {
+        let next = app.kept_bundle(version);
+        fs::create_dir_all(next.join("Contents/MacOS")).unwrap();
+        fs::write(next.join("Contents/Info.plist"), PLIST.replace("0.8.1", version)).unwrap();
+        fs::write(next.join("Contents/MacOS/kuvo"), "").unwrap();
+        app.select(version, Some(from)).unwrap();
+    }
+
+    /// A program that runs from `bundle` until it's killed.
+    struct Open(std::process::Child);
+
+    impl Open {
+        fn from(bundle: &Path) -> Self {
+            let program = bundle.join("Contents/MacOS/kuvo");
+            fs::remove_file(&program).unwrap();
+            fs::copy("/bin/sleep", &program).unwrap();
+            let child = std::process::Command::new(&program).arg("600").spawn().unwrap();
+            Self(child)
+        }
+    }
+
+    impl Drop for Open {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn every_process_says_whose_it_is() {
+        assert_eq!(account_of(std::process::id()), Some(effective_uid()));
+        assert_eq!(account_of(1), Some(0), "another account's, which this one may ask as well");
+        assert_eq!(account_of(u32::MAX / 2 - 3), None);
+    }
+
+    /// One app in Applications, two accounts with Kuvo open, and an update waiting in both.
+    #[test]
+    fn two_accounts_update_the_same_app_and_neither_is_in_the_others_way() {
+        let scratch = tempfile::tempdir().unwrap();
+        let there = bundle(&scratch.path().join("Applications"), PLIST);
+        let [one, two] = ["one", "two"].map(|name| {
+            let app = App::mac_fixture(scratch.path().join(name).join("app"));
+            app.note_bundle(&there).unwrap();
+            assert!(app.adopt().unwrap());
+            app
+        });
+        chosen(&one, "0.8.2", "0.8.1");
+        chosen(&two, "0.8.2", "0.8.1");
+        let open = Open::from(&there);
+        let id = open.0.id();
+        two.note_open("0.8.1", id).unwrap();
+        fs::write(one.folder().join(TEST_ANOTHER_ACCOUNT), id.to_string()).unwrap();
+        // It's the second's own, so only the first may put another version under it.
+        assert_eq!(two.place().unwrap(), Some(InTheWay::Open));
+        assert!(one.mac_running().is_empty());
+        assert_eq!(one.place().unwrap(), None);
+        assert_eq!(Info::of(&there).unwrap().version, "0.8.2");
+        // Its program went with its bundle, which stays for as long as it runs, and its own account still
+        // knows that it's open.
+        assert_eq!(one.open_versions(), ["v_0.8.1"]);
+        one.select("0.8.2", None).unwrap();
+        assert!(one.set_versions_aside(|_| false).0.is_empty());
+        assert!(one.kept_bundle("0.8.1").exists());
+        assert_eq!(two.mac_running().iter().map(|(id, _)| *id).collect::<Vec<_>>(), [id]);
+        // The second finds its version there and has only to open it.
+        assert_eq!(two.place().unwrap(), None);
+        assert!(two.adopt().unwrap());
+        assert_eq!(two.current().as_deref(), Some("0.8.2"));
+        // One with nothing ready takes what it finds as what opens.
+        let third = App::mac(scratch.path().join("three/app"));
+        fs::create_dir_all(third.versions()).unwrap();
+        third.note_bundle(&there).unwrap();
+        third.note_placed(&["0.8.1"]).unwrap();
+        assert!(third.adopt().unwrap());
+        assert_eq!((third.current().as_deref(), third.previous()), (Some("0.8.2"), None));
+        drop(open);
+        assert_eq!(one.set_versions_aside(|_| false).0.len(), 1);
+    }
+
+    #[test]
+    fn what_kept_an_update_is_said_until_its_in_place_or_another_waits() {
+        let scratch = tempfile::tempdir().unwrap();
+        let app = App::mac(scratch.path().join("app"));
+        let there = bundle(&scratch.path().join("Applications"), PLIST);
+        app.note_bundle(&there).unwrap();
+        app.adopt().unwrap();
+        chosen(&app, "0.8.2", "0.8.1");
+        assert_eq!(app.held(), None);
+        app.note_held(InTheWay::Open.words()).unwrap();
+        assert_eq!(app.held().as_deref(), Some(InTheWay::Open.words()));
+        chosen(&app, "0.8.3", "0.8.1");
+        assert_eq!(app.held(), None, "another waits");
+        app.select("0.8.2", Some("0.8.1")).unwrap();
+        assert!(app.held().is_some());
+        assert_eq!(app.place().unwrap(), None);
+        assert_eq!(app.held(), None, "it's in place");
+        for (code, says) in [(libc::ENOSPC, "disk is full"), (libc::EDQUOT, "disk is full"), (libc::EPERM, "App Management"), (libc::EACCES, "App Management"), (libc::EIO, "couldn’t go in")] {
+            assert!(failed_words(&io::Error::from_raw_os_error(code)).contains(says), "{code}");
+        }
     }
 
     #[test]

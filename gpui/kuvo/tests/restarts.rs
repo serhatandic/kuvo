@@ -453,6 +453,40 @@ fn going_back_is_said_once(cx: &mut TestAppContext) {
     assert!(back(&mut app, "0.8.2"));
 }
 
+/// It came back as it was: what kept the update is said until it's closed, and Restart is still there.
+#[gpui::test]
+fn what_kept_the_update_is_said_as_the_app_comes_back(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    app.updater.facts.borrow_mut().held = Some("Another copy of Kuvo was still open, so the update couldn’t go in.".into());
+    app.waits(Some("0.8.1"));
+    assert!(app.shows("update-held") && app.shows("restart-to-update"));
+    app.click("update-held-close");
+    assert!(!app.shows("update-held") && app.shows("restart-to-update"));
+    // Something else was in the way the next time.
+    app.updater.facts.borrow_mut().held = Some("This Mac’s disk is full, so the update couldn’t go in.".into());
+    app.waits(Some("0.8.1"));
+    assert!(app.shows("update-held"));
+    app.waits(None);
+    assert!(!app.shows("update-held"), "nothing waits any more");
+}
+
+/// Where it can't even begin to restart, the app stays open and says why, each time.
+#[gpui::test]
+fn an_app_that_cant_begin_to_restart_stays_and_says_why(cx: &mut TestAppContext) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut app = open(cx, folder.path());
+    app.cx.update(|_, cx| cx.set_global(Restarts { go: Rc::new(|_, _| Err("The disk is full, so Kuvo can’t restart to update.".into())) }));
+    app.waits(Some("0.8.1"));
+    for _ in 0..2 {
+        app.click("restart-to-update");
+        app.cx.run_until_parked();
+        assert!(app.shows("update-held") && app.shows("restart-to-update"));
+        app.click("update-held-close");
+        assert!(!app.shows("update-held"));
+    }
+}
+
 /// It's away from what a person works with: the composer, the title bar's buttons, and the side panel, beside the
 /// conversation in a wide window and over it in a narrow one.
 #[gpui::test]

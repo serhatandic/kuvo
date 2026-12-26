@@ -308,6 +308,9 @@ impl Home {
         let noted = crate::reopen::Reopened::new(window.is_window_active(), Some(crate::reopen::Placed::of(window.window_bounds())));
         if let Err(why) = (restarts.go)(&noted, cx) {
             eprintln!("{why}");
+            if let Some(updates) = crate::updates::Updates::get(cx) {
+                updates.update(cx, |updates, cx| updates.stays(why, cx));
+            }
         }
     }
 

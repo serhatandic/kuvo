@@ -825,7 +825,10 @@ fn updates(facts: Option<&UpdateFacts>) -> Vec<Block> {
     let row = match (&facts.can, &facts.ready, &facts.notice) {
         (Can::Not(why), ..) if why == crate::updates::NOT_THIS_BUILD => row(on, why, Control::None, Leading::Plain(IconName::Info)),
         (Can::Not(why), ..) => row(on, why, Control::None, Leading::Failed),
-        (_, Some(ready), _) => row(format!("Kuvo {ready} is ready"), "It opens once Kuvo restarts.", Control::Buttons(vec![Push::new("Restart", Act::Restart)]), Leading::Plain(IconName::Download)),
+        (_, Some(ready), _) => {
+            let (detail, leading) = facts.held.as_deref().map_or(("It opens once Kuvo restarts.", Leading::Plain(IconName::Download)), |held| (held, Leading::Failed));
+            row(format!("Kuvo {ready} is ready"), detail, Control::Buttons(vec![Push::new("Restart", Act::Restart)]), leading)
+        }
         (.., Some(notice)) => row(on, notice, Control::None, Leading::Failed),
         // (Sparkle couldn't start: it said why once, in its own window.)
         _ if !facts.automatic && !facts.can_check && !facts.busy => row(on, "It can’t look for updates now.", Control::None, Leading::Failed),

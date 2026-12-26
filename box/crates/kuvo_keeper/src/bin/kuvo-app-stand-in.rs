@@ -68,8 +68,9 @@ fn main() -> ExitCode {
 
 /// The stand-in in a Mac's bundle, which names the app's folder in `Contents/Resources/test-app-folder`.
 /// It's opened by macOS, so nothing it's given comes in its environment: the test asks it in a file in the
-/// app's folder (`test-<process>`) to `close`, `restart` (as Restart to Update does) or `quit` (as ⌘Q does,
-/// with a version waiting). `Contents/Resources/test-admin`, where it's there, stands in for an
+/// app's folder (`test-<process>`) to `close`, `restart` (as Restart to Update does), `restart-stuck` (the same,
+/// and it never goes) or `quit` (as ⌘Q does, with a version waiting). Run with `--another-account` it's a copy
+/// that stays open and says nothing here, as another account's. `Contents/Resources/test-admin`, where it's there, stands in for an
 /// administrator: what's run as one is run by it.
 #[cfg(target_os = "macos")]
 mod mac {
@@ -94,6 +95,9 @@ mod mac {
         match arguments {
             [first, goes] if first == "--bring-back" => return code(mac::bring_back(&app, goes.parse().ok()?, true, &admin)),
             [first, goes] if first == "--put-in-place-after" => return code(mac::bring_back(&app, goes.parse().ok()?, false, &admin)),
+            [only] if only == "--another-account" => loop {
+                std::thread::sleep(Duration::from_secs(1));
+            },
             [first, rest @ ..] if first == mac::AS_ADMIN => return code(mac::put_in_place_as_admin(rest)),
             _ => {}
         }
@@ -112,13 +116,16 @@ mod mac {
             let Ok(what) = std::fs::read_to_string(&asked) else { continue };
             let _ = std::fs::remove_file(&asked);
             let helper = match what.trim() {
-                "restart" => Some("--bring-back"),
+                "restart" | "restart-stuck" => Some("--bring-back"),
                 "quit" => Some("--put-in-place-after"),
                 _ => None,
             };
             if let Some(helper) = helper {
                 use std::os::unix::process::CommandExt as _;
                 Command::new(own).arg(helper).arg(std::process::id().to_string()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn().expect("its helper");
+            }
+            while what.trim() == "restart-stuck" {
+                std::thread::sleep(Duration::from_secs(1));
             }
             app.note_ended().expect("its note");
             return Some(ExitCode::SUCCESS);

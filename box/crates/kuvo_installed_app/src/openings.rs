@@ -134,6 +134,16 @@ impl App {
         notes.iter().filter(|note| gone(note)).count() >= 2
     }
 
+    /// Whether the version that opens now was opened last and ended as it should.
+    pub(crate) fn was_closed(&self) -> bool {
+        let (notes, current) = (self.openings(), self.current());
+        let last = notes.iter().rev().find_map(|note| match note {
+            Note::Began { version, id, .. } if Some(version) == current.as_ref() => Some(*id),
+            _ => None,
+        });
+        last.is_some_and(|id| notes.contains(&Note::Ended { id }))
+    }
+
     #[cfg(windows)]
     fn runs(&self, id: u32) -> bool {
         self.running().is_ok_and(|running| running.contains(&id))

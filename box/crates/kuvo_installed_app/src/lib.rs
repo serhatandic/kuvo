@@ -22,6 +22,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub mod coming_back;
 pub mod links;
 pub mod openings;
 pub mod registry;
@@ -78,7 +79,7 @@ pub struct App {
     /// A Mac's: its versions are put where its bundle is (`mac`).
     mac: bool,
     #[cfg(target_os = "macos")]
-    simulated_admin: bool,
+    fixture: bool,
 }
 
 impl App {
@@ -88,7 +89,7 @@ impl App {
             folder: folder.into(),
             mac: false,
             #[cfg(target_os = "macos")]
-            simulated_admin: false,
+            fixture: false,
         }
     }
 

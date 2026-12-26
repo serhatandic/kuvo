@@ -3,7 +3,7 @@
 //! opens it again. It never goes by itself. Where Restart is pressed it comes back where it was:
 //!
 //! 1. The app notes where it was ([`Reopened`], in its own folder), starts its own program as what brings
-//!    it back ([`bring_back`]), and quits.
+//!    it back (`kuvo_installed_app::coming_back`), and quits.
 //! 2. That waits for it to be gone, opens the launcher, and stays until the box has decided: the new
 //!    version opened (it ends), or the app is the one before again (it opens that). It decides nothing. It
 //!    has what the box hasn't, the person's own session with its screen.
@@ -13,13 +13,13 @@ use std::{
     collections::BTreeMap,
     fs, io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     rc::Rc,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use gpui::{App, Bounds, Global, Pixels, WindowBounds, point, px, size};
-use kuvo_installed_app::{App as InstalledApp, openings::Note};
+use kuvo_installed_app::{App as InstalledApp, coming_back::detached};
 use serde::{Deserialize, Serialize};
 
 /// What the app's program is asked to bring the app back: the process that goes follows.
@@ -28,14 +28,6 @@ pub const BRINGS_BACK: &str = "--bring-back";
 const FILE: &str = "reopen.json";
 /// How long what was noted counts: an app opened much later is opened anew.
 const COUNTS: Duration = Duration::from_secs(15 * 60);
-/// How long the app that goes has to be gone.
-const GOES: Duration = Duration::from_secs(60);
-/// How long the box has to decide: longer than a version has to open, twice.
-const DECIDES: Duration = Duration::from_secs(6 * 60);
-/// How long nothing of the app is open before it's opened again.
-const GONE: Duration = Duration::from_secs(3);
-/// How long something else may hold the app's lock before this gives way to it (a setup, a removal).
-const HELD: Duration = Duration::from_secs(3);
 
 /// Where the window was.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -266,12 +258,20 @@ impl Restarts {
 
     fn going(program: PathBuf, folder: PathBuf) -> Self {
         let go = move |noted: &Reopened, cx: &mut App| {
-            noted.note(&folder).and_then(|()| begin(&program)).map_err(|error| format!("Kuvo couldn’t restart: {error}. Close it and open it again."))?;
+            noted.note(&folder).and_then(|()| begin(&program)).map_err(|error| couldnt_begin(&error))?;
             RESTARTING.store(true, std::sync::atomic::Ordering::SeqCst);
             cx.quit();
             Ok(())
         };
         Self { go: Rc::new(go) }
+    }
+}
+
+/// Why the app goes on as it is instead of restarting.
+fn couldnt_begin(error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "The disk is full, so Kuvo can’t restart to update. Free up some space, then try again.".into(),
+        _ => format!("Kuvo couldn’t restart: {error}. Close it and open it again."),
     }
 }
 
@@ -281,98 +281,6 @@ fn begin(program: &Path) -> io::Result<()> {
     let mut command = Command::new(program);
     command.arg(BRINGS_BACK).arg(std::process::id().to_string());
     detached(&mut command).spawn().map(drop)
-}
-
-fn detached(command: &mut Command) -> &mut Command {
-    command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt as _;
-        command.process_group(0);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        // DETACHED_PROCESS, CREATE_NEW_PROCESS_GROUP
-        command.creation_flags(0x0000_0008 | 0x0000_0200);
-    }
-    if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
-        command.current_dir(home);
-    }
-    command
-}
-
-/// What [`BRINGS_BACK`] runs: waits for process `goes` to be gone, opens the app, and stays until the box
-/// has decided whether the new version stays. It ends with 0 where the app was opened.
-pub fn bring_back(program: &Path, goes: u32) -> i32 {
-    let Some(app) = InstalledApp::around(program) else { return 1 };
-    let own = app.version_of(program);
-    // (Only the app itself is waited for: a number that's another program's by now isn't.)
-    let runs = |id: u32| others(&app).contains(&id);
-    let began = Instant::now();
-    while runs(goes) {
-        if began.elapsed() > GOES {
-            return 1;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    let _ = app.note_restarts();
-    let open = || detached(&mut Command::new(app.launcher())).spawn().is_ok();
-    let mut opened = u32::from(open());
-    let (began, mut seen, mut free) = (Instant::now(), Instant::now(), Instant::now());
-    loop {
-        // (Something is installing or removing it: it's that one's to open from here.)
-        if matches!(app.lock(Duration::ZERO), Ok(Some(_))) {
-            free = Instant::now();
-        } else if free.elapsed() > HELD {
-            return 0;
-        }
-        let open_now = !others(&app).is_empty();
-        if open_now {
-            seen = Instant::now();
-        }
-        let gone = seen.elapsed() > GONE;
-        // It's decided: the new one stays, or the one before is what opens.
-        if app.previous().is_none() {
-            if app.current() == own && gone {
-                return i32::from(!open());
-            }
-            if app.current() != own || open_now && began.elapsed() > GONE {
-                return 0;
-            }
-        }
-        // (It went before it said that it's open: once more, as a person would. Not where a person closed it.)
-        if gone && opened < 2 && app.previous().is_some() {
-            if was_closed(&app) {
-                return 0;
-            }
-            opened += u32::from(open());
-            seen = Instant::now();
-        }
-        if began.elapsed() > DECIDES {
-            return 0;
-        }
-        std::thread::sleep(Duration::from_millis(250));
-    }
-}
-
-/// Whether the version that opens now was opened last and ended as it should.
-fn was_closed(app: &InstalledApp) -> bool {
-    let (notes, current) = (app.openings(), app.current());
-    let last = notes.iter().rev().find_map(|note| match note {
-        Note::Began { version, id, .. } if Some(version) == current.as_ref() => Some(*id),
-        _ => None,
-    });
-    last.is_some_and(|id| notes.contains(&Note::Ended { id }))
-}
-
-/// The app's programs that run, but for this one. (On Windows its launcher's too, for the moment it takes.)
-fn others(app: &InstalledApp) -> Vec<u32> {
-    #[cfg(windows)]
-    let running = app.running().unwrap_or_default();
-    #[cfg(unix)]
-    let running: Vec<u32> = app.running().into_iter().map(|(id, _)| id).collect();
-    running.into_iter().filter(|id| *id != std::process::id()).collect()
 }
 
 #[cfg(test)]
