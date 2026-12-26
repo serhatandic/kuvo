@@ -118,8 +118,16 @@ Its time comes from the field's own edit event where available, at least one abo
 old stamp. The computer is empty when its identity is unknown.
 Without a stamp, use the field's own change event, the note or removal date, or the
 creation date. An unrelated edit never dates the field. No reader can recover edits
-absent from all surviving copies. Competing values are recorded as ordinary notes with deterministic IDs so they
-survive rollback and a repeated merge. The usual limits of 200 notes and 50 events apply.
+absent from all surviving copies. Competing values are recorded as ordinary notes
+with deterministic IDs so they survive rollback and a repeated merge. The usual
+limits of 200 notes and 50 events apply.
+
+The state of a soft deletion must outlive the 50 visible events. Beta 104 clears
+`removed` on restore. Where neither side has a stamp for it, a later write on the
+live branch is evidence that the item was live after the deletion. The merge records
+the live state as the successor of that particular removal. It uses one tick after
+the removal, independent of the time of any subsequent title or priority change.
+This inference for two unstamped versions depends on their clock order.
 
 Offline edits keep one chain of revision bases. A client with an unknown base must
 refresh. Merge outstanding choices by ID, decisions by operation and additions by key.
@@ -134,7 +142,9 @@ For a peer with `work-queue.recovery`, a patch in a checked step or a return can
 write. The receiver computes the field stamps from the old and new values. When
 `observe` is true it appends the offline snapshot locally, applying the same retention
 limits. Only exact reproductions use this encoding. The step check covers the full
-result. Peers save the expanded step so that an older reader can still take over.
+result. The first observation uses an empty version chain and retains the other
+fields of the new history. Peers save the expanded step so that an older reader can
+still take over.
 
 A permanent deletion is final, unlike a move or a soft deletion. Its existing `deleted`
 fence can include the setup. Copies keep only the address and deletion time in that setup.
@@ -144,6 +154,11 @@ return the item, so the receipt stays for the life of the queue. A member runnin
 keeps a deletion marker as a temporary operation receipt. On upgrade Kuvo turns surviving
 markers into permanent fences. A member that missed one asks for the difference at reconnect.
 Each incoming row, including a pending return, is subject to local deletion receipts.
+If an incoming row is withheld or normalized, the copy keeps the position and
+discards the sender's check and the steps leading to it. A local removal without
+a replacement check invalidates the old one in the same transaction. The next
+comparison counts the rows actually stored, including after restart. An announcement
+cannot answer a request the member has yet to send.
 The member repeats the check until the main confirms agreement with `deleted: true`
 in the check, step reply or last page. A whole queue alone cannot settle a difference.
 `copyDeletes` carries at most 16,384 entries per list. On sorted key pages `after`
