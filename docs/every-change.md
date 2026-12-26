@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Grok Build refreshes an earlier install once on next use and then uses the package versions shipped with Kuvo.
 - Each computer can follow up to 64 conversation streams from another computer, leaving room for the rest of your setup.
 - The 4 GiB limit for a project copy now applies to the unpacked files as well as the download.
 - Kuvo stops reading an unusually large sign-in reply from a connected service.

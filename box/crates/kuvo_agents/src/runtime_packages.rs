@@ -38,6 +38,8 @@ pub struct Package {
 /// The program that installs: the engine's Bun (`BUN_BE_BUN=1`).
 #[derive(Clone, Debug)]
 pub struct Installer {
+    /// The complete dependency tree shipped with this release.
+    pub lock: &'static [u8],
     pub program: PathBuf,
     /// Arguments before Bun's own (none for Bun itself).
     pub leading: Vec<OsString>,
@@ -81,9 +83,9 @@ impl RuntimePackages {
     /// Whether an agent's packages are installed at their versions.
     pub fn has(&self, agent: &str, packages: &[Package]) -> bool {
         let folder = self.folder(agent);
-        packages
-            .iter()
-            .all(|package| installed_version(&folder, &package.name).as_deref() == Some(&package.version))
+        // Earlier installs only checked the top-level version. Upgrade them on first use.
+        fs::read(folder.join("bun.lock")).as_deref().ok() == Some(self.installer.lock)
+            && packages.iter().all(|package| installed_version(&folder, &package.name).as_deref() == Some(&package.version))
     }
 
     /// Install an agent's packages unless they are already there. Answers
@@ -150,6 +152,7 @@ impl RuntimePackages {
             staging.path().join("package.json"),
             serde_json::to_string_pretty(&manifest)?,
         )?;
+        fs::write(staging.path().join("bun.lock"), self.installer.lock)?;
         let mut env = self.installer.env.clone();
         env.insert("BUN_BE_BUN".into(), "1".into());
         env.insert("BUN_INSTALL".into(), self.cache.clone().into_os_string());
@@ -162,7 +165,7 @@ impl RuntimePackages {
         spawn.args = self.installer.leading.clone();
         spawn
             .args
-            .extend(["install", "--no-save", "--no-progress", "--silent"].map(OsString::from));
+            .extend(["install", "--frozen-lockfile", "--no-progress", "--silent"].map(OsString::from));
         if !optional {
             spawn.args.extend(["--omit", "optional"].map(OsString::from));
         }

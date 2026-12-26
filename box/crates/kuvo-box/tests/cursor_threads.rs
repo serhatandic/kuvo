@@ -157,6 +157,7 @@ fn write_standin_sdk(home: &Path, gate_dir: &Path) {
         "agents/runtime/cursor-{SDK_VERSION}/node_modules/@cursor/sdk"
     ));
     fs::create_dir_all(&sdk).unwrap();
+    fs::write(home.join(format!("agents/runtime/cursor-{SDK_VERSION}/bun.lock")), kuvo_agents::cursor::SDK_LOCK).unwrap();
     fs::write(
         sdk.join("package.json"),
         serde_json::to_string(&serde_json::json!({"name":"@cursor/sdk","version":SDK_VERSION,"type":"module","main":"index.js"})).unwrap(),
