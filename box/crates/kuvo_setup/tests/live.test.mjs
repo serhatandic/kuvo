@@ -1,5 +1,6 @@
 // Real Rust residents and their HTTP routes, with the controllable loopback relay.
 // The initial roster fixture represents the accepted state written by enrollment.
+import { readSetup, seedEarlierSetup } from "../../../../protocol/conformance/setup-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -14,11 +15,16 @@ import { seedPeerSetup } from "../../../../protocol/conformance/peer-fixture.mjs
 
 const binary = boxBinary();
 const app = { "x-kuvo-from": "app" };
+// Lease renewal and takeover both use the resident's own clock.
+const advance = (leases, offset, ...boxes) => {
+  leases.advance(offset);
+  for (const box of boxes) write(path.join(box.home, "run/test-setup-clock.json"), JSON.stringify({ offset }));
+};
 const linkPath = box => path.join(box.home, "run", "link.json");
-const entry = (box, kind) => readJSON(linkPath(box)).shared?.[kind];
+const entry = (box, kind) => readSetup(linkPath(box)).shared?.[kind];
 const get = (box, route = "kuvo/setup") => box.ask("GET", route);
 const post = (box, route, body) => box.ask("POST", route, body);
-const address = box => relayAddress(Buffer.from(readJSON(linkPath(box)).secret, "base64url"));
+const address = box => relayAddress(Buffer.from(readSetup(linkPath(box)).secret, "base64url"));
 
 async function bench(t, { handover = false, transferred, holdLeaseReply, startupTimeout } = {}) {
   const root = fs.realpathSync(scratch());
@@ -82,15 +88,14 @@ async function paired(t, options) {
   const b = computer("Lab");
   const c = options?.third ? computer("Third") : undefined;
   await a.start();
-  const first = readJSON(linkPath(a));
-  await until(() => leases.leaseFor(first.setup.id), "Studio should claim the initial lease");
+  const first = readSetup(linkPath(a));
   const id = first.setup.id;
   const aKey = first.setup.primary;
   await b.start();
-  const joined = readJSON(linkPath(b));
+  const joined = readSetup(linkPath(b));
   const bKey = joined.setup.primary;
   if (c) await c.start();
-  const third = c ? readJSON(linkPath(c)) : undefined;
+  const third = c ? readSetup(linkPath(c)) : undefined;
   await a.stop();
   await b.stop();
   await c?.stop();
@@ -107,16 +112,17 @@ async function paired(t, options) {
     write(path.join(b.home, checkpoints, file), fs.readFileSync(path.join(a.home, checkpoints, file)));
     if (c) write(path.join(c.home, checkpoints, file), fs.readFileSync(path.join(a.home, checkpoints, file)));
   }
-  write(linkPath(a), JSON.stringify(first));
-  write(linkPath(b), JSON.stringify(second));
-  if (c) write(linkPath(c), JSON.stringify({
+  seedEarlierSetup(linkPath(a), first);
+  seedEarlierSetup(linkPath(b), second);
+  if (c) seedEarlierSetup(linkPath(c), {
     ...third, setup: second.setup, sharedSetup: id, leadership: first.leadership,
     shared: first.shared, mac: aKey, macs: [aKey], macSigns: second.macSigns,
-  }));
+  });
   write(path.join(b.home, "setup-takeover.json"), JSON.stringify({ alwaysOn: true }));
+  // A computer alone has no lease to renew until it invites or adds a member.
   await a.start();
-  await b.start();
   await until(() => leases.leaseFor(id)?.roster?.[bKey] === joined.setup.sign, "the relay should learn the accepted roster");
+  await b.start();
   return { a, b, c, aKey, bKey, id, leases, relay };
 }
 
@@ -153,7 +159,7 @@ test("a sole computer starts with a signed epoch and saves after its relay goes 
   const { computer, leases } = await bench(t);
   const box = computer("Studio");
   await box.start();
-  const initial = readJSON(linkPath(box));
+  const initial = readSetup(linkPath(box));
   assert.equal(initial.formatVersion, 1);
   assert.equal(initial.setup.role, "primary");
   assert.equal(initial.setup.epoch, 1);
@@ -193,7 +199,7 @@ test("a member's independent edits and a conflicting choice survive takeover by 
   assert.deepEqual(entry(b, preference), entry(a, preference));
 
   await a.stop();
-  leases.advance(125000);
+  advance(leases, 125000, b);
   const next = await until(async () => {
     const answer = await get(b);
     return answer.json?.you?.role === "primary" && answer.json;
@@ -205,7 +211,7 @@ test("a member's independent edits and a conflicting choice survive takeover by 
   const retained = (await get(b, preferenceRoute)).json;
   assert.deepEqual(retained.fields, { totalSpend: { show: true }, codexFallback: "gpt-5.4" });
   assert.equal(retained.choices[0].id, clash.choices[0]);
-  const saved = readJSON(linkPath(b));
+  const saved = readSetup(linkPath(b));
   const cert = proof(saved.leadership["2"], saved.setup.sign);
   const checkpoint = readJSON(path.join(b.home, "run", "setup-checkpoints", cert.body.checkpoint + ".json"));
   const page = proof(checkpoint, saved.setup.sign).body.archives[0];
@@ -264,9 +270,9 @@ test("clock changes are persisted and stale settings revisions are refused", { t
 test("the current setup endpoint never advertises the old standby seat", { timeout: 25000 }, async t => {
   const { a, b, bKey } = await paired(t);
   await b.stop();
-  const link = readJSON(linkPath(b));
+  const link = readSetup(linkPath(b));
   link.setup.standby = bKey;
-  write(linkPath(b), JSON.stringify(link));
+  seedEarlierSetup(linkPath(b), link);
   await b.start();
   for (const box of [a, b]) {
     const { json: setup } = await get(box);
@@ -321,7 +327,7 @@ test("a stale preference choice refreshes before a current choice can commit", {
 test("a member misses two handovers and sees the former primary unlinked", { timeout: 65000 }, async t => {
   const { a, b, c, aKey, bKey } = await paired(t, { handover: true, third: true, startupTimeout: 40000 });
   await b.stop();
-  const link = readJSON(linkPath(b));
+  const link = readSetup(linkPath(b));
   link.sharedOutcomes = Object.fromEntries(Array.from({ length: 257 }, (_, index) => {
     const operation = createHash("sha256").update(`archive ${index}`).digest("base64url");
     return [operation, {
@@ -329,7 +335,7 @@ test("a member misses two handovers and sees the former primary unlinked", { tim
       proposal: operation, status: "committed",
     }];
   }));
-  write(linkPath(b), JSON.stringify(link));
+  seedEarlierSetup(linkPath(b), link);
   await b.start();
   const handover = async (box, target, epoch) => {
     const reply = await post(box, "kuvo/setup/handover", { primary: target, epoch });
@@ -347,13 +353,21 @@ test("a member misses two handovers and sees the former primary unlinked", { tim
   await c.start();
   const caught = await atEpoch(c, 3);
   assert.equal(caught.primary.key, aKey);
-  const after = readJSON(linkPath(c));
+  const after = readSetup(linkPath(c));
   assert.equal(after.leadership["2"], undefined);
   const certificate = proof(after.leadership["3"], after.setup.sign);
   const readCheckpoint = hash => readJSON(path.join(c.home, "run", "setup-checkpoints", hash + ".json"));
   const manifest = proof(readCheckpoint(certificate.body.checkpoint), after.setup.sign);
   const pages = manifest.body.archives.map(hash => JSON.parse(Buffer.from(readCheckpoint(hash).d, "base64url")));
-  assert.deepEqual(pages.map(page => Object.keys(page.body.outcomes).length), [256, 1]);
+  // The owners may have made their own receipts in addition to the 257
+  // seeded ones. Check the page boundary and every seeded operation.
+  const archived = pages.map(page => Object.keys(page.body.outcomes));
+  assert.equal(archived.length, 2);
+  assert.equal(archived[0].length, 256);
+  assert.ok(archived[1].length > 0 && archived[1].length <= 256);
+  const stored = new Set(archived.flat());
+  assert.equal(stored.size, archived.flat().length);
+  for (const operation of Object.keys(link.sharedOutcomes)) assert.ok(stored.has(operation), operation);
   for (const [operation, outcome] of Object.entries(link.sharedOutcomes)) {
     assert.deepEqual(after.sharedOutcomes[operation], outcome);
   }
@@ -366,7 +380,7 @@ test("a member misses two handovers and sees the former primary unlinked", { tim
   const receipt = proof(removed.json.proof, after.setup.sign);
   assert.equal(receipt.body.epoch, 3);
   await until(() => {
-    const local = readJSON(linkPath(b));
+    const local = readSetup(linkPath(b));
     const settled = [a, c].every(box => entry(box, "membershipAndAccess").value.removals?.[bKey]?.delivered);
     return local.setup?.id !== caught.setup && local.setup?.role === "primary" && settled;
   }, "The former primary did not leave and acknowledge its unlink.", 13000);
@@ -379,7 +393,7 @@ test("a member misses two handovers and sees the former primary unlinked", { tim
 
 test("a member forwards the main's signed documents to a third computer while the main is away", { timeout: 25000 }, async t => {
   const { a, b, c } = await paired(t, { third: true });
-  const readDocs = box => readJSON(linkPath(box)).docs;
+  const readDocs = box => readSetup(linkPath(box)).docs;
   const signedByMain = await until(() => {
     const docs = readDocs(b);
     return Object.keys(docs ?? {}).length === 2 && docs;
@@ -402,12 +416,12 @@ test("a saved preference reaches a witness only after the former main exits", { 
   assert.equal(entry(c, preference), undefined);
   await a.stop();
   await b.stop();
-  const saved = readJSON(linkPath(b));
+  const saved = readSetup(linkPath(b));
   delete saved.docs;
-  write(linkPath(b), JSON.stringify(saved));
-  const allowWitnessClaim = leases.disconnect(readJSON(linkPath(c)).shared.membershipAndAccess.value.boxes[2].key);
+  seedEarlierSetup(linkPath(b), saved);
+  const allowWitnessClaim = leases.disconnect(readSetup(linkPath(c)).shared.membershipAndAccess.value.boxes[2].key);
   await b.start();
-  leases.advance(125000);
+  advance(leases, 125000, b, c);
   await until(() => leases.leaseFor(id)?.holder === bKey, "the successor claims the lease");
   allowWitnessClaim();
   for (const unpause of resume) unpause();
@@ -451,7 +465,7 @@ test("a successor unavailable before readiness leaves the original lease in plac
     assert.equal(result.status, 503, result.text);
     assert.equal(leases.leaseFor(id).holder, aKey);
     assert.equal((await get(a)).json.epoch, 1);
-    assert.deepEqual(Object.keys(readJSON(linkPath(a)).leadership), ["1"]);
+    assert.deepEqual(Object.keys(readSetup(linkPath(a)).leadership), ["1"]);
   } finally {
     reconnect();
   }
@@ -488,7 +502,7 @@ test("a former main stopped immediately after transfer restarts as a member", { 
   assert.equal(result.status, 202, result.text);
   assert.equal(typeof resume, "function");
   await a.stop();
-  assert.equal(readJSON(linkPath(a)).setup.epoch, 1);
+  assert.equal(readSetup(linkPath(a)).setup.epoch, 1);
   await until(async () => (await get(b)).json.you.role === "primary", "the successor becomes main");
   resume();
   await a.start();
@@ -627,19 +641,25 @@ test("a member without zone data keeps the main's rules and warns if a later sav
   rules.write("UTC\0", 50);
   const check = async (sequence, zoneinfo) => {
     await a.stop();
-    const link = readJSON(linkPath(a));
+    const link = readSetup(linkPath(a));
     link.shared.setupTimeZone = {
       sequence, value: { kuvo: 1, zone: "Fixture/Unavailable", n: sequence, ...(zoneinfo && { zoneinfo }) },
     };
-    write(linkPath(a), JSON.stringify(link));
+    seedEarlierSetup(linkPath(a), link);
     await a.start();
+    // Replacing a stopped computer's file doesn't announce an edit. Give
+    // the main a real save to publish while the member stays connected.
+    if (sequence === 2) {
+      const saved = await post(a, "kuvo/personalities", { name: "Owl", description: "Quiet." });
+      assert.equal(saved.status, 200, saved.text);
+    }
     await until(() => entry(b, "setupTimeZone")?.sequence === sequence, "the zone save should replicate");
     const row = await until(async () => {
       const { json } = await get(b, "kuvo/settings/clock");
       const [current] = json.groups[0].rows;
       return current.value === "Fixture/Unavailable" && current.tone === (zoneinfo ? undefined : "warning") && current;
     }, "the replica should reach the clock endpoint");
-    assert.deepEqual(row.choices[0], { id: row.value, title: "Fixture › Unavailable" });
+    assert.deepEqual(row.choices[0], { id: row.value, title: "Unavailable" });
     const file = path.join(b.home, "wakes", "zoneinfo");
     if (zoneinfo) {
       assert.deepEqual(fs.readFileSync(file), rules);
@@ -660,7 +680,7 @@ test("a main that loses its grant refuses writes and follows the winning member"
   const blocked = await post(a, "kuvo/personalities", { name: "Fenced", description: "Changes once there is a lease." });
   assert.equal(blocked.status, 503, blocked.text);
   assert.equal(entry(a, "setupPersonalities"), undefined);
-  leases.advance(125000);
+  advance(leases, 125000, b);
   await until(() => leases.leaseFor(id)?.holder === bKey, "Lab should claim the expired grant");
   // The old main has no authority until it can confirm the current term.
   const again = await post(a, "kuvo/personalities", { name: "Fenced", description: "Still no grant." });
@@ -695,7 +715,7 @@ test("a corrupt signed checkpoint cannot reopen the setup's authority", { timeou
   const { computer } = await bench(t);
   const box = computer("Studio");
   await box.start();
-  const link = readJSON(linkPath(box));
+  const link = readSetup(linkPath(box));
   const cert = proof(link.leadership["1"], link.setup.sign);
   const checkpoint = path.join(box.home, "run", "setup-checkpoints", cert.body.checkpoint + ".json");
   await box.stop();
@@ -707,13 +727,13 @@ test("a corrupt signed checkpoint cannot reopen the setup's authority", { timeou
   const log = await box.start({ expectFailure: true });
   assert.match(log, /signed setup document: invalid document signature/);
   assert.equal(fs.readFileSync(checkpoint, "utf8"), corrupt);
-  assert.deepEqual(readJSON(linkPath(box)).leadership, link.leadership);
+  assert.deepEqual(readSetup(linkPath(box)).leadership, link.leadership);
 });
 
 test("an unknown link format leaves the setup files unchanged", { timeout: 12000 }, async t => {
   const { computer } = await bench(t);
   const box = computer("Studio");
-  const future = JSON.stringify({ formatVersion: 2, untouched: ["opaque"] });
+  const future = JSON.stringify({ formatVersion: 3, untouched: ["opaque"] });
   write(linkPath(box), future);
   const log = await box.start({ expectFailure: true });
   assert.match(log, /unsupported link state format/);
@@ -750,9 +770,12 @@ test("a draft denied by the setup capacity remains recoverable", { timeout: 2000
   const box = computer("Studio");
   await box.start();
   await box.stop();
-  const link = readJSON(linkPath(box));
-  link.shared.ownershipAssignments = { sequence: 1, value: "x".repeat(Math.floor(512 * 1024 / 3)) };
-  write(linkPath(box), JSON.stringify(link));
+  const link = readSetup(linkPath(box));
+  // Fill the current budget exactly. Starting above it would exercise
+  // the larger allowance for data already accepted from a newer main.
+  const assignments = link.shared.ownershipAssignments = { sequence: 1, value: "" };
+  assignments.value = "x".repeat(Math.floor(512 * 1024 / 3) - Buffer.byteLength(JSON.stringify(link.shared)));
+  seedEarlierSetup(linkPath(box), link);
   await box.start();
   const kind = "setupTimeZone";
   const before = await get(box, `kuvo/data/edits?kind=${kind}`);
@@ -827,12 +850,44 @@ test("a Mac starts its setup with the authenticated helper and leaves the privat
   const setup = (await get(box)).json;
   assert.equal(setup.you.role, "primary");
   assert.equal(setup.primary.kind, "mac");
-  const link = readJSON(linkPath(box));
+  const link = readSetup(linkPath(box));
   for (const field of ["key", "secret", "sign", "name", "relay"]) assert.equal(link[field], undefined, field);
   assert.equal(host.requests(), 1);
   await box.stop();
+  const projection = fs.readFileSync(linkPath(box));
+  assert.equal(JSON.parse(projection).formatVersion, 2);
+  // The commit survived but the Helper's selection still names the previous key.
+  write(linkPath(box), JSON.stringify({ ...JSON.parse(projection), keyNow: Buffer.alloc(32, 8).toString("base64url") }));
+  host.refuse(503, { reason: "locked", item: "phone-link/key", status: -25308 });
+  assert.match(await box.start({ expectFailure: true }), /Keychain is locked/);
+  assert.deepEqual(readSetup(linkPath(box)), link);
+  assert.deepEqual(fs.readFileSync(linkPath(box)), projection);
+  host.allow();
   await box.start();
   assert.equal((await get(box)).json.setup, setup.setup);
+});
+
+test("a refused Keychain read during a trial keeps the complete setup for rollback", async t => {
+  const { computer } = await bench(t);
+  const box = computer("Mac");
+  const seed = Buffer.alloc(32, 7).toString("base64url");
+  const host = await macHost(t, box, { key: seed, sign: seed, secret: seed });
+  const trial = path.join(box.home, "run/test-storage-trial");
+  write(trial, "earlier");
+  await box.start();
+  await box.stop();
+  const full = fs.readFileSync(linkPath(box));
+  const saved = JSON.parse(full);
+  assert.equal(saved.formatVersion, 1);
+  assert.ok(saved.leadership["1"].d && saved.shared.membershipAndAccess);
+  host.refuse(503, { reason: "locked", item: "phone-link/key", status: -25308 });
+  assert.match(await box.start({ expectFailure: true }), /Keychain is locked/);
+  assert.deepEqual(fs.readFileSync(linkPath(box)), full);
+  host.allow();
+  fs.unlinkSync(trial);
+  await box.start();
+  assert.equal((await get(box)).json.setup, saved.setup.id);
+  assert.equal(readJSON(linkPath(box)).formatVersion, 2);
 });
 
 test("a main with incoming devices off still revokes a device and delivers a machine unlink", { timeout: 50000 }, async t => {
@@ -841,7 +896,7 @@ test("a main with incoming devices off still revokes a device and delivers a mac
   const lab = computer("Lab");
   const { main, member } = seedPeerSetup(studio.home, relay.url);
   seedPeerSetup(lab.home, relay.url, 2);
-  const original = readJSON(linkPath(studio));
+  const original = readSetup(linkPath(studio));
   await macHost(t, studio, { key: original.key, sign: original.sign, secret: original.secret });
   const configuration = phones => write(path.join(studio.home, "run", "mac-link.json"),
     JSON.stringify({ phones, machines: true, relay: relay.url, name: "Studio", own: false }));
@@ -889,7 +944,7 @@ test("an older Mac main converts its signed checkpoint once under the relay leas
   });
   const box = computer("Studio");
   const { main, member } = seedPeerSetup(box.home, relay.url);
-  const old = readJSON(linkPath(box));
+  const old = readSetup(linkPath(box));
   await macHost(t, box, { key: old.key, sign: old.sign, secret: old.secret });
   const seed = Buffer.from(old.sign, "base64url");
   const signer = createPrivateKey({
@@ -910,7 +965,7 @@ test("an older Mac main converts its signed checkpoint once under the relay leas
     d: tip.toString("base64url"),
     s: sign(null, Buffer.concat([Buffer.from("kuvo-link doc v1\0"), tip]), signer).toString("base64url"),
   } };
-  write(linkPath(box), JSON.stringify(old));
+  seedEarlierSetup(linkPath(box), old);
 
   let process;
   const abandoned = box.start({ spawned: proc => { process = proc; } })
@@ -920,11 +975,11 @@ test("an older Mac main converts its signed checkpoint once under the relay leas
   process.child.kill("SIGKILL");
   await process.exited;
   assert.ok((await abandoned).error);
-  assert.deepEqual(readJSON(linkPath(box)), old);
+  assert.deepEqual(readSetup(linkPath(box)), old);
   interrupt = false;
 
   await box.start();
-  const current = readJSON(linkPath(box));
+  const current = readSetup(linkPath(box));
   assert.equal(current.setup.id, id);
   assert.equal(current.setup.epoch, epoch + 1);
   assert.equal(current.setup.primary, main.key);
@@ -937,7 +992,7 @@ test("an older Mac main converts its signed checkpoint once under the relay leas
   for (const key of ["key", "sign", "secret"]) assert.equal(current[key], undefined);
   await box.stop();
   await box.start();
-  assert.deepEqual(readJSON(linkPath(box)).setup, current.setup);
+  assert.deepEqual(readSetup(linkPath(box)).setup, current.setup);
 });
 
 test("relay restart grace lets the same main renew its expired grant", { timeout: 25000 }, async t => {

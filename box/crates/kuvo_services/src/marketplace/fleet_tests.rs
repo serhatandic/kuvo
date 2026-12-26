@@ -2778,7 +2778,7 @@ fn left_by_an_older_version(home: &Path, saved: bool) {
         entry["sequence"] = json!(entry["sequence"].as_u64().unwrap() + 1);
     }
     entry["value"] = copy;
-    std::fs::write(file, link.to_string()).unwrap();
+    kuvo_store::link::write(&file, &link).unwrap();
 }
 
 fn names(svc: &MarketplaceService) -> Vec<String> {

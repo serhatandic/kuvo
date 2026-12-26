@@ -1,5 +1,6 @@
 // The Vault's list beside the setup document (`vaultList`), with real computers over the stand-in
 // relay: what each has when rows are lost, the main goes, a box dies halfway or a beta's list moves.
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,7 +17,7 @@ const VAULT = "kuvo/vault";
 const LONG = 240_000;
 const secret = name => `vault-list-fixture-${name}-only-for-this-test`;
 const linkFile = each => path.join(each.computer.home, "run/link.json");
-const shared = each => readJSON(linkFile(each)).shared;
+const shared = each => readSetup(linkFile(each)).shared;
 const values = each => fs.readdirSync(path.join(each.computer.home, "box/vault/values")).filter(name => /^v_[a-z0-9]{10}$/.test(name));
 
 /** Whether an import isn't settled yet. */
@@ -50,7 +51,7 @@ async function joined(fixture, count = 2) {
     row ??= seeded;
     computers.push(computer);
   }
-  const { setup } = readJSON(path.join(computers[0].home, "run/link.json"));
+  const { setup } = readSetup(path.join(computers[0].home, "run/link.json"));
   const { rows } = row;
   fixture.leases.seed({ id: setup.id, primary: row.main.key, sign: row.main.sign }, Object.fromEntries(rows.map(each => [each.key, each.sign])), 1);
   const all = await Promise.all(computers.map(starts));
@@ -115,7 +116,7 @@ const withoutRows = (fixture, from, to) => without(fixture, from, to, /"kind":"l
  *  the computer says of itself waits too. `like` can be changed. */
 async function without(fixture, from, to, like, { lets = false, silent = false } = {}) {
   const wire = await loadWire(from.computer.home, from.computer.env);
-  const link = each => readJSON(linkFile(each));
+  const link = each => readSetup(linkFile(each));
   const address = each => relayAddress(Buffer.from(link(each).secret, "base64url"));
   const key = Buffer.from(link(to).key, "base64url"), sender = wire.publicOf(Buffer.from(link(from).key, "base64url"));
   const dropped = { count: 0, like }, held = [];
@@ -205,10 +206,10 @@ test("a beta's list moves out of the setup document as it is, also where the box
   const kept = file => readJSON(path.join(all[0].computer.home, "box/vault", file)).data;
   const list = { items: kept("items.json").map(({ localOriginal, ...item }) => item), grants: kept("grants.json"), pausedItems: { [stopped.id]: "Paused by you." }, pauseVersions: { [`item:${stopped.id}`]: "p1" } };
   for (const each of all) {
-    const link = readJSON(linkFile(each));
+    const link = readSetup(linkFile(each));
     delete link.shared.vaultList; delete link.setupReplica;
     link.shared.vaultCatalog = { sequence: 1, value: list };
-    fs.writeFileSync(linkFile(each), JSON.stringify(link));
+    seedEarlierSetup(linkFile(each), link);
     fs.rmSync(path.join(each.computer.home, "box/vault/lists"), { recursive: true });
   }
   // The main dies again and again at any point of it.
@@ -452,7 +453,7 @@ test("a computer that joins with hundreds of logins brings them all, renamed onl
     await alone.process.stop();
   }
   const rows = computers.map((computer, n) => seedPeerSetup(computer.home, fixture.relay.url, n + 1, 2));
-  const { setup } = readJSON(path.join(computers[0].home, "run/link.json"));
+  const { setup } = readSetup(path.join(computers[0].home, "run/link.json"));
   fixture.leases.seed({ id: setup.id, primary: rows[0].main.key, sign: rows[0].main.sign },
     { [rows[0].main.key]: rows[0].main.sign, [rows[0].member.key]: rows[0].member.sign }, 1);
   const began = Date.now();
@@ -659,7 +660,7 @@ test("an import that waits is kept once, and is still there where the computer i
   await has(desk, ["First"], "it never came");
   // The main has no relay, and its lease is over: its own import waits, in one file however often
   // it's tried.
-  const back = [fixture.relay.disconnect(relayAddress(Buffer.from(readJSON(linkFile(main)).secret, "base64url"))), fixture.leases.disconnect(main.key)];
+  const back = [fixture.relay.disconnect(relayAddress(Buffer.from(readSetup(linkFile(main)).secret, "base64url"))), fixture.leases.disconnect(main.key)];
   await new Promise(done => setTimeout(done, 65_000));
   const some = named("Main", 50);
   const said = (await brings(main, some)).json;
@@ -680,7 +681,7 @@ test("an import that waits is kept once, and is still there where the computer i
   assert.ok(waiting(desk));
   await desk.process.stop();
   const { main: row } = seedPeerSetup(desk.computer.home, fixture.relay.url, 1, 1, undefined, {}, () => {}, 9);
-  fixture.leases.seed({ id: readJSON(linkFile(desk)).setup.id, primary: row.key, sign: row.sign }, { [row.key]: row.sign }, 1);
+  fixture.leases.seed({ id: readSetup(linkFile(desk)).setup.id, primary: row.key, sign: row.sign }, { [row.key]: row.sign }, 1);
   desk = await starts(desk.computer);
   // (On a computer alone nothing says where an item is: they're all here.)
   await until(async () => JSON.stringify((await listed(desk)).map(item => item.name).sort()) === JSON.stringify(many), "the import is gone", 60_000, 500);
@@ -765,7 +766,7 @@ test("of what old mains and others bring back, whoever comes first, the latest p
 // Whatever the Vault holds, a change is its own row and what was signed (docs/architecture/relay-traffic.md).
 /** What these sent so far. */
 function counted(fixture, all) {
-  const addresses = all.map(each => relayAddress(Buffer.from(readJSON(linkFile(each)).secret, "base64url")));
+  const addresses = all.map(each => relayAddress(Buffer.from(readSetup(linkFile(each)).secret, "base64url")));
   return () => addresses.map(address => fixture.relay.carried(address))
     .reduce((sum, each) => ({ messages: sum.messages + each.frames, bytes: sum.bytes + each.bytes }), { messages: 0, bytes: 0 });
 }
