@@ -101,7 +101,7 @@ impl Copies {
                     let want: Vec<_> = theirs.iter().filter(|k| !ours.contains_key(**k)).collect();
                     let rows: Vec<_> = ours
                         .iter()
-                        .filter(|(k, _)| !theirs.contains(k.as_str()))
+                        .filter(|(k, _)| in_page(&said, k) && !theirs.contains(k.as_str()))
                         .map(|(_, v)| v)
                         .collect();
                     return Ok((!want.is_empty() || !rows.is_empty()).then(|| json!({"rows":rows,"want":want})));
@@ -109,9 +109,10 @@ impl Copies {
                 Ok(Some(json!({"keys":ours.keys().collect::<Vec<_>>()})))
             })
             .await?;
-        if let Some(mut answer) = answer {
-            answer["setup"] = setup.into();
-            self.send_to(&from, json!({"copyDeletes":answer}));
+        if let Some(answer) = answer {
+            for mail in mails(setup, answer) {
+                self.send_to(&from, mail);
+            }
         }
         Ok(())
     }
@@ -154,5 +155,65 @@ impl Copies {
             self.compare_deleted(setup, from, said).await?;
         }
         Ok(())
+    }
+}
+
+// A receipt has a 24-character ID and an i64. Even a page of the largest
+// pairs fits well below the 6 MB limit without relying on compression.
+const RECEIPTS_PER_PAGE: usize = 16_384;
+
+fn in_page(page: &Value, key: &str) -> bool {
+    page["after"].as_str().is_none_or(|lower| key > lower)
+        && page["through"].as_str().is_none_or(|upper| key <= upper)
+}
+
+fn mails(setup: &str, mut answer: Value) -> Vec<Value> {
+    let fields = ["rows", "want", "keys"];
+    if fields.iter().all(|key| store::array(answer.get(key)).len() <= RECEIPTS_PER_PAGE) {
+        answer["setup"] = setup.into();
+        return vec![json!({"copyDeletes":answer})];
+    }
+    let mut mails = Vec::new();
+    for field in fields {
+        let entries = store::array(answer.get(field));
+        for (index, chunk) in entries.chunks(RECEIPTS_PER_PAGE).enumerate() {
+            let mut page = json!({"setup":setup, (field):chunk});
+            if field == "keys" {
+                // Only absence within this sorted interval carries information.
+                // A lost page cannot make the rest of the other list look absent.
+                if index != 0 {
+                    page["after"] = entries[index * RECEIPTS_PER_PAGE - 1].clone();
+                }
+                if (index + 1) * RECEIPTS_PER_PAGE < entries.len() {
+                    page["through"] = chunk[chunk.len() - 1].clone();
+                }
+            }
+            mails.push(json!({"copyDeletes":page}));
+        }
+    }
+    mails
+}
+
+#[test]
+fn a_large_deletion_difference_fits_in_mail_without_losing_any_id() {
+    let count = 150_000;
+    for field in ["rows", "keys", "want"] {
+        let entries = (0..count).map(|n| {
+            if field == "rows" { json!([format!("wqi_{n:020}"), 1_700_000_000_000_i64]) }
+            else { json!(format!("{n:011}")) }
+        }).collect::<Vec<_>>();
+        let answers = mails("lab", json!({(field):entries}));
+        assert!(answers.len() > 1, "{field} went as one message");
+        if field == "keys" {
+            for key in ["00000000000", "00000016383", "00000016383a", "00000016384", "zzzzzzzzzzz"] {
+                assert_eq!(answers.iter().filter(|mail| in_page(&mail["copyDeletes"], key)).count(), 1);
+            }
+        }
+        let mut seen = Vec::new();
+        for mail in answers {
+            assert!(mail.to_string().len() < 6_000_000);
+            seen.extend(mail["copyDeletes"][field].as_array().unwrap().iter().cloned());
+        }
+        assert_eq!(seen, entries);
     }
 }
