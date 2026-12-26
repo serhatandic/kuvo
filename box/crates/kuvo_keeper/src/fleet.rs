@@ -842,7 +842,7 @@ impl Fetcher {
         self.check_newest(url, key, None).await
     }
 
-    /// Both addresses must reach the newest installed or offered release on this channel.
+    /// Both addresses must reach the newest signed release seen on this channel.
     /// The updater decides whether an empty channel has previously had a signed release.
     pub(crate) async fn check_newest(
         &self,

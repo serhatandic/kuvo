@@ -591,6 +591,38 @@ fn a_release_and_its_stop_come_from_the_second_address_where_the_first_has_them_
     }
 }
 
+#[test]
+fn a_beta_can_follow_stable_and_each_channel_remembers_its_own_highest_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("state");
+    let run = home.join("run");
+    let version = "0.9.0-beta.2";
+    let selected = on(&home, version, "ab", &requiring(version, "ab", "0.8.0"));
+    fs::create_dir_all(home.join("box")).unwrap();
+    let check = |beta: bool, found: Option<&str>, expect: &str| {
+        fs::write(home.join("box/kuvo-updates.json"), json!({"betas":beta}).to_string()).unwrap();
+        let path = if beta { "/releases/download/beta/boxes-current.json" } else { "/releases/latest/download/boxes-current.json" };
+        let (address, requests) = releases(found.into_iter().map(|v| (path.to_owned(), requiring(v, "cd", "0.8.0"))).collect());
+        let status = || fs::read(run.join("update.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).unwrap_or(Value::Null);
+        let before = status()["last"]["at"].clone();
+        let keeper = keeper(dir.path(), &home, &address);
+        let looked = until("the new channel was checked", || status()["last"]["at"] != before);
+        stop(keeper, &home);
+        fs::remove_file(run.join("off")).unwrap();
+        looked.unwrap();
+        assert_eq!(requests.try_recv().unwrap(), path);
+        assert_eq!(status()["last"]["result"], expect, "{:?} beta={beta}: {}", found, status());
+        assert_eq!(fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap(), selected);
+    };
+    check(true, Some(version), "current");
+    check(false, None, "current");
+    check(false, Some("0.8.2"), "current");
+    check(true, Some("0.9.0-beta.1"), "failed");
+    check(false, Some("0.8.1"), "failed");
+    check(false, None, "failed");
+    check(false, Some("0.8.2"), "current");
+}
+
 /// A signed but older release fails the check on either address. An unusable second
 /// address leaves the first address's result alone. None changes the selected release.
 #[test]
@@ -611,6 +643,11 @@ fn nothing_at_the_second_address_takes_a_computer_back() {
         let run = home.join("run");
         let selected = on(&home, "0.9.0", "ab", &requiring("0.9.0", "ab", "0.8.0"));
         made_ready(&home, "0.8.1", "cd");
+        if says == "failed" && !unreachable {
+            let state = kuvo_store::format::ObjectFormat::additive("Box update state");
+            let fields = json!({"seen":{"stable":"0.9.0"}});
+            fs::write(run.join("update.json"), state.encode(fields.as_object().unwrap().clone()).to_string()).unwrap();
+        }
         let second = there.map_or_else(closed, |there| releases(HashMap::from([(live.to_owned(), there)])).0);
         let keeper = keeper_with_second(dir.path(), &home, &first, &second);
         let last = || fs::read(run.join("update.json")).ok().and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).map(|status| status["last"].clone()).filter(|last| !last.is_null());

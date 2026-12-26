@@ -116,7 +116,7 @@ pub fn last_look(home: &Home) -> io::Result<(Found, Option<i64>)> {
     let found = match word("result") {
         Some("failed") if of_a_look && word("version").is_none() => Found::Failed,
         Some("blocked") => Found::Blocked(word("message").unwrap_or_default().to_owned()),
-        // (An empty feed leaves the version an earlier look found.)
+        // The channel can legitimately be behind an installed beta.
         Some("current") => Found::NothingNewer,
         _ => {
             let latest = fields.get("latest").and_then(Value::as_str).and_then(version_order);
@@ -130,10 +130,13 @@ pub fn last_look(home: &Home) -> io::Result<(Found, Option<i64>)> {
     Ok((found, at))
 }
 
-/// Unlike a round, a latest version is saved only after a signed release is read.
-pub(crate) fn has_seen_release(home: &Home) -> io::Result<bool> {
-    Ok(STATE.read(&home.run().join("update.json")).map_err(io::Error::other)?
-        .is_some_and(|state| state.fields.get("latest").is_some_and(Value::is_string)))
+/// The installed version and the unlabelled 'latest' may belong to the other channel.
+pub(crate) fn seen(home: &Home, channel: &str) -> io::Result<Option<String>> {
+    let Some(state) = STATE.read(&home.run().join("update.json")).map_err(io::Error::other)? else {
+        return Ok(None);
+    };
+    Ok(state.fields.get("seen").and_then(|seen| seen[channel].as_str())
+        .filter(|version| version_order(version).is_some()).map(str::to_owned))
 }
 
 pub fn checked_round(home: &Home) -> io::Result<Option<String>> {
@@ -156,11 +159,32 @@ pub fn note_check(
     round: Option<&str>,
     outcome: Option<Outcome>,
 ) -> io::Result<()> {
+    note_feed(home, latest, checked, round, outcome, None)
+}
+
+/// Remember the signed feed itself, even when the next install is an intermediate release.
+pub(crate) fn note_feed(
+    home: &Home,
+    latest: Option<&str>,
+    checked: i64,
+    round: Option<&str>,
+    outcome: Option<Outcome>,
+    signed: Option<(&str, &str)>,
+) -> io::Result<()> {
     let switched = match &outcome {
         Some(Outcome::Updated { from, to }) => Some((from.clone(), to.to_owned())),
         _ => None,
     };
     change(home, |fields| {
+        if let Some((channel, version)) = signed {
+            let seen = fields.entry("seen").or_insert_with(|| json!({}));
+            if !seen.is_object() { *seen = json!({}); }
+            if version_order(version) > seen[channel].as_str().and_then(version_order) {
+                seen[channel] = version.into();
+            }
+        } else if matches!(outcome, Some(Outcome::Current { .. })) && latest.is_none() {
+            fields.remove("latest");
+        }
         if let Some(latest) = latest {
             fields.insert("latest".into(), latest.into());
             fields.insert("checked".into(), checked.into());
