@@ -2064,7 +2064,8 @@ for (const tag of ["v0.7.2", "v0.8.0-beta.1"]) {
       fs.existsSync(path.join(path.dirname(binary.file), "kuvo-keeper")), "the pack carries the keeper that was built");
     const archive = path.join(root, "native.tar");
     assert.equal(spawnSync("tar", ["cf", archive, "-C", candidateTree, "box.json", "bin", "config"], { timeout: 30000 }).status, 0);
-    const native = gzipSync(fs.readFileSync(archive), { level: 1 }), hash = digest(native);
+    // (A debug build comes close to the 100 MB the bridge takes.)
+    const native = gzipSync(fs.readFileSync(archive)), hash = digest(native);
     let publish = false, checks = 0, signed;
     const pending = [];
     const feed = createServer((req, res) => {
