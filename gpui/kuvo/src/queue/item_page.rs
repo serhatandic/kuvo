@@ -161,7 +161,8 @@ enum Held {
 
 impl ItemWords {
     fn new(id: &str, client: kuvo_box::BoxClient, cx: &mut Context<QueueView>) -> ItemWords {
-        let title = cx.new(|cx| TextField::new(cx).bare().title().multi_line(1, 4).submits_on_enter(true).placeholder("Item title"));
+        // (As many lines as it takes: past a limit it would scroll, and lose its start.)
+        let title = cx.new(|cx| TextField::new(cx).bare().title().multi_line(1, usize::MAX).submits_on_enter(true).placeholder("Item title"));
         let composer = cx.new(|cx| Composer::item(client, cx));
         let body = composer.read(cx).field().clone();
         let (at_title, at_body, at_files, at_body_kept) = (id.to_owned(), id.to_owned(), id.to_owned(), id.to_owned());
