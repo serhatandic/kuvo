@@ -5409,7 +5409,13 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 }
                 if moves {
                     loop {
-                        if read_item().await["status"] == "in-progress" { break; }
+                        let running = read_item().await;
+                        if running["status"] == "in-progress" {
+                            for field in ["updated", "events", "notes"] {
+                                assert_eq!(running[field], before[field], "{name}: {field}");
+                            }
+                            break;
+                        }
                         tokio::task::yield_now().await;
                     }
                 } else {
@@ -5426,7 +5432,11 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 assert_eq!(code, 200, "{reply}");
                 time::timeout(HUNG, async {
                     loop {
-                        if read_item().await["updated"]["by"]["session"] == helper { break; }
+                        if read_item().await["sessions"].as_array().unwrap().iter()
+                            .any(|link| link["session"] == helper && link["working"] == true)
+                        {
+                            break;
+                        }
                         tokio::task::yield_now().await;
                     }
                 }).await.expect("The second linked session began working");
@@ -5440,16 +5450,15 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 if response["data"].as_array().unwrap().last().is_some_and(|row| row["type"] == "idle") { break; }
                 tokio::task::yield_now().await;
             }
-            if matches!(name, "todo" | "backlog" | "waiting" | "success" | "manual_review") {
-                // Its own turn moved it, and the end of that turn put it back.
+            if matches!(name, "todo" | "backlog" | "waiting" | "success" | "opt_out" | "manual_review") {
+                // The session list can catch up after idle. A turn never edits the item.
                 loop {
                     let item = read_item().await;
-                    if item["status"] == original && item["events"].as_array().unwrap().iter()
-                        .any(|event| event["from"] == "in-progress" && event["to"] == original && event["by"]["session"] == session)
-                    {
-                        assert_eq!(item["notes"], json!([]));
-                        break;
+                    for field in ["updated", "events", "notes"] {
+                        assert_eq!(item[field], before[field], "{name}: {field}");
                     }
+                    if item["status"] == original { break; }
+                    assert_eq!(item["status"], "in-progress", "{name}");
                     tokio::task::yield_now().await;
                 }
             } else if name == "agent_moved" {
@@ -6143,6 +6152,12 @@ async fn remove_project_on_another_computer() {
 /// A queue of `count` items like a person's main computer keeps: each with a description, notes,
 /// a history, a link and a conversation, and the first `attachments` with a file of `bytes` each.
 fn generated_queue(home: &Path, count: usize, attachments: usize, bytes: usize) -> Vec<String> {
+    let (ids, items) = generated_items(home, count, attachments, bytes);
+    queue::put_items(home, queue::OWN, "usr_you", &Value::Array(items));
+    ids
+}
+
+fn generated_items(home: &Path, count: usize, attachments: usize, bytes: usize) -> (Vec<String>, Vec<Value>) {
     let word = "measured ";
     let mut items = Vec::with_capacity(count);
     let mut ids = Vec::with_capacity(count);
@@ -6174,8 +6189,7 @@ fn generated_queue(home: &Path, count: usize, attachments: usize, bytes: usize) 
         items.push(row);
         ids.push(id);
     }
-    queue::put_items(home, queue::OWN, "usr_you", &json!(items));
-    ids
+    (ids, items)
 }
 
 /// As `start`, its log (standard error) kept in `log`, with each hold of the Work Queue's lock
@@ -6598,8 +6612,7 @@ async fn main_sends_only_the_signed_documents_missing_from_a_members_digest() {
 }
 
 /// Costs on the main while another computer's agent starts and stops linked work.
-/// Read the changed file on the member to observe delivery without generating
-/// more queue route traffic inside the measurement.
+/// Follow the main's live session list so observing a turn adds no queue requests to the measurement.
 #[cfg(all(unix, feature = "agent-runtime-fixture"))]
 #[tokio::test]
 #[ignore = "a measurement: run by hand"]
@@ -6615,11 +6628,10 @@ async fn measure_a_linked_turn_on_a_large_queue() {
             std::env::current_exe().unwrap().to_str().unwrap(),
         )
         .unwrap();
-        let ids = generated_queue(&main, 3_000, 0, 0);
+        let (ids, rows) = generated_items(&main, 3_000, 0, 0);
         let mut queues = std::collections::BTreeMap::<String, Vec<Value>>::new();
         let mut turns = Vec::new();
-        for (i, id) in ids.iter().enumerate() {
-            let mut row = queue::item(&main, queue::OWN, id).unwrap();
+        for (i, (id, mut row)) in ids.iter().zip(rows).enumerate() {
             let owner = if i % 167 == 0 {
                 "usr_you".to_string()
             } else {
@@ -6647,24 +6659,35 @@ async fn measure_a_linked_turn_on_a_large_queue() {
         for (owner, items) in queues {
             queue::put_items(&main, queue::OWN, &owner, &json!(items));
         }
-        let (_, _relay, [(main_process, _a), (_other, b)], logs) = generated_pair_from(scratch.path(), ids).await;
-        time::sleep(Duration::from_secs(3)).await;
+        let (_, _relay, [(main_process, a), (_other, b)], logs) = generated_pair_from(scratch.path(), ids).await;
+        let (code, mut lists) = request_start(&a, "GET", "kuvo/setup/sessions/list/events", None, true).await;
+        assert_eq!(code, 200);
+        loop {
+            let list = next_line(&mut lists).await;
+            if turns.iter().all(|(session, _)| list["sessions"][session].is_object()) { break; }
+        }
+        let saved = || turns.iter().map(|(_, id)| (
+            queue::item(&main, queue::OWN, id).unwrap(),
+            queue::item(&member, queue::COPY, id).unwrap(),
+        )).collect::<Vec<_>>();
+        let original = saved();
         let from = fs::metadata(&logs[0]).unwrap().len() as usize;
         let pid = main_process.id().unwrap();
         let before = cpu_seconds(pid);
-        for (session, id) in &turns {
-            for (action, state) in [("prompt", "in-progress"), ("interrupt", "todo")] {
+        for (session, _) in &turns {
+            for (action, running) in [("prompt", true), ("interrupt", false)] {
                 let route = format!("kuvo/agents/api/session/{session}/{action}");
                 let body = (action == "prompt")
                     .then(|| json!({"id":format!("msg_{session}"),"text":"wait for interrupt"}));
                 let (code, reply) = request(&b, "POST", &route, body, true).await;
                 assert_eq!(code, 200, "{reply}");
-                while queue::item(&member, queue::COPY, id).unwrap()["status"] != state {
-                    time::sleep(Duration::from_millis(50)).await;
+                loop {
+                    let list = next_line(&mut lists).await;
+                    let row = &list["sessions"][session];
+                    if row.is_object() && (row["running"] == true) == running { break; }
                 }
             }
         }
-        time::sleep(Duration::from_secs(2)).await;
         let cpu = cpu_seconds(pid) - before;
         let holds = held_by(&logs[0], from);
         let changes = (turns.len() * 2) as f64;
@@ -6674,7 +6697,8 @@ async fn measure_a_linked_turn_on_a_large_queue() {
             cpu * 1e3 / changes,
             held * 1e3 / changes
         );
-        assert!(holds.iter().any(|(_, by)| by.contains("mutate.rs")));
+        assert!(!holds.iter().any(|(_, by)| by.contains("mutate.rs")));
+        assert_eq!(saved(), original, "turns leave the main's items and their copies alone");
     })
     .await
     .expect("linked changes reached both computers");

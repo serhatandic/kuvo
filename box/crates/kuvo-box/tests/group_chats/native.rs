@@ -342,6 +342,22 @@ fn from_what_agents_read(value: Value) -> Value {
     }
 }
 
+#[test]
+fn stopping_a_resident_releases_its_queue_and_messages() {
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let (queue, messages) = runtime.block_on(async {
+        let machine = Machine::single().await;
+        let home = machine.home.path();
+        let queue = kuvo_store::work_queue::Database::of(home);
+        let messages = kuvo_store::messages::Messages::of(home);
+        assert!(Arc::strong_count(&queue) > 1 && Arc::strong_count(&messages) > 1);
+        (Arc::downgrade(&queue), Arc::downgrade(&messages))
+    });
+    // Dropping the runtime also stops the resident's background tasks.
+    drop(runtime);
+    assert_eq!((queue.strong_count(), messages.strong_count()), (0, 0));
+}
+
 impl Machine {
     async fn boot(
         home: tempfile::TempDir,

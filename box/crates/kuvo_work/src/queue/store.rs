@@ -107,7 +107,7 @@ pub(super) struct Store {
     pub root: PathBuf,
     pub(super) saved: Arc<Saved>,
     /// What the sessions on the items do, once that's followed here (`turns`).
-    pub(super) turns: Arc<std::sync::OnceLock<super::turns::Turns>>,
+    turns: Option<Arc<super::turns::Turns>>,
     startup: tokio::sync::watch::Sender<Startup>,
 }
 
@@ -127,13 +127,17 @@ enum Startup {
 impl Store {
     pub fn new(home: &Path) -> Self {
         let root = home.join("run").join("work-queue");
-        Self { saved: Saved::of(&root), root, turns: Default::default(), startup: tokio::sync::watch::channel(Startup::Ready).0 }
+        Self { saved: Saved::of(&root), root, turns: None, startup: tokio::sync::watch::channel(Startup::Ready).0 }
     }
 
     pub(super) fn deferred(home: &Path) -> Self {
         let mut store = Self::new(home);
         store.startup = tokio::sync::watch::channel(Startup::Pending).0;
         store
+    }
+
+    pub(super) fn with_turns(self, turns: super::turns::Turns) -> Self {
+        Self { turns: Some(Arc::new(turns)), ..self }
     }
 
     pub(super) fn check_ready(&self) -> Result<(), Error> {
@@ -233,7 +237,7 @@ impl Store {
     /// `queue_list`, `queue_show` and every lookup read this.
     pub fn items(&self) -> Result<Items, Error> {
         let all = self.kept_items()?;
-        Ok(match self.turns.get() {
+        Ok(match self.turns.as_deref() {
             Some(turns) => super::turns::shown(turns, all),
             None => all,
         })
@@ -242,7 +246,7 @@ impl Store {
     /// These items, each as it shows.
     pub fn all_shown(&self, items: &[Arc<Item>]) -> Items {
         let items = Arc::new(items.to_vec());
-        match self.turns.get() {
+        match self.turns.as_deref() {
             Some(turns) => super::turns::shown(turns, items),
             None => items,
         }
@@ -250,14 +254,14 @@ impl Store {
 
     /// Which items here show another status than they keep, and why: what a list compares.
     pub fn covered(&self) -> Result<Vec<(String, super::turns::Covered)>, Error> {
-        let Some(turns) = self.turns.get() else { return Ok(Vec::new()) };
+        let Some(turns) = self.turns.as_deref() else { return Ok(Vec::new()) };
         let all = self.kept_items()?;
         Ok(super::turns::covered(turns, &all).into_iter().map(|(at, covered)| (all[at].id.clone(), covered)).collect())
     }
 
     /// An item as it shows. `working`: the session whose call this is, at work on what it's on.
     pub fn as_shown<'a>(&self, item: &'a Item, working: Option<&str>) -> std::borrow::Cow<'a, Item> {
-        let covered = self.turns.get().and_then(|turns| turns.now(working).covers(item).filter(|_| turns.followed()));
+        let covered = self.turns.as_deref().and_then(|turns| turns.now(working).covers(item).filter(|_| turns.followed()));
         let Some(covered) = covered else { return std::borrow::Cow::Borrowed(item) };
         let mut item = item.clone();
         super::turns::show(&mut item, covered);
@@ -266,12 +270,12 @@ impl Store {
 
     /// Whether sessions at work show their items In progress by themselves.
     pub fn follows_turns(&self) -> bool {
-        self.turns.get().is_some_and(super::turns::Turns::followed)
+        self.turns.as_deref().is_some_and(super::turns::Turns::followed)
     }
 
     /// The status in `row` was just chosen (`turns::hold`).
     pub fn hold(&self, owner: &str, row: &mut Value, working: Option<&str>, at: i64) {
-        let (Some(turns), Some(mut item)) = (self.turns.get(), Item::read(owner, row)) else { return };
+        let (Some(turns), Some(mut item)) = (self.turns.as_deref(), Item::read(owner, row)) else { return };
         super::turns::hold(&mut item, &super::turns::Chosen::Now(&turns.now(working), at));
         row["sessions"] = item.sessions.into();
     }
