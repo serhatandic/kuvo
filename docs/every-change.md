@@ -8,7 +8,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - Kuvo waits less for the disk while a reply streams. If the computer loses power, the unfinished part of the current step may be missing. Sent messages and finished steps stay saved.
-- If a command Codex left running holds up your next message after an update, you can wait for it to finish or choose Stop and Send Now. The action stays visible in a narrow window.
+- If a command Codex left running holds up your next message after an update, you can wait for it to finish or choose Stop and Send Now. In a narrow window the message and action take priority. Hover over the message to see why it’s waiting.
 - Kuvo writes much less to your disk while agents work: a file that says the same as before isn't saved again, and more changes save only what changed.
 - A computer that was off or restarted gets only what changed meanwhile. Before, it could be sent every archived conversation again, more than once.
 - After an interrupted move, an empty folder left on the receiving computer no longer blocks another attempt.
