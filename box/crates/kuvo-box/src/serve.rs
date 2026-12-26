@@ -493,7 +493,7 @@ pub async fn run(
             accounts.clone(),
             standalone_plans.clone(),
         ));
-        let runs = kuvo_agents::session_runs::SessionRuns::start_with_limits(
+        let (runs, start) = kuvo_agents::session_runs::SessionRuns::prepare_with_limits(
             accounts.clone(),
             sessions.clone(),
             home.to_owned(),
@@ -504,14 +504,12 @@ pub async fn run(
             },
             usage::Turns::start(limits.clone(), accounts.clone()),
             bot_name.clone(),
+            Some(Arc::new(engine.hold_old_lines())),
         );
-        peers
-            .follow_notice_asks(
-                runs.notice_requests()
-                    .with_more(super::vault_asks::live_requests(&vault, &work_asks, &proposals, &group_chat_asks))
-                    .with_unreadable(vault.requests_unreadable()),
-            )
-            .await?;
+        let requests = runs.notice_requests()
+            .with_more(super::vault_asks::live_requests(&vault, &work_asks, &proposals, &group_chat_asks))
+            .with_unreadable(vault.requests_unreadable());
+        peers.follow_notice_asks(requests.clone()).await?;
         runs.use_person(at_computer.presence());
         agent_handover = Some((runs.clone(), runtime.clone()));
         if analytics.is_some() {
@@ -586,7 +584,7 @@ pub async fn run(
         if let Some(readers) = &standalone_plans {
             readers.use_agents(accounts.clone());
         }
-        engine
+        let engine = engine
             .with_agent_model_source(Arc::new(agents::Models {
                 runtime,
                 agents: accounts,
@@ -594,7 +592,9 @@ pub async fn run(
                 standalone: standalone_plans.clone(),
                 rows: Some(rows),
             }))
-            .with_agent_sessions(Arc::new(inventory))
+            .with_agent_sessions(Arc::new(inventory));
+        start(requests);
+        engine
     } else {
         found::register(None, engine.clone(), &mut routes);
         engine.with_agent_sessions(Arc::new(agents::sessions::Inventory {

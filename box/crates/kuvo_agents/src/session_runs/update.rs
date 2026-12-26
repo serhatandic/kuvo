@@ -172,6 +172,7 @@ pub(super) type Restorings = watch::Sender<BTreeMap<String, Restoring>>;
 
 /// The request IDs a notice may still be about, including ones expected to replay
 /// from an adopted turn. Uses the existing replay watcher and its deadline.
+#[derive(Clone)]
 pub struct NoticeRequests {
     pending: watch::Receiver<Arc<BTreeMap<AskKey, PendingAsk>>>,
     restoring: watch::Receiver<BTreeMap<String, Restoring>>,

@@ -635,8 +635,8 @@ export async function scriptedCodex(fixture = {}) {
   const codex = {
     binary, home, env, root: base.HOME,
     get listener() { return listener; },
-    async start() {
-      resident = startBox({ binary, home, env, relay });
+    async start(version = binary) {
+      resident = startBox({ binary: version, home, env, relay });
       listener = await serving(resident);
       return listener;
     },

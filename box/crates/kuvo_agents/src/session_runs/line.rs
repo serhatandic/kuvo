@@ -22,6 +22,14 @@ use std::{
     time::Duration,
 };
 
+#[derive(Default, PartialEq)]
+pub(super) enum Recovery {
+    #[default]
+    None,
+    Checking,
+    Question,
+}
+
 /// How often uncertain handoffs are looked at again.
 const CHECK_STEERS: Duration = Duration::from_secs(1);
 /// How long a wake-up that's due waits to look again at a queue that couldn't be read.
@@ -70,6 +78,12 @@ fn persons(input: &Input) -> bool {
 
 fn stopped_answer(input: &Input) -> bool {
     input.card_answer.is_some() && input.other.get(STOPPED_ANSWER) == Some(&Value::Bool(true))
+}
+
+/// Chosen to start before Kuvo stopped. A handoff still has to be
+/// settled before this intent can be acted on.
+fn selected_to_start(input: &Input) -> bool {
+    input.send_now || input.start_state == Some(StartState::Preparing)
 }
 
 pub(super) enum Request {
@@ -2068,7 +2082,7 @@ impl Service {
             if !self.restored(state, &session).await {
                 return;
             }
-            self.wake(state, &session).await;
+            state.conversation(&session).recovery = Recovery::Checking;
         }
         let turn = match &state.conversation(&session).doing {
             Doing::Starting { .. } => Under::Starts,
@@ -2425,6 +2439,16 @@ impl Service {
         }
         if remaining {
             self.check_steers_soon(state, session);
+        }
+        // Even a definite refusal can be about a message from weeks ago.
+        // Decide what may go on before retrying it or taking its successor.
+        if state.conversation(session).recovery == Recovery::Checking {
+            if !remaining {
+                return self.after_restart(state, session).await;
+            }
+            if retry {
+                return;
+            }
         }
         if retry && let Ok(Some(line)) = self.store.line(session).await
             && let Some(input) = line.iter().find(|input| {
@@ -3178,6 +3202,7 @@ impl Service {
         if !resume {
             let conversation = state.conversation(session);
             conversation.decline_own = true;
+            conversation.recovery = Recovery::None;
             conversation.now_waits.clear();
             if conversation.asked.take().is_some() {
                 self.emit_idle(state, session);
@@ -3685,6 +3710,105 @@ impl Service {
         self.spawn_start(state, session.to_owned(), turn, policy, None, None, 0);
     }
 
+    /// Continue only a line the agent owns. A held message may be the
+    /// first one in a new conversation, or a queued one promoted by a
+    /// handover. Both must go through the same ask and usage checks.
+    pub(super) async fn after_restart(&self, state: &mut State, session: &str) {
+        use crate::session_store::MessageOrder;
+
+        let conversation = state.conversation(session);
+        conversation.recovery = Recovery::None;
+        if !matches!(conversation.doing, Doing::Idle) || conversation.asked.is_some() {
+            return;
+        }
+        let (line, held, in_turn) = match self.store.admitted_line(session).await {
+            Ok(Some(line)) => line,
+            Ok(None) => return,
+            Err(_) => return self.retry_recovery(state, session),
+        };
+        if in_turn {
+            return;
+        }
+        // A start or a steer may have reached the agent. Let the normal
+        // receipt check settle it before taking a message behind it.
+        if line.iter().any(|input| input.begins_unanswered() || input.steer_receipt.is_some() || stopped_answer(input)) {
+            return self.retry_recovery(state, session);
+        }
+        let Some(index) = next_in_line(&line, true, false, |id| {
+            held.iter().any(|item| item == id) || line.iter().any(|item| item.id == id && item.is_routine())
+        }) else {
+            return;
+        };
+        let next = &line[index];
+        if next.is_compaction() {
+            return;
+        }
+        // Lazy repair writes an interrupted end without emitting a turn
+        // event. Its time is that of the last row before the interruption.
+        let page = match self.store.message_page(session, None, 1, MessageOrder::NewestFirst).await {
+            Ok(Some(page)) => page,
+            Ok(None) => return,
+            Err(_) => return self.retry_recovery(state, session),
+        };
+        let end = page.messages.first();
+        let row_at = end.and_then(|row| {
+            row["time"]["completed"].as_u64().or_else(|| row["time"]["created"].as_u64())
+        });
+        let queued_at = match self.store.waiting_since(session, &next.id).await {
+            Ok(at) => at.or_else(|| next.other.get("time")?["created"].as_u64())
+                .or_else(|| next.other.get("at")?.as_u64()),
+            Err(_) => return self.retry_recovery(state, session),
+        };
+        // Old releases could leave an unpaused line behind for months.
+        // Compare both ways: an implausibly fast clock isn't consent either.
+        let now = kuvo_store::now_ms_u64();
+        if !row_at.max(queued_at).is_some_and(|at| at > 0 && now.abs_diff(at) <= 86_400_000) {
+            if let Some(hold) = &self.hold_old_line {
+                let steers = line.iter().filter(|item| item.delivery == Delivery::Steer || selected_to_start(item))
+                    .map(|item| item.id.clone()).collect();
+                if let Err(error) = hold(session.to_owned(), steers).await {
+                    eprintln!("Kuvo could not pause the old queue in {session}: {error}");
+                    self.retry_recovery(state, session);
+                }
+            }
+            return;
+        }
+        // A successful turn whose follow-up was cut short also qualifies.
+        // A Stop, failure or missing end isn't permission to start a queue.
+        let selected = selected_to_start(next);
+        if !selected && !next.held && !end.is_some_and(|row| row["type"] == "idle" &&
+            (row["outcome"] == "succeeded" || row["outcome"] == "interrupted" && row["reason"] == "restart"))
+        {
+            return;
+        }
+        if state.requests.snapshot().contains_key(session) {
+            state.conversation(session).recovery = Recovery::Question;
+            let (mut requests, commands, session) = (state.requests.clone(), self.commands.clone(), session.to_owned());
+            tokio::spawn(async move {
+                while requests.snapshot().contains_key(&session) {
+                    if requests.changed().await.is_err() { return }
+                }
+                if let Some(commands) = commands.upgrade() {
+                    let _ = commands.send(Command::AfterRestart { session }).await;
+                }
+            });
+            return;
+        }
+        if selected {
+            if let Err(error) = self.set_delivery(state, session, &next.id, Delivery::Steer, true, true, false).await {
+                eprintln!("Kuvo could not resume Send Now in {session}: {error}");
+                self.retry_recovery(state, session);
+            }
+        } else {
+            self.advance(state, session, Some(true)).await;
+        }
+    }
+
+    fn retry_recovery(&self, state: &mut State, session: &str) {
+        state.conversation(session).recovery = Recovery::Checking;
+        self.check_steers_soon(state, session);
+    }
+
     /// As the resident starts: a turn an earlier one left unfinished (and
     /// no agent goes on with) is closed when it's first needed, uncertain handoffs are looked at,
     /// and what an earlier resident held for this one goes, each once.
@@ -3727,11 +3851,17 @@ impl Service {
             }
         }
         going_on.extend(retried.iter().cloned());
+        let waiting = self.store.waiting_sessions().await.inspect_err(|error| {
+            eprintln!("Kuvo could not list waiting messages, checking each conversation: {error}");
+        }).ok();
         for header in headers {
             let session = header.id().to_owned();
+            let repair = !going_on.contains(&session) && !self.store.background().has_child(&session);
             // (Before its unfinished turn is closed, which says that the message's start was cut
             // short. A turn that goes on here settles its own.)
-            let line = if going_on.contains(&session) {
+            let line = if waiting.as_ref().is_some_and(|ids| !ids.contains(&session)) {
+                Ok(None)
+            } else if going_on.contains(&session) {
                 self.store.line(&session).await
             } else {
                 self.store.line_after_restart(&session).await
@@ -3739,7 +3869,7 @@ impl Service {
             // (Closed, and a title an older bridge kept with Codex's directives as words read, as
             // its messages are first needed: one nobody opens stays as it was. One whose turn goes
             // on here has it read now. Its replies are read so a page at a time, as they're read.)
-            if !going_on.contains(&session) && !self.store.background().has_child(&session) {
+            if repair {
                 // (Not closed before what its start left is back in the line.)
                 if line.is_ok() {
                     self.store.repair_when_needed([session.clone()]);
@@ -3826,10 +3956,13 @@ impl Service {
                 Ok(None) => continue,
                 Err(error) => {
                     eprintln!("Kuvo could not restore the queue in {session}: {error}");
+                    if repair {
+                        self.retry_recovery(state, &session);
+                    }
                     None
                 }
             };
-            let line = admitted.as_ref().map_or(&line, |(line, _)| line);
+            let line = admitted.as_ref().map_or(&line, |(line, ..)| line);
             if line
                 .iter()
                 .any(|input| input.can_steer_now() && input.delivery == Delivery::Steer)
@@ -3844,29 +3977,32 @@ impl Service {
             }
             // With the queue unread, nobody knows what may start: what waits keeps its restart
             // marker, for the next start that can read it.
-            let Some((_, held)) = &admitted else { continue };
-            for input in line.iter().filter(|input| (input.send_now || input.start_state == Some(StartState::Preparing)) && input.steer_receipt.is_none() && input.start_state != Some(StartState::Handing) && !input.edit_hold && !held.contains(&input.id)) {
-                // In a recovered active turn, use its normal step boundary rather
-                // than interrupting work merely because the resident restarted: but the person's
-                // Send Now was to stop it.
-                let now = matches!(state.conversation(&session).doing, Doing::Idle) || input.send_now && persons(input);
-                if let Err(error) = self.set_delivery(state, &session, &input.id, Delivery::Steer, true, now, false).await {
-                    eprintln!("Kuvo could not resume Send Now in {session}: {error}");
-                }
-            }
+            let Some((_, held, in_turn)) = &admitted else { continue };
             let kept = line.iter().any(|input| input.held && !input.is_routine());
-            if !kept && !released_edit {
-                continue;
+            if repair && !in_turn && line.iter().any(|input| !input.is_routine() && !input.is_compaction()) {
+                self.after_restart(state, &session).await;
+                // Keep a handover marker until the decision is taken.
+                let conversation = state.conversation(&session);
+                if !kept || conversation.recovery != Recovery::None || conversation.asked.is_some() {
+                    continue;
+                }
+            } else {
+                // A live turn uses its normal step boundary, except for a
+                // person's Send Now. The queue owner decides what it holds.
+                for input in line.iter().filter(|input| selected_to_start(input)
+                    && input.steer_receipt.is_none() && !input.begins_unanswered()
+                    && !input.edit_hold && !held.contains(&input.id))
+                {
+                    let now = matches!(state.conversation(&session).doing, Doing::Idle) || input.send_now && persons(input);
+                    if let Err(error) = self.set_delivery(state, &session, &input.id, Delivery::Steer, true, now, false).await {
+                        eprintln!("Kuvo could not resume Send Now in {session}: {error}");
+                    }
+                }
+                if !kept {
+                    continue;
+                }
+                self.wake(state, &session).await;
             }
-            if released_edit && !kept && matches!(state.conversation(&session).doing, Doing::Idle) {
-                let ended = self.last_succeeded(&session).await;
-                self.advance(state, &session, Some(ended)).await;
-                continue;
-            }
-            if !kept {
-                continue;
-            }
-            self.wake(state, &session).await;
             // Do not clear the chosen message's restart marker before its
             // durable user row; another exit can happen during this start.
             let starting = match &state.conversation(&session).doing {
