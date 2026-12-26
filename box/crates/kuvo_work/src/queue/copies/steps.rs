@@ -163,6 +163,9 @@ impl Applying {
     /// Takes in a change. False: it's not one of this queue as it is here.
     pub fn take(&mut self, diff: &Diff) -> bool {
         let at = diff.at.unwrap_or((self.at.0, self.at.1 + 1));
+        // (Each item once, in order, as the main says them: what a change makes is never more than what
+        // was here and the change together.)
+        if !diff.items.is_sorted_by(|one, next| one.id < next.id) { return false; }
         let mut digests = Vec::new();
         for part in &diff.items {
             let was = match self.changed.get(&part.id) {
@@ -297,6 +300,25 @@ mod tests {
         let mut other = diff.clone();
         other.items[0].made.push("never asked".into());
         assert!(!taken(&[a], (3, 7), &other));
+    }
+
+    /// An item said twice in one change is no change of the main's, whatever its check says.
+    #[test]
+    fn a_change_that_names_an_item_twice_is_refused() {
+        let queue = items(&[item("a", 1)]);
+        let before = check_of(&queue, (3, 7));
+        let id = queue[0].id.clone();
+        let (mut parts, mut digests, mut now) = (Vec::new(), Vec::new(), document(&queue[0].owner, &queue[0].saved));
+        for title in ["Sow", "Reap"] {
+            now["title"] = title.into();
+            parts.push(Part { id: id.clone(), patch: json!({"title":title}), made: Vec::new() });
+            digests.push(Some(kuvo_wire::json::digest(&now)));
+        }
+        let check = |many: usize| next_check(&before, (3, 8), parts.iter().zip(digests.iter().copied()).take(many));
+        for (many, taken) in [(1, true), (2, false)] {
+            let diff = Diff { at: None, items: parts[..many].to_vec(), check: check(many) };
+            assert_eq!(Applying::new(&queue, (3, 7), before.clone()).take(&diff), taken);
+        }
     }
 
     /// A number is the same however it's written, and is never a hair off after its way there.

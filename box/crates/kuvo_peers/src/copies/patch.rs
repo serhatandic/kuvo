@@ -7,8 +7,12 @@
 //!   - `["=", value]`: that value (a list, or an object in place of something else)
 //!   - `["-"]`: the field is gone
 //!   - `["+", start, from, to, [new…]]`: a list, now `was[start..from]`, the new entries, `was[to..]`
-//!   - `["@", at, [patch…]]`: a list with these patches on its entries from `at` on
+//!   - `["@", at, [patch…], …]`: a list, each time with these patches on its entries from `at` on
 //!   - `["~", from, to, new, …]`: a text, each time with `new` in place of its bytes `from..to`
+//!
+//! `{}` changes nothing, whatever the value is. Each place in a list or a text comes after the one
+//! before it, so nothing of what was is there twice: what a patch makes is never larger than what
+//! was and the patch together.
 
 use kuvo_store::diff::{OpKind, edits};
 use serde_json::{Map, Value, json};
@@ -75,8 +79,15 @@ fn entries(was: &[Value], now: &[Value]) -> Value {
     let end = alike(was[from..].iter().rev().zip(now[begin..].iter().rev()), same);
     let (to, new) = (was.len() - end, &now[begin..now.len() - end]);
     if start == 0 && to - from == new.len() {
-        let patches: Vec<_> = was[from..to].iter().zip(new).map(|(was, now)| between(was, now).unwrap_or_else(|| json!({}))).collect();
-        return json!(["@", from, patches]);
+        let mut patch = vec![json!("@")];
+        let mut next = None;
+        for (at, (was, now)) in (from..).zip(was[from..to].iter().zip(new)) {
+            let Some(changed) = between(was, now) else { continue };
+            if next != Some(at) { patch.extend([json!(at), json!([])]); }
+            patch.last_mut().and_then(Value::as_array_mut).expect("patches").push(changed);
+            next = Some(at + 1);
+        }
+        return patch.into();
     }
     let added = json!(["+", start, from, to, new]);
     if begin + end == 0 && start == 0 { json!(["=", now]) } else { added }
@@ -139,6 +150,7 @@ fn narrowed<'a>(was: &str, now: &'a str) -> (usize, usize, &'a str) {
 /// None: it isn't a patch of `was`.
 pub fn apply(was: Option<&Value>, patch: &Value) -> Option<Value> {
     match patch {
+        Value::Object(changed) if changed.is_empty() => was.cloned(),
         Value::Object(changed) => {
             let mut now = was?.as_object()?.clone();
             for (name, patch) in changed {
@@ -157,17 +169,26 @@ pub fn apply(was: Option<&Value>, patch: &Value) -> Option<Value> {
                 "=" => patch.get(1).cloned(),
                 "+" => {
                     let was = was?.as_array()?;
-                    let mut now = was.get(at(1)?..at(2)?)?.to_vec();
+                    let (from, to) = (at(2)?, at(3)?);
+                    if to < from { return None; }
+                    let mut now = was.get(at(1)?..from)?.to_vec();
                     now.extend_from_slice(patch.get(4)?.as_array()?);
-                    now.extend_from_slice(was.get(at(3)?..)?);
+                    now.extend_from_slice(was.get(to..)?);
                     Some(now.into())
                 }
                 "@" => {
                     let mut now = was?.as_array()?.clone();
-                    let first = at(1)?;
-                    for (index, patch) in patch.get(2)?.as_array()?.iter().enumerate() {
-                        let entry = now.get_mut(first.checked_add(index)?)?;
-                        *entry = apply(Some(entry), patch)?;
+                    let mut next = 0;
+                    if patch.len() % 2 == 0 { return None; }
+                    for index in (1..patch.len()).step_by(2) {
+                        let first = at(index)?;
+                        if first < next { return None; }
+                        next = first;
+                        for patch in patch[index + 1].as_array()? {
+                            let entry = now.get_mut(next)?;
+                            *entry = apply(Some(entry), patch)?;
+                            next += 1;
+                        }
                     }
                     Some(now.into())
                 }
@@ -214,6 +235,74 @@ mod tests {
         assert_eq!(patch(&json!({"a":[1],"b":{"c":1}}), &json!({"a":{"c":1},"b":[]})), json!({"a":["=",{"c":1}],"b":["=",[]]}));
         // An object that looks like nothing but fields is told from a patch of one.
         patch(&json!({"a":1}), &json!({"a":{"=":["-"]}}));
+    }
+
+    /// Any value becomes any other by what's said of it, and what's said is no more than the other whole.
+    #[test]
+    fn whatever_it_was_the_patch_makes_what_it_is_now() {
+        struct Dice(u64);
+        impl Dice {
+            fn roll(&mut self, sides: u64) -> u64 {
+                self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+                (self.0 >> 33) % sides
+            }
+            fn value(&mut self, deep: u64) -> Value {
+                match self.roll(if deep == 0 { 5 } else { 8 }) {
+                    0 => Value::Null,
+                    1 => json!(self.roll(2) == 0),
+                    2 => json!(self.roll(4)),
+                    3 => json!(["", "a", "-", "=", "é", "@"][self.roll(6) as usize]),
+                    4 => json!((0..self.roll(9)).map(|_| format!("Line {} of some words.\n", self.roll(4))).collect::<String>()),
+                    5 | 6 => (0..self.roll(6)).map(|_| self.value(deep - 1)).collect(),
+                    _ => Value::Object((0..self.roll(5)).map(|_| (["a", "b", "=", "-"][self.roll(4) as usize].to_owned(), self.value(deep - 1))).collect()),
+                }
+            }
+            /// The same with a few things in it changed.
+            fn changed(&mut self, value: &Value, deep: u64) -> Value {
+                match value {
+                    _ if self.roll(6) == 0 => self.value(deep),
+                    Value::Array(all) => {
+                        let mut all: Vec<_> = all.iter().map(|one| if self.roll(3) == 0 { self.changed(one, deep.saturating_sub(1)) } else { one.clone() }).collect();
+                        match self.roll(5) {
+                            0 => all.push(self.value(deep.saturating_sub(1))),
+                            1 if !all.is_empty() => drop(all.remove(self.roll(all.len() as u64) as usize)),
+                            2 => all.reverse(),
+                            _ => {}
+                        }
+                        all.into()
+                    }
+                    Value::Object(all) => Value::Object(all.iter().filter_map(|(name, one)| match self.roll(4) {
+                        0 => None,
+                        1 => Some((name.clone(), self.changed(one, deep.saturating_sub(1)))),
+                        _ => Some((name.clone(), one.clone())),
+                    }).collect()),
+                    same => same.clone(),
+                }
+            }
+        }
+        let mut dice = Dice(7);
+        for _ in 0..20_000 {
+            let was = dice.value(4);
+            let now = if dice.roll(4) == 0 { dice.value(4) } else { dice.changed(&was, 4) };
+            patch(&was, &now);
+        }
+        for (was, now, said) in [(json!(["a","b","c"]), json!(["x","b","y"]), json!(["@",0,["x"],2,["y"]])), (json!([1,2,3]), json!([4,2,5]), json!(["@",0,[4],2,[5]])),
+            (json!([["a"],[1,2],["b"]]), json!([["c"],[1,2],["d"]]), json!(["@",0,[["@",0,["c"]]],2,[["@",0,["d"]]]]))] {
+            assert_eq!(patch(&was, &now), said);
+        }
+        for value in [json!("a"), json!(3), json!([1]), json!(null), json!({"a":1})] {
+            assert_eq!(apply(Some(&value), &json!({})), Some(value));
+        }
+    }
+
+    /// What was isn't in it twice, however it's asked for.
+    #[test]
+    fn a_patch_makes_no_more_than_what_was_and_what_it_says() {
+        let was = json!((0..100).collect::<Vec<_>>());
+        for wrong in [json!(["+",0,100,0,[]]), json!(["+",0,60,50,[1]]), json!(["@",5,[1,2],6,[3]]), json!(["@",5,[1],4,[3]]), json!(["@",5]), json!(["@",5,[1],7])] {
+            assert_eq!(apply(Some(&was), &wrong), None, "{wrong}");
+        }
+        assert_eq!(apply(Some(&json!("abcdef")), &json!(["~",0,4,"",2,6,""])), None);
     }
 
     /// A list of fifty, full, that takes one more: the same few bytes as for a list of two.
