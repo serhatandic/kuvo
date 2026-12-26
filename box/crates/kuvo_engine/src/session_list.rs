@@ -615,6 +615,20 @@ impl LocalSessions {
                 )
                 .await
                 .ok();
+            let run = engine.home.join("run");
+            // (Held, so it's open for as long as the list is read.)
+            let _work = kuvo_store::work::database(&run);
+            let (mut told, mut worktrees) = (kuvo_store::work::TOLD.changes(&run), kuvo_store::work::WORKTREES.changes(&run));
+            let mut running_edits = files
+                .subscribe(
+                    engine.home.join("run").join(kuvo_store::background::FOLDER),
+                    Options {
+                        create: true,
+                        ..Options::default()
+                    },
+                )
+                .await
+                .ok();
             let mut agent_edits = if engine.agent_sessions.get().is_some() {
                 files
                     .subscribe(
@@ -747,6 +761,13 @@ impl LocalSessions {
                     },
                     changed = background_changes(&mut background_edits, has_agent_asks) => match changed {
                         None => { background_edits = None; continue; },
+                        Some(()) => {},
+                    },
+                    // (Whose an ask is goes by what was told of it.)
+                    _ = told.changed(), if has_agent_asks => {},
+                    _ = worktrees.changed() => {},
+                    changed = running_changes(&mut running_edits) => match changed {
+                        None => { running_edits = None; continue; },
                         Some(()) => {},
                     },
                     changed = agent_changes(&mut agent_edits) => {
@@ -2354,10 +2375,7 @@ async fn project_changes(edits: &mut Option<Subscription>) -> Option<()> {
         match notice {
             Notice::Rescan | Notice::Failed(_) => return Some(()),
             Notice::Changed { paths }
-                if paths.iter().any(|path| {
-                    path == Path::new("projects.json")
-                        || path == Path::new(crate::worktree_notes::FILE)
-                }) =>
+                if paths.iter().any(|path| path == Path::new("projects.json")) =>
             {
                 return Some(());
             }
@@ -2377,11 +2395,25 @@ async fn background_changes(edits: &mut Option<Subscription>, has_agent_asks: bo
             Notice::Changed { paths }
                 if paths
                     .iter()
-                    .any(|path| path == Path::new("background.json") || path == Path::new("stalls.json") || (has_agent_asks && (path == Path::new("told.json") || path == Path::new("stopped.json")))) =>
+                    .any(|path| path == Path::new("stalls.json") || (has_agent_asks && path == Path::new("stopped.json"))) =>
             {
                 return Some(());
             }
             _ => {}
+        }
+    }
+    None
+}
+
+/// What runs for a session besides its turn began, changed or ended.
+async fn running_changes(edits: &mut Option<Subscription>) -> Option<()> {
+    let Some(edits) = edits else {
+        return std::future::pending().await;
+    };
+    while let Some(notice) = edits.recv().await {
+        match notice {
+            Notice::Changed { paths } if paths.iter().all(|path| hidden(path)) => {}
+            _ => return Some(()),
         }
     }
     None

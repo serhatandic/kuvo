@@ -32,7 +32,7 @@ const LATE_AGAIN: Duration = Duration::from_secs(300);
 /// COMPAT(2027-03-11): How much earlier than when it last heard every event a look back by time starts: a session is
 /// written before its event reaches the feed, and the feed can run late under the very load that
 /// makes a listener miss events, so a session written just before that time may be among those
-/// missed. Only while `told.json` keeps no place in the turns' order (`kuvo_agents::sequence`):
+/// missed. Only while what was told keeps no place in the turns' order (`kuvo_agents::sequence`):
 /// on a box upgraded from one that kept none, or after an older release ran, or while a look holds
 /// a session whose end isn't among those noted; or where this computer's list of turns' ends no
 /// longer reaches back to it, or isn't kept at all. Every look back after the first that keeps it
@@ -42,7 +42,7 @@ const LATE_AGAIN: Duration = Duration::from_secs(300);
 const LOOK_BACK_MARGIN: u64 = 10_000;
 
 /// What's been told, to look back from once events went unheard: from `heard` at the latest (the
-/// last turn's end heard in order; or, before `told.json` keeps one, when every event was heard
+/// last turn's end heard in order; or, before one is kept, when every event was heard
 /// less `LOOK_BACK_MARGIN`). What's told can be later, moved on by what's still being told of
 /// events heard before the gap, and a session that finished in the gap would be skipped.
 pub(super) fn from_heard(told: Option<Value>, heard: kuvo_engine::HeardUntil) -> Option<Value> {
@@ -59,7 +59,7 @@ pub(super) fn from_heard(told: Option<Value>, heard: kuvo_engine::HeardUntil) ->
 
 /// Whether a followed session changed after what `before` was told of: ended a turn later in the
 /// turns' order than the last end heard, as this computer noted it (`ends`), or was written after
-/// its time; before `told.json` kept the order, written after its time; and, where the ends noted
+/// its time; before the order was kept, written after its time; and, where the ends noted
 /// don't reach back to the last heard, written after its time less `LOOK_BACK_MARGIN`. (A number
 /// a conversation's header carries, from another computer it was moved or forked from, means
 /// nothing here: only the ends this computer noted count.)

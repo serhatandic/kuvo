@@ -137,7 +137,7 @@ fn within(day: &str, today: Date, days: i64) -> bool {
 
 /// The folder of the project that `folder` is in: a worktree is its project's.
 fn project(home: &Path, folder: &str) -> String {
-    let kept: Value = std::fs::read(home.join("box/worktrees.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+    let kept = crate::work::WORKTREES.read(&home.join("run")).ok().flatten().unwrap_or_default();
     let tree = kept["worktrees"].as_array().into_iter().flatten().find(|tree| {
         ["folder", "root"].iter().filter_map(|key| tree[*key].as_str()).any(|root| Path::new(folder).starts_with(root))
     });

@@ -524,10 +524,10 @@ pub async fn run(
     let agent_background = sessions.background().clone();
     let shell_commands = agent_background.clone();
     let engine = if let Some((runtime, accounts)) = resident_agents {
-        // What its coding agents keep going, for the work routes and those that read the file.
+        // What its coding agents keep going, for the work routes and those that read it.
         let _published = sessions
             .background()
-            .publish(home.join("run/work/background.json"));
+            .publish(home.join("run").join(kuvo_store::background::FOLDER));
         let _snapshots_kept_small = sessions.keep_snapshots_small();
         let _lines_out_of_files = sessions.take_lines_out_of_files();
         agents::register(accounts.clone(), &mut routes);

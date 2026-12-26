@@ -217,7 +217,7 @@ impl Settings {
             Section::NewSessions => vec!["run/engine.json"],
             Section::Agents => vec!["run/engine.json", kuvo_store::subagents::FILE],
             Section::Browser | Section::Worktrees => vec![],
-            Section::Storage => vec!["box/worktrees.json", "box/projects.json", "run/storage-sizes.json"],
+            Section::Storage => vec!["box/projects.json", "run/storage-sizes.json"],
             Section::Computer => vec!["run/permissions.json"],
             Section::Archived => vec!["run/stopped", "run/engine.json"],
             Section::Vault => vec![
@@ -878,6 +878,7 @@ pub fn register(
             let mut browser = (section == Section::Computer).then(|| ctx.settings.browser.clone());
             let mut checks = matches!(section, Section::Storage | Section::Computer).then(|| ctx.settings.worktrees.merges.changed.subscribe());
             let mut sizes = (section == Section::Storage).then(|| ctx.settings.measurement.changes());
+            let mut trees = (section == Section::Storage).then(|| kuvo_store::work::WORKTREES.changes(&ctx.settings.home.join("run")));
             let mut artifacts = (section == Section::Storage).then(|| ctx.settings.artifacts.subscribe());
             Ok(RouteReply::ndjson::<200>(async_stream::stream! {
                 let mut previous = None;
@@ -910,6 +911,7 @@ pub fn register(
                         _ = watched(&mut checks) => {},
                         _ = watched(&mut browser) => {},
                         _ = watched(&mut sizes) => {},
+                        _ = watched(&mut trees) => {},
                         _ = async { match &mut artifacts { Some(changes) => drop(changes.recv().await), None => std::future::pending().await } } => {},
                         _ = agent_events(&mut agent) => {},
                         result = async { match &mut setup { Some(s) => s.changed().await, None => std::future::pending().await } } => if !result { setup = None; },

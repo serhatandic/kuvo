@@ -242,18 +242,6 @@ pub fn file_lock_within(path: &Path, wait: Duration) -> io::Result<FileLock> {
     .map_err(|error| files::at("claiming", path, error))
 }
 
-/// The lock of a computer's worktree records (`box/worktrees.json`), for up to 3 seconds, waited
-/// for off the async threads.
-pub async fn worktree_records(home: &Path) -> io::Result<FileLock> {
-    let folder = home.join("box");
-    tokio::task::spawn_blocking(move || {
-        files::create_private_dirs(&folder)?;
-        file_lock_within(&folder.join(".worktrees-edit.lock"), Duration::from_secs(3))
-    })
-    .await
-    .map_err(io::Error::other)?
-}
-
 /// The turn to change `run/tool-limits.json`, which the tools and the letters both count in.
 pub fn tool_limits(run: &Path) -> io::Result<Turn> {
     Turn::take(&run.join("tool-limits.json"), Duration::from_secs(3))

@@ -1,4 +1,5 @@
 // Session and message behavior through the selected resident and its engine API.
+import { savedSessions } from "./work-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -1345,12 +1346,8 @@ test("session list cursors carry changes and tombstones, then read whole after a
   }, "Both conversations were never listed.", 20000, 100);
   assert.equal(newest.full, true);
   assert.deepEqual(Object.keys(newest.sessions).sort(), [gone, kept]);
-  const savedList = path.join(here.home, "run", "lists", "sessions.json");
-  // (Once kept whole.)
-  await until(() => {
-    try { const book = readJSON(savedList); return !book.pending?.length && book.sessions?.[gone] && book.sessions?.[kept]; } catch { return false; }
-  }, "the resident to retain its inventory", 20000, 50);
-  const keptBytes = fs.readFileSync(savedList, "utf8");
+  await until(() => { const saved = savedSessions(here.home); return saved[gone] && saved[kept]; }, "the resident to retain its inventory", 20000, 50);
+  const before = savedSessions(here.home);
   const routeArgs = ["route"];
   for (let reads = 0; reads < 2; reads++) {
     const requestPath = `kuvo/sessions/list?since=${encodeURIComponent(newest.at)}`;
@@ -1362,7 +1359,7 @@ test("session list cursors carry changes and tombstones, then read whole after a
     assert.equal(local.at, newest.at);
     assert.deepEqual(local.sessions, {});
   }
-  assert.equal(fs.readFileSync(savedList, "utf8"), keptBytes);
+  assert.deepEqual(savedSessions(here.home), before);
   const followedChanges = await openLine(record, `?since=${encodeURIComponent(newest.at)}`, "kuvo/sessions/list/events", desktop);
   t.after(() => followedChanges.close());
   const changes = followedChanges.frames();

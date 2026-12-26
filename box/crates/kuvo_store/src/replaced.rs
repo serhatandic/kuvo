@@ -4,13 +4,18 @@
 
 use crate::{files, kuvo_updates::on_trial};
 use kuvo_os::timer_fires::{self, Timer};
-use std::{io, path::{Path, PathBuf}, time::Duration};
+use std::{fs, io, path::{Path, PathBuf}, time::Duration};
 
 /// Each, and what's to be there before it goes.
 const REPLACED: &[(&str, &str)] = &[
     ("run/lists/sessions.json", "run/lists/sessions-v2.sqlite"),
     ("run/lists/sessions-v1.sqlite", "run/lists/sessions-v2.sqlite"),
+    ("run/work/background.json", "run/work/background"),
+    ("agents/usage/insights-kept-rust.json", "agents/usage/answers"),
 ];
+
+/// What each computer's folder of copies had (`run/peers/<key>/`): `peer_copies` begins anew.
+const COPIES: [&str; 4] = ["library-v1.json", "conversations", "archives-v1.json", "archives-changes-v1.jsonl"];
 
 /// Every start reads what it needs of them well before.
 const FIRST: Duration = Duration::from_secs(10 * 60);
@@ -37,13 +42,22 @@ pub fn remove(home: &Path) -> io::Result<()> {
             }
         }
     }
+    for kept in crate::work::ALL {
+        if !on_trial(home) && let Some(old) = kept.taken_in(&home.join("run")).map_err(io::Error::other)? {
+            files::remove_file_synced(&old)?;
+        }
+    }
+    for peer in fs::read_dir(home.join("run/peers")).into_iter().flatten().flatten() {
+        for old in COPIES.map(|old| peer.path().join(old)) {
+            if !on_trial(home) && old.try_exists()? { files::remove_tree_synced(&old)?; }
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn what_an_earlier_version_kept_stays_until_its_update_is_confirmed() {
@@ -65,5 +79,13 @@ mod tests {
         remove(home.path()).unwrap();
         assert!(!REPLACED.iter().any(|(old, _)| at(old).exists()) && !at("run/lists/sessions-v1.sqlite-wal").exists());
         assert!(REPLACED.iter().all(|(_, new)| at(new).exists()));
+
+        for file in ["library-v1.json", "conversations/ses_a.json", "lists-v1.json"] { write(&format!("run/peers/key/{file}")); }
+        remove(home.path()).unwrap();
+        assert_eq!(["library-v1.json", "conversations", "lists-v1.json"].map(|file| at("run/peers/key").join(file).exists()), [false, false, true]);
+
+        write("run/work/told.json");
+        remove(home.path()).unwrap();
+        assert!(!at("run/work/told.json").exists() && at("run/work/work.db").exists());
     }
 }

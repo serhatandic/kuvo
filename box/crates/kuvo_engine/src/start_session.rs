@@ -2002,22 +2002,20 @@ async fn store_tree(engine: &Engine, tree: &Tree, keep: bool) -> std::io::Result
     .await
 }
 
-/// Changes the worktree records, read again under their lock.
+/// Changes the worktree records.
 pub(crate) async fn change_records(
     engine: &Engine,
     change: impl FnOnce(&mut Value) -> std::io::Result<()> + Send,
 ) -> std::io::Result<()> {
     let _guard = engine.turn("worktree-records").await;
-    let path = engine.home.join("box/worktrees.json");
-    let _file_lock = kuvo_store::locks::worktree_records(&engine.home).await?;
-    let mut record = disk::read::<Value>(&path)
-        .await?
-        .unwrap_or_else(|| json!({ "worktrees": [], "removed": {}, "restorable": [] }));
-    kuvo_store::format::check_version("Worktree records", record.get("formatVersion"), 0, 1)
-        .map_err(std::io::Error::other)?;
-    change(&mut record)?;
-    record["formatVersion"] = json!(1);
-    disk::durable(path, record).await
+    let changed = kuvo_store::work::WORKTREES.change(&engine.home.join("run"), |kept| {
+        let record = kept.get_or_insert_with(|| json!({ "worktrees": [], "removed": {}, "restorable": [] }));
+        kuvo_store::format::check_version("Worktree records", record.get("formatVersion"), 0, 1)?;
+        change(record)?;
+        record["formatVersion"] = json!(1);
+        Ok::<_, kuvo_store::work::Error>(())
+    });
+    changed.map_err(std::io::Error::other)
 }
 
 /// Whether no conversation here is in the checkout (one the coding agents can't list counts).

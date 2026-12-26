@@ -138,7 +138,7 @@ fn sources() -> BTreeMap<String, String> {
 /// What an earlier Kuvo kept, as the document or the code still names it: read or removed, and
 /// written no more.
 const ONLY_READ: &[&str] = &[
-    "run/bots-held", "run/box-services.json", "run/browser-downloads", "run/connected", "run/lists/runs-on.json", "run/machine-helper",
+    "run/box-services.json", "run/browser-downloads", "run/connected", "run/lists/runs-on.json", "run/machine-helper",
     "run/machine-keeper", "run/notes", "run/present", "run/setup-merges", "run/sweep.pipe", "run/work-queue/categories.json",
     "run/work-queue/labels.json", "run/work/awaited", "agents/agents.ndjson", "agents/usage/usage.json", "box/found-folders.json",
     "box/run/keeper.json", "agents/x/agent/auth-profiles.json", "agents/usage/cursor-history", "run/adding.json", "run/awaited.json",
@@ -165,7 +165,8 @@ fn what_the_code_names_has_an_entry() {
         if source.starts_with("kuvo_move/") || source.contains("declarations/kept") { continue; }
         for place in spelt.captures_iter(&text).map(|found| found[1].trim_end_matches('/').to_owned()) {
             let file = regex::Regex::new(r"\{[^}]*\}|\*+").unwrap().replace_all(&place, "x").into_owned();
-            if !known(&file) {
+            // (A name that's all in another constant is checked where that's written or read.)
+            if file != "run/x" && !known(&file) {
                 missing.insert(place, source.clone());
             }
         }

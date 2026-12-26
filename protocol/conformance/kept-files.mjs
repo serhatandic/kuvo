@@ -19,6 +19,9 @@ function pattern(place) {
   }).join("")}$`);
 }
 
+/** The most bytes the entry of `name` says it has; none where it says nothing. */
+export const mostOf = name => kept.find(({ like }) => like.test(name))?.most;
+
 const also = [];
 /** What a scenario puts in a home itself, for what Kuvo makes of it. */
 export function leaves(...places) {
@@ -38,6 +41,8 @@ export function leftWithoutEntry(folder) {
     if (path.basename(at) === ".kuvo-code" || entries.some(entry => entry.name === "folder-version.json")) home ??= at;
     if (!home && depth > 5) return;
     for (const entry of entries) {
+      // (What Kuvo marks in a repository's own folder goes with that.)
+      if (entry.name === ".git") continue;
       const file = path.join(at, entry.name);
       const name = home && path.relative(home, file).split(path.sep).join("/");
       if (entry.isDirectory()) {

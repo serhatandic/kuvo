@@ -35,7 +35,6 @@ const known = [
   { why: "The Vault's list is saved whole, twice", name: /^box\/vault\/(items\.json|transaction-v1)$/ },
   { why: "Everything signed is saved whole", name: /^run\/link\.json$/ },
   { why: "A turn's start writes its conversation's facts again", on: /^a turn starts$/, name: /^agents\/sessions\/ses_\*\/session\.json$/, sometimes: true },
-  { why: "A start saves the session list whole", on: /starts again/, name: /^run\/lists\/sessions\.json$/ },
 ];
 /** The most a change of each kind may send and save, in bytes, and wait for the disks: all three computers
  *  together, without the files in `known`. About half more than measured, and room for what a minute's

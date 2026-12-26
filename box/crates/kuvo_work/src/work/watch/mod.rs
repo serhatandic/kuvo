@@ -2,7 +2,7 @@
 //! asked of it (`turns::Request`: at its first turn's end, with what still runs, and once more as
 //! nothing does), fails or asks for something, the box writes to it, as a wake-up does, so it never
 //! checks on them. Those that come close together go as one message, kept in `run/work/wakes.json`
-//! until it's there, so none is lost to the box starting again; `run/work/told.json` says up to
+//! until it's there, so none is lost to the box starting again; `kuvo_store::work::TOLD` says up to
 //! where in each session's conversation its starter was told, so what came after is what's news. Each changes its bot's work, for clients to read again.
 
 pub mod answers;
@@ -61,7 +61,7 @@ const READ_AGAIN: u32 = 7;
 /// The most requests told on their own at one look, before the latest (`Watch::finish_earlier`).
 const EARLIER_MOST: usize = 8;
 
-/// What a failure at a usage limit is kept as in `told.json` (`failure`): one limit after another
+/// What a failure at a usage limit is kept as (`SessionTold::failure`): one limit after another
 /// is told once, whatever its words say of its reset.
 const LIMIT_FAILURE: &str = "[usage limit]";
 const LIMIT_PAUSE: &str = "[usage limit paused]";

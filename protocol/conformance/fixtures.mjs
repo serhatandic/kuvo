@@ -7,6 +7,7 @@ import { launch, request, until, write } from "./adapter.mjs";
 import { askFirst, headers } from "./claude.mjs";
 import { git, sessionOf } from "./engine.mjs";
 import { seedCatalog } from "./marketplace-fixture.mjs";
+import { savedRunning, saveRunning } from "./running-work.mjs";
 import { hasWakes, setWakes } from "./wakes.mjs";
 import { saveSettings } from "./settings-store.mjs";
 
@@ -73,13 +74,11 @@ export function routeFixtures({ home, root, env, engine, children, agents, live,
     }, `${id}'s turn never ended.`, 30000);
     agents.forget(text);
   };
-  // What runs for a session besides its turn, as a place that runs work keeps it there.
+  // What runs for a session besides its turn.
   const background = change => {
-    const file = path.join(home, "run", "work", "background.json");
-    const places = fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : {};
-    const place = places.fixture ?? { sessions: {}, folders: [] };
-    change(place.sessions);
-    write(file, JSON.stringify({ ...places, fixture: place }));
+    const sessions = savedRunning(home);
+    change(sessions);
+    saveRunning(home, sessions);
   };
 
   // `given`: box state, as this box keeps it.

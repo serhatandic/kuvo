@@ -8,6 +8,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | --- | --- | --- | --- |
 | `folder-version.json` | whole | 4 KB | Kuvo's folder: there's one |
 | `active-release` | whole | 16 KB | Kuvo's folder: there's one |
+| `updater/{state,runs}.json` | whole | 16 KB | Kuvo's folder: there's one |
+| `updater/` | by others | — | A newer updater has proved itself |
 | `machine-id` | whole | 1 KB | Kuvo's folder: there's one |
 | `machines.json` | whole | 64 KB | Kuvo's folder: there's one |
 | `refused-writes.txt` | whole | 1 MB | A test's own |
@@ -57,13 +59,14 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/sessions/*/messages-v1.sqlite` | by rows | — | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | by rows | — | Its file is in place, or the next start |
 | `agents/sessions/*/messages.json` | whole | 512 MB | An earlier version's: it's taken in, or removed once an update from it is over |
-| `agents/sessions/.transcript-readers/*` | one each | 1 KB | Nothing removes it **Not yet: 18.** |
+| `agents/sessions/.transcript-readers/*` | one each | 1 KB | Its session is deleted |
 | `agents/sessions/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `agents/sessions/.*/*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `attachments/` | by others | — | Its conversation is deleted |
 | `agents/usage/insights-2.sqlite` | by rows | — | Kuvo's folder: there's one |
 | `agents/usage/{accepted-limits,accepted-limits-peers}.json` | whole | 256 KB | Kuvo's folder: there's one |
-| `agents/usage/insights-kept-rust.json` | whole | 2 MB | It can be made again **Not yet: 14.** |
+| `agents/usage/insights-kept-rust.json` | whole | 2 MB | An earlier version's: it's taken in, or removed once an update from it is over |
+| `agents/usage/answers/*.json` | one each | 1 MB | 24 others are asked for |
 | `agents/usage/peers.json` | whole | 1 MB | The computer is removed |
 | `agents/usage/settings.json` | whole | 16 KB | Kuvo's folder: there's one |
 | `agents/usage/limits-peers.json` | whole | 256 KB | The computer is removed |
@@ -112,16 +115,17 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/marketplace/skill-files-v1/*` | one each | 64 MB | No installed skill names it |
 | `box/marketplace/skill-drafts-v1/**` | one each | 64 MB | It's added or closed |
 | `box/marketplace/catalog-v1.json` | whole | 16 MB | Replaced by the next one |
-| `box/marketplace/{mcp-relay-v1,mcp-tools-v1,removed-skills,standalone-v1}.json` | whole | 4 MB | It's removed from Kuvo |
+| `box/marketplace/{mcp-projection-v1,mcp-relay-v1,mcp-tools-v1,removed-skills,standalone-v1}.json` | whole | 4 MB | It's removed from Kuvo |
 | `box/marketplace/{off-here-v1,removed-here-v1,refusals-v1,restored-skills}/*` | one each | 64 KB | The app is added again or removed everywhere |
 | `box/marketplace/*.lock` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
-| `box/worktrees.json` | whole | 2 MB | Its conversation is archived or deleted **Not yet: 8.** |
+| `box/worktrees.json` | whole | 2 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `box/placements.json` | whole | 512 KB | The project's copy is removed |
 | `box/placements/` | by others | — | The placement is over |
 | `box/put-away/` | by others | — | The worktree is brought back, or 30 days after its conversation is gone |
 | `box/kept-files/` | by others | — | The person takes them |
 | `box/packs/` | by others | — | A day |
 | `box/bring-backs/` | by others | — | It's brought back |
+| `box/subagents-v1.json` | whole | 2 MB | They're removed in Settings |
 | `box/legacy-opencode-subagents-v1/` | by others | — | An earlier version's: it's taken in, or removed once an update from it is over |
 | `box/adopted-from/` | by others | — | An earlier version's: it's taken in, or removed once an update from it is over |
 | `box/config-apply/receipts.json` | whole | 256 KB | Kuvo's folder: there's one |
@@ -131,7 +135,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/projects.json` | whole | 512 KB | The project is removed |
 | `box/asks-counted.json` | whole | 256 KB | 8 days |
 | `box/{conversation-compaction,conversation-compaction-bots,conversation-compaction-sessions}.json` | whole | 256 KB | The choice is taken back |
-| `box/{folders,git,instructions,kuvo-updates,model-names,models,opencode,opencode-projected-mcp-v1,pages,permissions,permissions-later,subagents-v1,time-zone,whats-new,work-queue-preferences,bring-backs}.json` | whole | 256 KB | Kuvo's folder: there's one |
+| `box/{folders,git,instructions,kuvo-updates,model-names,models,opencode,opencode-projected-mcp-v1,pages,permissions,permissions-later,time-zone,whats-new,work-queue-preferences,bring-backs}.json` | whole | 256 KB | Kuvo's folder: there's one |
 | `box/{agents-update-themselves,approval,work}.json` | whole | 256 KB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `box/{projects-tidied,defaults-added,global-adopted,opencode-projected-v1,opencode-subagents-archived-v1,rehome}` | one each | 64 KB | Kuvo's folder: there's one |
 | `config/` | by others | — | The person's own |
@@ -156,17 +160,20 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/{agents,mac-agents,mac-link,peer-reach,peer-reach-checked,peer-switches,reach-again,archived,bridge}.json` | whole | 1 MB | The computer is removed |
 | `run/{answers,asks,at-computer,homes,oversight,pages,permissions,started-elsewhere,stopped,unanswering,vault-asks,work-awake,usage-attribution,marketplace-waits,mcp-sign-ins,skill-updates,tool-limits,tray,browser-install,browser-tabs}.json` | whole | 1 MB | What it's about is over |
 | `run/browser-asks.json` | whole | 256 KB | It's answered |
+| `run/bots-held/*.json` | one each | 1 MB | Its computer has it, or refused it |
 | `run/{bots-held-taken,bots-left,bot-keys-left,edited}.json` | whole | 256 KB | Its bot is deleted, and 30 days in the trash are over |
 | `run/deleted-downloads-v1.json` | whole | 256 KB | 7 days |
 | `run/{letters-seen,refusals,sent,served,told}.json` | whole | 1 MB | 2 days |
 | `run/{queues,typed-sent}.json` | whole | 32 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/link.json` | whole | 8 MB | Kuvo's folder: there's one |
-| `run/storage-sizes.json` | whole | 1 MB | It can be made again **Not yet: 15.** |
+| `run/storage-sizes.json` | whole | 1 MB | Someone looks at Storage an hour later: it's measured again |
 | `run/peer-agents.json` | whole | 2 MB | The computer is removed |
 | `run/peer-agents-changes.jsonl` | by lines | 512 KB | The whole file is written again at 256 KB |
 | `run/agents-told.jsonl` | by lines | 2 MB | It's folded |
 | `run/update-steps.jsonl` | by lines | 256 KB | The next update |
-| `run/{serve,keeper,browser,link,fleet-update,update-start,box-services,repair}.log` | by lines | 8 MB | Nothing cuts it **Not yet: 12.** |
+| `run/{serve,keeper,keeper-updates}.log` | by lines | 8 MB | Past 1 MB it starts again, once a day |
+| `run/{browser,fleet-update,repair}.log` | by lines | 2 MB | It starts again each time, or at 500 KB |
+| `run/{serve,keeper,keeper-updates,fleet-update}.log.1` | by lines | 2 MB | The next one |
 | `run/link.{needed,seen,version}` | one each | 4 KB | Kuvo's folder: there's one |
 | `run/launch.{env,notes}` | one each | 64 KB | Kuvo's folder: there's one |
 | `run/serve.{answers,moving,needed,step}` | one each | 4 KB | Kuvo's folder: there's one |
@@ -183,7 +190,6 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/uninstall.log` | by lines | 1 MB | Kuvo is removed |
 | `run/{off,paused,previous,attached,stopped}` | one each | 4 KB | Kuvo's folder: there's one |
 | `run/browser-downloads-v1.key` | one each | 1 KB | Kuvo's folder: there's one |
-| `run/keeper-updates.log` | one each | 8 MB | Nothing cuts it **Not yet: 12.** |
 | `run/ssh-agents-ready` | one each | 4 KB | Kuvo's folder: there's one |
 | `run/older-mac` | one each | 4 KB | Kuvo's folder: there's one |
 | `run/agents-renewing` | one each | 4 KB | Kuvo's folder: there's one |
@@ -214,9 +220,9 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/messages/messages.db` | by rows | — | Kuvo's folder: there's one |
 | `run/messages-mended/messages.db` | by rows | — | Kuvo's folder: there's one |
 | `run/move-prompt-writes/*` | one each | 1 KB | Its message is written, or the next start |
-| `run/moves/moved.json` | whole | 256 KB | Nothing removes it **Not yet: 16.** |
-| `run/moves/decisions/*.json` | one each | 16 KB | Nothing removes it **Not yet: 16.** |
-| `run/moves/decision-hints/*.json` | one each | 16 KB | Nothing removes it **Not yet: 16.** |
+| `run/moves/moved.json` | whole | 256 KB | 30 days |
+| `run/moves/decisions/*.json` | one each | 16 KB | A year |
+| `run/moves/decision-hints/*.json` | one each | 16 KB | A year |
 | `run/moves/elsewhere.json` | whole | 256 KB | 3 minutes |
 | `run/moves/left.json` | whole | 256 KB | 7 days |
 | `run/moves/ended.json` | whole | 256 KB | 7 days |
@@ -228,38 +234,43 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/notices/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `run/outbox/sending/*` | one each | 64 MB | It's delivered, or can't be any more |
 | `run/outbox/**` | one each | 64 MB | It's delivered, or can't be any more |
-| `run/owned-data/mutations/*.json` | one each | 256 KB | Nothing removes it **Not yet: 21.** |
-| `run/owned-data/forward-origins/*.json` | one each | 256 KB | Nothing removes it **Not yet: 21.** |
-| `run/owned-data/edit-outbox/*.json` | one each | 256 KB | Nothing removes one that's settled **Not yet: 21.** |
+| `run/owned-data/mutations/*.json` | one each | 256 KB | A year |
+| `run/owned-data/forward-origins/*.json` | one each | 256 KB | A year |
+| `run/owned-data/edit-outbox/*.json` | one each | 256 KB | A year after it's settled |
 | `run/owned-data/outgoing/` | by others | — | It's delivered, or can't be any more |
 | `run/owned-data/incoming/` | by others | — | It's whole, or 7 days |
-| `run/owned-data/message-receipts/*.json` | one each | 256 KB | Nothing removes it **Not yet: 21.** |
+| `run/owned-data/message-receipts/*.json` | one each | 256 KB | A year |
 | `run/owned-data/outbox/*.json` | one each | 1 MB | It's delivered, or can't be any more |
-| `run/owned-data/{submissions,accepted}/*.json` | one each | 1 MB | Nothing removes it **Not yet: 21.** |
+| `run/owned-data/{submissions,accepted}/*.json` | one each | 1 MB | A year |
 | `run/owned-data/{edit-snapshots,receipt-index-v1}/**` | one each | 64 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/owned-data/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
-| `run/peers/*/library-v1.json` | whole | 4 MB | The computer is removed **Not yet: 13.** |
-| `run/peers/*/lists-v1.json` | whole | 16 MB | The computer is removed **Not yet: 22.** |
-| `run/peers/*/{archives-v1,models-v1,notices-v1,outputs-v1}.json` | whole | 2 MB | The computer is removed |
-| `run/peers/*/{lists-deltas-v1,notices-changes-v1,agents-told}.jsonl` | by lines | 8 MB | It's folded into its file |
-| `run/peers/*/conversations/*.json` | one each | 4 MB | 64 newer ones are kept, or the computer is removed **Not yet: 23.** |
+| `run/peers/*/library-v1.json` | whole | 4 MB | An earlier version's: it's taken in, or removed once an update from it is over |
+| `run/peers/*/lists-v1.json` | whole | 16 MB | The computer is removed |
+| `run/peers/*/{models-v1,notices-v1,outputs-v1}.json` | whole | 2 MB | The computer is removed |
+| `run/peers/*/archives-v1.json` | whole | 16 MB | The computer is removed |
+| `run/peers/*/{lists-deltas-v1,notices-changes-v1,archives-changes-v1,agents-told}.jsonl` | by lines | 8 MB | It's folded into its file |
+| `run/peers/*/conversations/*.json` | one each | 4 MB | An earlier version's: it's taken in, or removed once an update from it is over |
+| `run/peers/*/copies.db` | by rows | — | The computer is removed |
 | `run/library/peers/*.json` | one each | 4 MB | The computer is removed |
+| `run/peers/*/reads/*.json` | one each | 4 MB | 100 newer ones are kept, or the computer is removed |
 | `run/primary-bots/*.json` | one each | 4 KB | Never: it says which bots were a setup's first |
 | `run/proposals/*.json` | one each | 1 MB | 3 days after it's answered |
 | `run/undone/*.json` | one each | 1 MB | Its conversation is deleted |
 | `run/waiting/*.json` | one each | 32 MB | An earlier version's: it's taken in, or removed once an update from it is over |
-| `run/queue-removals/**` | one each | 64 KB | Nothing removes it **Not yet: 18.** |
+| `run/queue-removals/**` | one each | 64 KB | 60 days, once it's done |
 | `run/release-leases/*` | one each | 4 KB | Nothing runs that version any more |
-| `run/replies/*` | one each | 64 KB | Nothing removes it **Not yet: 17.** |
+| `run/replies/*` | one each | 64 KB | It's read, and 60 days for what says it was answered |
 | `run/route/*` | one each | 16 KB | Kuvo's folder: there's one |
-| `run/setup-checkpoints/*.json` | one each | 4 MB | Nothing removes it **Not yet: 18.** |
+| `run/setup-checkpoints/*.json` | one each | 4 MB | The setup it's of: one for each time another computer became the main one |
 | `run/sign-in-returns/**` | one each | 64 KB | 30 minutes |
 | `run/ssh-agents/**` | one each | 16 KB | Its agent ends |
 | `run/ssh-for/**` | one each | 16 KB | Its agent ends |
 | `run/vault-run/**` | one each | 4 MB | The command ends |
 | `run/wipe-preparation/**` | one each | 256 KB | The removal is over |
-| `run/work/background.json` | whole | 1 MB | The command ends **Not yet: 5.** |
-| `run/work/told.json` | whole | 1 MB | Nothing removes it **Not yet: 7.** |
+| `run/work/background/*.json` | one each | 256 KB | Nothing runs for its session any more |
+| `run/work/background.json` | whole | 1 MB | An earlier version's: it's taken in, or removed once an update from it is over |
+| `run/work/work.db` | by rows | — | Kuvo's folder: there's one |
+| `run/work/told.json` | whole | 1 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/work/homes.json` | whole | 256 KB | Its conversation is deleted |
 | `run/work/{asks,changes,oversight,pushed,stalls,started-elsewhere,stopped,unanswering,unread,wakes}.json` | whole | 256 KB | What it's about is over |
 | `run/work/elsewhere/*.json` | one each | 256 KB | The computer is removed |
@@ -268,9 +279,9 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/work-queue/queue.db` | by rows | — | Kuvo's folder: there's one |
 | `run/work-queue/files/` | by others | — | Its item is deleted |
 | `run/work-queue/staging/` | by others | — | The change is made, or the next start |
-| `run/work-queue/refused/*.json` | one each | 256 KB | The person has seen it |
+| `run/work-queue/refused/*.json` | one each | 16 MB | The person has seen it |
 | `run/work-queue/forward/*.json` | one each | 256 KB | It's answered |
-| `run/work-queue/acted.json` | one each | 4 MB | Its time is over |
+| `run/work-queue/acted.json` | one each | 16 MB | Its time is over |
 | `run/work-queue/moved.json` | one each | 64 KB | Kuvo's folder: there's one |
 | `run/work-queue/copy/**` | one each | 4 MB | The computer is removed |
 | `run/work-queue/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
@@ -279,10 +290,11 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/agents/cursor/**` | one each | 1 MB | Replaced by the next one |
 | `run/agents/grok/**` | one each | 1 MB | Replaced by the next one |
 | `run/agents/commands/*` | one each | 64 KB | Replaced by the next one |
-| `run/agents/hold/*.json` | one each | 128 KB | Its agent ends **Not yet: 6.** |
+| `run/agents/hold/*.json` | one each | 64 KB | Its agent ends |
 | `run/agents/hold/*.journal` | by lines | 64 MB | Its agent ends |
 | `run/agents/hold/evidence/*` | one each | 64 MB | 7 days |
-| `run/agents/hold/lifecycle.log` | by lines | 64 MB | Nothing cuts it **Not yet: 12.** |
+| `run/agents/hold/lifecycle.log` | by lines | 64 MB | Past 1 MB it starts again, once a day |
+| `run/agents/hold/lifecycle.log.1` | by lines | 2 MB | The next one |
 | `run/agents/hold/*` | one each | 64 KB | Its agent ends |
 | `run/agents/opencode/` | by others | — | Its server ends |
 | `run/agents/opencode-*/` | by others | — | Its server ends |
@@ -297,7 +309,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/agents/turn-ends` | by lines | 1 MB | Its oldest half goes |
 | `run/{calls,tool-calls,tool-commands}/*.json` | one each | 1 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/work/{call-answers,call-results}/*.json` | one each | 1 MB | An earlier version's: it's taken in, or removed once an update from it is over |
-| `run/{draft-receipts,prompt-receipts}/*.json` | one each | 256 KB | An earlier version's: it's taken in, or removed once an update from it is over |
+| `run/{draft-receipts,prompt-receipts}/*.json` | one each | 4 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `box/{kuvo-settings-v1,new-sessions,pins,setup-choices,choices-before}.json` | whole | 256 KB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `box/kuvo-settings-v1-migrated` | one each | 4 KB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `agents/early-versions.json` | whole | 64 KB | An earlier version's: it's taken in, or removed once an update from it is over |
@@ -326,10 +338,10 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/usage/insights-2.sqlite` | `insight_*` | 366 days, a single call 40 days |
 | `agents/usage/insights-2.sqlite` | `native_*` | 366 days, a single call 40 days |
 | `agents/usage/insights-2.sqlite` | `usage_priced` | 366 days |
-| `agents/usage/insights-2.sqlite` | `state` | Its reader is gone **Not yet: 11.** |
-| `artifacts/artifacts.db` | `artifact` | 30 days after the file is gone, unless something still names it **Not yet: 10.** |
-| `artifacts/artifacts.db` | `version` | Its file's row goes, or a newer version takes its place **Not yet: 10.** |
-| `artifacts/artifacts.db` | `scope` | Its conversation or file goes **Not yet: 10.** |
+| `agents/usage/insights-2.sqlite` | `state` | Its session is gone |
+| `artifacts/artifacts.db` | `artifact` | 30 days after the file is gone, unless something still names it |
+| `artifacts/artifacts.db` | `version` | Its file's row goes |
+| `artifacts/artifacts.db` | `scope` | Its file's row goes |
 | `artifacts/artifacts.db` | `*` | Its file's row goes |
 | `group_chats/group_chats-1.sqlite` | `chats` | The group chat is deleted |
 | `group_chats/group_chats-1.sqlite` | `rows` | The group chat is deleted |
@@ -354,6 +366,11 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/messages/messages.db` | `done` | 30 days |
 | `run/messages/messages.db` | `state` | Kuvo's folder: there's one |
 | `run/messages-mended/messages.db` | `*` | The next damaged one takes its place |
+| `run/peers/*/copies.db` | `copy` | 64 newer conversations are kept, or the computer is removed |
+| `run/peers/*/copies.db` | `line` | Its copy goes |
+| `run/work/work.db` | `told` | Its conversation is deleted |
+| `run/work/work.db` | `worktree` | No conversation goes on in it, and what was kept of it a week later |
+| `run/work/work.db` | `taken` | One row a list |
 | `run/work-queue/queue.db` | `item` | It's deleted, and 30 days **Not yet: 9.** |
 | `run/work-queue/queue.db` | `change` | Every computer has it |
 | `run/work-queue/queue.db` | `fence` | 30 days |

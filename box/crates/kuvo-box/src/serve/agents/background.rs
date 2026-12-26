@@ -1,5 +1,5 @@
 //! What still runs for each conversation besides its own turn (PROTOCOL.md, "Work › Background
-//! work"), as clients read it: from `run/work/background.json`, where each place that runs work
+//! work"), as clients read it: from `run/work/background/`, where each place that runs work
 //! keeps what it has going (the coding agents here as `bridge`); and what a command a coding agent
 //! left running printed, read through the agents and cut here, so no client reads or cuts it.
 
@@ -14,6 +14,7 @@ use std::{
 
 use kuvo_agents::background::{AT_WORK_LIMIT, Background, Helper, now};
 use kuvo_engine::LocalSessions;
+use kuvo_store::background::{FOLDER, kept};
 use kuvo_peers::{activity::{Activity, ActivitySession, State}, setup_lists::Reader};
 use kuvo_protocol::{display_words::{self, Direction, TimestampUnit, time_fields}, section_lines};
 use kuvo_protocol::routes::{
@@ -61,58 +62,43 @@ struct Work {
     tasks: Vec<Helper>,
 }
 
-#[derive(Default, Deserialize)]
-struct Place {
-    #[serde(default)]
-    sessions: BTreeMap<String, Work>,
-}
-
-fn kept(file: &Path) -> BTreeMap<String, Place> {
-    std::fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
-}
-
 /// Every session here with something running besides its turn: how many of each, and since when.
-fn read_list(file: &Path, now: u64) -> Value {
+fn read_list(kept_in: &Path, now: u64) -> Value {
     let counts = |at: u64| now.saturating_sub(at) < AT_WORK_LIMIT;
     let mut sessions: BTreeMap<String, (usize, usize, usize, u64)> = BTreeMap::new();
-    for place in kept(file).into_values() {
-        for (id, work) in place.sessions {
-            let commands: Vec<u64> = work
-                .commands
-                .iter()
-                .map(|each| each.started)
-                .filter(|at| counts(*at))
-                .collect();
-            let subagents: Vec<u64> = work
-                .subagents
-                .iter()
-                .map(|each| each.since)
-                .filter(|at| counts(*at))
-                .collect();
-            let tasks: Vec<u64> = work
-                .tasks
-                .iter()
-                .map(|each| each.since)
-                .filter(|at| counts(*at))
-                .collect();
-            let Some(since) = commands
-                .iter()
-                .chain(&subagents)
-                .chain(&tasks)
-                .min()
-                .copied()
-            else {
-                continue;
-            };
-            let was = sessions.entry(id).or_insert((0, 0, 0, since));
-            was.0 += commands.len();
-            was.1 += subagents.len();
-            was.2 += tasks.len();
-            was.3 = was.3.min(since);
-        }
+    for ((_, id), work) in kept::<Work>(kept_in) {
+        let commands: Vec<u64> = work
+            .commands
+            .iter()
+            .map(|each| each.started)
+            .filter(|at| counts(*at))
+            .collect();
+        let subagents: Vec<u64> = work
+            .subagents
+            .iter()
+            .map(|each| each.since)
+            .filter(|at| counts(*at))
+            .collect();
+        let tasks: Vec<u64> = work
+            .tasks
+            .iter()
+            .map(|each| each.since)
+            .filter(|at| counts(*at))
+            .collect();
+        let Some(since) = commands
+            .iter()
+            .chain(&subagents)
+            .chain(&tasks)
+            .min()
+            .copied()
+        else {
+            continue;
+        };
+        let was = sessions.entry(id).or_insert((0, 0, 0, since));
+        was.0 += commands.len();
+        was.1 += subagents.len();
+        was.2 += tasks.len();
+        was.3 = was.3.min(since);
     }
     let sessions: serde_json::Map<String, Value> = sessions
         .into_iter()
@@ -125,13 +111,10 @@ fn read_list(file: &Path, now: u64) -> Value {
 
 /// What runs for `session`, each one, from every place it runs: the commands it left running (a
 /// coding agent's marked `agents`), however long they've run, and the subagents at work under it.
-fn read_session(file: &Path, session: &str) -> (Vec<Value>, Vec<Value>) {
+fn read_session(kept_in: &Path, session: &str) -> (Vec<Value>, Vec<Value>) {
     let mut commands = Vec::new();
     let mut subagents = Vec::new();
-    for (place, kept) in kept(file) {
-        let Some(work) = kept.sessions.get(session) else {
-            continue;
-        };
+    for ((place, _), work) in kept::<Work>(kept_in).into_iter().filter(|((_, of), _)| of == session) {
         for command in &work.commands {
             let mut row = json!({
                 "id": command.id, "command": command.command, "started": command.started,
@@ -227,8 +210,8 @@ impl Listed {
     /// running as listed here, or a subagent at work by the box's one rule (the Subagents tab's
     /// Active) and not waiting on you. A bot's other sessions are never its own work: they have
     /// rows of their own.
-    fn session(&self, file: &Path, session: &str, settled: &mut Settled, now: u64) -> (Value, Option<u64>) {
-        let (running, subagents) = read_session(file, session);
+    fn session(&self, kept_in: &Path, session: &str, settled: &mut Settled, now: u64) -> (Value, Option<u64>) {
+        let (running, subagents) = read_session(kept_in, session);
         let (mut commands, due) = settled.settle(running, now);
         let list = self.sessions.catalog();
         let bot = self.bot_of(&list, session);
@@ -236,7 +219,7 @@ impl Listed {
             .peers
             .view()
             .activity(Some(session), bot, true, self.peers.now());
-        let (helping, helping_due) = self.helping(file, session);
+        let (helping, helping_due) = self.helping(kept_in, session);
         let at_work = !commands.is_empty() || helping;
         let mut finished = bot.map(|bot| self.finished(&list, bot, session, &activity, &Older::default())).unwrap_or_default();
         let subagents: Vec<Value> = subagents
@@ -396,8 +379,8 @@ fn end_of(output: &str, cut: bool) -> String {
 }
 
 /// The command a session lists, or one its agents kept after it ended; none for one not known.
-fn command_of(file: &Path, background: &Background, session: &str, id: &str) -> Option<Value> {
-    if let Some(mut found) = read_session(file, session)
+fn command_of(kept_in: &Path, background: &Background, session: &str, id: &str) -> Option<Value> {
+    if let Some(mut found) = read_session(kept_in, session)
         .0
         .into_iter()
         .find(|row| row["id"] == id)
@@ -474,10 +457,10 @@ fn decoded(value: Option<&str>) -> String {
         .into_owned()
 }
 
-/// Re-read only on the work file or facts it uses changing, or when an actual row ages out.
+/// Re-read only on what runs or facts it uses changing, or when an actual row ages out.
 fn followed<F, T>(
     background: &Background,
-    file: PathBuf,
+    kept_in: PathBuf,
     mut listed: Option<Listed>,
     activity: bool,
     mut read: F,
@@ -492,7 +475,7 @@ where
     let mut files = kuvo_os::watch::FileSet::new(hub.clone());
     // (When you last looked at a bot says which of its sessions ended since.)
     let looks = listed.as_ref().filter(|_| activity).and_then(|listed| Some(listed.bots.parent()?.join("run/bots-seen/seen.json")));
-    files.set_files(std::iter::once(file).chain(looks).collect());
+    files.set_targets(looks.into_iter().collect(), vec![(kept_in, false)]);
     let mut bots = kuvo_os::watch::FileSet::new(hub);
     if activity && let Some(listed) = &listed { bots.set_child_files(listed.bots.clone(), ["bot.json", "session"]); }
     async_stream::try_stream! {
@@ -543,20 +526,20 @@ pub(in crate::serve) fn register(
     listed: Listed,
     routes: &mut Registry,
 ) {
-    let file: PathBuf = home.join("run/work/background.json");
-    let here = file.clone();
+    let kept_in: PathBuf = home.join("run").join(FOLDER);
+    let here = kept_in.clone();
     routes.register::<list::Spec, _, _>(Access::Any, move |_| {
-        let file = here.clone();
-        async move { Ok(RouteReply::json::<200>(typed(read_list(&file, now()))?)) }
+        let kept_in = here.clone();
+        async move { Ok(RouteReply::json::<200>(typed(read_list(&kept_in, now()))?)) }
     });
-    let (here, agents) = (file.clone(), background.clone());
+    let (here, agents) = (kept_in.clone(), background.clone());
     routes.register::<list_events::Spec, _, _>(Access::Any, move |call| {
-        let (file, agents) = (here.clone(), agents.clone());
+        let (kept_in, agents) = (here.clone(), agents.clone());
         async move {
             let lines = followed(
-                &agents, file.clone(), None, false,
+                &agents, kept_in.clone(), None, false,
                 move || {
-                    let value = read_list(&file, now());
+                    let value = read_list(&kept_in, now());
                     let due = value["sessions"].as_object().into_iter().flat_map(|rows| rows.values())
                         .filter_map(|row| row["since"].as_u64()).map(|at| at.saturating_add(AT_WORK_LIMIT)).min();
                     Ok((value, due))
@@ -570,12 +553,12 @@ pub(in crate::serve) fn register(
             }))
         }
     });
-    let (here, lists) = (file.clone(), listed.clone());
+    let (here, lists) = (kept_in.clone(), listed.clone());
     routes.register::<one::Spec, _, _>(Access::Any, move |call| {
-        let (file, listed) = (here.clone(), lists.clone());
+        let (kept_in, listed) = (here.clone(), lists.clone());
         async move {
             let session = decoded(call.param("session"));
-            let (value, _) = listed.session(&file, &session, &mut Settled::default(), now());
+            let (value, _) = listed.session(&kept_in, &session, &mut Settled::default(), now());
             Ok(RouteReply::json::<200>(typed(value)?))
         }
     });
@@ -588,23 +571,23 @@ pub(in crate::serve) fn register(
             Ok(RouteReply::json::<200>(typed(listed.finished_page(&session, &older, now()))?))
         }
     });
-    let (here, lists) = (file.clone(), listed.clone());
+    let (here, lists) = (kept_in.clone(), listed.clone());
     routes.register::<done_page::Spec, _, _>(Access::Any, move |call| {
-        let (file, listed) = (here.clone(), lists.clone());
+        let (kept_in, listed) = (here.clone(), lists.clone());
         async move {
             let session = decoded(call.param("session"));
-            Ok(RouteReply::json::<200>(listed.subagents_done(&file, &session, before(&call.request.path).as_ref())))
+            Ok(RouteReply::json::<200>(listed.subagents_done(&kept_in, &session, before(&call.request.path).as_ref())))
         }
     });
-    let (here, agents, event_lists) = (file.clone(), background.clone(), listed.clone());
+    let (here, agents, event_lists) = (kept_in.clone(), background.clone(), listed.clone());
     routes.register::<one_events::Spec, _, _>(Access::Any, move |call| {
-        let (file, agents, listed) = (here.clone(), agents.clone(), event_lists.clone());
+        let (kept_in, agents, listed) = (here.clone(), agents.clone(), event_lists.clone());
         async move {
             let session = decoded(call.param("session"));
             let mut settled = Settled::default();
             let lines = followed(
-                &agents, file.clone(), Some(listed.clone()), true,
-                move || Ok(listed.session(&file, &session, &mut settled, now())),
+                &agents, kept_in.clone(), Some(listed.clone()), true,
+                move || Ok(listed.session(&kept_in, &session, &mut settled, now())),
                 call.cancel.clone(),
             );
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
@@ -614,21 +597,21 @@ pub(in crate::serve) fn register(
             }))
         }
     });
-    let (here, lists) = (file.clone(), listed.clone());
+    let (here, lists) = (kept_in.clone(), listed.clone());
     routes.register::<panel::Spec, _, _>(Access::Any, move |call| {
-        let (file, listed) = (here.clone(), lists.clone());
+        let (kept_in, listed) = (here.clone(), lists.clone());
         async move {
             let session = decoded(call.param("session"));
-            Ok(RouteReply::json::<200>(listed.subagents(&file, &session).map_err(|error| kuvo_server::Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?.0))
+            Ok(RouteReply::json::<200>(listed.subagents(&kept_in, &session).map_err(|error| kuvo_server::Refusal::new(http::StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?.0))
         }
     });
-    let (here, agents) = (file.clone(), background.clone());
+    let (here, agents) = (kept_in.clone(), background.clone());
     routes.register::<panel_events::Spec, _, _>(Access::Any, move |call| {
-        let (file, agents, listed) = (here.clone(), agents.clone(), listed.clone());
+        let (kept_in, agents, listed) = (here.clone(), agents.clone(), listed.clone());
         async move {
             let session = decoded(call.param("session"));
-            let lines = followed(&agents, file.clone(), Some(listed.clone()), false,
-                move || listed.subagents(&file, &session), call.cancel.clone());
+            let lines = followed(&agents, kept_in.clone(), Some(listed.clone()), false,
+                move || listed.subagents(&kept_in, &session), call.cancel.clone());
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 for await value in lines {
                     yield JsonLine::new(value?)?;
@@ -636,29 +619,29 @@ pub(in crate::serve) fn register(
             }))
         }
     });
-    let (here, agents) = (file.clone(), background.clone());
+    let (here, agents) = (kept_in.clone(), background.clone());
     routes.register::<output::Spec, _, _>(Access::Any, move |call| {
-        let (file, agents) = (here.clone(), agents.clone());
+        let (kept_in, agents) = (here.clone(), agents.clone());
         async move {
             let session = decoded(call.param("session"));
             let id = decoded(call.param("id"));
-            let command = command_of(&file, &agents, &session, &id);
+            let command = command_of(&kept_in, &agents, &session, &id);
             Ok(RouteReply::json::<200>(typed(
                 read_output(&agents, &command, None).await,
             )?))
         }
     });
     routes.register::<output_events::Spec, _, _>(Access::Any, move |call| {
-        let (file, agents) = (file.clone(), background.clone());
+        let (kept_in, agents) = (kept_in.clone(), background.clone());
         async move {
             let session = decoded(call.param("session"));
             let id = decoded(call.param("id"));
-            let command = command_of(&file, &agents, &session, &id);
+            let command = command_of(&kept_in, &agents, &session, &id);
             let cancel = call.cancel.clone();
             let mut changes = agents.changes();
             let mut output = agents.output_changes();
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-            files.set_files(vec![file.clone()]);
+            files.set_targets(Vec::new(), vec![(kept_in.clone(), false)]);
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let mut last: Option<Value> = None;
                 loop {
@@ -778,13 +761,13 @@ mod tests {
     #[test]
     fn a_command_is_named_by_what_its_agent_said_it_is_for() {
         let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("background.json");
+        let kept_in = folder.path();
         let now = 1_800_000_000_000_u64;
-        std::fs::write(&file, json!({ "bridge": { "sessions": { "ses_a": { "commands": [
+        std::fs::write(kept_in.join("bridge.ses_a.json"), json!({ "commands": [
             { "id": "shl_1", "command": "tail -f a.log | rg merged", "title": "Follow the merge log", "started": now - 24 * 60_000 },
             { "id": "shl_2", "command": "npm run dev", "started": now - 60_000 },
-        ] } } } }).to_string()).unwrap();
-        let mut rows = read_session(&file, "ses_a").0;
+        ] }).to_string()).unwrap();
+        let mut rows = read_session(kept_in, "ses_a").0;
         let (line, due) = commands_line(&mut rows, now as f64);
         assert_eq!(rows.iter().map(|row| (row["title"].as_str().unwrap(), row["startedShort"].as_str().unwrap())).collect::<Vec<_>>(),
             [("Follow the merge log", "24m"), ("npm run dev", "1m")]);
@@ -797,12 +780,12 @@ mod tests {
     #[test]
     fn a_command_shows_after_a_second_and_stays_a_second_after_it_ends() {
         let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("background.json");
+        let kept_in = folder.path();
         let write = |commands: Value| {
-            std::fs::write(&file, json!({ "engine": { "sessions": { "ses_a": { "commands": commands } } } }).to_string()).unwrap();
+            std::fs::write(kept_in.join("engine.ses_a.json"), json!({ "commands": commands }).to_string()).unwrap();
         };
         let listed = |settled: &mut Settled, now: u64| {
-            let (commands, due) = settled.settle(read_session(&file, "ses_a").0, now);
+            let (commands, due) = settled.settle(read_session(kept_in, "ses_a").0, now);
             (commands.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), due)
         };
         let t = 1_000_000;
@@ -830,17 +813,15 @@ mod tests {
     #[test]
     fn the_lists_count_each_place_and_leave_out_what_ran_out() {
         let folder = tempfile::tempdir().unwrap();
-        let file = folder.path().join("background.json");
+        let kept_in = folder.path();
         let now = 10 * AT_WORK_LIMIT;
-        std::fs::write(&file, json!({
-            "bridge": { "sessions": { "ses_a": { "commands": [{ "id": "shl_1", "command": "npm run dev", "started": now - 5 }], "subagents": [], "tasks": [{ "id": "t", "since": now - AT_WORK_LIMIT }] } } },
-            "engine": { "sessions": { "ses_a": { "commands": [{ "id": "c2", "command": "make", "started": now - 9, "folder": "/w", "ports": [5173] }], "subagents": [{ "id": "ses_sub", "since": now - 2 }], "tasks": [] } } }
-        }).to_string()).unwrap();
+        std::fs::write(kept_in.join("bridge.ses_a.json"), json!({ "commands": [{ "id": "shl_1", "command": "npm run dev", "started": now - 5 }], "subagents": [], "tasks": [{ "id": "t", "since": now - AT_WORK_LIMIT }] }).to_string()).unwrap();
+        std::fs::write(kept_in.join("engine.ses_a.json"), json!({ "commands": [{ "id": "c2", "command": "make", "started": now - 9, "folder": "/w", "ports": [5173] }], "subagents": [{ "id": "ses_sub", "since": now - 2 }], "tasks": [] }).to_string()).unwrap();
         assert_eq!(
-            read_list(&file, now),
+            read_list(kept_in, now),
             json!({ "sessions": { "ses_a": { "commands": 2, "subagents": 1, "tasks": 0, "since": now - 9 } } })
         );
-        let (commands, subagents) = read_session(&file, "ses_a");
+        let (commands, subagents) = read_session(kept_in, "ses_a");
         assert_eq!(
             commands,
             [

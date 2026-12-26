@@ -135,6 +135,8 @@ fn like(wanted: &str, name: &str) -> bool {
 /// The home a file is in and its path there: the folder with the layout's version, or one of a
 /// test's own that's laid out like a home. None: it's somewhere else, as a project's files are.
 fn place(file: &Path) -> Option<(PathBuf, String, bool)> {
+    // (What Kuvo marks in a repository's own folder goes with that, wherever it is.)
+    if file.components().any(|name| name.as_os_str() == ".git") { return None; }
     let above = || file.ancestors().skip(1);
     let real = above().find(|folder| {
         let mark = folder.join(crate::layout::FILE);
@@ -177,8 +179,9 @@ fn in_home(home: &Path, file: &Path) -> Option<String> {
 /// Kuvo writes whatever it's given, however large: it says so once in its log.
 pub fn written(file: &Path, bytes: Option<u64>) -> io::Result<()> {
     #[cfg(debug_assertions)]
-    refusals::written(file, bytes)?;
-    #[cfg(not(debug_assertions))]
+    if !as_released() {
+        return refusals::written(file, bytes);
+    }
     if let Some(bytes) = bytes {
         note_larger(file, bytes);
     }
@@ -189,19 +192,24 @@ pub fn written(file: &Path, bytes: Option<u64>) -> io::Result<()> {
 /// build refuses.
 pub fn opened(file: &Path, db: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
     #[cfg(debug_assertions)]
-    refusals::opened(file, db)?;
-    #[cfg(not(debug_assertions))]
+    if !as_released() {
+        return refusals::opened(file, db);
+    }
     let _ = (file, db);
     Ok(())
 }
 
+/// A scenario has a debug build do as a released one here.
+#[cfg(debug_assertions)]
+fn as_released() -> bool {
+    std::env::var_os("KUVO_TEST_KEPT").is_some_and(|kept| kept == "released")
+}
+
 /// Files this small aren't looked up: most writes are.
-#[cfg(any(test, not(debug_assertions)))]
 const SMALL: u64 = 64 * KB;
 
 /// Says once in the log that a kind of file is larger than its entry says: the kind and the size,
 /// never a name.
-#[cfg(any(test, not(debug_assertions)))]
 fn note_larger(file: &Path, bytes: u64) -> bool {
     static SAID: std::sync::Mutex<std::collections::BTreeSet<&str>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
     if bytes <= SMALL {

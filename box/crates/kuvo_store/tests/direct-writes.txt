@@ -110,6 +110,7 @@ kuvo_store/src/session_seed.rs 1
 kuvo_store/src/settings_store/start_over.rs 1
 kuvo_store/src/sqlite.rs 2
 kuvo_store/src/subagents.rs 2
+kuvo_store/src/tidy.rs 1
 kuvo_store/src/vault_list.rs 1
 kuvo_store/src/wakes/from_betas.rs 1
 kuvo_telemetry/src/store.rs 1

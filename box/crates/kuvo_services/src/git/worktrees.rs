@@ -1,4 +1,4 @@
-//! The checkout records and their Settings routes. All mutations read the record again under its lock.
+//! The checkout records and their Settings routes. Every change is made to the records as they are then.
 pub(crate) mod auto;
 pub(crate) mod look;
 mod room;
@@ -18,7 +18,7 @@ use http::StatusCode;
 use kuvo_engine::{Engine, WorktreeConversation};
 use kuvo_os::timer_fires::{self, Timer};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
-use kuvo_store::folders::Place;
+use kuvo_store::{folders::Place, work};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{
@@ -251,17 +251,17 @@ fn rows<T: serde::de::DeserializeOwned>(fields: &mut Map<String, Value>, key: &s
     read
 }
 
-/// The records; an error where they can't be read. Only where there's no file are there none.
+/// The records; an error where they can't be read. Only where there's nothing kept are there none.
 fn read(home: &Path) -> Result<Records, Refusal> {
-    let unread = || storage("Kuvo can’t read where its worktrees are.");
-    let value = match std::fs::read(home.join("box/worktrees.json")) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes).map_err(|_| unread())?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Records::default()),
-        Err(_) => return Err(unread()),
-    };
-    if !value.is_object() {
-        return Err(unread());
-    }
+    records_in(work::WORKTREES.read(&home.join("run")).map_err(|_| unread())?)
+}
+
+fn unread() -> Refusal {
+    storage("Kuvo can’t read where its worktrees are.")
+}
+
+fn records_in(kept: Option<Value>) -> Result<Records, Refusal> {
+    let Some(value) = kept else { return Ok(Records::default()) };
     let mut fields = WORKTREE_RECORDS
         .decode(value)
         .map_err(super::unsupported)?
@@ -281,25 +281,34 @@ fn read(home: &Path) -> Result<Records, Refusal> {
     })
 }
 
-async fn change(home: &Path, f: impl FnOnce(&mut Records) + Send) -> Result<(), Refusal> {
-    let _lock = kuvo_store::locks::worktree_records(home).await.map_err(storage)?;
-    let mut records = read(home)?;
-    f(&mut records);
-    let unread = std::mem::take(&mut records.unread);
-    let value = serde_json::to_value(records).map_err(storage)?;
-    let mut fields = value.as_object().cloned().unwrap_or_default();
-    for (key, kept) in unread {
-        match (fields.get_mut(&key), kept) {
-            (Some(Value::Array(rows)), Value::Array(kept)) => rows.extend(kept),
-            (None, kept) => drop(fields.insert(key, kept)),
-            _ => {}
-        }
+/// Why a change wasn't made.
+struct Unchanged(Refusal);
+
+impl From<work::Error> for Unchanged {
+    fn from(error: work::Error) -> Self {
+        Self(storage(error))
     }
-    kuvo_store::files::write_secret(
-        &home.join("box/worktrees.json"),
-        &serde_json::to_vec_pretty(&WORKTREE_RECORDS.encode(fields)).map_err(storage)?,
-    )
-    .map_err(storage)
+}
+
+/// Changes the records as they are now, with nothing else changing them meanwhile.
+async fn change(home: &Path, f: impl FnOnce(&mut Records) + Send) -> Result<(), Refusal> {
+    let changed = work::WORKTREES.change(&home.join("run"), |kept| {
+        let mut records = records_in(kept.take()).map_err(Unchanged)?;
+        f(&mut records);
+        let unread = std::mem::take(&mut records.unread);
+        let value = serde_json::to_value(records).map_err(|error| Unchanged(storage(error)))?;
+        let mut fields = value.as_object().cloned().unwrap_or_default();
+        for (key, kept) in unread {
+            match (fields.get_mut(&key), kept) {
+                (Some(Value::Array(rows)), Value::Array(kept)) => rows.extend(kept),
+                (None, kept) => drop(fields.insert(key, kept)),
+                _ => {}
+            }
+        }
+        *kept = Some(WORKTREE_RECORDS.encode(fields));
+        Ok::<_, Unchanged>(())
+    });
+    changed.map_err(|Unchanged(refusal)| refusal)
 }
 
 async fn git_with(
@@ -1210,7 +1219,7 @@ pub(super) fn register(registry: &mut Registry, owner: Owner, account: &Path) {
     registry.register::<get_kuvo_worktrees_events::Spec, _, _>(Access::Any, move |call| {
         let owner = followed.clone();
         async move {
-            let mut notices = kuvo_os::watch::WatchHub::default().subscribe(owner.home.join("box"), kuvo_os::watch::Options::default()).await.map_err(storage)?;
+            let mut changes = work::WORKTREES.changes(&owner.home.join("run"));
             let stream = async_stream::try_stream! {
                 let mut last = None;
                 loop {
@@ -1222,14 +1231,7 @@ pub(super) fn register(registry: &mut Registry, owner: Owner, account: &Path) {
                     }
                     tokio::select! {
                         _ = call.cancel.cancelled() => break,
-                        notice = async {
-                           loop {
-                               match notices.recv().await {
-                                   Some(kuvo_os::watch::Notice::Changed { paths }) if !paths.iter().any(|p| p == Path::new("worktrees.json")) => {},
-                                   other => break other,
-                               }
-                           }
-                        } => if notice.is_none() { break; },
+changed = changes.changed() => if changed.is_err() { break; },
                     }
                 }
             };
@@ -1310,22 +1312,6 @@ mod sweep_tests {
                     .collect())
             })
         }
-    }
-
-    /// What a killed box left locked is changed at once; what another change holds is refused, not
-    /// changed beside it.
-    #[tokio::test]
-    async fn worktree_records_a_killed_box_left_locked_are_changed() {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(home.path().join("box/worktrees.json.lock")).unwrap();
-        std::fs::write(home.path().join("box/.worktrees-edit.lock"), "").unwrap();
-        let note = |name: &'static str| change(home.path(), move |records| drop(records.removed.insert(name.into(), json!("/project"))));
-        assert!(note("/one").await.is_ok());
-        let held = kuvo_store::locks::worktree_records(home.path()).await.unwrap();
-        assert!(note("/two").await.is_err());
-        drop(held);
-        let Ok(records) = read(home.path()) else { panic!("records read") };
-        assert_eq!(records.removed.keys().collect::<Vec<_>>(), ["/one"]);
     }
 
     /// With thousands of conversations and worktrees, comparing each with each took a sweep

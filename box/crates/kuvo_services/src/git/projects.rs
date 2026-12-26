@@ -403,13 +403,21 @@ pub(crate) fn kept_directories(box_home: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The worktree records' fields, none where there are none yet.
+pub(super) fn kept_worktrees(home: &Path) -> Result<Option<format::Object>, format::Error> {
+    let run = home.join("run");
+    let kept = kuvo_store::work::WORKTREES.read(&run)
+        .map_err(|error| format::Error::Unreadable { path: run.join(kuvo_store::work::FILE), source: error.into() })?;
+    kept.map(|kept| WORKTREE_RECORDS.decode(kept)).transpose()
+}
+
 /// The project each worktree's folder belongs to (`worktreeProjects`): the projects' linked
 /// worktrees, then this box's own records (handed over, removed, restorable and kept).
 fn worktree_projects(
     box_home: &Path,
     linked: &LinkedTrees,
 ) -> Result<BTreeMap<String, String>, Unsupported> {
-    let kept = match WORKTREE_RECORDS.read(&box_home.join("box/worktrees.json")) {
+    let kept = match kept_worktrees(box_home) {
         Ok(record) => record.map(|record| record.fields).unwrap_or_default(),
         Err(error @ format::Error::Unsupported { .. }) => return Err(error),
         Err(_) => Map::new(),

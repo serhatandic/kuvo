@@ -6,6 +6,7 @@ pub mod asked;
 pub mod at_computer;
 pub mod attachment_changes;
 pub mod background;
+mod by_rows;
 pub mod bot_note;
 pub mod bot_turns;
 pub mod bot_words;
@@ -22,6 +23,7 @@ pub mod fence;
 pub mod file_kinds;
 pub mod files;
 pub mod folders;
+pub mod peer_copies;
 pub mod plan_refusal;
 pub mod message_files;
 pub mod messages;
@@ -53,6 +55,8 @@ pub mod shown;
 pub mod queue_preferences;
 pub mod vault_list;
 pub mod wakes;
+pub mod tidy;
+pub mod work;
 pub mod work_queue;
 
 /// The time since 1970 on this computer's clock (none before it): the one place the box reads
