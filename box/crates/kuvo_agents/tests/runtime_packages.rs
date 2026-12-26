@@ -91,6 +91,29 @@ fn runs(root: &Path) -> Vec<serde_json::Value> {
 }
 
 #[tokio::test]
+async fn an_earlier_install_still_runs_while_the_registry_is_unavailable() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let blocked = packages(root, &[("STAND_IN_FAIL", "1")]);
+    let wanted = sdk(kuvo_agents::cursor::SDK_VERSION);
+    let agent = "cursor-1.6.0";
+    let folder = blocked.folder(agent);
+    let sdk_dir = folder.join("node_modules/@cursor/sdk");
+    fs::create_dir_all(&sdk_dir).unwrap();
+    fs::write(sdk_dir.join("package.json"), serde_json::json!({"version":wanted[0].version}).to_string()).unwrap();
+    fs::write(sdk_dir.join("index.js"), "// working copy").unwrap();
+    assert_eq!(blocked.ensure(agent, &wanted, true).await.unwrap(), folder);
+    assert!(sdk_dir.join("index.js").exists());
+    assert!(!blocked.has(agent, &wanted));
+    assert!(blocked.ensure(agent, &sdk("0.0.1"), true).await.is_err());
+    let available = packages(root, &[]);
+    available.ensure(agent, &wanted, true).await.unwrap();
+    assert!(available.has(agent, &wanted));
+    assert!(!sdk_dir.join("index.js").exists());
+    assert_eq!(runs(root).len(), 3);
+}
+
+#[tokio::test]
 async fn an_existing_sdk_is_pinned_once_even_without_a_version_change() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path();

@@ -85,7 +85,7 @@ impl RuntimePackages {
         let folder = self.folder(agent);
         // Earlier installs only checked the top-level version. Upgrade them on first use.
         fs::read(folder.join("bun.lock")).as_deref().ok() == Some(self.installer.lock)
-            && packages.iter().all(|package| installed_version(&folder, &package.name).as_deref() == Some(&package.version))
+            && has_versions(&folder, packages)
     }
 
     /// Install an agent's packages unless they are already there. Answers
@@ -124,6 +124,13 @@ impl RuntimePackages {
         // what the install left out and would grow with every update.
         if self.running.fetch_sub(1, Ordering::SeqCst) == 1 {
             let _ = fs::remove_dir_all(self.cache.join("install"));
+        }
+        // A previous release may have left a working tree without a lockfile.
+        // A failed refresh must not retire it or mark the refresh complete.
+        if installed.is_err() && matches!(folder.join("bun.lock").try_exists(), Ok(false))
+            && has_versions(&folder, packages)
+        {
+            return Ok(folder);
         }
         installed.map(|()| folder)
     }
@@ -207,6 +214,10 @@ impl RuntimePackages {
         retire(&self.root, &folder)?;
         fs::rename(staging.keep(), &folder)
     }
+}
+
+fn has_versions(folder: &Path, packages: &[Package]) -> bool {
+    packages.iter().all(|package| installed_version(folder, &package.name).as_deref() == Some(&package.version))
 }
 
 fn installed_version(folder: &Path, name: &str) -> Option<String> {
