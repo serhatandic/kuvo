@@ -1,7 +1,7 @@
 ---
 title: Sessions
 description: Talk to a coding agent in a project, steer it while it works, and review what it changed.
-updated: 2026-12-24
+updated: 2026-12-26
 ---
 
 A session is a conversation with a coding agent. It runs on one of your computers, in a project, and keeps going while the app is closed.
@@ -14,7 +14,7 @@ Press ⌘N, or choose **File › New Session**. Above the message field, pick th
 - The model menu picks the agent and model (⇧⌘M).
 - **Local** works in the project's folder. **Worktree** works in a copy on a branch of its own.
 
-To add a project, click **+** at the top of the sidebar, then **New Project…**, or choose **File › New Project…** (⌘O). Name it and add its folders, all on one computer. A new session can start one too: click the project’s name over the message box, then **New Project…**.
+To add a project, click **+** at the top of the sidebar, then **New Project…**, or choose **File › New Project…** (⌘O). Name it and add its folders, all on one computer. A new session can start one too: click the project’s name over the message field, then **New Project…**.
 
 ## Send, steer and queue
 
@@ -25,6 +25,20 @@ To add a project, click **+** at the top of the sidebar, then **New Project…**
 After an agent tells or asks you something, the field can suggest what you'd write next, in faint words: **Tab** or **→** puts it in the field to change or send, **Esc** puts it away. It stays until you write or the agent tells you something new, also while the agent works on. It's off until you turn it on: open **Settings › Sessions** and pick a model at **Suggest what to write next**. The model you pick counts on all your computers. Your recent messages go to that model, and each suggestion uses a little of its plan.
 
 Type `@` to mention a bot or session. Drop files on the field, or click **+** (**Attach Files**) in it, to send them along.
+
+## Continue with another agent
+
+You can carry on the same conversation with another agent at any time, for example when a plan's limit is reached.
+
+1. Open the model menu in the message field (⇧⌘M).
+2. Pick a model from another agent.
+3. Send your next message. The new agent goes on in the same conversation and folder. A conversation that waits at a limit goes on by itself once you've picked.
+
+This works between any of the agents Kuvo runs, in either direction, and you can switch back. If you switch while an agent is working, the new one takes over after the current step. Grok Build finishes its turn first.
+
+The new agent gets your messages, the earlier answers, the commands that ran and the file changes. Long command output is cut to its end, and older parts of a long conversation can be shortened. The first agent's own inner state doesn't come along, so if something matters, say it again in your message.
+
+Kuvo doesn't switch by itself. At a limit, the conversation waits until the limit resets or you pick another model. A bot can switch the sessions it started: tell it when, like "when one plan runs low, carry on with another".
 
 <!-- picture: a session with the side panel open on Changes -->
 

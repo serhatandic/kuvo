@@ -2502,3 +2502,4 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - When you tell Chief you’d like someone for work that repeats, it suggests a new bot on a card more reliably, instead of taking the work into its own job. The card’s job says where the bot finds its files.
 - In a group chat, the bot that leads finds its way faster: it may call the others by name, a question goes to what that member was to answer, and each step says what comes next.
 - A member of a group chat that was deleted is shown as deleted. Before, its row said “Checking…” for good.
+- Kuvo’s own help knows more: installing with one line in a terminal, what happens at a plan’s limit, how to keep a Mac awake, and more fixes for common problems.
