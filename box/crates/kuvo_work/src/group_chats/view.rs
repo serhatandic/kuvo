@@ -627,7 +627,9 @@ pub fn detail(group_chat: &GroupChat, reader: &Reader, after: u64, before: Optio
                 && computer.freshness == Freshness::Fresh
                 && a.status == Admission::Joined
                 && m.unavailable.is_none();
-            let gone = a.computer.as_deref().is_some_and(|computer| deleted(reader, &id, computer));
+            // (One that never began isn't anywhere either: its reason says why.)
+            let gone = a.status == Admission::Joined
+                && a.computer.as_deref().is_some_and(|computer| deleted(reader, &id, computer));
             let words = gone
                 .then(|| format!("{name} was deleted."))
                 .or_else(|| a.reason.clone())

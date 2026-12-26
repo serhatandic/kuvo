@@ -1,4 +1,5 @@
 use super::*;
+use super::super::read_header;
 use std::sync::Mutex;
 
 /// Where a conversation's taking in is to be cut off next, as by a crash or a full disk.
@@ -12,6 +13,20 @@ pub(super) fn cut_off(folder: &Path, step: &str) -> io::Result<()> {
             Err(ErrorKind::StorageFull.into())
         }
         None => Ok(()),
+    }
+}
+
+type Meanwhile = Box<dyn FnOnce() + Send>;
+
+/// What happens to a conversation as Kuvo gets to a step of its work on it.
+static MEANWHILE: Mutex<Vec<(PathBuf, &str, Meanwhile)>> = Mutex::new(Vec::new());
+
+pub(in super::super) fn meanwhile(folder: &Path, step: &str) {
+    let mut all = MEANWHILE.lock().unwrap();
+    let next = all.iter().position(|(at, before, _)| at == folder && *before == step).map(|at| all.remove(at));
+    drop(all);
+    if let Some((_, _, happens)) = next {
+        happens();
     }
 }
 
@@ -168,6 +183,51 @@ async fn a_move_to_a_project_that_fails_loses_no_notes() {
         assert_eq!(computer.all()["notes"].as_array().map_or(0, Vec::len), 0, "on trial: {trial}");
         assert_eq!(computer.agent()["threads"], json!({}));
     }
+}
+
+/// Kuvo stops at any step of a move to a project: the conversation is in the one place with all that
+/// Undo has of it, or in the other with none of that, which could be put into the wrong files there.
+#[tokio::test]
+async fn a_move_to_a_project_thats_stopped_keeps_the_notes_until_its_there() {
+    for (trial, step, moved) in [
+        (false, "before its new place is saved", false), (true, "before its new place is saved", false),
+        (false, "before its notes go", true), (true, "before its notes go", true),
+        (false, "before agent.json forgets the move", true),
+    ] {
+        let case = format!("on trial: {trial}, stopped {step}");
+        let computer = Computer::with(from_before()).await;
+        let folder = computer.folder();
+        let mut header: Value = serde_json::from_slice(&std::fs::read(folder.join("session.json")).unwrap()).unwrap();
+        header["model"] = json!({"providerID": "opencode", "id": "test"});
+        std::fs::write(folder.join("session.json"), header.to_string()).unwrap();
+        if trial { computer.trial(true) } else { computer.note("msg_3").await.unwrap() }
+        let noted = computer.all()["notes"].clone();
+        let there = computer.home.path().join("project").display().to_string();
+        MEANWHILE.lock().unwrap().push((folder.clone(), step, Box::new(|| panic!("Kuvo stops"))));
+        computer.store.move_project(ID, there.clone(), Vec::new()).await.unwrap_err();
+        let place = |computer: &Computer| read_header(&computer.folder(), ID).unwrap().unwrap().directory().unwrap().to_owned();
+        assert_eq!(place(&computer) == there, moved, "{case}");
+        let left = if moved { json!([]) } else { noted.clone() };
+        let notes = |computer: &Computer| computer.all().get("notes").cloned().unwrap_or_else(|| json!([]));
+        assert_eq!(notes(&computer), left, "{case}");
+        // It goes on where it is, with what it has there.
+        computer.store.change_undo(ID, |undo| undo.set(About::Files, "msg_new", &Note::begun("tree".into(), now()))).await.unwrap();
+        assert_eq!(notes(&computer).as_array().unwrap().len(), left.as_array().unwrap().len() + 1, "{case}");
+        assert_eq!(computer.agent().get(MOVING), None, "{case}");
+        computer.store.move_project(ID, there.clone(), Vec::new()).await.unwrap().unwrap();
+        assert_eq!((place(&computer), notes(&computer).as_array().unwrap().len()), (there, usize::from(moved)), "{case}");
+    }
+}
+
+/// Undo looks for the notes just as they're taken in.
+#[tokio::test]
+async fn the_notes_are_found_while_theyre_being_taken_in() {
+    let computer = Computer::with(from_before()).await;
+    let (folder, noted) = (computer.folder(), computer.all());
+    let (place, at) = (computer.store.undo_place(ID), folder.clone());
+    MEANWHILE.lock().unwrap().push((folder, "between its two places", Box::new(move || place.ready(&at).unwrap())));
+    assert_eq!(computer.all(), noted);
+    assert_eq!((computer.all(), computer.version()), (noted, VERSION), "they were taken in meanwhile");
 }
 
 /// `agent.json` as it was put there.

@@ -42,10 +42,10 @@ fn serve(
                     let Some((name, value)) = line.trim_end().split_once(": ") else { break };
                     headers.insert(name.to_ascii_lowercase(), value.to_owned());
                 }
-                let length = headers["content-length"].parse().unwrap();
+                let length = headers.get("content-length").map_or(0, |length| length.parse().unwrap());
                 let mut body = vec![0; length];
                 stream.read_exact(&mut body).await.unwrap();
-                let request = Seen { headers, body: serde_json::from_slice(&body).unwrap() };
+                let request = Seen { headers, body: serde_json::from_slice(&body).unwrap_or_default() };
                 let count = {
                     let mut seen = seen.lock().unwrap();
                     seen.push(request.clone());
@@ -56,10 +56,10 @@ fn serve(
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     return;
                 };
-                let mut reply = format!(
-                    "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n",
-                    body.len()
-                );
+                let mut reply = format!("HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n", body.len());
+                if extra.iter().all(|(name, _)| *name != "content-type") {
+                    reply.push_str("content-type: application/json\r\n");
+                }
                 for (name, value) in extra {
                     reply.push_str(&format!("{name}: {value}\r\n"));
                 }
@@ -302,4 +302,59 @@ async fn a_servers_whole_conversation_goes_both_ways_and_a_call_is_made_once() {
     assert_eq!((times("asks"), times("resumed"), times("breaks"), times("answer")), (1, 1, 1, 1));
     assert!(seen.iter().all(|(_, head, _)| head.contains(" /mcp/notes http/1.1") && head.contains("authorization: bearer fixture")), "{seen:?}");
     assert!(seen[1..].iter().all(|(_, head, _)| head.contains("mcp-session-id: s-1") && head.contains("mcp-protocol-version: 2025-06-18")), "{seen:?}");
+}
+
+// A session that's over is answered with 404, which can say why as an answer to the request itself:
+// the server is connected to again, and the call that wasn't done is made in the new session, once.
+#[tokio::test]
+async fn a_session_that_is_over_is_started_again_whatever_its_404_says() {
+    let answer = |id: &Value, said: &str| json!({"jsonrpc":"2.0","id":id,said:{"code":-32001,"message":"Session not found"}}).to_string();
+    let event = move |id: &Value| format!("id: 1\ndata: {}\n\n", answer(id, "error"));
+    let streamed = |body: String| (404, vec![("content-type", "text/event-stream".to_owned())], body);
+    type Over = Box<dyn Fn(&Value) -> Answer + Send + Sync>;
+    let ways: [(&str, Over); 5] = [
+        ("words", Box::new(|_| (404, vec![], "Session not found".into()))),
+        ("no id", Box::new(move |_| (404, vec![], answer(&Value::Null, "error")))),
+        ("an answer", Box::new(move |id| (404, vec![], answer(id, "error")))),
+        ("a stream", Box::new(move |id| streamed(event(id)))),
+        ("a stream cut off", Box::new(move |_| streamed("id: 1\ndata: {}\n\ndata: {\"half".into()))),
+    ];
+    for (way, over) in ways {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let relay = Relay::address(&format!("http://{}/mcp", listener.local_addr().unwrap()), "Bearer fixture".into(), Duration::from_secs(5)).unwrap().for_server("notes".into());
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let started = std::sync::atomic::AtomicUsize::new(0);
+        serve(listener, seen.clone(), move |_, asked| {
+            let id = &asked.body["id"];
+            match (asked.body["method"].as_str(), asked.headers.get("mcp-session-id").map(String::as_str)) {
+                (Some("initialize"), _) => {
+                    let nth = started.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                    let body = json!({"jsonrpc":"2.0","id":id,"result":{"protocolVersion":"2025-06-18","capabilities":{}}});
+                    Some((200, vec![("mcp-session-id", format!("s-{nth}"))], body.to_string()))
+                }
+                (None, _) => Some((405, vec![], String::new())),
+                (Some("notifications/initialized"), _) => Some((202, vec![], String::new())),
+                (_, Some("s-1")) => Some(over(id)),
+                // (What this server hasn't got is a 404 in every session.)
+                _ if asked.body["params"]["name"] == "absent" => Some((404, vec![], answer(id, "error"))),
+                _ if asked.body["params"]["name"] == "done" => Some((404, vec![], answer(id, "result"))),
+                _ => ok(json!({"jsonrpc":"2.0","id":id,"result":{"content":[]}})),
+            }
+        });
+        let mut agent = start_with(relay);
+        let call = |id: u32, name: &str| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name}});
+        agent.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+        assert_eq!(agent.answer().await["id"], 1, "{way}");
+        agent.send(call(2, "write")).await;
+        assert_eq!(agent.answer().await, json!({"jsonrpc":"2.0","id":2,"result":{"content":[]}}), "{way}");
+        agent.send(call(3, "absent")).await;
+        assert_eq!(agent.answer().await["error"]["code"], -32001, "{way}");
+        agent.send(call(4, "done")).await;
+        assert!(agent.answer().await["result"].is_object(), "{way}");
+        let calls = |name: &str| seen.lock().unwrap().iter().filter(|each| each.body["params"]["name"] == name)
+            .map(|each| each.headers["mcp-session-id"].clone()).collect::<Vec<_>>();
+        assert_eq!(calls("write"), ["s-1", "s-2"], "{way}");
+        assert_eq!(calls("absent"), ["s-2", "s-3"], "{way}: asked once more, then it's the answer");
+        assert_eq!(calls("done"), ["s-3"], "{way}: what was done isn't done again");
+    }
 }

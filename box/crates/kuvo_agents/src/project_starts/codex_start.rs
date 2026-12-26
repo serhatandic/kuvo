@@ -62,12 +62,8 @@ pub(super) fn codex_start(home: &Path, folder: &Path, found: &Found, trusted: bo
     if trusted {
         return Ok(start);
     }
-    // (Without a repository Codex looks in its own folder alone, which is the first.)
-    let levels = match found.levels.first() {
-        Some(top) if top.join(".git").symlink_metadata().is_ok() => &found.levels[..],
-        Some(_) => &found.levels[..1],
-        None => &[],
-    };
+    // (Without a repository Codex looks in its own folder alone.)
+    let levels: Vec<_> = found.levels.iter().filter(|level| level.starts_with(&found.top)).collect();
     let said: Vec<_> = levels.iter()
         .filter_map(|level| ["AGENTS.override.md", "AGENTS.md"].map(|name| level.join(name)).into_iter().find(|file| file.is_file())).collect();
     start.instructions = instructions(&said);
