@@ -863,7 +863,8 @@ every client, and with no client connected.
   ending; a letter, a wake-up or a note doesn't. Steer into a run that goes on, its queue held
   without a Stop, sends that one message and leaves the rest held.
 - **Stop names its turn** (`queue.stop.turn`): a client sends the `turn` it showed as running, the
-  id the box gives with `running` and in `session.execution.started`. Once another has begun, that
+  id the box gives with `running` and in `session.execution.started` (with `at`, when it began, in
+  milliseconds). Once another has begun, that
   one goes on and only the queue is held. Without `turn`, whatever runs is stopped.
 - **A restart isn't a Stop.** A run cut short by a restart ends `interrupted` with
   `reason: "restart"`, and neither holds nor pauses the queue.

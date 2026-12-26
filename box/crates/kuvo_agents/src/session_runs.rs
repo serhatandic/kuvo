@@ -2854,6 +2854,7 @@ impl Service {
         let _ = self.events.send(InboxEvent::Started {
             session: session.clone(),
             turn: id,
+            at: kuvo_store::now_ms(),
             goes_on,
         });
         // (What was steered meanwhile waits for a busy conversation, before its steps.)

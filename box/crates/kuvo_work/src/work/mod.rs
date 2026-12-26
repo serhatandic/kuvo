@@ -782,7 +782,8 @@ async fn follow_queue_turns(link: crate::queue::StartLink, mut events: kuvo_engi
             event = events.recv() => match event {
                 Ok(event) => match event.kind {
                     "session.execution.started" if event.data["goesOn"] != true => {
-                        link.turn_began(&event.session, &mut over).await;
+                        let at = event.data["at"].as_i64().unwrap_or_else(kuvo_store::now_ms);
+                        link.turn_began(&event.session, at, &mut over).await;
                     }
                     _ => continue,
                 },

@@ -270,12 +270,13 @@ impl StartLink {
         store::writes()
     }
 
-    /// A turn of a session here began: the statuses chosen before it, as far as this computer knows
-    /// of them, show no longer in place of its turns (`turns`). They're added to `over`, for
-    /// `end_held`. (One that's chosen during it, or is only heard of then, shows until the next.)
-    pub(crate) async fn turn_began(&self, session: &str, over: &mut HashSet<Held>) {
+    /// A turn of a session here began, at `began`: the statuses chosen before it, as far as this
+    /// computer knows of them, show no longer in place of its turns (`turns`). They're added to `over`,
+    /// for `end_held`. (One that's chosen during it, or is only heard of then, shows until the next:
+    /// the turn can have done that already by the time its start is looked at here.)
+    pub(crate) async fn turn_began(&self, session: &str, began: i64, over: &mut HashSet<Held>) {
         let held = self.held().await;
-        over.extend(held.into_iter().flatten().filter(|mark| mark.session == session));
+        over.extend(held.into_iter().flatten().filter(|mark| mark.is_over(session, began)));
     }
 
     /// Every status that shows in place of a session's turns.
@@ -318,6 +319,13 @@ pub(crate) struct Held {
     item: String,
     session: String,
     at: i64,
+}
+
+impl Held {
+    /// Whether the turn of `session` that began at `began` shows from now on.
+    fn is_over(&self, session: &str, began: i64) -> bool {
+        self.session == session && self.at < began
+    }
 }
 
 /// When the status shown in place of this session's turn was chosen.
@@ -412,6 +420,16 @@ mod tests {
             "sessions": [{"session":"ses_one","since":1,"onIt":true}],
             "events": [{"at":1,"by":{"session":"ses_one","name":"One"},"kind":"started"}]
         })
+    }
+
+    /// The start of a turn is looked at after it, so a status the turn chose already is there by then.
+    #[test]
+    fn a_turns_start_ends_only_what_was_chosen_before_it() {
+        let chosen = |at| Held { item: "wqi_one".into(), session: "ses_one".into(), at };
+        assert!(chosen(9).is_over("ses_one", 10));
+        assert!(!chosen(10).is_over("ses_one", 10));
+        assert!(!chosen(11).is_over("ses_one", 10));
+        assert!(!chosen(9).is_over("ses_two", 10));
     }
 
     #[test]
