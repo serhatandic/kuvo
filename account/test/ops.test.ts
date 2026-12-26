@@ -339,7 +339,7 @@ describe("migrations", () => {
       const db = new Db(path);
       try {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
-        assert.deepEqual(db.all("SELECT * FROM sandboxes").map((r) => ({ ...(r as object) })), sandboxesBefore.map((r) => ({ ...r, licence_kept: 0 })));
+        assert.deepEqual(db.all("SELECT * FROM sandboxes").map((r) => ({ ...(r as object) })), sandboxesBefore.map((r) => ({ ...r, licence_kept: 0, ends_at: null })));
         assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
         assert.deepEqual(db.all<{ quantity: number }>("SELECT quantity FROM holds ORDER BY id").map((r) => r.quantity), [1, 1]);
         assert.equal(db.get<{ machine_id: string }>("SELECT machine_id FROM rentals WHERE sandbox_id = 'sbx_1'")?.machine_id, "bx_1");

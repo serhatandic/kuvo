@@ -124,8 +124,9 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `GET /holds/:id` | signed in | `{id, state, reservation?}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` (unpaid for an hour). One that was charged always reads `paid`. A pending sandbox checkout's `reservation` is `{state, secondsLeft?, room}`: `held` with the seconds left by this server's clock, `ended`, or `none` (it never had one), and whether what it's for still fits. Without a reservation it stays `pending` and can be paid |
 | `DELETE /holds/:id` | signed in | Cancels: its reservation ends at once |
 | `DELETE /waitlist` | signed in | Leaves it |
-| `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes: `sandboxes` lists every one a subscription bills (several when one checkout bought several); `sandbox` is the first, as before. A sandbox's `state` is `starting`, `ready`, `failed` (it couldn't be made; boxes since the route's start know it) or `ended`, and one starting for longer than it should has `slow: true` |
-| `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period (a granted plan's too) |
+| `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes: `sandboxes` lists every one a subscription bills (several when one checkout bought several); `sandbox` is the first that goes on. A sandbox's `state` is `starting`, `ready`, `failed` (it couldn't be made; boxes since the route's start know it) or `ended`, and one starting for longer than it should has `slow: true`. `endsAt` is when one cancelled by itself stops while the others go on, else `null`. `changes` says of each other size whether the plan can be changed to it now: `room`, `sold_out` or `sales_paused` |
+| `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period (a granted plan's too). With several sandboxes that go on: `several_sandboxes` (409), as an app that asks this names only one of them |
+| `POST /subscriptions/:id/sandboxes/:sandbox/cancel` | signed in | Cancels only that sandbox at the end of the paid period: the others renew without it. The last one that goes on cancels the subscription. Asked again, it answers as it is |
 | `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal. A bigger plan without room: `sold_out`; while sales are paused: `sales_paused` |
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
@@ -187,7 +188,12 @@ Installed boxes read these answers and drop fields they don't know, so add field
   units it adds (times the sandboxes it bills), by a hold's own check and before Creem is asked: with no
   room it's refused with `sold_out`, while sales are paused with `sales_paused`, and nothing is
   charged. One that waits for the renewal takes them at once and keeps them till then. A smaller plan or
-  another billing period always goes through. The minute job reads back
+  another billing period always goes through. A change is written down (`subscription_changes`) before Creem
+  is asked: after a lost answer or a restart the subscription is read back, and what Creem has decides
+  whether it's done, whether the plan waiting before it is put back, and whether its units are let go.
+  One sandbox of several is cancelled by lowering Creem's `units` with nothing charged or refunded
+  (`sandboxes.ends_at`); if Creem bills fewer than still run, the owner is alerted. A subscription
+  cancelled before its first payment is read still gets its sandboxes, for the time paid. The minute job reads back
   any subscription whose period ended an hour ago without word. Payments arriving while the
   owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
   to cancel and refund if sales will stay closed. On reopening, the minute job checks the
@@ -196,11 +202,14 @@ Installed boxes read these answers and drop fields they don't know, so add field
   subscription renews with no live sandboxes left, Kuvo requests immediate cancellation
   and checks again after an hour if needed. The owner reviews the charge and refunds any
   unused payment manually. If other sandboxes remain, the owner reviews the quantity too.
+- **One licence each** (`src/billing.ts`, `src/refunds.ts`): a licence checkout still open is given out
+  again instead of a second one. If two are paid all the same, the later one is cancelled at once and
+  refunded in full (`doubled_licences`), and its buyer is told by mail; it follows the rules for refunds below.
 - **Chargebacks**: a dispute blocks the account from buying again, stops that sandbox at once
   (it never comes back) and cancels its billing.
 - **Refunds** follow Creem's state, like everything else: a full refund ends the subscription
-  there, and so the sandbox; a partial (goodwill) one leaves both running. The service makes one
-  refund itself: a paid sandbox that can't be made (below, `src/refunds.ts`).
+  there, and so the sandbox; a partial (goodwill) one leaves both running. The service makes two
+  refunds itself: a paid sandbox that can't be made (below, `src/refunds.ts`) and a second work licence.
 - **Two switches** (`src/owner-settings.ts`): the owner sells rentals and the work licence apart, and
   each refuses to open while its own setup is incomplete. Both need Creem's key for the mode, the
   webhook secret and their own products; rentals also need a provider. In Creem's test mode either is
@@ -272,6 +281,10 @@ Installed boxes read these answers and drop fields they don't know, so add field
   within the minute. When there's room, entries are mailed in order, counting each one's plan
   against the free units for an hour (`HEAD_START`), so a spot that short reservations take and give
   back again and again is mailed about once, and to the next in line an hour later; a signed-in join while there's room is mailed at once.
+- **Mail** (`src/outbox.ts`, `outbox`): a mail nobody waits for on screen is written down with what it
+  tells of, in one transaction, and sent on a timer of its own (every 5 seconds, 10 at a time), so a
+  slow Resend holds up neither payments nor sandboxes and a crash loses none. Resend's idempotency key
+  keeps one asked again from arriving twice.
 - **Answers** (`src/release-lists.ts`, `waitlist_answers`): after a launch-list join the website
   asks which system the person uses and whether sandboxes interest them too, both optional. The
   join's answer token says whose answers they are, so they need no second human check; only a join

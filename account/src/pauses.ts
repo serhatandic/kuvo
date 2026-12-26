@@ -10,6 +10,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { adminAlertMail } from "./mail.ts";
+import { post } from "./outbox.ts";
 import { salesAudience } from "./owner-settings.ts";
 import type { KeyAlarm, ProviderAlarm, ProviderPauseKind } from "./providers.ts";
 import { clearAlert, raiseAlert } from "./spikes.ts";
@@ -127,8 +128,7 @@ export async function checkFailureRun(deps: Deps): Promise<boolean> {
       ...failed.map((f) => `- ${f.sandbox_id} (account ${f.account_id}, at ${f.provider}, ${iso(f.failed_at)}): ${f.failure}${f.detail ? `: ${f.detail}` : ""}`),
       "Find out why (a provider that can't make machines, or a fault of ours), fix it, then end the pause.",
     ].join("\n\n");
-    try { await deps.mailer.send(adminAlertMail(to, "Sandbox sales are paused: a run of failures", text)); }
-    catch { console.error("The admin couldn't be mailed that sandbox sales paused for a run of failures"); }
+    post(deps, randomId("alert"), adminAlertMail(to, "Sandbox sales are paused: a run of failures", text));
   }
   return true;
 }
@@ -144,7 +144,7 @@ export async function endPause(deps: Deps, pauseId: string): Promise<void> {
     throw new ApiError(exists ? "pause_ended" : "not_found");
   }
   // With the last pause gone, the people waiting may fit again.
-  await notifyWaitlist(deps);
+  notifyWaitlist(deps);
 }
 
 export function listPauses(deps: Deps, limit = 50): PauseView[] {
@@ -230,5 +230,5 @@ async function endPassed(deps: Deps, provider: string, raised: Set<string>): Pro
     console.warn(`provider ${provider}'s pause (${pause.kind}) ended by itself: its cause (${pause.cause}) has passed`);
   }
   // With the last pause gone, the people waiting may fit again.
-  if (passed.length) await notifyWaitlist(deps);
+  if (passed.length) notifyWaitlist(deps);
 }

@@ -12,6 +12,9 @@ export interface CreemSubscription {
   id: string;
   status: CreemStatus;
   productId: string;
+  /** Its one item, and how many of the product it bills. Null: Creem didn't say. */
+  itemId: string | null;
+  units: number | null;
   customerId: string;
   periodStart: number | null;
   periodEnd: number | null;
@@ -63,6 +66,8 @@ export interface Creem {
   checkout(id: string): Promise<CreemCheckout>;
   subscription(id: string): Promise<CreemSubscription>;
   changeProduct(subscriptionId: string, productId: string, behavior: ChangeBehavior): Promise<CreemSubscription>;
+  /** Bills `units` of the product from the next renewal. Nothing is charged or refunded now. */
+  setUnits(subscriptionId: string, itemId: string, units: number): Promise<CreemSubscription>;
   /** `scheduled` runs to the end of the paid period; `immediate` ends it now. */
   cancel(subscriptionId: string, mode: "scheduled" | "immediate"): Promise<CreemSubscription>;
   /** A link to Creem's portal: card, invoices, cancel and renew. */
@@ -122,11 +127,13 @@ export function parseSubscription(value: unknown): CreemSubscription {
   const j = object(value, "a subscription");
   const status = j.status;
   if (!CREEM_STATUSES.includes(status as CreemStatus)) throw new Error(`Creem sent an unknown subscription status: ${String(status)}`);
-  const items = Array.isArray(j.items) ? j.items : [];
+  const item = (Array.isArray(j.items) ? j.items[0] : undefined) as Json | undefined;
   return {
     id: string(j.id, "subscription id"),
     status: status as CreemStatus,
-    productId: string(idOf(j.product) ?? idOf((items[0] as Json | undefined)?.product_id), "subscription product"),
+    productId: string(idOf(j.product) ?? idOf(item?.product_id), "subscription product"),
+    itemId: idOf(item),
+    units: typeof item?.units === "number" && Number.isSafeInteger(item.units) && item.units > 0 ? item.units : null,
     customerId: string(idOf(j.customer), "subscription customer"),
     periodStart: time(j.current_period_start_date),
     periodEnd: time(j.current_period_end_date),
@@ -242,6 +249,15 @@ export class CreemClient implements Creem {
       await this.#call("POST", `/v1/subscriptions/${encodeURIComponent(subscriptionId)}/upgrade`, {
         product_id: productId,
         update_behavior: behavior,
+      }),
+    );
+  }
+
+  async setUnits(subscriptionId: string, itemId: string, units: number): Promise<CreemSubscription> {
+    return parseSubscription(
+      await this.#call("POST", `/v1/subscriptions/${encodeURIComponent(subscriptionId)}`, {
+        items: [{ id: itemId, units }],
+        update_behavior: "proration-none",
       }),
     );
   }

@@ -264,7 +264,7 @@ describe("the lifecycle of a sandbox's plan", () => {
     matches(sub, { id: subscriptionId, status: "active", sandbox: { plan: "starter", pendingPlan: null } });
   });
 
-  it("a revoked session cannot charge after undoing a scheduled downgrade", async () => {
+  it("a revoked session cannot charge after undoing a scheduled downgrade, which is planned again", async () => {
     await setCapacity(10);
     const token = await signIn("downgrade@example.com");
     const { subscriptionId } = await buy(token, "pro");
@@ -283,7 +283,12 @@ describe("the lifecycle of a sandbox's plan", () => {
     };
     const up = await call("POST", path, { token, body: { plan: "max", billing: "monthly" } });
     assert.equal(up.status, 401);
-    assert.deepEqual(creem().upgrades().map(u => u.productId), [PRODUCT_IDS.starter_monthly, PRODUCT_IDS.pro_monthly]);
+    assert.deepEqual(creem().upgrades().map(u => [u.productId, u.behavior]), [[PRODUCT_IDS.starter_monthly, "proration-none"],
+      [PRODUCT_IDS.pro_monthly, "proration-none"], [PRODUCT_IDS.starter_monthly, "proration-none"]]);
+    client.changeProduct = change;
+    const again = await signIn("downgrade@example.com");
+    matches((await subscriptions(again))[0], { sandbox: { plan: "pro", pendingPlan: "starter" } });
+    matches(await overview(), { liveUnits: 2 });
   });
 
   it("upgrade now, downgrade at renewal", async () => {
@@ -383,13 +388,17 @@ describe("the lifecycle of a sandbox's plan", () => {
       matches(await overview(), { liveUnits: 3, freeUnits: 0 });
     });
 
-    it("gives the room back when Creem refuses", async () => {
+    it("gives the room back when Creem refuses, and when it can't be asked once it can", async () => {
       await setCapacity(4);
       const token = await signIn("declined@example.com");
       const { subscriptionId } = await buy(token, "starter");
+      creem().changeAnswers = ["refused"];
+      assert.equal((await change(token, subscriptionId, "max")).json.error, "payments_unavailable");
+      matches(await overview(), { liveUnits: 1, freeUnits: 3 });
       creem().failing = true;
       assert.equal((await change(token, subscriptionId, "max")).json.error, "payments_unavailable");
       creem().failing = false;
+      await minuteJob();
       matches(await overview(), { liveUnits: 1, freeUnits: 3 });
     });
 

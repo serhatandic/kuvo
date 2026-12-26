@@ -34,6 +34,8 @@ const STATUS = {
   bad_signature: 401,
   licence_active: 409,
   subscription_ended: 409,
+  /** It bills several sandboxes: which one to cancel has to be said. */
+  several_sandboxes: 409,
   rental_not_stopped: 409,
   same_plan: 409,
   no_billing_account: 409,

@@ -61,7 +61,7 @@ const machineKept = (machineId: string) => boat().machines.has(machineId);
 /** The owner's Mac, as its computer key. */
 const MAC = generateKeyPairSync("x25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
 const holdMails = (to: string, plan = "starter" as const, erasesAt: number) =>
-  mail.sent.filter((m) => JSON.stringify(m) === JSON.stringify(mainComputerHeldMail(to, plan, erasesAt))).length;
+  mail.sent.map(({ idempotencyKey, ...m }) => m).filter((m) => JSON.stringify(m) === JSON.stringify(mainComputerHeldMail(to, plan, erasesAt))).length;
 
 it("still main at the window's end: kept and the owner mailed once; erased once its own setup's Mac says it's main, with the rental stopped", async () => {
   const r = await rental("main@example.com");
