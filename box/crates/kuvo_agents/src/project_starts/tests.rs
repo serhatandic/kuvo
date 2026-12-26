@@ -385,7 +385,7 @@ fn answers_are_kept_while_the_project_is_worked_in_and_never_without_end() {
         for at in 0..2_100 {
             rows.insert(format!("old-{at}"), json!({"folder": "/gone", "digest": "x", "agents": [], "kind": "hook", "name": "x", "answer": "yes", "at": NOW, "met": NOW - 5_000 + at}));
         }
-        rows.insert("older".into(), json!({"met": NOW - 400 * DAY}));
+        rows.insert("older".into(), json!({"folder": "/gone", "digest": "x", "agents": [], "kind": "hook", "name": "x", "answer": "yes", "at": NOW - 400 * DAY, "met": NOW - 400 * DAY}));
         Ok(())
     }).unwrap();
     room.say(Answer::Yes);
@@ -979,5 +979,74 @@ mod where_it_works {
         room.put("node_modules/kit/.claude/skills/ship/SKILL.md", skill);
         assert_eq!(room.said(), ["claude inline apps/web/.claude/skills/ship: date in apps/web/.claude/skills/ship/SKILL.md"]);
         assert!(read(&room.home(), &room.person(), Some(&room.person())).entries.is_empty(), "never through the person's own folder");
+    }
+}
+
+/// A no stands until the person says otherwise, whatever becomes of the rows.
+mod a_no_stands {
+    use super::*;
+
+    fn hook(command: &str) -> serde_json::Value {
+        json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}})
+    }
+
+    fn change(room: &Room, change: impl Fn(&mut serde_json::Map<String, Value>)) {
+        settings_store::change(&room.home(), PROJECT_STARTS, |rows| { change(rows); Ok(()) }).unwrap();
+    }
+
+    fn room_in_full_access() -> Room {
+        let room = Room::new();
+        allows_full_access(&room, true);
+        session(&room, "ses_full", Some("fullAccess"));
+        room.put(".claude/settings.json", hook("date"));
+        room
+    }
+
+    #[test]
+    fn an_answer_that_cannot_be_read_is_never_a_start() {
+        let damage: [(&str, &dyn Fn(&mut Value)); 6] = [
+            ("the answer", &|row| row["answer"] = json!("later")),
+            ("the agents", &|row| row["agents"] = json!(["one-from-a-newer-kuvo"])),
+            ("when", &|row| drop(row.as_object_mut().unwrap().remove("at"))),
+            ("the folder", &|row| row["folder"] = json!(7)),
+            ("all of it", &|row| *row = json!("x")),
+            ("no answer and no folder", &|row| *row = json!({"at": NOW, "met": NOW})),
+        ];
+        for (what, damage) in damage {
+            let room = room_in_full_access();
+            room.say(Answer::No);
+            change(&room, |rows| rows.values_mut().for_each(damage));
+            assert!(room.for_session("ses_full", NOW).held(), "{what}");
+            // Nor once the entry has changed, or the area was tidied up a year later.
+            room.put(".claude/settings.json", hook("date -u"));
+            assert!(room.for_session("ses_full", NOW).held(), "{what}, changed");
+            change(&room, |rows| super::super::answers::prune(rows, NOW + 800 * DAY));
+            assert!(room.for_session("ses_full", NOW + 800 * DAY).held(), "{what}, later");
+            // The person's yes to what's there counts all the same.
+            room.say(Answer::Yes);
+            assert!(!room.for_session("ses_full", NOW).held() && !room.view().held(), "{what}, answered");
+        }
+    }
+
+    #[test]
+    fn a_no_to_what_changed_since_is_not_forgotten() {
+        let room = room_in_full_access();
+        room.say(Answer::No);
+        room.put(".claude/settings.json", hook("date -u"));
+        change(&room, |rows| super::super::answers::prune(rows, NOW + 800 * DAY));
+        assert!(room.for_session("ses_full", NOW + 800 * DAY).held());
+        // Not pushed out by any number of others either.
+        change(&room, |rows| {
+            for at in 0..2_100 {
+                rows.insert(format!("yes-{at}"), json!({"folder": "/other", "digest": "x", "agents": [], "kind": "hook", "name": "x", "answer": "yes", "at": NOW, "met": NOW + 1_000 * DAY}));
+            }
+            super::super::answers::prune(rows, NOW + 800 * DAY);
+        });
+        assert_eq!(settings_store::read(&room.home(), PROJECT_STARTS).unwrap().len(), 2_000);
+        assert!(room.for_session("ses_full", NOW + 800 * DAY).held());
+        // Its project gone for good, it goes too.
+        std::fs::remove_dir_all(room.project()).unwrap();
+        change(&room, |rows| super::super::answers::prune(rows, NOW + 800 * DAY));
+        assert!(settings_store::read(&room.home(), PROJECT_STARTS).unwrap().values().all(|row| row["answer"] == "yes"));
     }
 }

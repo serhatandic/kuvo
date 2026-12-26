@@ -19,7 +19,8 @@ use super::{Entry, Found, read};
 use crate::accounts::AgentKind;
 
 const DAY: i64 = 86_400_000;
-/// A project not worked in for this long is forgotten.
+/// A yes that hasn't counted for this long is forgotten, and asked for again. A no stays for as long as
+/// its folder is there.
 const FORGOTTEN: i64 = 365 * DAY;
 const MOST: usize = 2_000;
 
@@ -63,6 +64,49 @@ struct Row {
     at: i64,
     /// When it last counted, to within a month.
     met: i64,
+}
+
+/// A kept row as it counts, whatever else is in it. Rows are read one field at a time: one that's
+/// damaged, or that a newer Kuvo wrote with more in it, can be a no.
+struct Kept {
+    /// None: which project it's for can't be told.
+    folder: Option<String>,
+    answer: Said,
+    kind: Option<String>,
+    name: Option<String>,
+    at: i64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Said {
+    Answer(Answer),
+    /// Only noted (`note`).
+    Nothing,
+    Unreadable,
+}
+
+impl Said {
+    fn of(row: &Value) -> Self {
+        match row.get("answer") {
+            None | Some(Value::Null) if row["folder"].is_string() => Self::Nothing,
+            Some(answer) => serde_json::from_value(answer.clone()).map_or(Self::Unreadable, Self::Answer),
+            None => Self::Unreadable,
+        }
+    }
+
+    /// Whether it keeps things off: what can't be read may be a no.
+    fn is_no(self) -> bool {
+        matches!(self, Self::Answer(Answer::No) | Self::Unreadable)
+    }
+}
+
+impl Kept {
+    fn of(row: &Value) -> Self {
+        let text = |key: &str| row[key].as_str().map(str::to_owned);
+        let answer = Said::of(row);
+        // (One that doesn't say when it was is the last word.)
+        Self { folder: text("folder"), answer, kind: text("kind"), name: text("name"), at: row["at"].as_i64().unwrap_or(i64::MAX) }
+    }
 }
 
 /// What a project would start, with what the person said to it.
@@ -146,21 +190,34 @@ pub fn view(home: &Path, folder: &Path, person: Option<&Path>, now: i64) -> View
             return View { found, states, unread: Some(error.to_string()), ..View::default() };
         }
     };
-    let here: HashMap<String, Row> = rows.into_iter().filter_map(|(_, row)| serde_json::from_value::<Row>(row).ok())
-        .filter(|row| row.folder == project).map(|row| (row.digest.clone(), row)).collect();
-    let states: Vec<State> = found.entries.iter().map(|entry| match here.get(&entry.digest).and_then(|row| row.answer) {
-        Some(Answer::Yes) => State::Yes,
-        Some(Answer::No) => State::No,
-        None => State::Undecided,
+    let mut here: HashMap<&str, Kept> = HashMap::new();
+    let mut of_nobody_knows = false;
+    let names: HashMap<String, &str> = found.entries.iter().map(|entry| (name(&project, &entry.digest), entry.digest.as_str())).collect();
+    for (row_name, row) in &rows {
+        let kept = Kept::of(row);
+        // (By its name too: that has the project and the digest in it.)
+        if names.contains_key(row_name) || kept.folder.as_ref() == Some(&project) {
+            here.insert(row_name, kept);
+        } else if kept.folder.is_none() {
+            of_nobody_knows = true;
+        }
+    }
+    let row_of = |entry: &Entry| here.get(name(&project, &entry.digest).as_str());
+    let states: Vec<State> = found.entries.iter().map(|entry| match row_of(entry).map(|row| row.answer) {
+        Some(Said::Answer(Answer::Yes)) => State::Yes,
+        Some(Said::Answer(Answer::No) | Said::Unreadable) => State::No,
+        Some(Said::Nothing) | None => State::Undecided,
     }).collect();
-    let noted = found.entries.iter().map(|entry| here.contains_key(&entry.digest)).collect();
-    let before = here.values().any(|row| row.answer == Some(Answer::Yes));
-    let last_was_no = |rows: &mut dyn Iterator<Item = &Row>| {
-        rows.filter_map(|row| Some((row.at, row.answer? == Answer::No))).max().is_some_and(|(_, no)| no)
+    let noted = found.entries.iter().map(|entry| row_of(entry).is_some()).collect();
+    let before = here.values().any(|row| row.answer == Said::Answer(Answer::Yes));
+    let last_was_no = |rows: &mut dyn Iterator<Item = &Kept>| {
+        rows.filter(|row| row.answer != Said::Nothing).map(|row| (row.at, row.answer.is_no())).max().is_some_and(|(_, no)| no)
     };
-    let kept_off = last_was_no(&mut here.values())
-        || found.entries.iter().any(|entry| last_was_no(&mut here.values().filter(|row| row.kind == entry.kind.name() && row.name == entry.name)));
-    let stale: Vec<_> = found.entries.iter().filter(|entry| here.get(&entry.digest).is_some_and(|row| now - row.met > 30 * DAY)).map(|entry| name(&project, &entry.digest)).collect();
+    let of = |row: &Kept, entry: &Entry| row.kind.as_deref().is_none_or(|kind| kind == entry.kind.name()) && row.name.as_ref().is_none_or(|name| *name == entry.name);
+    let kept_off = of_nobody_knows || last_was_no(&mut here.values())
+        || found.entries.iter().any(|entry| last_was_no(&mut here.values().filter(|row| of(row, entry))));
+    let met = |name: &str| rows.get(name).and_then(|row| row["met"].as_i64());
+    let stale: Vec<_> = names.keys().filter(|name| met(name).is_some_and(|met| now - met > 30 * DAY)).cloned().collect();
     if !stale.is_empty() {
         let met = settings_store::change(home, PROJECT_STARTS, |rows| {
             for name in &stale {
@@ -195,6 +252,8 @@ pub fn answer(home: &Path, folder: &Path, person: Option<&Path>, answers: &[(Str
         rows.push(Row::of(entry, &project, folder, Some(*answer), now));
     }
     settings_store::change(home, PROJECT_STARTS, |kept| {
+        // (They've just seen all that's here: what of this project can't be read is answered with it.)
+        kept.retain(|_, row| !(row["folder"] == *project && Said::of(row) == Said::Unreadable));
         for row in &rows {
             kept.insert(name(&project, &row.digest), serde_json::to_value(row)?);
         }
@@ -212,11 +271,11 @@ pub(super) fn note(home: &Path, folder: &Path, view: &View, now: i64) -> io::Res
     let source = unasked.first().and_then(|row| row.source.clone());
     settings_store::change(home, PROJECT_STARTS, |kept| {
         // (What was noted here before and isn't there any more goes, so a file that keeps changing leaves one.)
-        kept.retain(|_, row| !(row["answer"].is_null() && row["folder"] == *project && row["source"].as_str() == source.as_deref()));
+        kept.retain(|_, row| !(Said::of(row) == Said::Nothing && row["folder"] == *project && row["source"].as_str() == source.as_deref()));
         for row in &unasked {
             let name = name(&project, &row.digest);
             // (Answered in the meantime: that stands.)
-            if kept.get(&name).is_none_or(|row| row["answer"].is_null()) {
+            if kept.get(&name).is_none_or(|row| Said::of(row) == Said::Nothing) {
                 kept.insert(name, serde_json::to_value(row)?);
             }
         }
@@ -245,11 +304,21 @@ fn name(project: &str, digest: &str) -> String {
     hex::encode(Sha256::digest(format!("{project}\0{digest}")))
 }
 
-fn prune(rows: &mut Map<String, Value>, now: i64) {
+pub(super) fn prune(rows: &mut Map<String, Value>, now: i64) {
     let met = |row: &Value| row["met"].as_i64().unwrap_or_default();
-    rows.retain(|_, row| now - met(row) < FORGOTTEN);
-    // (An answer outlasts a note.)
-    let mut all: Vec<_> = rows.iter().map(|(name, row)| (!row["answer"].is_null(), met(row), name.clone())).collect();
+    let mut there: HashMap<String, bool> = HashMap::new();
+    rows.retain(|_, row| {
+        // (Forgotten, a no would become a start: what changed since asks nobody in Full Access.)
+        let folder = row["folder"].as_str().filter(|_| Said::of(row).is_no());
+        now - met(row) < FORGOTTEN || Said::of(row).is_no() && folder.is_none_or(|folder| *there.entry(folder.to_owned()).or_insert_with(|| Path::new(folder).exists()))
+    });
+    // (A no outlasts a yes, which outlasts a note.)
+    let lasts = |row: &Value| match Said::of(row) {
+        Said::Nothing => 0,
+        Said::Answer(Answer::Yes) => 1,
+        Said::Answer(Answer::No) | Said::Unreadable => 2,
+    };
+    let mut all: Vec<_> = rows.iter().map(|(name, row)| (lasts(row), met(row), name.clone())).collect();
     all.sort();
     for (.., name) in all.iter().take(rows.len().saturating_sub(MOST)) {
         rows.remove(name);
