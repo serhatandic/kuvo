@@ -1212,20 +1212,19 @@ impl Placements {
     async fn ask_pack(&self, link: &Link, key: ComputerKey, placement: &Placement, ask: &pack::Ask) -> Result<pack::Built, Pull> {
         let asked = json!({"pack": {"directory": placement.source, "have": ask.have, "files": ask.files, "envOnly": ask.env_only}});
         let answer = link.ask(key, asked, PACK_WITHIN).await.map_err(Pull::from)?;
-        serde_json::from_value::<pack::Built>(answer["pack"].clone())
-            .ok().filter(|built| pack::valid_id(&built.id))
-            .ok_or_else(|| Pull::Failed("The other computer's answer wasn't a pack.".into()))
+        pack::Built::offered(&answer["pack"], pack::Budget::Copy).map_err(|error| Pull::Failed(error.to_string()))
     }
 
     /// Pulls pack `built` from `key` into this placement's staging folder, on from what's there
     /// of it already: [`WINDOW`] chunks on their way at once, each written in order as it comes.
     async fn pull(&self, link: &Link, key: ComputerKey, id: &str, staging: &Path, built: &pack::Built) -> Result<PathBuf, Pull> {
-        self.pull_into(link, key, staging, built, |done, total| self.progress(id, done, total)).await
+        self.pull_into(link, key, staging, built, pack::Budget::Copy, |done, total| self.progress(id, done, total)).await
     }
 
     /// Pulls pack `built` from `key` into `staging`, on from what's there of it already.
-    async fn pull_into(&self, link: &Link, key: ComputerKey, staging: &Path, built: &pack::Built, progress: impl Fn(u64, Option<u64>)) -> Result<PathBuf, Pull> {
+    async fn pull_into(&self, link: &Link, key: ComputerKey, staging: &Path, built: &pack::Built, budget: pack::Budget, progress: impl Fn(u64, Option<u64>)) -> Result<PathBuf, Pull> {
         use std::io::Write as _;
+        built.check(budget).map_err(|error| Pull::Failed(error.to_string()))?;
         let staging = staging.to_owned();
         std::fs::create_dir_all(&staging).map_err(|error| Pull::Failed(error.to_string()))?;
         let part = staging.join(format!("{}.part", built.id));
@@ -1279,10 +1278,10 @@ impl Placements {
     pub(crate) async fn bring_file(&self, from: &str, file: &pack::Built, folder: &Path) -> Result<PathBuf, NotBrought> {
         let (Some(link), Some(key)) = (self.link.get(), decode_exact::<32>(from)) else { return Err(NotBrought::Away) };
         link.wake_for(&key).await;
-        let mut pulled = self.pull_into(link, key, folder, file, |_, _| {}).await;
+        let mut pulled = self.pull_into(link, key, folder, file, pack::Budget::Copy, |_, _| {}).await;
         if matches!(pulled, Err(Pull::Gone)) {
             // (It may have come damaged.)
-            pulled = self.pull_into(link, key, folder, file, |_, _| {}).await;
+            pulled = self.pull_into(link, key, folder, file, pack::Budget::Copy, |_, _| {}).await;
         }
         pulled.map_err(|why| match why {
             Pull::Away => NotBrought::Away,

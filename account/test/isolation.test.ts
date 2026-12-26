@@ -50,14 +50,15 @@ it("the broker host answers a rental's claim and heartbeat and nothing else", as
   for (const [method, path, credential] of [
     ["GET", "/v1/admin/overview", ADMIN_KEY], ["PUT", "/v1/admin/capacity", ADMIN_KEY], ["POST", "/v1/admin/grants", ADMIN_KEY],
     ["GET", "/v1/me", token], ["GET", "/v1/subscriptions", token], ["POST", "/v1/holds", token], ["POST", "/v1/billing/portal", token],
-    ["GET", `/v1/rentals/${sandboxId}`, token], ["POST", `/v1/rentals/${sandboxId}/wake`, token], ["GET", `/v1/rentals/${sandboxId}/export`, token],
+    ["GET", `/v1/rentals/${sandboxId}`, token], ["POST", `/v1/rentals/${sandboxId}/wake`, token], ["GET", `/v1/rentals/${sandboxId}/export?format=chunks-v1`, token],
     ["POST", `/v1/rentals/${sandboxId}/bind`, token], ["POST", "/v1/rentals/wake-from-relay", "test-wake-secret-0123456789abcdefgh"],
     ["POST", "/v1/webhooks/creem", undefined], ["GET", "/v1/availability", undefined], ["POST", "/analytics/v1/batch", undefined],
-    ["GET", "/health", undefined], ["GET", `/v1/rentals/${sandboxId}/claim`, undefined], ["POST", `/v1/rentals/${sandboxId}/claim/..%2F..%2Fadmin%2Foverview`, undefined],
+    ["GET", "/health", undefined], ["GET", `/v1/rentals/${sandboxId}/claim`, undefined],
   ] as const) {
     const answer = await onBroker(method, path, {}, credential);
     assert.equal(answer.status, 404, `${method} ${path} on the broker host: ${answer.text}`);
   }
+  assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/claim/..%2F..%2Fadmin%2Foverview`)).status, 400);
   // Its own two routes reach the service (and its checks).
   assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/claim`, { claim, computerKey: key() })).status, 200);
   assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/heartbeat`, { nonce: 1 })).status, 400);
@@ -110,7 +111,7 @@ it("inbound is opened only when BOAT_INBOUND=open says so", async () => {
   await fake.start();
   try {
     fake.expectNetwork = undefined;
-    const client = new BoatClient({ live: false, base: new URL(fake.base), apiKey: fake.key, accountKey: fake.accountKey, start: { from: "kuvo-test" }, inboundBoatOnly: false, exportHosts: [] });
+    const client = new BoatClient({ live: false, base: new URL(fake.base), apiKey: fake.key, accountKey: fake.accountKey, template: "kuvo-test", inboundBoatOnly: false, exportHosts: [] });
     await client.create("sbx_inbound", "small", 60, "claim", "https://broker.test/", "sbx_inbound.1");
     assert.equal(fake.calls.at(-1)!.body.network, undefined, "no network field: boat's default");
   } finally { await fake.stop(); }
@@ -150,40 +151,11 @@ it("the nginx block for the broker host passes only the claim and heartbeat", ()
     "/v1/rentals/sbx_1/claim/x", "/v1/rentals/sbx_1/../../admin/claim", "/v1/me", "/health", "/v1/rentals/sbx_1/bind"]) assert.equal(route.test(path), false, path);
   assert.match(proxied[0]!.body, /\$request_method != POST/);
   assert.ok(locations.some((l) => l.match === "/" && /return 404/.test(l.body)), "everything else is not found");
+  assert.equal(locations.length, 2, "nothing else is served on this host");
   // The account API's own name refuses the guest routes, so they're only reachable on the broker host.
   const api = readFileSync(new URL("../nginx/kuvo-account.conf", import.meta.url), "utf8");
   const refused = [...api.matchAll(/location ~ (\S+) \{ access_log off; return 404; \}/g)].map((m) => new RegExp(m[1]!));
   for (const path of ["/v1/rentals/sbx_1/claim", "/v1/rentals/sbx_1/heartbeat/", "/v1/rentals/wake-from-relay", "/v1/rentals/wake-from-relay//"]) {
     assert.ok(refused.some((re) => re.test(path)), `api.kuvo.run refuses ${path}`);
   }
-});
-
-// INTERIM (rentals without a template, BOAT_SETUP_*): nginx serves the published Linux pack itself.
-it("the broker host serves a published pack from disk, GET only, cached for good, capped per address by connections", () => {
-  const locations = brokerLocations();
-  const packs = locations.filter((l) => l.body.includes("/opt/edge/nginx/rental-pack/"));
-  assert.equal(packs.length, 1);
-  const pack = packs[0]!;
-  const [kind, quoted] = pack.match.split(/\s+/);
-  assert.equal(kind, "~");
-  assert.match(quoted!, /^"\^.*\$"$/, "quoted, as nginx needs a pattern with braces");
-  const route = new RegExp(quoted!.slice(1, -1));
-  assert.equal(route.exec("/v1/rental-pack/box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz")?.groups?.kuvo_pack, "box-0.8.0-beta.66-x86_64-unknown-linux-musl.tar.gz");
-  assert.ok(route.test("/v1/rental-pack/box-0.8.0-x86_64-unknown-linux-musl.tar.gz"));
-  for (const path of ["/v1/rental-pack/private.tar.gz", "/v1/rental-pack/box-0.8.0-darwin.tar.gz", "/v1/rental-pack/", "/v1/rental-pack/a/b.tar.gz", "/v1/rental-pack/../boxes.tar.gz", "/v1/rental-pack/x.tar.gz/", "/v1/rental-pack/boxes.json",
-    "/v1/rental-pack/x.tar.gz?x", "/v1/rental-pack/%2e%2e.tar.gz", `/v1/rental-pack/${"a".repeat(101)}.tar.gz`, "/v1/rentals/sbx_1/claim"]) assert.equal(route.test(path), false, path);
-  assert.match(pack.body, /^\s*alias \/opt\/edge\/nginx\/rental-pack\/\$kuvo_pack;$/m);
-  assert.match(pack.body, /limit_except GET \{\s*deny all;\s*\}/);
-  assert.match(pack.body, /^\s*access_log off;$/m);
-  assert.match(pack.body, /^\s*default_type application\/gzip;$/m);
-  assert.match(pack.body, /add_header X-Content-Type-Options "nosniff" always;/);
-  assert.match(pack.body, /add_header Cache-Control "public, max-age=31536000, immutable";/);
-  assert.match(pack.body, /add_header Strict-Transport-Security "max-age=31536000" always;/, "said again, as a location's add_header replaces the server's");
-  assert.equal(/proxy_pass|limit_req/.test(pack.body), false, "never reaches the service; not a request rate");
-  assert.match(pack.body, /^\s*limit_conn kuvobroker_pack_net 20;$/m);
-  const common = readFileSync(new URL("../../relay/nginx/01-kuvo-common.conf", import.meta.url), "utf8");
-  assert.match(common, /^limit_conn_zone \$kuvo_network zone=kuvobroker_pack_net:10m;$/m);
-  // Everything else on the host stays not found.
-  assert.ok(locations.some((l) => l.match === "/" && /return 404/.test(l.body)));
-  assert.equal(locations.length, 3, "the guest routes, the pack, and not found");
 });

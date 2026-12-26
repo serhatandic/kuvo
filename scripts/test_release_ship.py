@@ -11,6 +11,8 @@ import tempfile
 import threading
 import unittest
 
+import marketplace_fixture
+
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = "0.8.0-beta.101"
 
@@ -35,6 +37,8 @@ class Ship(unittest.TestCase):
         (self.repo/"CHANGELOG.md").write_text("# Changelog\n\n## Unreleased\n\n## 0.8.0\n\nNothing you’d notice.\n")
         (repo/"box").mkdir()
         shutil.copy(ROOT/"box/rust-toolchain.toml", repo/"box")
+        # A made-up Marketplace key: the real one's pinned only once its owner has made it.
+        marketplace_fixture.pin_marketplace_key(repo, home)
         executable(repo/"scripts/sparkle.sh", 'echo "$HOME"')
         (home/"bin").mkdir()
         executable(home/"bin/sign_update", 'echo sensitive-output; exit 4')
@@ -42,6 +46,22 @@ class Ship(unittest.TestCase):
     def call(self, *args, stdin="", **env):
         return subprocess.run(args, cwd=self.repo, env={**self.env, **env}, input=stdin, text=True,
                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def test_a_marketplace_key_nobody_is_known_to_have_stops_every_step_of_a_release(self):
+        def stops(why):
+            for step in ("build", "sign", "publish", "ship"):
+                result = self.call("scripts/release.sh", step, VERSION)
+                self.assertNotEqual(result.returncode, 0, step)
+                self.assertIn(why, result.stdout, step)
+            self.assertFalse((self.home/"releases").exists(), "nothing was begun")
+        marketplace_fixture.sign(self.home)
+        stops("isn't signed with the Marketplace key")
+        marketplace_fixture.signed_list(self.home).unlink()
+        stops("no list signed with the pinned key")
+        marketplace_fixture.pin(self.repo, marketplace_fixture.PLACEHOLDER)
+        stops("still the test key")
+        marketplace_fixture.pin_marketplace_key(self.repo, self.home)
+        self.assertNotIn("Marketplace", self.call("scripts/release.sh", "publish", VERSION).stdout)
 
     def test_appcast_failure(self):
         for key in ["", "bad"]:
@@ -92,7 +112,7 @@ exec "$TEST_SPARKLE/bin/sign_update" --ed-key-file - "$@" < "$HOME/keys/sparkle.
 """)
         keys = json.loads((home/"keys/keys.json").read_text())
         manifest = repo/"box/crates/kuvo_keeper/src/manifest.rs"
-        manifest.parent.mkdir(parents=True)
+        manifest.parent.mkdir(parents=True, exist_ok=True)
         manifest.write_text(f'pub const RELEASE_UPDATE_KEY: &str = "{keys["release"]}";\npub const UPDATE_KEYS: &[&str] = &[RELEASE_UPDATE_KEY];\n')
         (repo/"scripts/build-desktop-app.sh").write_text(f'REAL_UPDATE_PUBLIC_KEY="{keys["sparkle"]}"\n')
         # Both old Mac clients read this shared feed, including when they allow betas.

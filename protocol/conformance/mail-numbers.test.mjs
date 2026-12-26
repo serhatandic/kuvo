@@ -3,6 +3,7 @@
 // each says still reaches the other. Both releases are required, even when only this area runs.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { boxBinary, until } from "./adapter.mjs";
@@ -41,6 +42,10 @@ for (const [beta, variable] of releases) test(`two computers hear each other thr
     round += 1;
     lab.agents.seed(`ses_lab${round}`, { title: `Lab ${round}` });
     studio.agents.seed(`ses_studio${round}`, { title: `Studio ${round}` });
+    // Only the first update can still go back to the old setup format.
+    const trial = path.join(lab.home, "run/test-storage-trial");
+    if (round === 2) fs.writeFileSync(trial, "earlier");
+    if (round === 3) fs.unlinkSync(trial);
     const run = lab.start(version), other = lab.connect(await run.ready());
     const labKey = (await other("GET", "kuvo/setup")).json.you.key;
     // Each is told of the other's conversation, and a message sent there reaches its agent.

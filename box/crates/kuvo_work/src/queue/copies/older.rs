@@ -162,6 +162,12 @@ impl Copies {
         if let Some(copy) = field("copy") {
             if from_main { self.take_older(setup, from, copy).await?; }
         } else if let Some(at) = field("copyAt") {
+            if from_main {
+                let mut member = self.0.member.lock().await;
+                member.in_setup(setup);
+                if member.skip(from, None, position(at)) { return Ok(true); }
+                member.refused = None;
+            }
             let held = setup.to_owned();
             let own = self.blocking(files::checked_mark).await?
                 .filter(|mark| mark.setup == held && mark.main == kuvo_wire::keys::encode(&from)).map(|mark| mark.position());
@@ -194,7 +200,7 @@ impl Copies {
         if !self.is_older(&from) || !self.ready(setup, term) { return Ok(false); }
         let mut main = self.0.main.lock().await;
         if at.0 != term || at.1 <= self.counted(setup, term).await?.0.seq { return Ok(false); }
-        main.older.ahead.entry(from).or_default();
+        if main.older.ahead.entry(from).or_default().refused(at) { return Ok(true); }
         self.send_to(&from, json!({"copyGive":{"setup":setup,"term":term}}));
         Ok(true)
     }
@@ -208,7 +214,7 @@ impl Copies {
             let mut main = self.0.main.lock().await;
             let Some(pages) = main.older.ahead.get_mut(&from) else { return Ok(()) };
             let (page, of) = (given["page"].as_u64().unwrap_or(0) as usize, given["of"].as_u64().unwrap_or(1) as usize);
-            let Some(rows) = pages.add(at, page, of, rows_of(&given["rows"])?) else { return Ok(()) };
+            let Some(rows) = pages.add(at, page, of, rows_of(&given["rows"])?).map_err(|error| self.list_limit(error))? else { return Ok(()) };
             main.older.ahead.remove(&from);
             let held = setup.to_owned();
             self.in_turn(move |copies| {
@@ -232,15 +238,15 @@ impl Copies {
         let Some(host) = self.host(&to) else { return Ok(()) };
         // (What it asks from is answered already, by the pages on their way and what goes after them.)
         let from = format!("{}.{}", at.0, at.1);
-        if main.older.offers.get(&to).is_some_and(|offer| offer.answers(&from)) { return Ok(()); }
         let Some((mark, items, made)) = self.blocking(files::main_queue).await?
             .filter(|(mark, ..)| mark.setup == setup && mark.term == term) else { return Ok(()) };
+        if main.older.offers.get(&to).is_some_and(|offer| offer.answers(&from, mark.position())) { return Ok(()); }
         main.older.sent.insert(to, (mark.seq, mark.checked(&items)));
         if at == mark.position() {
             self.send(host, at_words(setup, at));
             return Ok(());
         }
-        let (offer, sent) = Offer::new(&from);
+        let (offer, sent) = Offer::new(&from, mark.position());
         let whole = WholeQueue { copies: self.clone(), setup: setup.into(), at: mark.position(), items, made };
         self.0.outbox.post(host, Post::Whole(Arc::new(whole), sent));
         main.older.offers.insert(to, offer);
@@ -260,16 +266,20 @@ impl Copies {
     /// Takes in what a main on that release sent: the items it changed, or a page of all of them.
     async fn take_older(&self, setup: &str, main: ComputerKey, copy: &Value) -> Result<(), Error> {
         let Some(at) = position(copy) else { return Ok(()) };
+        let mut member = self.0.member.lock().await;
+        member.in_setup(setup);
+        if member.skip(main, None, Some(at)) { return Ok(()); }
         let rows = rows_of(&copy["rows"])?;
         let whole = match (copy["page"].as_u64(), copy["of"].as_u64()) {
             (Some(page), Some(of)) => {
-                let mut member = self.0.member.lock().await;
-                member.asking.arriving(Instant::now());
-                let Some(rows) = member.pages.add(at, page as usize, of as usize, rows) else { return Ok(()) };
+                let held = Holds { at, check: String::new() };
+                let Some(rows) = member.page(main, held, page as usize, of as usize, rows).map_err(|error| self.list_limit(error))? else { return Ok(()) };
                 Ok(rows)
             }
             _ => Err((copy["base"].as_u64().unwrap_or_default(), rows, serde_json::from_value::<Vec<String>>(copy["gone"].clone()).unwrap_or_default())),
         };
+        member.refused = None;
+        drop(member);
         let (held, sender) = (setup.to_owned(), kuvo_wire::keys::encode(&main));
         let taken = self.in_turn(move |copies| {
             let store = &copies.0.store;

@@ -285,7 +285,7 @@ public final class BoxHelperHost {
             }
         case "/link/inspect":
             // The keeper can still go back. Never create, promote or record a key.
-            return identity(readOnly: true)
+            return identity(readOnly: true, inspectedKey: given["keyNow"] as? String)
         case "/link/identity":
             return identity()
         case "/link/rotate":
@@ -342,28 +342,29 @@ public final class BoxHelperHost {
 
     private func selection() -> LinkSelection? {
         guard let data = try? Data(contentsOf: run.appending(path: "link.json")) else { return nil }
-        guard let link = try? JSONDecoder().decode(LinkSelection.self, from: data), link.formatVersion == 1 else { return nil }
+        guard let link = try? JSONDecoder().decode(LinkSelection.self, from: data), (1...2).contains(link.formatVersion) else { return nil }
         return link
     }
 
-    private func selectedIdentity(_ current: Data, readOnly: Bool) -> HTTPResponse? {
+    private func selectedIdentity(_ current: Data, readOnly: Bool, inspectedKey: String?) -> HTTPResponse? {
         guard case .found(let data) = keychain.read(linkService, "pending"),
               let staged = LinkIdentityRotation.read(data),
-              let selected = selection(), LinkIdentityRotation.publicKey(of: staged.key) == selected.keyNow else { return nil }
+              let selected = (readOnly ? inspectedKey : nil) ?? selection()?.keyNow,
+              LinkIdentityRotation.publicKey(of: staged.key) == selected else { return nil }
         let active = LinkIdentityRotation.read(current)?.key ?? current
         guard let key = LinkIdentityRotation.publicKey(of: active),
-              key == staged.previous || key == selected.keyNow else { return Self.failed }
+              key == staged.previous || key == selected else { return Self.failed }
         if readOnly { return staged.answer }
-        if key == selected.keyNow || keychain.replace(linkService, "key", data, label: LinkIdentityRotation.label) == errSecSuccess {
+        if key == selected || keychain.replace(linkService, "key", data, label: LinkIdentityRotation.label) == errSecSuccess {
             keychain.delete(linkService, "pending")
         }
         return staged.answer
     }
 
-    func identity(readOnly: Bool = false) -> HTTPResponse {
+    func identity(readOnly: Bool = false, inspectedKey: String? = nil) -> HTTPResponse {
         switch keychain.read(linkService, "key") {
         case .found(let data):
-            if let selected = selectedIdentity(data, readOnly: readOnly) { return selected }
+            if let selected = selectedIdentity(data, readOnly: readOnly, inspectedKey: inspectedKey) { return selected }
             if let rotated = LinkIdentityRotation.read(data) { return rotated.answer }
             guard LinkIdentityRotation.isLegacy(data, in: keychain, service: linkService) else { return Self.failed }
             return legacyIdentity(readOnly: readOnly)

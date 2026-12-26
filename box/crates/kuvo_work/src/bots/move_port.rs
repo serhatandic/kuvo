@@ -48,6 +48,8 @@ impl BotMovePort for Port {
             .ok_or_else(|| {
                 io::Error::other("The moved bot's conversation did not come through.")
             })?;
+        // (Its rules and what it's told name its folder there, whatever that was: `follow_arrivals`.)
+        super::tell::note_told(&bot.folder, &[("rules", "")]);
         if let Some(model) = model {
             super::here::change_description(
                 &bot.folder,
@@ -70,6 +72,9 @@ impl BotMovePort for Port {
                 true,
             )?;
         }
+        // The folder it works in here: its watches run there. (One in a project doesn't move.)
+        let workspace = bot.folder.join("workspace").display().to_string();
+        kuvo_store::files::write_atomic(&bot.folder.join("directory"), workspace.as_bytes())?;
         own_keys::drop_own_servers(&bot.folder)?;
         Ok(())
     }

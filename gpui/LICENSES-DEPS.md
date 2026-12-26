@@ -16,6 +16,8 @@ and its entry in the repo's `THIRD_PARTY_LICENSES.txt` (`scripts/third-party-lic
 | gpui (Zed, rev dc93abce) | Apache-2.0 | The UI framework | kuvo_ui, kuvo_gallery, kuvo |
 | gpui_platform (same rev) | Apache-2.0 | Opens the app on macOS (Linux, Windows later) | kuvo_gallery, kuvo |
 | anyhow | MIT OR Apache-2.0 | Errors at the edges (asset loading, shots) | kuvo_ui, kuvo_gallery, kuvo |
+| arboard | MIT OR Apache-2.0 | Clipboard ownership and the password hint on Linux | kuvo_ui |
+| clipboard-win, windows-sys | BSL-1.0, MIT OR Apache-2.0 | Private clipboard formats and the current clipboard sequence on Windows | kuvo_ui |
 | smallvec | MIT OR Apache-2.0 | Shaped lines in the text field | kuvo_ui |
 | unicode-segmentation | MIT OR Apache-2.0 | Graphemes and words in the text field | kuvo_ui |
 | pulldown-cmark | MIT | Parsing markdown | kuvo_ui |
@@ -28,7 +30,7 @@ and its entry in the repo's `THIRD_PARTY_LICENSES.txt` (`scripts/third-party-lic
 | libc | MIT OR Apache-2.0 | Reading a process's command line on macOS (is it the box's server?) | kuvo_box |
 | percent-encoding | MIT OR Apache-2.0 | Writing a route's path and query | kuvo_box |
 | serde, serde_json | MIT OR Apache-2.0 | Reading and writing a box's JSON | kuvo_box, kuvo (its stand-in box) |
-| objc2-foundation, objc2-app-kit, objc2-user-notifications (0.3, a few features), block2 (0.6), all already in GPUI's build | Zlib OR Apache-2.0 OR MIT (block2: MIT) | Your settings on a Mac: notifications with macOS's sound, the Dock's count, which editors are installed | kuvo |
+| objc2-foundation, objc2-app-kit, objc2-user-notifications (0.3, a few features), block2 (0.6), all already in GPUI's build | Zlib OR Apache-2.0 OR MIT (block2: MIT) | Your settings on a Mac: notifications with macOS's sound, the Dock's count, which editors are installed, and private copies on the pasteboard | kuvo, kuvo_ui |
 | x25519-dalek (with curve25519-dalek) | BSD-3-Clause | The link's keys and its Noise handshake (X25519), to your other computers | kuvo_box |
 | aes-gcm, sha2, hmac | MIT OR Apache-2.0 | The link's encryption (AES-256-GCM, SHA-256, HMAC), held to `protocol/vectors/noise.json` | kuvo_box |
 | tungstenite | MIT OR Apache-2.0 | The WebSocket to the relay | kuvo_box |

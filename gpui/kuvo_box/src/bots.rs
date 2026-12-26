@@ -369,6 +369,9 @@ pub struct Template {
     /// It's made to work in a project (a fact a client may draw; the box decides what's needed).
     #[serde(default, rename = "wantsProject")]
     pub wants_project: bool,
+    /// Names it as it's shown here, sent back to make it. (A box from before that says none.)
+    #[serde(default)]
+    pub digest: Option<String>,
 }
 
 /// A personality a bot can have.
@@ -436,6 +439,8 @@ pub struct NewBot {
     pub model: Option<ModelRef>,
     pub project: Option<String>,
     pub template: Option<String>,
+    /// That template as it was picked ([`Template::digest`]).
+    pub digest: Option<String>,
     /// What it should help with, as typed: its line (none: the box takes it from the details) and
     /// its details. It wins over the template's.
     pub job: Option<(Option<String>, String)>,
@@ -527,7 +532,8 @@ impl NewBot {
             job.insert("details".into(), json!(details));
             body.insert("job".into(), Value::Object(job));
         }
-        for (field, value) in [("project", &self.project), ("template", &template.cloned())] {
+        let digest = self.digest.clone().filter(|_| template.is_some());
+        for (field, value) in [("project", &self.project), ("template", &template.cloned()), ("digest", &digest)] {
             if let Some(value) = value {
                 body.insert(field.into(), json!(value));
             }
