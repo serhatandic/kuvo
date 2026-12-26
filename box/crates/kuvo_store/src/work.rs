@@ -48,9 +48,8 @@ impl sqlite::Schema for Work {
     const STEPS: &'static [sqlite::Step] = &[|db| db.execute_batch(
         "CREATE TABLE told (part TEXT NOT NULL, key TEXT NOT NULL, place INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (part, key)) WITHOUT ROWID;
          CREATE TABLE worktree (part TEXT NOT NULL, key TEXT NOT NULL, place INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (part, key)) WITHOUT ROWID;
-         CREATE TABLE taken (name TEXT PRIMARY KEY, mark TEXT NOT NULL) WITHOUT ROWID;",
-    // (`list`: that file as it was taken in, until it goes.)
-    ), |db| db.execute_batch("ALTER TABLE taken ADD COLUMN list TEXT")];
+         CREATE TABLE taken (name TEXT PRIMARY KEY, mark TEXT NOT NULL, list TEXT) WITHOUT ROWID;",
+    )];
     type Tables<'a> = Tables<'a>;
 
     fn tables(db: &Connection) -> Tables<'_> {
