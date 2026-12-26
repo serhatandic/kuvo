@@ -449,8 +449,8 @@ impl Writer {
             };
             return Ok(kept);
         };
-        let high = highest(&before);
-        let added = self.add_in_turn(role, high, now, move |writer, number| {
+        let held = Held::by(&before);
+        let added = self.add_in_turn(role, held, now, move |writer, number| {
             let (all, mut compaction) = writer.changes()?;
             if let Some(kept) = answered(&writer.store, operation.as_ref())?.or_else(|| there(&all, row["id"].as_str()?)) {
                 return Ok(kept);

@@ -26,7 +26,7 @@ use super::{
     acts::{Acts, records::Act},
     labels,
     mentions::Index,
-    numbers::{Grant, Numbers},
+    numbers::{Grant, Held, Numbers},
     reads::Reads,
     refs::{Reference, References},
     retries::Retries,
@@ -523,8 +523,7 @@ impl Writer {
         }
         let now = kuvo_store::now_ms();
         let mut next = None;
-        let local_max = self.local_max().await?;
-        let grants = self.numbers.answer_own(local_max, now).await?;
+        let grants = self.numbers.answer_own(self.held().await?, now).await?;
         let waiting = self.waiting().await?;
         if grants.is_some() || waiting {
             self.number_waiting(grants).await?;
@@ -746,9 +745,9 @@ impl Writer {
         });
     }
 
-    async fn local_max(&self) -> Result<u64, Error> {
+    async fn held(&self) -> Result<Held, Error> {
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || store.shared_items().map(|items| highest(&items)))
+        tokio::task::spawn_blocking(move || store.shared_items().map(|items| Held::by(&items)))
             .await
             .map_err(io::Error::other)?
     }
@@ -821,11 +820,11 @@ impl Writer {
                         .map(|(number, _)| *number)
                         .collect();
                     let claims = claims.into_iter().map(|(number, _)| number).collect();
-                    numbers.claim(claims, restores, highest(&book.items), now)?
+                    numbers.claim(claims, restores, &Held::by(&book.items), now)?
                 }
             };
             let (waiting, used) = book.settle(grant, |item| Self::may_number(item, &numberable), now);
-            let assigned = numbers.allocate_with_used(waiting.len(), used, highest(&book.items), now)?;
+            let assigned = numbers.allocate_with_used(waiting.len(), used, &Held::by(&book.items), now)?;
             for (index, number) in waiting.into_iter().zip(assigned) {
                 book::assign(book.mark(index), number);
             }
@@ -890,8 +889,8 @@ impl Writer {
             let Prepared::Replay(value) = prepared else { unreachable!() };
             return Ok(value);
         };
-        let high = highest(&before);
-        let answer = self.add_in_turn(role, high, now, move |writer, number| {
+        let held = Held::by(&before);
+        let answer = self.add_in_turn(role, held, now, move |writer, number| {
             let (all, mut compaction) = writer.changes()?;
             let id = item["id"].as_str().expect("new item id").to_owned();
             if let Some(answer) = writer.created(&all, &id, &digest)? {
@@ -964,14 +963,14 @@ impl Writer {
     fn add_in_turn<T: Send + 'static>(
         &self,
         role: Role,
-        high: u64,
+        held: Held,
         now: i64,
         add: impl FnOnce(&Self, Option<u64>) -> Result<T, Refusal> + Send + 'static,
     ) -> impl std::future::Future<Output = Result<T, Refusal>> + Send {
         let by = std::panic::Location::caller();
         async move {
             if self.copies.role() != role { return Err(storage_refusal(Error::Busy)); }
-            let number = self.numbers.allocate(1, high, now).await.map_err(storage_refusal)?.first().copied();
+            let number = self.numbers.allocate(1, held, now).await.map_err(storage_refusal)?.first().copied();
             self.in_turn_by(by, move |writer| {
                 if writer.copies.role() != role { return Err(storage_refusal(Error::Busy)); }
                 add(writer, number)
@@ -1333,13 +1332,6 @@ async fn send(relay: &RelayHandle, peer: kuvo_wire::keys::Host, value: Value, no
         ("at".into(), now.into()),
     ]));
     let _ = relay.sender.mail(peer, mail).await;
-}
-
-fn highest(items: &[Arc<Item>]) -> u64 {
-    items
-        .iter()
-        .filter_map(|item| item.number)
-        .fold(0.0, f64::max) as u64
 }
 
 enum Removal {

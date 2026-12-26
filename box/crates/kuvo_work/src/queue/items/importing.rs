@@ -5,7 +5,7 @@ pub(super) use parse::texts;
 
 use super::book::{Book, assign, flag, imported_as, number, wanted};
 use super::*;
-use crate::queue::numbers::{contains, runs};
+use crate::queue::numbers::{Held, contains, runs};
 use kuvo_protocol::routes::post_kuvo_work_queue_import as route;
 use parse::{Backlog, Imported, Parser};
 use std::collections::BTreeMap;
@@ -107,7 +107,6 @@ impl Writer {
                 once.as_ref(),
             )?;
             let numberable = writer.numberable(&book.items);
-            let high = highest(&book.items);
             let has_claims = plan
                 .new
                 .iter()
@@ -119,11 +118,11 @@ impl Writer {
                 .iter()
                 .filter_map(|imported| wanted(&book.items[imported.index]))
                 .collect();
-            let grant = numbers.claim(has_claims, restores, high, now).map_err(storage_refusal)?;
+            let grant = numbers.claim(has_claims, restores, &Held::by(&book.items), now).map_err(storage_refusal)?;
             let (waiting, freshly_used) =
                 book.settle(grant, |item| Self::may_number(item, &numberable), now);
             let allocated = numbers
-                .allocate_with_used(waiting.len(), freshly_used, highest(&book.items), now)
+                .allocate_with_used(waiting.len(), freshly_used, &Held::by(&book.items), now)
                 .map_err(storage_refusal)?;
             for (index, number) in waiting.into_iter().zip(allocated) {
                 assign(book.mark(index), number);
