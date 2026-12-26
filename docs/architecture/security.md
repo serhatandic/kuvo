@@ -140,6 +140,8 @@ doesn't outlive a change of main. A member is trusted to say what was approved o
 person's computers and could become the main. A released Mac's machine is brought in by the main itself
 over SSH (`bring_machine`), without an invitation.
 
+“Your other computers can start work here” is a preference among trusted computers and leaves messages, moves and shared settings available.
+
 The desktop asks its local box to join. The box keeps the poll secret and the decrypted
 invitation in memory. It uses its current public key, so the comparison number can repeat
 on that computer. The terminal installer does the same on a computer with work of its own that was
