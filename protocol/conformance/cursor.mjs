@@ -129,6 +129,7 @@ export const Cursor = {
     async list({ apiKey }) {
       log({ op: "models", apiKey });
       if (apiKey === "bad-key") throw new AuthenticationError("Unauthorized");
+      if (existsSync(join(root, "models-slow"))) await new Promise((resolve) => setTimeout(resolve, 8500));
       if (existsSync(join(root, "models-unavailable"))) throw new Error("Cursor catalog temporarily unavailable");
       return readJson(join(root, "models.json"), [
         { id: "default", displayName: "Auto" },

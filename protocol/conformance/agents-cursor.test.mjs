@@ -844,7 +844,7 @@ test("Cursor does not send a prompt when its native conversation ID cannot be sa
 // Its SDK starts the programs it's given with a run. Where they may not connect to the box (a team's
 // own rules can put them in a sandbox), the conversation says so, once, and goes on without them.
 test("Cursor reaches Kuvo's tools through a program it starts, and says when it can't", {
-  timeout: 90000,
+  timeout: 120000,
   skip: process.platform === "win32" || process.getuid?.() === 0 ? "A folder closed to its own user needs an unprivileged Unix process." : false,
 }, async (t) => {
   const cur = await scriptedCursor({ released: true });
@@ -868,11 +868,19 @@ test("Cursor reaches Kuvo's tools through a program it starts, and says when it 
 
   fs.mkdirSync(closed);
   fs.chmodSync(closed, 0);
-  await cur.prompt("ses_fenced", "go");
+  // A quick answer after a slow start says nothing about them yet: they start with the message.
+  cur.script("Hello.", { steps: [{ type: "text-delta", text: "Hi." }, { wait: 1500 }], result: { status: "finished" } });
+  cur.go("models-slow");
+  await cur.prompt("ses_fenced", "Hello.");
   await cur.idles("ses_fenced");
+  assert.deepEqual(await notices("ses_fenced"), []);
+  fs.rmSync(path.join(cur.control, "models-slow"));
+  await cur.prompt("ses_fenced", "go");
+  await cur.idles("ses_fenced", 2);
+  assert.equal((await notices("ses_fenced")).length, 1);
   await cur.prompt("ses_fenced", "go again");
-  const rows = await cur.idles("ses_fenced", 2);
-  assert.deepEqual(rows.filter((row) => row.type === "idle").map((row) => row.outcome), ["succeeded", "succeeded"]);
+  const rows = await cur.idles("ses_fenced", 3);
+  assert.deepEqual(rows.filter((row) => row.type === "idle").map((row) => row.outcome), ["succeeded", "succeeded", "succeeded"]);
   const said = await notices("ses_fenced");
   assert.equal(said.length, 1, JSON.stringify(said));
   assert.match(said[0], /^Grok Build couldn't reach Kuvo's tools or your MCP servers, so it worked without them\./);

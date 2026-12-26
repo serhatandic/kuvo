@@ -5,12 +5,13 @@
 
 use super::{Inner, ToolRelay, serve};
 use std::{collections::{BTreeMap, HashMap}, io, sync::Weak, time::Duration};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, time::Instant};
 use tokio_util::sync::CancellationToken;
 
-/// How often a port that's taken is tried, and how long between: one just let go of is free in a moment.
-const TRIES: usize = 5;
+/// How soon it's tried again while something else has it, or when nobody could be let in.
 const AGAIN: Duration = Duration::from_millis(100);
+/// How soon it's tried again when it can't be had for another reason (too many open files, say).
+const LATER: Duration = Duration::from_secs(30);
 
 pub(super) struct OldPort {
     pub number: u16,
@@ -26,46 +27,68 @@ impl Drop for OldPort {
 }
 
 impl OldPort {
-    /// Has it where it was; `answer` answers there. Whoever else has it may have heard its keys while
-    /// Kuvo was away, so they're worth nothing from then on: those agents have their tools again
-    /// once they start again.
-    pub(super) async fn open(number: u16, until: u64, keys: &BTreeMap<String, String>, reserved: Option<TcpListener>, stop: &CancellationToken) -> Option<(Self, TcpListener)> {
-        let listener = match reserved.filter(|listener| listener.local_addr().is_ok_and(|at| at.port() == number)) {
-            Some(listener) => listener,
-            None => match bind(number).await {
-                Ok(listener) => listener,
-                Err(error) => {
-                    eprintln!("The port agents from before the update reach their tools by can't be had ({error}): they have them again once they start again.");
-                    return None;
-                }
-            },
-        };
+    pub(super) fn new(number: u16, until: u64, keys: &BTreeMap<String, String>, stop: &CancellationToken) -> Self {
         let keys = keys.iter().map(|(session, key)| (key.clone(), session.clone())).collect();
-        Some((Self { number, until, keys, stop: stop.child_token() }, listener))
+        Self { number, until, keys, stop: stop.child_token() }
     }
 
-    pub(super) fn answer(&self, listener: TcpListener, relay: Weak<Inner>) {
-        tokio::spawn(accept(relay, listener, self.stop.clone()));
+    /// Answers where it was, from when it can be had there (`first`: whether that's now). What has
+    /// it for a moment heard nothing: a connection somewhere else can. Whoever has it for as long as
+    /// `taken` may have heard its keys, so they're worth nothing from then on: those agents have
+    /// their tools again once they start again.
+    pub(super) fn answer(&self, first: io::Result<TcpListener>, taken: Duration, relay: Weak<Inner>) {
+        tokio::spawn(answer(relay, self.number, first, taken, self.stop.clone()));
     }
 }
 
-async fn bind(port: u16) -> io::Result<TcpListener> {
-    for _ in 1..TRIES {
-        match TcpListener::bind(("127.0.0.1", port)).await {
-            Err(error) if error.kind() == io::ErrorKind::AddrInUse => tokio::time::sleep(AGAIN).await,
-            bound => return bound,
+pub(super) async fn bind(number: u16) -> io::Result<TcpListener> {
+    TcpListener::bind(("127.0.0.1", number)).await
+}
+
+/// Whether something else has it. (Windows can call that a refusal.)
+fn is_taken(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::AddrInUse || cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied
+}
+
+async fn answer(relay: Weak<Inner>, number: u16, first: io::Result<TcpListener>, taken: Duration, stop: CancellationToken) {
+    let (mut bound, mut since, mut said) = (first, None, false);
+    let listener = loop {
+        let error = match bound {
+            Ok(listener) => break listener,
+            Err(error) => error,
+        };
+        let wait = if is_taken(&error) {
+            if since.get_or_insert_with(Instant::now).elapsed() >= taken {
+                eprintln!("Something else has the port agents from before the update reach their tools by: they have them again once they start again.");
+                if let Some(inner) = relay.upgrade() {
+                    ToolRelay(inner).lose_port();
+                }
+                return;
+            }
+            AGAIN
+        } else {
+            since = None;
+            if !std::mem::replace(&mut said, true) {
+                eprintln!("The port agents from before the update reach their tools by isn't open yet: {error}");
+            }
+            LATER
+        };
+        tokio::select! {
+            () = stop.cancelled() => return,
+            () = tokio::time::sleep(wait) => {}
         }
-    }
-    TcpListener::bind(("127.0.0.1", port)).await
-}
-
-async fn accept(relay: Weak<Inner>, listener: TcpListener, stop: CancellationToken) {
+        bound = bind(number).await;
+    };
     loop {
         let socket = tokio::select! {
             () = stop.cancelled() => return,
             accepted = listener.accept() => match accepted {
                 Ok((socket, _)) => socket,
-                Err(_) => continue,
+                // (Too many open files, say: not asked again at once.)
+                Err(_) => {
+                    tokio::time::sleep(AGAIN).await;
+                    continue;
+                }
             },
         };
         let Some(inner) = relay.upgrade() else { return };

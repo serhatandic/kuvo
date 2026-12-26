@@ -259,13 +259,63 @@ async fn keys_told_with_a_port_somebody_else_took_are_worth_nothing() {
     let port = older_record(&record, 23_000, &["ses_one"]);
     let stranger = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
     let next = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    next.set_timing(RelayTiming { port_taken: Duration::from_millis(300), ..RelayTiming::default() });
     next.listen(None).await.unwrap();
+    for _ in 0..200 {
+        if next.told_port().is_none() { break; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     assert_eq!((next.told_port(), saved(&record)), (None, json!({"socket":{}})));
     let heard = RelayedTools { url: reach::address(&next).await, ..by_port(port, "ses_one") };
     assert_eq!(call(&heard, 1, None).await.0, 401);
     let new = reach::tools(&next, "ses_one", 1).await;
     assert_eq!(said(&call(&new, 2, None).await.1), "ses_one");
     drop(stranger);
+    next.shutdown().await;
+}
+
+/// Something has the port for a moment as Kuvo comes back, as a connection to elsewhere can: the
+/// agents told of it have their tools once it's free.
+#[tokio::test]
+async fn a_port_something_had_for_a_moment_is_answered_again() {
+    let scratch = tempfile::tempdir().unwrap();
+    let record = run_folder(scratch.path());
+    let port = older_record(&record, 17_000, &["ses_one"]);
+    let passing = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let next = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    next.listen(None).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(saved(&record)["keys"], json!({"ses_one":"key-of-ses_one"}));
+    drop(passing);
+    let one = by_port(port, "ses_one");
+    for _ in 0..200 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() { break; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(said(&call(&one, 1, None).await.1), "ses_one");
+    next.shutdown().await;
+}
+
+/// A port that can't be had for another reason (here, one that isn't this account's to open) says
+/// nothing about its keys: they stay, for when it can.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_port_that_cant_be_opened_for_another_reason_keeps_its_keys() {
+    let scratch = tempfile::tempdir().unwrap();
+    let record = run_folder(scratch.path());
+    let refused = std::net::TcpListener::bind(("127.0.0.1", 1)).err();
+    if refused.is_none_or(|error| error.kind() != std::io::ErrorKind::PermissionDenied) {
+        eprintln!("This account may open any port.");
+        return;
+    }
+    std::fs::write(&record, json!({"port":1,"keys":{"ses_one":"key-of-ses_one"}}).to_string()).unwrap();
+    let next = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    next.set_timing(RelayTiming { port_taken: Duration::from_millis(100), ..RelayTiming::default() });
+    next.listen(None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let kept = saved(&record);
+    assert_eq!((&kept["port"], &kept["keys"]), (&json!(1), &json!({"ses_one":"key-of-ses_one"})));
+    assert!(next.told_port().is_some());
     next.shutdown().await;
 }
 

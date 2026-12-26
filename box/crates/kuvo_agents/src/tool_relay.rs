@@ -209,6 +209,8 @@ pub struct RelayTiming {
     pub check_at_most: Duration,
     pub list_again: Duration,
     pub idle: Duration,
+    /// How long something else may have the old port before its keys are given up.
+    pub port_taken: Duration,
 }
 
 impl Default for RelayTiming {
@@ -221,6 +223,7 @@ impl Default for RelayTiming {
             check_at_most: Duration::from_secs(30 * 60),
             list_again: Duration::from_secs(5),
             idle: Duration::from_secs(60 * 60),
+            port_taken: Duration::from_secs(8),
         }
     }
 }
@@ -622,15 +625,10 @@ impl ToolRelay {
     pub async fn reserve(record: &std::path::Path) -> io::Result<Option<Reserved>> {
         let Some(kept) = files::read_json::<Record>(record)? else { return Ok(None) };
         let port = match kept.port {
-            Some(port) => match TcpListener::bind(("127.0.0.1", port)).await {
-                Ok(listener) => Some(listener),
-                // Try again when opening the relay.
-                Err(error) if error.kind() == io::ErrorKind::AddrInUse => None,
-                Err(error) => return Err(error),
-            },
+            Some(port) => port::bind(port).await.ok(),
             None => None,
         };
-        // (One that can't be had yet is tried again by the relay, which says why.)
+        // (What can't be had yet is tried again by the relay, which says why.)
         let socket = door::Door::beside(record).endpoint().ok().and_then(|endpoint| endpoint.bind().ok());
         Ok(Some(Reserved { port, socket }))
     }
@@ -644,7 +642,11 @@ impl ToolRelay {
             let port = match kept.port {
                 Some(port) if !kept.keys.is_empty() => {
                     let until = kept.told_until.unwrap_or_else(kuvo_store::now_ms_u64);
-                    port::OldPort::open(port, until, &kept.keys, reserved, &self.0.stop).await
+                    let first = match reserved.filter(|listener| listener.local_addr().is_ok_and(|at| at.port() == port)) {
+                        Some(listener) => Ok(listener),
+                        None => port::bind(port).await,
+                    };
+                    Some((port::OldPort::new(port, until, &kept.keys, &self.0.stop), first))
                 }
                 _ => None,
             };
@@ -655,16 +657,16 @@ impl ToolRelay {
                 // not override what is now on disk.
                 state.keys = kept.socket.clone().into_iter().collect();
                 state.sessions = state.keys.iter().map(|(session, key)| (key.clone(), session.clone())).collect();
-                let listener = port.map(|(port, listener)| {
+                let first = port.map(|(port, first)| {
                     state.port = Some(port);
-                    listener
+                    first
                 });
                 // What's unchanged is already durable.
                 if state.record() != kept {
                     self.keep(&mut state)?;
                 }
-                if let (Some(port), Some(listener)) = (&state.port, listener) {
-                    port.answer(listener, relay.clone());
+                if let (Some(port), Some(first)) = (&state.port, first) {
+                    port.answer(first, state.timing.port_taken, relay.clone());
                 }
             }
             tokio::spawn(sweep(relay.clone(), self.0.stop.clone()));
@@ -764,6 +766,14 @@ impl ToolRelay {
             state.port = None;
         }
         self.keep(&mut state)
+    }
+
+    /// The old port isn't Kuvo's any more, and its keys are nobody's.
+    fn lose_port(&self) {
+        let mut state = self.state();
+        if state.port.take().is_some() {
+            self.keep_changed(&mut state);
+        }
     }
 
     /// `holder` is done with `session`'s tools: once nothing else holds

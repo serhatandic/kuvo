@@ -202,9 +202,10 @@ struct Worker {
     agent_id: Option<String>,
     approving: Option<bool>,
     tools_hash: Option<String>,
-    /// When it was given what it reaches through the relay, and how often its conversation had asked
-    /// for something there by then. None once it's known whether it does.
-    asked_before: Option<(Instant, u64)>,
+    /// What it reaches through the relay: when its first message was sent, with which its programs
+    /// start, and how often its conversation had asked for something there before it. None once it's
+    /// known whether it does.
+    asked_before: Option<(Option<Instant>, u64)>,
     credential: Option<String>,
     outdated: bool,
     replay_through: u64,
@@ -585,7 +586,7 @@ impl Actor {
                 .await?,
             );
             if let (Some(worker), Some(relay), false) = (self.worker.as_mut(), &self.shared.relay, mcp.is_empty()) {
-                worker.asked_before = Some((Instant::now(), relay.asked(&self.session_id)));
+                worker.asked_before = Some((None, relay.asked(&self.session_id)));
             }
         }
         drop(resolved_bun);
@@ -672,6 +673,9 @@ impl Actor {
         let rpc = w.rpc.clone();
         match rpc.request("send", Some(params), Some(RPC_TIMEOUT)).await {
             Ok(_) => {
+                if let Some((sent, _)) = self.worker.as_mut().and_then(|worker| worker.asked_before.as_mut()) {
+                    sent.get_or_insert_with(Instant::now);
+                }
                 self.live = Some(LiveTurn {
                     run,
                     request_id: None,
@@ -1281,9 +1285,9 @@ impl Actor {
         }
         let relay = self.shared.relay.as_ref()?;
         let worker = self.worker.as_mut()?;
-        let (given, before) = worker.asked_before?;
+        let (sent, before) = worker.asked_before?;
         let reached = relay.asked(&self.session_id) != before;
-        if !reached && given.elapsed() < REACHES {
+        if !reached && sent.is_none_or(|sent| sent.elapsed() < REACHES) {
             return None;
         }
         worker.asked_before = None;
