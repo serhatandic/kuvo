@@ -430,12 +430,11 @@ fn nice(pid: u32) -> i64 {
     stat.rsplit_once(')').unwrap().1.split_whitespace().nth(16).unwrap().parse().unwrap()
 }
 
-/// `kuvo-start` from an agent's shell, which is at nice 15 with idle disk access. `may_raise`: as
-/// root, which can raise itself again; otherwise as anyone else, also where the test runs as root.
+/// As an agent's shell starts it: at nice 15 with idle disk access. `may_raise`: as root, which can raise
+/// itself again; otherwise as anyone else, also where the test runs as root.
 #[cfg(target_os = "linux")]
-fn lowered_command(computer: &Computer, verb: &str, may_raise: bool) -> Command {
+fn low(mut start: Command, may_raise: bool) -> Command {
     use std::os::unix::process::CommandExt as _;
-    let mut start = shell_command(computer, verb);
     // SAFETY: only system calls, on the new child alone. (24 and 23: PR_CAPBSET_DROP, CAP_SYS_NICE.)
     unsafe {
         start.pre_exec(move || {
@@ -449,9 +448,29 @@ fn lowered_command(computer: &Computer, verb: &str, may_raise: bool) -> Command 
     start
 }
 
+/// Kuvo's updater, as the resident (`updates`) or cron (`rescue`) starts it.
+#[cfg(target_os = "linux")]
+fn updater(computer: &Computer, verb: &str) -> Command {
+    let mut updater = computer.command();
+    updater
+        .args(["keep", verb])
+        .env("PATH", "/usr/bin:/bin")
+        .env("KUVO_TEST_RELAY", "ws://127.0.0.1:9")
+        .env("KUVO_TEST_KEEP_ROUND", "1")
+        .env("KUVO_TEST_RELEASES", "http://127.0.0.1:9/releases")
+        .env("KUVO_TEST_RELEASE_KEY", "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=");
+    updater
+}
+
+#[cfg(target_os = "linux")]
+fn updates_owner(computer: &Computer) -> Option<u64> {
+    let owner = fs::read(computer.home.join("run/keeper-updater-owner")).ok()?;
+    serde_json::from_slice::<serde_json::Value>(&owner).ok()?["pid"].as_u64()
+}
+
 #[cfg(target_os = "linux")]
 fn from_an_agent(computer: &Computer, verb: &str, may_raise: bool) {
-    let done = lowered_command(computer, verb, may_raise).output().unwrap();
+    let done = low(shell_command(computer, verb), may_raise).output().unwrap();
     assert!(done.status.success(), "{done:?}");
 }
 
@@ -481,18 +500,7 @@ fn kuvo_started_by_an_agent_runs_at_the_ordinary_priority() {
     let computer = shell_computer(&[(INITIAL, "0.8.0-beta.1")]);
     let run = computer.home.join("run");
     let _off = ShellStop(shell_command(&computer, "off"));
-    let _updater = ChildGuard(
-        computer
-            .command()
-            .args(["keep", "updates"])
-            .env("PATH", "/usr/bin:/bin")
-            .env("KUVO_TEST_RELAY", "ws://127.0.0.1:9")
-            .env("KUVO_TEST_KEEP_ROUND", "1")
-            .env("KUVO_TEST_RELEASES", "http://127.0.0.1:9/releases")
-            .env("KUVO_TEST_RELEASE_KEY", "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")
-            .spawn()
-            .unwrap(),
-    );
+    let _updater = ChildGuard(updater(&computer, "updates").spawn().unwrap());
     until(Duration::from_secs(20), "the updater runs", || run.join("keeper-updater-owner").exists().then_some(()));
     from_an_agent(&computer, "box", false);
     runs_at_ordinary_priority(&computer);
@@ -510,6 +518,64 @@ fn kuvo_started_by_an_agent_runs_at_the_ordinary_priority() {
     from_an_agent(&computer, "pause", false);
     assert_eq!(first.state(), ProcessState::Stale);
     until(Duration::from_secs(20), "the updater lets go", || (!run.join("keeper-updater-owner").exists()).then_some(()));
+    from_an_agent(&computer, "box", false);
+    runs_at_ordinary_priority(&computer);
+}
+
+/// On a slow computer the new keeper takes long to come up: the one that asked for it waits, rather than
+/// start Kuvo low meanwhile.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_keeper_that_comes_up_late_is_waited_for() {
+    use std::os::unix::fs::PermissionsExt as _;
+    if kuvo_os::process::lowered() {
+        eprintln!("skipped: this test runs at an agent's low priority itself, and so would the updater");
+        return;
+    }
+    let computer = shell_computer(&[(INITIAL, "0.8.0-beta.1")]);
+    let run = computer.home.join("run");
+    let _off = ShellStop(shell_command(&computer, "off"));
+    // (Only what the updater starts finds this `rm`, which the keeper runs just before it's recorded.)
+    let tools = computer.scratch.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    fs::write(tools.join("rm"), format!("#!/bin/sh\nmkdir '{}/slow' 2>/dev/null && sleep 18\nexec /bin/rm \"$@\"\n", tools.display())).unwrap();
+    fs::set_permissions(tools.join("rm"), fs::Permissions::from_mode(0o700)).unwrap();
+    let _updater = ChildGuard(updater(&computer, "updates").env("PATH", format!("{}:/usr/bin:/bin", tools.display())).spawn().unwrap());
+    until(Duration::from_secs(20), "the updater runs", || updates_owner(&computer));
+    from_an_agent(&computer, "box", false);
+    assert!(tools.join("slow").exists());
+    runs_at_ordinary_priority(&computer);
+    let log = fs::read_to_string(run.join("keeper.log")).unwrap();
+    assert_eq!(log.matches("is watching this computer").count(), 1, "{log}");
+    until(Duration::from_secs(5), "nothing is left of the request", || (!run.join("keeper.asked").exists() && !run.join("keeper.taken").exists()).then_some(()));
+}
+
+/// An updater that an agent's start of Kuvo left at low priority can't help: nobody waits for it, and
+/// it leaves the updates to cron's as that comes round.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_low_updater_isnt_waited_for_and_gives_way_to_crons() {
+    if kuvo_os::process::lowered() {
+        eprintln!("skipped: this test runs at an agent's low priority itself, and so would cron's updater");
+        return;
+    }
+    let computer = shell_computer(&[(INITIAL, "0.8.0-beta.1")]);
+    let run = computer.home.join("run");
+    let _off = ShellStop(shell_command(&computer, "off"));
+    let first = ChildGuard(low(updater(&computer, "updates"), false).spawn().unwrap());
+    until(Duration::from_secs(20), "the updater runs", || updates_owner(&computer));
+    assert_eq!(nice(first.0.id()), 15);
+    let asked = Instant::now();
+    from_an_agent(&computer, "box", false);
+    assert!(asked.elapsed() < Duration::from_secs(9), "{:?}", asked.elapsed());
+    assert!(fs::read_to_string(run.join("keeper.log")).unwrap().contains("stays at the low priority"));
+
+    let crons = ChildGuard(updater(&computer, "rescue").spawn().unwrap());
+    until(Duration::from_secs(20), "cron's has the updates", || (updates_owner(&computer) == Some(crons.0.id().into())).then_some(()));
+    until(Duration::from_secs(5), "the mark goes", || (!run.join("updater.gives-way").exists()).then_some(()));
+
+    // Kuvo stopped and started by an agent now runs as it should again.
+    from_an_agent(&computer, "pause", false);
     from_an_agent(&computer, "box", false);
     runs_at_ordinary_priority(&computer);
 }
@@ -539,7 +605,7 @@ fn a_stop_holds_while_a_keeper_from_an_agent_still_waits() {
         fs::write(run.join("paused"), "").unwrap();
         let log = || fs::read_to_string(run.join("keeper.log")).unwrap_or_default();
         thread::scope(|scope| {
-            let starts = scope.spawn(|| lowered_command(&computer, "box", false).output().unwrap());
+            let starts = scope.spawn(|| low(shell_command(&computer, "box"), false).output().unwrap());
             until(Duration::from_secs(10), "it asks", || run.join("keeper.asked").exists().then_some(()));
             assert!(shell_command(&computer, verb).status().unwrap().success());
             until(Duration::from_secs(25), "it leaves", || log().contains("stopped meanwhile").then_some(()));

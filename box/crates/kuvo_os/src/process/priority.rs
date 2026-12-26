@@ -12,8 +12,14 @@ const LOWERED: i32 = if cfg!(target_os = "macos") { 20 } else { 15 };
 /// Whether this process runs at the low priority of an agent, or of something as low.
 #[cfg(unix)]
 pub fn lowered() -> bool {
-    // SAFETY: it only reads the calling thread's own.
-    unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) >= LOWERED }
+    runs_lowered(0)
+}
+
+/// The same of another process. (One that's gone doesn't.)
+#[cfg(unix)]
+pub fn runs_lowered(pid: u32) -> bool {
+    // SAFETY: it only reads; 0 is the calling thread.
+    unsafe { libc::getpriority(libc::PRIO_PROCESS, pid as _) >= LOWERED }
 }
 
 /// Kuvo's own processes run at the ordinary priority also where what started them doesn't: an agent's

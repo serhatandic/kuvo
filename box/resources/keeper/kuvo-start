@@ -89,27 +89,49 @@ launchd() {
 in_cron() { [ "$(uname -s)" = Darwin ] && launchd print "pid/$$" 2>/dev/null | grep -q 'name = com\.vix\.cron$'; }
 # Whether this runs at the low priority Kuvo gives agents: from an agent's shell. All it starts would too.
 lowered() {
-  if [ -r "/proc/$$/stat" ]; then nice=$(sed 's/^.*) //' "/proc/$$/stat" | cut -d ' ' -f 17); else nice=$(ps -o nice= -p $$ 2>/dev/null | tr -d ' '); fi
+  set -- "${1:-$$}"
+  if [ -r "/proc/$1/stat" ]; then nice=$(sed 's/^.*) //' "/proc/$1/stat" | cut -d ' ' -f 17); else nice=$(ps -o nice= -p "$1" 2>/dev/null | tr -d ' '); fi
   [ "${nice:-0}" -ge 15 ] 2>/dev/null
 }
 # Root can raise this very shell again. (Its disk access too, which the nice value doesn't bring back.)
 raise() { renice 0 -p $$ >/dev/null 2>&1; ionice -c 0 -p $$ >/dev/null 2>&1; ! lowered; }
 # Nobody else can on Linux: Kuvo's updater, which cron or the box started, starts the keeper anew then.
 # (`paused.low`: a stop from an agent's shell, after which the updater stays ten minutes for this alone.)
+# (One that's low itself would start the keeper low too: that one isn't asked.)
+updater_helps() {
+  local updater
+  updater=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$R/keeper-updater-owner" 2>/dev/null)
+  [ -n "$updater" ] && kill -0 "$updater" 2>/dev/null && ! lowered "$updater"
+}
 ask_updater() {
-  [ -f "$R/paused.low" ] || kill -0 "$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$R/keeper-updater-owner" 2>/dev/null)" 2>/dev/null || return 1
-  # (It looks every five seconds.)
-  echo $$ >"$R/keeper.asked" && another_keeper 15; moved=$?
-  rm -f "$R/keeper.asked"
+  local moved new
+  [ -f "$R/paused.low" ] || updater_helps || return 1
+  # (It looks every five seconds, and renames the request as it takes it up. It's taken back the same way.)
+  echo $$ >"$R/keeper.asked" || return 1
+  another_keeper 10 asked; moved=$?
+  if [ "$moved" != 0 ] && ! mv "$R/keeper.asked" "$R/keeper.asked.$$" 2>/dev/null; then
+    # Its keeper is on its way, on a slow computer for a while. One that's too late doesn't come at all.
+    another_keeper 40 taken; moved=$?
+    new=$(cat "$R/keeper.taken" 2>/dev/null)
+    if [ "$moved" != 0 ] && [ "$new" != "$$" ] && keeper_verb "$new" keep; then kill "$new" 2>/dev/null; fi
+    rm -f "$R/keeper.taken"
+  fi
+  rm -f "$R/keeper.asked.$$"
   return "$moved"
 }
+stopped_meanwhile() { [ -f "$R/off" ] || { [ -f "$R/paused" ] && [ "$(cat "$R/paused")" != "$stop" ]; }; }
 # Whether a keeper other than this one and the one before it has taken over within $1 seconds.
+# $2, after a request to the updater: `asked`, until it's taken up; `taken`, while the new keeper runs.
 # (By the clock: on a busy computer each look takes a while.)
 another_keeper() {
   deadline=$(($(date +%s) + $1))
   while [ "$(date +%s)" -lt "$deadline" ]; do
     other=$(cat "$R/box.pid" 2>/dev/null)
     [ "$other" != "$$" ] && [ "$other" != "$before" ] && keeper_here "$other" && return 0
+    case "${2-}" in
+    asked) stopped_meanwhile && return 1; [ -f "$R/keeper.asked" ] || return 1 ;;
+    taken) stopped_meanwhile && return 1; other=$(cat "$R/keeper.taken" 2>/dev/null); [ "$other" = "$$" ] || keeper_verb "$other" keep || return 1 ;;
+    esac
     sleep 0.1
   done
   return 1
@@ -383,8 +405,10 @@ box)
   env -i HOME="$HOME" PATH="$PATH" "$@" "$S" sh "$keeper" keep </dev/null >>"$log" 2>&1 9>&- &
   child=$!
   message="Kuvo couldn’t confirm its keeper started in time."
-  attempt=0
-  while [ "$attempt" -lt 200 ]; do
+  # A keeper from an agent's shell waits up to 50 seconds for another in its place: it's waited for
+  # while it's there, and 20 seconds after it left. (By the clock: on a slow computer each look takes a while.)
+  deadline=$(($(date +%s) + 90))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
     if keeper_here "$(cat "$R/box.pid" 2>/dev/null)"; then
       echo "Kuvo's keeper started." >&2
       exit 0
@@ -394,13 +418,13 @@ box)
         # A setsid implementation may fork and exit successfully while the
         # actual keeper is still starting. Its PID record is the confirmation.
         child=
+        deadline=$(($(date +%s) + 20))
       else
         status=$?
         message="Kuvo couldn’t start its keeper. The launch command exited with status $status."
         break
       fi
     fi
-    attempt=$((attempt + 1))
     sleep 0.1
   done
   message="$message See $log for details."
@@ -441,7 +465,7 @@ keep)
     if [ "$(uname -s)" = Darwin ]; then ask_launchd && elsewhere=1; else raise || { ask_updater && elsewhere=1; }; fi
     if [ -n "$elsewhere" ]; then echo "Kuvo's keeper was started again at the ordinary priority." >&2; exit 0; fi
     # Stopped or turned off while it waited, when it wasn't the recorded keeper yet: that counts.
-    if [ -f "$R/off" ] || { [ -f "$R/paused" ] && [ "$(cat "$R/paused")" != "$stop" ]; }; then echo "Kuvo was stopped meanwhile." >&2; exit 0; fi
+    if stopped_meanwhile; then echo "Kuvo was stopped meanwhile." >&2; exit 0; fi
     ! lowered || echo "Kuvo's keeper stays at the low priority of the agent that started it: nothing here could start another." >&2
   fi
   selected=$(bin_target)
@@ -779,7 +803,7 @@ pause)
   # opened or the computer restarts. WSL and a sandbox are started and stopped from outside.
   own_mac || { [ "$(uname -s)" = Linux ] && [ ! -f "$R/wsl-task" ] && [ -z "${KUVO_RENTAL_ID-}" ] && [ ! -f "$R/rental-broker.json" ]; } ||
     { echo "Kuvo can't be stopped until it next starts on this computer." >&2; exit 3; }
-  if [ "$(uname -s)" = Linux ] && lowered; then touch "$R/paused.low" || exit 1; fi
+  if [ "$(uname -s)" = Linux ] && lowered && updater_helps; then touch "$R/paused.low" || exit 1; fi
   # (Its number tells this stop from one before it, to a keeper that's still starting.)
   echo $$ >"$R/paused" && rm -f "$R/keeper.asked" || exit 1
   stop_clients && stop_keeper || { echo "Kuvo couldn't finish stopping on this computer." >&2; exit 1; }
