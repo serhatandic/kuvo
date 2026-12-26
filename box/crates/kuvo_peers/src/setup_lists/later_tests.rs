@@ -71,6 +71,26 @@ fn a_later_computers_archive_is_never_asked_for_whole_again() {
     assert_eq!(serde_json::from_slice::<Value>(&kept).unwrap()["groups"], after["groups"]);
 }
 
+/// 0.7.2 and the betas of 0.8.0 kept it in a file with its changes beside it. That computer is off, so
+/// nothing brings it again: what's archived on it is there after the update too.
+#[test]
+fn an_archive_kept_by_an_earlier_kuvo_is_there_while_its_computer_is_off() {
+    let home = tempfile::tempdir().unwrap();
+    let run = home.path().join("run");
+    let mut earlier = super::copy_changes::CopyChanges::default();
+    let copy = |rows, at| Copy::<Archives>::read(at, at, &archive(rows)).unwrap();
+    let bytes = |copy: &Copy<Archives>| copy.bytes().unwrap().to_vec();
+    let (first, then) = (copy(4, 10), copy(5, 20));
+    let change = crate::copy_delta::between(&bytes(&first), &bytes(&then)).unwrap();
+    earlier.keep(&run, KEY, "archives-v1.json", &first, super::copy_changes::Since::Whole).unwrap();
+    earlier.keep(&run, KEY, "archives-v1.json", &then, super::copy_changes::Since::Change(change)).unwrap();
+    let rows = || start(&run).view.archive_copies.get(&KEY).map(|copy| copy.value.groups[0].rows.len());
+    assert_eq!(rows(), Some(5));
+    kuvo_store::replaced::remove(home.path()).unwrap();
+    assert!(!copy_path(&run, &KEY, "archives-v1.json").exists());
+    assert_eq!(rows(), Some(5), "its files went before all of it was here");
+}
+
 #[test]
 fn what_a_computer_asks_for_names_what_it_has_and_is_asked_once() {
     let run = tempfile::tempdir().unwrap();

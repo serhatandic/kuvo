@@ -1,7 +1,7 @@
 //! Whose an ask of a session is. What a session asks that another conversation started is its
 //! starter's first, and nobody else's: until it's answered, or the starter is done with it without
 //! an answer. That's for the work watcher to say, which brings the starter the ask and hears its
-//! turns end (`kuvo_work`'s `watch/holding.rs`): it notes it in `run/work/told.json`. The card in
+//! turns end (`kuvo_work`'s `watch/holding.rs`): it notes it in `kuvo_store::work::TOLD`. The card in
 //! the starter's chat, the lists, what's counted and the notices all go by this one answer.
 
 use std::path::Path;
@@ -14,8 +14,8 @@ pub(crate) struct Whose(Value);
 
 impl Whose {
     pub(crate) fn read_now(home: &Path) -> Self {
-        let told = kuvo_store::files::text_of(&home.join("run/work/told.json"));
-        Self(told.and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default())
+        let told = kuvo_store::work::TOLD.read(&home.join("run"));
+        Self(told.inspect_err(|error| eprintln!("Kuvo could not read whose asks are: {error}")).ok().flatten().unwrap_or_default())
     }
 
     pub(crate) async fn read(home: &Path) -> Self {

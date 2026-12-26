@@ -1,5 +1,6 @@
 // Opt-in, one real model turn in a checkout made by the resident. The sign-in is a
 // non-renewing test copy, and all engine state and Git data live in the scratch home.
+import { savedWorktrees } from "./work-store.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
@@ -69,7 +70,7 @@ test("a real OpenCode Go session reads the checkout it works in and archives it"
     assert.equal(fs.existsSync(path.join(project,"checkout-note.txt")),false);
     const archived=await call("POST","kuvo/sessions/"+session+"/archive",{archived:true});
     assert.equal(archived.status,200,archived.text);
-    await until(()=> !fs.existsSync(worktree.root) && JSON.parse(fs.readFileSync(path.join(home,"box","worktrees.json"),"utf8")).restorable?.some(row=>row.root===worktree.root), "the archived worktree to be removed",20000);
+    await until(()=> !fs.existsSync(worktree.root) && savedWorktrees(home).restorable?.some(row=>row.root===worktree.root), "the archived worktree to be removed",20000);
     const restored=await call("POST","kuvo/worktrees/restore",{folder});
     assert.equal(restored.status,200,restored.text);
     assert.equal(fs.readFileSync(path.join(folder,"checkout-note.txt"),"utf8"),token+"\n");

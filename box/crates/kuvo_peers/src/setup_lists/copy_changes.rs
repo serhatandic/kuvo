@@ -1,4 +1,4 @@
-//! What became of another computer's archive list and notices, a line each beside the whole file: a
+//! What became of another computer's notices, a line each beside the whole file: a
 //! change as it came, or only that it's the same at a later revision. A line that doesn't start
 //! from what's there is passed over, so an earlier Kuvo, which reads and writes the whole file
 //! alone, leaves nothing wrong. Nothing waits for the disk: without the last lines the copy is an
@@ -124,7 +124,7 @@ mod tests {
         json!({"groups": [{"id": "g", "name": "Studio", "rows": (0..rows).map(|n| json!({"id": format!("ses_{n:04}"), "title": format!("Conversation {n}")})).collect::<Vec<_>>()}]})
     }
 
-    /// Any copy said by its bytes: these hold for the archive list and the notices alike.
+    /// Any copy said by its bytes: what it says makes no difference.
     #[derive(Clone, Debug, PartialEq, Serialize)]
     struct Any(Value);
     impl Said for Any {
@@ -145,7 +145,7 @@ mod tests {
     }
     fn read(run: &Path) -> (CopyChanges, Option<Arc<Copy<Any>>>) {
         let mut changes = CopyChanges::default();
-        let copy = changes.read(run, &roster(), ARCHIVE_FILE).remove(&KEY);
+        let copy = changes.read(run, &roster(), NOTICE_FILE).remove(&KEY);
         (changes, copy)
     }
     fn is(copy: &Option<Arc<Copy<Any>>>) -> (Millis, Value) {
@@ -157,20 +157,20 @@ mod tests {
     fn a_change_is_a_line_and_the_whole_list_stays_as_it_is() {
         let run = tempfile::tempdir().unwrap();
         let run = run.path();
-        let (whole, lines) = (copy_path(run, &KEY, ARCHIVE_FILE), path(run, &KEY, ARCHIVE_FILE));
+        let (whole, lines) = (copy_path(run, &KEY, NOTICE_FILE), path(run, &KEY, NOTICE_FILE));
         let lists: Vec<_> = (2000..2004).map(archive).collect();
         let mut changes = CopyChanges::default();
-        changes.keep(run, KEY, ARCHIVE_FILE, &copy(1, &lists[0]), Since::Whole).unwrap();
+        changes.keep(run, KEY, NOTICE_FILE, &copy(1, &lists[0]), Since::Whole).unwrap();
         let before = fs::read(&whole).unwrap();
-        changes.keep(run, KEY, ARCHIVE_FILE, &copy(2, &lists[1]), change(&lists[0], &lists[1])).unwrap();
-        changes.keep(run, KEY, ARCHIVE_FILE, &copy(3, &lists[1]), Since::Same).unwrap();
+        changes.keep(run, KEY, NOTICE_FILE, &copy(2, &lists[1]), change(&lists[0], &lists[1])).unwrap();
+        changes.keep(run, KEY, NOTICE_FILE, &copy(3, &lists[1]), Since::Same).unwrap();
         assert_eq!(fs::read(&whole).unwrap(), before);
         assert!(fs::metadata(&lines).unwrap().len() < 700);
 
         // Started again, it goes on from there.
         let (mut changes, kept) = read(run);
         assert_eq!(is(&kept), (3, lists[1].clone()));
-        changes.keep(run, KEY, ARCHIVE_FILE, &copy(4, &lists[2]), change(&lists[1], &lists[2])).unwrap();
+        changes.keep(run, KEY, NOTICE_FILE, &copy(4, &lists[2]), change(&lists[1], &lists[2])).unwrap();
         assert_eq!(is(&read(run).1), (4, lists[2].clone()));
 
         // A line cut short by a crash isn't there, and the next one takes its place.
@@ -178,14 +178,14 @@ mod tests {
         fs::write(&lines, &all[..all.len() - 9]).unwrap();
         let (mut changes, kept) = read(run);
         assert_eq!(is(&kept), (3, lists[1].clone()));
-        changes.keep(run, KEY, ARCHIVE_FILE, &copy(5, &lists[3]), change(&lists[1], &lists[3])).unwrap();
+        changes.keep(run, KEY, NOTICE_FILE, &copy(5, &lists[3]), change(&lists[1], &lists[3])).unwrap();
         assert_eq!(is(&read(run).1), (5, lists[3].clone()));
 
         // An earlier Kuvo was here meanwhile and wrote the whole list: its lines are passed over.
         copy(6, &lists[2]).keep(&whole).unwrap();
         let (mut changes, kept) = read(run);
         assert_eq!(is(&kept), (6, lists[2].clone()));
-        changes.keep(run, KEY, ARCHIVE_FILE, &copy(7, &lists[3]), change(&lists[2], &lists[3])).unwrap();
+        changes.keep(run, KEY, NOTICE_FILE, &copy(7, &lists[3]), change(&lists[2], &lists[3])).unwrap();
         assert_eq!(is(&read(run).1), (7, lists[3].clone()));
 
         // A line that says something else than it is: what the whole file has counts. (The last one:
@@ -196,7 +196,7 @@ mod tests {
         fs::write(&lines, wrong).unwrap();
         let (mut changes, kept) = read(run);
         assert_eq!(is(&kept), (6, lists[2].clone()));
-        changes.keep(run, KEY, ARCHIVE_FILE, &copy(8, &lists[3]), change(&lists[2], &lists[3])).unwrap();
+        changes.keep(run, KEY, NOTICE_FILE, &copy(8, &lists[3]), change(&lists[2], &lists[3])).unwrap();
         assert!(!lines.exists());
         assert_eq!(is(&read(run).1), (8, lists[3].clone()));
     }
@@ -207,12 +207,12 @@ mod tests {
         let run = run.path();
         let lists = [archive(300), archive(301)];
         let mut changes = CopyChanges::default();
-        changes.keep(run, KEY, ARCHIVE_FILE, &copy(1, &lists[0]), Since::Whole).unwrap();
+        changes.keep(run, KEY, NOTICE_FILE, &copy(1, &lists[0]), Since::Whole).unwrap();
         let mut most = 0;
         for n in 2..1000 {
             let (before, now) = (&lists[n % 2], &lists[(n + 1) % 2]);
-            changes.keep(run, KEY, ARCHIVE_FILE, &copy(n as Millis, now), change(before, now)).unwrap();
-            most = most.max(fs::metadata(path(run, &KEY, ARCHIVE_FILE)).map_or(0, |file| file.len()));
+            changes.keep(run, KEY, NOTICE_FILE, &copy(n as Millis, now), change(before, now)).unwrap();
+            most = most.max(fs::metadata(path(run, &KEY, NOTICE_FILE)).map_or(0, |file| file.len()));
         }
         assert!(most <= MOST && most > 10_000, "{most}");
         assert_eq!(is(&read(run).1).0, 999);

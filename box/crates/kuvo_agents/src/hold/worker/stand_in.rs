@@ -171,6 +171,7 @@ fn state(folder: &Path, key: String, kind: protocol::HoldKind) -> State {
     let journal_path = folder.join(format!("{ID}.journal"));
     let _ = fs::remove_file(&journal_path);
     State {
+        published: Vec::new(),
         record: Record {
             proto: PROTOCOL.into(),
             holder: RUST_HOLDER.into(),

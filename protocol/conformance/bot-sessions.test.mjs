@@ -5,6 +5,8 @@
 // once, every part of it, and is answered part by part; the session's messages to its bot aren't
 // delivered (its turn's end is its one channel), and it's told so in its own instructions. Through
 // a real bot on Claude Code's stand-in.
+import { putWork, savedTold } from "./work-store.mjs";
+import { runningFolder } from "./running-work.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -280,7 +282,7 @@ describe("ask notifications", () => {
 
 // The wire marker identifies the notice. The saved receipt identifies which request it answered.
 const notices = (wakes, session) => wakes(session).map(line => /^\[Session ([^\]]+)\]/.exec(line)?.[1]);
-const receipt = (claude, session) => JSON.parse(fs.readFileSync(path.join(claude.home, "run/work/told.json"))).sessions[session];
+const receipt = (claude, session) => savedTold(claude.home).sessions[session];
 const usageLimit = seconds => result(["$UUID"], "error_during_execution", {
   result: "Claude AI usage limit reached" + (seconds ? "|" + Math.floor(Date.now() / 1000 + seconds) : ""),
   errors: ["Claude AI usage limit reached"],
@@ -597,8 +599,7 @@ describe("a bot and the sessions it starts", () => {
     assert.equal(made.isError, false, made.text);
     claude.go("deploy-scheduled");
     await claude.idles(session, 1);
-    const kept = path.join(claude.home, "run", "work", "told.json");
-    await until(() => fs.existsSync(kept) && JSON.parse(fs.readFileSync(kept, "utf8")).waiting?.[session], "Its finish was never held.", 20000, 100);
+    await until(() => savedTold(claude.home)?.waiting?.[session], "Its finish was never held.", 20000, 100);
     await claude.stop();
     h.listener = listener = await claude.start();
     await new Promise(resolve => setTimeout(resolve, 8000));
@@ -1033,8 +1034,8 @@ describe("a session's report, and what it left running", () => {
     await claude.idles(session, 1);
     // (Its build and its waiting report are kept.)
     const work = path.join(claude.home, "run", "work");
-    await until(() => fs.readFileSync(path.join(work, "background.json"), "utf8").includes(session) && JSON.parse(fs.readFileSync(path.join(work, "told.json"))).waiting?.[session],
-      () => fs.readdirSync(work).map(name => `${name}: ${fs.readFileSync(path.join(work, name), "utf8").slice(0, 800)}`).join("\n"), 20000, 100);
+    await until(() => fs.existsSync(path.join(runningFolder(claude.home), `bridge.${session}.json`)) && savedTold(claude.home)?.waiting?.[session],
+      () => fs.readdirSync(work).filter(name => name.endsWith(".json")).map(name => `${name}: ${fs.readFileSync(path.join(work, name), "utf8").slice(0, 800)}`).join("\n"), 20000, 100);
     claude.script(notified, [say("Built across the restart."), result(["$UUID"])]);
     // (A crash leaves its agent running, as an update does; a plain stop would end it too.)
     await claude.crash();
@@ -1469,11 +1470,11 @@ test("waiting question news and answered session steps are exact on both compute
     if (number === 2) {
       // An older release kept only the fact that it told this ask, not the news ID.
       // It won't tell it again after migration, so it must remain visible without a link.
-      const file = path.join(lab.home, "run/work/told.json");
-      const told = JSON.parse(fs.readFileSync(file, "utf8"));
-      delete told.sessions.ses_child.askNews;
-      delete told.sessions.ses_child.askNewsPending;
-      write(file, JSON.stringify(told));
+      const { askNews, askNewsPending, ...told } = savedTold(lab.home).sessions.ses_child;
+      putWork(lab.home, "told", "sessions", "ses_child", told);
+      // (Nothing tells a running Kuvo of that; this has it look again.)
+      const stopped = path.join(lab.home, "run/work/stopped.json");
+      write(stopped, fs.existsSync(stopped) ? fs.readFileSync(stopped, "utf8") : "{}");
       for (const call of [ask,there]) await until(async()=> {
         const row = await activity(call);
         return row?.state === "asking" && row.asking === undefined;

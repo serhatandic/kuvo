@@ -1,7 +1,7 @@
 //! What the work watcher keeps in `run/work`: what waits to be told each conversation
 //! (`wakes.json`, gathered until it's sent, so none is lost to the box starting again), what each
-//! followed session's starter was told and when the box last heard of any (`told.json`), and which
-//! sessions you stopped (`stopped.json`). Each under its lock, shared with the TS box.
+//! followed session's starter was told and when the box last heard of any (`kuvo_store::work::TOLD`),
+//! and which sessions you stopped (`stopped.json`).
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -10,6 +10,7 @@ use std::{
 };
 
 use kuvo_os::threads::Lane;
+use kuvo_store::work;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -161,7 +162,7 @@ pub struct SessionTold {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open: Option<Open>,
     /// COMPAT(2027-03-11): Until when what a session nothing is kept of ended well was told, as
-    /// `told.json` has it (`all_kept_since`): older boxes let go of all but the latest few hundred.
+    /// it's kept (`all_kept_since`): older boxes let go of all but the latest few hundred.
     /// Goes when all supported peers, clients and rollback releases use the replacement.
     #[serde(skip)]
     pub told_until: Option<u64>,
@@ -252,7 +253,7 @@ impl Note {
     }
 }
 
-/// The engine's place, as `told.json` names it: its time is `since`; the others' are in `sinces`.
+/// The engine's place, as what's kept names it: its time is `since`; the others' are in `sinces`.
 pub const ENGINE: &str = "engine";
 const OTHERS: &[&str] = &["bridge"];
 const STOPPED_KEPT: usize = 400;
@@ -262,7 +263,7 @@ const STOPPED_KEPT: usize = 400;
 /// Goes when all supported peers, clients and rollback releases use the replacement.
 const SURELY_TOLD: u64 = 60 * 60_000;
 
-/// COMPAT(2027-03-11): Since when `told.json` has every session that was told (`allKept`): older boxes kept the
+/// COMPAT(2027-03-11): Since when every session that was told is kept (`allKept`): older boxes kept the
 /// latest few hundred, and move `since` on without it.
 /// Goes when all supported peers, clients and rollback releases use the replacement.
 fn all_kept_since(told: &Value) -> u64 {
@@ -288,7 +289,7 @@ fn read(file: &std::path::Path) -> Option<Value> {
 }
 
 /// Which turns' ends (by their place in the turns' order, `kuvo_agents::sequence`) the watcher
-/// has heard and finished with: until where it's done with every one, kept in `told.json` as
+/// has heard and finished with: until where it's done with every one, kept as
 /// `heard` for the look back after a restart to start from.
 #[derive(Debug, Default)]
 pub struct Hearing {
@@ -403,6 +404,8 @@ impl Folded {
 #[derive(Clone)]
 pub struct Kept {
     folder: PathBuf,
+    /// Kept open for as long as the watcher is there.
+    _database: Arc<work::Database>,
     /// The watcher's own: none heard for another's.
     pub hearing: Arc<Mutex<Hearing>>,
 }
@@ -431,6 +434,7 @@ impl Kept {
     pub fn new(run: &std::path::Path) -> Self {
         Self {
             folder: run.join("work"),
+            _database: work::database(run),
             hearing: Arc::default(),
         }
     }
@@ -486,7 +490,7 @@ impl Kept {
         made
     }
 
-    /// What waits for `starter`, to send: once the asks in it have been noted in told.json. It stays
+    /// What waits for `starter`, to send: once the asks in it have been noted as told. It stays
     /// there until it's `sent`.
     pub async fn to_send(&self, starter: &str) -> Option<Waiting> {
         let starter = starter.to_owned();
@@ -880,7 +884,12 @@ impl Kept {
     }
 
     fn told_now(&self) -> Option<Value> {
-        read(&self.folder.join("told.json")).filter(|told| told["since"].is_number())
+        let kept = work::TOLD.read(self.run());
+        kept.inspect_err(|error| eprintln!("Kuvo could not read what it told: {error}")).ok().flatten().filter(|told| told["since"].is_number())
+    }
+
+    fn run(&self) -> &std::path::Path {
+        self.folder.parent().expect("the watcher's folder is in the run folder")
     }
 
     pub async fn session_told(&self, session: &str) -> SessionTold {
@@ -910,11 +919,20 @@ impl Kept {
     }
 
     fn change_told_now(&self, change: impl FnOnce(&mut Value), from: Option<&str>, until: u64) {
-        // (What happened before a box followed any session isn't news.)
-        let kept = self.told_now();
-        let mut told = kept.clone().unwrap_or_else(|| {
-            json!({ "since": until, "allKept": { "from": until, "since": until }, "sessions": {} })
+        let changed = work::TOLD.change(self.run(), |kept| {
+            // (What happened before a box followed any session isn't news.)
+            let told = kept.take().filter(|told| told["since"].is_number()).unwrap_or_else(|| {
+                json!({ "since": until, "allKept": { "from": until, "since": until }, "sessions": {} })
+            });
+            *kept = Some(self.changed_told(told, change, from, until));
+            Ok::<_, work::Error>(())
         });
+        if let Err(error) = changed {
+            eprintln!("Kuvo could not keep what it told: {error}");
+        }
+    }
+
+    fn changed_told(&self, mut told: Value, change: impl FnOnce(&mut Value), from: Option<&str>, until: u64) -> Value {
         let all_kept = all_kept_since(&told);
         if !told["sessions"].is_object() {
             told["sessions"] = json!({});
@@ -954,9 +972,7 @@ impl Kept {
             told_object.shift_remove("heardSince");
         }
         told["allKept"] = json!({ "from": all_kept, "since": told["since"] });
-        if kept.as_ref() != Some(&told) {
-            self.write("told.json", &told);
-        }
+        told
     }
 
     /// What's noted of `session` as it's told, as the latest told of.

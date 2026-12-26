@@ -1,4 +1,5 @@
 // Worktree location previews use real Git, with a deterministic engine inventory.
+import { savedWorktrees } from "./work-store.mjs";
 import "./routes.test.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -77,7 +78,7 @@ test("archiving the last session saves its edits and restoring puts them back", 
   assert.equal(started.status, 200, started.text);
   const { session, worktree } = started.json;
   assert.equal(worktree.folder, worktree.root);
-  const records = () => JSON.parse(fs.readFileSync(path.join(here.home, "box", "worktrees.json"), "utf8"));
+  const records = () => savedWorktrees(here.home);
   await until(() => records().worktrees.some(tree => tree.root === worktree.root && tree.used), "the worktree to be marked used");
   await until(() => git(env, worktree.root, "symbolic-ref", "--short", "HEAD") === "kuvo/worktree-edits", "the worktree branch to be named after the session");
   write(path.join(worktree.root, "file.txt"), "Edited\n");
@@ -128,7 +129,7 @@ test("the first worktree leaves staged files alone, followers see it and its las
     seedAcpSession(staging, id, providers.agy, { directory: tree.folder });
     const session = path.join("agents", "sessions", id);
     fs.renameSync(path.join(staging, session), path.join(here.home, session));
-    const records = () => JSON.parse(fs.readFileSync(path.join(here.home, "box", "worktrees.json"), "utf8"));
+    const records = () => savedWorktrees(here.home);
     await until(() => records().worktrees.some(row => row.root === tree.root && row.used), "the worktree to be used");
     // (Kuvo's own mark is kept with it, and told to no one.)
     assert.ok(records().worktrees[0].mark);
@@ -163,7 +164,7 @@ test("two sessions that share a worktree, deleted at once, let nothing in it go"
   const record = await here.start().ready();
   const ask = (method, route, body) => request(record, method, route, body, { "x-kuvo-from": "app" }, 30000);
   const tree = (await ask("POST", "kuvo/worktrees", { project })).json;
-  const records = () => JSON.parse(fs.readFileSync(path.join(here.home, "box/worktrees.json"), "utf8"));
+  const records = () => savedWorktrees(here.home);
   const begin = async () => (await ask("POST", "kuvo/sessions", { folder: tree.root, model: { providerID: "antigravity", id: "acp-test" } })).json.session;
   const both = [await begin(), await begin()];
   write(path.join(tree.root, "draft.txt"), "Mine\n");
@@ -221,8 +222,8 @@ test("a title heard after restart names an unpushed branch once, avoiding names 
   for (const row of [first, second]) here.agents.seed(row.id, { title: row.title, directory: row.location.directory });
   const record = await here.start().ready();
   await until(() => {
-    const saved = JSON.parse(fs.readFileSync(recordFile,"utf8")).worktrees;
-    return saved.find(row => row.root === tree)?.branch === "kuvo/ispravit-vhod-2";
+    const saved = savedWorktrees(here.home)?.worktrees;
+    return saved?.find(row => row.root === tree)?.branch === "kuvo/ispravit-vhod-2";
   }, "the saved title to rename the unpushed branch");
   assert.equal(git(env, tree, "symbolic-ref", "--short", "HEAD"), "kuvo/ispravit-vhod-2");
   assert.equal(git(env, pushed, "symbolic-ref", "--short", "HEAD"), "kuvo/previously-pushed");
@@ -250,7 +251,7 @@ test("a checkout on no branch comes back on the commit it was on, with no branch
   assert.equal(made.status,200,made.text);
   const {root,folder} = made.json;
   here.agents.seed("ses_detached",{directory:folder});
-  await until(() => JSON.parse(fs.readFileSync(path.join(here.home,"box","worktrees.json"),"utf8")).worktrees.some(tree => tree.root===root && tree.used), "session to use checkout");
+  await until(() => savedWorktrees(here.home).worktrees.some(tree => tree.root===root && tree.used), "session to use checkout");
   git(env,root,"checkout","--detach","-q");
   write(path.join(root,"file"),"Detached edit\n");
   git(env,root,"commit","-qam","Detached commit");
@@ -327,7 +328,7 @@ test("a shared checkout stays for its open or working sessions and when the run 
   };
   const first=await create("First session");
   const second=await create("Second session");
-  const records=()=>JSON.parse(fs.readFileSync(path.join(here.home,"box","worktrees.json"),"utf8"));
+  const records=()=>savedWorktrees(here.home);
   await until(()=>records().worktrees.some(row=>row.root===root&&row.used),"the checkout to be used");
   const archive=async id=>{
     const response=await request(record,"POST","kuvo/sessions/"+id+"/archive",{archived:true});
@@ -365,7 +366,7 @@ test("a saved checkout keeps the contents through the repository's normal clean 
   const {root,folder}=made.json;
   let id="ses_filtered";
   here.agents.seed(id,{directory:folder});
-  const records=()=>JSON.parse(fs.readFileSync(path.join(here.home,"box","worktrees.json"),"utf8"));
+  const records=()=>savedWorktrees(here.home);
   await until(()=>records().worktrees.some(row=>row.root===root&&row.used),"the checkout to be used");
   fs.writeFileSync(path.join(root,"file.txt"),"edited\n");
   const archived=await request(record,"POST","kuvo/sessions/"+id+"/archive",{archived:true});

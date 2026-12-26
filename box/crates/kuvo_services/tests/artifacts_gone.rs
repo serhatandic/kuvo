@@ -11,8 +11,8 @@ use jiff::{SignedDuration, Timestamp};
 use kuvo_engine::{AttachmentRead, AttachmentSource, AttachmentVisitor};
 use kuvo_services::artifacts::{
     ArtifactStore, StoreOptions, gone,
-    policy::{DiskSpace, NoCopy},
-    store::{Made, MadeWhere, PinBy, Who, WhoKind},
+    policy::DiskSpace,
+    store::{Made, MadeWhere, PinBy, Scope, Who, WhoKind},
 };
 use kuvo_services::library::{Handover, How, LibraryStore};
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ impl Here {
         gone::clear(&self.store, due, &self.conversations, &BTreeSet::from(["ses_away".into()])).await.unwrap();
     }
 
-    fn kept(&self, id: &str) -> usize { self.store.get(id).unwrap().versions.iter().filter(|version| version.kept).count() }
+    fn kept(&self, id: &str) -> usize { self.store.get(id).map_or(0, |file| file.versions.iter().filter(|version| version.kept).count()) }
 
     fn copies(&self) -> usize {
         fs::read_dir(self.home.path().join("artifacts/copies")).unwrap()
@@ -100,7 +100,18 @@ async fn a_deleted_files_last_copy_stays_30_days_from_when_it_was_seen_gone() {
     assert_eq!(here.kept(&id), 2);
     here.after(1).await;
     assert_eq!((here.kept(&id), here.kept(&stays), here.copies()), (0, 1, 1));
-    assert!(here.store.get(&id).unwrap().versions.iter().all(|version| version.reason == Some(NoCopy::Cleared)));
+    let session = Scope { session: Some("ses_gone".into()), ..Default::default() };
+    assert!(here.store.get(&id).is_none() && here.store.list(&session, 10, None).0.iter().map(|file| &file.header.id).eq([&stays]));
+
+    // One with no copy goes the same way.
+    let id = here.write(".env", "KEY=1", "ses_gone").await;
+    assert_eq!(here.kept(&id), 0);
+    fs::remove_file(here.path(".env")).unwrap();
+    here.after(1).await;
+    here.after(29).await;
+    assert!(here.store.get(&id).is_some());
+    here.after(1).await;
+    assert!(here.store.get(&id).is_none());
 }
 
 #[tokio::test]

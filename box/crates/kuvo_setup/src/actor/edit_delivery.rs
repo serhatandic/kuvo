@@ -5,6 +5,9 @@ use tokio::sync::oneshot;
 use super::{Owner, Response};
 use crate::{Error, edits, lease};
 
+/// How many edits that wait go to the main computer at once: any number can wait.
+const AT_ONCE: usize = 50;
+
 impl Owner {
     pub(super) async fn seed_ring_pin_preferences(&mut self) -> Result<(), Error> {
         let kind = crate::SharedKind::SetupUsageDisplay;
@@ -18,7 +21,7 @@ impl Owner {
         Ok(())
     }
 
-    async fn settle_edit(&mut self, envelope: &edits::Envelope) -> Result<Option<Value>, Error> {
+    pub(super) async fn settle_edit(&mut self, envelope: &edits::Envelope) -> Result<Option<Value>, Error> {
         if self.link.setup()?.position.id != envelope.setup || self.can_write().is_err() {
             return Ok(None);
         }
@@ -99,7 +102,15 @@ impl Owner {
         if self.link.setup().is_err() || self.identity.is_none() {
             return Ok(());
         }
-        for mut outgoing in edits::rows(&self.files)? {
+        let mut waiting = edits::waiting(&self.files)?;
+        // (The rest the next time, and then these again: one that's never answered holds up no other.)
+        let from = waiting.partition_point(|row| row.turn() <= self.edits_told);
+        if from < waiting.len() {
+            waiting.drain(..from);
+        }
+        waiting.truncate(AT_ONCE);
+        for mut outgoing in waiting {
+            self.edits_told = outgoing.turn();
             self.deliver_edit(&mut outgoing).await?;
         }
         Ok(())

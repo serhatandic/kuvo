@@ -854,7 +854,7 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
-    /// What the conversation left running besides its turn, as `run/work/background.json` keeps
+    /// What the conversation left running besides its turn, as `run/work/background/` keeps
     /// it (`commands`, `subagents`, `tasks`); none for nothing.
     fn left_running<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Value>> {
         Box::pin(async { Ok(None) })

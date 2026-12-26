@@ -135,10 +135,7 @@ const KUVOS: [&str; 36] = [
 
 /// Every worktree recorded, by its folder's real path, where it's there.
 fn recorded_roots(root: &Path) -> BTreeSet<PathBuf> {
-    let records: Value = std::fs::read(root.join("box/worktrees.json"))
-        .ok()
-        .and_then(|v| serde_json::from_slice(&v).ok())
-        .unwrap_or_default();
+    let records = kuvo_store::work::WORKTREES.read(&root.join("run")).ok().flatten().unwrap_or_default();
     records["worktrees"]
         .as_array()
         .into_iter()

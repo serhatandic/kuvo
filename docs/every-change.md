@@ -8,6 +8,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - Undo can still put the files back if Kuvo stops while a session is being moved to a project, and also in the moment an update takes in what earlier versions kept for it.
+- Any number of settings you change while your main computer is away wait for it, and reach it in the order you made them. Before, no more than 200 could wait.
+- Never, when Kuvo offers to save a sign-in, works however many sites you said it to: past 1,000, the first one can be offered again. Before, it was refused.
+- When the settings your computers share take up all their room, Kuvo lets go of what they were before, and takes your change. Before, it could refuse it.
 - A computer that’s alone after you erased another ends its connection ten minutes later, instead of keeping it until something else happens.
 - Making the computer you’re at the main computer no longer says that the old one isn’t answering when the change went through.
 - When another agent gives a bot something to do, the bot no longer notifies you of what it’s about to do. You hear from it for a result, a problem or a question of yours, and once it has started sessions or handed out work.
@@ -2567,6 +2570,11 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
 - An item number like #234 in a group chat is a link again, as in any conversation: hover for the item, click to open it.
 - Something too large to send to another of your computers, like files over 12 MB together saved with a Work Queue item there, says so at once. Before, it could go on saying it was saving.
+
+- Kuvo saves only what changed in its lists of conversations, worktrees, running commands and what your other computers have. Before, one change could save a whole list again, up to several MB.
+- Kuvo’s logs start again at 1 MB and keep the end of the one before. Records of past messages, removals and moves go after a while instead of staying forever.
+- What Kuvo knows of a file an agent made goes 30 days after the file does, unless you pinned it, have it in your Library or a conversation names it.
+- Any number of messages and Work Queue changes can wait for a computer that’s away. Kuvo refused more than 200.
 - A bot being moved to another computer stays in its place in the sidebar, among your pins and in its open conversation the whole time, on every computer, and its row says where it’s going. Before, it was gone from the lists until the move was over. Bots are now in the order you made them, Chief first, whichever computer each is on.
 - After a bot moved to another computer, what it’s told about its memory there comes with the memory itself. Before, it could read as if its memory were empty. Its watches run in its own folder there at once.
 - Kuvo writes much less to the disk in a long conversation: a turn saves its own Undo notes, not again those of every turn before it. Conversations you only looked at no longer leave two extra files each on the disk, and the ones there go as you next open the conversation.

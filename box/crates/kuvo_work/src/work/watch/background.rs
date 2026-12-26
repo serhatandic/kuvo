@@ -1,4 +1,4 @@
-//! What still runs for a session once its own turn is over, as `run/work/background.json` keeps it
+//! What still runs for a session once its own turn is over, as `run/work/background/` keeps it
 //! (the coding agents write theirs, `bridge`, from `kuvo_agents::background`): a command one left
 //! running, or a subagent it sent off. Read by what a lead hears, by a bot's work and by every
 //! client.
