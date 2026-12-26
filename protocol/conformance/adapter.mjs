@@ -458,6 +458,19 @@ export function startBox({ binary, home, env, relay, mac = false, args = [] }) {
   return { ...proc, ready };
 }
 
+// Discovery happens at bind, before recovery and service startup. For scenarios
+// that need a working resident, use the keeper's probe within the startup budget.
+export async function serving(proc, timeout = 25000) {
+  const deadline = performance.now() + timeout;
+  const record = await proc.ready(timeout);
+  const remaining = Math.ceil(deadline - performance.now());
+  assert.ok(remaining > 0, "The resident did not publish its listener within the startup budget");
+  const info = await request(record, "GET", "kuvo/info", undefined, {}, remaining);
+  assert.equal(info.status, 200, info.text);
+  if (record.generation) assert.equal(info.json?.serverGeneration, record.generation, "A different resident answered");
+  return record;
+}
+
 const authorization = password => "Basic " + Buffer.from(`opencode:${password}`).toString("base64");
 
 // Use origin-form paths directly so encoded paths reach the server without URL rewriting.
@@ -471,7 +484,12 @@ export async function request(record, method, route, body, headers = {}, timeout
         ...(data ? { "content-type": "application/json", "content-length": data.length } : {}),
         ...headers },
     }, resolve);
-    req.on("error", reject);
+    req.on("error", error => {
+      if (typeof timeout === "number" && error.code === "ABORT_ERR") {
+        error.message = `${method} ${route.split("?", 1)[0]} gave no reply within ${timeout} ms`;
+      }
+      reject(error);
+    });
     req.end(data);
   });
   const chunks = [];

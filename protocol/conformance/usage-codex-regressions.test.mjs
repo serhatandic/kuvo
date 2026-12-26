@@ -155,11 +155,16 @@ test('Codex provenance: two accounts cannot share an unattributed native quota l
     {type:'turn_context',timestamp:at,payload:{model:'gpt-5'}},
     {type:'event_msg',timestamp:at,payload:{type:'token_count',info:{last_token_usage:{input_tokens:100,output_tokens:10,total_tokens:110}},rate_limits:{secondary:{used_percent:0,window_minutes:10080,resets_at:firstReset}}}},
   ].map(JSON.stringify).join('\n')+'\n');
-  // A history scan is synchronous for the native roots; quota observation is
-  // performed by the same scan, so don't rely on a sleep to detect a bad ring.
-  const history = await call('POST','kuvo/agents/api/kuvo/usage/refresh?zone=UTC',{});
-  assert.equal(history.status,200,history.text);
-  assert.ok(history.json.data.rows.some(r=>r.provider==='codex-cli'&&r.days.some(d=>d.tokens>0)),history.text);
+  // Refresh can return while the scan is still running. Seeing the tokens proves
+  // the scan that also observes quota has reached this shared rollout.
+  const usage = 'kuvo/agents/api/kuvo/usage';
+  const refresh = await call('POST',usage+'/refresh?zone=UTC',{});
+  assert.equal(refresh.status,200,refresh.text);
+  await until(async () => {
+    const history = await call('GET',usage+'?zone=UTC');
+    assert.equal(history.status,200,history.text);
+    return history.json.data.rows.some(r=>r.provider==='codex-cli'&&r.days.some(d=>d.tokens>0));
+  },'The shared Codex rollout never appeared in usage history',30000,100);
   const scanned = await read(call);
   assert.ok(!rows(scanned).some(r=>r.windows.some(w=>w.resetsAt===firstReset*1000)),JSON.stringify(rows(scanned)));
   assert.equal((await call('POST',base+'/refresh',{})).status,200);

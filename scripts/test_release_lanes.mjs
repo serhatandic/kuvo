@@ -272,20 +272,33 @@ test("a retry refuses an unsigned copy of the scheduled manifest", t => {
   fs.mkdirSync(keys);
   fs.writeFileSync(path.join(keys, "test-keys"), "");
   fs.writeFileSync(path.join(keys, "address"), "http://127.0.0.1:8795");
-  fs.writeFileSync(path.join(keys, "release.pem"), "no signing key available");
-  const envelope = JSON.stringify({ manifest: Buffer.from(JSON.stringify({ version })).toString("base64"), key: "", signature: "" });
-  for (const folder of ["release", "published"]) {
-    fs.mkdirSync(path.join(stage, folder), { recursive: true });
-    fs.writeFileSync(path.join(stage, folder, "boxes.json"), envelope);
-  }
-  fs.writeFileSync(path.join(stage, "meta.json"), JSON.stringify({ test: true, testKeys: { release: "test" } }));
+  for (const folder of ["release", "published"]) fs.mkdirSync(path.join(stage, folder), { recursive: true });
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const key = publicKey.export({ format: "jwk" }).x;
+  fs.writeFileSync(path.join(keys, "release.pem"), privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
+  fs.writeFileSync(path.join(stage, "meta.json"), JSON.stringify({ test: true, testKeys: { release: key } }));
   const list = names(plan(version, []).channel).filter(name => name !== "boxes.json");
   for (const name of list) fs.writeFileSync(path.join(stage, "release", name), name);
   fs.writeFileSync(path.join(stage, "release/files.txt"), list.map(name => `${sha(name)}  ${name.length}  ${name}\n`).join(""));
-  const result = spawnSync("scripts/release.sh", ["site", version, "--test", keys, site],
-    { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH, BUILD_HOME: root } });
-  assert.notEqual(result.status, 0);
-  assert.ok(!fs.existsSync(path.join(site, "download/beta/boxes.json")));
+  const released = "2026-12-19T00:00:00Z";
+  const bytes = Buffer.from(JSON.stringify({ kuvo: "box/1", version, released, switchAt: released }));
+  const retry = signature => {
+    const envelope = JSON.stringify({ manifest: bytes.toString("base64"), key, signature });
+    for (const folder of ["release", "published"]) fs.writeFileSync(path.join(stage, folder, "boxes.json"), envelope);
+    return spawnSync("scripts/release.sh", ["site", version, "--test", keys, site],
+      { cwd: repo, encoding: "utf8", env: { PATH: process.env.PATH, HOME: root, BUILD_HOME: root } });
+  };
+  const feed = path.join(site, "download/beta/boxes.json");
+  const refused = retry("");
+  assert.equal(refused.status, 1, refused.stderr);
+  assert.match(refused.stderr, /The manifest is not signed by the release key\./);
+  assert.ok(!fs.existsSync(feed));
+
+  // The same scheduled copy, signed, must be reused byte for byte.
+  const signature = crypto.sign(null, Buffer.concat([Buffer.from("kuvo-box v1\n"), bytes]), privateKey);
+  const accepted = retry(signature.toString("base64"));
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.deepEqual(fs.readFileSync(feed), fs.readFileSync(path.join(stage, "release/boxes.json")));
 });
 
 test("the publication plan refuses a list cut short at a line boundary", t => {

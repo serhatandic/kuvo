@@ -307,7 +307,7 @@ for (const [name, agent] of Object.entries(agents)) {
       await box.idles(id, 1, "The one sent never ended.");
       let last;
       const held = await until(async () => { last = await queue(id); return last.limit && last.items?.length === 1 && last; },
-        () => `It never stopped at the limit: ${JSON.stringify(last)}\n${fs.readFileSync(path.join(box.home, "run", "queues.json"), "utf8")}\n${box.log()}`, 20000, 50);
+        () => `The queue never showed the new limit with one message left. Last reply for ${id}: ${JSON.stringify(last)}\n${box.log()}`, 20000, 50);
       waitsAWhile(held);
       assert.deepEqual(held.items.map(item => item.words), ["From the lead: one more for the icons."]);
       assert.equal(await told(id, "From the lead: finish the drafts."), 1);

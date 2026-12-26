@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
-import { queueReady, boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, relayAddress, until, write } from "./adapter.mjs";
+import { queueReady, boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, serving, startBox, relayAddress, until, write } from "./adapter.mjs";
 import { currentChecks } from "./compat/current-checks.mjs";
 import { standInEngine } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
@@ -141,7 +141,7 @@ test("the current TypeScript beta's setup records survive opening at layout 23",
     const linkFile = path.join(home, "run/link.json");
     const original = readJSON(linkFile);
     proc = startBox({ binary, home, env, relay });
-    const reply = await request(await proc.ready(), "GET", "kuvo/setup");
+    const reply = await request(await serving(proc), "GET", "kuvo/setup");
     assert.equal(reply.status, 200, reply.text);
     assert.equal(reply.json.setup, "set_8gOLfHXdUhmcVfSh9NOsAQ");
     assert.deepEqual(reply.json.computers.map(({ name, role }) => [name, role]), [["Golden Computer", "primary"]]);
@@ -512,7 +512,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     } finally { transcriptBefore.close(); }
     assert.equal(layout(home), 23);
     proc = startBox({ binary, home, env, relay });
-    const server = await proc.ready();
+    const server = await serving(proc);
     const get = async route => {
       const reply = await request(server, "GET", route);
       assert.equal(reply.status, 200, reply.text);
