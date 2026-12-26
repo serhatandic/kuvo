@@ -868,8 +868,10 @@ for (const away of [false, true]) test(away
     assert.ok(sent.messages <= 200 && sent.bytes <= 400_000, `to put it right took ${JSON.stringify(sent)}`);
     // (Past the time after which a main that says nothing is told again.)
     await new Promise(done => setTimeout(done, 75_000));
-    const rest = carried().messages - settled.messages;
-    assert.ok(rest <= 6, `it goes on about it: ${rest} messages`);
+    const last = carried(), rest = { messages: last.messages - settled.messages, bytes: last.bytes - settled.bytes };
+    t.diagnostic(`after that: ${JSON.stringify(rest)}`);
+    // (What two computers say each minute, and none of the setup's values.)
+    assert.ok(rest.messages <= 12 && rest.bytes <= 8_000, `it goes on about it: ${JSON.stringify(rest)}`);
   }
   // It goes on as any other.
   await add(main, "Next");
