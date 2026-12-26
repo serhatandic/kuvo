@@ -75,15 +75,16 @@ function testMails(deps: Deps): Mail[] {
   return VERSIONS.map((version) => mailTo(deps, deps.config.ownerEmail ?? "", version));
 }
 
-/** Names exactly what the test showed, so a changed email needs a new test. */
-function digest(deps: Deps, mails: Mail[]): string {
+/** Names exactly what the test showed, so an email that an update or a setting changed needs a new test. */
+function digest(deps: Deps, mails = testMails(deps)): string {
   return sha256Hex(JSON.stringify([deps.config.mailFrom, mails]));
 }
 
 /** Sends the owner every version, as people will get it. Null once they're on their way, or what went wrong. */
 export async function sendTest(deps: Deps): Promise<string | null> {
   if (!deps.config.ownerEmail) return "OWNER_EMAIL isn’t set.";
-  if (underWay(readRun(deps))) return "The email is already being sent.";
+  const run = readRun(deps);
+  if (underWay(run) && !run.paused) return "The email is already being sent.";
   const mails = testMails(deps);
   try {
     for (const mail of mails) noteUse(deps, await deps.mailer.send({ ...mail, idempotencyKey: randomId("release-test") }));
@@ -103,7 +104,7 @@ export function startSending(deps: Deps, until: number): boolean {
   return deps.db.transaction(() => {
     const run = readRun(deps);
     const now = deps.clock.now();
-    if (underWay(run) || run.tested !== digest(deps, testMails(deps))) return false;
+    if (underWay(run) || run.tested !== digest(deps)) return false;
     if (!Number.isSafeInteger(until) || until > now || until <= (run.until_at ?? 0)) return false;
     if (!deps.db.get(`${PEOPLE} LIMIT 1`, until)) return false;
     deps.db.run(
@@ -118,6 +119,7 @@ export function pauseSending(deps: Deps): boolean {
 }
 
 export function goOnSending(deps: Deps): boolean {
+  if (readRun(deps).tested !== digest(deps)) return false;
   return deps.db.run("UPDATE release_run SET paused = 0, note = NULL, wait_until = 0, failures = 0 WHERE finished_at IS NULL AND paused = 1") > 0;
 }
 
@@ -138,6 +140,10 @@ export async function sendNext(deps: Deps): Promise<void> {
   const run = readRun(deps);
   const now = deps.clock.now();
   if (!underWay(run) || run.paused || run.wait_until > now) return;
+  if (run.tested !== digest(deps)) {
+    db.run("UPDATE release_run SET paused = 1, note = NULL");
+    return;
+  }
   db.run("UPDATE release_mail SET outcome = 'unconfirmed' WHERE outcome IS NULL AND asked_at <= ?1", now - KEY_REMEMBERED_MS);
 
   // Those without a clear answer first, while Resend still remembers them; then in the order they signed up.
@@ -177,8 +183,10 @@ function noteFailure(deps: Deps, person: Person, error: unknown): void {
   const wait = (until: number, note: string) =>
     db.run("UPDATE release_run SET failures = ?1, wait_until = ?2, note = CASE paused WHEN 1 THEN note ELSE ?3 END", failures, until, note);
   const stop = (note: string) => db.run("UPDATE release_run SET paused = 1, note = ?1", note);
-  const end = (outcome: "refused" | "unconfirmed") =>
-    db.run("UPDATE release_mail SET outcome = ?2, asked_at = CASE ?2 WHEN 'refused' THEN NULL ELSE asked_at END WHERE email = ?1 AND outcome IS NULL", person.email, outcome);
+  // Refused, and nothing was sent; but an earlier ask without an answer may have been, whatever Resend says now.
+  const refuse = () => person.asked_at === null
+    ? db.run("UPDATE release_mail SET outcome = 'refused', asked_at = NULL WHERE email = ?1 AND outcome IS NULL", person.email)
+    : db.run("UPDATE release_mail SET outcome = 'unconfirmed' WHERE email = ?1 AND outcome IS NULL", person.email);
   // Nothing was sent now; an earlier ask may still have been, so its time stays.
   const notAsked = () => {
     if (person.asked_at === null) db.run("DELETE FROM release_mail WHERE email = ?1 AND outcome IS NULL", person.email);
@@ -189,7 +197,7 @@ function noteFailure(deps: Deps, person: Person, error: unknown): void {
     const refusal = error instanceof MailRefused ? error : null;
     if (refusal?.code === "invalid_idempotent_request") {
       // The key was used for this address, with an email that has changed since: it may well have arrived.
-      end("unconfirmed");
+      db.run("UPDATE release_mail SET outcome = 'unconfirmed' WHERE email = ?1 AND outcome IS NULL", person.email);
     } else if (!refusal || refusal.status >= 500 || refusal.status === 408 || refusal.status === 409) {
       db.run("UPDATE release_mail SET next_at = ?2 WHERE email = ?1 AND outcome IS NULL", person.email, now + step(ADDRESS_WAITS, person.tries + 1));
       wait(now + step(RUN_WAITS, failures), said(error));
@@ -197,14 +205,14 @@ function noteFailure(deps: Deps, person: Person, error: unknown): void {
       notAsked();
       if (refusal.code.endsWith("_quota_exceeded")) wait(tomorrow(now), `Resend’s limit for the ${refusal.code.startsWith("daily") ? "day" : "month"} is reached.`);
       else wait(now + Math.max(refusal.retryAfterSeconds * 1000, step(RUN_WAITS, failures)), "Resend asked for a slower pace.");
-    } else if (refusal.status === 400 || refusal.status === 422) {
-      end("refused");
-      if (failures < REFUSED_IN_A_ROW) db.run("UPDATE release_run SET failures = ?1", failures);
-      else stop(`${REFUSED_IN_A_ROW} failed in a row, so it may not be the addresses. ${said(error)}`);
-    } else {
+    } else if (refusal.status === 401 || refusal.status === 403) {
       // The key, the sending domain or the account: the same for everyone.
       notAsked();
       stop(said(error));
+    } else {
+      refuse();
+      if (failures < REFUSED_IN_A_ROW) db.run("UPDATE release_run SET failures = ?1", failures);
+      else stop(`${REFUSED_IN_A_ROW} failed in a row, so it may not be the addresses. ${said(error)}`);
     }
   });
 }
@@ -245,12 +253,19 @@ function usage(deps: Deps, run: Run): { day: number; month: number } {
   };
 }
 
-function limitReached(deps: Deps, run: Run): string | null {
+/** Which limit is used up, and when it may have room again. */
+function limitReached(deps: Deps, run: Run): { why: string; until: number } | null {
   const { perDay, perMonth } = deps.config.releaseMail;
   const { day, month } = usage(deps, run);
   const count = (n: number) => n.toLocaleString("en-US");
-  if (month >= perMonth) return `Resend’s month is at ${count(month)} emails, and this stops at ${count(perMonth)}, to leave the rest for sign-in codes.`;
-  if (day >= perDay) return `Today is at ${count(day)} emails, and this stops at ${count(perDay)}, to leave the rest for sign-in codes.`;
+  const next = tomorrow(deps.clock.now());
+  if (month >= perMonth) {
+    // By our own count it's when the oldest of these is 31 days old; Resend's is asked about again tomorrow.
+    const oldest = deps.db.get<{ at: number }>("SELECT COALESCE(sent_at, asked_at) AS at FROM release_mail WHERE at IS NOT NULL ORDER BY at DESC LIMIT 1 OFFSET ?1", perMonth - 1);
+    return { why: `The last 31 days are at ${count(month)} emails, and this stops at ${count(perMonth)}, to leave the rest for sign-in codes.`,
+      until: Math.max(next, (oldest?.at ?? 0) + 31 * DAY) };
+  }
+  if (day >= perDay) return { why: `Today is at ${count(day)} emails, and this stops at ${count(perDay)}, to leave the rest for sign-in codes.`, until: next };
   return null;
 }
 
@@ -286,7 +301,7 @@ export interface ReleaseMailState {
   unconfirmed: number;
   /** Refused, and still on a list. */
   canRetry: number;
-  /** Why it's paused, if not by the owner. */
+  /** Why it's paused, if not by the owner; or that this database comes from a backup. */
   note: string | null;
   /** While it's sending but can't just now: why, and when it goes on. */
   waiting: { why: string; until: number } | null;
@@ -313,14 +328,14 @@ export function releaseMailState(deps: Deps): ReleaseMailState {
   if (phase === "sending") {
     const limit = limitReached(deps, run);
     const until = Math.max(run.wait_until, left.at ?? 0);
-    if (limit) waiting = { why: limit, until: Math.max(tomorrow(now), until) };
+    if (limit) waiting = { why: limit.why, until: Math.max(limit.until, until) };
     else if (run.wait_until > now || until > now + ASKING_MS) waiting = { why: run.note ?? "Resend gave no clear answer for the rest.", until };
   }
 
   const { perMinute, perDay, perMonth } = config.releaseMail;
   const room = Math.max(0, Math.min(perDay - used.day, perMonth - used.month));
   const days = Math.max(Math.ceil((nextTotal - room) / perDay), 31 * Math.ceil((nextTotal - Math.max(0, perMonth - used.month)) / perMonth));
-  const testedNow = run.tested !== null && run.tested === digest(deps, testMails(deps));
+  const testedNow = run.tested === digest(deps);
   return {
     phase, next, nextTotal, countedAt: now,
     testedAt: testedNow ? run.tested_at : null,
@@ -328,7 +343,7 @@ export function releaseMailState(deps: Deps): ReleaseMailState {
     startedAt: run.started_at, finishedAt: run.finished_at,
     ...ended, left: left.n,
     canRetry: db.get<{ n: number }>("SELECT COUNT(*) AS n FROM release_mail WHERE outcome = 'refused' AND email IN (SELECT email FROM release_lists)")!.n,
-    note: phase === "paused" ? run.note : null,
+    note: phase === "sending" ? null : run.note,
     waiting, used,
     takes: nextTotal <= room ? { minutes: Math.ceil(nextTotal / perMinute) } : { days: Math.max(1, days) },
   };

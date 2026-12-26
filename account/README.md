@@ -280,8 +280,8 @@ in [the owner panel](owner-panel.md). Nothing else starts it.
 - **One press means everyone who hasn't had it**, one email each. Someone on one list gets that
   list's (Kuvo, Kuvo for Windows, Kuvo for Linux, each with its own download page); someone on two or
   three gets Kuvo's, whose page has every system. The launch list's answers aren't used for it.
-- **A test comes first**: all three emails, to `OWNER_EMAIL` alone. If a deploy changes the email, it
-  needs a new test. The confirm step says how many people get it, and a press reaches nobody who
+- **A test comes first**: all three emails, to `OWNER_EMAIL` alone. If a deploy or a setting
+  changes the email, it needs a new test, also halfway: sending pauses until then. The confirm step says how many people get it, and a press reaches nobody who
   signed up after that number was counted. They stay on the list, the panel counts them, and the
   same steps send it to them alone.
 - **Never twice.** `release_mail` notes an address, on the disk, before Resend is asked. Each
@@ -289,7 +289,7 @@ in [the owner panel](owner-panel.md). Nothing else starts it.
   [24 hours](https://resend.com/docs/dashboard/emails/idempotency-keys), so after a crash or a lost
   answer it's asked again with the same key and nothing new is sent. With no clear answer for 23
   hours it's never asked again, and the panel counts it as never confirmed.
-- **Failures.** An address Resend refuses (400, 422) is given up; the owner can have those tried
+- **Failures.** An address Resend refuses is given up; the owner can have those tried
   again. Three in a row pause everything, and so does a refused key, domain or account (401, 403).
   No answer, a 5xx or a rate limit waits 1, 5, 15, then 30 minutes. A used-up quota waits for
   midnight UTC.
@@ -301,8 +301,8 @@ in [the owner panel](owner-panel.md). Nothing else starts it.
 - **Sent means Resend took it.** Bounces show only in Resend's dashboard. Resend may pause an account
   above 4% bounces or 0.08% spam reports, and sign-in codes with it: watch its Metrics page and press
   **Pause** if they climb.
-- **Restoring a backup.** A copy taken while it ran comes back paused. One from before it was started
-  doesn't know it was ever sent: don't send it again from there.
+- **Restoring a backup.** It doesn't know who got the email since. One taken while it ran comes back
+  paused, and the panel warns in any case: sending from there reaches those people again.
 
 ## Deploy it beside the relay
 

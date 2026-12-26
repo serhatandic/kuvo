@@ -49,10 +49,11 @@ export function backup(options: BackupOptions): string {
       if (copy.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='feedback'").get()) {
         copy.exec("PRAGMA secure_delete=ON; DELETE FROM feedback; DELETE FROM feedback_receipts;");
       }
-      // The same for the release email: a copy doesn't know who got it since, so it never goes on by itself.
+      // The same for the release email: a copy doesn't know who got it since, so it never goes on by itself
+      // and the panel says so.
       if (copy.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='release_run'").get()) {
-        copy.exec(`UPDATE release_run SET paused = 1, note = 'This database was restored from a backup. People who got the email after the backup would get it again.'
-          WHERE until_at IS NOT NULL AND finished_at IS NULL`);
+        copy.exec(`UPDATE release_run SET paused = (until_at IS NOT NULL AND finished_at IS NULL),
+          note = 'This database was restored from a backup. People who got the email after the backup would get it again.'`);
       }
       const check = copy.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
       if (check.integrity_check !== "ok") throw new Error(`the copy failed its integrity check: ${check.integrity_check}`);

@@ -147,6 +147,27 @@ describe("the release email: the owner starts it", () => {
     assert.equal(resend.inbox.at(-2)!.to, "ada@example.com");
   });
 
+  it("an update that changes the email halfway pauses it until the new one is tested", async () => {
+    const { page, press, send } = await owner();
+    people(3).forEach((p) => join_(p));
+    await send();
+    await turns(1);
+    deps().config.mailFrom = "Kuvo <hello@mail.kuvo.run>";
+    await restart();
+    await turns(3);
+    assert.deepEqual(inbox(), ["p0@example.com"]);
+    assert.match((await page()).text, /Paused.*The email changed after your last test/s);
+    assert.doesNotMatch((await page()).text, /value="go-on"/);
+    assert.equal((await press("go-on")).status, 409);
+    deps().mailer = new ResendMailer("test", deps().config.mailFrom, resend.endpoint);
+    assert.equal((await press("test")).status, 303);
+    await turns(2);
+    assert.deepEqual(inbox().slice(1), [OWNER, OWNER, OWNER]);
+    assert.equal((await press("go-on")).status, 303);
+    await untilSent();
+    assert.deepEqual(inbox().slice(4), ["p1@example.com", "p2@example.com"]);
+  });
+
   it("a test Resend refuses says why, without an address, and opens nothing", async () => {
     const { page, press } = await owner();
     join_("ada@example.com");
@@ -356,15 +377,19 @@ describe("the release email: crashes and lost answers", () => {
   });
 
   it("the email changed by an update between asking and asking again: Resend refuses it, and nobody gets two", async () => {
-    const { send } = await owner();
+    const { press, send } = await owner();
     join_("p0@example.com");
     await send();
     resend.outcome = () => "answer-lost";
     await turns(1);
     resend.outcome = () => "ok";
     deps().config.websiteUrl = new URL("https://new.kuvo.run");
+    clock.advance(5 * MINUTE);
+    await turns(1);
+    await press("test");
+    await press("go-on");
     await untilSent();
-    assert.deepEqual(inbox(), ["p0@example.com"]);
+    assert.deepEqual(inbox().filter((to) => to !== OWNER), ["p0@example.com"]);
     assert.deepEqual([state().phase, state().sent, state().unconfirmed], ["sent", 0, 1]);
   });
 
@@ -399,10 +424,19 @@ describe("the release email: crashes and lost answers", () => {
         const restored = releaseMailState({ ...deps(), db: copy });
         assert.equal(restored.phase, "paused");
         assert.match(restored.note!, /restored from a backup/);
+        // One taken after it was done warns before those who signed up since are sent it.
+        await untilSent();
+        join_("late@example.com");
+        const later = new Db(backup({ dataDir: dataFolder(), backupDir: folder, recipients: ["age1test"], keep: 2, ageBin: age, now: new Date(1) }));
+        try {
+          const done = releaseMailState({ ...deps(), db: later });
+          assert.deepEqual([done.phase, done.nextTotal], ["sent", 1]);
+          assert.match(done.note!, /restored from a backup/);
+        } finally { later.close(); }
       } finally { copy.close(); }
     } finally { rmSync(folder, { recursive: true, force: true }); }
-    // The one that's running isn't touched.
-    assert.equal(state().phase, "sending");
+    // The live one isn't touched.
+    assert.deepEqual([state().phase, state().note], ["sent", null]);
   });
 });
 
@@ -430,6 +464,22 @@ describe("the release email: refusals", () => {
     assert.deepEqual(inbox(), ["p0@example.com", "p2@example.com", "p1@example.com"]);
     assert.equal(state().refused, 0);
     assert.equal((await press("retry")).status, 409);
+  });
+
+  it("refused after an ask whose answer was lost: it may have arrived, so it can't be sent again", async () => {
+    const { press, send } = await owner();
+    join_("p0@example.com");
+    await send();
+    resend.outcome = () => "answer-lost";
+    await turns(1);
+    resend.outcome = () => bad;
+    await untilSent();
+    assert.deepEqual([state().refused, state().unconfirmed, state().canRetry], [0, 1, 0]);
+    resend.outcome = () => "ok";
+    clock.advance(2 * DAY);
+    assert.equal((await press("retry")).status, 409);
+    await turns(3);
+    assert.deepEqual(inbox(), ["p0@example.com"]);
   });
 
   it("three refused in a row stop it until the owner has looked", async () => {
@@ -540,7 +590,7 @@ describe("the release email: Resend's limits", () => {
     resend.usage = { month: 1500 };
     await turns(5);
     assert.equal(resend.inbox.length, 3);
-    assert.match((await page()).text, /Resend’s month is at 1,500 emails, and this stops at 1,500/);
+    assert.match((await page()).text, /The last 31 days are at 1,500 emails, and this stops at 1,500/);
     clock.advance(DAY);
     resend.usage = { month: 4 };
     await turns(5);
@@ -549,7 +599,7 @@ describe("the release email: Resend's limits", () => {
 
   it("the month's limit counts 31 days back, also those who unsubscribed since", async () => {
     deps().config.releaseMail = { perMinute: 60, perDay: 3, perMonth: 5 };
-    const { send } = await owner();
+    const { page, send } = await owner();
     people(12).forEach((p) => join_(p));
     await send();
     await turns(5);
@@ -559,6 +609,7 @@ describe("the release email: Resend's limits", () => {
     clock.advance(DAY);
     await turns(5);
     assert.equal(resend.inbox.length, 5);
+    assert.match((await page()).text, /Goes on by itself at 2027-01-01 09:00 UTC/);
     clock.advance(29 * DAY);
     await turns(5);
     assert.equal(resend.inbox.length, 5);

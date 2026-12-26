@@ -204,14 +204,15 @@ function releaseMail(deps: Deps, owner: Signedin, hidden: string, confirming: bo
     : `${state.testStale ? "The email changed after your last test. " : ""}The test is all three emails, only to ${escape(owner.email)}.`;
   const send = testedAt ? `<a class="button" href="/admin/release?page=send">Send to ${people(nextTotal)}…</a>` : "";
 
+  const note = state.note ? [escape(state.note)] : [];
   if (confirming && nextTotal && testedAt && (phase === "ready" || phase === "sent")) {
-    return `${alert}${head(`Send the release email to ${people(nextTotal)} now?`, ["It can’t be taken back.", takes(state)],
+    return `${alert}${head(`Send the release email to ${people(nextTotal)} now?`, [...note, "It can’t be taken back.", takes(state)],
       `<input type="hidden" name="until" value="${state.countedAt}">${act("send", `Yes, send to ${people(nextTotal)}`)}<a href="/admin/release">Cancel</a>`)}
       <div class="grid">${who}${pace}</div>`;
   }
   if (phase === "ready") {
     return `${alert}${head(nextTotal ? `${people(nextTotal)} ${nextTotal === 1 ? "is" : "are"} waiting for this email` : "Nobody is waiting for this email",
-      ["Nothing goes out until you send it.", testLine], (nextTotal ? send : "") + test)}<div class="grid">${who}${pace}</div>`;
+      [...note, "Nothing goes out until you send it.", testLine], (nextTotal ? send : "") + test)}<div class="grid">${who}${pace}</div>`;
   }
 
   const failed = state.refused + state.unconfirmed;
@@ -221,13 +222,13 @@ function releaseMail(deps: Deps, owner: Signedin, hidden: string, confirming: bo
     ...(state.unconfirmed ? [`Resend never confirmed ${people(state.unconfirmed)}. The email may have arrived, so it isn’t sent again.`] : []),
   ], state.canRetry ? act("retry", `Try ${count(state.canRetry)} again`) : "") : "";
   if (phase === "sent") {
-    const since = nextTotal ? head(`${people(nextTotal)} signed up since`, ["They get it only if you send it to them.", testLine], send + test) : "";
+    const since = nextTotal ? head(`${people(nextTotal)} signed up since`, [...note, "They get it only if you send it to them.", testLine], send + test) : "";
     return `${alert}${head(`Sent to ${people(state.sent)}`, [`Finished at ${utc(state.finishedAt!)} UTC.`])}${failures}${since}<div class="grid">${progress}${pace}</div>`;
   }
   const paused = phase === "paused";
-  const lines = paused ? [state.note ? escape(state.note) : "Nothing goes out until you go on."]
+  const lines = paused ? [...note, testedAt ? "Nothing goes out until you go on." : testLine]
     : state.waiting ? [escape(state.waiting.why), `Goes on by itself at ${utc(state.waiting.until)} UTC.`] : ["It keeps going when you close this page."];
-  return `${alert}${head(paused ? "Paused" : state.waiting ? "Waiting to go on" : "Sending", lines, paused ? act("go-on", "Go on") : act("pause", "Pause"))}
+  return `${alert}${head(paused ? "Paused" : state.waiting ? "Waiting to go on" : "Sending", lines, !paused ? act("pause", "Pause") : testedAt ? act("go-on", "Go on") : test)}
     ${failures}<div class="grid">${progress}${pace}</div>`;
 }
 
