@@ -4634,6 +4634,10 @@ impl kuvo_agents::suggestions::Plans for StandPlans {
         !turn.filter_map(|row| row["text"].as_str()).any(|text| text.contains("[note]") || text.starts_with("[Group chat"))
     }
 
+    fn job(&self, header: &Value) -> Option<String> {
+        (header["metadata"]["kuvo"]["bot"] == "bot_ada").then(|| "Keeps the build green.".into())
+    }
+
     fn held(&self, _: &str, _: &str, session: Option<&str>) -> Option<kuvo_agents::suggestions::Held> {
         self.1.lock().unwrap().extend(session.map(str::to_owned));
         self.0.lock().unwrap().clone()
@@ -4745,6 +4749,40 @@ async fn an_answered_message_gets_one_suggestion_until_the_next_one() {
     turn_idle(&mut on.case.events, &id).await;
     on.case.with(|script| script.mode = Mode::Replies);
     on.nothing_for(&mut shown).await;
+}
+
+// Beside what was said last, it's made from what they wrote before that, whole and in order, and
+// from what the conversation is for.
+#[tokio::test]
+async fn a_suggestion_knows_how_they_write_and_what_the_conversation_is_for() {
+    let mut on = Suggesting::new("Run the tests again").await;
+    let long = format!("{} end", "word ".repeat(400));
+    for (id, about) in [("ses_titled", Some("The login page")), ("ses_ada", Some("Keeps the build green.")), ("ses_new", None)] {
+        let id = on.case.create(id);
+        let file = on.case.root.join("agents/sessions").join(&id).join("session.json");
+        let mut header: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        match id.as_str() {
+            "ses_titled" => header["title"] = json!("The login page"),
+            "ses_ada" => header["metadata"] = json!({"kuvo": {"bot": "bot_ada"}}),
+            // (One with no job yet.)
+            _ => header["metadata"] = json!({"kuvo": {"bot": "bot_new"}}),
+        }
+        std::fs::write(&file, header.to_string()).unwrap();
+        for n in 0..20 {
+            on.case.send(&id, &if n == 10 { long.clone() } else { format!("Ask {n}.") }, Delivery::Steer).await;
+            on.case.hears(&id, "[Message from Mira] [note] Still building.", Delivery::Steer).await;
+        }
+        let asked = on.asked();
+        let mut shown = on.suggestions.watch(&id);
+        suggested(&mut shown).await;
+        let prompt = on.case.with(|script| script.judged[asked].0.clone());
+        assert_eq!(prompt.split("<about>").nth(2).map(|rest| rest.split("</about>").next().unwrap()), about);
+        let (earlier, last) = prompt.split_once("<earlier>\n").unwrap().1.split_once("</earlier>").unwrap();
+        let theirs = |part: &str| part.split("<person>\n").skip(1).map(|text| text.split("\n</person>").next().unwrap().to_owned()).collect::<Vec<_>>();
+        let wanted: Vec<String> = (2..17).map(|n| if n == 10 { long.trim().to_owned() } else { format!("Ask {n}.") }).collect();
+        assert_eq!((theirs(earlier), theirs(last)), (wanted, vec!["Ask 17.".into(), "Ask 18.".into(), "Ask 19.".into()]));
+        assert!(!prompt.contains("Still building"));
+    }
 }
 
 // Left to Kuvo, it's a small model of the agent the conversation is on, at its least effort.

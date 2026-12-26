@@ -1,5 +1,5 @@
 //! The next prompt suggested in a conversation, told to who has it open, and what it needs of the
-//! box: which turns say something to the person, and the plans it's made on (their limits, Usage).
+//! box: which turns say something to the person, what a bot does, and the plans it's made on (their limits, Usage).
 
 use http::StatusCode;
 use kuvo_agents::{
@@ -14,6 +14,7 @@ use kuvo_services::usage::{insights, limits};
 use serde_json::{Value, json};
 use std::{
     io,
+    path::PathBuf,
     sync::{Arc, OnceLock},
 };
 
@@ -22,12 +23,14 @@ use std::{
 #[derive(Clone)]
 pub(crate) struct PlanBook {
     limits: limits::Service,
+    /// The bots' folder.
+    bots: PathBuf,
     usage: Arc<OnceLock<insights::Service>>,
 }
 
 impl PlanBook {
-    pub(crate) fn new(limits: limits::Service) -> Self {
-        Self { limits, usage: Arc::default() }
+    pub(crate) fn new(limits: limits::Service, bots: PathBuf) -> Self {
+        Self { limits, bots, usage: Arc::default() }
     }
 
     pub(crate) fn count_in(&self, usage: insights::Service) {
@@ -38,6 +41,10 @@ impl PlanBook {
 impl Plans for PlanBook {
     fn tells_person(&self, header: &Value, rows: &[Value], end: usize, whole: bool) -> bool {
         tells_person(header, rows, end, whole)
+    }
+
+    fn job(&self, header: &Value) -> Option<String> {
+        kuvo_work::bots::list::job_shown(&self.bots, header["metadata"]["kuvo"]["bot"].as_str()?)
     }
 
     fn held(&self, provider: &str, model: &str, session: Option<&str>) -> Option<Held> {

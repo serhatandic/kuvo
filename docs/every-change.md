@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- What Kuvo suggests you write next sounds more like you and fits better: it's made from your last 15 messages in the conversation too, from what the bot or session is for, and from whole answers instead of shortened ones, so a question in the middle of a long answer is seen.
 - What Kuvo suggests you write next knows an answer you got also when the agent wrote to you again after it, like when a session reported back. It could suggest asking the same question again.
 - Opening, closing or resizing a side panel keeps your place in the chat, even halfway through a long paragraph.
 - A long bot job scrolls beside the chat without its paragraphs overlapping.

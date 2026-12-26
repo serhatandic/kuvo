@@ -183,6 +183,12 @@ pub fn list(place: &Place<'_>) -> Vec<Listed> {
     bots
 }
 
+/// What the bot `id` does, in the line the bots list shows; none where it has none.
+pub fn job_shown(bots: &std::path::Path, id: &str) -> Option<String> {
+    let job = job_of(&BotHere::read(bots, id)?, false);
+    Some(super::primary::shown(id, &job.line).to_owned()).filter(|line| !line.trim().is_empty())
+}
+
 pub fn listed(place: &Place<'_>, here: BotHere) -> Listed {
     let known = place.wakes.listing(&here.id, Detail::Line);
     let waiting = known.as_ref().map(|listing| (listing.wakes.len(), listing.watches.len()));
@@ -278,4 +284,24 @@ pub fn arriving(run: &Path) -> Vec<String> {
                 .flatten()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_bots_job_is_its_short_line() {
+        let bots = tempfile::tempdir().unwrap();
+        for (id, job) in [("bot_ada", r#"{"line":"Keeps the build green.","details":"Look every hour."}"#), ("bot_new", r#"{"line":" ","details":""}"#)] {
+            let folder = bots.path().join(id);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("session"), "ses_one").unwrap();
+            std::fs::write(folder.join("bot.json"), format!(r#"{{"kuvo":1,"id":"{id}","name":"Ada"}}"#)).unwrap();
+            std::fs::write(folder.join("job.json"), job).unwrap();
+        }
+        assert_eq!(job_shown(bots.path(), "bot_ada").as_deref(), Some("Keeps the build green."));
+        assert_eq!(job_shown(bots.path(), "bot_new"), None);
+        assert_eq!(job_shown(bots.path(), "bot_gone"), None);
+    }
 }

@@ -10,6 +10,7 @@ use std::{
 
 use kuvo_os::threads::own_thread;
 use kuvo_store::{message_scan::{MessageScan, Scanned}, sqlite};
+use memchr::memmem;
 use serde_json::Value;
 
 use super::{MessageOrder, SessionStore, TRANSCRIPT, answers, close_ended_thinking, edit_resend, visit_legacy_retention};
@@ -17,6 +18,8 @@ use super::{MessageOrder, SessionStore, TRANSCRIPT, answers, close_ended_thinkin
 /// How many rows a thread takes at a time.
 const STRETCH: i64 = 256;
 const MOST_THREADS: usize = 8;
+/// How many bytes of a conversation's rows are read back at most for what the person wrote last.
+const READ_BACK: usize = 32 << 20;
 
 /// Has a scan's threads stop as whoever waits for them goes, or as one of them fails.
 struct Over(Arc<AtomicBool>);
@@ -82,6 +85,32 @@ fn stretches(db: &Path, scanned: &Scanned) -> io::Result<Vec<(i64, i64)>> {
 }
 
 impl SessionStore {
+    /// The user rows of this conversation that `takes` takes, `most` of them, newest first. It reads
+    /// back from the newest row only until it has them, and never more than [`READ_BACK`].
+    pub async fn last_user_rows(&self, id: &str, most: usize, takes: impl Fn(&Value) -> bool + Send + 'static) -> io::Result<Vec<Value>> {
+        // (An older release's transcript is in no database before its first page is read.)
+        let Some(transcript) = self.folder(id).map(|folder| folder.join(TRANSCRIPT)).filter(|file| file.exists()) else { return Ok(Vec::new()) };
+        tokio::task::spawn_blocking(move || {
+            let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1)).map_err(io::Error::other)?;
+            let mut newest_first = db.prepare("SELECT body FROM message ORDER BY position DESC").map_err(io::Error::other)?;
+            let mut rows = newest_first.query([]).map_err(io::Error::other)?;
+            let (mut found, mut read) = (Vec::new(), 0);
+            while found.len() < most && read < READ_BACK && let Some(row) = rows.next().map_err(io::Error::other)? {
+                let body = row.get_ref(0).and_then(|body| Ok(body.as_bytes()?)).map_err(io::Error::other)?;
+                read += body.len();
+                if memmem::find(body, br#""user""#).is_none() {
+                    continue;
+                }
+                let row: Value = serde_json::from_slice(body)?;
+                // (One that waits for its agent isn't on any page.)
+                if row["type"] == "user" && row["metadata"]["kuvo"]["steerPending"] != true && takes(&row) {
+                    found.push(row);
+                }
+            }
+            Ok(found)
+        }).await.map_err(io::Error::other)?
+    }
+
     /// Has `scan` read the conversation's rows, on several threads and in no order, until it says
     /// it's stopped. None: there's no such conversation. (On threads of its own: `scan` may wait
     /// for what needs the box's shared ones.)
@@ -150,5 +179,40 @@ impl SessionStore {
             return Err(settling());
         }
         Ok(Some(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::READ_BACK;
+    use crate::session_store::SessionStore;
+
+    const ID: &str = "ses_written";
+
+    #[tokio::test]
+    async fn the_last_user_rows_are_read_back_to_and_no_further() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(temp.path().to_owned());
+        let header = json!({ "id": ID, "time": { "created": 1 }, "location": { "directory": temp.path() } });
+        store.create(header.as_object().unwrap().clone()).await.unwrap();
+        let user = |n: usize| json!({ "type": "user", "id": format!("msg_{n}"), "text": format!("Part {n}") });
+        let step = |n: usize, output: &str| json!({ "type": "assistant", "id": format!("msg_{n}"), "content": [{ "type": "tool", "name": "user", "state": { "output": output } }] });
+        let last = async |most| -> Vec<String> {
+            let rows = store.last_user_rows(ID, most, |row| row["id"] != "msg_3").await.unwrap();
+            rows.iter().map(|row| row["id"].as_str().unwrap().to_owned()).collect()
+        };
+        assert!(last(3).await.is_empty());
+        let mut waits = user(5);
+        waits["metadata"] = json!({ "kuvo": { "steerPending": true } });
+        store.write_messages(ID, vec![user(1), user(2), user(3), user(4), step(9, ""), waits]).await.unwrap();
+        assert_eq!(last(2).await, ["msg_4", "msg_2"]);
+        assert_eq!(last(9).await, ["msg_4", "msg_2", "msg_1"]);
+        let long = "x".repeat(READ_BACK / 8);
+        let steps: Vec<Value> = (10..19).map(|n| step(n, &long)).collect();
+        store.write_messages(ID, steps).await.unwrap();
+        store.write_messages(ID, vec![user(20)]).await.unwrap();
+        assert_eq!(last(9).await, ["msg_20"], "what's further back isn't read");
     }
 }
