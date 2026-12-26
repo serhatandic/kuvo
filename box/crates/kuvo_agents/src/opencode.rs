@@ -606,7 +606,7 @@ pub(crate) async fn delete_native_without_roster(
     server: Option<&Server>,
     id: &str,
 ) {
-    delete_native_using(store, home, id, move |directory| async move { server.ok_or_else(not_set_up)?.for_folder(&directory).await?.use_it().await }).await;
+    delete_native_using(store, home, id, move |directory| async move { server.ok_or_else(not_set_up)?.for_folder(&directory, None).await?.use_it().await }).await;
 }
 
 async fn delete_native_using<F: std::future::Future<Output=io::Result<server::Use>> + Send>(
@@ -666,7 +666,7 @@ async fn natives(store: &crate::session_store::SessionStore, id: &str) -> io::Re
 }
 
 async fn delete_on(home: &Path, server: Option<&Server>, directory: &Path, native: &str, owner: Option<&str>) -> io::Result<()> {
-    delete_on_using(home, directory, native, owner, async { server.ok_or_else(not_set_up)?.for_folder(directory).await?.use_it().await }).await
+    delete_on_using(home, directory, native, owner, async { server.ok_or_else(not_set_up)?.for_folder(directory, None).await?.use_it().await }).await
 }
 
 async fn delete_on_using(

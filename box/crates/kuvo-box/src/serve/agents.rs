@@ -174,7 +174,7 @@ impl OpenCodePort {
                 let server = server.clone();
                 Box::pin(async move {
                     // (One that can't be told is left closed.)
-                    server.for_folder(std::path::Path::new(&folder)).await.is_ok_and(|there| there.held().is_some())
+                    server.for_folder(std::path::Path::new(&folder), None).await.is_ok_and(|there| there.held().is_some())
                 })
             }),
             held: Box::new(used),

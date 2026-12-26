@@ -394,6 +394,103 @@ fn answers_are_kept_while_the_project_is_worked_in_and_never_without_end() {
     assert!(!room.view().held());
 }
 
+/// A conversation of this computer with `approval`, as a client said it.
+fn session(room: &Room, id: &str, approval: Option<&str>) {
+    let marks = approval.map_or_else(|| json!({}), |approval| json!({"kuvo": {"approval": approval}}));
+    put(&room.home().join("agents/sessions").join(id).join("session.json"), &json!({"id": id, "metadata": marks}).to_string());
+}
+
+fn allows_full_access(room: &Room, yes: bool) {
+    put(&room.home().join("box/approval.json"), &json!({"fullAccess": yes, "last": "askFirst", "since": 10}).to_string());
+}
+
+impl Room {
+    fn for_session(&self, id: &str, now: i64) -> View {
+        view_for(&self.home(), &self.project(), Some(id), Some(&self.person()), now)
+    }
+
+    fn rows(&self) -> Vec<Value> {
+        settings_store::read(&self.home(), PROJECT_STARTS).unwrap().into_values().collect()
+    }
+}
+
+#[test]
+fn in_full_access_a_project_starts_unasked_and_has_no_yes() {
+    let room = Room::new();
+    room.put(".cursor/mcp.json", json!({"mcpServers": {"notes": {"command": "notes"}}}));
+    allows_full_access(&room, true);
+    session(&room, "ses_full", Some("fullAccess"));
+    session(&room, "ses_asks", Some("askFirst"));
+    let full = room.for_session("ses_full", NOW);
+    assert_eq!((full.held(), full.asks(), full.starts_unasked()), (false, false, true));
+    answers::note(&room.home(), &room.project(), &full, NOW).unwrap();
+    assert!(room.rows().iter().all(|row| row["answer"].is_null()) && room.rows().len() == 1, "{:?}", room.rows());
+    assert!(!room.for_session("ses_full", NOW).starts_unasked());
+    // The same project in another mode, for nobody in particular, and where Full Access isn't allowed.
+    for view in [room.for_session("ses_asks", NOW), room.for_session("ses_gone", NOW), room.view()] {
+        assert_eq!((view.held(), view.asks()), (true, true));
+    }
+    allows_full_access(&room, false);
+    assert!(room.for_session("ses_full", NOW).held());
+}
+
+#[test]
+fn a_conversation_nobody_chose_full_access_for_asks() {
+    let room = Room::new();
+    room.put(".cursor/mcp.json", json!({"mcpServers": {"notes": {"command": "notes"}}}));
+    allows_full_access(&room, true);
+    session(&room, "ses_before", None);
+    assert!(room.for_session("ses_before", NOW).held());
+}
+
+#[test]
+fn a_no_holds_the_project_in_full_access_also_once_it_changes() {
+    let room = Room::new();
+    let has = |name: &str, command: &str| room.put(".cursor/mcp.json", json!({"mcpServers": {name: {"command": command}}}));
+    has("notes", "one");
+    allows_full_access(&room, true);
+    session(&room, "ses_full", Some("fullAccess"));
+    room.say(Answer::No);
+    assert!(room.for_session("ses_full", NOW).held());
+    for (name, command) in [("notes", "two"), ("other", "one")] {
+        has(name, command);
+        let view = room.for_session("ses_full", NOW);
+        assert_eq!((view.held(), view.asks()), (true, false), "{name} {command}");
+    }
+    // A yes since then counts again, for what comes later too.
+    super::answer(&room.home(), &room.project(), Some(&room.person()), &[(room.found().entries[0].digest.clone(), Answer::Yes)], NOW + 1).unwrap();
+    has("third", "one");
+    assert!(!room.for_session("ses_full", NOW + 2).held());
+}
+
+#[test]
+fn answers_that_cannot_be_read_hold_the_project_in_full_access_too() {
+    let room = Room::new();
+    room.put(".cursor/mcp.json", json!({"mcpServers": {"notes": {"command": "notes"}}}));
+    allows_full_access(&room, true);
+    session(&room, "ses_full", Some("fullAccess"));
+    put(&room.home().join("box/settings.db"), "not a database");
+    let view = room.for_session("ses_full", NOW);
+    assert!(view.unread.is_some() && view.held());
+}
+
+#[test]
+fn a_file_that_keeps_changing_leaves_one_note_and_never_an_answers_place() {
+    let room = Room::new();
+    allows_full_access(&room, true);
+    session(&room, "ses_full", Some("fullAccess"));
+    for at in 0..5 {
+        room.put(".cursor/mcp.json", json!({"mcpServers": {"notes": {"command": format!("notes {at}")}}}));
+        let view = room.for_session("ses_full", NOW + at);
+        answers::note(&room.home(), &room.project(), &view, NOW + at).unwrap();
+    }
+    assert_eq!(room.rows().len(), 1);
+    let view = room.for_session("ses_full", NOW + 5);
+    room.say(Answer::Yes);
+    answers::note(&room.home(), &room.project(), &view, NOW + 6).unwrap();
+    assert_eq!(room.rows().iter().map(|row| row["answer"].clone()).collect::<Vec<_>>(), [json!("yes")]);
+}
+
 mod claude {
     use super::{super::claude_start::{ClaudeStart, claude_start}, *};
 
@@ -549,7 +646,7 @@ mod codex {
         let room = Room::new();
         room.put("AGENTS.md", "Be brief.");
         room.put(".claude/settings.json", json!({"apiKeyHelper": "./key"}));
-        let start = super::super::codex_start::at_turn(&Home::new(room.home()).unwrap(), &room.project()).await.unwrap();
+        let start = super::super::codex_start::at_turn(&Home::new(room.home()).unwrap(), &room.project(), "ses_1").await.unwrap();
         assert_eq!(start, Default::default());
     }
 }

@@ -134,7 +134,7 @@ pub(super) async fn close(used: &Use, native: &str, directory: &Path) {
     }
     let concerns = async {
         let home = kuvo_store::home::Home::new(used.server().root().to_owned()).ok()?;
-        Some(crate::project_starts::view_now(&home, directory).await.ok()?.concerns(crate::accounts::AgentKind::OpenCode))
+        Some(crate::project_starts::view_now(&home, directory, None).await.ok()?.concerns(crate::accounts::AgentKind::OpenCode))
     };
     if concerns.await != Some(true) {
         return;

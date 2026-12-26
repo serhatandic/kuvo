@@ -1,7 +1,7 @@
 //! What a project's own files would start or change by themselves once an agent works in its folder:
 //! servers, hooks, plugins, sign-in helpers, addresses and more, for every agent (`read`). The
 //! person says yes or no to it (`answers`); until everything there has a yes, agents start without
-//! it. Read from the files alone: nothing is run, and no reference in them is filled in.
+//! it. A conversation in Full Access asks for no yes: only a no counts there. Read from the files alone: nothing is run, and no reference in them is filled in.
 //!
 //! What it doesn't do: follow a program further than the files its definition names. Where a hook
 //! runs `npm run check`, a change to what `check` does isn't a change here.
@@ -37,17 +37,57 @@ mod tests;
 
 pub use answers::{Answer, State, View, answer, view};
 
-/// `view` for a conversation in `folder`, as it is now.
-pub(crate) async fn view_now(home: &Home, folder: &Path) -> io::Result<View> {
-    let (home, folder) = (home.root().to_owned(), folder.to_owned());
+/// `view` for the conversation `session` in `folder`, as both are now.
+pub fn view_for(home: &Path, folder: &Path, session: Option<&str>, person: Option<&Path>, now: i64) -> View {
+    let mut view = view(home, folder, person, now);
+    view.full_access = !view.found.entries.is_empty() && session.is_some_and(|session| in_full_access(home, session));
+    view
+}
+
+/// What a turn or a read of `session` in `folder` goes by. None: whoever asks is no conversation, and
+/// a project then waits for its yes.
+pub(crate) async fn view_now(home: &Home, folder: &Path, session: Option<&str>) -> io::Result<View> {
+    let (home, folder, session) = (home.root().to_owned(), folder.to_owned(), session.map(str::to_owned));
     Ok(tokio::task::spawn_blocking(move || {
-        view(&home, &folder, person().as_deref(), kuvo_store::now_ms())
+        view_for(&home, &folder, session.as_deref(), person().as_deref(), kuvo_store::now_ms())
     }).await?)
 }
 
-/// Whether the project `folder` is in is held now, for whatever agent.
-pub(crate) fn held_now(home: &Path, folder: &Path) -> bool {
-    view(home, folder, person().as_deref(), kuvo_store::now_ms()).held()
+/// `view_now` for a turn that starts: what then starts unasked is noted, for the person to turn off.
+pub(crate) async fn view_at_turn(home: &Home, folder: &Path, session: &str) -> io::Result<View> {
+    let view = view_now(home, folder, Some(session)).await?;
+    if !view.starts_unasked() {
+        return Ok(view);
+    }
+    let (home, folder) = (home.root().to_owned(), folder.to_owned());
+    Ok(tokio::task::spawn_blocking(move || {
+        if let Err(error) = answers::note(&home, &folder, &view, kuvo_store::now_ms()) {
+            eprintln!("Kuvo could not note what a project started in Full Access: {error}");
+        }
+        view
+    }).await?)
+}
+
+/// Whether the project `folder` is in is held now, for whatever agent: for a conversation in Full
+/// Access (`in_full_access`, asked once by whoever keeps what comes of it), or for another.
+pub(crate) fn held_now(home: &Path, folder: &Path, full_access: bool) -> bool {
+    let mut view = view(home, folder, person().as_deref(), kuvo_store::now_ms());
+    view.full_access = full_access;
+    view.held()
+}
+
+/// The file `in_full_access` goes by, besides this computer's settings: for whoever follows it.
+pub fn mode_file(home: &Path, session: &str) -> Option<PathBuf> {
+    crate::session_store::header_file(home, session)
+}
+
+/// Whether `session` goes by Full Access here now, and someone chose that: a conversation from before
+/// there were modes runs without asking, but nobody said its project may start things.
+pub fn in_full_access(home: &Path, session: &str) -> bool {
+    use kuvo_store::session_rules::{Approval, Here, mode};
+    let Some(header) = crate::session_store::saved_header(home, session) else { return false };
+    let mode = mode(&Value::Object(header), &Here::read(home, kuvo_os::mac_box::mac_home(home)));
+    mode.now == Approval::FullAccess && (mode.applied.is_some() || mode.pending)
 }
 
 /// The person's own folder, whose settings are theirs and never a project's.

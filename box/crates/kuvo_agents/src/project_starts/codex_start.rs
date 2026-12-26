@@ -11,7 +11,7 @@ use toml_edit::DocumentMut;
 
 use kuvo_store::home::Home;
 
-use super::{Found, codex::table, instructions, listed, text, view_now};
+use super::{Found, codex::table, instructions, listed, text, view_at_turn};
 use crate::{accounts::AgentKind, custom_subagents::{quoted, set_folder}};
 
 /// What an agent's file says that starts nothing.
@@ -29,8 +29,8 @@ pub(crate) struct CodexStart {
 }
 
 /// For the next turn in `folder`: a yes or a change counts from that one.
-pub(crate) async fn at_turn(home: &Home, folder: &Path) -> io::Result<CodexStart> {
-    let view = view_now(home, folder).await?;
+pub(crate) async fn at_turn(home: &Home, folder: &Path, session: &str) -> io::Result<CodexStart> {
+    let view = view_at_turn(home, folder, session).await?;
     if !view.concerns(AgentKind::Codex) {
         return Ok(CodexStart::default());
     }

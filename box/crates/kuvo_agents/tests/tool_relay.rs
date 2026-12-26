@@ -543,12 +543,12 @@ struct Host {
 }
 
 impl ServerHost for Host {
-    fn servers<'a>(&'a self, _: &'a Path, _: bool) -> BoxFuture<'a, ComputerServers> {
+    fn servers<'a>(&'a self, _: &'a str, _: &'a Path, _: bool) -> BoxFuture<'a, ComputerServers> {
         let servers = self.now.lock().unwrap().clone().into_iter().collect();
         async { ComputerServers { servers, key: String::new() } }.boxed()
     }
 
-    fn reconnect<'a>(&'a self, _: &'a Path, _: &'a str) -> BoxFuture<'a, ()> {
+    fn reconnect<'a>(&'a self, _: &'a str, _: &'a Path, _: &'a str) -> BoxFuture<'a, ()> {
         async { *self.reconnects.lock().unwrap() += 1 }.boxed()
     }
 }
@@ -667,6 +667,26 @@ async fn a_command_server_starts_for_each_connection_with_its_keys_and_stops_whe
     let (_, connection, refused) = post(&servers[1], initialize(), None).await;
     assert!(connection.unwrap().starts_with("unavailable-"));
     assert_eq!(refused["result"]["instructions"], "The broken server couldn't start: no token.");
+    relay.shutdown().await;
+}
+
+/// As a project's servers are held again (its conversation leaves Full Access, or a no).
+#[tokio::test]
+async fn a_command_server_a_conversation_is_not_given_any_more_ends_and_no_other() {
+    let relay = ToolRelay::new(None, program("said", None)).unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let env = |key: &str| [("RELAY_PROBE", "server"), ("SERVER_KEY", key)].into_iter().map(|(name, value)| (name.into(), value.into())).collect();
+    let given = |names: &[&str]| ComputerServers { servers: names.iter().map(|name| command_server(name, env(name))).collect(), key: names.join(" ") };
+    let both = relay.relayed_servers("ses_one", 1, scratch.path(), &given(&["mine", "theirs"]), false).await.unwrap();
+    let other = relay.relayed_servers("ses_two", 1, scratch.path(), &given(&["theirs"]), false).await.unwrap();
+    let (mine, theirs, elsewhere) = (started(&both[0]).await, started(&both[1]).await, started(&other[0]).await);
+    relay.relayed_servers("ses_one", 1, scratch.path(), &given(&["mine"]), false).await.unwrap();
+    assert_eq!(post(&both[0], tool_call(1), Some(&mine)).await.0, 200);
+    assert_eq!(post(&both[1], tool_call(1), Some(&theirs)).await.0, 404);
+    assert_eq!(post(&other[0], tool_call(1), Some(&elsewhere)).await.0, 200);
+    // Given again, it isn't the one from before.
+    let again = relay.relayed_servers("ses_one", 1, scratch.path(), &given(&["mine", "theirs"]), false).await.unwrap();
+    assert_eq!(post(&again[1], tool_call(2), Some(&theirs)).await.0, 404);
     relay.shutdown().await;
 }
 

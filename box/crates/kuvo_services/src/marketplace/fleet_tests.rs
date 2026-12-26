@@ -968,7 +968,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     ));
     let holder = relay.allocate_holder();
     let session = "ses_live";
-    let found = relay.computer_servers(&home).await;
+    let found = relay.computer_servers("ses_one", &home).await;
     assert!(
         relay
             .relayed_servers(session, holder, &home, &found, false)
@@ -1102,7 +1102,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
             .unwrap()
             .contains("marketplace-example")
     );
-    let found = relay.computer_servers(&home).await;
+    let found = relay.computer_servers("ses_one", &home).await;
     assert!(
         relay
             .relayed_servers(session, holder, &home, &found, false)
@@ -1210,7 +1210,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     std::fs::write(&native, native_settings.to_string()).unwrap();
     // A predecessor may not yet have tracked its projected names.
     std::fs::remove_file(desk.join("box/opencode-projected-mcp-v1.json")).unwrap();
-    assert!(desk_relay.computer_servers(&desk).await.servers.iter().any(|s| s.name == "Old-Example"));
+    assert!(desk_relay.computer_servers("ses_one", &desk).await.servers.iter().any(|s| s.name == "Old-Example"));
     let (_, flow) = ask(
         &a,
         http::Method::POST,
@@ -1243,7 +1243,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert_eq!(result["problems"], json!([]));
     assert!(b_vault.with_vault_now(|v| Ok(v.made())).unwrap());
     // A fresh session on Desk has the shared integration and no old duplicate.
-    let found = desk_relay.computer_servers(&desk).await;
+    let found = desk_relay.computer_servers("ses_one", &desk).await;
     assert!(!found.servers.iter().any(|s| s.name == "Old-Example"));
     let SettingsRead::Ok(settings) = b.config.read_settings() else { panic!("settings") };
     assert_eq!(settings["mcp"]["servers"]["OldDisabled"]["disabled"], true);

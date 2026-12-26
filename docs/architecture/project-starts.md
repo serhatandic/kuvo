@@ -2,9 +2,9 @@
 
 A project's own files can make an agent start programs: MCP servers, hooks, plugins, sign-in helpers.
 They can also change where its requests go, what its commands run in and what runs without asking.
-None of that is the agent's doing, so its approval mode doesn't ask about it. Kuvo does: until the
-person has said yes to all of it, agents work in the project without it. This is
-`kuvo_agents::project_starts`.
+None of that is the agent's doing, so its rules don't ask about it. Kuvo does: until the person has
+said yes to all of it, agents work in the project without it. In Full Access nothing is asked, and all
+of it starts unless the person said no. This is `kuvo_agents::project_starts`.
 
 ## What's read
 
@@ -38,11 +38,33 @@ projects. Without a yes those rules don't count, and Kuvo asks as usual.
 
 A yes or a no counts from each conversation's next turn. The conversation goes on.
 
+## In Full Access
+
+A conversation in Full Access starts with all the project brings, unasked. `view_for(…, session, …)` says
+so for the conversation, by the one function for modes (`kuvo_store::session_rules::mode`), read anew at
+each turn. So it goes by its own mode, whoever started it, and Full Access that this computer doesn't
+allow doesn't count. A read that's for no conversation in particular goes by the answers alone.
+
+- **It's no yes.** The same project in another mode still asks. What started is noted (a row without an
+  `answer`), so Settings lists it with Turn Off.
+- **A no wins,** also once something changed or came since: while the last answer to the project, or to
+  something of a name that's there, was no, it stays held in Full Access.
+- While the answers can't be read there may be a no, so the project is held.
+- A conversation from before there were modes, which runs without asking because nobody ever chose, isn't
+  in Full Access here. It asks.
+- **A change of mode counts from the next turn.** The agent then starts again with or without the
+  project's own, and what it had started for the project ends with it. A tool server Kuvo runs for the
+  conversation ends too (`Servers::ungiven`). While a command the agent left running is still at work,
+  the agent goes on as it is until that ends.
+- In OpenCode, conversations in one folder can go by different modes at the same time. One that's held is
+  on the server for held projects, one in Full Access on the shared one, and neither has the other's.
+
 ## The answers
 
 The `project-starts` area in `box/settings.db` holds one row per entry, keyed by the project's folder
 on this computer and the entry digest. Each row has `{folder, digest, agents, kind, name, answer, at,
-met, source?}`. When someone answers in a subfolder or another worktree, `source` keeps that path for
+met, source?}`. A row without `answer` only notes what started in Full Access; nothing counts as
+answered by it. When someone answers in a subfolder or another worktree, `source` keeps that path for
 Review. `met` is when the answer last counted, to within a month. A row not met for a year goes, and
 there are 2,000 at most. An older version ignores the area and starts agents as it did. While the
 answers can't be read, nothing counts as answered.
@@ -52,13 +74,13 @@ and no agent's tool leads there. An answer names the digests that were shown. If
 longer there, the whole answer is refused.
 
 `GET kuvo/project-starts/events?folder=…&session=…` follows an open conversation on the computer
-doing the work. Only the route's `asks` decides whether the conversation shows the question. It
+doing the work. It's told as the conversation's mode changes. Only the route's `asks` decides whether the conversation shows the question. It
 shares the agent's cards and never marks the session as waiting. The one POST includes every digest
 on the card, including unchanged entries. After a 409 the app reads the list again and lets the
 person review it. Other open sessions there see the answer on their existing streams.
 
 Settings › Permissions follows `GET kuvo/project-starts/saved/events` on each reachable computer
-while the page is open. This lists saved decisions only, grouped by the folder and time of the last
+while the page is open. This lists saved decisions and what started unasked (`unasked`), grouped by the folder and time of the last
 answer. It reads no project files. Turn Off uses the saved digests. Review opens the same live card
 for that folder. Older computers without the saved choices route still handle conversations as before.
 Both streams send a first line, then only changes and removals. See [traffic](relay-traffic.md#project-questions).

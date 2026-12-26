@@ -1,4 +1,5 @@
-//! Permissions lists the last decision made for each folder. Opening the page never scans a
+//! Permissions lists the last decision made for each folder, and the folders where a conversation in
+//! Full Access started things nobody was asked about (`unasked`), to turn off. Opening the page never scans a
 //! project or starts its programs. Review opens the live question at the original location.
 use super::*;
 use kuvo_protocol::routes::get_kuvo_project_starts_saved_events as saved;
@@ -20,6 +21,9 @@ fn choices(home: &Path) -> std::io::Result<Choices> {
             *last = at;
             *value = json!({"folder":folder, "project":project, "allowed":row["answer"]=="yes",
                 "name":row["name"], "digests":[row["digest"].clone()]});
+            if row["answer"].is_null() {
+                value["unasked"] = true.into();
+            }
         } else {
             value.as_object_mut().unwrap().remove("name");
             value["digests"].as_array_mut().unwrap().push(row["digest"].clone());
@@ -105,6 +109,23 @@ mod tests {
         assert_eq!(saved["allowed"], false);
         assert_eq!(saved["digests"], json!([next]));
         assert!(!saved.to_string().contains("new-preview"));
+    }
+
+    #[test]
+    fn what_started_unasked_is_listed_until_there_is_an_answer() {
+        let room = tempfile::tempdir().unwrap();
+        let (home, folder) = (room.path().join("home"), room.path().join("shop"));
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        let row = |digest: &str, answer: Value, at: i64| json!({"folder":folder,"digest":digest,"agents":["claude"],"kind":"server","name":"notes","answer":answer,"at":at,"met":at});
+        let keep = |digest: &str, answer: Value, at: i64| settings_store::change(&home, PROJECT_STARTS, |rows| {
+            rows.insert(digest.into(), row(digest, answer, at));
+            Ok(())
+        }).unwrap();
+        keep("one", Value::Null, 1);
+        let listed = || choices(&home).unwrap().remove(folder.to_str().unwrap()).unwrap();
+        assert_eq!((&listed()["unasked"], &listed()["allowed"], &listed()["digests"]), (&json!(true), &json!(false), &json!(["one"])));
+        keep("one", json!("no"), 2);
+        assert!(listed()["unasked"].is_null());
     }
 
     #[test]

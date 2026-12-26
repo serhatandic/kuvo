@@ -379,8 +379,8 @@ reply. Earlier receivers can still answer directly.
 settings`, a setup over SSH). Reading never makes the file. One that can't be read, or has a newer
 `user_version`, is left as it is: nothing is taken for chosen or allowed, and a change is refused.
 
-In `project-starts`, an answer's optional `source` names the folder where the person answered if it
-differs from the project root. Readers fall back to `folder`. Older readers ignore the extra field.
+In `project-starts`, a row without an `answer` notes what started unasked in Full Access. An answer's
+optional `source` names the folder where the person answered if it differs from the project root. Readers fall back to `folder`. Older readers ignore the extra field.
 The key is still the project folder and entry digest on that computer.
 
 In `approval`, `since` is when this computer first kept approvals. A conversation without an approval

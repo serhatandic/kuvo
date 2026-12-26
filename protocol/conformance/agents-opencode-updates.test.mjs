@@ -21,7 +21,7 @@ const alive = pid => { try { process.kill(pid, 0); return true; } catch { return
 
 for (const mode of ["tool", "held", "ask", "older"]) test({
   tool: "an OpenCode turn mid-tool while the box is replaced finishes on the next one and is shown once",
-  held: "an OpenCode turn in a project that waits for the person's yes goes on through a box update too, without what it starts",
+  held: "an OpenCode turn in a project the person said no to goes on through a box update too, without what it starts",
   ask: "an OpenCode turn waiting on its ask through a box update is asked once more, and answered once",
   older: "an OpenCode turn on an earlier box's other OpenCode finishes there, and the next turn has this box's",
 }[mode], { skip: skip || (mode === "older" && !other && "Supply the other archived OpenCode release."), timeout: 120000 }, async t => {
@@ -74,6 +74,11 @@ for (const mode of ["tool", "held", "ask", "older"]) test({
       });
       assert.equal(started.status, 200, started.text);
       const id = started.json.info?.id ?? started.json.id;
+      if (held) {
+        const { entries } = (await call(first, "GET", `kuvo/project-starts?folder=${encodeURIComponent(work)}`)).json;
+        const said = await call(first, "POST", "kuvo/project-starts", { folder: work, answers: entries.map(({ digest }) => ({ digest, answer: "no" })) });
+        assert.equal(said.status, 200, said.text);
+      }
       const message = `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       const sent = await call(first, "POST", `kuvo/sessions/${id}/send`, { id: message, words: "Make the file.", delivery: "steer" });
       assert.equal(sent.status, 200, sent.text);

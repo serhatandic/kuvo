@@ -26,15 +26,19 @@ pub trait EngineApi: Send + Sync + 'static {
     -> BoxFuture<'a, Result<Value, String>>;
 }
 
+/// A conversation's folder, and whether it's in Full Access: its project may be held for one there
+/// and not for another.
+type Place = (PathBuf, bool);
+
 /// The servers for each folder, read again at most every few seconds (each
 /// agent's turn asks) or at once (a sign-in ran out); the last ones known
 /// while a settings file can't be read, none before.
 pub struct SettingsServers {
     home: PathBuf,
     engine: Arc<dyn EngineApi>,
-    read: Mutex<HashMap<PathBuf, (Instant, u64, ComputerServers)>>,
+    read: Mutex<HashMap<Place, (Instant, u64, ComputerServers)>>,
     /// The servers each folder signs in to: their sign-ins' names and addresses, by server.
-    signing: Mutex<HashMap<PathBuf, HashMap<String, (String, String)>>>,
+    signing: Mutex<HashMap<Place, HashMap<String, (String, String)>>>,
     sign_ins: Arc<McpSignIns>,
 }
 
@@ -61,12 +65,22 @@ impl SettingsServers {
         Some((row["parentID"].as_str().unwrap_or(session).to_owned(), folder))
     }
 
-    async fn read(&self, directory: &Path) -> Result<ComputerServers, String> {
-        let (home, folder) = (self.home.clone(), directory.to_owned());
-        let layers = tokio::task::spawn_blocking(move || layers(&home, &folder)).await.map_err(|error| error.to_string())??;
+    async fn place(&self, session: &str, directory: &Path) -> Place {
+        let (home, folder, session) = (self.home.clone(), directory.to_owned(), session.to_owned());
+        let full_access = tokio::task::spawn_blocking(move || {
+            project_layers(&folder).iter().any(|file| file.exists()) && crate::project_starts::in_full_access(&home, &session)
+        });
+        (directory.to_owned(), full_access.await.unwrap_or(false))
+    }
+
+    async fn read(&self, place: &Place) -> Result<ComputerServers, String> {
+        let directory = &place.0;
+        // (By the mode it's kept under, not asked again: it may have changed since.)
+        let (home, folder, full_access) = (self.home.clone(), directory.clone(), place.1);
+        let layers = tokio::task::spawn_blocking(move || layers(&home, &folder, full_access)).await.map_err(|error| error.to_string())??;
         let mut servers = servers_in(&layers, &marketplace_apps(directory), false);
         let signing = servers.iter_mut().filter(|server| server.1).map(|server| &mut server.0).collect::<Vec<_>>();
-        self.sign_in(signing, directory).await;
+        self.sign_in(signing, place).await;
         let servers = servers.into_iter().map(|(server, _)| server).collect::<Vec<_>>();
         let mut names = servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>();
         names.sort_unstable();
@@ -77,7 +91,7 @@ impl SettingsServers {
     /// A URL's server you signed in to (the box's own sign-in, which it keeps and refreshes): its
     /// token added, unless its settings give one of their own. One that runs out within a minute
     /// is refreshed first. OpenCode isn't asked.
-    async fn sign_in(&self, servers: Vec<&mut ComputerServer>, directory: &Path) {
+    async fn sign_in(&self, servers: Vec<&mut ComputerServer>, place: &Place) {
         let mut signing = HashMap::new();
         for server in servers {
             let ServerKind::Remote { url, headers, expires: until } = &mut server.kind else { continue };
@@ -92,16 +106,17 @@ impl SettingsServers {
                 *until = Some(UNIX_EPOCH + Duration::from_millis(expires));
             }
         }
-        self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(directory.to_owned(), signing);
+        self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(place.clone(), signing);
     }
 }
 
 impl ServerHost for SettingsServers {
-    fn servers<'a>(&'a self, directory: &'a Path, fresh: bool) -> BoxFuture<'a, ComputerServers> {
+    fn servers<'a>(&'a self, session: &'a str, directory: &'a Path, fresh: bool) -> BoxFuture<'a, ComputerServers> {
         async move {
+            let place = self.place(session, directory).await;
             let stamp = [kuvo_store::settings_store::SETTINGS, kuvo_store::settings_store::PROJECT_STARTS]
                 .iter().map(|area| kuvo_store::settings_store::times_changed(&self.home, area)).sum();
-            let known = self.read.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(directory).cloned();
+            let known = self.read.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&place).cloned();
             if let Some((at, saved_stamp, servers)) = &known
                 && !fresh
                 && *saved_stamp == stamp
@@ -109,10 +124,10 @@ impl ServerHost for SettingsServers {
             {
                 return servers.clone();
             }
-            match self.read(directory).await {
+            match self.read(&place).await {
                 Ok(servers) => {
                     let mut read = self.read.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    read.insert(directory.to_owned(), (Instant::now(), stamp, servers.clone()));
+                    read.insert(place, (Instant::now(), stamp, servers.clone()));
                     servers
                 }
                 Err(error) => {
@@ -185,9 +200,10 @@ impl ServerHost for SettingsServers {
     /// A server that turned its sign-in down: refreshed now where it can be; where it's refused (or
     /// there's none), kept as having turned it down, so Your Servers offers a Sign In for it. (OpenCode, where it runs as
     /// an agent, connects its own again; it isn't started for it.)
-    fn reconnect<'a>(&'a self, directory: &'a Path, name: &'a str) -> BoxFuture<'a, ()> {
+    fn reconnect<'a>(&'a self, session: &'a str, directory: &'a Path, name: &'a str) -> BoxFuture<'a, ()> {
         async move {
-            let signing = self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(directory).and_then(|named| named.get(name)).cloned();
+            let place = self.place(session, directory).await;
+            let signing = self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&place).and_then(|named| named.get(name)).cloned();
             // (One whose sign-in couldn't be refreshed just now is asked again on its next call.)
             if let Some((integration, url)) = signing
                 && matches!(self.sign_ins.access(&integration, &url, true).await, Access::Refused | Access::None)
@@ -198,8 +214,10 @@ impl ServerHost for SettingsServers {
             let connect = format!("/api/experimental/mcp/{}/connect", encode(name));
             let wait = Duration::from_secs(30);
             // (A held project isn't opened for it.)
-            let (home, folder) = (self.home.clone(), directory.to_owned());
-            let held = tokio::task::spawn_blocking(move || crate::project_starts::held_now(&home, &folder)).await.unwrap_or(true);
+            let (home, folder, session) = (self.home.clone(), directory.to_owned(), session.to_owned());
+            let held = tokio::task::spawn_blocking(move || {
+                crate::project_starts::held_now(&home, &folder, crate::project_starts::in_full_access(&home, &session))
+            }).await.unwrap_or(true);
             let there = (!held).then(|| located(&connect, directory));
             for path in there.into_iter().chain([connect]) {
                 let _ = self.engine.call(Method::POST, &path, Some(json!({})), wait).await;
@@ -208,14 +226,16 @@ impl ServerHost for SettingsServers {
         .boxed()
     }
 
-    fn signs_in(&self, directory: &Path, name: &str) -> bool {
-        self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(directory).is_some_and(|named| named.contains_key(name))
+    fn signs_in(&self, _session: &str, directory: &Path, name: &str) -> bool {
+        // (A name stands for the same server whether the folder's project is held or not.)
+        let signing = self.signing.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        signing.iter().any(|((folder, _), named)| folder == directory && named.contains_key(name))
     }
 }
 
 /// The computer’s own settings, then the
 /// project's, from its repository's top down. Each `mcp.servers`.
-fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
+fn layers(home: &Path, folder: &Path, full_access: bool) -> Result<Vec<Value>, String> {
     let mut layers = Vec::new();
     let mac = kuvo_os::mac_box::mac_home(home);
     if let Some(settings) = kuvo_store::settings::load(home, mac).map_err(|error| error.to_string())? {
@@ -227,7 +247,7 @@ fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
     let mut files = project_layers(folder);
     files.retain(|file| file.exists());
     // (A held project's servers aren't there, before anything in them is filled in.)
-    if !files.is_empty() && crate::project_starts::held_now(home, folder) {
+    if !files.is_empty() && crate::project_starts::held_now(home, folder, full_access) {
         return Ok(layers);
     }
     for file in files {

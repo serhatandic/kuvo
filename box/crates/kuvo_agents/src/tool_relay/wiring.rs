@@ -82,7 +82,7 @@ impl ToolRelay {
         if !wiring.servers {
             return Ok(Wired { tools, ..Wired::default() });
         }
-        let found = self.computer_servers(directory).await;
+        let found = self.computer_servers(session, directory).await;
         let servers_key = self.servers_key(session, &found).await;
         let servers = self
             .relayed_servers(session, holder, directory, &found, wiring.brief)

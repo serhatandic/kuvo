@@ -34,7 +34,7 @@ fn standing() -> serde_json::Map<String, Value> {
     let fields = json!({
         // The project's folder, whose answers these are: a worktree Kuvo made is its project's.
         "folder": "string",
-        // Agents start without what's here: something has no yes.
+        // Agents start without what's here: something has no yes, or in Full Access a no.
         "held": "bool",
         // Something waits for an answer.
         "asks": "bool",
@@ -59,7 +59,8 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
     line.insert("gone".into(), json!({"list": "string"}));
     let line = json!({"object": line});
     for route in [
-        // `?folder=`: the folder a session works in.
+        // `?folder=`: the folder a session works in. `&session=`: that session, whose own mode
+        // counts: in Full Access nothing is asked, and only a no holds.
         json!({"route": "GET kuvo/project-starts", "feature": "projects.starts",
             "answers": {"200": whole, "400": message, "404": message}}),
         json!({"route": "GET kuvo/project-starts/events", "feature": "projects.starts",
@@ -68,7 +69,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         json!({"route": "GET kuvo/project-starts/saved/events", "feature": "projects.starts.saved",
             "answers": {"200": {"object": {
                 "changed": {"list": {"object": {"folder": "string", "project": "string",
-                    "name?": "string", "allowed": "bool", "digests": {"list": "string"}}}},
+                    "name?": "string", "allowed": "bool",
+                    // Nobody was asked: a conversation in Full Access started it.
+                    "unasked?": "bool", "digests": {"list": "string"}}}},
                 "gone": {"list": "string"}, "unread?": "string"
             }}}}),
         // All or none. 409: one of them isn't there any more as it was shown.

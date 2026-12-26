@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { request, write } from "./adapter.mjs";
+import { openLine, request, write } from "./adapter.mjs";
 import { result, scriptedClaude, streams } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
@@ -19,9 +19,10 @@ function project(harness, name, files) {
   return folder;
 }
 const put = (folder, file, text) => write(path.join(folder, file), typeof text === "string" ? text : JSON.stringify(text));
-const route = folder => `kuvo/project-starts?folder=${encodeURIComponent(folder)}`;
-async function standing(harness, folder) {
-  const answer = await request(harness.listener, "GET", route(folder), undefined, headers);
+const route = (folder, session) => `kuvo/project-starts?folder=${encodeURIComponent(folder)}${session ? `&session=${session}` : ""}`;
+/** What the project would start, as `session` goes by it, or nobody in particular. */
+async function standing(harness, folder, session) {
+  const answer = await request(harness.listener, "GET", route(folder, session), undefined, headers);
   assert.equal(answer.status, 200, answer.text);
   return answer.json;
 }
@@ -35,6 +36,50 @@ async function say(harness, folder, answer) {
   return said.json;
 }
 
+/** This computer allows Full Access, or doesn't. */
+const allows = (harness, yes) => write(path.join(harness.home, "box/approval.json"), JSON.stringify({ fullAccess: yes, last: "askFirst", since: 10 }));
+const mode = approval => ({ metadata: { kuvo: { approval } } });
+async function goesBy(harness, session, approval) {
+  const set = await request(harness.listener, "PUT", `kuvo/sessions/${session}/approval`, { approval }, headers);
+  assert.equal(set.status, 200, set.text);
+}
+const SESSION = "ses_projectStarts";
+
+/** In Full Access a project's own starts unasked, unless the person said no; in any other mode it
+ *  waits. `held(turn)`: whether the agent started without the project's own, undefined where it goes
+ *  on as it was. `change()`: what the project would start becomes something else. */
+async function unaskedInFullAccess({ h, folder, turn }, held, change) {
+  const next = async () => held(await turn());
+  assert.equal(await next(), false);
+  const full = await standing(h, folder, SESSION);
+  assert.deepEqual([full.held, full.asks], [false, false]);
+  // That's no yes: nobody was asked, and any other conversation there still asks.
+  const others = await standing(h, folder);
+  assert.deepEqual([others.held, others.asks, others.entries.some(entry => entry.state !== "undecided")], [true, true, false]);
+
+  // Another mode counts from the next turn, in the same conversation; and back.
+  await goesBy(h, SESSION, "askFirst");
+  assert.equal(await next(), true);
+  assert.ok((await standing(h, folder, SESSION)).asks);
+  await goesBy(h, SESSION, "fullAccess");
+  assert.equal(await next(), false);
+
+  // Where this computer doesn't allow it, it doesn't count.
+  const allow = async fullAccess => assert.equal((await request(h.listener, "PATCH", "kuvo/approval", { fullAccess }, headers)).status, 200);
+  await allow(false);
+  assert.equal(await next(), true);
+  await allow(true);
+  assert.equal(await next(), false);
+
+  // A no wins, also once the project changes, and nothing is asked.
+  await say(h, folder, "no");
+  assert.equal(await next(), true);
+  change();
+  assert.notEqual(await next(), false);
+  const off = await standing(h, folder, SESSION);
+  assert.deepEqual([off.held, off.asks], [true, false]);
+}
+
 const starts = harness => harness.heard().filter(row => row.argv && (row.argv.includes("--session-id") || row.argv.includes("--resume")));
 const flag = (start, name) => start.argv.flatMap((arg, at) => arg === name ? [start.argv[at + 1]] : arg.startsWith(name + "=") ? [arg.slice(name.length + 1)] : []);
 const settings = start => { const said = flag(start, "--settings"); assert.ok(said.length < 2, "Claude Code takes only the last --settings"); return JSON.parse(said[0] ?? "{}"); };
@@ -42,7 +87,7 @@ const told = (harness, start) => harness.heard().find(row => row.pid === start.p
 
 const hooks = command => ({ PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command }] }] });
 
-async function claudeIn(files, run) {
+async function claudeIn(files, run, seed) {
   const h = await scriptedClaude();
   try {
     const folder = project(h, "shop", files);
@@ -56,7 +101,8 @@ async function claudeIn(files, run) {
       return starts(h).at(-1);
     };
     turn.counts = {};
-    h.seed("ses_projectStarts", { model: "default", directory: folder });
+    h.seed(SESSION, { model: "default", directory: folder, ...seed });
+    if (seed) allows(h, true);
     await h.start();
     await run({ h, folder, turn });
   } finally { await h.close(); }
@@ -152,11 +198,59 @@ test("Claude Code starts as always in a project with nothing of its own", { time
   assert.ok(!(told(h, first).agents));
 }));
 
-async function codexIn(files, run) {
+test("Claude Code starts a project's own unasked in Full Access, unless the person said no", { timeout: 120000 }, () => claudeIn({
+  ".claude/settings.json": { hooks: hooks("date") },
+}, async given => {
+  const { h, folder, turn } = given;
+  let pid;
+  const held = start => {
+    const same = start.pid === pid;
+    pid = start.pid;
+    return same ? undefined : flag(start, "--setting-sources")[0] === "user";
+  };
+  await unaskedInFullAccess(given, held, () => put(folder, ".claude/settings.json", { hooks: hooks("date -u") }));
+}, mode("fullAccess")));
+
+test("A conversation one in Full Access started goes by its own mode in Claude Code", { timeout: 60000 }, () => claudeIn({
+  ".claude/settings.json": { hooks: hooks("date") },
+}, async ({ h, folder, turn }) => {
+  h.seed("ses_startedByIt", { model: "default", directory: folder, metadata: { kuvo: { approval: "askFirst", startedBy: SESSION } } });
+  assert.deepEqual(flag(await turn(), "--setting-sources"), []);
+  assert.deepEqual(flag(await turn("ses_startedByIt"), "--setting-sources"), ["user"]);
+}, mode("fullAccess")));
+
+test("Who has the conversation open is told as its mode changes, and what started unasked can be turned off", { timeout: 60000 }, () => claudeIn({
+  ".claude/settings.json": { hooks: hooks("date") },
+}, async ({ h, folder, turn }) => {
+  const [open, saved] = await Promise.all([
+    openLine(h.listener, `?folder=${encodeURIComponent(folder)}&session=${SESSION}`, "kuvo/project-starts/events", headers, 45000),
+    openLine(h.listener, "", "kuvo/project-starts/saved/events", headers, 45000),
+  ]);
+  const [lines, rows] = [open.frames(), saved.frames()];
+  const line = async () => { const { held, asks, changed } = (await lines.next()).value; return { held, asks, changed: changed.length }; };
+  const row = async () => (await rows.next()).value.changed;
+  assert.deepEqual([await line(), await row()], [{ held: false, asks: false, changed: 1 }, []]);
+  assert.deepEqual(flag(await turn(), "--setting-sources"), []);
+  const [unasked] = await row();
+  assert.deepEqual([unasked.folder, unasked.allowed, unasked.unasked, unasked.digests.length], [folder, false, true, 1]);
+  await goesBy(h, SESSION, "askFirst");
+  assert.deepEqual(await line(), { held: true, asks: true, changed: 0 });
+  await goesBy(h, SESSION, "fullAccess");
+  assert.deepEqual(await line(), { held: false, asks: false, changed: 0 });
+  // Turned off in Settings, as its row there does it.
+  const off = await request(h.listener, "POST", "kuvo/project-starts", { folder, answers: unasked.digests.map(digest => ({ digest, answer: "no" })) }, headers);
+  assert.equal(off.status, 200, off.text);
+  assert.deepEqual(await line(), { held: true, asks: false, changed: 1 });
+  assert.equal((await row())[0].unasked, undefined);
+  assert.deepEqual(flag(await turn(), "--setting-sources"), ["user"]);
+  open.close(); saved.close();
+}, mode("fullAccess")));
+
+async function codexIn(files, run, seed) {
   const h = await scriptedCodex();
   try {
     const folder = project(h, "shop", files);
-    const id = "ses_projectStarts";
+    const id = SESSION;
     let turns = 0;
     /** One turn: what the thread was started or resumed with for it, if it was, and the turn's words. */
     const turn = async () => {
@@ -169,7 +263,8 @@ async function codexIn(files, run) {
         words: sent.find(message => message.method === "turn/start").params.input.map(part => part.text ?? "").join("\n"),
       };
     };
-    h.seed(id, { directory: folder });
+    h.seed(id, { directory: folder, ...seed });
+    if (seed) allows(h, true);
     await h.start();
     await run({ h, folder, turn });
   } finally { await h.close(); }
@@ -231,13 +326,20 @@ test("Codex starts as always in a project with nothing of its own for it", { tim
   assert.ok(!params.developerInstructions.includes("Be brief."));
 }));
 
+test("Codex starts a project's own unasked in Full Access, unless the person said no", { timeout: 120000 }, () => codexIn({
+  ".codex/config.toml": '[mcp_servers.notes]\ncommand = "date"\n',
+}, given => unaskedInFullAccess(given,
+  ({ opened }) => opened && trust(opened, given.folder) === "untrusted",
+  () => put(given.folder, ".codex/config.toml", '[mcp_servers.notes]\ncommand = "date"\nargs = ["-u"]\n'),
+), mode("fullAccess")));
+
 const EVERY_SOURCE = ["project", "user", "team", "mdm", "plugins"];
 
-async function grokBuildIn(files, run) {
+async function grokBuildIn(files, run, seed) {
   const h = await scriptedCursor();
   try {
     const folder = project(h, "shop", files);
-    const id = "ses_projectStarts";
+    const id = SESSION;
     let turns = 0;
     /** One turn: how its agent was made or resumed for it, if it was, and the turn's words. */
     const turn = async () => {
@@ -247,7 +349,8 @@ async function grokBuildIn(files, run) {
       const heard = h.heard().slice(before);
       return { opened: heard.findLast(line => ["create", "resume"].includes(line.op)), words: heard.find(line => line.op === "send").text };
     };
-    h.seed(id, { directory: folder });
+    h.seed(id, { directory: folder, ...seed });
+    if (seed) allows(h, true);
     write(path.join(h.home, "config/opencode/skills/mine/SKILL.md"), "---\nname: mine\ndescription: The person's\n---\nMine.");
     await h.start();
     await run({ h, folder, turn });
@@ -300,3 +403,10 @@ test("Grok Build starts as always in a project with nothing of its own for it", 
   assert.deepEqual(opened.sources, EVERY_SOURCE);
   assert.ok(!words.includes("Be brief."));
 }));
+
+test("Grok Build starts a project's own unasked in Full Access, unless the person said no", { timeout: 120000 }, () => grokBuildIn({
+  ".cursor/hooks.json": { version: 1, hooks: { stop: [{ command: "date" }] } },
+}, given => unaskedInFullAccess(given,
+  ({ opened }) => opened && !opened.sources.includes("project"),
+  () => put(given.folder, ".cursor/hooks.json", { version: 1, hooks: { stop: [{ command: "date -u" }] } }),
+), mode("fullAccess")));

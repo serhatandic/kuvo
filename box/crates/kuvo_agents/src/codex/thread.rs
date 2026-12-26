@@ -934,7 +934,7 @@ impl Actor {
         self.route();
         // What the project would start by itself waits for the person's yes, asked about anew each
         // turn: a yes or a change counts from the next one.
-        let project = codex_start::at_turn(&self.shared.program.home, &self.directory).await?;
+        let project = codex_start::at_turn(&self.shared.program.home, &self.directory, &self.session).await?;
         let instructions = [instructions, ASKING_WORDS, &project.instructions]
             .into_iter()
             .filter(|part| !part.is_empty())

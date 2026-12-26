@@ -672,10 +672,11 @@ impl Server {
         self.0.held.as_ref()
     }
 
-    /// The one to ask in `directory`: a held project is never opened on the shared one.
-    pub async fn for_folder(&self, directory: &Path) -> io::Result<&Self> {
+    /// The one to ask in `directory` for `session`, or for none in particular: a project that's held
+    /// for whoever asks is never opened on the shared one.
+    pub async fn for_folder(&self, directory: &Path, session: Option<&str>) -> io::Result<&Self> {
         let Some(held) = self.held() else { return Ok(self) };
-        let view = crate::project_starts::view_now(&kuvo_store::home::Home::new(self.0.root.clone())?, directory).await?;
+        let view = crate::project_starts::view_now(&kuvo_store::home::Home::new(self.0.root.clone())?, directory, session).await?;
         Ok(if view.holds(crate::accounts::AgentKind::OpenCode) { held } else { self })
     }
 
@@ -1739,10 +1740,10 @@ fn same_file(found: &Path, expected: &Path) -> bool {
 /// The process of one running shell, as the shared server running it says (`api/shell/{id}`,
 /// asked in the conversation's folder, where its server keeps the shell), and when it started.
 /// None while its server isn't running, doesn't say, or the shell has ended.
-pub async fn shell_process(home: &Path, directory: &Path, shell: &str) -> Option<(u32, Option<u64>)> {
+pub async fn shell_process(home: &Path, directory: &Path, session: &str, shell: &str) -> Option<(u32, Option<u64>)> {
     // (Asked where the folder is open: the shared one would open a held project for it.)
     let kuvo = kuvo_store::home::Home::new(home.to_owned()).ok()?;
-    let held = crate::project_starts::view_now(&kuvo, directory).await.ok()?.holds(crate::accounts::AgentKind::OpenCode);
+    let held = crate::project_starts::view_now(&kuvo, directory, Some(session)).await.ok()?.holds(crate::accounts::AgentKind::OpenCode);
     let folders = if held { &FOLDERS[1..] } else { &FOLDERS[..] };
     for folder in folders {
         if let Some(record) = record_in(home, folder)

@@ -1,5 +1,6 @@
 //! `kuvo/project-starts`: what a project's own files would start by themselves, and the person's yes
 //! or no to it. Followed only while a client has a conversation there open, and told only what changed.
+//! A conversation in Full Access (`session`) isn't asked, and is told so as its mode changes.
 
 mod saved;
 
@@ -16,7 +17,7 @@ use kuvo_agents::{
 use kuvo_os::watch::{FileSet, WatchHub};
 use kuvo_protocol::routes::{get_kuvo_project_starts as read, get_kuvo_project_starts_events as events, post_kuvo_project_starts as say};
 use kuvo_server::{Access, JsonLine, Refusal, Registry, RouteReply};
-use kuvo_store::settings_store::{self, PROJECT_STARTS};
+use kuvo_store::settings_store::{self, APPROVAL, PROJECT_STARTS, SETTINGS};
 use serde_json::{Map, Value, json};
 
 /// Files written together are told together.
@@ -29,10 +30,16 @@ struct Here {
 }
 
 impl Here {
-    async fn view(&self, folder: &Path) -> Result<View, Refusal> {
-        let (here, folder) = (self.clone(), folder.to_owned());
-        tokio::task::spawn_blocking(move || starts::view(&here.home, &folder, Some(&here.person), kuvo_store::now_ms())).await
+    async fn view(&self, asked: &Asked) -> Result<View, Refusal> {
+        let (here, asked) = (self.clone(), asked.clone());
+        tokio::task::spawn_blocking(move || starts::view_for(&here.home, &asked.folder, asked.session.as_deref(), Some(&here.person), kuvo_store::now_ms())).await
             .map_err(|error| Refusal::new(StatusCode::SERVICE_UNAVAILABLE, error.to_string()))
+    }
+
+    async fn in_full_access(&self, asked: &Asked) -> bool {
+        let Some(session) = asked.session.clone() else { return false };
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || starts::in_full_access(&home, &session)).await.unwrap_or(false)
     }
 }
 
@@ -66,16 +73,22 @@ pub(crate) fn register(home: &Path, person: &Path, routes: &mut Registry) {
     routes.register::<events::Spec, _, _>(Access::Any, move |call| {
         let here = here.clone();
         async move {
-            let folder = asked(&call.request.path)?;
+            let asked = asked(&call.request.path)?;
             let mut files = FileSet::new(WatchHub::default());
             let mut answers = settings_store::changes(&here.home, &[PROJECT_STARTS]);
-            let mut view = here.view(&folder).await?;
+            // (What its mode comes from. A conversation's own file changes with each message, so the
+            // project is only read again once the mode is another.)
+            let mut header = FileSet::new(WatchHub::default());
+            header.set_targets(asked.session.iter().filter_map(|session| starts::mode_file(&here.home, session)).collect(), Vec::new());
+            let mut modes = settings_store::changes(&here.home, &[APPROVAL, SETTINGS]);
+            let mut full_access = here.in_full_access(&asked).await;
+            let mut view = here.view(&asked).await?;
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let mut told: Option<Value> = None;
                 loop {
                     // (Set before the files are read once more, so nothing falls in between.)
                     files.set_targets(view.found.files.clone(), view.found.folders.iter().map(|folder| (folder.clone(), true)).collect());
-                    let again = match here.view(&folder).await { Ok(view) => view, Err(_) => break };
+                    let again = match here.view(&asked).await { Ok(view) => view, Err(_) => break };
                     if again.found.files != view.found.files || again.found.folders != view.found.folders {
                         view = again;
                         continue;
@@ -86,22 +99,35 @@ pub(crate) fn register(home: &Path, person: &Path, routes: &mut Registry) {
                         yield JsonLine::new(serde_json::from_value(line).map_err(std::io::Error::other)?)?;
                     }
                     told = Some(now);
-                    tokio::select! {
-                        _ = call.cancel.cancelled() => break,
-                        _ = files.changed() => tokio::time::sleep(GATHERS).await,
-                        _ = answers.changed() => {}
+                    loop {
+                        tokio::select! {
+                            _ = call.cancel.cancelled() => return,
+                            _ = files.changed() => tokio::time::sleep(GATHERS).await,
+                            _ = answers.changed() => {}
+                            _ = header.changed() => if here.in_full_access(&asked).await == full_access { continue },
+                            _ = modes.changed() => if here.in_full_access(&asked).await == full_access { continue },
+                        }
+                        break;
                     }
-                    view = match here.view(&folder).await { Ok(view) => view, Err(_) => break };
+                    full_access = here.in_full_access(&asked).await;
+                    view = match here.view(&asked).await { Ok(view) => view, Err(_) => break };
                 }
             }))
         }
     });
 }
 
-/// The folder a request asks about (`?folder=`).
-fn asked(path: &str) -> Result<PathBuf, Refusal> {
+/// What a request asks about: `?folder=`, and `session=` for the conversation there.
+#[derive(Clone)]
+struct Asked {
+    folder: PathBuf,
+    session: Option<String>,
+}
+
+fn asked(path: &str) -> Result<Asked, Refusal> {
     let query = path.split_once('?').map_or("", |(_, query)| query);
-    place(url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == "folder").map(|(_, folder)| folder).as_deref())
+    let said = |field: &str| url::form_urlencoded::parse(query.as_bytes()).find(|(name, _)| name == field).map(|(_, said)| said.into_owned());
+    Ok(Asked { folder: place(said("folder").as_deref())?, session: said("session").filter(|session| !session.is_empty()) })
 }
 
 fn place(folder: Option<&str>) -> Result<PathBuf, Refusal> {

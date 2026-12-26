@@ -2071,7 +2071,7 @@
     },
     "GET kuvo/project-starts": {
       "area": "projects",
-      "description": "What the files of the project a folder is in (folder) would start or change by themselves once an agent works there, for every agent: servers, hooks, plugins, sign-in helpers, addresses and more, each with the person's yes or no to exactly that. Until everything that asks has a yes, agents start without it (held)."
+      "description": "What the files of the project a folder is in (folder) would start or change by themselves once an agent works there, for every agent: servers, hooks, plugins, sign-in helpers, addresses and more, each with the person's yes or no to exactly that. Until everything that asks has a yes, agents start without it (held). With a conversation there (session), as that one goes by it: in Full Access nothing is asked, and only a no holds the project."
     },
     "GET kuvo/project-starts/events": {
       "area": "projects",
@@ -2079,7 +2079,7 @@
     },
     "GET kuvo/project-starts/saved/events": {
       "area": "projects",
-      "description": "The choices saved on this computer, for Settings while Permissions is open. The first line lists the folders and each later line has only the changes. No project file is read."
+      "description": "The choices saved on this computer, and what conversations in Full Access started that nobody was asked about (unasked), for Settings while Permissions is open. The first line lists the folders and each later line has only the changes. No project file is read."
     },
     "POST kuvo/project-starts": {
       "area": "projects",

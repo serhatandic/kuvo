@@ -1689,7 +1689,7 @@ impl Actor {
         };
         // What the project would start by itself waits for the person's yes, asked about anew
         // each turn: a yes or a change counts from the next one.
-        let project = claude_start::at_turn(&self.program.home, &self.directory).await?;
+        let project = claude_start::at_turn(&self.program.home, &self.directory, &self.session).await?;
         if !project.instructions.is_empty() {
             input.instructions = format!("{}\n\n{}", input.instructions, project.instructions);
         }

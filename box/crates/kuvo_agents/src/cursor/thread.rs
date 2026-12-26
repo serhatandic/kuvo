@@ -569,7 +569,7 @@ impl Actor {
             .plugin(&self.shared.home)
             .await?;
         // What the project would start by itself waits for the person's yes, asked about anew each turn.
-        let project = cursor_start::at_turn(&self.shared.home, &self.directory, skills.clone()).await?;
+        let project = cursor_start::at_turn(&self.shared.home, &self.directory, &self.session_id, skills.clone()).await?;
         for (name, agent) in project.agents {
             agents.entry(name).or_insert(agent);
         }
@@ -1417,7 +1417,7 @@ mod tests {
     /// The computer's servers as the host has them now.
     struct Host(Mutex<ComputerServers>);
     impl ServerHost for Host {
-        fn servers<'a>(&'a self, _: &'a Path, _: bool) -> BoxFuture<'a, ComputerServers> {
+        fn servers<'a>(&'a self, _: &'a str, _: &'a Path, _: bool) -> BoxFuture<'a, ComputerServers> {
             let found = self.0.lock().unwrap().clone();
             async move { found }.boxed()
         }

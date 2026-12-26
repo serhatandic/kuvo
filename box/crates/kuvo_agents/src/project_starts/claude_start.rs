@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use kuvo_store::home::Home;
 
-use super::{Kind, State, View, canonical, claude::LOCAL, command_text, instructions, listed, markdown, text};
+use super::{Kind, View, canonical, claude::LOCAL, command_text, instructions, listed, markdown, text};
 use crate::accounts::AgentKind;
 
 /// What of a skill's own files is copied at most.
@@ -50,8 +50,8 @@ impl PartialEq for ClaudeStart {
 }
 impl Eq for ClaudeStart {}
 
-pub(crate) async fn at_turn(home: &Home, folder: &Path) -> io::Result<ClaudeStart> {
-    let view = super::view_now(home, folder).await?;
+pub(crate) async fn at_turn(home: &Home, folder: &Path, session: &str) -> io::Result<ClaudeStart> {
+    let view = super::view_at_turn(home, folder, session).await?;
     let (home, folder) = (home.clone(), folder.to_owned());
     tokio::task::spawn_blocking(move || claude_start(&home, &folder, &view)).await?
 }
@@ -138,7 +138,7 @@ fn held(home: &Home, view: &View) -> io::Result<ClaudeStart> {
 /// Only the uncommitted files are left out, and all of them but the rules without a yes handed back.
 fn without_rules(view: &View) -> ClaudeStart {
     let (levels, main) = places(view);
-    let allowed: Vec<&str> = view.entries().filter(|(entry, state)| entry.kind == Kind::Rule && !entry.asks && *state == State::Yes).map(|(entry, _)| entry.name.as_str()).collect();
+    let allowed: Vec<&str> = view.entries().filter(|(entry, state)| entry.kind == Kind::Rule && !entry.asks && view.counts(*state)).map(|(entry, _)| entry.name.as_str()).collect();
     let mut start = ClaudeStart { sources: Some("user,project"), ..ClaudeStart::default() };
     // (The nearest last: what's said twice counts as it says.)
     for level in main.iter().chain(&levels) {

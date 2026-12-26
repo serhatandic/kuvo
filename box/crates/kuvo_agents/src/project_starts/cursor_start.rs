@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use kuvo_store::home::Home;
 
-use super::{Found, contents, listed, markdown, marked, text, view_now};
+use super::{Found, contents, listed, markdown, marked, text, view_at_turn};
 use crate::{accounts::AgentKind, custom_subagents::READS};
 
 /// In the order the SDK looks through them.
@@ -27,8 +27,8 @@ pub(crate) struct CursorStart {
 
 /// For the next turn in `folder`: a yes or a change counts from that one. `skills`: the folder Kuvo's
 /// are in.
-pub(crate) async fn at_turn(home: &Home, folder: &Path, skills: Option<PathBuf>) -> io::Result<CursorStart> {
-    let view = view_now(home, folder).await?;
+pub(crate) async fn at_turn(home: &Home, folder: &Path, session: &str, skills: Option<PathBuf>) -> io::Result<CursorStart> {
+    let view = view_at_turn(home, folder, session).await?;
     if !view.holds(AgentKind::Cursor) {
         return Ok(CursorStart::default());
     }

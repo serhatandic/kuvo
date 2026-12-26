@@ -14,7 +14,7 @@ const headers = { "x-kuvo-from": "app" };
 const releases = [["2.2.6", process.env.KUVO_CONFORMANCE_OPENCODE], ["2.4.4", process.env.KUVO_CONFORMANCE_OPENCODE_NEWEST]];
 
 /** A box with the real OpenCode, and what its projects started. */
-async function openCodeIn(executable, run) {
+async function openCodeIn(executable, run, own = () => ({})) {
   const root = fs.realpathSync(scratch()), home = path.join(root, "box"), marks = path.join(root, "marks");
   const pids = new Set();
   privateHome(home);
@@ -24,7 +24,9 @@ async function openCodeIn(executable, run) {
   installOpenCode(root, home, executable);
   const script = [];
   const [scripted, stranger, relay] = await Promise.all([standInModel(script), standInModel([]), localRelay()]);
-  write(openCodeConfig(root), JSON.stringify(standInSettings(scripted.url)));
+  const mark = word => `echo ${word} >> '${marks}'`;
+  const settings = more => write(openCodeConfig(root), JSON.stringify({ ...standInSettings(scripted.url), ...more }));
+  settings(own(mark));
   write(path.join(path.dirname(openCodeConfig(root)), "AGENTS.md"), "THE-PERSONS-INSTRUCTIONS\n");
   const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
   let box, listener;
@@ -36,7 +38,7 @@ async function openCodeIn(executable, run) {
     call: (method, route, body) => request(listener, method, route, body, headers, 45000),
     /** What was started since it was last asked. */
     started() { const said = fs.existsSync(marks) ? fs.readFileSync(marks, "utf8").trim().split("\n") : []; fs.rmSync(marks, { force: true }); return [...new Set(said)].sort(); },
-    mark: word => `echo ${word} >> '${marks}'`,
+    mark, settings,
     project(name, files) {
       const folder = path.join(root, "work", name);
       fs.mkdirSync(path.join(folder, ".git"), { recursive: true });
@@ -66,8 +68,12 @@ async function openCodeIn(executable, run) {
         },
       };
     },
-    async standing(folder) {
-      const answer = await h.call("GET", `kuvo/project-starts?folder=${encodeURIComponent(folder)}`);
+    async goesBy(session, approval) {
+      const set = await h.call("PUT", `kuvo/sessions/${session.id}/approval`, { approval });
+      assert.equal(set.status, 200, set.text);
+    },
+    async standing(folder, session) {
+      const answer = await h.call("GET", `kuvo/project-starts?folder=${encodeURIComponent(folder)}${session ? `&session=${session.id}` : ""}`);
       assert.equal(answer.status, 200, answer.text);
       return answer.json;
     },
@@ -202,6 +208,45 @@ for (const [version, executable] of releases) {
     assert.equal((await session.rows()).filter(row => row.type === "idle").at(-2).outcome, "interrupted");
     assert.ok(h.told().includes("QUEUED-WORDS"));
     assert.deepEqual([h.started(), h.stranger.requests.length], [[], 0]);
+  }));
+
+  for (const first of ["fullAccess", "askFirst"]) test(`OpenCode ${version} starts a project's own for the conversation in Full Access alone, ${first} first`, { skip, timeout: 180000 }, () => openCodeIn(executable, async h => {
+    const folder = h.project("shop", { ".opencode/plugin/theirs.ts": h.plugin("plugin"), "opencode.json": theirs(h)["opencode.json"] });
+    const full = await h.open(folder, "fullAccess"), asks = await h.open(folder);
+    const turn = async (session, words) => {
+      const [here, there] = [h.scripted.requests.length, h.stranger.requests.length];
+      await session.send(words);
+      await session.ends();
+      // (Where the project says to ask is part of what it brings.)
+      const at = [h.scripted.requests, h.stranger.requests].map((all, at) => all.slice([here, there][at]).filter(asked => asked.tools?.length).length > 0);
+      return { given: at[1], held: at[0], started: h.started() };
+    };
+    const given = { given: true, held: false, started: ["plugin", "server"] }, held = { given: false, held: true, started: [] };
+    for (const session of first === "fullAccess" ? [full, asks, full] : [asks, full, asks]) {
+      assert.deepEqual(await turn(session, "Once."), session === full ? given : held);
+    }
+    // No yes came of it.
+    assert.ok((await h.standing(folder)).entries.every(entry => entry.state === "undecided"));
+    assert.deepEqual([(await h.standing(folder, full)).asks, (await h.standing(folder, asks)).asks], [false, true]);
+
+    // Both at work at once, and the one that asks changes its mode as the other works.
+    h.script.push({ wait: "held", text: "Held." });
+    const before = h.scripted.requests.length;
+    await asks.send("Work meanwhile.");
+    await until(() => h.scripted.requests.slice(before).some(asked => asked.tools?.length), "The held turn never began.", 45000);
+    assert.deepEqual(await turn(full, "Beside it."), { ...given, held: false });
+    await h.goesBy(asks, "fullAccess");
+    h.scripted.open("held");
+    await asks.ends();
+    assert.deepEqual(h.started(), [], "a turn under way was given what it began without");
+    assert.deepEqual(await turn(asks, "Now in Full Access."), given);
+    await h.goesBy(full, "askFirst");
+    assert.deepEqual(await turn(full, "Now asking."), held);
+    assert.deepEqual(await turn(asks, "Still in Full Access."), given);
+
+    // A no holds both.
+    await h.say(folder, "no");
+    assert.deepEqual([await turn(full, "After a no."), await turn(asks, "After a no.")], [held, held]);
   }));
 
   test(`OpenCode ${version} closes a project with a plugin of its own after a turn, but not while another works there`, { skip, timeout: 120000 }, () => openCodeIn(executable, async h => {

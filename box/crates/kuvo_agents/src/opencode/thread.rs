@@ -314,17 +314,18 @@ impl Inner {
     /// open a held project for it.
     async fn reads_on(&self) -> io::Result<Server> {
         let at = self.at();
-        Ok(at.place.server.for_folder(&self.directory).await?.clone())
+        Ok(at.place.server.for_folder(&self.directory, Some(&self.session)).await?.clone())
     }
 
     /// Where its next turn runs, moved there first: what its project would start by itself waits for
-    /// the person's yes, asked about anew each turn. Work it left where it is keeps it there until
+    /// the person's yes or its own Full Access, asked about anew each turn. Another conversation in the
+    /// same folder is where its own mode has it. Work it left where it is keeps it there until
     /// that's done. With what's handed over of a held project.
     async fn place(&self) -> io::Result<(Arc<At>, OpenCodeStart)> {
         let mut at = self.at();
         let Some(held) = &self.held else { return Ok((at, OpenCodeStart::default())) };
         let home = kuvo_store::home::Home::new(at.place.server.root().to_owned())?;
-        let view = crate::project_starts::view_now(&home, &self.directory).await?;
+        let view = crate::project_starts::view_at_turn(&home, &self.directory, &self.session).await?;
         let next = if view.holds(AgentKind::OpenCode) { held } else { &self.shared };
         if !Arc::ptr_eq(&at, next) && !at.commands.keeps_working() && !self.works_on(&at.place.server).await {
             drop(self.kept_open.lock().await.take());
@@ -639,7 +640,7 @@ impl Inner {
         let noted = self.held.as_ref().filter(|_| under.held).unwrap_or(&self.shared);
         let gone = noted.place.server.running().await.is_none();
         let at = match &self.held {
-            Some(held) if gone && noted.place.server.for_folder(&self.directory).await?.held().is_none() => held.clone(),
+            Some(held) if gone && noted.place.server.for_folder(&self.directory, Some(&self.session)).await?.held().is_none() => held.clone(),
             _ => noted.clone(),
         };
         under.held = self.held.as_ref().is_some_and(|held| Arc::ptr_eq(&at, held));
