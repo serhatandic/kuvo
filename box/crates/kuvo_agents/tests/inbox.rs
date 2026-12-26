@@ -37,6 +37,8 @@ mod reads;
 mod restart;
 #[path = "inbox/switch.rs"]
 mod switch;
+#[path = "inbox/waiting.rs"]
+mod waiting;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -106,6 +108,7 @@ struct Script {
     leave: Leave,
     /// Another coding agent connected beside the first.
     also: Option<AgentKind>,
+    waiting: Option<waiting::Wait>,
     /// Its resident's agents, as its sessions run on them.
     agents: Option<ResidentAgents>,
     /// The accounts a turn was done with, as their plans' limits heard it.
@@ -148,6 +151,7 @@ fn script() -> Shared {
         stops: 0,
         leave: Leave::Now,
         also: None,
+        waiting: None,
         agents: None,
         finished: Vec::new(),
         release: Vec::new(),
@@ -181,6 +185,14 @@ impl Adoption for StandAgent {
 }
 
 impl Agent for StandAgent {
+    fn waiting_before_turn<'a>(&'a self, session: &'a str) -> futures_util::future::BoxFuture<'a, Option<kuvo_agents::roster::TurnReadiness>> {
+        Box::pin(async move {
+            let script = self.0.lock().unwrap();
+            let (id, wait) = script.waiting.as_ref()?;
+            (session == id && self.1 == AgentKind::Codex).then(|| wait.subscribe())
+        })
+    }
+
     fn probe_account(
         &self,
     ) -> futures_util::future::BoxFuture<'_, Result<AccountStatus, CheckFailure>> {

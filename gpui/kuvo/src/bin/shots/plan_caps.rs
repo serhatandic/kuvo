@@ -61,7 +61,7 @@ fn waits() -> Vec<(&'static str, LimitSaid)> {
 }
 
 fn send_all() -> Action {
-    Action { id: "resume".into(), title: "Send All Now".into(), tooltip: Some("Send the waiting messages now, one after another".into()) }
+    Action { id: "resume".into(), title: "Send All Now".into(), tooltip: Some("Send the waiting messages now, one after another".into()), stop: None }
 }
 
 // MARK: Whole windows

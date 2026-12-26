@@ -234,7 +234,7 @@ impl Prompt {
 #[derive(Clone, Deserialize)]
 struct TurnWait {
     line: String,
-    commands: usize,
+    commands: Vec<String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -949,7 +949,7 @@ async fn with_items(
             if let Some(wait) = &item.turn_wait
                 && !item.handed_over && !item.unconfirmed && !item.preparing
             {
-                actions::waiting(&mut row, &wait.line, wait.commands);
+                actions::waiting(&mut row, &wait.line, &wait.commands);
             } else {
                 actions::item(&mut row, steers);
             }
@@ -1389,7 +1389,7 @@ pub(crate) async fn advance(
     id: &str,
     how: Advance,
 ) -> Result<bool, Refusal> {
-    advance_batch(engine, target, session, id, how, &[]).await
+    advance_batch(engine, target, session, id, how, &[], None).await
 }
 
 async fn advance_batch(
@@ -1399,6 +1399,7 @@ async fn advance_batch(
     id: &str,
     how: Advance,
     entries: &[Inbox],
+    stop: Option<&str>,
 ) -> Result<bool, Refusal> {
     let running = is_running(engine, target, session)
         .await
@@ -1474,7 +1475,14 @@ async fn advance_batch(
     // Releasing routine news lets the agent's timer or next prompt take it.
     // Only an explicit Send Now may override its deadline or deferral.
     let now = matches!(how, Advance::Now | Advance::RetryNow) || (!running && !item.is_routine());
-    let begins = match target.0.advance_line(session, id, now, how == Advance::RetryNow).await {
+    // A retry of an uncertain handoff never offers a stop. This also
+    // applies when a previously displayed offer is out of date.
+    let commands = match (how, stop, &item.turn_wait) {
+        (Advance::RetryNow, Some(stop), Some(wait)) if !item.unconfirmed && !item.preparing && !running =>
+            wait.commands.iter().filter(|id| stop.split(',').any(|shown| *id == shown)).cloned().collect(),
+        _ => Vec::new(),
+    };
+    let begins = match target.0.advance_line(session, id, now, how == Advance::RetryNow, &commands).await {
         Ok(begins) => begins && !item.is_routine(),
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(save_failed(error)),
@@ -2185,12 +2193,13 @@ where
 {
     let session = sessions::id(&call)?;
     let id = queue_item(&call)?;
+    let stop = crate::query(&call.request.path, "stop");
     let engine = engine.clone();
     let work = async move {
         let _turn = engine.turn(&session).await;
         let _admitted = crate::session_move::admit(&engine, &session, None).await?;
         let lease = command_target(&engine, &session).await?;
-        if !advance(&engine, lease.target(), &session, &id, how).await? {
+        if !advance_batch(&engine, lease.target(), &session, &id, how, &[], stop.as_deref()).await? {
             return Err(not_waiting());
         }
         Ok::<_, Refusal>(
@@ -3371,7 +3380,7 @@ async fn advance_next(
     let Some(id) = queue.next(entries) else {
         return Ok(true);
     };
-    advance_batch(engine, target, session, id, Advance::AfterTurn, entries).await
+    advance_batch(engine, target, session, id, Advance::AfterTurn, entries, None).await
 }
 
 pub(crate) fn sendable(files: &[Value]) -> Vec<Value> {

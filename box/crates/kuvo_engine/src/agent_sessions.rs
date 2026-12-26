@@ -673,7 +673,7 @@ pub trait AgentSessionSource: Send + Sync {
     /// Deliver a waiting message at the next step where the agent supports
     /// steering, otherwise after its turn. Never interrupt a running tool. Whether it begins a
     /// turn: false where one is under way that goes on, true too while a stopped one still ends.
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, _retry: bool) -> AgentCall<'a, bool> {
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, now: bool, _retry: bool, _stop: &'a [String]) -> AgentCall<'a, bool> {
         Box::pin(async move { self.set_delivery(id, item, false).await.map(|()| now) })
     }
 

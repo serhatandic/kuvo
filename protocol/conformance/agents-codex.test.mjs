@@ -2517,6 +2517,8 @@ for (const idle of [false, "Stop", "Send Now", "natural exit"]) test(idle ? `the
             for (const offer of Object.values(item.actions)) {
               assert.equal(offer.go.id, "now");
               assert.match(offer.go.title, /stop.*send now/i);
+              assert.equal(offer.go.stop, command.id);
+              assert.equal(offer.menu.find(action => action.id === "now").stop, command.id);
               assert.match(offer.menu.find(action => action.id === "now").title, /stop.*send now/i);
             }
           }
@@ -2525,7 +2527,8 @@ for (const idle of [false, "Stop", "Send Now", "natural exit"]) test(idle ? `the
           assert.ok(heldCodex(home, initial.child));
           if (idle === "natural exit") write(path.join(base.HOME, "server-ended"), "");
           else if (idle === "Send Now") {
-            const send = await request(second, "POST", queue + "/msg_whileBusy/now", undefined, headers);
+            const offered = items[0].actions.idle.go.stop;
+            const send = await request(second, "POST", queue + "/msg_whileBusy/now?stop=" + encodeURIComponent(offered), undefined, headers);
             assert.equal(send.status, 200, send.text);
           } else {
             const stop = await request(second, "POST", `kuvo/shell/${encodeURIComponent(command.id)}/stop`, {}, headers);

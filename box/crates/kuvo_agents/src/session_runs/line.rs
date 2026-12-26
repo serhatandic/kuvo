@@ -35,13 +35,15 @@ pub(super) async fn before_turn(
     session: &str,
 ) -> Option<(crate::roster::TurnWait, crate::roster::TurnReadiness)> {
     for entry in agents.roster().all() {
-        let Some(mut changes) = entry.agent.waiting_before_turn(session).await else { continue };
+        let Some(changes) = entry.agent.waiting_before_turn(session).await else { continue };
         // Work on an old provider doesn't block a different one.
         let header = store.read(session).await.ok()??;
         let provider = header.shared_fields().get("model")?["providerID"].as_str()
             .and_then(crate::accounts::Provider::of_model)?;
         if entry.account.provider() == provider {
-            let wait = changes.borrow_and_update().clone()?;
+            // A replacement during the header read still needs a recheck,
+            // even when the new list of commands happens to be identical.
+            let wait = changes.borrow().clone()?;
             return Some((wait, changes));
         }
     }
@@ -2674,15 +2676,6 @@ impl Service {
         }
         // (An answer to what it asks goes into the turn that asked.)
         if now && input.card_answer.is_none() && (retry || persons(&input)) {
-            // Only the explicit Send Now route sets retry. Automatic queue
-            // releases and saved intents must never terminate a command.
-            if retry && matches!(conversation.doing, Doing::Idle)
-                && let Some((wait, _)) = before_turn(&self.agents, &self.store, session).await
-            {
-                for command in wait.commands {
-                    self.store.background().stop(&command).await;
-                }
-            }
             state.conversation(session).now_waits.push(input.id.clone());
             if self.stop_for_now(state, session).await {
                 return Ok(());
@@ -3493,6 +3486,12 @@ impl Service {
             conversation.asked = Some(super::Asked { ended, go });
             return;
         }
+        // Subscribe before checking which agent owns this line. The old
+        // thread may never report another change (a server can run for days).
+        let mut roster = self.agents.roster_changes();
+        roster.borrow_and_update();
+        let mut selection = self.store.selections.subscribe();
+        let mut accounts = self.agents.feed().account_changes();
         if parked.is_none()
             && let Some((_, mut changes)) = before_turn(&self.agents, &self.store, session).await
         {
@@ -3503,10 +3502,17 @@ impl Service {
             let session = session.to_owned();
             let store = self.store.clone();
             tokio::spawn(async move {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return,
-                    _ = changes.changed() => {}
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return,
+                        _ = changes.changed() => break,
+                        _ = roster.changed() => break,
+                        edit = selection.recv() => {
+                            if !matches!(edit, Ok(id) if id != session) { break; }
+                        }
+                        _ = accounts.changed() => break,
+                    }
                 }
                 store.line_changed();
                 if let Some(commands) = commands.upgrade() {

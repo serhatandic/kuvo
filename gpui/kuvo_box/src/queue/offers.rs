@@ -10,6 +10,9 @@ pub struct Action {
     pub title: String,
     #[serde(default)]
     pub tooltip: Option<String>,
+    /// The commands named by this offer. Return unchanged only on its click.
+    #[serde(default)]
+    pub stop: Option<String>,
 }
 
 /// What's offered in one of a conversation's states: a line of words, the main action (`go`) and

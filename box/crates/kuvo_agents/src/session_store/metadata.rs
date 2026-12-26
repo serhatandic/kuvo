@@ -127,6 +127,12 @@ pub fn can_move_project(header: &Map<String, Value>) -> bool {
 }
 
 impl SessionStore {
+    pub(crate) fn selection_changed(&self, id: &str) {
+        if self.selections.receiver_count() != 0 {
+            let _ = self.selections.send(id.to_owned());
+        }
+    }
+
     /// Refile an idle conversation in place. As in a move between computers, the
     /// stored transcript stays; native threads and file snapshots of the former
     /// folder cannot be taken up at the new one. The next turn hands over history
@@ -451,7 +457,10 @@ impl SessionStore {
                 "time": {"created": crate::turn_projection::now()}, "text": said,
             }));
         }
-        self.write_messages(id, rows).await?;
+        let notice = self.write_messages(id, rows).await;
+        // The model is already saved even if the notice couldn't be.
+        self.selection_changed(id);
+        notice?;
         Ok(Some(Some(previous.unwrap_or(Value::Null))))
     }
 
@@ -540,6 +549,9 @@ impl SessionStore {
                 let _ = send.send(header.clone());
             })
             .await?;
+        if changed {
+            self.selection_changed(id);
+        }
         Ok(changed.then(|| updated.try_recv().ok()).flatten())
     }
 

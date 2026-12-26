@@ -290,7 +290,15 @@ impl BoxClient {
 
     /// Send Now: `item` to the agent right away, the step under way stopped for it.
     pub fn send_queued_now(&self, session: &str, item: &str) -> Result<()> {
-        self.done(&Request::post(format!("{}/{}/now", route(session), paths::segment(item)), serde_json::json!({})))
+        self.send_queued_with_stop(session, item, None)
+    }
+
+    pub fn send_queued_with_stop(&self, session: &str, item: &str, stop: Option<&str>) -> Result<()> {
+        let mut path = format!("{}/{}/now", route(session), paths::segment(item));
+        if let Some(stop) = stop {
+            path.push_str(&format!("?stop={}", paths::query_value(stop)));
+        }
+        self.done(&Request::post(path, serde_json::json!({})))
     }
 
     pub fn reorder_queue(&self, session: &str, item: &str, anchor: &str, before: bool) -> Result<Queue> {

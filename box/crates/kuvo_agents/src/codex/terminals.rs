@@ -1,6 +1,6 @@
 //! The commands Codex left running in background terminals, as its app-server last listed them.
-//! Each with a command goes in the conversation's commands, with what it printed and Stop through
-//! Codex; one without is a task. Codex doesn't say when one ends: it's listed again every while,
+//! Each goes in the conversation's commands with Stop through Codex, even if only the process ID
+//! is known. Codex doesn't say when one ends: it's listed again every while,
 //! until none is left. A list that fails isn't taken for none.
 
 use std::{
@@ -48,8 +48,8 @@ struct Terminal {
     item: Option<String>,
     since: u64,
     order: WorkOrder,
-    /// Its id in the bar, when it has a command.
-    shell: Option<String>,
+    /// Its id in the bar.
+    shell: String,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -109,7 +109,7 @@ impl Terminals {
 
     pub(super) fn turn_wait(&self, children: bool) -> crate::roster::TurnWait {
         let jobs: Vec<_> = self.listed.iter()
-            .filter_map(|terminal| self.background.command(terminal.shell.as_deref()?))
+            .filter_map(|terminal| self.background.command(&terminal.shell))
             .filter(|job| job.running)
             .collect();
         let line = match jobs.as_slice() {
@@ -139,10 +139,7 @@ impl Terminals {
                         item: terminal.item.clone(),
                         since: terminal.since,
                         order: terminal.order.clone(),
-                        job: terminal
-                            .shell
-                            .as_deref()
-                            .and_then(|id| self.background.command(id)),
+                        job: self.background.command(&terminal.shell),
                     })
                     .collect(),
                 outputs: lock(&self.outputs)
@@ -175,18 +172,20 @@ impl Terminals {
         self.through = saved.through;
         self.unknown = saved.unknown;
         for terminal in saved.listed {
-            let shell = terminal.job.map(|job| {
-                let id = job.id.clone();
-                self.background.restore(
-                    job,
-                    Arc::new(Source {
-                        outputs: self.outputs.clone(),
-                        item: terminal.item.clone(),
-                        stop: stop(&terminal.id),
-                    }),
-                );
-                id
+            let source = Arc::new(Source {
+                outputs: self.outputs.clone(),
+                item: terminal.item.clone(),
+                stop: stop(&terminal.id),
             });
+            let shell = if let Some(job) = terminal.job {
+                let id = job.id.clone();
+                self.background.restore(job, source);
+                id
+            } else {
+                // Older residents saved a terminal without its command as a task.
+                self.background.add(&self.session, &self.cwd, &process_label(&terminal.id),
+                    source, terminal.since, terminal.order.clone(), false)
+            };
             self.listed.push(Terminal {
                 id: terminal.id,
                 item: terminal.item,
@@ -261,11 +260,17 @@ impl Terminals {
             .map(|terminal| (terminal.id.clone(), terminal))
             .collect();
         for Listed { id, item, command } in listed {
-            // (Another command in a terminal of the same id isn't the one known.)
+            let command = command.map(|c| unwrap_shell(&c)).filter(|c| !c.trim().is_empty());
+            // A reused process ID is not authority to stop its new command.
+            // Without an item ID a changed, known command is the only clue.
             let same = match before.remove(&id) {
-                Some(known) if known.item == item => Some(known),
+                Some(known) if known.item == item && (item.is_some() || command.as_ref().is_none_or(|new| {
+                    self.background.command(&known.shell).is_some_and(|job| {
+                        &job.command == new || job.command == process_label(&id)
+                    })
+                })) => Some(known),
                 Some(other) => {
-                    before.insert(format!("{id} ended"), other);
+                    self.background.end(&other.shell, None);
                     None
                 }
                 None => None,
@@ -279,25 +284,24 @@ impl Terminals {
                 (None, Some(known)) => (known.since, known.order.clone()),
                 (None, None) => (now(), WorkOrder::next()),
             };
-            let mut shell = same.and_then(|known| known.shell);
-            if shell.is_none()
-                && let Some(command) = command
-            {
-                let source = Arc::new(Source {
-                    outputs: self.outputs.clone(),
-                    item: item.clone(),
-                    stop: stop(&id),
-                });
-                shell = Some(self.background.add(
-                    &self.session,
-                    &self.cwd,
-                    &unwrap_shell(&command),
-                    source,
-                    since,
-                    order.clone(),
-                    false,
-                ));
-            }
+            let source = || Arc::new(Source {
+                outputs: self.outputs.clone(),
+                item: item.clone(),
+                stop: stop(&id),
+            });
+            let shell = if let Some(known) = same {
+                if let Some(command) = command
+                    && let Some(mut job) = self.background.command(&known.shell)
+                    && job.command == process_label(&id) && job.command != command
+                {
+                    job.command = command;
+                    self.background.restore(job, source());
+                }
+                known.shell
+            } else {
+                let label = command.unwrap_or_else(|| process_label(&id));
+                self.background.add(&self.session, &self.cwd, &label, source(), since, order.clone(), false)
+            };
             self.listed.push(Terminal {
                 id,
                 item,
@@ -307,9 +311,7 @@ impl Terminals {
             });
         }
         for terminal in before.into_values() {
-            if let Some(shell) = terminal.shell {
-                self.background.end(&shell, None);
-            }
+            self.background.end(&terminal.shell, None);
         }
         // A recent history for commands not listed yet: listed ones keep their own times.
         while self.started.len() > STARTS_KEPT {
@@ -348,9 +350,7 @@ impl Terminals {
     /// Its app-server or thread changed, or it closed: what was listed went with it.
     pub fn reset(&mut self) {
         for terminal in self.listed.drain(..) {
-            if let Some(shell) = terminal.shell {
-                self.background.end(&shell, None);
-            }
+            self.background.end(&terminal.shell, None);
         }
         lock(&self.outputs).clear();
         self.through.clear();
@@ -360,21 +360,13 @@ impl Terminals {
         self.tell();
     }
 
-    /// Terminals without a command, and what isn't known yet, are its tasks.
     fn tell(&self) {
-        let mut tasks: Vec<Helper> = self
-            .listed
-            .iter()
-            .filter(|terminal| terminal.shell.is_none())
-            .map(|terminal| Helper {
-                id: terminal.id.clone(),
-                since: terminal.since,
-                order: Some(terminal.order.clone()),
-            })
-            .collect();
-        tasks.extend(self.unknown.clone());
-        self.background.set_tasks(&self.session, tasks);
+        self.background.set_tasks(&self.session, self.unknown.clone().into_iter().collect());
     }
+}
+
+fn process_label(id: &str) -> String {
+    format!("Codex process {id}")
 }
 
 /// A terminal's command, read from what Codex said it printed and stopped through Codex.
@@ -510,12 +502,34 @@ mod tests {
         assert_eq!(wait.commands, [work["ses_a"].commands[0].id.clone()]);
     }
 
-    #[test]
-    fn a_terminal_without_a_command_is_a_task() {
+    #[tokio::test]
+    async fn a_process_id_alone_gives_a_visible_stoppable_command() {
         let background = Background::default();
         let mut terminals = Terminals::new("ses_a", "/work", background.clone());
-        terminals.listed(vec![terminal("p1", None, None)], never);
-        assert_eq!(background.work(false)["ses_a"].tasks[0].id, "p1");
+        let stops = Arc::new(AtomicUsize::new(0));
+        let counted = stops.clone();
+        terminals.listed(vec![terminal("p1", None, None)], move |process| {
+            assert_eq!(process, "p1");
+            let counted = counted.clone();
+            Arc::new(move || {
+                counted.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async {})
+            })
+        });
+        let wait = terminals.turn_wait(false);
+        assert!(wait.line.contains("p1"));
+        assert_eq!(wait.commands, [background.running("ses_a", false)[0].id.clone()]);
+        let mut saved = terminals.snapshot().unwrap();
+        saved["listed"][0]["job"] = Value::Null;
+        let mut adopted = Terminals::new("ses_a", "/work", Background::default());
+        adopted.restore(saved, never);
+        let restored = adopted.turn_wait(false);
+        assert_eq!(restored.commands.len(), 1);
+        adopted.listed(vec![terminal("p1", None, Some("npm test"))], never);
+        assert_eq!(adopted.turn_wait(false).commands, restored.commands);
+        assert!(adopted.turn_wait(false).line.contains("npm test"));
+        assert!(background.stop(&wait.commands[0]).await);
+        assert_eq!(stops.load(Ordering::Relaxed), 1);
         terminals.listed(Vec::new(), never);
         assert!(background.work(false).is_empty());
     }
@@ -552,6 +566,17 @@ mod tests {
         // A next app-server can reuse the process and item: a fresh start.
         terminals.listed(vec![terminal("p1", Some("c-1"), Some("npm test"))], never);
         assert!(background.running("ses_a", false)[0].started > since);
+    }
+
+    #[tokio::test]
+    async fn a_reused_process_without_an_item_cannot_inherit_a_stop_offer() {
+        let background = Background::default();
+        let mut terminals = Terminals::new("ses_a", "/work", background.clone());
+        terminals.listed(vec![terminal("p1", None, Some("build"))], never);
+        let offer = terminals.turn_wait(false);
+        terminals.listed(vec![terminal("p1", None, Some("run"))], never);
+        assert_ne!(terminals.turn_wait(false).commands, offer.commands);
+        assert!(!background.command(&offer.commands[0]).unwrap().running);
     }
 
     #[tokio::test]

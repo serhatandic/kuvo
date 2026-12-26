@@ -377,7 +377,7 @@ impl AgentSessionSource for Ran {
         })
     }
 
-    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, _: bool, _: bool) -> AgentCall<'a, bool> {
+    fn advance_line<'a>(&'a self, id: &'a str, item: &'a str, _: bool, _: bool, _: &'a [String]) -> AgentCall<'a, bool> {
         Box::pin(async move {
             self.set_delivery(id, item, false).await?;
             Ok(!self.busy || self.stopping.load(std::sync::atomic::Ordering::SeqCst))

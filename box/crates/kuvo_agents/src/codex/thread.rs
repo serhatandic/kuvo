@@ -741,7 +741,13 @@ impl Actor {
         let mut routes = self.shared.routes();
         if let Some(route) = routes.get_mut(&self.session) {
             route.native = self.native.clone();
-            route.server = self.server.as_ref().map(|server| server.id);
+            let server = self.server.as_ref().map(|server| server.id);
+            if route.server != server {
+                route.server = server;
+                // The wait belonged to the old server even when the new
+                // one happens to list the same work.
+                route.background.send_modify(|_| {});
+            }
         }
         drop(routes);
         if let (Some(server), Some(parent), Some(known)) = (

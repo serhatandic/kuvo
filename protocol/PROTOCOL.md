@@ -936,7 +936,10 @@ every client, and with no client connected.
   `conversation`) and `actions`, and the queue says `bar`, each for both of the conversation's
   states, `running` and `idle`. A client draws the state its conversation is in, as the box says
   whether it runs. A state is `{line?, go?, menu?}`: a line of words, the main action and the
-  rest, each action `{id, title, tooltip?}`. The `id` names the route, on the list the message came
+  rest, each action `{id, title, tooltip?, stop?}`. Only Stop and Send Now carries `stop`.
+  Return it unchanged as `?stop=` on that conversation's `now` request. Only the listed command IDs
+  still holding this conversation can be stopped. Plain Send Now and retries stop no background
+  commands. The `id` names the route, on the list the message came
   from (its conversation's `queue`, or this box's `delivery`): `steer`, `now` and `edit` on the
   message, `remove` its `DELETE`, `resume` the queue's. What sessions, wake-ups and others tell a bot
   waits as the rest does and isn't in its `items`, unless its delivery isn't confirmed. Held with

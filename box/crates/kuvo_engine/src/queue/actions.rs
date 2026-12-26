@@ -68,8 +68,8 @@ pub(crate) fn item(row: &mut Value, steers: bool) {
 
 /// A previous turn still owns the conversation. There is no running turn
 /// to steer into. Only offer to stop work the agent can already identify.
-pub(super) fn waiting(row: &mut Value, line: &str, commands: usize) {
-    let stop = match commands {
+pub(super) fn waiting(row: &mut Value, line: &str, commands: &[String]) {
+    let stop = match commands.len() {
         0 => None,
         1 => Some(("Stop and Send Now", "Stop this command and send your message")),
         _ => Some(("Stop Commands and Send Now", "Stop these commands and send your message")),
@@ -78,6 +78,15 @@ pub(super) fn waiting(row: &mut Value, line: &str, commands: usize) {
     let mut offer = json!({ "line": line, "menu": menu });
     if let Some((title, tip)) = stop {
         offer["go"] = action("now", title, Some(tip));
+        // The two controls carry the same snapshot of public command IDs.
+        // An old client or an ordinary retry sends no permission to stop.
+        let ids = commands.join(",");
+        offer["go"]["stop"] = json!(ids);
+        for action in offer["menu"].as_array_mut().unwrap() {
+            if action["id"] == "now" {
+                action["stop"] = json!(ids);
+            }
+        }
     }
     row["shownIn"] = json!("composer");
     row["actions"] = json!({ "idle": offer, "running": offer });
@@ -146,14 +155,17 @@ mod tests {
     #[test]
     fn a_stop_is_offered_only_when_the_agent_knows_which_commands_are_running() {
         let mut row = json!({ "from": null });
-        super::waiting(&mut row, "Checking", 0);
+        super::waiting(&mut row, "Checking", &[]);
         for state in ["idle", "running"] {
             let offer = &row["actions"][state];
             assert_eq!(ids(offer), ["edit", "remove"]);
             assert!(offer.get("go").is_none());
         }
-        super::waiting(&mut row, "Waiting for 2 commands", 2);
+        super::waiting(&mut row, "Waiting for 2 commands", &["a".into(), "b".into()]);
         let offer = &row["actions"]["idle"];
+        assert_eq!(offer["go"]["stop"], "a,b");
+        assert_eq!(offer["menu"][0]["stop"], "a,b");
+        assert!(offer["menu"][1].get("stop").is_none());
         assert_eq!(ids(offer), ["now", "edit", "remove"]);
         assert_eq!(offer["go"]["title"], "Stop Commands and Send Now");
         assert_eq!(offer["go"]["title"], offer["menu"][0]["title"]);

@@ -947,6 +947,9 @@ impl Shared {
                 self.account.server_stopped(server.id);
                 self.note_activity();
                 for route in self.routes().values() {
+                    if route.server == Some(server.id) {
+                        route.background.send_replace(None);
+                    }
                     let gap = (signal.as_deref() == Some("replay-gap")).then(|| {
                         server
                             .rpc
@@ -1099,6 +1102,9 @@ impl Shared {
     fn stopped(&self, server: u64) {
         self.note_activity();
         for route in self.routes().values() {
+            if route.server == Some(server) {
+                route.background.send_replace(None);
+            }
             let _ = route.events.send(Event::Stopped { server, gap: None });
         }
     }

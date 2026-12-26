@@ -1335,7 +1335,7 @@ impl SessionRuns {
                 && let Some((wait, _)) = line::before_turn(&self.agents, &self.store, session).await
             {
                 for item in &mut listed {
-                    item["turnWait"] = serde_json::json!({ "line": wait.line, "commands": wait.commands.len() });
+                    item["turnWait"] = serde_json::json!({ "line": wait.line, "commands": wait.commands });
                 }
             }
             return Ok(Some(listed));
@@ -1378,8 +1378,14 @@ impl SessionRuns {
     }
 
     pub async fn advance_line_retry(&self, session: String, id: String, now: bool, retry: bool) -> io::Result<bool> {
-        self.line(|reply| line::Request::SetDelivery {
-            session,
+        self.advance_with_stops(session, id, now, retry, &[]).await
+    }
+
+    /// Persist the request first. Only the Stop offer carries command IDs.
+    /// The actor is free while Codex answers, and each stop runs independently.
+    pub async fn advance_with_stops(&self, session: String, id: String, now: bool, retry: bool, stop: &[String]) -> io::Result<bool> {
+        let begins = self.line(|reply| line::Request::SetDelivery {
+            session: session.clone(),
             id,
             delivery: Delivery::Steer,
             into: true,
@@ -1387,7 +1393,16 @@ impl SessionRuns {
             retry,
             reply,
         })
-        .await
+        .await?;
+        if begins && now && retry && !stop.is_empty()
+            && let Some((wait, _)) = line::before_turn(&self.agents, &self.store, &session).await
+        {
+            let background = self.store.background();
+            futures_util::future::join_all(wait.commands.iter()
+                .filter(|id| stop.contains(id))
+                .map(|id| background.stop(id))).await;
+        }
+        Ok(begins)
     }
 
     /// Take a waiting message back. `defer`: one being handed to the agent
@@ -2458,6 +2473,7 @@ impl Service {
                 self.asks.forget_allowances(&session);
                 let conversation = state.conversation(&session);
                 conversation.retired = true;
+                conversation.waiting = None;
                 let _ = reply.send(Ok(conversation.doing.live().cloned()));
             }
             Command::RetireIdle { session, updated, sides, held, decided, reply } => {
@@ -2942,6 +2958,7 @@ impl Service {
         match operation {
             FileOperation::MovedProject => {
                 if let Ok(Value::Object(header)) = &result {
+                    self.store.selection_changed(&session);
                     self.asks.forget_allowances(&session);
                     self.agents.feed().emit_from("session.metadata.updated",
                         serde_json::json!({"sessionID":session}),

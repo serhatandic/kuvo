@@ -1690,13 +1690,15 @@ impl ConversationView {
     }
 
     /// Send Now: a waiting message to the agent right away, the step under way stopped for it.
-    pub fn send_queued_now(&mut self, item: String, cx: &mut Context<Self>) {
+    pub fn send_queued_now(&mut self, item: String, stop: Option<String>, cx: &mut Context<Self>) {
         let (client, session) = (self.client.clone(), self.session.clone());
         let delivery = self.composer.read(cx).delivery_box().clone();
         self.queue_change(move || {
-            let outcome = delivery.change(&session, &item, true);
-            if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
-            client.send_queued_now(&session, &item)
+            if stop.is_none() {
+                let outcome = delivery.change(&session, &item, true);
+                if !outcome.as_ref().is_err_and(|error| error.status() == Some(404)) { return outcome; }
+            }
+            client.send_queued_with_stop(&session, &item, stop.as_deref())
         }, "It couldn’t be sent now", cx);
     }
 
@@ -2837,7 +2839,7 @@ impl ConversationView {
             .child(div().debug_selector(move || now_selector).child(Button::new(SharedString::from(format!("now-waiting-{id}")), "Send Now").ghost().size(ButtonSize::Small)
                 .tooltip("Send Now: stops the agent's current step and gives it this")
                 .on_click(move |_, _, cx| {
-                    now.update(cx, |this, cx| this.send_queued_now(now_id.clone(), cx));
+                    now.update(cx, |this, cx| this.send_queued_now(now_id.clone(), None, cx));
                 })))
             .child(div().debug_selector(move || edit_selector).child(Button::new(SharedString::from(format!("edit-waiting-{id}")), "Edit").ghost().size(ButtonSize::Small).on_click(move |_, window, cx| {
                 edit.update(cx, |this, cx| {
@@ -2985,7 +2987,7 @@ impl ConversationView {
                         .when(go_steers, |button| button.icon(IconName::Steer).icon_size(IconSize::Nav))
                         .size(ButtonSize::Small)
                         .when_some(go_action.tooltip, |button, tooltip| button.tooltip(tooltip))
-                        .on_click(cx.listener(move |this, _, _, cx| if go_steers { this.steer_queued(go_id.clone(), cx) } else { this.send_queued_now(go_id.clone(), cx) })),
+                        .on_click(cx.listener(move |this, _, _, cx| if go_steers { this.steer_queued(go_id.clone(), cx) } else { this.send_queued_now(go_id.clone(), go_action.stop.clone(), cx) })),
                 )
             });
             let reason = offered.line.as_ref().filter(|_| !editing_here);
@@ -3013,7 +3015,7 @@ impl ConversationView {
                         let (view, item) = (view.clone(), item.clone());
                         menu = match action.id.as_str() {
                             "steer" => menu.entry(MenuEntry::new(action.title).on_select(move |_, cx| view.update(cx, |this, cx| this.steer_queued(item.clone(), cx)))),
-                            "now" => menu.entry(MenuEntry::new(action.title).on_select(move |_, cx| view.update(cx, |this, cx| this.send_queued_now(item.clone(), cx)))),
+                            "now" => menu.entry(MenuEntry::new(action.title).on_select(move |_, cx| view.update(cx, |this, cx| this.send_queued_now(item.clone(), action.stop.clone(), cx)))),
                             "edit" => menu.entry(MenuEntry::new(action.title).on_select(move |window, cx| {
                                 view.update(cx, |this, cx| {
                                     this.edit_waiting(item.clone(), true, cx);

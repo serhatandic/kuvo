@@ -185,6 +185,8 @@ pub struct SessionStore {
     told_rows: told::ToldRows,
     /// Counts each saved change to any conversation's line, for those listing what waits there.
     lines: tokio::sync::watch::Sender<u64>,
+    /// A different choice of agent, or a change to where a waiting line belongs.
+    pub(crate) selections: tokio::sync::broadcast::Sender<String>,
     kept_lines: line::kept::KeptLines,
     /// Durable transcript writes, for a tool that reaches its MCP server
     /// before the native event stream has projected its running block.
@@ -221,6 +223,7 @@ impl SessionStore {
             listed_windows: Default::default(),
             told_rows: Default::default(),
             lines: tokio::sync::watch::channel(0).0,
+            selections: tokio::sync::broadcast::channel(64).0,
             messages: tokio::sync::watch::channel(0).0,
             deleting: std::sync::Arc::new(tokio::sync::Semaphore::new(1)),
         }
@@ -1192,6 +1195,9 @@ impl SessionStore {
             lines.forget(&id_owned)?;
             sqlite::retire_agent_session(folder)
         }).await?;
+        if deleted {
+            self.selection_changed(id);
+        }
         if deleted && let Some(home) = self.home() {
             crate::cursor::folders::let_go(home, id.to_owned());
         }
