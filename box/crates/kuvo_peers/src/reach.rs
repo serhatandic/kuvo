@@ -162,6 +162,31 @@ impl Reach {
         (since != 0).then(|| since.saturating_add(took))
     }
 
+    /// The time we checked and the time a peer went away describe one observation.
+    /// Each file can stand alone on restart. Keep the checked-first order, with
+    /// one barrier for the names in the resident's already published run folder.
+    fn observation(&mut self, run: &Path, checked: Option<BTreeMap<String, Number>>, away: Option<BTreeMap<String, Number>>) -> io::Result<()> {
+        let (checked, away) = match (checked, away) {
+            (Some(checked), Some(away)) => (checked, away),
+            (Some(checked), None) => return self.write(run, CHECKED, checked),
+            (None, Some(away)) => return self.write(run, AWAY, away),
+            (None, None) => return Ok(()),
+        };
+        let writes = [
+            (run.join(FILES[CHECKED]), serde_json::to_vec(&checked)?),
+            (run.join(FILES[AWAY]), serde_json::to_vec(&away)?),
+        ];
+        let result = kuvo_store::files::write_atomic_batch(run, &writes, &[], |_| {});
+        // Even on error one or both renames may have happened.
+        let mut read = self.read.lock().expect("peer reach files");
+        read[CHECKED] = None;
+        read[AWAY] = None;
+        result?;
+        self.checked = checked;
+        self.away = away;
+        Ok(())
+    }
+
     pub fn unreachable(&mut self, run: &Path, key: &str, now: Millis) -> io::Result<()> {
         // A predecessor can have recorded a newer observation on disk before
         // this resident took up its peer view. Keep that record when changing one peer.
@@ -171,32 +196,29 @@ impl Reach {
             .get(key)
             .and_then(Number::as_f64)
             .unwrap_or_default();
-        if now as f64 - checked > CHECKED_EVERY as f64 {
+        let checked = (now as f64 - checked > CHECKED_EVERY as f64).then(|| {
             let mut next = self.checked.clone();
             next.insert(key.into(), now.into());
-            self.write(run, CHECKED, next)?;
-        }
-        if !self.away.contains_key(key) {
+            next
+        });
+        let away = (!self.away.contains_key(key)).then(|| {
             let mut next = self.away.clone();
             next.insert(key.into(), now.into());
-            self.write(run, AWAY, next)?;
-        }
-        Ok(())
+            next
+        });
+        self.observation(run, checked, away)
     }
 
     pub fn heard(&mut self, run: &Path, key: &str) -> io::Result<bool> {
         self.refresh(run);
-        if self.checked.contains_key(key) {
-            let mut next = self.checked.clone();
+        let removed = |times: &BTreeMap<String, Number>| times.contains_key(key).then(|| {
+            let mut next = times.clone();
             next.remove(key);
-            self.write(run, CHECKED, next)?;
-        }
-        let back = self.away.contains_key(key);
-        if back {
-            let mut next = self.away.clone();
-            next.remove(key);
-            self.write(run, AWAY, next)?;
-        }
+            next
+        });
+        let away = removed(&self.away);
+        let back = away.is_some();
+        self.observation(run, removed(&self.checked), away)?;
         Ok(back)
     }
 
@@ -331,6 +353,24 @@ fn read_times(path: &Path) -> BTreeMap<String, Number> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_second_reach_publication_recovers_the_first_and_retries_only_the_missing_one() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path();
+        let mut reach = Reach::load(run);
+        let at = 1_000_000;
+        let away = run.join(FILES[AWAY]);
+        let checked = run.join(FILES[CHECKED]);
+        std::fs::create_dir(&away).unwrap();
+        assert!(reach.unreachable(run, "peer", at).is_err());
+        let stamp = kuvo_store::files::file_stamp(&checked).unwrap().unwrap();
+        assert_eq!(Reach::load(run).last_found_away("peer"), Some(at));
+        std::fs::remove_dir(&away).unwrap();
+        reach.unreachable(run, "peer", at + 1).unwrap();
+        assert_eq!(kuvo_store::files::file_stamp(&checked).unwrap(), Some(stamp));
+        assert_eq!(Reach::load(run).away_since("peer"), Some(at + 1));
+    }
 
     #[test]
     fn a_standing_deadline_exists_only_until_kept_facts_change() {

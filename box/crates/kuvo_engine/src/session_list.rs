@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     Engine, api,
-    conversation::{Blocked, Moments},
+    conversation::{Blocked, Moments, Stopped},
     sessions::{Session, typed},
 };
 use kuvo_store::background::AtWork;
@@ -281,6 +281,11 @@ impl<'a> ListedRow<'a> {
     /// `archived`, `away`, `project`, `line`, `parent`, `thinking`, `blocked`, ...).
     pub fn fact(&self, name: &str) -> Option<&'a Value> {
         self.0.facts.extra.get(name)
+    }
+
+    /// Whether its last turn failed: it finished nothing, whatever still blocks it.
+    pub fn failed(&self) -> bool {
+        self.0.facts.stopped.is_some()
     }
 
     /// This ask is for the bot that started the session.
@@ -1022,6 +1027,7 @@ impl Checkpoint {
         let writing = snapshot.clone();
         let old = self.kept.clone();
         let writer = self.writer.take();
+        let stops_changed = self.stopped != writing.kept_stops();
         let result = tokio::task::spawn_blocking(move || {
             let mut writer = writer;
             let result = (|| -> Result<(), kuvo_store::session_seed::Error> {
@@ -1037,7 +1043,7 @@ impl Checkpoint {
                             rows.push((id.clone(), Some(serde_json::to_string(row)?)));
                         }
                         rows.extend(gone.into_iter().map(|id| (id.clone(), None)));
-                        writer.update(&facts, rows)
+                        writer.update(&facts, rows, stops_changed)
                     }
                     _ => {
                         let rows = writing.sessions.iter().map(|(id, row)| Ok((id.clone(), serde_json::to_string(row)?)))
@@ -1358,6 +1364,9 @@ struct Listed {
     /// Kuvo kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     turn: Option<bool>,
+    /// How its last turn stopped, where it failed (`Facts::stopped`), beside its facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stopped: Option<Stopped>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not", rename = "hasRun")]
     has_run: bool,
     /// The provider and time first observed at work, beside public list facts.
@@ -1573,6 +1582,10 @@ struct Facts {
     /// so the kept list has it.)
     #[serde(skip)]
     turn: bool,
+    /// How its last turn stopped, where it failed (`Listed::stopped`): from the header that says
+    /// it ended, so the row never says one without the other.
+    #[serde(skip)]
+    stopped: Option<Stopped>,
     #[serde(skip)]
     has_run: bool,
     #[serde(skip)]
@@ -1630,14 +1643,17 @@ impl Facts {
         // (A command it left running isn't a turn: a turn that stopped is stopped beside it.)
         let running = self.at_work();
         let retry = moments.retrying.get(id).filter(|_| running);
-        let stop = moments.stopped.get(id).filter(|_| !running && self.extra.contains_key("unread"));
+        let stop = match self.stopped {
+            Some(stopped) => stopped.blocks(id, moments),
+            None => moments.stopped.get(id).copied(),
+        }.filter(|_| !running && self.extra.contains_key("unread"));
         MomentFields {
             flags: [
                 ("thinking", running && moments.thinking.contains(id)),
                 ("wakeTurn", running && self.kind == Kind::Bot && moments.waking.contains(id)),
                 ("retrying", retry.is_some()),
             ],
-            blocked: retry.or(stop).map(|by| by.word()),
+            blocked: retry.copied().or(stop).map(|by| by.word()),
         }
     }
 
@@ -1921,6 +1937,7 @@ impl Snapshot {
                     work: facts.work.clone(),
                     provider: facts.provider.clone(),
                     turn: Some(facts.turn),
+                    stopped: facts.stopped,
                     has_run: facts.has_run,
                     work_provider: facts.work_provider.clone(),
                     model: facts.model.clone(),
@@ -2193,6 +2210,7 @@ async fn load(home: &Path) -> Option<Snapshot> {
             row.facts.has_run = row.has_run;
             row.facts.work_provider.clone_from(&row.work_provider);
             row.facts.model.clone_from(&row.model);
+            row.facts.stopped = row.stopped;
             row.facts.ask_for_bot = row.ask_for_bot;
             row.facts.asking_message.clone_from(&row.asking_message);
             row.facts.waiting_for_ask_news = row.waiting_for_ask_news;
@@ -2571,6 +2589,16 @@ fn news_at(session: &Session, kind: Kind) -> Option<u64> {
     if another_agents(session, kind) { session.time.replied } else { session.time.news.or(session.time.idle) }
 }
 
+/// How its last turn stopped, where it failed. (None where an earlier Kuvo ended it without saying.)
+fn stopped(session: &Session) -> Option<Stopped> {
+    let said = |key: &str| session.extra.get(key).and_then(Value::as_str);
+    let on = match said("stoppedOn").filter(|_| said("outcome") == Some("failed"))? {
+        "limit" => Blocked::Limit,
+        _ => Blocked::Error,
+    };
+    Some(Stopped { on, at: session.time.idle? })
+}
+
 /// `turn`: its own turn runs; `left_running`: what it left running that goes on (it's at work).
 fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_running: Option<AtWork>) -> Facts {
     let directory = session.directory();
@@ -2631,6 +2659,7 @@ fn facts(session: &Session, home: &Path, filing: &Filing<'_>, turn: bool, left_r
         work,
         provider,
         turn,
+        stopped: stopped(session),
         has_run: matches!(kind, Kind::Chat | Kind::Project) && (turn || session.time.idle.is_some_and(|at| at > 0)),
         work_provider: session.extra.get("model").and_then(|model| model["providerID"].as_str()).map(str::to_owned),
         model: session.extra.get("model").filter(|_| kind == Kind::Bot).cloned(),

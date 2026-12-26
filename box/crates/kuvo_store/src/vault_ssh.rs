@@ -156,7 +156,9 @@ pub fn register(home: &Path, registration: &Registration) -> io::Result<PathBuf>
     if !std::fs::symlink_metadata(&file).is_ok_and(|meta| meta.is_file())
         || files::read(&file)?.as_deref() != Some(bytes.as_slice())
     {
-        files::write_secret(&file, &bytes)?;
+        // An incomplete registration authorizes nobody. Only this live process uses it.
+        files::private_folder(&notes(home))?;
+        files::write_atomic_unflushed(&file, &bytes)?;
     }
     Ok(path)
 }

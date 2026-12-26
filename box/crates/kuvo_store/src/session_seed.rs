@@ -185,6 +185,7 @@ impl Writer {
 
     /// The whole list, of which only what isn't there already is written.
     pub fn all(&mut self, facts: &Value, rows: impl IntoIterator<Item = (String, String)>) -> Result<(), Error> {
+        self.db.pragma_update(None, "synchronous", "FULL")?;
         let tx = self.db.transaction()?;
         let mut gone: HashSet<String> = tx.prepare("SELECT id FROM sessions")?
             .query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
@@ -200,7 +201,15 @@ impl Writer {
     }
 
     /// The sessions that changed, and those that are gone.
-    pub fn update(&mut self, facts: &Value, rows: impl IntoIterator<Item = (String, Option<String>)>) -> Result<(), Error> {
+    pub fn update(
+        &mut self,
+        facts: &Value,
+        rows: impl IntoIterator<Item = (String, Option<String>)>,
+        stops_changed: bool,
+    ) -> Result<(), Error> {
+        // A display row can be discovered again. Losing even the removal of an error
+        // stop would change what runs on restart, so seal either change with its rows.
+        self.db.pragma_update(None, "synchronous", if stops_changed { "FULL" } else { "NORMAL" })?;
         let tx = self.db.transaction()?;
         for (id, facts) in rows {
             keep(&tx, &id, facts.as_deref())?;

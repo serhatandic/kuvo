@@ -21,9 +21,10 @@ const AGAIN_MOST: Duration = Duration::from_secs(30);
 /// `owner`'s queue for `session` as it last said it (none until it has), kept current until `stop`.
 /// A follow that ends is opened again; what it said last stands meanwhile, so nothing waiting
 /// there drops out of sight while it's away.
-pub(super) fn follow(dispatcher: Dispatcher, caller: Caller, owner: &str, session: &str, stop: CancellationToken) -> watch::Receiver<Option<Value>> {
+pub(super) fn follow(dispatcher: Dispatcher, caller: Caller, owner: &str, session: &str, stops: bool, stop: CancellationToken) -> watch::Receiver<Option<Value>> {
     let (tell, told) = watch::channel(None);
-    let path = format!("kuvo/peer-session/{owner}/{session}/queue/events");
+    let options = if stops { "?stops=1" } else { "" };
+    let path = format!("kuvo/peer-session/{owner}/{session}/queue/events{options}");
     tokio::spawn(async move {
         let mut again = AGAIN;
         loop {

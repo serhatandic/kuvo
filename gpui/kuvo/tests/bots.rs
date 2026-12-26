@@ -776,7 +776,7 @@ fn a_bot_isnt_made_at_an_effort_its_model_lacks() {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let client = BoxClient::new(stand_in.clone());
     let new = |name: &str, variant: Option<&str>, model: &str| kuvo_box::bots::NewBot {
-        name: name.into(), look: None, personality: None, project: None, template: None, job: None, request: format!("request-{name}"),
+        name: name.into(), look: None, personality: None, project: None, template: None, digest: None, job: None, request: format!("request-{name}"),
         model: Some(kuvo_box::typed::ModelRef { provider_id: "openai".into(), id: model.into(), variant: variant.map(str::to_owned) }),
     };
     let refused = client.make_bot(&new("Max", Some("max"), "gpt-6")).expect_err("GPT-6 has no max");

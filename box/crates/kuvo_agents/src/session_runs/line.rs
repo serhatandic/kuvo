@@ -22,6 +22,35 @@ use std::{
     time::Duration,
 };
 
+/// Watch just this thread. A relist, exit or Stop can all change what
+/// blocks the line. No turn, transcript row or handoff exists while it waits.
+pub(super) struct Waiting {
+    id: String,
+    ended: Option<bool>,
+    _cancel: tokio_util::sync::DropGuard,
+}
+
+pub(super) async fn before_turn(
+    agents: &crate::resident::ResidentAgents,
+    store: &crate::session_store::SessionStore,
+    session: &str,
+) -> Option<(crate::roster::TurnWait, crate::roster::TurnReadiness)> {
+    for entry in agents.roster().all() {
+        let Some(changes) = entry.agent.waiting_before_turn(session).await else { continue };
+        // Work on an old provider doesn't block a different one.
+        let header = store.read(session).await.ok()??;
+        let provider = header.shared_fields().get("model")?["providerID"].as_str()
+            .and_then(crate::accounts::Provider::of_model)?;
+        if entry.account.provider() == provider {
+            // A replacement during the header read still needs a recheck,
+            // even when the new list of commands happens to be identical.
+            let wait = changes.borrow().clone()?;
+            return Some((wait, changes));
+        }
+    }
+    None
+}
+
 #[derive(Default, PartialEq)]
 pub(super) enum Recovery {
     #[default]
@@ -101,6 +130,12 @@ pub(super) enum Request {
         input: Box<Input>,
         handoff: Option<String>,
         reply: Reply<()>,
+    },
+    StopAndSend {
+        session: String,
+        id: String,
+        offer: String,
+        reply: Reply<Vec<String>>,
     },
     SetDelivery {
         session: String,
@@ -194,6 +229,7 @@ impl Request {
         match self {
             Self::ArchiveIdle { session, .. }
             | Self::Prompt { session, .. }
+            | Self::StopAndSend { session, .. }
             | Self::SetDelivery { session, .. }
             | Self::Cancel { session, .. }
             | Self::Edit { session, .. }
@@ -223,6 +259,9 @@ impl Request {
         match self {
             Self::ArchiveIdle { reply, .. } => { let _ = reply.send(Ok(None)); }
             Self::Prompt { reply, .. } => {
+                let _ = reply.send(Err(busy()));
+            }
+            Self::StopAndSend { reply, .. } => {
                 let _ = reply.send(Err(busy()));
             }
             Self::SetDelivery { reply, .. } => {
@@ -407,7 +446,7 @@ fn missing(session: &str) -> io::Error {
 
 impl Service {
     pub(super) async fn line_request(&self, state: &mut State, request: Request) {
-        let _rental = if matches!(&request, Request::Prompt { .. } | Request::SetDelivery { .. } | Request::Compact { .. } | Request::OwnTurn { .. }) {
+        let _rental = if matches!(&request, Request::Prompt { .. } | Request::SetDelivery { .. } | Request::StopAndSend { .. } | Request::Compact { .. } | Request::OwnTurn { .. }) {
             match self.admit_turn() {
                 Ok(permit) => permit,
                 Err(_) => {
@@ -573,6 +612,9 @@ impl Service {
                     }
                 }
             }
+            Request::StopAndSend { session, id, offer, reply } => {
+                let _ = reply.send(self.stop_and_send(state, &session, &id, &offer).await);
+            }
             Request::SetDelivery {
                 session,
                 id,
@@ -721,6 +763,7 @@ impl Service {
     /// What a Stop takes back from the line: Send Now, and the answer to a card its turn asked
     /// (taken out, or kept until its agent says whether it took it if it's being handed over).
     pub(super) async fn stop_line(&self, state: &mut State, session: &str) -> io::Result<()> {
+        state.conversation(session).waiting = None;
         state.conversation(session).routine_stopped = true;
         let handing: BTreeSet<_> = state.conversation(session).handing.keys().cloned().collect();
         let stopping = state.conversation(session).doing.turn().map(str::to_owned);
@@ -2495,13 +2538,114 @@ impl Service {
         }
     }
 
-    /// The conversation's last turn went through on its own, as its saved
-    /// header says.
     async fn last_succeeded(&self, session: &str) -> bool {
-        matches!(
-            self.store.read(session).await,
-            Ok(Some(header)) if header.outcome() == Some("succeeded")
-        )
+        self.store.last_succeeded(session).await.unwrap_or(false)
+    }
+
+    /// Validate and select in the same actor turn. A stale command action
+    /// never becomes a request to interrupt the conversation.
+    async fn stop_and_send(&self, state: &mut State, session: &str, id: &str, offer: &str) -> io::Result<Vec<String>> {
+        let Some((turn, commands)) = offer.split_once(':') else { return Ok(vec![]) };
+        if state.closing { return Ok(vec![]) }
+        let conversation = state.conversation(session);
+        if conversation.retired || !matches!(conversation.doing, Doing::Idle) {
+            return Ok(vec![]);
+        }
+        let Some((wait, _)) = before_turn(&self.agents, &self.store, session).await else { return Ok(vec![]) };
+        if wait.turn != turn {
+            return Ok(vec![]);
+        }
+        let stop: Vec<_> = wait.commands.into_iter().filter(|id| commands.split(',').any(|shown| shown == id)).collect();
+        if stop.is_empty() {
+            return Ok(vec![]);
+        }
+        // Only the named commands may be stopped. Across a handover keep
+        // the selection in line order, with no permission to stop a turn.
+        let wanted = id.to_owned();
+        let selected = self.store.edit_line(session, move |line| {
+            let Some(input) = line.find_mut(&wanted) else { return (None, false) };
+            if input.edit_hold || input.start_state.is_some() || input.steer_receipt.is_some() || stopped_answer(input) {
+                return (None, false);
+            }
+            let changed = input.keep_for_next() || input.send_now;
+            input.send_now = false;
+            (Some(changed), changed)
+        }).await?;
+        let Some(changed) = selected.flatten() else { return Ok(vec![]) };
+        if changed {
+            let _ = self.events.send(InboxEvent::DeliveryChanged {
+                session: session.to_owned(), id: id.to_owned(), delivery: Delivery::Steer,
+            });
+        }
+        self.wake(state, session).await;
+        Ok(stop)
+    }
+
+    async fn save_delivery(
+        &self, session: &str, id: &str, delivery: Delivery, now: bool, retry: bool,
+    ) -> io::Result<Input> {
+        let wanted = id.to_owned();
+        let changed = self
+            .store
+            .edit_line(session, move |line| {
+                let Some(at) = line.inputs.iter().position(|input| input.id == wanted) else {
+                    return (Err(ErrorKind::NotFound), false);
+                };
+                let input = &mut line.inputs[at];
+                if stopped_answer(input) {
+                    return (Err(ErrorKind::NotFound), false);
+                }
+                if input.start_state == Some(StartState::Handing) {
+                    if retry {
+                        input.start_state = Some(StartState::Preparing);
+                    } else {
+                        // (Held back while nobody knows whether its agent has it: it doesn't go
+                        // again by itself any more, only when the person sends it.)
+                        let held = delivery == Delivery::Queue && input.starts.take().is_some();
+                        return (Err(ErrorKind::InvalidInput), held);
+                    }
+                }
+                if input.steer_receipt.is_some() {
+                    if retry && input.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed) {
+                        input.steer_receipt = None;
+                    } else {
+                        return (Err(ErrorKind::InvalidInput), false);
+                    }
+                }
+                let changed = input.delivery != delivery || now || input.send_now && delivery == Delivery::Queue;
+                input.delivery = delivery;
+                if now {
+                    input.send_now = true;
+                } else if delivery == Delivery::Queue {
+                    input.send_now = false;
+                }
+                // (Ahead of all but those sent now before it: they go in the order they came. What
+                // the person sends now stops the turn, so it's ahead of other agents' too.)
+                let yours = retry || persons(input);
+                let first = line.inputs.iter()
+                    .take_while(|input| input.send_now && input.id != wanted && (!yours || persons(input))).count();
+                if now && at > first {
+                    let input = line.inputs.remove(at);
+                    line.inputs.insert(first, input.clone());
+                    (Ok((changed, input)), true)
+                } else {
+                    (Ok((changed, line.inputs[at].clone())), changed)
+                }
+            })
+            .await?
+            .ok_or_else(|| missing(session))?;
+        let (changed, input) = changed.map_err(|kind| match kind {
+            ErrorKind::NotFound => io::Error::new(kind, "That message was sent already."),
+            _ => io::Error::new(kind, "The agent may have that message already."),
+        })?;
+        if changed {
+            let _ = self.events.send(InboxEvent::DeliveryChanged {
+                session: session.to_owned(),
+                id: id.to_owned(),
+                delivery,
+            });
+        }
+        Ok(input)
     }
 
     async fn set_delivery(
@@ -2567,67 +2711,7 @@ impl Service {
                 return Ok(());
             }
         }
-        let wanted = id.to_owned();
-        let changed = self
-            .store
-            .edit_line(session, move |line| {
-                let Some(at) = line.inputs.iter().position(|input| input.id == wanted) else {
-                    return (Err(ErrorKind::NotFound), false);
-                };
-                let input = &mut line.inputs[at];
-                if stopped_answer(input) {
-                    return (Err(ErrorKind::NotFound), false);
-                }
-                if input.start_state == Some(StartState::Handing) {
-                    if retry {
-                        input.start_state = Some(StartState::Preparing);
-                    } else {
-                        // (Held back while nobody knows whether its agent has it: it doesn't go
-                        // again by itself any more, only when the person sends it.)
-                        let held = delivery == Delivery::Queue && input.starts.take().is_some();
-                        return (Err(ErrorKind::InvalidInput), held);
-                    }
-                }
-                if input.steer_receipt.is_some() {
-                    if retry && input.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed) {
-                        input.steer_receipt = None;
-                    } else {
-                        return (Err(ErrorKind::InvalidInput), false);
-                    }
-                }
-                let changed = input.delivery != delivery || now || input.send_now && delivery == Delivery::Queue;
-                input.delivery = delivery;
-                if now {
-                    input.send_now = true;
-                } else if delivery == Delivery::Queue {
-                    input.send_now = false;
-                }
-                // (Ahead of all but those sent now before it: they go in the order they came. What
-                // the person sends now stops the turn, so it's ahead of other agents' too.)
-                let yours = retry || persons(input);
-                let first = line.inputs.iter()
-                    .take_while(|input| input.send_now && input.id != wanted && (!yours || persons(input))).count();
-                if now && at > first {
-                    let input = line.inputs.remove(at);
-                    line.inputs.insert(first, input.clone());
-                    (Ok((changed, input)), true)
-                } else {
-                    (Ok((changed, line.inputs[at].clone())), changed)
-                }
-            })
-            .await?
-            .ok_or_else(|| missing(session))?;
-        let (changed, input) = changed.map_err(|kind| match kind {
-            ErrorKind::NotFound => io::Error::new(kind, "That message was sent already."),
-            _ => io::Error::new(kind, "The agent may have that message already."),
-        })?;
-        if changed {
-            let _ = self.events.send(InboxEvent::DeliveryChanged {
-                session: session.to_owned(),
-                id: id.to_owned(),
-                delivery,
-            });
-        }
+        let input = self.save_delivery(session, id, delivery, now, retry).await?;
         if delivery != Delivery::Steer {
             return Ok(());
         }
@@ -3364,6 +3448,8 @@ impl Service {
             return;
         }
         let conversation = state.conversation(session);
+        let waiting = conversation.waiting.take();
+        let ended = ended.or_else(|| waiting.as_ref().and_then(|wait| wait.ended));
         let go = conversation.go;
         // (One the box holds isn't started: it waits until it's steered.)
         let handing =
@@ -3458,6 +3544,41 @@ impl Service {
             && self.line_gate.get().is_some_and(|gate| gate(session))
         {
             conversation.asked = Some(super::Asked { ended, go });
+            return;
+        }
+        // Subscribe before checking which agent owns this line. The old
+        // thread may never report another change (a server can run for days).
+        let mut roster = self.agents.roster_changes();
+        roster.borrow_and_update();
+        let mut selection = self.store.selections.subscribe();
+        let mut accounts = self.agents.feed().account_changes();
+        if parked.is_none()
+            && let Some((_, mut changes)) = before_turn(&self.agents, &self.store, session).await
+        {
+            let cancel = tokio_util::sync::CancellationToken::new();
+            conversation.go = go;
+            conversation.waiting = Some(Waiting { id: input.id.clone(), ended, _cancel: cancel.clone().drop_guard() });
+            let commands = self.commands.clone();
+            let session = session.to_owned();
+            let store = self.store.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => return,
+                        _ = changes.changed() => break,
+                        _ = roster.changed() => break,
+                        edit = selection.recv() => {
+                            if !matches!(edit, Ok(id) if id != session) { break; }
+                        }
+                        _ = accounts.changed() => break,
+                    }
+                }
+                store.line_changed();
+                if let Some(commands) = commands.upgrade() {
+                    let _ = commands.send(Command::GoOn { session, idle: true }).await;
+                }
+            });
             return;
         }
         let routine_selected = input.is_routine();
@@ -3714,8 +3835,6 @@ impl Service {
     /// first one in a new conversation, or a queued one promoted by a
     /// handover. Both must go through the same ask and usage checks.
     pub(super) async fn after_restart(&self, state: &mut State, session: &str) {
-        use crate::session_store::MessageOrder;
-
         let conversation = state.conversation(session);
         conversation.recovery = Recovery::None;
         if !matches!(conversation.doing, Doing::Idle) || conversation.asked.is_some() {
@@ -3745,12 +3864,11 @@ impl Service {
         }
         // Lazy repair writes an interrupted end without emitting a turn
         // event. Its time is that of the last row before the interruption.
-        let page = match self.store.message_page(session, None, 1, MessageOrder::NewestFirst).await {
-            Ok(Some(page)) => page,
-            Ok(None) => return,
+        let last = match self.store.last_turn_end(session).await {
+            Ok(end) => end,
             Err(_) => return self.retry_recovery(state, session),
         };
-        let end = page.messages.first();
+        let end = last.as_ref();
         let row_at = end.and_then(|row| {
             row["time"]["completed"].as_u64().or_else(|| row["time"]["created"].as_u64())
         });
@@ -4005,9 +4123,10 @@ impl Service {
             }
             // Do not clear the chosen message's restart marker before its
             // durable user row; another exit can happen during this start.
-            let starting = match &state.conversation(&session).doing {
+            let conversation = state.conversation(&session);
+            let starting = match &conversation.doing {
                 Doing::Starting { id, .. } => Some(id.clone()),
-                _ => None,
+                _ => conversation.waiting.as_ref().map(|wait| wait.id.clone()),
             };
             if let Err(error) = self
                 .store

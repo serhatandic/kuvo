@@ -19,6 +19,8 @@ use url::Url;
 pub const KIND: &str = "service";
 const TEXT: usize = 8_000;
 const UNKNOWN: &str = "A service Kuvo doesn’t know";
+const NOT_LISTED: &str = "Kuvo’s list doesn’t have it any more.";
+const LISTED_CHANGED: &str = "It changed in Kuvo’s list since. Ask for it again.";
 const NEXT: &str = "Every agent can use it from its next message.";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -29,6 +31,9 @@ enum Act {
     Connect {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// Kuvo's list's entry as it was when the card was made, for one the person doesn't have.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
         title: String,
         url: String,
         key: bool,
@@ -37,6 +42,9 @@ enum Act {
     Add {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
+        /// As above.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        digest: Option<String>,
         title: String,
         url: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -212,15 +220,14 @@ impl MarketplaceService {
     }
 
     fn known_card(&self, state: &Installations, id: &str, reason: Option<String>) -> Result<Came, String> {
-        let had = state.apps.iter().find(|app| app.id == id);
-        let app = had.cloned().or_else(|| self.catalog_app(id)).ok_or("That service isn't in Kuvo's list any more.")?;
-        if had.is_some() {
-            return Err(format!("The user has {} already. service_read says how it stands; service_change signs in to it, or turns it on.", app.title));
+        if let Some(had) = state.apps.iter().find(|app| app.id == id) {
+            return Err(format!("The user has {} already. service_read says how it stands; service_change signs in to it, or turns it on.", had.title));
         }
+        let (app, digest) = self.listed_app(id).ok_or("That service isn't in Kuvo's list any more.")?;
         Ok(Came::Ask(if app.auth == "open" {
-            add_draft(Act::Add { id: Some(app.id.clone()), title: app.title.clone(), url: app.url, name: None }, &app.id, app.title, reason)
+            add_draft(Act::Add { id: Some(app.id.clone()), digest: Some(digest), title: app.title.clone(), url: app.url, name: None }, &app.id, app.title, reason)
         } else {
-            connect_draft(Some(app.id), app.title, app.url, app.auth == "token", true, reason)
+            connect_draft(Some(app.id), Some(digest), app.title, app.url, app.auth == "token", true, reason)
         }))
     }
 
@@ -242,10 +249,10 @@ impl MarketplaceService {
         let (challenge, says, _) = self.connections.probe_app(&asked).await.map_err(|_| nothing())?;
         let Some(challenge) = challenge else {
             let title = name.clone().or(says).ok_or_else(nothing)?;
-            return Ok(Came::Ask(add_draft(Act::Add { id: None, title: title.clone(), url: url.to_string(), name }, url.as_str(), title, reason)));
+            return Ok(Came::Ask(add_draft(Act::Add { id: None, digest: None, title: title.clone(), url: url.to_string(), name }, url.as_str(), title, reason)));
         };
         let key = matches!(self.connections.discover_oauth(&asked, challenge).await, Err(error) if error.needs_key);
-        Ok(Came::Ask(connect_draft(None, name.unwrap_or(site), url.to_string(), key, true, reason)))
+        Ok(Came::Ask(connect_draft(None, None, name.unwrap_or(site), url.to_string(), key, true, reason)))
     }
 
     /// `service_change`: turning off is done at once, the rest asks.
@@ -261,7 +268,7 @@ impl MarketplaceService {
                 let Some(app) = app else { return Err(format!("{title} is a server in {computer_name}'s own settings. The user signs in to it there: Marketplace › Yours.")) };
                 if state == "off" && !self.installations.removed_here(&app) { return Ok(Came::Said(format!("{title} is off on {computer_name}. turn_on asks the user to turn it on."))); }
                 if !signs_in || state == "on" { return Ok(Came::Said(format!("{title} needs no sign-in on {computer_name}: it {}.", if state == "on" { "works" } else { "has none" }))); }
-                Ok(Came::Ask(connect_draft(Some(id), title, app.url, app.auth == "token", false, reason)))
+                Ok(Came::Ask(connect_draft(Some(id), None, title, app.url, app.auth == "token", false, reason)))
             }
             "turn_off" if state == "off" => Ok(Came::Said(format!("{title} is off on {computer_name} already."))),
             "turn_off" if signs_in => Ok(Came::Ask(remove_draft(id, title, true, reason))),
@@ -276,7 +283,7 @@ impl MarketplaceService {
             "turn_on" if state != "off" => Ok(Came::Said(format!("{title} is on already: {computer_name} {}.", match state { "sign-in" => "needs a sign-in for it, which service_change asks for with sign_in", "on" => "can use it", _ => "just can't reach it now" }))),
             // (Removed from this computer, its sign-in went too: signing in brings it back.)
             "turn_on" => match app.filter(|app| signs_in && self.installations.removed_here(app)) {
-                Some(app) => Ok(Came::Ask(connect_draft(Some(id), title, app.url, app.auth == "token", false, reason))),
+                Some(app) => Ok(Came::Ask(connect_draft(Some(id), None, title, app.url, app.auth == "token", false, reason))),
                 None => Ok(Came::Ask(Draft {
                     kind: KIND, key: id.clone(), title: title.clone(), quiet: false, reason, declined: format!("{title} stays off."), declined_words: "Stays off".into(),
                     payload: json!(Act::TurnOn { id, title }),
@@ -315,6 +322,14 @@ impl MarketplaceService {
         }
     }
 
+    /// Why a card for one in Kuvo's list can't be answered: the list's isn't the one it shows.
+    fn not_as_listed(&self, id: &str, digest: Option<&str>) -> Option<&'static str> {
+        match self.listed_app(id) {
+            None => Some(NOT_LISTED),
+            Some((_, now)) => (digest != Some(&now)).then_some(LISTED_CHANGED),
+        }
+    }
+
     /// The computer a server runs on, or this one for what every computer has.
     fn where_it_runs(&self, id: &str) -> String {
         let Some((computer, _)) = custom::local_id(id) else { return self.computer_name.clone() };
@@ -333,7 +348,7 @@ impl MarketplaceService {
     async fn service_view(&self, act: &Act) -> Result<View, String> {
         let here = &self.computer_name;
         Ok(match act {
-            Act::Connect { id, title, url, key } => {
+            Act::Connect { id, digest, title, url, key } => {
                 let had = self.had(id.as_deref(), url);
                 let (asks, verb) = match (&had, key) {
                     (Some(app), _) if app.vault_header.is_some() => (format!("Give {title} its key?"), "Open"),
@@ -344,8 +359,9 @@ impl MarketplaceService {
                 };
                 let known = had.is_some() || id.is_some();
                 let line_now = if known { host(url) } else { UNKNOWN.to_owned() };
+                let stale = id.as_deref().filter(|_| had.is_none()).and_then(|id| self.not_as_listed(id, digest.as_deref()));
                 View {
-                    line: Some(line_now.clone()), asks: Some((asks, line_now)), verb: Some(verb.into()),
+                    line: Some(line_now.clone()), asks: Some((asks, line_now)), verb: stale.is_none().then(|| verb.into()), stale: stale.map(str::to_owned),
                     goes: Some(match (had, id) {
                         // (Only this computer's sign-in is missing: it's the one the sheet opens at.)
                         (Some(app), _) => format!("sign-in:{}:{}", self.peers.computers(here).into_iter().find(|computer| computer.here).map(|computer| computer.key).unwrap_or_default(), app.id),
@@ -356,11 +372,12 @@ impl MarketplaceService {
                     changes: if known { Vec::new() } else { vec![line("address", "Address", url.clone())] }, base: verb.into(), ..View::default()
                 }
             }
-            Act::Add { id, title, url, .. } => {
+            Act::Add { id, digest, title, url, .. } => {
                 let had = self.had(id.as_deref(), url).is_some();
+                let stale = if had { Some("You have it already.") } else { id.as_deref().and_then(|id| self.not_as_listed(id, digest.as_deref())) };
                 let line_now = if id.is_some() { host(url) } else { UNKNOWN.to_owned() };
                 View {
-                    line: Some(line_now.clone()), asks: Some((format!("Add {title}?"), line_now)), verb: (!had).then(|| "Add".to_owned()), stale: had.then(|| "You have it already.".to_owned()),
+                    line: Some(line_now.clone()), asks: Some((format!("Add {title}?"), line_now)), verb: stale.is_none().then(|| "Add".to_owned()), stale: stale.map(str::to_owned),
                     note: Some("Every agent on your computers can use it.".into()),
                     changes: if id.is_some() { Vec::new() } else { vec![line("address", "Address", url.clone())] }, base: had.to_string(), ..View::default()
                 }
@@ -417,10 +434,11 @@ impl MarketplaceService {
         Ok(match act {
             // (An app from before `goes` answers instead of opening it.)
             Act::Connect { title, .. } => return Err(conflict(format!("Open Marketplace and connect {title} there. This card closes by itself once it’s connected."))),
-            Act::Add { id, title, url, name } => {
+            Act::Add { id, digest, title, url, name } => {
                 let id = match id {
                     Some(id) => {
-                        let app = self.catalog_app(&id).ok_or_else(|| conflict("Kuvo’s list doesn’t have it any more."))?;
+                        let (app, now) = self.listed_app(&id).ok_or_else(|| conflict(NOT_LISTED))?;
+                        if digest.as_ref() != Some(&now) { return Err(conflict(LISTED_CHANGED)); }
                         done(self.add_catalog_app(&app, &json!({})).await).map_err(refusal)?;
                         let kept = self.require_app(&id).map_err(refusal)?;
                         self.connections.enable_here(&kept).await.map_err(|error| refusal(conn_pair(error)))?;
@@ -474,11 +492,11 @@ fn add_draft(act: Act, key: &str, title: String, reason: Option<String>) -> Draf
     Draft { kind: KIND, key: key.into(), declined: format!("{title} wasn't added."), title, declined_words: "Not added".into(), quiet: false, reason, payload: json!(act) }
 }
 
-fn connect_draft(id: Option<String>, title: String, url: String, key: bool, new: bool, reason: Option<String>) -> Draft {
+fn connect_draft(id: Option<String>, digest: Option<String>, title: String, url: String, key: bool, new: bool, reason: Option<String>) -> Draft {
     Draft {
         kind: KIND, key: id.clone().unwrap_or_else(|| url.clone()), title: title.clone(), quiet: false, reason,
         declined: if new { format!("{title} wasn't added.") } else { format!("The user didn't sign in to {title}.") }, declined_words: if new { "Not added" } else { "Not signed in" }.into(),
-        payload: json!(Act::Connect { id, title, url, key }),
+        payload: json!(Act::Connect { id, digest, title, url, key }),
     }
 }
 
