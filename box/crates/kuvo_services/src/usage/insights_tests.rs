@@ -16,7 +16,7 @@ fn a_failed_schema_change_leaves_no_partial_usage_tables() {
         [name], |row| row.get::<_, bool>(0),
     ).unwrap();
     assert!(!exists("native_root"));
-    db.execute_batch("DROP INDEX insight_project;").unwrap();
+    db.execute_batch("DROP TABLE existing;").unwrap();
     service.open().unwrap();
     assert!(exists("native_root"));
     assert!(exists("insight_project"));
@@ -236,9 +236,8 @@ mod more_coverage {
             loading["data"]["pendingComputers"],
             json!([{"id":"second","name":"Lab"}])
         );
-        let kept = temp.path().join("agents/usage/insights-kept-rust.json");
-        assert!(
-            kept.exists(),
+        assert_eq!(
+            std::fs::read_dir(temp.path().join("agents/usage/answers")).unwrap().count(), 1,
             "The local figures must be retained even while a peer is pending"
         );
         let page = |after, next, more, records| Mail::Page {
@@ -268,7 +267,7 @@ mod more_coverage {
         assert_eq!(partial["data"]["totals"]["tokens"], 1304);
         assert_eq!(partial["data"]["pendingComputers"], json!([{"id":"second","name":"Lab"}]));
         assert!(partial["data"]["asOf"].is_number());
-        assert!(kept.exists());
+        assert!(temp.path().join("agents/usage/answers").exists());
         assert!(
             service
                 .take_page("unknown", page(0, 1, false, vec![vouched.clone()]))
