@@ -203,10 +203,20 @@ impl SessionStore {
                     rules.splice(place..place, adding);
                 }
             }
-            // (Its undo notes go first: with an agent's new conversation they'd be of another one.)
-            let gone = place.change(folder, |undo| undo.clear())?;
+            // (With an agent's new conversation its undo notes would be of another one.)
             super::undo_rows::Old::remove(&mut agent);
-            files::write_atomic(&agent_path, &serde_json::to_vec(&agent)?)?;
+            let gone = match place.clear(folder, || files::write_atomic(&agent_path, &serde_json::to_vec(&agent)?)) {
+                Ok(gone) => gone,
+                Err(error) => {
+                    // (The write can fail after the file was replaced, or the notes' own after it.)
+                    if agent != previous && super::read_agent(folder).is_ok_and(|saved| saved == agent)
+                        && let Err(rollback) = files::write_atomic(&agent_path, &serde_json::to_vec(&previous)?)
+                    {
+                        eprintln!("Couldn't restore the session's native state after a failed move: {rollback}");
+                    }
+                    return Err(error);
+                }
+            };
             if let Err(error) = files::write_atomic(&folder.join("session.json"), &serde_json::to_vec(&FORMAT.encode(header.clone()))?) {
                 // Best effort rollback on an ordinary failed header write; after
                 // a power cut the cleared native state is still safe in the old folder.
