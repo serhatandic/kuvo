@@ -14,6 +14,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - An integration, a bot or a skill that changed after you were shown it isn’t added until you’ve looked at it again, also on another computer and when an agent asks.
 - A ready-made bot is added only with the skills shown with it: where you have another skill by the same name, Kuvo says so and adds nothing. A suggestion in New Bot that changed after you picked it says that before a bot is made.
 - When a bot works by itself, its chat stays quiet: its face and its row in the sidebar say that it’s at work. The working line shows once you write or answer, until you have your answer.
+- A bot no longer shows Done for a moment when its session stops at a usage limit or an error.
+- A bot moved to another computer can change its own memory there straight away, without being asked for permission first or Kuvo restarting.
 - Opening, closing or resizing a side panel keeps your place in the chat, even halfway through a long paragraph.
 - A long bot job scrolls beside the chat without its paragraphs overlapping.
 - In Settings › Sessions, “Archive sessions nobody used” shows just the title and your choice.
