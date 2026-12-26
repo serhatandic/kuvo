@@ -1,7 +1,6 @@
 // Row 6.2. Use real residents and their wrapped stores. The relay and engine
 // are stand-ins. Value checks use the client-only comparison route so no
 // captured answer needs to hold the fixture's plaintext.
-import { readSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createECDH, createHash, createHmac, generateKeyPairSync, randomBytes, sign } from "node:crypto";
