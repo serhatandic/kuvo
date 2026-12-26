@@ -4,6 +4,9 @@
 //! older mid-way. Clicks and keys go through the window; a sign-in is followed on the test's own
 //! clock.
 
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+
 use gpui::{AppContext as _, Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::first_run::{ComputerRow, FirstRun, Step};
@@ -14,6 +17,7 @@ use kuvo::stand_in::settings::Ending;
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo::workspace::Workspace;
 use kuvo_box::BoxClient;
+use kuvo_box::transport::{Closer, Request, Response, Stream, Transport};
 use kuvo_box::models::StartIn;
 use kuvo_ui::{Appearance, Theme};
 use serde_json::json;
@@ -458,6 +462,65 @@ fn nothing_allowed() -> StandIn {
 /// How many dots are under the card.
 fn dots(cx: &mut VisualTestContext) -> f32 {
     bounds(cx, "first-run-dots").expect("the dots").size.width.into()
+}
+
+/// A box that says nothing when it's told where the app is until it's asked for a permission, or for far
+/// longer than the app may wait; and which of the two came first.
+struct Hangs {
+    stand_in: StandIn,
+    came: Arc<(Mutex<Vec<&'static str>>, Condvar)>,
+}
+
+impl Transport for Hangs {
+    fn send(&self, request: &Request) -> kuvo_box::Result<Response> {
+        let (came, changed) = &*self.came;
+        match (request.method.as_str(), request.route()) {
+            ("POST", "kuvo/box/app") => changed.wait_timeout_while(came.lock().unwrap(), Duration::from_secs(20), |came| came.is_empty()).unwrap().0.push("answered"),
+            ("POST", "kuvo/box/permissions") => {
+                came.lock().unwrap().push("asked");
+                changed.notify_all();
+            }
+            _ => {}
+        }
+        self.stand_in.send(request)
+    }
+
+    fn open(&self, request: &Request, hold: &dyn Fn(Closer) -> bool) -> kuvo_box::Result<Stream> {
+        self.stand_in.open(request, hold)
+    }
+
+    fn streams(&self) -> bool {
+        self.stand_in.streams()
+    }
+
+    fn here(&self) -> bool {
+        true
+    }
+
+    fn describe(&self) -> String {
+        self.stand_in.describe()
+    }
+}
+
+/// Telling the box where the app is never holds up the button for long: the permission is asked for,
+/// and its list opens, while the box still says nothing.
+#[gpui::test]
+fn a_box_that_doesnt_answer_where_the_app_is_doesnt_hold_up_the_button(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        Theme::init(Appearance::Light, cx);
+        cx.set_global(kuvo::this_app::ThisApp("/Applications/Kuvo.app".into()));
+    });
+    let came = Arc::<(Mutex<Vec<&'static str>>, Condvar)>::default();
+    let client = BoxClient::new(Hangs { stand_in: nothing_allowed(), came: came.clone() });
+    let window = cx.add_window(move |window, cx| kuvo::permissions::HeadsUp::new(client, false, window, cx));
+    let permissions = window.root(cx).unwrap();
+    permissions.update(cx, |permissions, cx| {
+        permissions.read(cx);
+        permissions.open_settings("screenRecording", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(came.0.lock().unwrap().first(), Some(&"asked"));
+    assert_eq!(cx.opened_url().as_deref(), Some(SCREEN));
 }
 
 #[gpui::test]

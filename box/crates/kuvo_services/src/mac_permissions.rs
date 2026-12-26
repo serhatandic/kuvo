@@ -34,8 +34,9 @@ const UNKNOWN: &str = "Kuvo Helper hasn’t said yet.";
 /// list Kuvo Helper: longer than switching it on takes. And how long that wait counts.
 const MISSING_AFTER: Duration = Duration::from_secs(20);
 const WAITED: Duration = Duration::from_secs(600);
-/// How long Kuvo Helper has to ask macOS: its copy in Kuvo.app and it itself, five seconds each at most.
-const ASKS_WITHIN: Duration = Duration::from_secs(12);
+/// How long Kuvo Helper has to ask macOS: five seconds for its copy in Kuvo.app, two for one that has to
+/// be ended, five for itself, and some to say how it went.
+const ASKS_WITHIN: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
