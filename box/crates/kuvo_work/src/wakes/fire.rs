@@ -414,7 +414,7 @@ impl<R: Reach> Round<'_, R> {
             // commands. (One that can't be read, or checked, waits for the next round.)
             let Ok(Some(found)) = self.reach.session(session).await else { return Ok(()) };
             let waits = match check::standing(&self.places.home, &found, &watch.check).await? {
-                Standing::Allowed => None,
+                Standing::Allowed | Standing::AsBefore => None,
                 Standing::Asks if watch.reading.asked => None,
                 Standing::Asks => Some(Waits::Asks),
                 Standing::Refused => Some(Waits::Refused),

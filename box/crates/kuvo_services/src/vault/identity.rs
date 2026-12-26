@@ -300,7 +300,7 @@ impl Reader {
         }
         let targets = self.targets().await;
         let session = self.session(&targets, id).await?;
-        Some(serde_json::json!({"parentID": session.parent_id, "time": session.time, "permissions": session.permissions, "metadata": {"kuvo": session.metadata.map(|notes| notes.kuvo)}}))
+        Some(serde_json::json!({"id": id, "parentID": session.parent_id, "time": session.time, "permissions": session.permissions, "metadata": {"kuvo": session.metadata.map(|notes| notes.kuvo)}}))
     }
 
     pub async fn calling(&self, id: &str, tools: &[&str], args: Option<&Value>) -> Option<String> {

@@ -326,16 +326,6 @@ fn departure_rows(
         })
 }
 
-/// COMPAT(2027-03-11): The conversations that came here from another computer, as this one's moves say. An error
-/// where that can't be read.
-/// Goes with `session_rules::keep_former`.
-pub fn arrived_sessions(run: &Path) -> io::Result<std::collections::BTreeSet<String>> {
-    let Some(kept) = kuvo_store::files::read(&run.join("moves/moved.json"))? else { return Ok(Default::default()) };
-    let rows: Vec<Value> = serde_json::from_slice(&kept)?;
-    let came = rows.iter().filter(|row| row["arrived"] == Value::Bool(true));
-    Ok(came.filter_map(|row| row["session"].as_str()).map(str::to_owned).collect())
-}
-
 fn departures(run: &Path) -> Result<Vec<Departure>, kuvo_store::format::Error> {
     departure_rows(run).collect()
 }

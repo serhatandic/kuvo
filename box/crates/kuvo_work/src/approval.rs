@@ -192,7 +192,12 @@ impl Approvals {
     /// A conversation's approval, as it goes by it (`session_rules::mode`), for who shows it or
     /// keeps its rules made. (A bot's own is the bots' to keep, in its turn.)
     pub fn of(&self, session: &Value, bot: bool, here: &Here) -> Kept {
-        let mode = session_rules::mode(session, here);
+        let mut mode = session_rules::mode(session, here);
+        // COMPAT(2027-03-11): (A bot's from before there were approvals starts with this computer's default.)
+        // Goes when supported upgrades and restores no longer bring conversations of 0.7.
+        if bot && mode.applied.is_none() && session["metadata"]["kuvo"]["approval"].is_null() && mode.set == Approval::FullAccess {
+            (mode.set, mode.now) = (here.start(), here.start());
+        }
         Kept {
             approval: mode.set,
             stored: mode.applied.is_some(),
@@ -201,27 +206,6 @@ impl Approvals {
             held: (mode.now < mode.set).then(|| self.effective(mode.set).1).flatten(),
             pending: mode.pending && !bot,
         }
-    }
-
-    /// COMPAT(2027-03-11): Each conversation from before this computer had approvals is kept with the one it has
-    /// run with, once, before any of them runs (`session_rules::keep_former`). Where that can't be
-    /// done it's tried again at the next start, and until then they start as new ones do.
-    /// Goes when supported upgrades and restores no longer bring conversations of 0.7.
-    pub async fn keep_former(&self, sessions: &kuvo_agents::session_store::SessionStore) -> std::io::Result<usize> {
-        const KEPT: &str = "formerKept";
-        if kuvo_store::new_sessions::read_approvals(&self.home)?.get(KEPT) == Some(&json!(true)) {
-            return Ok(0);
-        }
-        // (Thousands of them take seconds on a slow disk: a start that writes them isn't one that hangs.)
-        let _moving = kuvo_store::moving::Moving::begins(&self.home.join("run"));
-        self.since()?;
-        let came = kuvo_peers::moves::arrived_sessions(&self.home.join("run"))?;
-        let bots = self.home.join("bots");
-        let of_bots = crate::wakes::folder::names(&bots).iter()
-            .map(|bot| crate::wakes::folder::text(&bots.join(bot).join("session")).trim().to_owned()).collect();
-        let kept = sessions.keep_former_modes(self.here(), came, of_bots).await?;
-        kuvo_store::new_sessions::change_approvals(&self.home, |kept| kept.insert(KEPT.into(), json!(true)))?;
-        Ok(kept)
     }
 
     /// Whether rules made for `applied` lack what Auto and Full Access never hold, or keep the asks

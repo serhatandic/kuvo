@@ -1340,6 +1340,16 @@ test("a command follows its conversation's mode: Ask First asks once on one card
   const full = (await run(key, "call_full")).json;
   assert.equal(full.isError, false, full.text);
 
+  // One from before there were modes goes on as it ran, and still asks about the Vault.
+  const { time } = session;
+  Object.assign(session, { time: { ...time, created: 1 }, metadata: {} });
+  const older = run(key, "call_older");
+  const olderCard = await until(async () => (await asks())[0], "a card in one from before the modes");
+  assert.deepEqual([olderCard.command, olderCard.always], [key.command, false]);
+  assert.equal((await answer(olderCard.id, { answer: "once" })).status, 200);
+  assert.equal((await older).json.isError, false);
+  Object.assign(session, { time, metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } });
+
   // One that asks before that command asks, in Full Access too.
   saveSettings(box.home, { permissions: [{ action: "shell", resource: "printf *", effect: "ask" }] });
   const ruled = run(key, "call_ruled");

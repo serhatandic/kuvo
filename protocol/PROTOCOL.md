@@ -2000,8 +2000,10 @@ What a client must know that the routes don't say.
   First while it isn't confirmed. Each turn and each ask goes by the lower of the session's mode and what
   the computer it runs on allows then, and `effective` says that one. A session that moves is settled as it
   arrives, before anything of it runs: one that was never set to a mode starts as a new one there does.
-  One from before a computer had modes is written once as Full Access, as it ran, and goes on by its own
-  rules there until its mode is picked. What runs by itself, like a watch's check, goes by the same mode each
+  One made on a computer before that had modes goes on there as it ran, by its own rules, until its mode is
+  picked: it reads as Full Access, asks first once Full Access is turned off there or can't be read, and
+  asks before each Vault command. Nothing is written into it, so a branch or a copy of it is a new session.
+  What runs by itself, like a watch's check, goes by the same mode each
   time: where that asks first, it waits and its conversation is told, unless the person was asked as it was
   set there. Auto isn't offered in this version; a conversation saved in Auto
   keeps it and works as Ask First. It stays set to what you picked, and comes back to that once it

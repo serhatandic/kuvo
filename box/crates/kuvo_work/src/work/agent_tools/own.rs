@@ -123,7 +123,7 @@ impl Work {
                 // It runs that whenever it's due: only what its agent may run on its own here.
                 let data = caller.map(|caller| &caller.data).or(own);
                 match self.watch_standing(data, check).await {
-                    Ok(Standing::Allowed) => {}
+                    Ok(Standing::Allowed | Standing::AsBefore) => {}
                     Ok(Standing::Asks) => return refused(WATCH_AS_COMMAND),
                     Ok(Standing::Refused) => return refused(WATCH_REFUSED),
                     Err(why) => return refused(why),
@@ -220,7 +220,7 @@ impl Work {
             let engine = self.list.engine().work_engine();
             let data = engine.session_data(&owner).await.ok().filter(|data| data["id"] == owner.as_str());
             match self.watch_standing(data.as_ref(), check).await {
-                Ok(Standing::Allowed) => *asked = false,
+                Ok(Standing::Allowed | Standing::AsBefore) => *asked = false,
                 // (The person allowed the command that sets it, with its check written out: the one who
                 // typed it, or in the conversation that runs it, if that one asks.)
                 Ok(Standing::Asks) => {

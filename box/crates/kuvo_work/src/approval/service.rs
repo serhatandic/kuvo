@@ -19,7 +19,6 @@ use kuvo_protocol::routes::{
     patch_kuvo_approval as here_patch, put_kuvo_sessions_id_approval as session_put,
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
-use kuvo_store::session_rules::RAN_FREE;
 use serde_json::{Map, Value, json};
 
 use super::{Approval, Approvals, Here, Kept, Rule, Unavailable};
@@ -136,7 +135,6 @@ impl ApprovalService {
             kuvo: [
                 ("approval".to_owned(), Some(json!(wanted))),
                 ("applied".to_owned(), Some(json!(approval))),
-                (RAN_FREE.to_owned(), None),
             ]
             .into(),
             permissions: Some(

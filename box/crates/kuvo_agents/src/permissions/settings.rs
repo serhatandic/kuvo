@@ -41,11 +41,11 @@ pub(crate) async fn rules_now(home: &Path, location: ConfigLocation, session: Va
 }
 
 /// The mode it goes by here now.
-pub(super) async fn mode_now(home: &Path, location: ConfigLocation, session: Value) -> io::Result<kuvo_store::session_rules::Approval> {
+pub(super) async fn mode_now(home: &Path, location: ConfigLocation, session: Value) -> io::Result<kuvo_store::session_rules::Mode> {
     let home = home.to_owned();
     tokio::task::spawn_blocking(move || {
         let here = kuvo_store::session_rules::Here::read(&home, matches!(location, ConfigLocation::Desktop));
-        kuvo_store::session_rules::mode(&session, &here).now
+        kuvo_store::session_rules::mode(&session, &here)
     }).await.map_err(Into::into)
 }
 

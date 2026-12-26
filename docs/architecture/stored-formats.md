@@ -369,12 +369,10 @@ another program's (`kuvo-box settings`, a setup over SSH). Reading
 never makes the file. One that can't be read, or has a newer `user_version`, is left as it is:
 nothing is taken for chosen or allowed, and a change is refused.
 
-In `approval`, `since` is when this computer first kept approvals, and `formerKept` that each conversation
-from before that was written its own, once (`Approvals::keep_former`): one made here gets `approval`
-`fullAccess` and the mark `ranFree` in its header's `metadata.kuvo`, and goes on by the rules it has until
-its approval is chosen or it moves; one that came from another computer (`run/moves/moved.json`) gets a new
-one's. Both are additive. An older box takes such a conversation as set to Full Access, and keeps the mark,
-which no longer counts once a box has made its rules (`applied`).
+In `approval`, `since` is when this computer first kept approvals. A conversation without an approval
+made here before that goes on as it ran, and nothing is written into it: it's told by its `created`, and
+by the moves (`run/moves/moved.json`, `arrived`), as one that came from another computer starts as a new
+one (`session_rules::Here`).
 
 Settings then offers to start over (`setup_choices::start_over`), but not while an update can still be
 taken back. A new database is made whole as `box/settings-next.db`, with what this computer's copy of the
