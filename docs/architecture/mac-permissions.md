@@ -31,13 +31,15 @@ of one ID, for Accessibility:
 - The first one that looks writes the entry, with its own signature. It doesn't matter which copy macOS picks
   for the ID, nor which has the higher build number.
 - The other one looking changes nothing: "Failed to match existing code requirement" in `tccd`'s log, each time.
-- Taking the first one off the Mac changes nothing either. Only a reset of that entry does; whoever looks next
-  then writes it.
+- Taking the first one off the Mac changes nothing either. The entry has to go: whoever looks next then
+  writes it.
 
 The same on a MacBook with 27.0.1, where Accessibility's entry had the signature of an early beta, made with
 Kuvo's development certificate. While that beta's Helper was in the other user's folder, System Settings showed
 no row, and a drop was allowed and refused again within 81 ms. With it deleted the row showed and could be
 switched on, but kept the old signature: a switch changes only the entry's value, and macOS went on refusing.
+Taken out of the list with −, asked for again (Open Again) and switched on, it was allowed: seen on a real Mac
+(Dec 26).
 
 So nothing but a release may ever have Kuvo Helper's ID:
 
