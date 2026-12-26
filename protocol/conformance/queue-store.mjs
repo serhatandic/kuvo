@@ -8,15 +8,15 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const source = name => readFileSync(new URL("../../box/crates/kuvo_store/src/work_queue" + name, import.meta.url), "utf8");
-const schema = () => source(".rs").match(/db\.execute_batch\(\s*"([^"]+)"/)[1] + source("/rows.rs").match(/TABLES: &str = "([^"]+)"/)[1];
+const schema = version => source(".rs").match(/db\.execute_batch\(\s*"([^"]+)"/)[1] + (version === 1 ? "" : source("/rows.rs").match(/TABLES: &str = "([^"]+)"/)[1]);
 const version = db => db.prepare("PRAGMA user_version").get().user_version;
 
-/** `root` is the computer's `run/work-queue` folder. */
-function open(root, use) {
+/** `root` is the computer's `run/work-queue` folder; `as`: the version a new database is made in. */
+function open(root, use, as = 2) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(root, "queue.db"), { timeout: 10000 });
   try {
-    if (version(db) === 0) db.exec(schema() + "PRAGMA user_version = 2; PRAGMA journal_mode = WAL;");
+    if (version(db) === 0) db.exec(schema(as) + `PRAGMA user_version = ${as}; PRAGMA journal_mode = WAL;`);
     db.exec("BEGIN IMMEDIATE");
     const answer = use(db);
     db.exec("COMMIT");
@@ -86,8 +86,13 @@ function olderItems(root, place) {
     return (file(folder, name)?.items ?? []).map(json => ({ owner, json }));
   });
 }
-/** Puts an owner's items on a computer that starts on a released version (and how far its copy goes). */
-export function saveOlderItems(root, owner, items, { place = "own", mark } = {}) {
+/** Puts an owner's items on a computer that starts on `binary`, a released version (and how far its copy goes). */
+export function saveOlderItems(root, owner, items, binary, { place = "own", mark } = {}) {
+  if (readFileSync(binary).includes("run/work-queue/queue.db")) {
+    saveItems(root, owner, items, place, 1);
+    if (mark) saveState(root, "copy", mark);
+    return;
+  }
   const folder = path.join(root, place === "copy" ? "copy" : "");
   mkdirSync(path.join(folder, "queues"), { recursive: true, mode: 0o700 });
   writeFileSync(path.join(folder, "queues", owner + ".json"), JSON.stringify({ formatVersion: 1, owner, items }));
@@ -112,13 +117,13 @@ function forget(db, place, which, ...given) {
   for (const table of ["note", "event", "mention", "part", "version", "said"]) db.prepare(`DELETE FROM ${table} WHERE place = ? AND item ${which}`).run(place, ...given);
 }
 /** `items` are all there is of `owner`'s. */
-export function saveItems(root, owner, items, place = "own") {
+export function saveItems(root, owner, items, place = "own", as) {
   open(root, db => {
     uncounted(db, place);
     forget(db, place, "IN (SELECT id FROM item WHERE place = ? AND owner = ?)", place, owner);
     db.prepare("DELETE FROM item WHERE place = ? AND owner = ?").run(place, owner);
     for (const item of items) put(db, owner, item, place);
-  });
+  }, as);
 }
 /** Every item kept in `place`, each with whose queue it's in. */
 export const savedRows = (root, place = "own") => older(root) ? olderItems(root, place)
