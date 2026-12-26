@@ -281,6 +281,23 @@ fn a_secret_stays_out_of_submit_events_and_undo(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn quitting_only_clears_the_secret_copy_that_is_still_ours(cx: &mut TestAppContext) {
+    for replaced in [false, true] {
+        let mut app = cx.new_app();
+        let (_, _, view) = field(&mut app, |f| f.secret(false));
+        view.simulate_input("private");
+        view.simulate_keystrokes("secondary-a secondary-c");
+        assert!(view.read_from_clipboard().unwrap().metadata().is_some());
+        if replaced {
+            view.write_to_clipboard(ClipboardItem::new_string("replacement".into()));
+        }
+        app.quit();
+        assert_eq!(app.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default(),
+                   if replaced { "replacement" } else { "" });
+    }
+}
+
+#[gpui::test]
 fn a_revealed_secret_expires_only_while_its_copy_is_current(cx: &mut TestAppContext) {
     use std::time::Duration;
     let (field, _, cx) = field(cx, |f| f.masked());

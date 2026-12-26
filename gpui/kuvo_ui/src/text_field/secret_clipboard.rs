@@ -5,10 +5,18 @@ use std::time::Duration;
 
 struct Expiry {
     _timer: Task<()>,
+    _quit: gpui::Subscription,
+    clear: Option<Clear>,
 }
 impl Global for Expiry {}
 
 type Clear = Box<dyn FnOnce(&mut App)>;
+
+fn expire(cx: &mut App) {
+    if let Some(clear) = cx.global_mut::<Expiry>().clear.take() {
+        clear(cx);
+    }
+}
 
 pub(super) fn write(text: &str, cx: &mut App) -> bool {
     let clear = if cx.is_test() { Some(local(text, cx)) } else { publish(text, cx) };
@@ -16,9 +24,13 @@ pub(super) fn write(text: &str, cx: &mut App) -> bool {
     let minute = cx.background_executor().timer(Duration::from_secs(60));
     let task = cx.spawn(async move |cx| {
         minute.await;
-        cx.update(clear);
+        cx.update(expire);
     });
-    cx.set_global(Expiry { _timer: task });
+    let quit = cx.on_app_quit(|cx| {
+        expire(cx);
+        std::future::ready(())
+    });
+    cx.set_global(Expiry { _timer: task, _quit: quit, clear: Some(clear) });
     true
 }
 
@@ -79,8 +91,9 @@ fn publish(text: &str, _: &mut App) -> Option<Clear> {
 fn publish(text: &str, cx: &mut App) -> Option<Clear> {
     use arboard::{Clipboard, SetExtLinux as _};
 
-    // On X11 (including XWayland) the selection belongs to this handle. Dropping it
-    // withdraws just our offer, without requesting or clearing anyone else's data.
+    // This is the app's only arboard owner. For an excluded selection its X11 Drop
+    // checks ownership and clears before destroying the window. An explicit clear()
+    // would unconditionally remove a later copy made by a different application.
     let Ok(mut owner) = Clipboard::new() else { return Some(local(text, cx)) };
     owner.set().exclude_from_history().text(text).ok()?;
     Some(Box::new(move |_| drop(owner)))
