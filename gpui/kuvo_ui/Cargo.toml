@@ -25,6 +25,17 @@ tree-sitter-bash = "0.25.1"
 tree-sitter-go = "0.25.0"
 tree-sitter = "0.27"
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSPasteboard"] }
+
+[target.'cfg(windows)'.dependencies]
+clipboard-win = "5.5"
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.6.1", default-features = false }
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 usvg = "0.46"

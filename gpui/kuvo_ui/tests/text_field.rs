@@ -61,16 +61,16 @@ fn typing_editing_and_deleting_words(cx: &mut TestAppContext) {
     assert_eq!(text(&field, cx), "Fix the sign-up form");
 
     // Option-Backspace takes the word before the caret, as on a Mac.
-    cx.simulate_keystrokes("alt-backspace");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "alt-backspace" } else { "ctrl-backspace" });
     assert_eq!(text(&field, cx), "Fix the sign-up ");
 
     // Moving left by word and typing inserts in the middle.
-    cx.simulate_keystrokes("alt-left alt-left");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "alt-left alt-left" } else { "ctrl-left ctrl-left" });
     cx.simulate_input("whole ");
     assert_eq!(text(&field, cx), "Fix the whole sign-up ");
 
     // Backspace takes one character, a whole emoji included.
-    cx.simulate_keystrokes("cmd-right");
+    cx.simulate_keystrokes("end");
     cx.simulate_input("👍🏽");
     cx.simulate_keystrokes("backspace");
     assert_eq!(text(&field, cx), "Fix the whole sign-up ");
@@ -82,18 +82,18 @@ fn selecting_replacing_and_the_clipboard(cx: &mut TestAppContext) {
     cx.simulate_input("merge the branch");
 
     // Shift-Option-Left selects the last word; typing replaces it.
-    cx.simulate_keystrokes("alt-shift-left");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "alt-shift-left" } else { "ctrl-shift-left" });
     cx.simulate_input("pull request");
     assert_eq!(text(&field, cx), "merge the pull request");
 
     // Select all, copy, and paste at the end.
-    cx.simulate_keystrokes("cmd-a cmd-c right");
+    cx.simulate_keystrokes("secondary-a secondary-c right");
     cx.simulate_input(" ");
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     assert_eq!(text(&field, cx), "merge the pull request merge the pull request");
 
     // Cut takes the selection to the clipboard.
-    cx.simulate_keystrokes("cmd-a cmd-x");
+    cx.simulate_keystrokes("secondary-a secondary-x");
     assert_eq!(text(&field, cx), "");
     assert_eq!(
         cx.read_from_clipboard().and_then(|c| c.text()).as_deref(),
@@ -102,7 +102,7 @@ fn selecting_replacing_and_the_clipboard(cx: &mut TestAppContext) {
 
     // A one-line field turns pasted lines into spaces.
     cx.write_to_clipboard(ClipboardItem::new_string("first\nsecond".into()));
-    cx.simulate_keystrokes("cmd-v");
+    cx.simulate_keystrokes("secondary-v");
     assert_eq!(text(&field, cx), "first second");
 }
 
@@ -110,11 +110,11 @@ fn selecting_replacing_and_the_clipboard(cx: &mut TestAppContext) {
 fn undo_and_redo_go_a_word_at_a_time(cx: &mut TestAppContext) {
     let (field, _, cx) = field(cx, |f| f);
     cx.simulate_input("ship it today");
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     assert_eq!(text(&field, cx), "ship it");
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     assert_eq!(text(&field, cx), "ship");
-    cx.simulate_keystrokes("cmd-shift-z");
+    cx.simulate_keystrokes("secondary-shift-z");
     assert_eq!(text(&field, cx), "ship it");
 }
 
@@ -180,7 +180,7 @@ fn up_and_down_move_between_lines(cx: &mut TestAppContext) {
     assert_eq!(text(&field, cx), "abcdef\nabX\nabcdef");
 
     // Moving through the short line keeps the column it started from.
-    cx.simulate_keystrokes("backspace cmd-down up up");
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") { "backspace cmd-down up up" } else { "backspace ctrl-end up up" });
     cx.simulate_input("Y");
     assert_eq!(text(&field, cx), "abcdefY\nab\nabcdef");
 }
@@ -206,7 +206,7 @@ fn input_methods_mark_compose_and_commit(cx: &mut TestAppContext) {
     let bounds = cx.update(|window, cx| field.update(cx, |f, cx| f.bounds_for_range(6..8, Default::default(), window, cx)));
     assert!(bounds.is_some_and(|b| b.size.width > gpui::px(0.)));
 
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     assert_eq!(text(&field, cx), "Hello ");
 }
 
@@ -226,9 +226,9 @@ fn arrows_and_input_methods_in_an_empty_field_dont_crash(cx: &mut TestAppContext
 fn moving_the_caret_starts_a_new_undo_step(cx: &mut TestAppContext) {
     let (field, _, cx) = field(cx, |f| f);
     cx.simulate_input("hello");
-    cx.simulate_keystrokes("cmd-left");
+    cx.simulate_keystrokes("home");
     cx.simulate_input("X");
-    cx.simulate_keystrokes("cmd-z");
+    cx.simulate_keystrokes("secondary-z");
     assert_eq!(text(&field, cx), "hello");
 }
 
@@ -276,8 +276,37 @@ fn a_secret_stays_out_of_submit_events_and_undo(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("enter");
     assert_eq!(submits.get(), Some(true));
     assert!(!text(&field, cx).is_empty());
-    cx.simulate_keystrokes("cmd-a backspace cmd-z");
+    cx.simulate_keystrokes("secondary-a backspace secondary-z");
     assert!(text(&field, cx).is_empty());
+}
+
+#[gpui::test]
+fn a_revealed_secret_expires_only_while_its_copy_is_current(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (field, _, cx) = field(cx, |f| f.masked());
+    cx.simulate_input("private text");
+    cx.update(|_, cx| field.update(cx, |f, cx| f.set_masked(false, cx)));
+    cx.simulate_keystrokes("secondary-a secondary-c");
+    let copied = cx.read_from_clipboard().unwrap();
+    assert_eq!(copied.text().as_deref(), Some("private text"));
+    assert!(copied.metadata().is_some());
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("secondary-x");
+    assert_eq!(text(&field, cx), "");
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("private text"));
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    assert!(cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default().is_empty());
+    cx.simulate_input("different");
+    cx.simulate_keystrokes("secondary-a secondary-c");
+    // A new copy is a different clipboard item even when the text is identical.
+    cx.write_to_clipboard(ClipboardItem::new_string("different".into()));
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("different"));
 }
 
 /// A key's field: typed and edited as any, drawn as dots, and never copied or cut out of it.
@@ -288,8 +317,8 @@ fn a_masked_field_takes_a_key_but_never_gives_it_back(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("backspace");
     assert_eq!(text(&field, cx), "sk-stand-in-012");
     cx.write_to_clipboard(ClipboardItem::new_string("before".into()));
-    cx.simulate_keystrokes("cmd-a cmd-c");
-    cx.simulate_keystrokes("cmd-x");
+    cx.simulate_keystrokes("secondary-a secondary-c");
+    cx.simulate_keystrokes("secondary-x");
     assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()).as_deref(), Some("before"), "nothing copied or cut");
     assert_eq!(text(&field, cx), "sk-stand-in-012", "cut leaves the key");
     // Clicking at the end of the dots puts the caret after the last character, not part way.
