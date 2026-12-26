@@ -125,7 +125,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `DELETE /holds/:id` | signed in | Cancels: its reservation ends at once |
 | `DELETE /waitlist` | signed in | Leaves it |
 | `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes: `sandboxes` lists every one a subscription bills (several when one checkout bought several); `sandbox` is the first that goes on. A sandbox's `state` is `starting`, `ready`, `failed` (it couldn't be made; boxes since the route's start know it) or `ended`, and one starting for longer than it should has `slow: true`. `endsAt` is when one cancelled by itself stops while the others go on, else `null`. `changes` says of each other size whether the plan can be changed to it now: `room`, `sold_out` or `sales_paused` |
-| `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period (a granted plan's too). With several sandboxes that go on: `several_sandboxes` (409), as an app that asks this names only one of them |
+| `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period (a granted plan's too). While several sandboxes on it still run, also ones cancelled by themselves: `several_sandboxes` (409), as an app that asks this names only one of them, and may mean one cancelled already |
 | `POST /subscriptions/:id/sandboxes/:sandbox/cancel` | signed in | Cancels only that sandbox at the end of the paid period: the others renew without it. The last one that goes on cancels the subscription. Asked again, it answers as it is |
 | `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal. A bigger plan without room: `sold_out`; while sales are paused: `sales_paused` |
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
@@ -203,8 +203,9 @@ Installed boxes read these answers and drop fields they don't know, so add field
   and checks again after an hour if needed. The owner reviews the charge and refunds any
   unused payment manually. If other sandboxes remain, the owner reviews the quantity too.
 - **One licence each** (`src/billing.ts`, `src/refunds.ts`): a licence checkout still open is given out
-  again instead of a second one. If two are paid all the same, the later one is cancelled at once and
-  refunded in full (`doubled_licences`), and its buyer is told by mail; it follows the rules for refunds below.
+  again instead of a second one. If two are paid all the same, Creem is asked whether the first still
+  goes on; if so, the later one is cancelled within a minute and refunded in full (`doubled_licences`), and its
+  buyer is told by mail; it follows the rules for refunds below. If the first is over, the later one is kept.
 - **Chargebacks**: a dispute blocks the account from buying again, stops that sandbox at once
   (it never comes back) and cancels its billing.
 - **Refunds** follow Creem's state, like everything else: a full refund ends the subscription

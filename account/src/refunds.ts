@@ -12,7 +12,9 @@
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { CreemError, type CreemPayment } from "./creem.ts";
 import type { Deps } from "./deps.ts";
-import { endSubscriptionNow } from "./billing.ts";
+import { anotherLicenceGoesOn, endSubscriptionNow } from "./billing.ts";
+import { licencePaidTwiceMail } from "./mail.ts";
+import { post } from "./outbox.ts";
 import { raiseAlert } from "./spikes.ts";
 
 /** The longest wait between two tries of a refund Creem wouldn't make (they start at 10 minutes). */
@@ -70,8 +72,25 @@ export async function refundFailedRentals(deps: Deps): Promise<void> {
   }
 }
 
-/** Every minute: a licence paid for twice. The second subscription ends, and all it charged goes back. */
+/**
+ * Every minute: a licence paid for twice. The second subscription ends, and all it charged goes back,
+ * if Creem says that the first goes on: it may have ended without word of it yet.
+ */
 export async function undoDoubledLicences(deps: Deps): Promise<void> {
+  for (const { id, email } of deps.db.all<{ id: string; email: string }>(
+    `SELECT d.subscription_id AS id, a.email FROM doubled_licences d JOIN subscriptions s ON s.id = d.subscription_id JOIN accounts a ON a.id = s.account_id
+     WHERE d.refund = 'check' ORDER BY d.created_at, d.rowid`)) {
+    try {
+      const goesOn = await anotherLicenceGoesOn(deps, id);
+      deps.db.transaction(() => {
+        if (!goesOn) return deps.db.run("DELETE FROM doubled_licences WHERE subscription_id = ?1", id);
+        deps.db.run("UPDATE doubled_licences SET refund = 'due' WHERE subscription_id = ?1", id);
+        post(deps, `kuvo-licence-twice-${id}`, licencePaidTwiceMail(email));
+      });
+    } catch (error) {
+      console.error(`whether the other licence beside ${id} goes on couldn't be read`, error);
+    }
+  }
   const due = deps.db.all<{ subscription_id: string; refund_payments: string | null; refund_tries: number; created_at: number }>(
     "SELECT subscription_id, refund_payments, refund_tries, created_at FROM doubled_licences WHERE refund = 'due' AND refund_retry_at <= ?1 ORDER BY created_at", deps.clock.now());
   for (const { subscription_id: id, refund_payments, refund_tries, created_at } of due) {

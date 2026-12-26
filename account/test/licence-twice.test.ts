@@ -41,9 +41,9 @@ for (const how of ["at once", "after a restart and a refund Creem wouldn't make"
     const [year, month] = [await open(token, "yearly"), await open(token, "monthly")];
     const kept = await pay(year.json.checkoutUrl);
     const doubled = await pay(month.json.checkoutUrl);
-    assert.equal(paidTwice(email).length, 1);
     if (how !== "at once") { creem().refundAnswers = ["error"]; await restart(); }
     await minuteJob();
+    assert.equal(paidTwice(email).length, 1);
     if (how !== "at once") { clock.advance(10 * MINUTE); await restart(); await minuteJob(); }
     assert.equal(creem().sub(doubled).status, "canceled");
     const payment = [...creem().payments.values()].find((p) => p.subscription === doubled)!;
@@ -59,6 +59,31 @@ for (const how of ["at once", "after a restart and a refund Creem wouldn't make"
     assert.equal(mail.to(ADMIN_EMAIL).length, how === "at once" ? 0 : 1);
   });
 }
+
+it("the first had ended at Creem without word of it: the second is kept, and nothing is refunded", async () => {
+  const email = "only@example.com";
+  const token = await signIn(email);
+  const [year, month] = [await open(token, "yearly"), await open(token, "monthly")];
+  creem().setStatus(await pay(year.json.checkoutUrl), "canceled");
+  const kept = await pay(month.json.checkoutUrl);
+  // Creem can't say yet: nothing is ended on a guess.
+  creem().failing = true;
+  await minuteJob();
+  creem().failing = false;
+  assert.equal(creem().sub(kept).status, "active");
+  for (let n = 0; n < 2; n++) { await minuteJob(); clock.advance(DAY); }
+  matches((await call("GET", "/v1/licence", { token })).json, { active: true, subscriptionId: kept });
+  assert.equal(creem().sub(kept).status, "active");
+  assert.equal([...creem().payments.values()].filter((p) => p.status === "refunded").length, 0);
+  assert.equal(paidTwice(email).length, 0);
+});
+
+it("a script asking for the open checkout again and again is told to wait, before Creem is asked", async () => {
+  const token = await signIn("script@example.com");
+  for (let n = 0; n < 20; n++) assert.equal((await open(token)).status, 201);
+  const asked = creem().calls.length;
+  assert.deepEqual([(await open(token)).status, creem().calls.length], [429, asked]);
+});
 
 it("a payment Creem doesn't list yet is looked for again, not given up", async () => {
   const token = await signIn("late@example.com");

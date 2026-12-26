@@ -73,6 +73,9 @@ it("the last one left takes the subscription along, and an app that can't say wh
   assert.deepEqual([whole.status, whole.json.error], [409, "several_sandboxes"]);
   assert.deepEqual([cancels(), updates(id)], [[], []]);
   assert.equal((await cancel(token, id, ids[0]!)).status, 200);
+  // An older app still offers it on the one cancelled, and means that one: the other isn't ended for it.
+  assert.equal((await call("POST", `/v1/subscriptions/${id}/cancel`, { token })).json.error, "several_sandboxes");
+  assert.deepEqual(cancels(), []);
   const last = await cancel(token, id, ids[1]!);
   assert.equal(last.json.status, "scheduled_cancel");
   assert.deepEqual(cancels(), [{ mode: "scheduled" }]);
@@ -112,6 +115,24 @@ it("one cancelled comes back by itself inside its three days, on a subscription 
   await minuteJob();
   assert.equal((await overview()).liveUnits, 2);
   assert.equal(mail.to(ADMIN_EMAIL).length, 0);
+});
+
+it("asked while the renewal of all of them is still being charged: it's refused, and none ends", async () => {
+  const { token, id, ids, periodEnd } = await batch("renewing@example.com", 2);
+  clock.at = periodEnd + MINUTE;
+  assert.equal((await cancel(token, id, ids[0]!)).json.error, "payments_unavailable");
+  await deliver(creem().renew(id));
+  await minuteJob();
+  assert.deepEqual((await subscriptions(token))[0].sandboxes.map((s: any) => [s.state, s.endsAt]), [["starting", null], ["starting", null]]);
+  assert.equal((await cancel(token, id, ids[0]!)).json.sandboxes[0].endsAt, new Date(creem().sub(id).periodEnd).toISOString());
+});
+
+it("the last one that goes on can be cancelled once the others have ended, by an older app too", async () => {
+  const { token, id, ids, periodEnd } = await batch("older@example.com", 2);
+  await cancel(token, id, ids[0]!);
+  clock.at = periodEnd;
+  await deliver(creem().renew(id));
+  assert.equal((await call("POST", `/v1/subscriptions/${id}/cancel`, { token })).json.status, "scheduled_cancel");
 });
 
 it("a plan change after it is for the others only, and the one cancelled keeps its plan to its end", async () => {

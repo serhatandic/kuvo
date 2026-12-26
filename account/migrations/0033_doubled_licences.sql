@@ -3,7 +3,8 @@ ALTER TABLE checkouts ADD COLUMN url TEXT;
 -- A work licence paid for while the account already had one: ended at Creem and refunded in full.
 CREATE TABLE doubled_licences (
   subscription_id TEXT PRIMARY KEY REFERENCES subscriptions (id) ON DELETE CASCADE,
-  refund          TEXT NOT NULL DEFAULT 'due' CHECK (refund IN ('due', 'done', 'nothing')),
+  -- 'check' until Creem has said that the other one goes on; if it doesn't, this one is kept.
+  refund          TEXT NOT NULL DEFAULT 'check' CHECK (refund IN ('check', 'due', 'done', 'nothing')),
   -- As a rental's (0007): the payments chosen, and when each was asked for.
   refund_payments TEXT,
   refund_tries    INTEGER NOT NULL DEFAULT 0,

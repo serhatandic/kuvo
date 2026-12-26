@@ -3,7 +3,7 @@
 // again; and a provider paused for any refused call tells the admin.
 import assert from "node:assert/strict";
 import { it, mock } from "node:test";
-import { ADMIN_EMAIL, admin, boat, buy, call, clock, creem, deliver, deps, MINUTE, mail, minuteJob, overview, pay, restart, setCapacity, signIn, useService } from "./http.ts";
+import { ADMIN_EMAIL, admin, boat, buy, call, clock, creem, deliver, deps, MINUTE, mail, minuteJob, overview, pay, registerMachine, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService({}, true);
 
@@ -242,6 +242,34 @@ it("an immediate cancellation that leaves billing active needs intervention befo
   await minute();
   assert.equal(creem().refundsAsked().length, 1);
   assert.equal((await rental.sandbox()).refunded, true);
+});
+
+it("one that couldn't be made is still the owner's to refund after the one bought with it left for its own subscription", async () => {
+  await setCapacity(4);
+  const token = await signIn("left@example.com");
+  const order = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", count: 2 } });
+  const id = await pay(order.json.checkoutUrl);
+  const [stays, leaves] = (await call("GET", "/v1/subscriptions", { token })).json.subscriptions[0].sandboxes.map((s: any) => s.id);
+  await call("POST", `/v1/rentals/${leaves}/bind`, { token, body: { setupId: "setup-one" } });
+  await minute();
+  await registerMachine(leaves);
+  boat().refuseCreates = forbidden;
+  await call("POST", `/v1/rentals/${stays}/bind`, { token, body: { setupId: "setup-two" } });
+  await minute();
+  assert.equal(refundRow(stays).refund, "manual");
+  await call("POST", `/v1/subscriptions/${id}/sandboxes/${leaves}/cancel`, { token });
+  clock.at = creem().sub(id).periodEnd;
+  await deliver(creem().renew(id));
+  await minute();
+  await minute();
+  const again = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", resubscribe: leaves } });
+  assert.equal(again.status, 201, again.text);
+  await pay(again.json.checkoutUrl);
+  await restart();
+  await minute();
+  assert.equal(refundRow(stays).refund, "manual");
+  assert.equal(creem().sub(id).status, "active");
+  assert.deepEqual(creem().refundsAsked(), [], "a payment that was for both isn't given back whole");
 });
 
 it("a failed machine on a shared plan survives a renewal arriving after expiry", async () => {

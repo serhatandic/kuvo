@@ -482,8 +482,11 @@ export class Rentals {
     const sub = this.deps.db.get<{ subscription_id: string | null; grant_id: string | null }>(
       "SELECT s.subscription_id, sub.grant_id FROM sandboxes s LEFT JOIN subscriptions sub ON sub.id = s.subscription_id WHERE s.id = ?", id);
     if (!sub?.subscription_id || sub.grant_id !== null) return null;
-    const billed = this.deps.db.get<{ n: number }>("SELECT COUNT(*) AS n FROM sandboxes WHERE subscription_id = ?", sub.subscription_id)!.n;
-    return billed > 1 ? "manual" : "due";
+    // By what its checkout bought: others may have left the subscription since, and its payments were theirs too.
+    const bought = this.deps.db.get<{ n: number }>(
+      `SELECT MAX((SELECT COUNT(*) FROM sandboxes WHERE subscription_id = sub.id), COALESCE((SELECT quantity FROM holds WHERE id = sub.request_id), 1)) AS n
+       FROM subscriptions sub WHERE sub.id = ?`, sub.subscription_id)!.n;
+    return bought > 1 ? "manual" : "due";
   }
   /** Makes the rental's machine: a claim, then a create (or finds the one a lost reply made). */
   private async make(id: string, row: Row, provider: SandboxProvider, now: number) {

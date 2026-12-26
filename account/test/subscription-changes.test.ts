@@ -2,7 +2,7 @@
 // outstanding is written down first, so its room comes back and a planned downgrade stays planned.
 import assert from "node:assert/strict";
 import { it } from "node:test";
-import { buy, call, checkoutIdOf, clock, creem, DAY, db, deliver, deps, hold, matches, MINUTE, minuteJob, overview, PRODUCT_IDS, restart, setCapacity, signIn, useService } from "./http.ts";
+import { ADMIN_EMAIL, buy, call, checkoutIdOf, clock, creem, DAY, db, deliver, deps, hold, HOUR, mail, matches, MINUTE, minuteJob, overview, PRODUCT_IDS, restart, setCapacity, signIn, useService } from "./http.ts";
 
 useService();
 
@@ -27,6 +27,17 @@ it("an upgrade Creem refuses after the planned downgrade was taken back: it's pl
   matches(await only(token), { sandbox: { plan: "pro", pendingPlan: "starter" } });
   await deliver(creem().renew(id));
   matches(await only(token), { sandbox: { plan: "starter", pendingPlan: null } });
+});
+
+it("Creem won't put the planned downgrade back either: the owner hears of it once, and its buyer can still cancel", async () => {
+  const { token, id } = await goingDown("stuck@example.com");
+  creem().changeAnswers = ["ok", ...Array(50).fill("refused")];
+  assert.equal((await change(token, id, "max")).status, 503);
+  for (let n = 0; n < 5; n++) { clock.advance(HOUR / 2 + MINUTE); await minuteJob(); }
+  assert.equal(mail.to(ADMIN_EMAIL).filter((m) => m.text.includes(`Subscription ${id}: a change of its plan was cut off`)).length, 1);
+  const cancelled = await call("POST", `/v1/subscriptions/${id}/cancel`, { token });
+  assert.deepEqual([cancelled.status, cancelled.json.status, outstanding()], [200, "scheduled_cancel", 0]);
+  assert.equal((await overview()).liveUnits, 2);
 });
 
 it("the service stops between the two: the next start plans the downgrade again and gives the room back", async () => {
