@@ -228,6 +228,7 @@ pub struct Service {
     issues: Arc<Mutex<BTreeSet<String>>>,
     scope: Arc<Mutex<super::insight_mail::Scope>>,
     history_peers: Arc<Mutex<super::history_peers::Book>>,
+    history_file: Arc<kuvo_store::kept_file::KeptFile>,
     index_changes: tokio::sync::watch::Sender<u64>,
     manual_refresh: tokio::sync::broadcast::Sender<()>,
     rail_update: Arc<tokio::sync::Notify>,
@@ -252,7 +253,8 @@ struct HistoryContext {
 }
 impl Service {
     pub fn new(home: PathBuf, name: String, key: String, hostname: &str) -> Self {
-        let peer_history = super::history_peers::Book::read(&home.join("agents/usage/peers.json"));
+        let history_file = kuvo_store::kept_file::KeptFile::new(home.join("agents/usage/peers.json"));
+        let peer_history = super::history_peers::Book::read(history_file.path());
         Self {
             home,
             name,
@@ -288,6 +290,7 @@ impl Service {
             issues: Arc::default(),
             scope: Arc::default(),
             history_peers: Arc::new(Mutex::new(peer_history)),
+            history_file: Arc::new(history_file),
             index_changes: tokio::sync::watch::channel(0).0,
             manual_refresh: tokio::sync::broadcast::channel(4).0,
             rail_update: Arc::default(),
