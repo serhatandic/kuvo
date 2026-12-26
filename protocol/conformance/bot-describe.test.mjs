@@ -7,6 +7,7 @@ import path from "node:path";
 import test from "node:test";
 import { boxBinary, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { leaveToEarlier } from "./setup-store.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const kit = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
@@ -80,6 +81,7 @@ async function two(t, implementation) {
   // (A released program asks the real service about a setup code: this version joined for it.)
   if (implementation) {
     await main.stop();
+    leaveToEarlier(studio.home);
     main = studio.start(implementation);
     await main.ready();
   }

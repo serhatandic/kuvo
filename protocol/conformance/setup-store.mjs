@@ -3,6 +3,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { isDeepStrictEqual } from "node:util";
 
 export function readSetup(file) {
   const earlier = () => JSON.parse(fs.readFileSync(file, "utf8"));
@@ -46,6 +47,17 @@ export function readSetup(file) {
   } finally { db.close(); }
 }
 
+// Once a computer has started, its setup is in run/setup.db, and a complete run/link.json put beside
+// it counts for nothing: a scenario that writes one would go on with the setup from before.
+export function checkSeed(home) {
+  const file = path.join(home, "run/link.json");
+  let link, kept;
+  // (A damaged one, or none, is the scenario's own.)
+  try { link = JSON.parse(fs.readFileSync(file, "utf8")); kept = readSetup(file); } catch { return; }
+  if (link.formatVersion === 2 || isDeepStrictEqual(link, kept)) return;
+  throw new Error("This computer has started before, so it doesn't read what the scenario wrote in run/link.json. Use seedEarlierSetup.");
+}
+
 // Give a stopped fixture an earlier version's complete setup for its next start.
 export function seedEarlierSetup(file, link) {
   if (link.formatVersion === 2) throw new Error("A small setup file can't seed a complete setup");
@@ -55,3 +67,6 @@ export function seedEarlierSetup(file, link) {
     fs.rmSync(path.join(path.dirname(file), name), { force: true });
   }
 }
+
+// Leave a stopped computer's setup as an earlier version keeps it, for that version to start with.
+export const leaveToEarlier = home => seedEarlierSetup(path.join(home, "run/link.json"), readSetup(path.join(home, "run/link.json")));

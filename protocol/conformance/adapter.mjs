@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { relayStandIn } from "./stand-ins/relay-stand-in.mjs";
 import { watchTestProcesses } from "./stand-ins/test-home-processes.mjs";
 import { scenarioParts } from "./scenario-parts.mjs";
+import { checkSeed } from "./setup-store.mjs";
 import { createHash, createHmac } from "node:crypto";
 
 const scratchFolders = new Set();
@@ -445,6 +446,7 @@ export function boxCommand(binary, home, env, relay, args, extra = {}, stdout = 
 }
 
 export function startBox({ binary, home, env, relay, mac = false, args = [] }) {
+  checkSeed(home);
   const proc = boxCommand(binary, home, env, relay,
     ["serve", ...(binary.typescript ? ["--resident"] : []), ...args],
     mac ? { OPENCODE_PASSWORD: "conformance-local", KUVO_TEST_NO_PEERS: "1" } : {});

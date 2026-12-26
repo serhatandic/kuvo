@@ -80,27 +80,47 @@ for (const beta of [49, 103, 104]) test(`the setup survives a trial, a change on
   const { computer } = await bench(t, { agents: true });
   const lab = await computer("Lab", older);
   const file = path.join(lab.home, "run/link.json"), trial = path.join(lab.home, "run/test-storage-trial");
-  async function open(version, pair) {
+  // (Beta.49 kept its logins otherwise.)
+  const logins = [], app = { "x-kuvo-from": "app" };
+  const password = name => ({ password: `rollback-fixture-${name}` });
+  async function adds(ask, name) {
+    if (beta === 49) return;
+    const reply = await ask("POST", "kuvo/vault/items", { kind: "login", name, sites: ["example.test"], values: password(name) }, app);
+    assert.equal(reply.status, 200, reply.text);
+    logins.push(name);
+  }
+  async function hasThemAll(ask) {
+    if (!logins.length) return;
+    const reply = await ask("GET", "kuvo/vault", undefined, app);
+    assert.equal(reply.status, 200, reply.text);
+    assert.deepEqual(reply.json.items.map(item => item.name).sort(), logins.toSorted());
+    for (const { id, name } of reply.json.items) {
+      assert.equal((await ask("POST", `kuvo/vault/items/${id}/same`, { values: password(name) }, app)).json?.same, true, name);
+    }
+  }
+  async function open(version, { pair, adding } = {}) {
     const run = lab.start(version), ask = lab.connect(await run.ready());
     try {
       const setup = await ask("GET", "kuvo/setup");
       assert.equal(setup.status, 200, setup.text);
       if (pair) {
-        const reply = await ask("POST", "kuvo/devices/pair", { key: key(pair), kind: "desktop", name: "Desk" }, { "x-kuvo-from": "app" });
+        const reply = await ask("POST", "kuvo/devices/pair", { key: key(pair), kind: "desktop", name: "Desk" }, app);
         assert.equal(reply.status, 200, reply.text);
       }
+      if (adding) await adds(ask, adding);
+      await hasThemAll(ask);
       return setup.json.setup;
     } finally { await run.stop(); }
   }
-  const id = await open(older, 5);
+  const id = await open(older, { pair: 5, adding: "Before" });
   write(trial, "earlier");
-  assert.equal(await open(binary), id);
+  assert.equal(await open(binary, { adding: "On trial" }), id);
   const during = readJSON(file);
   assert.equal(during.formatVersion, 1);
   assert.ok(during.leadership["1"].d && during.shared.membershipAndAccess);
   assert.ok(fs.existsSync(path.join(lab.home, "run/setup.db")));
   fs.unlinkSync(trial);
-  assert.equal(await open(older, 6), id);
+  assert.equal(await open(older, { pair: 6, adding: "While back" }), id);
   const changed = readJSON(file);
   assert.ok(changed.phones.some(row => row.key === key(6)));
   assert.equal(await open(binary), id);
@@ -109,4 +129,15 @@ for (const beta of [49, 103, 104]) test(`the setup survives a trial, a change on
   assert.deepEqual(after.leadership, changed.leadership);
   for (const n of [5, 6]) assert.ok(after.phones.some(row => row.key === key(n)));
   assert.deepEqual(after.shared.membershipAndAccess, changed.shared.membershipAndAccess);
+
+  // Somebody puts the earlier one back by hand once nothing goes back to it: it leaves the setup alone.
+  if (beta === 49) return;
+  assert.equal(await open(binary, { adding: "Confirmed" }), id);
+  const small = fs.readFileSync(file), kept = readSetup(file);
+  const back = lab.start(older);
+  assert.notEqual((await back.exited).code, 0);
+  assert.match(back.log(), /link state/i);
+  assert.deepEqual(fs.readFileSync(file), small);
+  assert.deepEqual(readSetup(file), kept);
+  assert.equal(await open(binary), id);
 });
