@@ -1,0 +1,81 @@
+// An import and a password that wait for the main computer.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { test } from "node:test";
+import { relayAddress, until } from "./adapter.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
+import { readSetup } from "./setup-store.mjs";
+import {
+  app, VAULT, LONG, LEASE, bench, secret, linkFile, waiting, starts, joined, listed, same, add,
+  brings, named, has, without, takesOver, pending,
+} from "./vault-list-fixture.mjs";
+
+test("an import that waits is kept once, and is still there where the computer is in another setup by then", { timeout: 2 * LONG }, async t => {
+  const fixture = await bench(t);
+  let [main, desk] = await joined(fixture);
+  await add(main, "First");
+  await has(desk, ["First"], "it never came");
+  // The main has no relay, and its lease is over: its own import waits, in one file however often
+  // it's tried.
+  const back = [fixture.relay.disconnect(relayAddress(Buffer.from(readSetup(linkFile(main)).secret, "base64url"))), fixture.leases.disconnect(main.key)];
+  await new Promise(done => setTimeout(done, LEASE + 5_000));
+  const some = named("Main", 50);
+  const said = (await brings(main, some)).json;
+  assert.equal(said.failed.length, some.length, "it was signed without a lease");
+  let most = 0;
+  for (let n = 0; n < 30; n++) {
+    most = Math.max(most, fs.readdirSync(path.join(main.computer.home, "box/vault/copy-batches-v1")).length);
+    await new Promise(done => setTimeout(done, 1000));
+  }
+  assert.equal(most, 1, "files of one import");
+  back.forEach(again => again());
+  for (const each of [main, desk]) await has(each, ["First", ...some], "not all of them", 90_000);
+
+  await main.process.stop();
+  const many = named("Desk", 50);
+  const { json } = await brings(desk, many);
+  assert.match(json.failed[0].reason, /This computer keeps it/);
+  assert.ok(waiting(desk));
+  await desk.process.stop();
+  const { main: row } = seedPeerSetup(desk.computer.home, fixture.relay.url, 1, 1, undefined, {}, () => {}, 9);
+  fixture.leases.seed({ id: readSetup(linkFile(desk)).setup.id, primary: row.key, sign: row.sign }, { [row.key]: row.sign }, 1);
+  desk = await starts(desk.computer);
+  // (On a computer alone nothing says where an item is: they're all here.)
+  await until(async () => JSON.stringify((await listed(desk)).map(item => item.name).sort()) === JSON.stringify(many), "the import is gone", 60_000, 500);
+  assert.ok(await same(desk, many[7]));
+  assert.ok(!waiting(desk));
+});
+
+test("a password that waits for a main with an older list isn't lost, whether that has the login or not", { timeout: 3 * LONG }, async t => {
+  const fixture = await bench(t);
+  let [main, desk, spare] = await joined(fixture, 3);
+  const change = (each, item, word) => each.ask("PATCH", `${VAULT}/items/${item.id}`, { expectedChanged: item.changed, values: { password: secret(word) } }, app, 60_000);
+  const is = async (each, item, word) => (await each.ask("POST", `${VAULT}/items/${item.id}/same`, { values: { password: secret(word) } }, app)).json?.same === true;
+  const mail = await add(main, "Mail");
+  for (const each of [desk, spare]) await has(each, ["Mail"], "it never came");
+  await spare.process.stop();
+  const changed = await change(main, mail, "second");
+  assert.equal(changed.status, 200, changed.text);
+  const shop = await add(main, "Shop");
+  await has(desk, ["Mail", "Shop"], "it never came");
+  await until(() => is(desk, mail, "second"), "the change never came", 60_000, 300);
+  // The main goes, and both are changed on the one that has them as they were last.
+  const held = await without(fixture, desk, main, /"kind":"propose"/);
+  const now = (await listed(desk)).find(item => item.id === mail.id);
+  for (const [item, word] of [[now, "third"], [shop, "Shop third"]]) assert.equal((await change(desk, item, word)).status, 503);
+  assert.equal(pending(desk).length, 2);
+  await main.process.stop();
+  held.release();
+  await desk.process.stop();
+  spare = await starts(spare.computer);
+  await takesOver(fixture, spare);
+  await has(spare, ["Mail"], "it isn't the older list");
+  desk = await starts(desk.computer);
+  for (const each of [spare, desk]) {
+    await has(each, ["Mail", "Shop"], "one is gone", 120_000);
+    await until(() => is(each, mail, "third"), "the password that waited is lost", 90_000, 500);
+    await until(() => is(each, shop, "Shop third"), "the password that waited for its login is lost", 90_000, 500);
+  }
+  await until(() => pending(desk).length === 0, "it still waits", 60_000);
+});

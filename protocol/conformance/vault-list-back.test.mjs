@@ -1,4 +1,4 @@
-// What waits for the main computer in the Vault's list, and a main put back from a backup.
+// What the Vault's list has once a main is back: one that was away, one put back from a backup, and old ones.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,53 +7,15 @@ import { isDeepStrictEqual } from "node:util";
 import { until } from "./adapter.mjs";
 import { announcedAgents } from "./peer-fixture.mjs";
 import {
-  app, VAULT, LONG, bench, secret, shared, values, starts, joined, hear, listed, paused, same, add, brings,
-  named, has, without, takesOver, rights, pending, counted, backup,
+  app, VAULT, LONG, LEASE, MINUTE, bench, secret, shared, values, starts, joined, hear, listed, paused,
+  add, brings, named, has, without, takesOver, rights, pending, counted, backup,
 } from "./vault-list-fixture.mjs";
-
-test("a login that waited for the main stays while the main can't take it, and comes in under another name where its own is taken", { timeout: 2 * LONG }, async t => {
-  const fixture = await bench(t);
-  let [main, desk] = await joined(fixture);
-  await add(main, "First");
-  const gone = await add(main, "Gone");
-  await has(desk, ["First", "Gone"], "it never came");
-  const held = await without(fixture, desk, main, /"kind":"propose"/, { silent: true });
-  const answer = await desk.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["example.test"], values: { password: secret("Typed") } }, app, 60_000);
-  assert.equal(answer.status, 503, answer.text);
-  assert.equal(pending(desk).length, 1);
-  // It holds up nothing else.
-  assert.equal((await main.ask("DELETE", `${VAULT}/items/${gone.id}`, undefined, app)).status, 200);
-  await until(() => !values(desk).includes(gone.id), "the removed one's password stayed", 90_000, 500);
-  assert.equal(pending(desk).length, 1);
-  // The main now knows of a computer that's older than the Vault's shared changes.
-  const typed = await main.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["other.example.test"], values: { password: secret("Other") } }, app);
-  assert.equal(typed.status, 200, typed.text);
-  await main.process.stop();
-  const file = path.join(main.computer.home, "run/peer-agents.json");
-  const heard = announcedAgents(main.computer.home), was = heard[desk.key];
-  fs.writeFileSync(file, JSON.stringify({ ...heard, [desk.key]: { ...was, features: was.features.filter(name => name !== "vault.grants-default") } }));
-  main = await starts(main.computer);
-  const refused = await without(fixture, main, desk, /"kind":"answer".*"status":409/, { lets: true });
-  held.like = null;
-  await until(() => refused.count > 1, "the main never refused it twice", 90_000, 200);
-  assert.equal(pending(desk).length, 1, "its only copy went");
-  refused.release();
-  held.release();
-  // Updated, it's the desk that the main waited for.
-  await desk.process.stop();
-  desk = await starts(desk.computer);
-  for (const each of [main, desk]) {
-    await has(each, ["First", "Typed", "Typed (Lab)"], "it never came in", 90_000);
-    const item = (await listed(each)).find(item => item.name === "Typed (Lab)");
-    assert.ok((await each.ask("POST", `${VAULT}/items/${item.id}/same`, { values: { password: secret("Typed") } }, app)).json.same);
-  }
-  await until(() => pending(desk).length === 0, "it still waits");
-});
 
 for (const away of [false, true]) test(away
   ? "a main put back from a backup that went on alone still gets what it said before that, once the other computer is back"
   : "a main put back from a backup hears what it said since, and nothing of that is undone", { timeout: 3 * LONG }, async t => {
-  const fixture = await bench(t);
+  // (What two computers say at rest is counted: with the lease as it is.)
+  const fixture = await bench(t, away ? LEASE : MINUTE);
   let [main, desk, spare] = await joined(fixture, 3);
   const ok = answer => assert.equal(answer.status, 200, answer.text);
   const many = named("Shop", 300);
@@ -148,36 +110,87 @@ for (const away of [false, true]) test(away
   await has(desk, [...left, ...more, "Next"], "it stopped following", 60_000);
 });
 
-test("a password that waits for a main with an older list isn't lost, whether that has the login or not", { timeout: 3 * LONG }, async t => {
+test("of what old mains and others bring back, whoever comes first, the latest password counts, also over an earlier removal", { timeout: 4 * LONG }, async t => {
   const fixture = await bench(t);
-  let [main, desk, spare] = await joined(fixture, 3);
-  const change = (each, item, word) => each.ask("PATCH", `${VAULT}/items/${item.id}`, { expectedChanged: item.changed, values: { password: secret(word) } }, app, 60_000);
-  const is = async (each, item, word) => (await each.ask("POST", `${VAULT}/items/${item.id}/same`, { values: { password: secret(word) } }, app)).json?.same === true;
-  const mail = await add(main, "Mail");
-  for (const each of [desk, spare]) await has(each, ["Mail"], "it never came");
-  await spare.process.stop();
-  const changed = await change(main, mail, "second");
-  assert.equal(changed.status, 200, changed.text);
-  const shop = await add(main, "Shop");
-  await has(desk, ["Mail", "Shop"], "it never came");
-  await until(() => is(desk, mail, "second"), "the change never came", 60_000, 300);
-  // The main goes, and both are changed on the one that has them as they were last.
-  const held = await without(fixture, desk, main, /"kind":"propose"/);
-  const now = (await listed(desk)).find(item => item.id === mail.id);
-  const waits = await Promise.all([change(desk, now, "third"), change(desk, shop, "Shop third")]);
-  assert.deepEqual(waits.map(answer => answer.status), [503, 503]);
-  assert.equal(pending(desk).length, 2);
+  let [main, second, old, last] = await joined(fixture, 4);
+  await add(main, "First");
+  for (const each of [second, old, last]) await has(each, ["First"], "the first never came");
+  await last.process.stop();
+  const [shop, bank] = [await add(main, "Shop"), await add(main, "Bank")];
+  for (const each of [second, old]) await has(each, ["Bank", "First", "Shop"], "they never came");
+  await old.process.stop();
+  const changes = async (from, item, name) => {
+    const now = (await listed(from)).find(each => each.id === item.id);
+    const answer = await from.ask("PATCH", `${VAULT}/items/${item.id}`, { expectedChanged: now.changed, values: { password: secret(name) } }, app, 60_000);
+    assert.equal(answer.status, 200, answer.text);
+  };
+  const is = async (each, item, name) => (await each.ask("POST", `${VAULT}/items/${item.id}/same`, { values: { password: secret(name) } }, app)).json?.same === true;
+  await changes(main, shop, "newer shop");
+  await until(() => is(second, shop, "newer shop"), "the change never came", 60_000, 500);
+  await second.process.stop();
+  // The first removes one alone; the second, next to lead, hasn't heard and changes it, alone too.
+  assert.equal((await main.ask("DELETE", `${VAULT}/items/${bank.id}`, undefined, app)).status, 200);
   await main.process.stop();
-  held.release();
-  await desk.process.stop();
-  spare = await starts(spare.computer);
-  await takesOver(fixture, spare);
-  await has(spare, ["Mail"], "it isn't the older list");
-  desk = await starts(desk.computer);
-  for (const each of [spare, desk]) {
-    await has(each, ["Mail", "Shop"], "one is gone", 120_000);
-    await until(() => is(each, mail, "third"), "the password that waited is lost", 90_000, 500);
-    await until(() => is(each, shop, "Shop third"), "the password that waited for its login is lost", 90_000, 500);
+  second = await starts(second.computer);
+  await takesOver(fixture, second);
+  await changes(second, bank, "newer bank");
+  await second.process.stop();
+  // The last one leads without either item. The older of everything comes first.
+  last = await starts(last.computer);
+  await takesOver(fixture, last);
+  await add(last, "Later");
+  old = await starts(old.computer);
+  await has(last, ["Bank", "First", "Later", "Shop"], "they never came back", 120_000);
+  assert.ok(await is(last, shop, "Shop") || await is(old, shop, "Shop"), "it isn't the older one");
+  main = await starts(main.computer);
+  await has(last, ["First", "Later", "Shop"], "the removal never came", 120_000);
+  // Both that led alone did so as the setup's second main. Only now does a third come, who heard one.
+  await has(old, ["First", "Later", "Shop"], "the removal never came", 120_000);
+  for (const each of [main, last]) await each.process.stop();
+  await takesOver(fixture, old);
+  [second, main, last] = [await starts(second.computer), await starts(main.computer), await starts(last.computer)];
+  for (const each of [old, second, main, last]) {
+    await has(each, ["Bank", "First", "Later", "Shop"], "the changed one stayed away", 120_000);
+    await until(() => is(each, shop, "newer shop"), "an older password of the shop", 60_000, 500);
+    await until(() => is(each, bank, "newer bank"), "an older password of the bank", 60_000, 500);
   }
-  await until(() => pending(desk).length === 0, "it still waits", 60_000);
+});
+
+test("a login that waited for the main stays while the main can't take it, and comes in under another name where its own is taken", { timeout: 2 * LONG }, async t => {
+  const fixture = await bench(t);
+  let [main, desk] = await joined(fixture);
+  await add(main, "First");
+  const gone = await add(main, "Gone");
+  await has(desk, ["First", "Gone"], "it never came");
+  const held = await without(fixture, desk, main, /"kind":"propose"/, { silent: true });
+  const answer = await desk.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["example.test"], values: { password: secret("Typed") } }, app, 60_000);
+  assert.equal(answer.status, 503, answer.text);
+  assert.equal(pending(desk).length, 1);
+  // It holds up nothing else.
+  assert.equal((await main.ask("DELETE", `${VAULT}/items/${gone.id}`, undefined, app)).status, 200);
+  await until(() => !values(desk).includes(gone.id), "the removed one's password stayed", 90_000, 500);
+  assert.equal(pending(desk).length, 1);
+  // The main now knows of a computer that's older than the Vault's shared changes.
+  const typed = await main.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["other.example.test"], values: { password: secret("Other") } }, app);
+  assert.equal(typed.status, 200, typed.text);
+  await main.process.stop();
+  const file = path.join(main.computer.home, "run/peer-agents.json");
+  const heard = announcedAgents(main.computer.home), was = heard[desk.key];
+  fs.writeFileSync(file, JSON.stringify({ ...heard, [desk.key]: { ...was, features: was.features.filter(name => name !== "vault.grants-default") } }));
+  main = await starts(main.computer);
+  const refused = await without(fixture, main, desk, /"kind":"answer".*"status":409/, { lets: true });
+  held.like = null;
+  await until(() => refused.count > 1, "the main never refused it twice", 90_000, 200);
+  assert.equal(pending(desk).length, 1, "its only copy went");
+  refused.release();
+  held.release();
+  // Updated, it's the desk that the main waited for.
+  await desk.process.stop();
+  desk = await starts(desk.computer);
+  for (const each of [main, desk]) {
+    await has(each, ["First", "Typed", "Typed (Lab)"], "it never came in", 90_000);
+    const item = (await listed(each)).find(item => item.name === "Typed (Lab)");
+    assert.ok((await each.ask("POST", `${VAULT}/items/${item.id}/same`, { values: { password: secret("Typed") } }, app)).json.same);
+  }
+  await until(() => pending(desk).length === 0, "it still waits");
 });

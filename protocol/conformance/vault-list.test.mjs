@@ -11,8 +11,8 @@ import { boxBinary, until } from "./adapter.mjs";
 import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 import { foldRows, vaultFile, vaultRows } from "./vault-rows.mjs";
 import {
-  app, VAULT, LONG, bench, secret, linkFile, shared, values, noPassword, starts, joined, hear, listed,
-  paused, same, add, brings, named, has, without, pending, counted,
+  app, VAULT, LONG, MINUTE, bench, secret, linkFile, shared, values, noPassword, starts, joined, hear,
+  listed, paused, same, add, brings, named, has, without, pending, counted,
 } from "./vault-list-fixture.mjs";
 
 test("computers share one list, a change is a row of it, and the setup document stays small", { timeout: LONG }, async t => {
@@ -235,20 +235,22 @@ test("a computer whose Vault database is damaged removes nothing on another, and
     // A change of the other's goes around while it's like this, and what it has stays as it is.
     const last = `After ${n}`;
     const added = await other.ask("POST", `${VAULT}/items`, { kind: "login", name: last, sites: ["example.test"], values: { password: secret(last) } }, app, 60_000);
-    assert.ok([200, 202].includes(added.status), added.text);
-    many.push(last);
+    // (A damaged main takes nothing, and that's said.)
+    assert.equal(added.status, n ? 200 : 409, added.text);
+    if (n) many.push(last);
     for (let look = 0; look < 10; look++) {
       const now = (await listed(other)).map(item => item.name);
-      assert.deepEqual(many.slice(0, -1).filter(name => !now.includes(name)), [], "gone from the other");
+      assert.deepEqual(many.filter(name => name !== last && !now.includes(name)), [], "gone from the other");
       assert.ok(await same(other, "First"), "its password");
       await delay(1000);
     }
-    assert.equal(values(other).length >= many.length - 1, true);
+    assert.equal(values(other).length, many.length);
     assert.deepEqual(fs.readFileSync(file), damaged, "the damaged file isn't as it was");
     await all[n].process.stop();
     fs.writeFileSync(file, whole);
     all[n] = await starts(all[n].computer);
     await hear(all);
+    if (!n) many.push((await add(other, last)).name);
     for (const each of all) {
       await has(each, many, "not all of them after that", 90_000);
       for (const name of ["First", last]) assert.ok(await same(each, name), `the password of ${name}`);
@@ -260,7 +262,7 @@ test("a computer whose Vault database is damaged removes nothing on another, and
 test("a computer older than the list loses no login it adds or had, and doesn't send it on and on", {
   skip: !process.env.KUVO_TEST_BEFORE_LIST_BOX_BIN && "Give the released beta.103 box: KUVO_TEST_BEFORE_LIST_BOX_BIN", timeout: 3 * LONG,
 }, async t => {
-  const fixture = await bench(t);
+  const fixture = await bench(t, MINUTE);
   const older = boxBinary(process.env.KUVO_TEST_BEFORE_LIST_BOX_BIN);
   const [main, desk] = await joined(fixture);
   await add(main, "First");
@@ -313,7 +315,7 @@ test("a computer older than the list loses no login it adds or had, and doesn't 
 
 // Whatever the Vault holds, a change is its own row and what was signed (docs/architecture/relay-traffic.md).
 test("with thousands of logins and a long history, a change sends its row and no more, and nothing goes at rest", { timeout: 2 * LONG }, async t => {
-  const fixture = await bench(t);
+  const fixture = await bench(t, MINUTE);
   const all = await joined(fixture), [main, other] = all;
   const carried = counted(fixture, all);
   /** What both sent for it, at most `messages` and `bytes`. */

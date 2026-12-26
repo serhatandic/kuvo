@@ -1,11 +1,11 @@
-// The Vault's list where the main computer goes and another leads, and what those that come back bring.
+// The Vault's list where another computer leads from then on, also in the middle of an import.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { until } from "./adapter.mjs";
 import { hasWire } from "./paired.mjs";
 import {
-  app, VAULT, LONG, bench, secret, shared, values, starts, joined, hear, listed, paused, names, same, add,
-  brings, named, has, withoutRows, standing, takesOver, rights,
+  app, VAULT, LONG, bench, secret, shared, values, waiting, starts, joined, hear, listed, paused, names,
+  same, add, brings, named, has, withoutRows, standing, takesOver, rights,
 } from "./vault-list-fixture.mjs";
 
 // A login added on Desk that the main took, though its rows never left the main, which then goes.
@@ -136,48 +136,30 @@ test("a login two computers bring back has the later password, and one its main 
   }
 });
 
-test("of what old mains and others bring back, whoever comes first, the latest password counts, also over an earlier removal", { timeout: 4 * LONG }, async t => {
+test("the main computer changes in the middle of an import, and every login is there once", { timeout: 2 * LONG }, async t => {
   const fixture = await bench(t);
-  let [main, second, old, last] = await joined(fixture, 4);
+  let [main, desk] = await joined(fixture);
   await add(main, "First");
-  for (const each of [second, old, last]) await has(each, ["First"], "the first never came");
-  await last.process.stop();
-  const [shop, bank] = [await add(main, "Shop"), await add(main, "Bank")];
-  for (const each of [second, old]) await has(each, ["Bank", "First", "Shop"], "they never came");
-  await old.process.stop();
-  const changes = async (from, item, name) => {
-    const now = (await listed(from)).find(each => each.id === item.id);
-    const answer = await from.ask("PATCH", `${VAULT}/items/${item.id}`, { expectedChanged: now.changed, values: { password: secret(name) } }, app, 60_000);
-    assert.equal(answer.status, 200, answer.text);
-  };
-  const is = async (each, item, name) => (await each.ask("POST", `${VAULT}/items/${item.id}/same`, { values: { password: secret(name) } }, app)).json?.same === true;
-  await changes(main, shop, "newer shop");
-  await until(() => is(second, shop, "newer shop"), "the change never came", 60_000, 500);
-  await second.process.stop();
-  // The first removes one alone; the second, next to lead, hasn't heard and changes it, alone too.
-  assert.equal((await main.ask("DELETE", `${VAULT}/items/${bank.id}`, undefined, app)).status, 200);
-  await main.process.stop();
-  second = await starts(second.computer);
-  await takesOver(fixture, second);
-  await changes(second, bank, "newer bank");
-  await second.process.stop();
-  // The last one leads without either item. The older of everything comes first.
-  last = await starts(last.computer);
-  await takesOver(fixture, last);
-  await add(last, "Later");
-  old = await starts(old.computer);
-  await has(last, ["Bank", "First", "Later", "Shop"], "they never came back", 120_000);
-  assert.ok(await is(last, shop, "Shop") || await is(old, shop, "Shop"), "it isn't the older one");
-  main = await starts(main.computer);
-  await has(last, ["First", "Later", "Shop"], "the removal never came", 120_000);
-  // Both that led alone did so as the setup's second main. Only now does a third come, who heard one.
-  await has(old, ["First", "Later", "Shop"], "the removal never came", 120_000);
-  for (const each of [main, last]) await each.process.stop();
-  await takesOver(fixture, old);
-  [second, main, last] = [await starts(second.computer), await starts(main.computer), await starts(last.computer)];
-  for (const each of [old, second, main, last]) {
-    await has(each, ["Bank", "First", "Later", "Shop"], "the changed one stayed away", 120_000);
-    await until(() => is(each, shop, "newer shop"), "an older password of the shop", 60_000, 500);
-    await until(() => is(each, bank, "newer bank"), "an older password of the bank", 60_000, 500);
+  await has(desk, ["First"], "the first never came");
+  let all = ["First"];
+  for (const [n, wait] of [0, 60, 200].entries()) {
+    const some = named(`Round ${n}`, 400), from = n % 2 ? main : desk;
+    const brought = brings(from, some);
+    await until(() => waiting(from) || values(from).length > all.length, "it never started", 30_000, 5);
+    await new Promise(done => setTimeout(done, wait));
+    const { epoch } = await standing(main);
+    const moved = await main.ask("POST", "kuvo/setup/handover", { primary: desk.key, epoch }, { "x-kuvo-from": "mac" }, 60_000);
+    assert.ok(moved.status < 300, moved.text);
+    await until(async () => (await standing(desk)).role === "primary", "it never moved", 60_000);
+    const { json } = await brought;
+    // (What wasn't answered in time is said not to be added yet, and is added by itself.)
+    t.diagnostic(`round ${n}: ${json.added?.length} added, ${json.failed?.length} not yet, ${json.failed?.[0]?.reason}`);
+    all = [...all, ...some];
+    for (const each of [main, desk]) await has(each, all, "not all of them", 120_000);
+    for (const each of [main, desk]) {
+      await until(() => !waiting(each) && values(each).length === all.length, () => `${values(each).length} passwords`, 60_000);
+      assert.ok(await same(each, some[399]));
+    }
+    [main, desk] = [desk, main];
   }
 });

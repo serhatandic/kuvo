@@ -13,7 +13,9 @@ export const VAULT = "kuvo/vault";
 export const LONG = 240_000;
 /** How long a main leads on what the relay said last: a minute there, here as short as a computer still renews in time. */
 export const LEASE = 24_000;
-export const bench = t => anyBench(t, { lease: LEASE });
+/** As it is there: for what counts messages at rest, which come with every renewal. */
+export const MINUTE = 60_000;
+export const bench = (t, lease = LEASE) => anyBench(t, { lease });
 export const secret = name => `vault-list-fixture-${name}-only-for-this-test`;
 export const linkFile = each => path.join(each.computer.home, "run/link.json");
 export const shared = each => readSetup(linkFile(each)).shared;

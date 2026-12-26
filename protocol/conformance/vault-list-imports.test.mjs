@@ -1,14 +1,14 @@
-// Many logins at once in the Vault's list, where a box dies, joins or leads another way halfway.
+// Many logins at once in the Vault's list, where a box dies halfway or joins with them.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { relayAddress, until } from "./adapter.mjs";
+import { until } from "./adapter.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { readSetup } from "./setup-store.mjs";
 import {
-  LONG, LEASE, bench, linkFile, values, waiting, noPassword, starts, joined, hear, listed, names, same, add,
-  brings, named, has, standing, rights,
+  LONG, bench, values, waiting, noPassword, starts, joined, hear, listed, names, same, add, brings,
+  named, has, rights,
 } from "./vault-list-fixture.mjs";
 
 test("an import that's killed halfway ends with every login whole or not there, on both", { timeout: 2 * LONG }, async t => {
@@ -27,12 +27,11 @@ test("an import that's killed halfway ends with every login whole or not there, 
     which.process.child.kill("SIGKILL");
     await which.process.exited;
     [main, desk].forEach(noPassword);
-    // (Back at once: how long the other waits for one that stays away isn't this test's.)
+    await brought;
     const from = Date.now();
     const again = await starts(which.computer);
     if (which === main) main = again; else desk = again;
     await hear([main, desk]);
-    await brought;
     let a = [], b = [];
     await until(async () => {
       [a, b] = [await names(main), await names(desk)];
@@ -70,34 +69,6 @@ test("a box killed as it writes an import leaves nothing of that file, and none 
   assert.equal(values(main).length, there.length);
 });
 
-test("the main computer changes in the middle of an import, and every login is there once", { timeout: 2 * LONG }, async t => {
-  const fixture = await bench(t);
-  let [main, desk] = await joined(fixture);
-  await add(main, "First");
-  await has(desk, ["First"], "the first never came");
-  let all = ["First"];
-  for (const [n, wait] of [0, 60, 200].entries()) {
-    const some = named(`Round ${n}`, 400), from = n % 2 ? main : desk;
-    const brought = brings(from, some);
-    await until(() => waiting(from) || values(from).length > all.length, "it never started", 30_000, 5);
-    await new Promise(done => setTimeout(done, wait));
-    const { epoch } = await standing(main);
-    const moved = await main.ask("POST", "kuvo/setup/handover", { primary: desk.key, epoch }, { "x-kuvo-from": "mac" }, 60_000);
-    assert.ok(moved.status < 300, moved.text);
-    await until(async () => (await standing(desk)).role === "primary", "it never moved", 60_000);
-    const { json } = await brought;
-    // (What wasn't answered in time is said not to be added yet, and is added by itself.)
-    t.diagnostic(`round ${n}: ${json.added?.length} added, ${json.failed?.length} not yet, ${json.failed?.[0]?.reason}`);
-    all = [...all, ...some];
-    for (const each of [main, desk]) await has(each, all, "not all of them", 120_000);
-    for (const each of [main, desk]) {
-      await until(() => !waiting(each) && values(each).length === all.length, () => `${values(each).length} passwords`, 60_000);
-      assert.ok(await same(each, some[399]));
-    }
-    [main, desk] = [desk, main];
-  }
-});
-
 test("a computer that joins with hundreds of logins brings them all, renamed only where a name is taken, and one more kill changes nothing", { timeout: 2 * LONG }, async t => {
   const fixture = await bench(t);
   const computers = [await fixture.computer("Studio"), await fixture.computer("Lab")];
@@ -127,40 +98,4 @@ test("a computer that joins with hundreds of logins brings them all, renamed onl
   }
   assert.ok((await rights(all[0])).length === wanted.length);
   assert.deepEqual(await rights(all[0]), await rights(all[1]));
-});
-
-test("an import that waits is kept once, and is still there where the computer is in another setup by then", { timeout: 2 * LONG }, async t => {
-  const fixture = await bench(t);
-  let [main, desk] = await joined(fixture);
-  await add(main, "First");
-  await has(desk, ["First"], "it never came");
-  // The main has no relay, and its lease is over: its own import waits, in one file however often
-  // it's tried.
-  const back = [fixture.relay.disconnect(relayAddress(Buffer.from(readSetup(linkFile(main)).secret, "base64url"))), fixture.leases.disconnect(main.key)];
-  await new Promise(done => setTimeout(done, LEASE + 5_000));
-  const some = named("Main", 50);
-  const said = (await brings(main, some)).json;
-  assert.equal(said.failed.length, some.length, "it was signed without a lease");
-  let most = 0;
-  for (let n = 0; n < 16; n++) {
-    most = Math.max(most, fs.readdirSync(path.join(main.computer.home, "box/vault/copy-batches-v1")).length);
-    await new Promise(done => setTimeout(done, 1000));
-  }
-  assert.equal(most, 1, "files of one import");
-  back.forEach(again => again());
-  for (const each of [main, desk]) await has(each, ["First", ...some], "not all of them", 90_000);
-
-  await main.process.stop();
-  const many = named("Desk", 50);
-  const { json } = await brings(desk, many);
-  assert.match(json.failed[0].reason, /This computer keeps it/);
-  assert.ok(waiting(desk));
-  await desk.process.stop();
-  const { main: row } = seedPeerSetup(desk.computer.home, fixture.relay.url, 1, 1, undefined, {}, () => {}, 9);
-  fixture.leases.seed({ id: readSetup(linkFile(desk)).setup.id, primary: row.key, sign: row.sign }, { [row.key]: row.sign }, 1);
-  desk = await starts(desk.computer);
-  // (On a computer alone nothing says where an item is: they're all here.)
-  await until(async () => JSON.stringify((await listed(desk)).map(item => item.name).sort()) === JSON.stringify(many), "the import is gone", 60_000, 500);
-  assert.ok(await same(desk, many[7]));
-  assert.ok(!waiting(desk));
 });

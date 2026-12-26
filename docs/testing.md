@@ -179,7 +179,7 @@ Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KU
 
 The Vault's test of a full disk needs a small one: on Linux, `sudo mount -t tmpfs -o size=6m,mode=1777 tmpfs /tmp/smalldisk`, then `KUVO_TEST_SMALL_DISK=/tmp/smalldisk scripts/cargo-box.sh test -p kuvo_services --lib a_full_disk` (about a minute). It fills the disk to every point a change can stop at. Without the variable it does nothing.
 
-The full Linux round schedules each scenario file separately. Usage spans `usage`, `usage-accounts` and `usage-insights`. Updates span `updates`, `updates-switch`, `updates-trial` and `updates-install`. The Vault's list spans `vault-list`, `vault-list-imports`, `vault-list-takeover` and `vault-list-away`. Each part uses its own homes, so the parts can run side by side. Selecting `usage` or `updates` through the directory entry or the Windows runner still runs the whole area.
+The full Linux round schedules each scenario file separately. Usage spans `usage`, `usage-accounts` and `usage-insights`. Updates span `updates`, `updates-switch`, `updates-trial` and `updates-install`. The Vault's list spans `vault-list`, `vault-list-imports`, `vault-list-takeover`, `vault-list-waits` and `vault-list-back`. Each part uses its own homes, so the parts can run side by side. Selecting `usage` or `updates` through the directory entry or the Windows runner still runs the whole area.
 
 For a release switch, run the live-turn continuity scenarios for all five coding agents (`protocol/conformance/agents-*.test.mjs`) with the previous released executable (`KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`) and the candidate (`KUVO_BOX_BIN`), both copied to scratch folders: two installs of the same executable can't show backward compatibility of holder records.
 
