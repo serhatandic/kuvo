@@ -377,11 +377,6 @@ impl Work {
                 {
                     return Err(denied());
                 }
-                if prompts.len() != 1 {
-                    return Err(GroupChatError::Refused(
-                        "This turn also got another message, so it no longer speaks for the group chat. Finish it, then use group_chat_say with group_chat from a turn of your own.".into(),
-                    ));
-                }
                 if tool.named().is_some_and(|named| *named != key.group_chat) {
                     return Err(GroupChatError::Refused(
                         "This turn is for another group chat. Leave group_chat out to answer it.".into(),
