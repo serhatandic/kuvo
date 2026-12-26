@@ -105,7 +105,7 @@ fn refused(head: &Input, starting: bool, full: bool) -> Option<Refusal> {
     let Input::Req { method, headers, .. } = head else { return None };
     let busy = |why| Some(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, why));
     if starting {
-        return busy("Kuvo Code is still starting. Try again in a moment.");
+        return busy("Kuvo is still starting. Try again in a moment.");
     }
     if full {
         return busy(TOO_MANY);
