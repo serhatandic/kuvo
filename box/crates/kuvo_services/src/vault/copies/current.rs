@@ -88,6 +88,10 @@ impl Fleet {
 
     /// The catalogue in the document, read once for each it says.
     fn inside(&self, setup: &VaultSetup, value: &Value) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
+        in_place(|| self.read_inside(setup, value))
+    }
+
+    fn read_inside(&self, setup: &VaultSetup, value: &Value) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
         let mut inside = self.inside.lock().map_err(|_| ())?;
         if let Some((id, sequence, list)) = &*inside
             && (id, *sequence) == (&setup.id, setup.sequence)
@@ -101,9 +105,10 @@ impl Fleet {
 
     fn follow(&self, signed: &Value) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
         let signed = Signed::read(signed).ok_or(())?;
-        let old = self.inside.lock().map_err(|_| ())?.take().map(|(_, _, old)| old);
         self.beside(|list| {
             let mut changed = !list.follows(&signed) && list.follow(signed)?;
+            // (Only now: whoever else asks meanwhile has it from the list, once it's this one's turn.)
+            let old = self.inside.lock().map_err(|_| offline())?.take().map(|(_, _, old)| old);
             if let Some(old) = old {
                 changed |= list.from_document(&old)?;
             }
@@ -621,18 +626,20 @@ impl Fleet {
     }
 }
 
+/// Off the async workers wherever it's called from: a large list takes a while, and so may whoever has it.
 fn beside<T>(list: &Mutex<Option<(String, List)>>, setup: &str, home: &std::path::Path, moved: &tokio::sync::watch::Sender<u64>, work: impl FnOnce(&mut List) -> Result<(T, bool)>) -> Result<T> {
-    let mut list = list.lock().map_err(|_| offline())?;
-    if list.as_ref().is_none_or(|(of, _)| of != setup) {
-        *list = Some((setup.into(), List::open(home, setup)?));
-    }
-    let done = work(&mut list.as_mut().expect("opened above").1);
-    if done.as_ref().is_err_and(super::list::is_broken) {
-        // (Opened again, that finds what's wrong with it.)
-        *list = None;
-    }
-    let (made, changed) = done?;
-    drop(list);
+    let (made, changed) = in_place(|| {
+        let mut list = list.lock().map_err(|_| offline())?;
+        if list.as_ref().is_none_or(|(of, _)| of != setup) {
+            *list = Some((setup.into(), List::open(home, setup)?));
+        }
+        let done = work(&mut list.as_mut().expect("opened above").1);
+        if done.as_ref().is_err_and(super::list::is_broken) {
+            // (Opened again, that finds what's wrong with it.)
+            *list = None;
+        }
+        done
+    })?;
     if changed {
         moved.send_modify(|n| *n += 1);
     }
@@ -672,6 +679,31 @@ fn today() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_thats_busy_holds_up_nothing_else() {
+        let runtime = kuvo_os::threads::runtime().unwrap();
+        runtime.block_on(async {
+            let home = Arc::new(tempfile::tempdir().unwrap());
+            let (list, moved) = (Arc::new(Mutex::new(None)), tokio::sync::watch::channel(0).0);
+            let busy = list.lock().unwrap();
+            // As many as the box has async workers.
+            let asks: Vec<_> = (0..2).map(|_| {
+                let (list, home, moved) = (list.clone(), home.clone(), moved.clone());
+                tokio::spawn(async move { beside(&list, "set_1", home.path(), &moved, |list| Ok((list.at()?, false))) })
+            }).collect();
+            // (Both are at it by then: nothing else is there to do.)
+            std::thread::sleep(Duration::from_millis(100));
+            let (told, other) = std::sync::mpsc::channel();
+            drop(tokio::spawn(async move { told.send(()) }));
+            let went_on = other.recv_timeout(Duration::from_secs(10));
+            drop(busy);
+            went_on.expect("another task never had its turn");
+            for ask in asks {
+                assert_eq!(ask.await.unwrap().unwrap(), None);
+            }
+        });
+    }
 
     #[test]
     fn only_an_answer_for_good_lets_go_of_what_the_main_never_got() {

@@ -555,6 +555,7 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
             let mut failed = Vec::new();
             let mut seen_ids = HashSet::new();
             let mut ready = Vec::new();
+            let mut numbers: HashMap<&str, usize> = HashMap::new();
 
             for source_id in call.body.ids {
                 if !seen_ids.insert(source_id.clone()) {
@@ -590,7 +591,7 @@ pub(super) fn register(resident: &Arc<Resident>, routes: &mut Registry) {
                         failed.push(FailedItem {source_id,name:login.name.clone(),reason});
                         continue;
                     }
-                    let chosen_name = unique_name(&login.name, login.username.as_deref(), &existing_names);
+                    let chosen_name = numbered_name(&login.name, login.username.as_deref(), &existing_names, numbers.entry(&login.name).or_insert(2));
                     let password = login.password.as_ref().expect("validated non-empty password").expose();
                     json!({"kind":"login","name":chosen_name,"sites":login.sites,"username":login.username,
                         "values":{"password":password},"onlyHere":only_here}).as_object().unwrap().clone()
@@ -795,6 +796,11 @@ fn validate_for_add(
 }
 
 pub(super) fn unique_name(base: &str, username: Option<&str>, existing: &HashSet<String>) -> String {
+    numbered_name(base, username, existing, &mut 2)
+}
+
+/// The same for one of many: `next` is the number after the last one the same name got.
+fn numbered_name(base: &str, username: Option<&str>, existing: &HashSet<String>, next: &mut usize) -> String {
     let base = one_line(base, 120).trim().to_owned();
     let base = if base.is_empty() {
         "Untitled sign-in".to_owned()
@@ -812,10 +818,11 @@ pub(super) fn unique_name(base: &str, username: Option<&str>, existing: &HashSet
         }
     }
     // Distinct suffixes: one more candidate than there are taken names must fit.
-    for n in 2..=existing.len() + 2 {
+    for n in *next..=existing.len() + 2 {
         let suffix = format!(" ({n})");
         let candidate = append_within_limit(&base, &suffix, 120);
         if !existing.contains(&candidate.to_lowercase()) {
+            *next = n + 1;
             return candidate;
         }
     }

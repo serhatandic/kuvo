@@ -218,6 +218,8 @@ test("a beta's list moves out of the setup document as it is, also where the box
     await new Promise(done => setTimeout(done, n * 700));
     each.process.child.kill("SIGKILL");
     await each.process.exited;
+    // (Stopped before its Vault read the list it was sent, it needs the main for it.)
+    if (shared(other).vaultList) await has(other, many, "the other one didn't move it");
     await other.process.stop();
     assert.equal(values(each).length, many.length);
   }

@@ -90,6 +90,19 @@ async fn call_checked(dispatcher: &Dispatcher, request: DispatchRequest) -> (u16
 // ============================================================================
 
 #[test]
+fn thousands_of_one_name_are_numbered_on_from_the_last() {
+    let mut names = std::collections::HashSet::from(["shop".to_owned(), "shop (3)".to_owned()]);
+    let mut next = 2;
+    for wanted in (2..20_000).filter(|n| *n != 3) {
+        let name = super::numbered_name("Shop", None, &names, &mut next);
+        assert_eq!(name, format!("Shop ({wanted})"));
+        names.insert(name.to_lowercase());
+    }
+    assert_eq!(super::unique_name("Shop", Some("sam"), &names), "Shop (sam)");
+    assert_eq!(super::unique_name("Shop", None, &names), "Shop (20000)");
+}
+
+#[test]
 fn csv_handles_bom_crlf_quotes_embedded_newlines_and_exact_password_whitespace() {
     let input = "\u{FEFF}a,b,c\r\n\"hello, \"\"world\"\"\",\"line1\r\nline2\",  lead-and-trail  \r\nplain,quote\"inside,\"\"\r\n";
     let rows = csv::parse(input).unwrap();
