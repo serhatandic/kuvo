@@ -989,6 +989,11 @@ impl Updater {
                     )?;
                 }
             }
+            // The first check of an empty feed can legitimately find nothing. Once
+            // a signed release has been seen, losing the feed is a failed check.
+            Ok(None) if update_status::has_seen_release(home)? || read_feed(home, &self.keys).is_some() => {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "The update list wasn’t found (404)."));
+            }
             Ok(None) => update_status::note_check(
                 home,
                 None,

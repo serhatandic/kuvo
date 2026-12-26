@@ -591,20 +591,20 @@ fn a_release_and_its_stop_come_from_the_second_address_where_the_first_has_them_
     }
 }
 
-/// An older release at the second address, or one it doesn't trust: the computer stays where it is, and
-/// says of its updates what the first address gives reason to.
+/// A signed but older release fails the check on either address. An unusable second
+/// address leaves the first address's result alone. None changes the selected release.
 #[test]
 fn nothing_at_the_second_address_takes_a_computer_back() {
     let live = "/releases/latest/download/boxes-current.json";
     let forged = signed(&public("box/2", "0.9.1", "ef")).replacen(&STANDARD.encode(key().verifying_key().as_bytes()), &STANDARD.encode([9; 32]), 1);
     let closed = || format!("http://{}/releases", TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap());
     let empty = || releases(HashMap::new()).0;
-    for (first, there, says) in [
-        (empty(), Some(requiring("0.8.1", "cd", "0.8.0")), "current"),
-        (empty(), Some(forged), "current"),
-        (empty(), None, "current"),
-        (closed(), Some(requiring("0.8.1", "cd", "0.8.0")), "failed"),
-        (closed(), None, "failed"),
+    for (first, there, says, unreachable) in [
+        (empty(), Some(requiring("0.8.1", "cd", "0.8.0")), "failed", false),
+        (empty(), Some(forged), "current", false),
+        (empty(), None, "current", false),
+        (closed(), Some(requiring("0.8.1", "cd", "0.8.0")), "failed", false),
+        (closed(), None, "failed", true),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let home = dir.path().join("state");
@@ -624,7 +624,7 @@ fn nothing_at_the_second_address_takes_a_computer_back() {
         assert!(!last.to_string().contains(&second), "{last}");
         assert_eq!(fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap(), selected);
         assert!(!run.join("keeper-feed.json").exists() && !run.join("previous").exists());
-        assert_eq!(run.join("keeper-feed-failure.json").exists(), says == "failed");
+        assert_eq!(run.join("keeper-feed-failure.json").exists(), unreachable);
     }
 }
 

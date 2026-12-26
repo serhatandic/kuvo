@@ -130,6 +130,12 @@ pub fn last_look(home: &Home) -> io::Result<(Found, Option<i64>)> {
     Ok((found, at))
 }
 
+/// Unlike a round, a latest version is saved only after a signed release is read.
+pub(crate) fn has_seen_release(home: &Home) -> io::Result<bool> {
+    Ok(STATE.read(&home.run().join("update.json")).map_err(io::Error::other)?
+        .is_some_and(|state| state.fields.get("latest").is_some_and(Value::is_string)))
+}
+
 pub fn checked_round(home: &Home) -> io::Result<Option<String>> {
     Ok(STATE
         .read(&home.run().join("update.json"))

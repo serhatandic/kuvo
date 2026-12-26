@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Kuvo reports a failed check if the update list goes missing or falls behind a release it has already seen.
 - Kuvo limits the memory used while a Work Queue or Vault list arrives in pages.
 - Grok Build refreshes an earlier install once on next use and then uses the package versions shipped with Kuvo.
 - Each computer can follow up to 64 conversation streams from another computer, leaving room for the rest of your setup.
