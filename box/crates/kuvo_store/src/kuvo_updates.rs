@@ -168,11 +168,23 @@ mod tests {
 /// same when Kuvo starts again within it.
 pub fn trial(run: &Path) -> io::Result<Option<String>> {
     let stamp = crate::files::file_stamp(&run.join("previous"))?;
+    #[cfg(debug_assertions)]
+    let stamp = match stamp {
+        Some(stamp) => Some(stamp),
+        None => crate::files::file_stamp(&run.join("test-storage-trial"))?,
+    };
     Ok(stamp.map(|stamp| format!("{:x}-{:x}", stamp.file, stamp.modified_ns)))
 }
 
 /// Whether this version can still be gone back from: the keeper keeps the release it would go back
 /// to (`run/previous`), or is going back (`run/keeper-rollback`).
-pub fn on_trial(home: &Path) -> bool {
+pub fn switching(home: &Path) -> bool {
     ["run/previous", "run/keeper-rollback"].iter().any(|mark| home.join(mark).try_exists().unwrap_or(true))
+}
+
+// COMPAT(2027-03-11): Until the last beta dual writers go, exercise their
+// existing crash tests in isolation. A storage fixture can only request
+// extra compatibility writes. It cannot open a real release trial.
+pub fn on_trial(home: &Path) -> bool {
+    switching(home) || (cfg!(debug_assertions) && home.join("run/test-storage-trial").exists())
 }

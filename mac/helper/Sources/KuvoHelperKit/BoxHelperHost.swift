@@ -283,6 +283,9 @@ public final class BoxHelperHost {
                 let status = keychain.delete(vault, id)
                 return status == errSecSuccess || status == errSecItemNotFound ? .json([:]) : Self.failed
             }
+        case "/link/inspect":
+            // The keeper can still go back. Never create, promote or record a key.
+            return identity(readOnly: true)
         case "/link/identity":
             return identity()
         case "/link/rotate":
@@ -343,30 +346,31 @@ public final class BoxHelperHost {
         return link
     }
 
-    private func selectedIdentity(_ current: Data) -> HTTPResponse? {
+    private func selectedIdentity(_ current: Data, readOnly: Bool) -> HTTPResponse? {
         guard case .found(let data) = keychain.read(linkService, "pending"),
               let staged = LinkIdentityRotation.read(data),
               let selected = selection(), LinkIdentityRotation.publicKey(of: staged.key) == selected.keyNow else { return nil }
         let active = LinkIdentityRotation.read(current)?.key ?? current
         guard let key = LinkIdentityRotation.publicKey(of: active),
               key == staged.previous || key == selected.keyNow else { return Self.failed }
+        if readOnly { return staged.answer }
         if key == selected.keyNow || keychain.replace(linkService, "key", data, label: LinkIdentityRotation.label) == errSecSuccess {
             keychain.delete(linkService, "pending")
         }
         return staged.answer
     }
 
-    func identity() -> HTTPResponse {
+    func identity(readOnly: Bool = false) -> HTTPResponse {
         switch keychain.read(linkService, "key") {
         case .found(let data):
-            if let selected = selectedIdentity(data) { return selected }
+            if let selected = selectedIdentity(data, readOnly: readOnly) { return selected }
             if let rotated = LinkIdentityRotation.read(data) { return rotated.answer }
             guard LinkIdentityRotation.isLegacy(data, in: keychain, service: linkService) else { return Self.failed }
-            return legacyIdentity()
+            return legacyIdentity(readOnly: readOnly)
         case .refused(let status):
             return unread("phone-link/key", status)
         case .missing:
-            return legacyIdentity()
+            return legacyIdentity(readOnly: readOnly)
         }
     }
 
@@ -406,7 +410,7 @@ public final class BoxHelperHost {
         return replacement.answer
     }
 
-    private func legacyIdentity() -> HTTPResponse {
+    private func legacyIdentity(readOnly: Bool) -> HTTPResponse {
         var given: [String: Any] = ["rotation": true]
         let parts: [(account: String, valid: (Data) -> Bool, make: () -> Data)] = [
             ("key", { (try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: $0)) != nil }, { Curve25519.KeyAgreement.PrivateKey().rawRepresentation }),
@@ -414,6 +418,14 @@ public final class BoxHelperHost {
             ("sign", { (try? Curve25519.Signing.PrivateKey(rawRepresentation: $0)) != nil }, { Curve25519.Signing.PrivateKey().rawRepresentation }),
         ]
         for part in parts {
+            if readOnly {
+                switch keychain.read(linkService, part.account) {
+                case .found(let data) where part.valid(data): given[part.account] = data.base64URLText
+                case .refused(let status): return unread("phone-link/\(part.account)", status)
+                case .found, .missing: return Self.missingIdentity
+                }
+                continue
+            }
             switch keep("phone-link", part.account, label: "Kuvo Code phone link", valid: part.valid, make: part.make) {
             case .found(let data), .made(let data): given[part.account] = data.base64URLText
             case .missing:

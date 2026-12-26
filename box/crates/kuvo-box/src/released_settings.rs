@@ -37,6 +37,11 @@ pub fn run(home: &Home, verb: Settings<'_>) -> Result<ExitCode, Box<dyn std::err
         },
         _ => Value::Null,
     };
+    // Personalities already goes through the resident. Direct writes
+    // must still be on the admitted side after waiting for the input.
+    let _selection = matches!(verb, Settings::Key(_) | Settings::Adopt | Settings::Change)
+        .then(|| kuvo_keeper::Admission::direct_write(home))
+        .transpose()?;
     let answer = match verb {
         Settings::Read => match config.read_settings() {
             SettingsRead::Ok(settings) => {
