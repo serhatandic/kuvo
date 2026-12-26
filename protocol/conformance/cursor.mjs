@@ -433,6 +433,13 @@ export async function scriptedCursor({ signedIn = true, installSdk = true, extra
       await resident?.stop();
       resident = undefined;
     },
+    /** As the power goes: the box and every agent it holds, at once. */
+    async powerCut() {
+      resident.child.kill("SIGKILL");
+      await resident.exited;
+      resident = undefined;
+      await stopFixtureHolders(home);
+    },
     async close() {
       await fixture.stop();
       await stopFixtureHolders(home);

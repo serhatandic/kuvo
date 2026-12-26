@@ -27,6 +27,8 @@ use std::{
 };
 use tokio::sync::{Notify, mpsc, oneshot};
 
+#[path = "inbox/left.rs"]
+mod left;
 #[path = "inbox/now.rs"]
 mod now;
 #[path = "inbox/outstanding.rs"]

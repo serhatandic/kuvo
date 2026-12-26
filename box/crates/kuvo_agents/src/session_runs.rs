@@ -423,6 +423,8 @@ struct Conversation {
     behind_asked: Option<Option<bool>>,
     /// Messages its agent was asked about and nobody could settle: they wait for the person.
     left_to_person: BTreeSet<String>,
+    /// How often their agent was asked and had no sign of them (`line::LATE_CHECKS`).
+    asked_in_vain: u8,
     /// A next-step delivery may be waiting; idle step notifications do not read disk.
     step_waiting: bool,
     step_seen_while_starting: bool,
@@ -2406,14 +2408,18 @@ impl Service {
                     let _ = reply.send(Ok(true));
                     return;
                 }
-                // (Every line read off the actor: one a client holds waits there, not here.)
+                // (Every line read off the actor: one a client holds waits there, not here. What waits
+                // for the person can wait for ever.)
+                let left: BTreeMap<_, _> = state.conversations.iter().filter(|(_, c)| !c.left_to_person.is_empty())
+                    .map(|(session, c)| (session.clone(), c.left_to_person.clone())).collect();
                 let store = self.store.clone();
                 tokio::spawn(async move {
                     let result = async {
                         for header in store.headers().await? {
                             if let Some((line, held, _)) = store.admitted_line(header.id()).await?
-                                && line.iter().any(|input| input.start_state.is_some() || input.steer_receipt.is_some()
-                                    || ((input.send_now || input.held) && !held.contains(&input.id))) {
+                                && line.iter().any(|input| !(input.waits_for_person() && left.get(header.id()).is_some_and(|left| left.contains(&input.id)))
+                                    && (input.start_state.is_some() || input.steer_receipt.is_some()
+                                        || ((input.send_now || input.held) && !held.contains(&input.id)))) {
                                 return Ok(true);
                             }
                         }
