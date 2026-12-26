@@ -215,6 +215,10 @@ impl Thread for Conversation {
         true
     }
 
+    fn says_what_it_has(&self) -> bool {
+        true
+    }
+
     fn has_message<'a>(&'a self, id: &'a str) -> AdapterCall<'a, Option<bool>> {
         Box::pin(async move {
             let Some(native) = self.0.kept().await else {

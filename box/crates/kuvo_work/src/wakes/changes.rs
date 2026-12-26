@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use http::StatusCode;
 use jiff::tz::TimeZone;
-use kuvo_store::{sqlite, wakes::{self as kept, from_files, Contents, Place, Reading, Tables, WAKE_LIMIT, WATCH_LIMIT, Wake, Watch}};
+use kuvo_store::{sqlite, wakes::{self as kept, from_files, Canceled, Contents, Done, Place, Reading, Tables, Undo, WAKE_LIMIT, WATCH_LIMIT, Wake, Watch}};
 use serde_json::Value;
 
 use super::{Places, Taken, Wakes, clock, fire, folder, listing::{self, Detail, Listing}};
@@ -50,6 +50,21 @@ impl From<Not> for std::io::Error {
     fn from(not: Not) -> Self {
         Self::other(not.words.unwrap_or_default())
     }
+}
+
+/// How a note got to the wake-up that waits for the person.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Noted {
+    /// With a new one.
+    New,
+    /// To the one there already, kept for an Undo by this ID.
+    Added(String),
+    /// It had it.
+    Had,
+}
+
+pub(super) fn with_note(notes: &str, note: &str) -> String {
+    format!("{}\n{note}", notes.trim_end())
 }
 
 /// Letters that name a new one for good.
@@ -194,16 +209,19 @@ impl Wakes {
         Ok(letters)
     }
 
-    /// One that waits for the person to be back: its name, and whether its note was added to the one
-    /// there already.
-    pub(crate) async fn add_for_return(&self, session: &str, summary: Option<String>, note: &str) -> Result<(String, bool), Not> {
+    /// One that waits for the person to be back: its name, and how its note got there.
+    pub(crate) async fn add_for_return(&self, session: &str, summary: Option<String>, note: &str) -> Result<(String, Noted), Not> {
         let kept = self.change(session, true, || Ok(()), |tables, place| {
             if let Some(mut wake) = tables.wakes(&place.id)?.into_iter().find(|wake| wake.due.is_none()) {
-                if !wake.note.contains(note) {
-                    wake.note = format!("{}\n{note}", wake.note.trim_end());
-                    tables.put_wake(&place.id, &wake)?;
+                if wake.note.contains(note) {
+                    return Ok((wake.name, Noted::Had));
                 }
-                return Ok((wake.name, true));
+                wake.note = with_note(&wake.note, note);
+                tables.put_wake(&place.id, &wake)?;
+                let id = letters().map_err(sqlite::Error::from)?;
+                let what = Done::Noted { on: wake.letters, note: note.to_owned() };
+                tables.put_undo(&place.id, &Undo { id: id.clone(), at: kuvo_store::now_ms(), what })?;
+                return Ok((wake.name, Noted::Added(id)));
             }
             room(tables, place)?;
             let letters = unused(tables, &place.id)?;
@@ -211,26 +229,29 @@ impl Wakes {
             tables.put_wake(&place.id, &Wake {
                 name: name.clone(), letters, due: None, repeat: None, note: note.to_owned(), summary, made: kuvo_store::now_ms(), sending: None,
             })?;
-            Ok((name, false))
+            Ok((name, Noted::New))
         }).await?;
         self.inner.waiting.send_modify(|count| *count = count.wrapping_add(1));
         Ok(kept)
     }
 
     /// The wake-up (`wake`: by its name, or the letters it keeps as it comes back) or watch `wanted`
-    /// taken away: what it was for. None: there's no such one.
+    /// taken away by the person: what it was for. None: there's no such one.
     pub(crate) async fn cancel(&self, session: &str, wanted: &str, wake: bool, watch: bool, allowed: impl Fn() -> Result<(), Not>) -> Result<Option<String>, Not> {
         self.change(session, false, allowed, |tables, place| {
-            let letters = if wake { wanted.split('-').nth(1).unwrap_or(wanted) } else { wanted };
-            if wake && let Some(wake) = tables.wake(&place.id, letters)? {
-                tables.remove_wake(&place.id, letters)?;
-                return Ok(Some(listing::wake_summary(&wake.note, wake.summary.as_deref())));
-            }
-            if watch && let Some(watch) = tables.watch(&place.id, wanted)? {
-                tables.remove_watch(&place.id, wanted)?;
-                return Ok(Some(listing::wake_summary(&watch.note, watch.summary.as_deref())));
-            }
-            Ok(None)
+            let Some(gone) = take_away(tables, &place.id, wanted, wake, watch)? else { return Ok(None) };
+            tables.forget_undo(&place.id, gone.letters())?;
+            Ok(Some(summary_of(&gone)))
+        }).await
+    }
+
+    /// The same by its agent, which an Undo of the messages it did so in brings back: with its letters.
+    pub(super) async fn cancel_own(&self, session: &str, wanted: &str) -> Result<Option<(String, String)>, Not> {
+        self.change(session, false, || Ok(()), |tables, place| {
+            let Some(gone) = take_away(tables, &place.id, wanted, true, true)? else { return Ok(None) };
+            let (id, summary) = (gone.letters().to_owned(), summary_of(&gone));
+            tables.put_undo(&place.id, &Undo { id: id.clone(), at: kuvo_store::now_ms(), what: Done::Canceled(gone) })?;
+            Ok(Some((id, summary)))
         }).await
     }
 
@@ -259,6 +280,27 @@ impl Wakes {
 
 /// What holds work that came from a backup, until the person says it may run again.
 pub(super) const RESTORED: &str = "restore-review";
+
+fn take_away(tables: &Tables<'_>, place: &str, wanted: &str, wake: bool, watch: bool) -> Result<Option<Canceled>, sqlite::Error> {
+    let letters = if wake { wanted.split('-').nth(1).unwrap_or(wanted) } else { wanted };
+    if wake && let Some(wake) = tables.wake(place, letters)? {
+        tables.remove_wake(place, letters)?;
+        return Ok(Some(Canceled::Wake(wake)));
+    }
+    if watch && let Some(watch) = tables.watch(place, wanted)? {
+        tables.remove_watch(place, wanted)?;
+        return Ok(Some(Canceled::Watch(watch)));
+    }
+    Ok(None)
+}
+
+pub(crate) fn summary_of(canceled: &Canceled) -> String {
+    let (note, summary) = match canceled {
+        Canceled::Wake(wake) => (&wake.note, &wake.summary),
+        Canceled::Watch(watch) => (&watch.note, &watch.summary),
+    };
+    listing::wake_summary(note, summary.as_deref())
+}
 
 fn room(tables: &Tables<'_>, place: &Place) -> Result<(), Not> {
     match tables.count(&place.id)?.0 {

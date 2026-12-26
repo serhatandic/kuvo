@@ -31,7 +31,8 @@ use tokio::{sync::watch, task::JoinHandle};
 
 pub use fire::now;
 pub use places::{Places, Scheduled};
-pub(crate) use undone::Canceled;
+pub(crate) use changes::summary_of;
+pub(crate) use undone::passed;
 
 /// What these routes answer whole.
 pub const FEATURES: &[&str] = &["wakes", "wakes.edit", "wakes.events"];
@@ -98,7 +99,7 @@ impl Taken {
     }
 
     /// Takes them in, and settles that once this version stays for good. Blocking.
-    fn go_on(self, home: &Path) -> Result<Self, sqlite::Error> {
+    pub(crate) fn go_on(self, home: &Path) -> Result<Self, sqlite::Error> {
         let now = kuvo_store::now_ms();
         let taken = match self {
             Self::Yes => return Ok(self),
@@ -411,7 +412,7 @@ mod tests {
                 letters: "Wt1".into(), every: "5m".into(), check: "date".into(), note: "Go".into(), summary: None, next: NOW, reading: Default::default(),
             };
             let place = Place { id: id.into(), session: session.map(Into::into), ..Place::default() };
-            places.database.write(|tables| tables.put_all(&Contents { place, wakes: vec![wake], watches: vec![watch], sent: vec![] })).unwrap();
+            places.database.write(|tables| tables.put_all(&Contents { place, wakes: vec![wake], watches: vec![watch], sent: vec![], undo: vec![] })).unwrap();
         };
         std::fs::create_dir_all(home.path().join("bots/bot_scout")).unwrap();
         std::fs::write(home.path().join("bots/bot_scout/session"), "ses_scout").unwrap();

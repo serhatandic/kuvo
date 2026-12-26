@@ -81,8 +81,30 @@ impl Here {
     }
 }
 
-#[tokio::test]
-async fn a_deletion_reads_only_what_changed_and_a_file_another_conversation_names_stays_until_it_doesnt() {
+// The revision and writer lock protect one resident. Parallel tests in the same
+// process would make even an idle home look busy enough to abandon a sweep.
+macro_rules! resident_test {
+    ($name:ident, $body:block) => {
+        #[tokio::test]
+        async fn $name() {
+            let module = module_path!().split_once("::").unwrap().1;
+            let test = format!("{module}::{}", stringify!($name));
+            if std::env::var("KUVO_TEST_SWEEP").as_deref() == Ok(test.as_str()) {
+                $body
+            } else {
+                let child = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", &test, "--nocapture"])
+                    .env("KUVO_TEST_SWEEP", &test)
+                    .output().unwrap();
+                let log = String::from_utf8_lossy(&child.stdout);
+                assert!(child.status.success() && log.contains("1 passed"),
+                    "{test}: {log}\n{}", String::from_utf8_lossy(&child.stderr));
+            }
+        }
+    };
+}
+
+resident_test!(a_deletion_reads_only_what_changed_and_a_file_another_conversation_names_stays_until_it_doesnt, {
     let here = Here::new();
     let (shared, orphan) = (here.files("ses_shared"), here.files("ses_orphan"));
     here.files("ses_b");
@@ -105,10 +127,9 @@ async fn a_deletion_reads_only_what_changed_and_a_file_another_conversation_name
     engine.reconcile_attachments().await.unwrap();
     assert_eq!(here.conversations.read(), ["ses_a", "ses_d"]);
     assert!(!shared.exists());
-}
+});
 
-#[tokio::test]
-async fn nothing_goes_while_a_conversation_cant_be_read_and_a_restart_goes_on_from_there() {
+resident_test!(nothing_goes_while_a_conversation_cant_be_read_and_a_restart_goes_on_from_there, {
     let here = Here::new();
     let (shared, orphan) = (here.files("ses_shared"), here.files("ses_orphan"));
     here.conversations.set("ses_c", Some("1"), None);
@@ -120,10 +141,9 @@ async fn nothing_goes_while_a_conversation_cant_be_read_and_a_restart_goes_on_fr
     here.engine().reconcile_attachments().await.unwrap();
     assert_eq!(here.conversations.read(), ["ses_c", "ses_d"]);
     assert!(orphan.exists() && shared.exists());
-}
+});
 
-#[tokio::test]
-async fn a_file_a_group_chat_names_stays() {
+resident_test!(a_file_a_group_chat_names_stays, {
     let here = Here::new();
     let (posted, orphan) = (here.files("ses_posted"), here.files("ses_orphan"));
     let group = here.home.path().join("groups/grp_x");
@@ -131,10 +151,9 @@ async fn a_file_a_group_chat_names_stays() {
     std::fs::write(group.join("messages.json"), json!([{ "text": format!("Look at {}", posted.display()) }]).to_string()).unwrap();
     here.engine().reconcile_attachments().await.unwrap();
     assert!(posted.exists() && !orphan.exists());
-}
+});
 
-#[tokio::test]
-async fn a_file_a_message_that_waits_has_stays_until_the_message_left() {
+resident_test!(a_file_a_message_that_waits_has_stays_until_the_message_left, {
     use kuvo_store::messages::{Messages, done, line::{self, Message, Of, State}};
     let here = Here::new();
     let [kept, waiting, sending, orphan] = ["ses_kept", "ses_waiting", "ses_sending", "ses_orphan"].map(|id| here.files(id));
@@ -145,7 +164,7 @@ async fn a_file_a_message_that_waits_has_stays_until_the_message_left() {
     messages.change(move |db| {
         line::set_messages(db, Of::Queue, "ses_a", &[queued], &[])?;
         line::set_messages(db, Of::Line, "ses_a", &[lined], &[])?;
-        done::begin(db, "send", "one", None, &begun)
+        done::begin(db, "send", "one", None, &begun, done::Made::Lately)
     }).await.unwrap();
     here.engine().reconcile_attachments().await.unwrap();
     assert_eq!([&kept, &waiting, &sending, &orphan].map(|file| file.exists()), [true, true, true, false]);
@@ -153,20 +172,19 @@ async fn a_file_a_message_that_waits_has_stays_until_the_message_left() {
     messages.change(|db| {
         line::set_messages(db, Of::Queue, "ses_a", &[], &[])?;
         line::set_messages(db, Of::Line, "ses_a", &[], &["msg_2".into()])?;
-        done::answer(db, "send", "one", None, &json!({}), 1)
+        done::answer(db, "send", "one", None, &json!({}), 1, done::Made::Lately)
     }).await.unwrap();
     here.engine().reconcile_attachments().await.unwrap();
     assert_eq!([&kept, &waiting, &sending].map(|file| file.exists()), [false; 3]);
-}
+});
 
-#[tokio::test]
-async fn a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does() {
-    use kuvo_store::{files, sqlite, wakes::{Database, Reading, Wake, Watch}};
+resident_test!(a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does, {
+    use kuvo_store::{files, sqlite, wakes::{Database, Done, Reading, Undo, Wake, Watch}};
     let here = Here::new();
     let home = here.home.path();
-    let names = ["ses_earlier", "ses_wake", "ses_watch", "ses_job", "ses_undone", "ses_before"];
-    let [earlier, wake, watch, job, undone, before] = names.map(|id| here.files(id));
-    let all = [&earlier, &wake, &watch, &job, &undone, &before];
+    let names = ["ses_earlier", "ses_wake", "ses_watch", "ses_job", "ses_undone", "ses_before", "ses_canceled"];
+    let [earlier, wake, watch, job, undone, before, canceled] = names.map(|id| here.files(id));
+    let all = [&earlier, &wake, &watch, &job, &undone, &before, &canceled];
     let is_there = || all.map(|file| file.exists());
     let said = |file: &Path| format!("Go on with {}", file.display());
     // As the version before kept a wake-up, and the job of a bot with its copies.
@@ -181,10 +199,10 @@ async fn a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does
     }
     let orphan = here.files("ses_orphan");
     here.engine().reconcile_attachments().await.unwrap();
-    assert_eq!((is_there(), orphan.exists()), ([true, false, false, true, true, true], false), "nothing names two of them yet");
+    assert_eq!((is_there(), orphan.exists()), ([true, false, false, true, true, true, false], false), "nothing names three of them yet");
 
     // In the database, which counts once this version stays.
-    for id in ["ses_wake", "ses_watch"] { here.files(id); }
+    for id in ["ses_wake", "ses_watch", "ses_canceled"] { here.files(id); }
     let looked = attachment_changes::revision();
     Database::of(home).write::<_, sqlite::Error>(|tables| {
         tables.put_place(&kuvo_store::wakes::Place { id: "bot_a".into(), ..Default::default() })?;
@@ -195,19 +213,19 @@ async fn a_file_a_wake_up_a_watch_or_a_bots_job_names_stays_as_long_as_that_does
         tables.put_watch("bot_a", &Watch {
             letters: "Wt".into(), every: "5m".into(), check: format!("cat '{}'", watch.display()), note: "Look".into(), summary: None, next: 1, reading: Reading::default(),
         })?;
+        tables.put_undo("bot_a", &Undo { id: "Nt".into(), at: 1, what: Done::Noted { on: "Wk".into(), note: said(&canceled) } })?;
         tables.put_state("files", "taken")
     }).unwrap();
     here.engine().reconcile_attachments().await.unwrap();
-    assert_eq!(is_there(), [false, true, true, true, true, true]);
+    assert_eq!(is_there(), [false, true, true, true, true, true, true]);
 
     Database::of(home).write::<_, sqlite::Error>(|tables| tables.cancel_all("bot_a")).unwrap();
     for (record, _) in records { std::fs::remove_file(home.join(record)).unwrap(); }
     here.engine().reconcile_attachments().await.unwrap();
-    assert_eq!(is_there(), [false; 6]);
-}
+    assert_eq!(is_there(), [false; 7]);
+});
 
-#[tokio::test]
-async fn whats_kept_of_the_conversations_is_made_again_when_its_damaged() {
+resident_test!(whats_kept_of_the_conversations_is_made_again_when_its_damaged, {
     let here = Here::new();
     let shared = here.files("ses_shared");
     here.engine().reconcile_attachments().await.unwrap();
@@ -218,7 +236,7 @@ async fn whats_kept_of_the_conversations_is_made_again_when_its_damaged() {
     here.engine().reconcile_attachments().await.unwrap();
     assert_eq!(here.conversations.read().len(), 4);
     assert!(!orphan.exists() && shared.exists());
-}
+});
 
 #[test]
 fn a_file_is_found_however_its_path_is_written() {

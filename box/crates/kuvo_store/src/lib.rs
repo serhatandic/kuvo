@@ -1,5 +1,6 @@
 //! The box's home, on-disk encodings and durable storage primitives.
 
+pub mod age;
 pub mod agent_rules;
 pub mod asked;
 pub mod at_computer;

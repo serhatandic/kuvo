@@ -34,6 +34,15 @@ pub fn pre_tool_use(decision: Option<&str>, updated: Option<Value>) -> Value {
     json!({ "hookSpecificOutput": Value::Object(output) })
 }
 
+/// The reply where a step was only to be weighed: refused for `why`, or left to the agent's flow.
+pub fn weighed(why: Option<&str>) -> Value {
+    let mut reply = pre_tool_use(why.map(|_| "deny"), None);
+    if let Some(why) = why {
+        reply["hookSpecificOutput"]["permissionDecisionReason"] = json!(why);
+    }
+    reply
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

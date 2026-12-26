@@ -53,6 +53,8 @@ pub(super) struct Server {
     pub(super) resume_from: Option<u64>,
     pub(super) settled_questions: super::replay_questions::SettledQuestions,
     skill_roots: Mutex<SkillRoots>,
+    /// What has a thread trust Kuvo's hook in it (`weigh`), once asked for. None where it has none.
+    weighs: tokio::sync::OnceCell<Option<Value>>,
     // Set before releasing the slot so a pending user cannot take up this server again.
     stopping: AtomicBool,
     /// Who it's signed in as: it reads its sign-in as it starts, and keeps it.
@@ -100,6 +102,18 @@ impl Server {
             Err(error) => return Err(error.into()),
         }
         Ok(())
+    }
+
+    /// What has a thread's steps weighed by the box before they're taken, where its Codex can.
+    pub(super) async fn weighs(&self, folder: &std::path::Path) -> io::Result<Option<Value>> {
+        self.weighs.get_or_try_init(|| async {
+            match self.rpc.request("hooks/list", Some(json!({"cwds": [folder]})), Some(INITIALIZE)).await {
+                Ok(listed) => Ok(super::weigh::trust(&listed)),
+                // (One from before hooks.)
+                Err(crate::rpc::Failure::Refused(_)) => Ok(None),
+                Err(error) => Err(io::Error::from(error)),
+            }
+        }).await.cloned()
     }
 
     pub(super) fn child_of(&self, child: &str, parent: &str) {
@@ -467,6 +481,7 @@ impl Shared {
             let compaction = compaction.to_owned();
             tokio::task::spawn_blocking(move || program.launch(&compaction)).await??
         };
+        self.program.with_hook(&mut launch).await;
         // Keep the evidence with the holder, not the resident. A later resident
         // must never assume the running process re-read auth.json during handover.
         launch.meta.insert(
@@ -705,6 +720,7 @@ impl Shared {
             rpc,
             resume_from,
             settled_questions,
+            weighs: tokio::sync::OnceCell::new(),
             skill_roots: Mutex::new(SkillRoots {
                 current: current_roots,
                 kept: kept_skills,

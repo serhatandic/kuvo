@@ -272,6 +272,21 @@ impl Lane {
         self.emit(id, |input| ToolState::Completed { input, content });
     }
 
+    /// A step refused before Codex took it, which it says nothing of itself.
+    pub fn tool_refused(&mut self, ask: &crate::session::PermissionAsk, why: &str) {
+        let Some(id) = &ask.tool_call_id else { return };
+        if !self.has_tool(id) {
+            self.tools_since_text = true;
+            let (name, input) = match ask.action.as_str() {
+                "shell" => ("shell", json!({ "command": ask.resources.first() })),
+                "edit" => ("patch", json!({ "files": ask.resources })),
+                name => (name, json!({})),
+            };
+            self.tool_start(id, name, input);
+        }
+        self.tool_failed(id, why, None);
+    }
+
     fn tool_failed(&mut self, id: &str, message: &str, metadata: Option<Map<String, Value>>) {
         let Some(tool) = self.tools.get_mut(id).filter(|tool| !tool.done) else {
             return;
@@ -432,6 +447,10 @@ impl Lane {
             "hook/started" | "hook/completed" => {
                 // A hook of yours ran (Codex's settings): a step, with what it said.
                 let run = &params["run"];
+                // (Only Kuvo's is in its launch settings: what it weighs isn't a step (`weigh`).)
+                if run["source"] == "sessionFlags" {
+                    return;
+                }
                 let id = match run["id"]
                     .as_str()
                     .map(str::to_owned)

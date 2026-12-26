@@ -192,6 +192,13 @@ its in-memory send history. Unknown revisions, a peer missing its base, or an ol
 can still require whole copies. The measurements do not establish the cause of production
 bursts with other data sizes, release combinations or active clients.
 
+## A new main
+
+A checkpoint carries the signed lists that named an added computer: about 1 KB for one of two computers,
+0.3 KB more for each further one, 32 KB at most, and only as part of a checkpoint that's sent anyway. A
+computer that can't place a later main isn't sent that checkpoint with each of its heartbeats: 13 times
+on the first day, 3 a day after that, and again when it starts or connects again (`tip_again` in `kuvo_setup/src/actor/replication.rs`, held by its test).
+
 ## The Vault's list
 
 Two computers, what both sent together (debug boxes over the conformance relay, December 26). Before,
@@ -211,3 +218,9 @@ A change is its row, sealed with its password, and the signed line of what the l
 that was away gets the rows changed since, and the whole list only where a removal it missed isn't kept
 any more (the last 1,000 are, and every one for 90 days). "With thousands of logins and a long history" in
 `protocol/conformance/vault-list.test.mjs` holds these with 3,000 logins and 100 removals.
+
+A main put back from a backup is told once by each member what it signed since, as the setup's document it
+had last (`setup-shared`, up to a few hundred KB; without passwords or the list's rows). With 300 logins and
+five changes to take back, that and the start of the main came to 62 messages and 110 KB, and to nothing
+after it. It's told again only as long as it says older things: after 30 seconds, 1, 2 minutes and so on
+up to 2 hours. "A main put back from a backup" in the same file holds that.

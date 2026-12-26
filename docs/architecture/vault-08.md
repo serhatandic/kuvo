@@ -125,7 +125,8 @@ So the document doesn't grow with the Vault, and a change is one row.
   as soon as it knows of that: its own, or another computer's (`listOlder`). One that was put back to an
   earlier day in its own turn hears it with the setup's other values (`Owner::take_back`, "A main put back
   to an earlier day" in [PROTOCOL.md](../../protocol/PROTOCOL.md)), changes nothing until it has signed
-  what it has as a branch above both (also while the Vault is locked), and the others then give it again
+  what it has as a branch above both (also while the Vault is locked), sends none of the setup's values
+  before that, and the others then give it again
   what was said since. Of two changes to one login in the same turn, the one made later counts, by the time
   each has: the main counted on from the earlier day, so there the higher number may be the older.
 - **A list that can't be read any more** is put aside (`.damaged`) and comes back from the others, on the main

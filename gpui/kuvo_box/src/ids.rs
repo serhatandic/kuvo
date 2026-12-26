@@ -44,3 +44,19 @@ fn ascending() -> String {
     let tail: String = random.iter().map(|byte| ALPHABET[(*byte as usize) % ALPHABET.len()] as char).collect();
     format!("{value:012x}{tail}")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A box tells by it whether a change is too old to be done (`kuvo_store::age::made`).
+    #[test]
+    fn an_id_says_when_it_was_made() {
+        let now = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
+        let before = now();
+        let id = message();
+        assert_eq!(id.len(), 30);
+        let made = u64::from_str_radix(&id[4..16], 16).unwrap() >> 12;
+        assert!((before..=now()).any(|at| at % (1 << 36) == made), "{id}");
+    }
+}

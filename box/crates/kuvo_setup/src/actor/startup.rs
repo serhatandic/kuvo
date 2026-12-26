@@ -250,6 +250,7 @@ impl PreparedSetup {
             unlink_tries: 0,
             unlink_back: None,
             handed_back: None,
+            tips_told: HashMap::new(),
         };
         actor.write_card()?;
         Ok((actor, activity_task))

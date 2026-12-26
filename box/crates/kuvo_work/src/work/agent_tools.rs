@@ -333,7 +333,7 @@ impl Work {
                     {
                         Ok(answer) => {
                             let mut value = json!({ "text": answer.text, "isError": answer.refused });
-                            if (matches!(name, "schedule_wake_up" | "cancel_wake_up") || answer.wake.changed.is_some() || answer.wake.set.is_some())
+                            if (matches!(name, "schedule_wake_up" | "cancel_wake_up") || answer.wake != Default::default())
                                 && let Some((row, step)) = active.as_ref().and_then(|tool| tool.call.as_ref())
                             {
                                 value["wakeResult"] = json!(answer.wake);

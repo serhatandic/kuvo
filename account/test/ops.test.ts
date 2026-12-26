@@ -8,18 +8,27 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { createService } from "../src/app.ts";
+import { createService, type Service } from "../src/app.ts";
 import { ProviderRegistry } from "../src/providers.ts";
 import { ConfigError, creemSetupProblem, parseConfig } from "../src/config.ts";
 import { CreemClient, signatureValid } from "../src/creem.ts";
 import { Hasher } from "../src/crypto.ts";
 import { Db, databasePath } from "../src/db.ts";
 import type { Deps } from "../src/deps.ts";
+import { createHttpServer } from "../src/http.ts";
 import { noHumanCheck } from "../src/human-check.ts";
 import { ResendMailer } from "../src/mail.ts";
 import { clock, creem, dataFolder, db as liveDb, mail, sign, signIn, testEnv, useService } from "./http.ts";
 
 useService();
+
+it("a connection the host can't take in leaves the service running, and no address to listen on still ends the start", () => {
+  const service = {} as Service;
+  const up = createHttpServer(service, { trustProxy: true });
+  Object.defineProperty(up, "listening", { value: true });
+  assert.doesNotThrow(() => up.emit("error", new Error("accept ENFILE")));
+  assert.throws(() => createHttpServer(service, { trustProxy: true }).emit("error", new Error("listen EADDRINUSE")), /EADDRINUSE/);
+});
 
 const ACCOUNT_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 const MIGRATIONS = readdirSync(join(ACCOUNT_DIR, "migrations")).filter((f) => f.endsWith(".sql")).length;

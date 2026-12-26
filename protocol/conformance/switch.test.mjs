@@ -148,7 +148,14 @@ test("a beta home switches to Rust with everything kept and its running turn end
   for (const [id, title] of Object.entries(before.conversations)) {
     if (title) assert.equal(after.conversations[id], title, id);
   }
-  for (const key of ["items", "bots", "projects", "personalities", "setup", "vault"]) {
+  // Rust assigns each beta project an ID. The next restart below must keep it.
+  assert.ok(before.projects.length, "the beta has a project");
+  assert.deepEqual(after.projects, before.projects.map((project, index) => {
+    const id = after.projects[index]?.id;
+    assert.match(id, /^project_[0-9a-f]{16}$/);
+    return { id, ...project };
+  }));
+  for (const key of ["items", "bots", "personalities", "setup", "vault"]) {
     assert.deepEqual(after[key], before[key], key);
   }
   assert.ok(after.items.some(item => item.number === 1), "the Work Queue keeps its numbers");

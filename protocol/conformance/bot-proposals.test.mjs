@@ -975,6 +975,65 @@ test("going back in a bot's chat takes back what it changed about itself, and Re
   assert.ok(fs.lstatSync(path.join(folder, "memory/made.md")).isSymbolicLink());
 });
 
+test("going back to before a bot canceled a wake-up or added a note to one undoes that, and Redo does it again", { timeout: 200000 }, async t => {
+  const d = await desk(t);
+  await d.agent(propose());
+  assert.equal((await d.yes(await d.card())).status, 200);
+  const [id] = d.bots();
+  const bot = await d.bot(id), chat = bot.session;
+  await d.begun(bot);
+  await until(async () => (await d.rows(chat)).at(-1)?.type === "idle", "First job did not end.", 30000);
+  assert.equal((await d.call("PATCH", "kuvo/approval", { fullAccess: true }, app, 30000)).status, 200);
+  assert.equal((await d.call("PUT", `kuvo/sessions/${chat}/approval`, { approval: "fullAccess" }, app, 30000)).status, 200);
+  const now = () => { const { wakes, watches } = wakesOf(d.box.home, id); return { wakes, watches: watches.map(({ letters, every, checks, note }) => ({ letters, every, checks, note })) }; };
+  const revert = (method, route, body) => d.call(method, `kuvo/agents/api/session/${chat}/revert${route}`, body, app, 45000);
+  const lastAsked = async () => (await d.rows(chat)).findLast(row => row.type === "user").id;
+  const set = await d.agentIn(chat,
+    ["schedule_wake_up", { for: "me", when: "+2d", every: "1d", summary: "The board", note: "Look at the board." }],
+    ["schedule_wake_up", { for: "me", when: "+3d", summary: "The plan", note: "Look at the plan." }],
+    ["user_at_computer", { wake_when_back: "Ask which one.", summary: "Which one" }],
+    ["watch_for_change", { for: "me", check: "echo same", every: "1d", summary: "The date", note: "It changed." }]);
+  assert.ok(set.every(said => !said.isError), JSON.stringify(set));
+  const before = now();
+  assert.deepEqual([before.wakes.length, before.watches.length], [3, 1]);
+  const named = summary => before.wakes.find(wake => wake.summary === summary);
+
+  // It adds a note to the one that waits for the person, and cancels a daily one by its whole name, and the watch.
+  const canceled = await d.agentIn(chat,
+    ["cancel_wake_up", { id: named("The board").name }],
+    ["user_at_computer", { wake_when_back: "Ask when, too." }],
+    ["cancel_wake_up", { id: before.watches[0].letters }]);
+  assert.ok(canceled.every(said => !said.isError), JSON.stringify(canceled));
+  const first = await lastAsked(), after = now();
+  assert.deepEqual([after.wakes.map(wake => wake.summary).includes("The board"), after.watches.length], [false, 0]);
+  assert.equal(after.wakes.find(wake => wake.summary === "Which one").note, "Ask which one.\nAsk when, too.");
+  const undo = await revert("POST", "/stage", { messageID: first });
+  assert.equal(undo.status, 200, undo.text);
+  assert.doesNotMatch(undo.json.data.warning ?? "", /wake-up|watch/);
+  assert.deepEqual(now(), before);
+  await d.restart();
+  assert.deepEqual(now(), before);
+  assert.equal((await revert("DELETE", "")).status, 200);
+  assert.deepEqual(now(), after);
+
+  // Set and canceled in what goes: it was never there before. What the person canceled stays so too.
+  const [made] = await d.agentIn(chat, ["schedule_wake_up", { for: "me", when: "+5h", summary: "Soon", note: "Soon." }]);
+  assert.equal(made.isError, false, made.text);
+  const from = await lastAsked(), soon = now().wakes.find(wake => wake.summary === "Soon");
+  const [gone] = await d.agentIn(chat, ["cancel_wake_up", { id: soon.letters }]);
+  assert.equal(gone.isError, false, gone.text);
+  assert.equal((await revert("POST", "/stage", { messageID: await lastAsked() })).status, 200);
+  assert.ok(now().wakes.some(wake => wake.letters === soon.letters));
+  // (Further back than that Undo: the one that had come back goes again.)
+  assert.equal((await revert("POST", "/stage", { messageID: from })).status, 200);
+  assert.deepEqual(now(), after);
+  assert.equal((await revert("DELETE", "")).status, 200);
+  assert.deepEqual(now(), after);
+  assert.equal((await d.call("POST", `kuvo/wakes/${chat}/cancel`, { wake: named("The plan").name }, app, 30000)).status, 200);
+  assert.equal((await revert("POST", "/stage", { messageID: first })).status, 200);
+  assert.deepEqual(now().wakes, before.wakes.filter(wake => wake.summary !== "The plan"));
+});
+
 test("a job a bot changed while the person edits it is asked about by the bot's name", { timeout: 200000 }, async t => {
   const d = await desk(t);
   await d.agent(propose());

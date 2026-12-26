@@ -92,6 +92,19 @@ async fn one_that_comes_again_after_a_restart_gets_the_same_answer() {
 }
 
 #[tokio::test]
+async fn one_asked_for_more_than_a_month_ago_is_refused_and_says_so() {
+    let home = tempfile::tempdir().unwrap();
+    let agent = Agent::default();
+    let mut ask = call("cal_monthAgo00000001", "answer_ask");
+    ask["made"] = (NOW - 30 * 86_400_000 - 1).into();
+    let refused = reaches(home.path(), ask.clone(), &agent).await.unwrap();
+    assert_eq!(refused[0].0["delivered"]["why"], kuvo_store::age::TOO_OLD);
+    assert_eq!(agent.done.load(Relaxed), 0);
+    ask["made"] = (NOW - 30 * 86_400_000).into();
+    assert_eq!(words(&reaches(home.path(), ask, &agent).await.unwrap()), ("Done it.", false));
+}
+
+#[tokio::test]
 async fn one_cut_short_is_not_done_again_unless_that_changes_nothing() {
     for (tool, times) in [("answer_ask", 1), ("bots", 1), ("settings", 1), ("switch_model", 1), ("compact_session", 1), ("stop_session", 2), ("list_projects", 2)] {
         let home = tempfile::tempdir().unwrap();

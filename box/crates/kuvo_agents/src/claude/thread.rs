@@ -759,6 +759,10 @@ impl Thread for Conversation {
         Box::pin(self.send(|reply| Command::Resolve(receipt, reply)))
     }
 
+    fn says_what_it_has(&self) -> bool {
+        true
+    }
+
     fn has_message<'a>(&'a self, id: &'a str) -> AdapterCall<'a, Option<bool>> {
         self.resolve_steer(SteerReceipt {
             thread: self.session.clone(),

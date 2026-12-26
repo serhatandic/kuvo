@@ -735,6 +735,8 @@ struct Owner {
     unlink_back: Option<Instant>,
     /// While the main seems to be from an earlier day.
     handed_back: Option<put_back::HandedBack>,
+    /// Which tip a computer that's behind was sent, when last and how often.
+    tips_told: HashMap<[u8; 32], (String, Instant, u32)>,
 }
 
 impl Owner {

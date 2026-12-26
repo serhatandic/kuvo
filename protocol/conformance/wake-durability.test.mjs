@@ -63,6 +63,35 @@ test("Kuvo ending at any step of taking the older files in loses none and sends 
   }
 });
 
+test("a repeating wake-up goes on though nobody can say whether an earlier round was heard", {timeout: 120000}, async t => {
+  const {here, session, folder, heard} = await home(t, "wake-stuck");
+  const gather = {KUVO_TEST_ROUTINE_GATHER_MS: "1000"};
+  const often = (from = -1) => Math.floor(Date.now() / 1000) + from + "-Often1-1d";
+  write(path.join(folder, "wakes", often()), "Every day");
+  // Cut off as it goes to its agent, and once more as it's sent again: this agent can't say whether it had it.
+  for (const time of ["first", "second"]) {
+    const child = here.start(undefined, {...gather, KUVO_TEST_SEND_STOP: "start-handing"});
+    await until(() => child.child.exitCode !== null || child.child.signalCode !== null, () => `Kuvo never ended the ${time} time.\n${child.log()}`, 30000);
+  }
+  const child = here.start(undefined, gather);
+  let record = await child.ready();
+  const waiting = async () => (await request(record, "GET", `kuvo/sessions/${session}/queue?items=1`, undefined, headers)).json.items ?? [];
+  await until(async () => (await waiting()).some(item => /not confirmed/.test(item.deliveryLine ?? "")), () => `It isn't said not to be confirmed.\n${child.log()}`, 20000);
+  assert.equal(heard("Every day"), 0);
+  assert.equal(wakesOf(here.home, session).wakes.length, 1);
+  await child.stop();
+  // Its next round is due as Kuvo starts, and the one after while it runs.
+  setWakes(here.home, session, {wakes: {[often()]: "Every day"}});
+  const last = here.start(undefined, gather);
+  record = await last.ready();
+  await until(() => heard("Every day") === 1, () => `The next round never went.\n${last.log()}`, 30000);
+  await until(() => wakesOf(here.home, session).wakes[0].due > Date.now() / 1000, "The next round wasn't saved as sent.");
+  setWakes(here.home, session, {wakes: {[often(2)]: "Every day"}});
+  await until(() => heard("Every day") === 2, () => `The round after never went.\n${last.log()}`, 30000);
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  assert.equal(heard("Every day"), 2);
+});
+
 test("the version that brings the database changes and sends nothing on trial, and the files count until it stays", {timeout: 90000}, async t => {
   const {here, session, folder, heard} = await home(t, "wake-trial");
   const now = Math.floor(Date.now() / 1000), wake = path.join(folder, "wakes", now - 5 + "-Once01");

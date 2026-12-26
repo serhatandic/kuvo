@@ -132,7 +132,8 @@ async fn a_call_waits_for_the_relay_and_is_sent_again_as_the_same_operation() {
     assert_eq!(seen.len(), 2);
     let first = seen[0].body["params"]["_meta"]["kuvo.operation"].as_str().unwrap();
     assert_eq!(first.len(), 36);
-    assert_eq!(first.as_bytes()[14], b'4');
+    let now = kuvo_store::now_ms();
+    assert!(kuvo_store::age::made(first, now).is_some_and(|made| (now - 60_000..=now).contains(&made)), "{first}");
     assert_eq!(seen[1].body["params"]["_meta"]["kuvo.operation"], first);
     assert_eq!(seen[0].body["params"]["name"], "send_message");
 }

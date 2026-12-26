@@ -42,7 +42,7 @@ test('usage settings survive restart and stale changes do not replace them', asy
   assert.equal(saved.json.data.versions.totalSpend, version);
 });
 
-import { boxBinary, request, until, write, openLine, queueReady } from './adapter.mjs';
+import { boxBinary, request, until, write, openLine, queueReady, serving } from './adapter.mjs';
 import { relayDesktop } from './paired.mjs';
 import { scriptedCodex, standInCodex, seedCodexSession } from './codex.mjs';
 
@@ -134,7 +134,12 @@ test('ordinary turn readings stay live without rewriting the cache, while new wa
   try{
     await sampled(89);
     const file=path.join(codex.home,'agents','usage','accepted-limits.json');
-    const first=fs.readFileSync(file);
+    // Insights also saves the account order here, once it counts the prompt that began this turn.
+    // Let that independent write finish before comparing the cache across the two live readings.
+    const first=await until(()=>{
+      const bytes=fs.readFileSync(file);
+      return Object.entries(JSON.parse(bytes).rail_use??{}).some(([key,use])=>key.endsWith('/codex-cli')&&use.turns===1)&&bytes;
+    },'Insights did not count the live Codex turn in the saved account order');
     codex.go('live-90');
     await sampled(90);
     assert.deepEqual(fs.readFileSync(file),first,'Ordinary live turn samples do not rewrite the retained cache within 30 seconds');
@@ -4840,14 +4845,20 @@ test('OpenCode hosted usage prices the shared billed corpus and keeps known chan
   const fixture=name=>new URL('../../box/test/fixtures/usage/'+name,import.meta.url);const expected=JSON.parse(fs.readFileSync(fixture('opencode-hosted-expected.json'),'utf8'));
   const today=Math.floor(Date.now()/86400000)*86400000,shift=today-2*86400000-Date.parse('2026-11-12T00:00:00Z');
   const folder=path.join(box.home,'data','opencode');fs.mkdirSync(folder,{recursive:true});
+  // OpenCode waits for the reader, including when it creates a new channel while Kuvo runs.
+  const writer=file=>{
+    const db=new DatabaseSync(file);
+    db.exec('PRAGMA busy_timeout=5000');
+    return db;
+  };
   const files=[];for(const [name,sql] of Object.entries(expected.databases)){
-    const file=path.join(folder,name);files.push(file);const db=new DatabaseSync(file);db.exec('PRAGMA journal_mode=WAL;');
+    const file=path.join(folder,name);files.push(file);const db=writer(file);db.exec('PRAGMA journal_mode=WAL;');
     db.exec(fs.readFileSync(fixture(sql),'utf8').replace(/\b1794\d{9}\b/g,s=>String(Number(s)+shift)));db.close();
     assert.ok(!fs.existsSync(file+'-wal'));assert.ok(!fs.existsSync(file+'-shm'));
   }
   setEngineCredentials(box,[{integrationID:'opencode-go',active:true,value:{type:'api',key:'fixture-go-hosted'}}]);
   const original=files.map(file=>[fs.statSync(file).mtimeMs,fs.readFileSync(file)]);
-  let resident=box.start(),call=box.connect(await resident.ready());const base='kuvo/agents/api/kuvo/usage';
+  let resident=box.start(),call=box.connect(await serving(resident));const base='kuvo/agents/api/kuvo/usage';
   const read=async()=>{const response=await call('GET',base+'?zone=UTC');assert.equal(response.status,200,response.text);return response.json.data;};
   const refresh=()=>call('POST',base+'/refresh?zone=UTC',{});
   const normalize=days=>days.filter(d=>d.models.length).map(d=>({date:d.date,tokens:d.tokens,cost:d.cost,models:d.models.map(m=>({model:m.model,tokens:m.tokens,cost:m.cost})).sort((a,b)=>a.model.localeCompare(b.model))}));
@@ -4861,23 +4872,22 @@ test('OpenCode hosted usage prices the shared billed corpus and keeps known chan
   await until(async()=> (await read()).rows.some(r=>r.provider==='opencode-go'&&r.id===plan.id&&r.estimated===false),'Go history did not use its plan identity');
   // Both closed WAL databases were read; unrecognized files cannot replace them.
   write(path.join(folder,'opencode-broken.db'),'a database temporarily unreadable');
-  const unrelated=new DatabaseSync(path.join(folder,'opencode-unrelated.db'));unrelated.exec('CREATE TABLE notes(id INTEGER)');unrelated.close();
+  const unrelated=writer(path.join(folder,'opencode-unrelated.db'));unrelated.exec('CREATE TABLE notes(id INTEGER)');unrelated.close();
   await refresh();assert.deepEqual(normalize((await read()).totals.opencode),normalize(first.totals.opencode));
   const bad=files.find(file=>file.endsWith('opencode-next.db')),good=files.find(file=>file.endsWith('opencode.db'));
   const priorBad=fs.readFileSync(bad);await resident.stop();write(bad,'a database unreadable on restart');
-  resident=box.start();call=box.connect(await resident.ready());await refresh();
+  resident=box.start();call=box.connect(await serving(resident));await refresh();
   await until(async()=>JSON.stringify(normalize((await read()).totals.opencode))===JSON.stringify(normalize(first.totals.opencode)),'Kept hosted spend did not survive unreadable channel at restart');
-  // (As OpenCode does, it waits while the box reads.)
-  const db=new DatabaseSync(good);db.exec('PRAGMA busy_timeout=5000');db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run('m-new','s2','assistant',99,today-86400000,today-86400000,JSON.stringify({model:{providerID:'opencode-go',id:'glm-5.2'},cost:1,tokens:{input:10}}));db.close();
+  const db=writer(good);db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run('m-new','s2','assistant',99,today-86400000,today-86400000,JSON.stringify({model:{providerID:'opencode-go',id:'glm-5.2'},cost:1,tokens:{input:10}}));db.close();
   const sum=data=>data.totals.opencode.reduce((n,d)=>n+d.cost,0);await refresh();await until(async()=>Math.abs(sum(await read())-sum(first)-1)<1e-12,'The readable channel update was blocked by an unreadable one');
-  await resident.stop();write(bad,priorBad);resident=box.start();call=box.connect(await resident.ready());await refresh();
+  await resident.stop();write(bad,priorBad);resident=box.start();call=box.connect(await serving(resident));await refresh();
   await until(async()=>Math.abs(sum(await read())-sum(first)-1)<1e-12,'Recovered channel changed the total');
   await resident.stop();const priorGood=fs.readFileSync(good);write(bad,'unreadable channel one');write(good,'unreadable channel two');
-  resident=box.start();call=box.connect(await resident.ready());await refresh();await until(async()=>Math.abs(sum(await read())-sum(first)-1)<1e-12,'When no channel can be read, kept usage must remain');
-  await resident.stop();write(bad,priorBad);write(good,priorGood);resident=box.start();call=box.connect(await resident.ready());await refresh();await until(async()=>Math.abs(sum(await read())-sum(first)-1)<1e-12,'Both channels recovered without changing counts');
-  await resident.stop();fs.unlinkSync(bad);fs.unlinkSync(good);resident=box.start();call=box.connect(await resident.ready());await refresh();
+  resident=box.start();call=box.connect(await serving(resident));await refresh();await until(async()=>Math.abs(sum(await read())-sum(first)-1)<1e-12,'When no channel can be read, kept usage must remain');
+  await resident.stop();write(bad,priorBad);write(good,priorGood);resident=box.start();call=box.connect(await serving(resident));await refresh();await until(async()=>Math.abs(sum(await read())-sum(first)-1)<1e-12,'Both channels recovered without changing counts');
+  await resident.stop();fs.unlinkSync(bad);fs.unlinkSync(good);resident=box.start();call=box.connect(await serving(resident));await refresh();
   await until(async()=>(await read()).rows.every(r=>r.service!=='opencode'),'Removing hosted databases left stale rows');
-  const only=new DatabaseSync(good);only.exec('CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,time_updated INTEGER,data TEXT)');only.prepare('INSERT INTO message VALUES (?,?,?,?,?)').run('only-go','s1',today+1000,today+1000,JSON.stringify({role:'assistant',time:{completed:today+1000},providerID:'opencode-go',modelID:'glm-5.2',cost:1,tokens:{input:10}}));only.close();
+  const only=writer(good);only.exec('CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,time_updated INTEGER,data TEXT)');only.prepare('INSERT INTO message VALUES (?,?,?,?,?)').run('only-go','s1',today+1000,today+1000,JSON.stringify({role:'assistant',time:{completed:today+1000},providerID:'opencode-go',modelID:'glm-5.2',cost:1,tokens:{input:10}}));only.close();
   await refresh();await until(async()=>{const rows=(await read()).rows.filter(r=>r.service==='opencode');return rows.length===1&&rows[0].provider==='opencode-go'&&rows[0].days.reduce((n,d)=>n+d.tokens,0)===10;},'A provider without usage in this window must not get a history row');
 });
 
@@ -4975,9 +4985,9 @@ test('One Claude sign-in adds its history on two computers, then an account remo
     write(path.join(home,'.credentials.json'),JSON.stringify({claudeAiOauth:{accessToken:'fixture-'+name,expiresAt:at+3600000}}));
     write(path.join(home,'projects','project','native.jsonl'),JSON.stringify({timestamp:new Date(at).toISOString(),sessionId:'native-'+name,requestId:'req-'+name,message:{id:'native-call-'+name,model:'claude-opus-4-6',usage:{input_tokens:count,output_tokens:10}}})+'\n');
   };
-  seed(studio,'studio',100);const first=studio.start(),main=studio.connect(await first.ready());
+  seed(studio,'studio',100);const first=studio.start(),main=studio.connect(await serving(first));
   const setup=await main('GET','kuvo/setup'),invite=await main('POST','kuvo/computers/add/code',{}, {'x-kuvo-from':'mac'});assert.equal(invite.status,201,invite.text);await until(()=>leases.leaseFor(setup.json.setup),'Studio lease missing');
-  const joined=await lab.join(invite.json.code);assert.equal(joined.code,0,joined.log);seed(lab,'lab',40);const second=lab.start(),other=lab.connect(await second.ready());
+  const joined=await lab.join(invite.json.code);assert.equal(joined.code,0,joined.log);seed(lab,'lab',40);const second=lab.start(),other=lab.connect(await serving(second));
   const base='kuvo/agents/api/kuvo/usage',limits='kuvo/agents/api/kuvo/limits';
   const refresh=async connection=>{await connection('GET',limits);assert.equal((await connection('POST',base+'/refresh?zone=UTC',{})).status,200);};
   const read=async connection=>{const r=await connection('GET',base+'?zone=UTC');assert.equal(r.status,200,r.text);return r.json.data.rows.filter(row=>row.service==='claude'&&row.days.length);};
@@ -5057,7 +5067,7 @@ test('A cold yearly Insights read and a price change do not hold the resident’
     write(path.join(folder,'session.json'),JSON.stringify({id,title:'Fixture '+i,model:headerModel,agent:'build',projectID:'fixture',time:{created:when-1000,updated:when},location:{directory:box.home}}));
     write(path.join(folder,'messages.json'),JSON.stringify([{id:'call-'+i,type:'assistant',time:{created:when-500,completed:when},model:headerModel,agent:'build',tokens:{input:100,output:50,cache:{read:500,write:2}},content:[]}]));
   }
-  const call=box.connect(await box.start().ready()),base='kuvo/agents/api/kuvo/insights';
+  const call=box.connect(await serving(box.start())),base='kuvo/agents/api/kuvo/insights';
   await call('GET',base+'/summary?period=90&zone=UTC&refresh=1');
   const yearly=await call('GET',base+'?period=365&zone=UTC');assert.equal(yearly.status,200,yearly.text);assert.equal(yearly.json.data.totals.processed,65200);
   // A real concurrent writer is a common SQLite condition. The repricing

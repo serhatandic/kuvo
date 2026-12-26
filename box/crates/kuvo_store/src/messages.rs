@@ -37,7 +37,7 @@ const STEPS: &[fn(&Connection) -> rusqlite::Result<()>] = &[|db| {
          CREATE TABLE line (session TEXT PRIMARY KEY, queue TEXT, line TEXT) WITHOUT ROWID;
          CREATE TABLE done (
             kind TEXT NOT NULL, id TEXT NOT NULL, digest TEXT, progress TEXT, answer TEXT, at INTEGER,
-            PRIMARY KEY (kind, id)) WITHOUT ROWID;
+            ends INTEGER, PRIMARY KEY (kind, id)) WITHOUT ROWID;
          CREATE INDEX done_at ON done (kind, at);
          CREATE TABLE state (name TEXT PRIMARY KEY, json TEXT NOT NULL) WITHOUT ROWID;",
     )
@@ -103,28 +103,37 @@ impl Trial {
     }
 }
 
+/// By their home's real path: one database has one of these, whichever path it's asked for by.
 static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Messages>>>> = LazyLock::new(Default::default);
+
+/// Its path without links. (What isn't there yet has none.)
+fn real(home: &Path) -> PathBuf {
+    home.ancestors()
+        .find_map(|there| Some(there.canonicalize().ok()?.join(home.strip_prefix(there).ok()?)))
+        .unwrap_or_else(|| home.to_owned())
+}
 
 impl Messages {
     pub fn of(home: &Path) -> Arc<Self> {
-        let folder = home.join(FOLDER);
+        let key = real(home);
         let mut open = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(messages) = open.get(&folder).and_then(Weak::upgrade) {
+        if let Some(messages) = open.get(&key).and_then(Weak::upgrade) {
             return messages;
         }
         open.retain(|_, messages| messages.strong_count() > 0);
+        let folder = home.join(FOLDER);
         let (jobs, asked) = mpsc::channel::<Job>();
         let trial = Arc::new(Trial { run: home.join("run"), of: OnceLock::new() });
         if let Err(error) = trial.of() {
             eprintln!("Whether this Kuvo is on trial can't be read yet: {error}");
         }
-        let writer = Writer { folder: folder.clone(), connection: None, damaged: false, filing: false, trial: trial.clone() };
+        let writer = Writer { folder, connection: None, damaged: false, filing: false, trial: trial.clone() };
         // (Without its thread, each request is answered that it can't be done.)
         if let Err(error) = std::thread::Builder::new().name("messages".into()).spawn(move || writer.work(&asked)) {
             eprintln!("Kuvo's messages can't be opened: {error}");
         }
         let messages = Arc::new(Self { jobs, trial });
-        open.insert(folder, Arc::downgrade(&messages));
+        open.insert(key, Arc::downgrade(&messages));
         messages
     }
 
@@ -310,6 +319,10 @@ impl Writer {
         if said != "ok" {
             let damage = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_CORRUPT);
             return Err(rusqlite::Error::SqliteFailure(damage, Some(said)).into());
+        }
+        // BETA ONLY: goes before 0.8.0 is out. The first databases had no `ends`.
+        if !db.prepare("SELECT 1 FROM pragma_table_info('done') WHERE name = 'ends'")?.exists([])? {
+            db.execute_batch("ALTER TABLE done ADD COLUMN ends INTEGER")?;
         }
         Ok(db)
     }

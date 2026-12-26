@@ -655,6 +655,31 @@ async fn one_left_unconfirmed_can_be_removed() {
     assert!(case.inbox(&id).await.is_empty() && case.runs().is_empty());
 }
 
+// Given to a turn under way, it's not in the conversation: a later round of the same wake-up goes, and
+// it stays.
+#[tokio::test]
+async fn one_left_unconfirmed_stays_as_its_next_round_goes() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_left");
+    let round = |id: &str, occurrence: &str| {
+        let mut wake = Input::new(id.into(), "Every day".into(), vec![], Delivery::Queue);
+        wake.metadata = json!({"kuvo": {"person": false, "wake": {"occurrence": occurrence}}}).as_object().cloned();
+        wake
+    };
+    let mut left = round("msg_left", "1-Often1-1d");
+    left.steer_receipt = Some(serde_json::from_value::<SavedReceipt>(json!({
+        "provider": "codex-cli", "unconfirmed": true,
+        "receipt": {"thread": "", "turn": "", "message": "msg_left"},
+    })).unwrap());
+    let file = case.root.join("agents/sessions").join(&id).join("agent.json");
+    std::fs::write(file, json!({"inbox": [left]}).to_string()).unwrap();
+    case.restart().await;
+    line_until(&case, &id, "it waits for the person", |line| line.first().is_some_and(|input| input.listed(&id)["unconfirmed"] == true)).await;
+    case.runs.prompt(id.clone(), round("msg_next", "2-Often1-1d"), None).await.unwrap();
+    until("the next round goes", || case.runs().len() == 1).await;
+    assert!(case.inbox(&id).await.iter().any(|input| input.id == "msg_left"));
+}
+
 /// `file` saved with `words`, `after` seconds from now: apart from every tool's time.
 fn saves(file: &Path, words: &str, after: u64) {
     std::fs::write(file, words).unwrap();
