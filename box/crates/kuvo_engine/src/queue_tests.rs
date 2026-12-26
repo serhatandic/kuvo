@@ -138,6 +138,40 @@ impl AgentSessionSource for Accepts {
     }
 }
 
+/// A message that waited for more than a month still goes, and one that went then doesn't go
+/// again, though nothing but its conversation knows of it any more.
+#[tokio::test]
+async fn an_old_message_goes_once_also_when_its_receipt_is_gone() {
+    let home = tempfile::tempdir().unwrap();
+    let agents = Arc::new(Accepts::default());
+    let engine = Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(agents.clone());
+    let dispatcher = routes(&engine);
+    let made = kuvo_store::now_ms() - 40 * 86_400_000;
+    let id = format!("msg_{:012x}ABCDEFGHIJKLMN", (made << 12) & 0xffff_ffff_ffff);
+    for way in ["send", "draft", "send"] {
+        let words = if way == "send" { "words" } else { "text" };
+        let mut body = json!({ "id": id, "delivery": "queue" });
+        body[words] = "Hello".into();
+        if way == "draft" { body = json!({ "id": id, "text": "Hello", "message": {} }); }
+        let (status, answer) = call(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/{way}"), body).await;
+        assert_eq!(status, StatusCode::OK, "{way}: {answer}");
+        assert_eq!(*agents.0.lock().unwrap(), [id.clone()], "{way}");
+        let messages = kuvo_store::messages::Messages::of(home.path());
+        messages.change(|db| Ok(db.execute("DELETE FROM done", [])?)).await.unwrap();
+    }
+    // A new one whose receipt went with a damaged database: the same.
+    let id = super::super::send::new_id(&engine).ok().unwrap();
+    for _ in 0..2 {
+        let (status, answer) = call(&dispatcher, Method::POST, &format!("kuvo/sessions/{SESSION}/send"), json!({ "id": id, "words": "Hello again" })).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(agents.0.lock().unwrap().iter().filter(|sent| **sent == id).count(), 1);
+        kuvo_store::messages::Messages::of(home.path()).change(|db| {
+            db.execute("DELETE FROM done", [])?;
+            kuvo_store::messages::set_state(db, "damaged", &(kuvo_store::now_ms() + 1).to_string())
+        }).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_direct_prompt_waits_at_a_provider_limit_even_without_a_configured_cap() {
     use super::{QueueEvent, react};

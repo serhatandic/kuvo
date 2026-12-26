@@ -1,22 +1,25 @@
 // Sign-in by email code. Sign-up is the same flow: the account is made only once a code checks out,
 // and starting answers the same whether or not the email has an account.
 
-import { iso } from "./clock.ts";
+import { addressGroup } from "../../relay/src/address.ts";
+import { DAY, MINUTE, iso } from "./clock.ts";
 import { normalizeCode, randomCode, randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError, secondsUntil } from "./errors.ts";
 import { signInCodeMail } from "./mail.ts";
-import { spend } from "./rate-limits.ts";
+import { noteSignInMail, spend } from "./rate-limits.ts";
 import { createSession, type SessionInput } from "./sessions.ts";
 
 export const SIGNIN_RULES = {
   codeLifetimeMs: 10 * 60_000,
   wrongTries: 5,
-  resendAfterMs: 60_000,
+  resendAfterMs: MINUTE,
+  perQuarterHour: 5,
+  perDay: 10,
+  // Each guess checks only its own challenge. At most 30 × 5 / 32^8
+  // (less than one in 7 billion) for all codes issued to an inbox in 24 hours.
+  inboxMaximum: 30,
 } as const;
-
-/** Challenges older than this are deleted. */
-const KEEP_MS = 24 * 60 * 60_000;
 
 export interface StartInput {
   email: string;
@@ -87,14 +90,32 @@ function replay(row: ChallengeRow, email: string): StartAnswer {
   return startAnswer(row);
 }
 
-function latestCodeSentAt(deps: Deps, email: string, browser: number): number | null {
-  return deps.db.get<{ at: number | null }>("SELECT MAX(created_at) AS at FROM signin_challenges WHERE email = ?1 AND (id GLOB 'web_*') = ?2", email, browser)?.at ?? null;
-}
+// Count actual challenges, including sends in flight. A failed send releases its place.
+// At most 30 rows per inbox. The index on (email, created_at) covers the rolling day.
+function checkMailAllowance(deps: Deps, email: string, network: string, browser: boolean, now: number): void {
+  const rows = deps.db.all<{ created_at: number; network_hmac: string | null; browser: number }>(
+    `SELECT created_at, network_hmac, id GLOB 'web_*' AS browser FROM signin_challenges
+     WHERE email = ? AND created_at > ? ORDER BY created_at DESC`,
+    email, now - DAY,
+  );
+  const { resendAfterMs, perQuarterHour, perDay, inboxMaximum } = SIGNIN_RULES;
+  const flow = rows.filter(row => !!row.browser === browser);
+  const last = flow.find(row => row.network_hmac === network);
+  if (last && last.created_at + resendAfterMs > now) {
+    throw new ApiError("code_recently_sent", { retryAfterSeconds: secondsUntil(last.created_at + resendAfterMs, now) });
+  }
 
-function tooSoon(lastSentAt: number, now: number): ApiError {
-  return new ApiError("code_recently_sent", {
-    retryAfterSeconds: secondsUntil(lastSentAt + SIGNIN_RULES.resendAfterMs, now),
-  });
+  // A network with no send yet keeps one even when both shared windows are full.
+  // Keep owner panel challenges separate up to the hard limit on the whole inbox.
+  const full = rows[inboxMaximum - 1];
+  let retryAt = full ? full.created_at + DAY : 0;
+  if (last) {
+    const short = flow[perQuarterHour - 1];
+    const long = flow[perDay - 1];
+    const shared = Math.max(short ? short.created_at + 15 * MINUTE : 0, long ? long.created_at + DAY : 0);
+    retryAt = Math.max(retryAt, Math.min(shared, last.created_at + DAY));
+  }
+  if (retryAt > now) throw new ApiError("rate_limited", { retryAfterSeconds: secondsUntil(retryAt, now) });
 }
 
 export async function startSignIn(deps: Deps, input: StartInput): Promise<StartAnswer> {
@@ -104,38 +125,22 @@ export async function startSignIn(deps: Deps, input: StartInput): Promise<StartA
 
   spend(deps, "signin_start_ip", ip);
   const now = deps.clock.now();
-  // Browser challenges are verified separately. An app request must neither invalidate
-  // one nor spend the panel's allowance. A space cannot occur in a normalized email.
-  const browser = input.browserChallenge ? 1 : 0;
-  const recipient = browser ? `web ${email}` : email;
-  const lastSentAt = latestCodeSentAt(deps, email, browser);
-  if (lastSentAt !== null && now - lastSentAt < SIGNIN_RULES.resendAfterMs) throw tooSoon(lastSentAt, now);
-  spend(deps, "signin_start_email", recipient);
-  spend(deps, "signin_start_email_day", recipient);
-
   const id = input.browserChallenge ?? randomId("chl");
   const code = randomCode();
-  // One statement, so two starts at once can't both send: the resend wait and the idempotency key are both checked here.
-  const inserted = deps.db.get<ChallengeRow>(
-    `INSERT INTO signin_challenges (id, email, code_hmac, idempotency_key, created_at, expires_at)
-     SELECT ?1, ?2, ?3, ?4, ?5, ?6
-     WHERE NOT EXISTS (SELECT 1 FROM signin_challenges WHERE email = ?2 AND (id GLOB 'web_*') = ?8 AND created_at > ?7)
-     ON CONFLICT (idempotency_key) DO NOTHING
-     RETURNING id, email, created_at, expires_at`,
-    id,
-    email,
-    deps.hasher.hmac("code", `${id}:${code}`),
-    idempotencyKey,
-    now,
-    now + SIGNIN_RULES.codeLifetimeMs,
-    now - SIGNIN_RULES.resendAfterMs,
-    browser,
-  );
-  if (!inserted) {
+  const network = deps.hasher.hmac("rate", `signin:${addressGroup(ip, 48)} ${email}`);
+  const inserted = deps.db.transaction(() => {
     const raced = challengeByKey(deps, idempotencyKey);
-    if (raced) return replay(raced, email);
-    throw tooSoon(latestCodeSentAt(deps, email, browser) ?? now, now);
-  }
+    if (raced) return raced;
+    checkMailAllowance(deps, email, network, !!input.browserChallenge, now);
+    const expires = now + SIGNIN_RULES.codeLifetimeMs;
+    deps.db.run(
+      `INSERT INTO signin_challenges (id, email, code_hmac, idempotency_key, created_at, expires_at, network_hmac)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      id, email, deps.hasher.hmac("code", `${id}:${code}`), idempotencyKey, now, expires, network,
+    );
+    return { id, email, created_at: now, expires_at: expires };
+  });
+  if (inserted.id !== id) return replay(inserted, email);
 
   try {
     await deps.mailer.send(signInCodeMail(email, code));
@@ -145,14 +150,7 @@ export async function startSignIn(deps: Deps, input: StartInput): Promise<StartA
     if (!input.browserChallenge) console.error("sign-in mail failed", error);
     throw new ApiError("mail_unavailable");
   }
-  // Replace only older codes in this flow, even if mail deliveries finish out of order.
-  deps.db.run(
-    `UPDATE signin_challenges SET ended_at = ?1, end_reason = 'replaced'
-     WHERE email = ?2 AND (id GLOB 'web_*') = ?3 AND created_at < ?1 AND ended_at IS NULL`,
-    now,
-    email,
-    browser,
-  );
+  noteSignInMail(deps);
   return startAnswer(inserted);
 }
 
@@ -236,5 +234,5 @@ function accountFor(deps: Deps, email: string, now: number): { id: string; creat
 
 /** Deletes challenges older than a day. */
 export function pruneSignIn(deps: Deps): void {
-  deps.db.run("DELETE FROM signin_challenges WHERE created_at < ?1", deps.clock.now() - KEEP_MS);
+  deps.db.run("DELETE FROM signin_challenges WHERE created_at < ?1", deps.clock.now() - DAY);
 }

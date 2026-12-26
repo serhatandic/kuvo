@@ -5,7 +5,7 @@
 use std::{io, path::PathBuf, sync::Arc};
 
 use kuvo_store::{
-    messages::{Messages, done::{self, Row}},
+    messages::{Messages, done::{self, DRAFT, Made, Row, SEND}},
     now_ms,
 };
 use serde::Serialize;
@@ -29,8 +29,8 @@ pub(crate) enum Of {
 impl Of {
     fn kind(self) -> &'static str {
         match self {
-            Self::Draft => "draft",
-            Self::Send => "send",
+            Self::Draft => DRAFT,
+            Self::Send => SEND,
         }
     }
 }
@@ -41,11 +41,13 @@ pub(crate) struct Receipt {
     home: PathBuf,
     of: Of,
     key: String,
+    /// By the message's ID.
+    made: Made,
 }
 
 impl Receipt {
     pub(crate) fn new(engine: &Engine, of: Of, session: &str, id: &str) -> Self {
-        Self { messages: Messages::of(&engine.home), home: engine.home.clone(), of, key: disk::key(session, id) }
+        Self { messages: Messages::of(&engine.home), home: engine.home.clone(), of, key: disk::key(session, id), made: Made::of(id) }
     }
 
     pub(crate) async fn read(&self) -> io::Result<Option<Row>> {
@@ -53,26 +55,32 @@ impl Receipt {
         self.messages.read(move |db| beta_files::find(db, &home, of, &key)).await
     }
 
+    /// Whether it may have been taken though nothing here knows of it (`done::refusal`).
+    pub(crate) async fn may_be_forgotten(&self) -> io::Result<bool> {
+        let made = self.made;
+        self.messages.read(move |db| Ok(done::refusal(db, made)?.is_some())).await
+    }
+
     /// Keeps what it `begun` with until it's answered. One that's known stays as it is.
     pub(crate) async fn begin(&self, digest: Option<String>, begun: &impl Serialize) -> io::Result<()> {
         let (home, of, key) = self.parts();
-        let begun = serde_json::to_value(begun)?;
+        let (begun, made) = (serde_json::to_value(begun)?, self.made);
         self.messages.change(move |db| {
             if beta_files::write(&home, of, &key, &begun, None)? {
                 return Ok(());
             }
-            done::begin(db, of.kind(), &key, digest.as_deref(), &begun)
+            done::begin(db, of.kind(), &key, digest.as_deref(), &begun, made)
         }).await
     }
 
     pub(crate) async fn answer(&self, digest: Option<String>, begun: &impl Serialize, answer: Value) -> io::Result<()> {
         let (home, of, key) = self.parts();
-        let begun = serde_json::to_value(begun)?;
+        let (begun, made) = (serde_json::to_value(begun)?, self.made);
         self.messages.change(move |db| {
             if beta_files::write(&home, of, &key, &begun, Some(&answer))? {
                 return Ok(());
             }
-            done::answer(db, of.kind(), &key, digest.as_deref(), &answer, now_ms())
+            done::answer(db, of.kind(), &key, digest.as_deref(), &answer, now_ms(), made)
         }).await
     }
 

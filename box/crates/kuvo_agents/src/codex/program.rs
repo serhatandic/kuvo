@@ -58,8 +58,9 @@ pub(super) struct LaunchSettings {
 
 impl LaunchSettings {
     fn for_arguments(arguments: &[String]) -> Self {
-        // Include the inherited descriptor-limit policy as well as the command-line overrides.
-        let settings = json!([kuvo_os::process::OPEN_FILES_WANTED, arguments]);
+        // Include the inherited descriptor-limit policy as well as the command-line overrides, and the
+        // hook a Codex that has such hooks is given besides (`with_hook`).
+        let settings = json!([kuvo_os::process::OPEN_FILES_WANTED, arguments, super::weigh::arguments()]);
         Self {
             launch_settings_fingerprint: Some(fingerprint(&settings.to_string())),
         }
@@ -252,6 +253,20 @@ impl Program {
             },
             staged,
         ))
+    }
+
+    /// `launch` with the hook its steps are weighed by, where its Codex has such hooks. (An earlier
+    /// one wouldn't start with it.)
+    pub async fn with_hook(&self, launch: &mut Start) {
+        let Some(executable) = launch.command.first().cloned() else { return };
+        let kept = crate::program_updates::kept_installed_version(&executable, &self.home.run().join("agents/program-cache"));
+        let version = match kept {
+            Some(version) => Some(version),
+            None => crate::program_updates::installed_version(&executable).await,
+        };
+        if version.is_some_and(|version| super::weigh::fits(&version)) {
+            launch.command.extend(super::weigh::arguments().map(PathBuf::from));
+        }
     }
 
     pub(super) fn launch_settings(&self) -> LaunchSettings {

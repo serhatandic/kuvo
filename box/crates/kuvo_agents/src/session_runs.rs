@@ -163,8 +163,18 @@ enum Command {
     /// Uncertain handoffs looked at again.
     Reconciled {
         session: String,
-        retry: bool,
-        remaining: bool,
+        settled: line::Settled,
+    },
+    /// Its uncertain messages that wait for the person, while Kuvo asks its agent about any other.
+    /// None where it asks about none.
+    Unsettled {
+        session: String,
+        reply: Reply<Option<BTreeSet<String>>>,
+    },
+    /// Whether no turn can begin there now.
+    TurnsAway {
+        session: String,
+        reply: Reply<bool>,
     },
     HandOver {
         held: BTreeSet<String>,
@@ -227,6 +237,8 @@ impl Command {
             | Self::AfterEnd { session, .. }
             | Self::CheckSteers { session }
             | Self::Reconciled { session, .. }
+            | Self::Unsettled { session, .. }
+            | Self::TurnsAway { session, .. }
             | Self::Stopped { session }
             | Self::Revoked { session }
             | Self::Wake { session }
@@ -394,6 +406,8 @@ struct Conversation {
     waiting_files: Vec<Command>,
     editing: bool,
     checking: bool,
+    /// Messages its agent was asked about and nobody could settle: they wait for the person.
+    left_to_person: BTreeSet<String>,
     /// A next-step delivery may be waiting; idle step notifications do not read disk.
     step_waiting: bool,
     step_seen_while_starting: bool,
@@ -1262,7 +1276,7 @@ impl SessionRuns {
         loop {
             let Some(line) = self.store.line(session).await? else { return Ok(None) };
             let known = turn.as_ref().and_then(Option::as_deref);
-            if line.iter().any(|input| input.begins_unanswered() && known != Some(input.id.as_str())) {
+            if line.iter().any(|input| (input.begins_unanswered() || input.turned_away(None)) && known != Some(input.id.as_str())) {
                 // (Read again after: the turn could have ended, or the next begun, in between.)
                 let now = self.current_turn(session.to_owned()).await?;
                 if turn.as_ref() != Some(&now) {
@@ -1270,7 +1284,25 @@ impl SessionRuns {
                     continue;
                 }
             }
-            return Ok(Some(line.iter().map(|input| input.listed_in(session, known)).collect()));
+            let mut listed: Vec<_> = line.iter().map(|input| input.listed_in(session, known)).collect();
+            if listed.iter().any(|item| item["unconfirmed"] == true)
+                && let Some(left) = self.call(|reply| Command::Unsettled { session: session.to_owned(), reply }).await?
+            {
+                for item in listed.iter_mut().filter(|item| item["unconfirmed"] == true
+                    && !item["id"].as_str().is_some_and(|id| left.contains(id)))
+                {
+                    item["settling"] = true.into();
+                }
+            }
+            // (While that still holds, another would be turned away as well: it only stays.)
+            if listed.iter().any(|item| item["turnedAway"] == true)
+                && self.call(|reply| Command::TurnsAway { session: session.to_owned(), reply }).await?
+            {
+                for item in &mut listed {
+                    item.as_object_mut().and_then(|item| item.remove("turnedAway"));
+                }
+            }
+            return Ok(Some(listed));
         }
     }
 
@@ -2654,9 +2686,18 @@ impl Service {
             Command::CheckSteers { session } => self.check_steers(state, session).await,
             Command::Reconciled {
                 session,
-                retry,
-                remaining,
-            } => self.reconciled(state, &session, retry, remaining).await,
+                settled,
+            } => self.reconciled(state, &session, settled).await,
+            Command::TurnsAway { session, reply } => {
+                let service = self.clone();
+                tokio::spawn(async move {
+                    let _ = reply.send(service.turns_away(&session).await);
+                });
+            }
+            Command::Unsettled { session, reply } => {
+                let conversation = state.conversation(&session);
+                let _ = reply.send(Ok(conversation.checking.then(|| conversation.left_to_person.clone())));
+            }
         }
     }
 
@@ -3277,6 +3318,21 @@ impl Service {
         })
     }
 
+    /// Whether no turn can begin in `session` now: its folder is gone (and no worktree
+    /// that it brings back), or its agent can't be used.
+    async fn turns_away(&self, session: &str) -> io::Result<bool> {
+        let header = self.store.read(session).await?.ok_or(ErrorKind::NotFound)?;
+        let folder = header.directory().map(PathBuf::from).ok_or(ErrorKind::NotFound)?;
+        let folders = self.folders.get().cloned();
+        let here = tokio::task::spawn_blocking(move || folder.is_dir() || folders.is_some_and(|folders| folders.could_come_back(&folder)));
+        // (A disk that doesn't answer isn't there.)
+        if !tokio::time::timeout(Duration::from_secs(5), here).await.is_ok_and(|here| here.unwrap_or(false)) {
+            return Ok(true);
+        }
+        let provider = header.shared_fields().get("model").and_then(|model| model["providerID"].as_str()).unwrap_or_default();
+        Ok(self.unusable(provider).await.is_some())
+    }
+
     /// Why no turn can run on `provider` now, if none can: its kind, and in words.
     async fn unusable(&self, provider: &str) -> Option<(&'static str, String)> {
         if Provider::retired(provider) {
@@ -3596,9 +3652,13 @@ impl Service {
         };
         if immediate_start {
             let wanted = id.clone();
+            let starts = crate::inbox::Start { agent: attempt.input.model.provider.clone(), ..Default::default() };
+            let stopped = attempt.input.start_cancel.clone();
             let marked = self.store.edit_line(session, move |line| {
                 if let Some(waiting) = line.find_mut(&wanted) {
                     waiting.start_state = Some(crate::inbox::StartState::Handing);
+                    // (Stopped by now, no restart begins it again.)
+                    waiting.starts = (!stopped.is_cancelled()).then_some(starts);
                     (true, true)
                 } else {
                     (false, false)

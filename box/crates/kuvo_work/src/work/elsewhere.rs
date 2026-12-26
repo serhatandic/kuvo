@@ -22,7 +22,7 @@ use kuvo_peers::{
     work_rows::{Row, RowsByLead},
 };
 
-use kuvo_store::messages::done::{self, Claim, TOLD};
+use kuvo_store::messages::done::{self, Claim, Made, TOLD};
 use serde_json::{Value, json};
 
 use super::{
@@ -249,7 +249,7 @@ impl RemoteWork for Elsewhere {
             // (Told again after a restart, it's the same message, which the conversation takes once.)
             let (id, new) = (id.as_str().to_owned(), work.message_id()?);
             let message = work.messages.change(move |db| {
-                if let Claim::Known(done::Row { progress: Some(Value::String(message)), .. }) = done::claim(db, TOLD, &id, None)? {
+                if let Claim::Known(done::Row { progress: Some(Value::String(message)), .. }) = done::claim(db, TOLD, &id, None, Made::Lately)? {
                     return Ok(message);
                 }
                 done::progress(db, TOLD, &id, &json!(new))?;

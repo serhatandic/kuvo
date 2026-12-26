@@ -305,6 +305,11 @@ pub trait Thread: Send + Sync {
         Box::pin(async { Ok(None) })
     }
 
+    /// Whether `has_message` ever says: a `None` is then only for now.
+    fn says_what_it_has(&self) -> bool {
+        false
+    }
+
     /// Look for a previously uncertain delivery in the native conversation.
     /// Return `None` while it is still uncertain.
     fn resolve_steer(&self, _receipt: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
@@ -1065,6 +1070,15 @@ pub trait AskSink: Send + Sync {
     /// asks only where it's told to.
     fn held(&self) -> AdapterCall<'_, Vec<crate::permissions::Rule>> {
         Box::pin(async { Ok(Vec::new()) })
+    }
+    /// Whether you said of anything that it's never allowed, or asked about, here.
+    fn said(&self) -> AdapterCall<'_, bool> {
+        Box::pin(async { Ok(false) })
+    }
+    /// As [`Self::preflight`], by what you said yourself alone (Settings › Permissions, this
+    /// session's own): for an agent that asks on its own about what its approval asks about.
+    fn by_what_you_said(&self, ask: PermissionAsk) -> AdapterCall<'_, Preflight> {
+        self.preflight(ask, true)
     }
     /// Apply resident policy before the adapter applies its native policy.
     /// This never creates an interactive ask. Set `native_plan` if the

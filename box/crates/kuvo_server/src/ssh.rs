@@ -972,7 +972,7 @@ fn tool_call(bytes: Vec<u8>) -> (Vec<u8>, bool) {
         });
         return (bytes, safe);
     }
-    body.insert("operation".into(), json!(uuid::Uuid::new_v4()));
+    body.insert("operation".into(), json!(kuvo_store::age::operation()));
     (request.to_string().into_bytes(), true)
 }
 

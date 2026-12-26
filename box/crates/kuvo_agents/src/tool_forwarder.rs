@@ -180,6 +180,8 @@ impl Shared {
             .get("params")
             .and_then(kuvo_store::own_tools::runs)
             .map(str::to_owned);
+        // (You may take hours to answer what it asks.)
+        let waits = name.as_deref() == Some(kuvo_store::own_tools::WEIGH);
         let replay = !tool_call || name.is_some_and(|name| {
             !name.starts_with("browser_") && !name.starts_with("integration_")
         });
@@ -192,7 +194,7 @@ impl Shared {
         let outcome = tokio::select! {
             outcome = self.call(&body, replay, initialize) => Some(outcome),
             () = cancel.cancelled() => None,
-            () = tokio::time::sleep_until(deadline) => Some(Err(didnt_answer())),
+            () = tokio::time::sleep_until(deadline), if !waits => Some(Err(didnt_answer())),
         };
         self.calls
             .lock()
@@ -381,24 +383,7 @@ fn add_operation(message: &mut Map<String, Value>) {
     }
     meta.as_object_mut()
         .expect("_meta is an object")
-        .insert("kuvo.operation".into(), operation_id().into());
-}
-
-/// A random (version 4) UUID.
-fn operation_id() -> String {
-    let mut bytes = [0u8; 16];
-    getrandom::fill(&mut bytes).expect("the system supplies random bytes");
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex = hex::encode(bytes);
-    format!(
-        "{}-{}-{}-{}-{}",
-        &hex[..8],
-        &hex[8..12],
-        &hex[12..16],
-        &hex[16..20],
-        &hex[20..]
-    )
+        .insert("kuvo.operation".into(), kuvo_store::age::operation().into());
 }
 
 /// Whether a JSON value counts as set, as the relay's JavaScript reads it.

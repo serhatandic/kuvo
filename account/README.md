@@ -146,16 +146,20 @@ Installed boxes read these answers and drop fields they don't know, so add field
 ## The rules, and where they live
 
 - **Sign-in** (`src/signin.ts`): codes from `23456789ABCDEFGHJKLMNPQRSTUVWXYZ`, typed with any case,
-  spaces or hyphens; valid 10 minutes, one use, 5 wrong tries, a new code after 60 seconds (it
-  replaces the old one in the same flow). Stored as an HMAC with `SIGNIN_SECRET`.
+  spaces or hyphens. Each challenge has ten minutes, one use and five wrong tries of its own.
+  A later request leaves the earlier challenge valid. Stored as an HMAC with `SIGNIN_SECRET`.
 - **Sessions don't expire** (`src/sessions.ts`): a desktop app stays signed in until the person
   signs that computer out, from it or from any other (they're listed with their last use and can
   be ended one by one). Only a token's SHA-256 is stored.
 - **Feedback** (`src/feedback.ts`) accepts 10–5,000 characters after trimming, one optional reply address and optional version and OS. Every 15 minutes allow 5 submissions per installation and 20 per IP. The mailer uses a fixed sender and recipient. SQLite holds content only until mail acceptance or the final failure. A minute job retries failures after 1, 5, 30 and 120 minutes with the same provider key. It logs one generic line on exhaustion. Backups exclude pending mail. Only an opaque duplicate receipt survives for up to a day, with no content or contact information.
-- **Limits** (`src/rate-limits.ts`): 5 starts per email and 20 per IP, 30 checks per IP, 10
-  waitlist joins and 30 answers to its questions per IP, and 5 licence checkouts per account, every 15 minutes; one inbox gets at
-  most 10 codes a day per flow. Owner panel codes and app codes have separate email limits
-  and resend timers. IP limits are shared. nginx also limits each route.
+- **Limits** (`src/rate-limits.ts`, `src/signin.ts`): one IPv4 address or IPv6 /64 gets 20 sign-in
+  starts, 30 checks, 10 waitlist joins and 30 answers every 15 minutes. Each account gets 5
+  licence checkouts every 15 minutes. nginx groups the same addresses for each route.
+  A single inbox normally gets 5 starts in 15 minutes and 10 in 24 hours, both rolling.
+  After either limit a network with no send to that inbox in the last 24 hours still gets one.
+  This allowance and the 60-second resend wait use IPv4 or IPv6 /48. The app and owner panel
+  have separate allowances and timers, with a hard maximum of 30 codes per inbox across both
+  in a rolling 24 hours. At 1,000 sends in a UTC day the service logs one warning and keeps sending.
 - **Holds** (`src/sales.ts`): one SQL statement takes a hold only if used + new units ≤ capacity,
   no pause is open, and neither the account nor its IP is blocked or flagged. Per account: one
   open hold, three an hour, ten live sandboxes. The decision and the insert are one statement in a
@@ -186,7 +190,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
   there, and so the sandbox; a partial (goodwill) one leaves both running. The service makes one
   refund itself: a paid sandbox that can't be made (below, `src/refunds.ts`).
 - **Spikes and pauses** (`src/spikes.ts`, `src/pauses.ts`): only checkouts created at Creem count.
-  3 accounts checking out from one IP in a day flag that IP and those accounts for a day (their
+  3 accounts checking out from one network in a day flag that network and those accounts for a day (their
   holds and licence checkouts are refused; nobody else is). Over 10 checkouts, or over 20 new
   accounts checking out, in an hour only alert the admin (mail at most once an hour, and on the
   overview). 3 disputes in 24 hours pause all new sales, and so does the admin's switch. A
@@ -278,7 +282,7 @@ Once:
 
 ```sh
 cd /root/projects/kuvo-link            # the relay's sparse checkout
-git sparse-checkout add account docs box/resources/usage/pricing
+git sparse-checkout add account relay docs box/resources/usage/pricing
 cd account
 cp .env.example .env                   # fill in; add COMPOSE_FILE=docker-compose.yml:docker-compose.vps.yml
 chmod 600 .env
@@ -295,11 +299,18 @@ challenges and redirects to HTTPS. In Cloudflare:
 `api.kuvo.run` proxied (orange cloud), SSL mode Full (strict), and a custom rule that blocks `/v1/admin`
 and `/v1/admin/*` there: the admin API is used only on the server. `/admin` stays reachable.
 
+For the network limits, include `relay/src/address.ts` in the account build context. Back up
+SQLite before the first start with migration 0024. It adds a nullable challenge column and
+keeps existing sessions and codes. Earlier service images refuse a newer schema. Install
+`relay/nginx/01-kuvo-common.conf`, `relay/nginx/kuvo-link-proxy.conf`, `account/nginx/kuvo-account.conf`
+and `account/nginx/kuvo-sandbox-broker.conf` together. The zones have new names for a graceful
+reload. Run `nginx -t` in the edge container before reloading it.
+
 To start or update:
 
 ```sh
 cd /root/projects/kuvo-link && git pull --ff-only
-git sparse-checkout add docs box/resources/usage/pricing  # also for existing installs
+git sparse-checkout add relay docs box/resources/usage/pricing  # also for existing installs
 cd account
 docker compose build account && docker compose up -d --no-deps --force-recreate --wait account
 ```
@@ -371,8 +382,8 @@ The account service returns 202 with accepted/dropped event counts and dropped p
 400 for malformed batches, 413 for oversized batches, and 429 with Retry-After for quotas.
 Each install gets token buckets of 600 events/hour and 5,000/day; each address gets
 6,000/hour and 50,000/day, including rejected events, and may introduce at most 50 new
-install IDs per rolling day. Four batches can deliver concurrently. Rate limits key the full
-address by a random, process-local HMAC, never logged or stored on disk. Inactive limiter entries
+install IDs per rolling day. Four batches can deliver concurrently. Rate limits key the IPv4
+address or IPv6 /64 by a random, process-local HMAC, never logged or stored on disk. Inactive limiter entries
 expire after a day; maps have hard caps. It sends only the validated payload, with the setup ID as
 OpenPanel's profile ID, `platform` from `os`, `event_schema_version` from `schema`,
 a clamped timestamp, and a shortened client address (IPv4 `/24`, IPv6 `/48`, or `0.0.0.0` for
@@ -429,8 +440,8 @@ rm account.sqlite
 ## What it stores
 
 Emails; account ids; hashed sessions; Creem customer and subscription ids, products and states;
-plan and sandbox states; HMACs of IPs (rate limits for 15 minutes, checkouts for the per-IP
-rule, flags for a day); waitlist emails until they buy or leave; release list emails, and the launch list's answers (a system, sandboxes or not), until they
+plan and sandbox states; HMACs of networks (rate counters, checkouts and flags for a day, plus a
+recipient-specific digest kept with each sign-in challenge for a day); waitlist emails until they buy or leave; release list emails, and the launch list's answers (a system, sandboxes or not), until they
 unsubscribe or 12 months after launch (that clean-up is not built yet: it's done by hand). No card
 data (Creem holds it), no conversations or files.
 
@@ -650,7 +661,7 @@ renews the invitation until it joins, so nothing gives up sooner); each one depe
 host and Ubuntu's mirrors at its first start; and it starts on whatever release the settings name,
 not on one a builder has already installed once. To go back: build the template, set
 `BOAT_TEMPLATE`, remove the four `BOAT_SETUP_*`, and remove the `rental-pack` location and its
-`kuvobroker_pack` zone.
+`kuvobroker_pack_net` zone.
 
 **Acceptance, the VPS Manager** (instead of the template's name in step 2 below):
 

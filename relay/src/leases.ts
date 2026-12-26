@@ -128,17 +128,19 @@ export class SetupLeases {
   private readonly max: number;
   private readonly log: (line: string) => void;
   private kept: number;
+  private saidHalf = false;
   private saidFull = false;
 
   constructor(privateFolder: string, now: () => number = Date.now, options: SetupLeaseOptions = {}) {
     this.folder = join(privateFolder, 'setup-leases');
     this.now = now;
     this.graceUntil = now() + RESTART_GRACE_MS;
-    this.max = options.max ?? 100_000;
+    this.max = options.max ?? 250_000;
     this.log = options.log ?? (() => {});
     this.disk = options.disk ?? durable;
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
     this.kept = readdirSync(this.folder).filter(name => name.endsWith('.json')).length;
+    this.warnIfHalfFull();
     this.left = join(privateFolder, 'setup-lease-renewals.json');
     this.floor = now() + LEASE_MS;
     try {
@@ -191,6 +193,12 @@ export class SetupLeases {
     return { ...lease, expires: Math.max(lease.expires, this.floor) };
   }
 
+  private warnIfHalfFull() {
+    if (this.saidHalf || this.kept < this.max / 2) return;
+    this.saidHalf = true;
+    this.log(`Setup leases at least half full (${this.kept} of ${this.max}). Check disk space and capacity.`);
+  }
+
   private roomToSave(setup: string): boolean {
     return this.saving < MAX_SAVES && (this.inDoubt.has(setup) || this.inDoubt.size < MAX_SAVES + MAX_IN_DOUBT);
   }
@@ -217,6 +225,7 @@ export class SetupLeases {
       }
       this.inDoubt.delete(setup);
       this.renewals.delete(setup);
+      if (first) this.warnIfHalfFull();
     } catch (error) {
       if (!published && !doubted) {
         this.inDoubt.delete(setup);

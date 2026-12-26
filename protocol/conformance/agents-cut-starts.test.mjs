@@ -18,6 +18,7 @@ import { headers, scriptedClaude, transcript } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { scriptedOpenCode } from "./opencode-model.mjs";
+import { setWakes } from "./wakes.mjs";
 
 const session = "ses_cutstart";
 const promptWords = message => (message.params.prompt ?? message.params.input ?? []).map(part => part.text ?? "").join("\n");
@@ -159,5 +160,29 @@ for (const [name, agent] of Object.entries(agents).filter(([, agent]) => !agent.
     const rows = await here.answered("msg_after");
     assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.id), ["msg_before", "msg_after"]);
     assert.equal(here.heard(words), 0, here.told());
+  });
+}
+
+// Kuvo's own message has nobody to send it again: it goes again by itself, once where its agent can't say whether it
+// has it.
+for (const [name, agent] of Object.entries(agents)) for (const step of ["start-handing", "start-heard"]) {
+  test(`${name}: a wake-up whose turn Kuvo ended at "${step}" reaches the agent once`, { skip: skip(agent), timeout: 120000 }, async t => {
+    const here = await opened(t, agent), { fixture } = here;
+    fixture.env.KUVO_TEST_ROUTINE_GATHER_MS = "500";
+    await fixture.start();
+    assert.equal((await here.send("msg_before", "Said before it")).status, 200);
+    await here.answered("msg_before");
+    await fixture.stop();
+    setWakes(fixture.home, fixture.id ?? session, { wakes: { [Math.floor(Date.now() / 1000) - 1 + "-Once01"]: words } });
+    fixture.env.KUVO_TEST_SEND_STOP = step;
+    await fixture.start();
+    await until(async () => !(await here.ask("GET", "queue").then(() => true, () => false)), () => "Kuvo never ended.\n" + here.told(), 30000);
+    await fixture.stop();
+    delete fixture.env.KUVO_TEST_SEND_STOP;
+    await fixture.start();
+    await until(() => here.heard(words) > 0, () => "The agent never had it.\n" + here.told(), 30000);
+    await until(async () => !(await here.waiting()).length, () => "It's still in the queue.\n" + here.told());
+    await delay(2000);
+    assert.equal(here.heard(words), 1, here.told());
   });
 }

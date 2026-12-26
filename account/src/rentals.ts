@@ -413,6 +413,10 @@ export class Rentals {
         const provider = this.deps.db.get<{ provider: string }>("SELECT provider FROM rentals WHERE sandbox_id=?", id)?.provider;
         if (provider) await this.pauseFor(provider, provided);
       }
+    }).catch(() => {
+      // Even that couldn't be written down (a full disk). Most rounds have nobody waiting for them,
+      // so it's said here; the next minute tries again.
+      console.error(`Rental ${id}: its last round couldn't be saved`);
     }).finally(() => this.inFlight.delete(id));
     this.inFlight.set(id, job);
     return job;

@@ -333,6 +333,39 @@ pub(super) struct Steered {
     cancelled: Arc<AtomicBool>,
 }
 
+/// Whether an agent has a message that was going to it.
+#[derive(Clone, Copy, PartialEq)]
+enum Has {
+    Yes,
+    No,
+    /// Not known now: it couldn't be asked, or may still be at it.
+    Unknown,
+    /// This agent can't say, now or later, and no process of it is at it any more.
+    NeverSays,
+}
+
+/// What came of looking at a conversation's uncertain handoffs.
+#[derive(Default)]
+pub(super) struct Settled {
+    /// One is to go again.
+    retry: bool,
+    /// Starts that were cut short and go again, unless one was begun again meanwhile.
+    again: Vec<Again>,
+    /// Any is still uncertain: they're looked at again.
+    remaining: bool,
+    /// Those the agent was asked about and that wait for the person now. None where it wasn't asked.
+    left: Option<BTreeSet<String>>,
+}
+
+/// A start whose agent didn't have the message.
+pub(super) struct Again {
+    id: String,
+    /// As it was when its agent was asked.
+    start: Start,
+    /// Its agent can't say, so it's this once.
+    once: bool,
+}
+
 /// The turn a conversation has, as its uncertain handoffs are looked at.
 enum Under {
     None,
@@ -1155,6 +1188,18 @@ impl Service {
             _ => false,
         };
         let nothing_runs = matches!(conversation.doing, Doing::Idle) || ended;
+        // One nobody can settle any more waits for the person, maybe for ever: Kuvo's own word
+        // doesn't wait behind it, and a later round of the same wake-up takes its place, as it does
+        // that of one whose turn was turned away. (The earlier is in the conversation already, with
+        // how its turn ended. One given to a turn under way isn't: it stays.)
+        let left_there = |waiting: &Input| (!conversation.checking || conversation.left_to_person.contains(&waiting.id))
+            && conversation.doing.turn() != Some(waiting.id.as_str())
+            && (waiting.begins_unanswered() || waiting.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed));
+        let replaced: Vec<_> = line.iter().filter(|earlier| input.follows(earlier) && earlier.steer_receipt.is_none()
+                && (left_there(earlier) || earlier.turned_away(conversation.doing.turn())))
+            .map(|earlier| earlier.id.clone()).collect();
+        let own = input.is_kuvos_own();
+        let line: Vec<_> = line.into_iter().filter(|waiting| !replaced.contains(&waiting.id) && !(own && left_there(waiting))).collect();
         let after_stop = matches!(conversation.doing, Doing::Stopping(_));
         input.delivery = if into.is_some()
             || input.held
@@ -1177,6 +1222,7 @@ impl Service {
         {
             saved.keep_for_next();
         }
+        let left = replaced.clone();
         let (accepted, merged) = self
             .store
             .edit_line(session, move |line| {
@@ -1194,6 +1240,9 @@ impl Service {
                     }
                     return ((true, Some(batch.clone())), true);
                 }
+                for earlier in &left {
+                    line.leave(earlier, &Left::Began);
+                }
                 let at = crate::inbox::place_in_line(&line.inputs, &saved);
                 line.inputs.insert(at, saved);
                 ((true, None), true)
@@ -1205,6 +1254,9 @@ impl Service {
                 ErrorKind::InvalidInput,
                 "That handoff was cancelled.",
             ));
+        }
+        for id in replaced {
+            let _ = self.events.send(InboxEvent::Cancelled { session: session.to_owned(), id });
         }
         let input = merged.unwrap_or(input);
         let delivery = input.delivery;
@@ -2032,14 +2084,8 @@ impl Service {
             let Some(commands) = service.commands.upgrade() else {
                 return;
             };
-            let (retry, remaining) = service.reconcile_steers(&session, &turn).await;
-            let _ = commands
-                .send(Command::Reconciled {
-                    session,
-                    retry,
-                    remaining,
-                })
-                .await;
+            let settled = service.reconcile_steers(&session, &turn).await;
+            let _ = commands.send(Command::Reconciled { session, settled }).await;
         });
     }
 
@@ -2064,26 +2110,30 @@ impl Service {
 
     /// What the agent itself says of a message that was going to it as Kuvo ended, under any of
     /// the IDs it went with.
-    async fn agent_has(&self, session: &str, start: &Start) -> Option<bool> {
+    async fn agent_has(&self, session: &str, start: &Start) -> Has {
         let asked = async {
             // (A process that nobody took up can still be at it.)
             if self.holds_turn_of(session).await? {
-                return Ok(None);
+                return Ok(Has::Unknown);
+            }
+            if start.handed.is_empty() {
+                return Ok(Has::No);
             }
             let thread = self.thread(session, &start.agent).await?;
-            let mut has = Some(false);
+            let mut has = Has::No;
             for id in &start.handed {
                 match thread.has_message(id).await? {
-                    Some(true) => return Ok(Some(true)),
+                    Some(true) => return Ok(Has::Yes),
                     Some(false) => {}
-                    None => has = None,
+                    None if thread.says_what_it_has() => has = Has::Unknown,
+                    None => has = Has::NeverSays,
                 }
             }
             io::Result::Ok(has)
         };
         asked.await.unwrap_or_else(|error| {
             eprintln!("Kuvo could not ask whether the message reached its agent in {session}: {error}");
-            None
+            Has::Unknown
         })
     }
 
@@ -2129,11 +2179,11 @@ impl Service {
         false
     }
 
-    /// Settle uncertain handoffs from the agent's own conversation, never by
-    /// sending them again. Answers whether one is to go again, and whether
-    /// any is still uncertain.
+    /// Settle uncertain handoffs from the agent's own conversation, and send none again that it
+    /// may have. (Kuvo's own word does go again, once, where the agent can never say and nothing
+    /// of it is there: nobody else would send it.)
     /// `turn`: the one there is as this was asked, which settles what it took itself.
-    async fn reconcile_steers(&self, session: &str, turn: &Under) -> (bool, bool) {
+    async fn reconcile_steers(&self, session: &str, turn: &Under) -> Settled {
         let goes_on = || match turn {
             Under::None => false,
             Under::Starts => true,
@@ -2142,18 +2192,20 @@ impl Service {
         let with_turn = |input: &Input| input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken) && goes_on();
         let line = match self.store.line(session).await {
             Ok(Some(line)) => line,
-            Ok(None) => return (false, false),
+            Ok(None) => return Settled::default(),
             Err(error) => {
                 eprintln!("Kuvo could not read what waits in {session}: {error}");
-                return (false, true);
+                return Settled { remaining: true, ..Settled::default() };
             }
         };
         if line.iter().any(|input| input.steer_receipt.is_some())
             && self.store.read(session).await.is_ok_and(|header| header.is_some_and(|header| header.parent().is_some()))
         {
-            return (false, matches!(turn, Under::Starts) || self.settle_child_line(session, line).await);
+            let left = Some(line.iter().map(|input| input.id.clone()).collect());
+            let remaining = matches!(turn, Under::Starts) || self.settle_child_line(session, line).await;
+            return Settled { remaining, left, ..Settled::default() };
         }
-        let mut retry = false;
+        let (mut retry, mut again) = (false, Vec::new());
         // Stop may have been committed just before the resident disappeared,
         // before a native receipt was saved. Such an answer was never handed
         // over, and no later turn or restart should send it.
@@ -2179,28 +2231,18 @@ impl Service {
             .filter(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing))
         {
             if input.start_state == Some(StartState::Handing) {
-                let mut began = matches!(self.start_seen(session, &input.id).await, Ok(true));
+                let seen = self.start_seen(session, &input.id).await;
+                let mut began = matches!(seen, Ok(true)) || input.starts.as_ref().is_some_and(|start| start.heard);
                 // (Its start was cut short by a restart, and no turn of it goes on here.)
                 if !began && let (Some(start), Under::None) = (&input.starts, turn) {
-                    match self.agent_has(session, start).await {
-                        Some(true) => began = true,
-                        Some(false) => {
-                            let id = input.id.clone();
-                            let changed = self.store.edit_line(session, move |line| {
-                                let Some(waiting) = line.find_mut(&id).filter(|waiting| waiting.starts.is_some()) else {
-                                    return (false, false);
-                                };
-                                waiting.start_state = None;
-                                waiting.starts = Some(Start::default());
-                                waiting.keep_for_next();
-                                (true, true)
-                            }).await;
-                            match changed {
-                                Ok(again) => retry |= again == Some(true),
-                                Err(error) => eprintln!("Kuvo could not keep the message's retry in {session}: {error}"),
-                            }
+                    let has = self.agent_has(session, start).await;
+                    let once = has == Has::NeverSays && matches!(seen, Ok(false)) && input.is_kuvos_own() && !input.sent_again;
+                    match has {
+                        Has::Yes => began = true,
+                        _ if once || has == Has::No => {
+                            again.push(Again { id: input.id.clone(), start: start.clone(), once });
                         }
-                        None => {}
+                        _ => {}
                     }
                 }
                 if began {
@@ -2308,30 +2350,75 @@ impl Service {
                 _ => {}
             }
         }
-        let remaining = match self.store.line(session).await {
-            Ok(line) => line.is_some_and(|line| {
-                line.iter().filter(|input| !with_turn(input))
-                    .any(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing) || stopped_answer(input))
-            }),
+        match self.store.line(session).await {
+            Ok(line) => {
+                let remaining: BTreeSet<_> = line.iter().flatten().filter(|input| !with_turn(input)
+                    && !again.iter().any(|again| again.id == input.id)
+                    && (input.steer_receipt.is_some() || input.begins_unanswered() || stopped_answer(input)))
+                    .map(|input| input.id.clone()).collect();
+                Settled { retry, again, remaining: !remaining.is_empty(), left: matches!(turn, Under::None).then_some(remaining) }
+            }
             Err(error) => {
                 eprintln!("Kuvo could not read what waits in {session}: {error}");
-                true
+                Settled { retry, again, remaining: true, left: None }
             }
-        };
-        (retry, remaining)
+        }
+    }
+
+    /// Kuvo's own message that's next, where only ones left to the person wait before it.
+    async fn behind_the_left(&self, state: &mut State, session: &str) -> Option<String> {
+        let conversation = state.conversation(session);
+        // (`asked`: the box is still to say whether the line goes on.)
+        if !matches!(conversation.doing, Doing::Idle) || conversation.left_to_person.is_empty() || conversation.asked.is_some() {
+            return None;
+        }
+        let (line, held, in_turn) = self.store.admitted_line(session).await.ok().flatten()?;
+        // (What only goes with another message, or at its time, starts nothing.)
+        let next = line.into_iter().find(|input| !conversation.left_to_person.contains(&input.id) && !input.is_routine())?;
+        (!in_turn && next.is_kuvos_own() && next.steer_receipt.is_none() && next.start_state.is_none() && next.starts.is_none()
+            && !next.edit_hold && !held.contains(&next.id) && !conversation.handing.contains_key(&next.id)).then_some(next.id)
+    }
+
+    /// A start that was cut short is to begin again. Not where it was begun again while its agent
+    /// was asked (the person sent it): that start has its own end, and can be under the same ID.
+    async fn start_again(&self, state: &mut State, session: &str, Again { id, start, once }: Again) -> io::Result<bool> {
+        if state.conversation(session).doing.turn() == Some(id.as_str()) {
+            return Ok(false);
+        }
+        self.store.edit_line(session, move |line| {
+            let Some(waiting) = line.find_mut(&id).filter(|waiting| waiting.begins_unanswered() && waiting.starts.as_ref() == Some(&start)) else {
+                return (false, false);
+            };
+            waiting.start_state = waiting.begins_from_line().then_some(StartState::Preparing);
+            waiting.starts = Some(Start::default());
+            waiting.sent_again |= once;
+            waiting.keep_for_next();
+            (true, true)
+        }).await.map(|goes| goes == Some(true))
     }
 
     pub(super) async fn reconciled(
         &self,
         state: &mut State,
         session: &str,
-        retry: bool,
-        remaining: bool,
+        Settled { mut retry, again, mut remaining, left }: Settled,
     ) {
         let conversation = state.conversation(session);
         conversation.checking = false;
+        if let Some(left) = left {
+            conversation.left_to_person = left;
+        }
         if conversation.retired {
             return;
+        }
+        for again in again {
+            match self.start_again(state, session, again).await {
+                Ok(goes) => retry |= goes,
+                Err(error) => {
+                    eprintln!("Kuvo could not keep the message's retry in {session}: {error}");
+                    remaining = true;
+                }
+            }
         }
         if !self.started_by_one_starting(state, session).await {
             self.settle_unread(state, session).await;
@@ -2361,9 +2448,17 @@ impl Service {
         }
         // (One whose start was cut short goes on, however the turn before it ended.)
         if retry && let Ok(Some(line)) = self.store.line(session).await
-            && line.iter().any(|input| input.starts.is_some() && input.held && input.start_state.is_none())
+            && line.iter().any(|input| input.starts.is_some() && input.held && !input.begins_unanswered())
         {
             return self.wake(state, session).await;
+        }
+        // Kuvo's own word that came while its agent was asked about the ones before it: those wait for
+        // the person now, and it doesn't wait behind them.
+        if !retry && !state.conversation(session).go
+            && let Some(id) = self.behind_the_left(state, session).await
+        {
+            let _ = self.set_delivery(state, session, &id, Delivery::Steer, true, false, false).await;
+            return;
         }
         self.arm_idle(state, session);
         let succeeded = self.last_succeeded(session).await;
@@ -3106,6 +3201,10 @@ impl Service {
                 return Stopping::Child;
             }
         }
+        // (First: a start that's noted from now on sees it.)
+        if let Doing::Starting { stop, .. } = &state.conversation(session).doing {
+            stop.cancel();
+        }
         if let Some(turn) = state.conversation(session).doing.turn().map(str::to_owned)
             && let Err(error) = self.store.edit_line(session, move |line| ((), line.stop_start(&turn))).await
         {
@@ -3121,7 +3220,6 @@ impl Service {
                 Stopping::Turn(turn)
             }
             Doing::Starting { id, stop, provider } => {
-                stop.cancel();
                 conversation.doing = Doing::Starting { stop, id, provider };
                 conversation.go = resume;
                 Stopping::Starting
@@ -3421,10 +3519,7 @@ impl Service {
         // that row is written. Unselected (or explicitly held) inputs stay
         // waiting; compaction is not resumed across a resident exit.
         let keep = !input.is_compaction() && input.keep_for_next();
-        let durable_wake = input.metadata.as_ref().is_some_and(|metadata|
-            metadata.get("kuvo").and_then(|kuvo| kuvo.pointer("/wake/occurrence")).is_some_and(Value::is_string)
-        );
-        let prepare = (input.send_now || durable_wake || input.routine_at().is_some()) && input.start_state.is_none();
+        let prepare = input.begins_from_line() && input.start_state.is_none();
         if prepare {
             input.start_state = Some(StartState::Preparing);
         }

@@ -59,8 +59,13 @@ answers it. Three kinds go with the messages:
   (`memoryNotes`), with the same rule for whose each file is. A turn that changed nothing of it keeps
   no note, as most don't: `since` says from when that's what a missing one means. Messages from before
   that stay without: that memory stays as it is.
-- Wake-ups and watches set there. Which ones is read in the conversation: the tool's result names
-  what it set, and a shell's `kuvo-wake` says it.
+- What it did there to its wake-ups and watches: set one, canceled one, or added a note to the one that
+  waits for the person. Which is read in the conversation: the tool's result names it (`set`, `canceled`,
+  `noted`), and a shell's `kuvo-wake` says it. What it canceled or added is kept whole in the wake-ups'
+  database (`undo`): Undo puts one back or takes the note out, and Redo does it again. One whose time came
+  meanwhile isn't sent late for that: it goes on at its next time, and one without another stays
+  canceled, which Undo and Redo say. One the person canceled is never put back, also where they did so
+  just before Undo reached it.
 
 All of it is written to `run/undone/<session>.json` before anything changes. Whether that is then to be
 undone, redone or let go is never kept beside it: the conversation says it (`SessionStore::stands`).

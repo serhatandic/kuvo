@@ -473,6 +473,18 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   and references the pages of earlier operation outcomes. New kinds must keep a positive,
   increasing `sequence` and a `value` on each entry. Outcomes keep their unique operation ID,
   `kind`, `epoch`, `sequence`, `baseRevision` (sequence minus one), `proposal` and `status`.
+- **Who can lead.** The relay says who holds the lease and nothing more: that it's a computer of this
+  setup is for the setup's own lists to say. A computer takes a certificate, and with it a new main,
+  only where its own list names that computer with the signing key that signed it. One that was off
+  while a computer was added, which leads now, finds the way there from what it knows: a checkpoint's
+  `introduced` carries the `peers` documents that named an added computer, each signed by the main of
+  its time (the last 16, 32 KB at most). Such a list counts where a computer known so far signed it as
+  its main, and never for a computer that this one or a later list knows was removed: those keys don't
+  come back. Where nothing names it, the computer follows nobody new, keeps what it has, removes and
+  erases nothing, and doesn't take over for 30 days after a computer it knows told it of that later main,
+  as its own values are older. It's sent that main's tip four times, then after 2, 4, 8 minutes and so on
+  up to 8 hours, and again when it starts or connects again. A computer that was off while one was removed
+  can't know of that until it hears from the others.
 - **Reading newer kinds.** Checkpoints, `setup-shared` replicas and the saved link keep the
   full JSON of unfamiliar entries and outcomes, even if fields are missing or have changed
   shape. An unknown status also makes an outcome opaque, even for a known kind. Its ID
@@ -917,8 +929,11 @@ ordinary authenticated connection (including through the relay).
 
 What the agent changed about itself in the messages that go is taken back with them, and Redo puts it
 back: a bot's job, name, personality and model, a setting or skill (whatever offers `undo`, below), its
-memory, and the wake-ups and watches it set. What someone else changed since stays as it is, and
-`warning` names it (`left` is only files). A box from before this leaves all of it as it is.
+memory, and what it did to its wake-ups and watches: those it set go, those it canceled are back, and a
+note it added to the one that waits for the person is out again. What someone else changed or canceled
+since stays as it is, and `warning` names it (`left` is only files). One that comes back goes on at its
+next time. A wake-up for one time that has passed meanwhile isn't sent late: it stays canceled, and
+`warning` says so in a sentence of its own. A box from before this leaves all of it as it is.
 
 For computers advertising `agents.edit-resend`, each user entry returned by the
 conversation transcript has a boolean `canEdit`, recalculated on each read from

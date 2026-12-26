@@ -259,15 +259,15 @@ test("an install's quota holds across addresses and refills with time", async ()
   assert.equal(delivered.length, 601);
 });
 
-test("one address cannot mint unlimited install IDs", async () => {
+test("one IPv6 network cannot mint unlimited install IDs", async () => {
   const events = Array.from({length: 50}, (_, i) => event("box_started", { install_id: i.toString(16).padStart(32, "0") }));
-  assert.equal((await send(events)).status, 202);
-  const blocked = await send([event()]);
+  assert.equal((await send(events, "2001:db8::1")).status, 202);
+  const blocked = await send([event()], "2001:db8::2");
   assert.equal(blocked.status, 429);
   assert.equal(blocked.headers.get("retry-after"), "86400");
   assert.equal(delivered.length, 50);
   clock.advance(DAY);
-  assert.equal((await send([event()])).status, 202);
+  assert.equal((await send([event()], "2001:db8::2")).status, 202);
   assert.equal(delivered.length, 51);
 });
 

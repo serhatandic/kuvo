@@ -2311,6 +2311,19 @@ test("a resident safely releases an adopted Codex holder from before launch sett
   }
 });
 
+// The resident before the switch may keep settings in files or in the database.
+// Let it save the choice in the format the next release will actually inherit.
+async function letAgentsUpdate(listener) {
+  const route = "kuvo/settings/updates";
+  const page = await request(listener, "GET", route, undefined, headers);
+  assert.equal(page.status, 200, page.text);
+  const choice = page.json.groups.flatMap(group => group.rows).find(row => row.id === "agent-versions");
+  assert.ok(choice, "The running release didn't offer a choice of how agents update.");
+  assert.equal(choice.value, "asks");
+  const changed = await request(listener, "PATCH", route, { row: choice.id, was: choice.revision, value: "itself" }, headers);
+  assert.equal(changed.status, 200, changed.text);
+}
+
 // Change a real launch argument between residents, without modifying a holder's live metadata.
 // A mixed-release run may deliberately use a predecessor without a fingerprint, so its
 // matching case is covered by the same-binary run instead.
@@ -2350,7 +2363,7 @@ for (const scenario of ["quiet", "running", "matching"]) test(
         if (!ask) await until(() => finished(first, 1), "The first turn never finished.");
         const initial = await until(() => heldCodex(home), "No original holder.");
         const thread = heard().find(line => line.message?.method === "turn/start").message.params.threadId;
-        if (scenario !== "matching") choose(home, "agent-updates", { themselves: true });
+        if (scenario !== "matching") await letAgentsUpdate(first);
         await control(["select", next]);
         const second = await keptListener(home, keeper, first.pid); residents.push(second.pid);
         if (ask) {
@@ -2430,7 +2443,7 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           await until(async () => (await transcript(first, route)).at(-1)?.outcome === "succeeded", "the first turn should finish");
           const [command] = (await until(async () => { const value = await bar(first); return value?.commands?.length && value; }, "terminal should be listed")).commands;
           const initial = await until(() => { const record = heldCodex(home); return record && Object.keys(record.meta.turns ?? {}).length === 0 && record; }, "holder should have no active turn");
-          choose(home, "agent-updates", { themselves: true });
+          await letAgentsUpdate(first);
           await control(["select", next]);
           const second = await keptListener(home, keeper, first.pid);
           residents.push(second.pid);

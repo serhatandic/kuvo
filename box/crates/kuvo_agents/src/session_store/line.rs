@@ -71,6 +71,11 @@ impl Line {
         starting || waiting
     }
 
+    /// The message `turn` starts with, where it waits in the line for its agent to take it.
+    fn begins(&mut self, turn: &str) -> Option<&mut Input> {
+        self.find_mut(turn).filter(|input| input.begins_unanswered())
+    }
+
     /// What became of the message `turn` starts with is known: its conversation has it.
     fn settle_start(&mut self, turn: &str) -> bool {
         let settled = self.starting.take_if(|starting| starting.id == turn);
@@ -119,7 +124,7 @@ impl Line {
             Left::Unread if self.child => self.unread.push(input),
             // (Unless its turn was stopped meanwhile.)
             Left::Starts(agent) if input.starts.is_some() => {
-                let starts = Some(Start { agent: agent.clone(), handed: Vec::new() });
+                let starts = Some(Start { agent: agent.clone(), ..Start::default() });
                 self.starting = Some(Input { starts, ..input });
             }
             Left::Starts(_) | Left::Unread | Left::Began => self.sent.push(id.to_owned()),
@@ -213,18 +218,30 @@ impl SessionStore {
     pub(crate) async fn start_handing(&self, session: &str, turn: &str, prompt: &str) -> io::Result<()> {
         let (turn, prompt) = (turn.to_owned(), prompt.to_owned());
         self.edit_line(session, move |line| {
-            let start = line.starting.as_mut().filter(|starting| starting.id == turn)
-                .and_then(|starting| starting.starts.as_mut())
+            let starting = if line.starting.as_ref().is_some_and(|starting| starting.id == turn) {
+                line.starting.as_mut()
+            } else {
+                line.begins(&turn)
+            };
+            let start = starting.and_then(|starting| starting.starts.as_mut())
                 .filter(|start| !start.handed.contains(&prompt));
             ((), start.map(|start| start.handed.push(prompt)).is_some())
         }).await.map(drop)
     }
 
-    /// The agent has the message `turn` starts with, or that turn is over.
-    pub(crate) async fn start_settled(&self, session: &str, turn: &str) -> io::Result<()> {
+    /// The agent has the message `turn` starts with, or that turn is over (`over`).
+    pub(crate) async fn start_settled(&self, session: &str, turn: &str, over: bool) -> io::Result<()> {
         let turn = turn.to_owned();
         self.edit_line(session, move |line| {
-            ((), line.settle_start(&turn))
+            let settled = line.settle_start(&turn);
+            // (In the line still, it leaves once what its agent said is saved. Where its turn ended
+            // without its agent having it, nothing was cut off: it's the person's to send again.)
+            let waiting = line.begins(&turn).filter(|input| input.starts.as_ref().is_some_and(|start| !start.heard));
+            let noted = waiting.is_some();
+            if let Some(input) = waiting {
+                input.starts = input.starts.take().filter(|_| !over).map(|start| Start { heard: true, ..start });
+            }
+            ((), settled || noted)
         }).await.map(drop)
     }
 

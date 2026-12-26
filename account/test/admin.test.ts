@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import { createService } from "../src/app.ts";
 import { Turnstile } from "../src/human-check.ts";
 import { checkFailureRun, openProviderPause } from "../src/pauses.ts";
+import { SIGNIN_RULES } from "../src/signin.ts";
 import { RATE_RULES } from "../src/rate-limits.ts";
 import { raiseAlert } from "../src/spikes.ts";
 import { ADMIN_EMAIL, ADMIN_KEY, admin, boat, buy, call, clock, DAY, db, deps, creem, checkoutIdOf, deliver, freshKey, hold, HOUR, humanCheck,
@@ -404,7 +405,7 @@ describe("owner panel", () => {
     const appCode = mail.codeFor(ADMIN_EMAIL);
     assert.equal((await form(login, { challenge: field(web.text, "challenge"), code })).status, 303);
     assert.equal((await verify(app.json.challengeId, appCode)).status, 200);
-    for (let i = 1; i < RATE_RULES.signin_start_email_day.limit; i++) {
+    for (let i = 1; i < SIGNIN_RULES.perDay; i++) {
       clock.advance(16 * 60_000);
       assert.equal((await startSignIn(ADMIN_EMAIL)).status, 202);
     }

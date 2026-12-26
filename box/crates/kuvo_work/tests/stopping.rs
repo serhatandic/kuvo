@@ -347,7 +347,7 @@ async fn a_stopped_bot_keeps_its_wake_ups_and_watches() {
                 letters: "Inbox1".into(), every: "1d".into(), check: "ls".into(), note: "Look at the inbox".into(), summary: None,
                 next: 99_999_999_999, reading: Default::default(),
             }],
-            sent: vec![],
+            ..Contents::default()
         };
         database.write(|tables| tables.put_all(&kept)).unwrap();
         if by == "Stop" {

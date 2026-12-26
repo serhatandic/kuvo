@@ -18,6 +18,9 @@ pub const FAMILY: &str = "Wake-ups and watches";
 /// The most wake-ups one keeps waiting, and the most watches.
 pub const WAKE_LIMIT: usize = 50;
 pub const WATCH_LIMIT: usize = 20;
+/// How much of what its agent did last is kept of each for an Undo, and for how long (ms).
+const UNDO_LIMIT: usize = WAKE_LIMIT + WATCH_LIMIT;
+const UNDO_KEPT: i64 = 30 * 86_400_000;
 
 const STEPS: &[sqlite::Step] = &[|db| {
     db.execute_batch(
@@ -36,6 +39,9 @@ const STEPS: &[sqlite::Step] = &[|db| {
             place TEXT NOT NULL, letters TEXT NOT NULL, name TEXT NOT NULL, delivery TEXT NOT NULL,
             session TEXT NOT NULL, made INTEGER NOT NULL, at INTEGER NOT NULL,
             PRIMARY KEY (place, letters)) WITHOUT ROWID;
+         CREATE TABLE undo (
+            place TEXT NOT NULL, id TEXT NOT NULL, what TEXT NOT NULL, at INTEGER NOT NULL,
+            PRIMARY KEY (place, id)) WITHOUT ROWID;
          CREATE TABLE state (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;",
     )
 }];
@@ -146,6 +152,41 @@ pub struct Sent {
     pub at: i64,
 }
 
+/// A wake-up or watch that was canceled, as it was.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Canceled {
+    Wake(Wake),
+    Watch(Watch),
+}
+
+impl Canceled {
+    pub fn letters(&self) -> &str {
+        match self {
+            Self::Wake(wake) => &wake.letters,
+            Self::Watch(watch) => &watch.letters,
+        }
+    }
+}
+
+/// What its agent did to one that no longer shows in it, for an Undo of the messages it did so in.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Undo {
+    /// The letters of the one it canceled, or the note's own.
+    pub id: String,
+    /// When (ms).
+    pub at: i64,
+    pub what: Done,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Done {
+    Canceled(Canceled),
+    /// It added `note` to the wake-up `on` that waits for the person.
+    Noted { on: String, note: String },
+}
+
 /// All of one place's, as it's taken in and moved.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
@@ -154,6 +195,8 @@ pub struct Contents {
     pub wakes: Vec<Wake>,
     pub watches: Vec<Watch>,
     pub sent: Vec<Sent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub undo: Vec<Undo>,
 }
 
 /// All of one place's in a folder that goes elsewhere or came from there: a deleted bot's, or that of
@@ -311,22 +354,23 @@ impl Tables<'_> {
         self.put_place(&all.place)?;
         all.wakes.iter().try_for_each(|wake| self.put_wake(id, wake))?;
         all.watches.iter().try_for_each(|watch| self.put_watch(id, watch))?;
-        all.sent.iter().try_for_each(|sent| self.put_sent(id, sent))
+        all.sent.iter().try_for_each(|sent| self.put_sent(id, sent))?;
+        all.undo.iter().try_for_each(|undo| self.put_undo(id, undo))
     }
 
     pub fn all(&self, id: &str) -> Kept<Option<Contents>> {
         let Some(place) = self.place(id)? else { return Ok(None) };
-        Ok(Some(Contents { place, wakes: self.wakes(id)?, watches: self.watches(id)?, sent: self.sent(id)? }))
+        Ok(Some(Contents { place, wakes: self.wakes(id)?, watches: self.watches(id)?, sent: self.sent(id)?, undo: self.undos(id)? }))
     }
 
     /// Everything of `id`'s goes.
     pub fn remove_place(&self, id: &str) -> Kept<()> {
-        self.delete(&["place WHERE id", "wake WHERE place", "watch WHERE place", "sent WHERE place"], id)
+        self.delete(&["place WHERE id", "wake WHERE place", "watch WHERE place", "sent WHERE place", "undo WHERE place"], id)
     }
 
     /// `id`'s wake-ups and watches are cancelled.
     pub fn cancel_all(&self, id: &str) -> Kept<()> {
-        self.delete(&["wake WHERE place", "watch WHERE place"], id)
+        self.delete(&["wake WHERE place", "watch WHERE place", "undo WHERE place"], id)
     }
 
     fn delete(&self, tables: &[&str], id: &str) -> Kept<()> {
@@ -338,7 +382,7 @@ impl Tables<'_> {
 
     /// All that `from` has becomes `to`'s, which there is.
     pub fn hand_over(&self, from: &str, to: &str) -> Kept<()> {
-        for table in ["wake", "watch", "sent"] {
+        for table in ["wake", "watch", "sent", "undo"] {
             // (Letters are drawn anew for each: the same ones in both are the same wake-up.)
             self.0.prepare_cached(&format!("UPDATE OR IGNORE {table} SET place = ?2 WHERE place = ?1"))?.execute([from, to])?;
         }
@@ -436,6 +480,29 @@ impl Tables<'_> {
         Ok(())
     }
 
+    pub fn put_undo(&self, place: &str, undo: &Undo) -> Kept<()> {
+        let what = serde_json::to_string(&undo.what).map_err(io::Error::other)?;
+        attachment_changes::publishing_until_saved(what.as_bytes());
+        self.0.prepare_cached("INSERT OR REPLACE INTO undo (place, id, what, at) VALUES (?1, ?2, ?3, ?4)")?.execute(params![place, undo.id, what, undo.at])?;
+        self.0.prepare_cached("DELETE FROM undo WHERE at < ?1")?.execute([undo.at - UNDO_KEPT])?;
+        self.0.prepare_cached(
+            "DELETE FROM undo WHERE place = ?1 AND id NOT IN (SELECT id FROM undo WHERE place = ?1 ORDER BY at DESC, id LIMIT ?2)",
+        )?.execute(params![place, UNDO_LIMIT as i64])?;
+        Ok(())
+    }
+
+    /// The oldest first. (One that can't be read can't be undone.)
+    pub fn undos(&self, place: &str) -> Kept<Vec<Undo>> {
+        let mut query = self.0.prepare_cached("SELECT id, what, at FROM undo WHERE place = ?1 ORDER BY at, id")?;
+        let rows = query.query_map([place], |row| Ok((row.get(0)?, row.get::<_, String>(1)?, row.get(2)?)))?.collect::<Result<Vec<_>, _>>()?;
+        Ok(rows.into_iter().filter_map(|(id, what, at)| Some(Undo { id, at, what: serde_json::from_str(&what).ok()? })).collect())
+    }
+
+    pub fn forget_undo(&self, place: &str, id: &str) -> Kept<()> {
+        self.0.prepare_cached("DELETE FROM undo WHERE place = ?1 AND id = ?2")?.execute([place, id])?;
+        Ok(())
+    }
+
     pub fn state(&self, name: &str) -> Kept<Option<String>> {
         Ok(self.0.prepare_cached("SELECT value FROM state WHERE name = ?1")?.query_row([name], |row| row.get(0)).optional()?)
     }
@@ -486,6 +553,7 @@ mod tests {
                 reading: Reading { last: Some("2/2 2".into()), streak: 1, alert: Some(alert), ..Reading::default() },
             }],
             sent: vec![Sent { letters: "Gone".into(), name: "1-Gone".into(), delivery: "1-Gone".into(), session: "ses_a".into(), made: 1, at: 2 }],
+            undo: vec![Undo { id: "Nt1".into(), at: 3, what: Done::Noted { on: "Back".into(), note: "Too".into() } }],
         };
         let bot = Contents { place: Place { id: "bot_a".into(), ..Place::default() }, ..Contents::default() };
         database.write(|tables| { tables.put_all(&all)?; tables.put_all(&bot) }).unwrap();
@@ -493,7 +561,7 @@ mod tests {
         assert_eq!(database.read(|tables| tables.places()).unwrap(), [bot.place.clone(), all.place.clone()], "bots first");
         database.write(|tables| tables.hand_over("ses_a", "bot_a")).unwrap();
         let given = database.read(|tables| tables.all("bot_a")).unwrap().unwrap();
-        assert_eq!((given.wakes, given.watches, given.sent), (all.wakes, all.watches, all.sent));
+        assert_eq!((given.wakes, given.watches, given.sent, given.undo), (all.wakes, all.watches, all.sent, all.undo));
         assert_eq!(database.read(|tables| tables.all("ses_a")).unwrap(), None);
         database.write(|tables| tables.remove_place("bot_a")).unwrap();
         assert_eq!(Database::saved(home.path(), |tables| tables.places()).unwrap(), Some(vec![]));
@@ -511,6 +579,23 @@ mod tests {
             tables.sent("ses_a")
         }).unwrap();
         assert_eq!(kept, [sent("Again", 1), sent("New", 9)]);
+    }
+
+    #[test]
+    fn what_its_agent_did_is_kept_for_a_while_and_only_the_last_of_it() {
+        let home = tempfile::tempdir().unwrap();
+        let database = Database::of(home.path());
+        let undo = |at: i64| Undo { id: format!("L{at:012}"), at, what: Done::Canceled(Canceled::Wake(wake(Some(10), "Gone"))) };
+        let kept = |from: i64, count: i64| database.write(|tables| {
+            for at in from..from + count { tables.put_undo("bot_a", &undo(at))?; }
+            tables.undos("bot_a")
+        }).unwrap();
+        assert_eq!(kept(5, 2), [undo(5), undo(6)]);
+        let last = kept(100, UNDO_LIMIT as i64 + 1);
+        assert_eq!((last.len(), &last[0]), (UNDO_LIMIT, &undo(101)));
+        assert_eq!(kept(UNDO_KEPT + 1_000, 1).len(), 1);
+        database.write(|tables| tables.remove_place("bot_a")).unwrap();
+        assert_eq!(database.read(|tables| tables.undos("bot_a")).unwrap(), []);
     }
 
     #[test]

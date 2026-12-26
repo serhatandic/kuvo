@@ -6,6 +6,7 @@ RUN apk add --no-cache age
 COPY account/package.json ./
 COPY account/migrations ./migrations
 COPY account/src ./src
+COPY relay/src/address.ts /app/relay/src/address.ts
 # The setup script and the rented computer's files it holds (INTERIM: src/boat.ts's BOAT_SETUP_*).
 COPY account/boat-template/setup-script.ts account/boat-template/kuvo-install account/boat-template/tools.sh account/boat-template/prepare account/boat-template/run account/boat-template/firewall.nft account/boat-template/kuvo-rental.service account/boat-template/kuvo-firewall.service ./boat-template/
 COPY docs/telemetry.md /app/docs/telemetry.md

@@ -14,6 +14,8 @@ mod replay_questions;
 mod server;
 mod terminals;
 mod thread;
+mod weigh;
+pub(crate) use weigh::Answering;
 
 use std::{
     collections::{BTreeMap, HashMap},

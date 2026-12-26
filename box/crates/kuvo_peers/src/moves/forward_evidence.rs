@@ -74,23 +74,19 @@ pub(super) fn pack(
     let mut entries = BTreeMap::new();
     let (mutations, submissions) = (root.join("mutations"), root.join("submissions"));
     for key in forwarded(run, &mutations)? {
-        let Some(object) = OWNED.read(&record_path(&mutations, &key)).map_err(io::Error::other)? else {
-            continue;
-        };
-        if address(&key, &object.fields)?.follows(setup, sessions) {
-            entries.insert(key, OWNED.encode(object.fields));
+        let found = understood(&record_path(&mutations, &key), sessions, |fields| Ok((address(&key, &fields)?, fields)))?;
+        let Some((address, fields)) = found else { continue };
+        if address.follows(setup, sessions) {
+            entries.insert(key, OWNED.encode(fields));
         }
     }
     // Before the replay fence acquired a typed address, the stable submission
     // identified the same mutation record by its original digest.
     for key in &records(&submissions)? {
-        let Some(object) = OWNED
-            .read(&record_path(&submissions, key))
-            .map_err(io::Error::other)?
-        else {
+        let Some(fields) = understood(&record_path(&submissions, key), sessions, Ok)? else {
             continue;
         };
-        let Some(saved) = object.fields.get("submission") else {
+        let Some(saved) = fields.get("submission") else {
             continue;
         };
         let Some(session) = saved["session"]
@@ -306,6 +302,24 @@ fn address(key: &str, fields: &Map<String, Value>) -> io::Result<Scope> {
     Ok(Scope::Other)
 }
 
+/// What a file says, as `read` takes it. None: there's no file, or one that can't be understood and
+/// names none of `sessions`, so it's nothing to keep them here for.
+fn understood<T>(path: &Path, sessions: &[String], read: impl FnOnce(Map<String, Value>) -> io::Result<T>) -> io::Result<Option<T>> {
+    let Some(bytes) = files::read(path)? else { return Ok(None) };
+    let said = serde_json::from_slice(&bytes)
+        .map_err(io::Error::other)
+        .and_then(|value| OWNED.decode(value).map_err(io::Error::other))
+        .and_then(|object| read(object.fields));
+    said.map(Some).or_else(|error| {
+        let text = String::from_utf8_lossy(&bytes);
+        if sessions.iter().any(|id| text.contains(id.as_str())) {
+            return Err(error);
+        }
+        eprintln!("A forwarded decision can't be read, and names no session that moves ({}): {error}", path.display());
+        Ok(None)
+    })
+}
+
 fn record_path(folder: &Path, key: &str) -> PathBuf {
     folder.join(format!("{key}.json"))
 }
@@ -420,6 +434,31 @@ mod tests {
         assert_eq!(found(run), 1);
         std::fs::remove_file(record_path(&root.join("mutations"), &key)).unwrap();
         assert_eq!(found(run), 0);
+    }
+
+    /// A move is kept from going only by a file that names one of its sessions.
+    #[test]
+    fn a_file_that_cant_be_read_keeps_only_its_own_session_here() {
+        let home = tempfile::tempdir().unwrap();
+        let run = &home.path().join("run");
+        let root = run.join("owned-data");
+        let (key, row) = guarded(true);
+        write(&root.join("mutations"), &key, row);
+        for (n, broken) in [("{\"digest\": \"cut o"), "", "[1]", "{\"formatVersion\": 99}", "{\"forward\": {\"kind\": \"new\"}}"].iter().enumerate() {
+            for folder in ["mutations", "submissions"] {
+                let path = record_path(&root.join(folder), &digest(&["broken", &n.to_string()]));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, broken).unwrap();
+            }
+        }
+        assert_eq!(found(run), 1);
+        for folder in ["mutations", "submissions"] {
+            let path = record_path(&root.join(folder), &digest(&["broken", "own"]));
+            std::fs::write(&path, "{\"session\": \"ses_1\", \"digest").unwrap();
+            assert!(pack(run, Some(SETUP), &["ses_1".into()]).is_err(), "{folder}");
+            assert!(pack(run, Some(SETUP), &["ses_2".into()]).unwrap().is_none(), "{folder}");
+            std::fs::remove_file(path).unwrap();
+        }
     }
 
     /// Those of an update on trial are in the table and in their files.

@@ -398,7 +398,10 @@ async fn take(
     let _admitted = crate::session_move::admit(engine, session, None).await?;
     let receipt = Receipt::new(engine, Of::Send, session, &arrival.id);
     let known = receipt.read().await.map_err(disk_failure)?;
-    let interrupted = known.is_some();
+    // (A message that waited for long still goes. Where its row may be gone, its conversation tells
+    // whether it has it.)
+    let forgotten = known.is_none() && receipt.may_be_forgotten().await.map_err(disk_failure)?;
+    let interrupted = known.is_some() || forgotten;
     if let Some(answer) = known.as_ref().and_then(|row| row.answer.as_ref()) {
         let answer = Answer::deserialize(answer).map_err(|error| disk_failure(error.into()))?;
         if answer.undo {
@@ -451,6 +454,9 @@ async fn take(
             delivered = queue::reached(engine, place.target(), session, id)
                 .await
                 .map_err(|_| engine_busy())?;
+            if forgotten && !delivered {
+                delivered = queue::transcript_has(engine, place.target(), session, id).await.map_err(|_| engine_busy())?;
+            }
         }
         if !delivered {
             let before = match &request.before {

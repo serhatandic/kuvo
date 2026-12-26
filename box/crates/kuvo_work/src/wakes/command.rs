@@ -83,12 +83,8 @@ pub async fn ask(home: &Path, words: &[String], session: Option<&str>, wait: Dur
     let reads = asked.verb == Verb::List;
     // (Where a conversation asks before commands, the watch tool sends the agent here.)
     let watches = matches!(asked.verb, Verb::Watch { .. });
-    let mut nonce = [0; 16];
-    if let Err(error) = getrandom::fill(&mut nonce) {
-        return (1, error.to_string());
-    }
     // (Named, so that asked again after a restart it's still done once.)
-    let body = json!({ "words": words, "session": session, "operation": hex::encode(nonce) });
+    let body = json!({ "words": words, "session": session, "operation": kuvo_store::age::operation() });
     let request = json!({ "method": "POST", "path": ROUTE, "body": body });
     let answer = ssh::ask(home, &request, Instant::now() + wait);
     tokio::pin!(answer);
