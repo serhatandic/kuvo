@@ -625,16 +625,27 @@ fn put_back(told: bool, since: usize, more: usize) {
 
 #[test]
 fn a_large_change_isnt_asked_for_while_its_on_its_way_though_the_one_before_was_missing_too() {
-    let start = Instant::now();
     let mut setup = Setup::of(2);
     let around = setup.around(1);
-    let first = setup.add(0..5_000);
-    setup.computers[1].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
-    assert!(first.is_some() && setup.computers[1].list.asks(&around, start).unwrap().is_empty());
-    std::thread::sleep(Duration::from_millis(300));
+    assert!(setup.add(0..5_000).is_some());
+    let earlier = Signed::read(&setup.signed).unwrap();
     setup.add(5_000..10_000);
-    setup.computers[1].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
-    let asks = |setup: &mut Setup, after: Duration| setup.computers[1].list.asks(&around, start + after).unwrap().len();
-    assert_eq!(asks(&mut setup, ASKING_AGAIN + Duration::from_millis(200)), 0, "this one was only just signed");
-    assert_eq!(asks(&mut setup, ASKING_AGAIN + Duration::from_secs(5)), 1);
+    let latest = Signed::read(&setup.signed).unwrap();
+
+    let list = &mut setup.computers[1].list;
+    list.follow(earlier).unwrap();
+    // Age only the first signature. The second must start its own wait.
+    let first = list.behind.as_mut().unwrap();
+    let start = first.signed - Duration::from_secs(1);
+    first.signed = start;
+    first.since = start;
+    assert!(list.asks(&around, start).unwrap().is_empty());
+
+    list.follow(latest).unwrap();
+    let behind = list.behind.as_ref().unwrap();
+    assert_eq!(behind.since, start, "the first change is still missing");
+    assert!(behind.signed > start);
+    let retry = behind.signed + ASKING_AGAIN;
+    assert!(list.asks(&around, retry - Duration::from_millis(1)).unwrap().is_empty(), "this one was only just signed");
+    assert_eq!(list.asks(&around, retry).unwrap().len(), 1);
 }
