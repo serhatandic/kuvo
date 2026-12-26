@@ -176,11 +176,10 @@ export function seedSession(home, id, { directory = home, model = "opus", permis
 // Two Rust releases in a scratch home, and the keeper command that picks one.
 // The release-continuity cases can run against an actual earlier executable, not
 // only two installations of the current build.
-export function twoReleases(binary, home, env, relay) {
+export function twoReleases(binary, home, env, relay, previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) {
   const old = "versions/0.8.0-beta.1-123456789abc/bin";
   const next = "versions/0.8.0-beta.2-123456789abc/bin";
-  const predecessor = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN
-    ? boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) : binary;
+  const predecessor = previous ? boxBinary(previous) : binary;
   assert.equal(predecessor.typescript, false, "Holder continuity is Rust-to-Rust.");
   // The keeper looks up this installed name even when the runner renamed its build.
   const executable = process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box";

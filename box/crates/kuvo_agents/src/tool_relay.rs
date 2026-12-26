@@ -616,23 +616,44 @@ impl ToolRelay {
         }))
     }
 
+    /// Keep the address a running agent already has. Its forwarder can
+    /// connect while the keeper decides, without starting a server, reading
+    /// a call or publishing new keys. Dropping the listener rejects the
+    /// connections exactly as during a resident restart.
+    pub async fn reserve(record: &std::path::Path) -> io::Result<Option<TcpListener>> {
+        let Some(port) = files::read_json::<Record>(record)?.and_then(|kept| kept.port) else {
+            return Ok(None);
+        };
+        match TcpListener::bind(("127.0.0.1", port)).await {
+            Ok(listener) => Ok(Some(listener)),
+            // Try again when opening the relay, with its usual fallback.
+            Err(error) if error.kind() == io::ErrorKind::AddrInUse => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The relay's port, listening from then on: the one it had before when
     /// that's free, with the keys it gave then.
     pub async fn port(&self) -> io::Result<u16> {
+        self.listen(None).await
+    }
+
+    pub async fn listen(&self, reserved: Option<TcpListener>) -> io::Result<u16> {
         let (port, _) = self
             .0
             .listening
             .get_or_try_init(|| async {
                 let kept = self.read_record()?;
-                let listener = match kept.port {
-                    Some(port) => match TcpListener::bind(("127.0.0.1", port)).await {
+                let listener = match (reserved, kept.port) {
+                    (Some(listener), Some(port)) if listener.local_addr()?.port() == port => listener,
+                    (_, Some(port)) => match TcpListener::bind(("127.0.0.1", port)).await {
                         Ok(listener) => listener,
                         Err(_) => {
                             eprintln!("The tools relay's port {port} is taken: it listens on another.");
                             TcpListener::bind(("127.0.0.1", 0)).await?
                         }
                     },
-                    None => TcpListener::bind(("127.0.0.1", 0)).await?,
+                    (_, None) => TcpListener::bind(("127.0.0.1", 0)).await?,
                 };
                 let port = listener.local_addr()?.port();
                 {

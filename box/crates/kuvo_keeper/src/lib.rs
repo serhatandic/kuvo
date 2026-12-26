@@ -3,6 +3,8 @@
 //! The keeper checks the installed channel, stages verified complete packs and
 //! switches executable code. It records the trial and never restores a data snapshot.
 
+mod admission;
+pub use admission::Admission;
 pub mod app;
 pub mod build_stamp;
 #[cfg(unix)]

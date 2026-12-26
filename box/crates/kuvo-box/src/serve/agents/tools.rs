@@ -55,6 +55,7 @@ pub(in crate::serve) async fn relay(
     home: &Path,
     engine: Engine,
     mac: bool,
+    reserved: Option<tokio::net::TcpListener>,
 ) -> io::Result<(
     ToolRelay,
     Option<Arc<kuvo_services::browser::tools::ToolServer>>,
@@ -81,13 +82,18 @@ pub(in crate::serve) async fn relay(
             mac,
         )?);
         relay.set_native(server.clone());
-        // OpenCode's one server reaches Kuvo's tools with this key, and one taken up from the box
-        // before keeps the key it was given: held from the start, it's kept for it.
-        relay.engine_tools().await?;
         Some(server)
     } else {
         None
     };
+    if reserved.is_some() {
+        relay.listen(reserved).await?;
+    }
+    if native.is_some() {
+        // OpenCode's one server reaches Kuvo's tools with this key, and one taken up from the box
+        // before keeps the key it was given: held from the start, it's kept for it.
+        relay.engine_tools().await?;
+    }
     Ok((relay, native, engine_port))
 }
 
