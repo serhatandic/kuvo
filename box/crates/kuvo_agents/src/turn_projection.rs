@@ -7,7 +7,7 @@ mod pieces;
 use crate::{
     runtime::AdapterCall,
     session::{
-        Again, EventEnvelope, MessageRead, ModelRef, Outcome, PlanLimitReading, Prompt, TextKind, ToolOutput,
+        Again, EventEnvelope, MessageRead, ModelRef, Outcome, PlanLimitReading, Prompt, PromptDelivery, TextKind, ToolOutput,
         ToolState, TurnError, TurnEvent, TurnInput, TurnKind, TurnResult, Usage,
     },
     session_store::{SessionStore, close_rows},
@@ -79,8 +79,8 @@ pub(crate) struct Projection {
     child: bool,
     /// A bot's: its words are told without the mark a note of its begins with (`bot_note`).
     bot: bool,
-    /// A turn its agent began by itself (`TurnKind::AgentStarted`), handed nothing as it began.
-    began_itself: bool,
+    pub(crate) delivery: PromptDelivery,
+    pub(crate) submission: Option<Arc<crate::turn_sink::Submission>>,
     summary_started: Option<u64>,
     snapshots: Option<crate::session_store::TurnSnapshots>,
     limits: Arc<dyn PlanLimits>,
@@ -103,13 +103,19 @@ pub(crate) struct Projection {
     waits: Option<Waits>,
     accepted_start: Option<AcceptedStart>,
     /// Its agent showed that it has the message the turn starts with (`Line::starting`).
-    heard: bool,
+    pub(crate) heard: bool,
     /// What its agent took and won't say when it reads, in the order it took it.
     unread: Vec<Unread>,
     /// What its agent said it read.
     read: BTreeSet<String>,
     /// What its agent keeps past this turn's end (`MessageRead::NextTurn`).
     kept: Vec<String>,
+    /// What its agent took and hasn't named yet (`MessageRead::Later`).
+    later: BTreeSet<String>,
+    /// Its agent ended the turn itself, its process still there: what it says nothing of, it has.
+    pub(crate) ended_by_agent: bool,
+    /// An earlier resident began it: what its agent took then may have gone unnoticed.
+    recovered: bool,
     /// Rows of messages read, or unread at its end, not out of the line yet: ID, row, and how each
     /// leaves it.
     recorded: Vec<(String, Value, crate::inbox::Left)>,
@@ -310,7 +316,12 @@ impl Projection {
             summary_reason: "manual",
             child,
             bot: input.bot,
-            began_itself: matches!(input.kind, TurnKind::AgentStarted),
+            submission: None,
+            delivery: match input.kind {
+                TurnKind::AgentStarted => PromptDelivery::AgentStarted,
+                TurnKind::Recover { .. } => PromptDelivery::Sent,
+                _ => PromptDelivery::Unsent,
+            },
             summary_started: None,
             snapshots: None,
             limits: Arc::new(Unheard),
@@ -328,6 +339,9 @@ impl Projection {
             unread: Vec::new(),
             read: BTreeSet::new(),
             kept: Vec::new(),
+            later: BTreeSet::new(),
+            ended_by_agent: true,
+            recovered: matches!(input.kind, TurnKind::Recover { .. }),
             recorded: Vec::new(),
             live: true,
             breaks,
@@ -344,6 +358,11 @@ impl Projection {
                     .store
                     .turn_messages(&projection.session, input.id.clone())
                     .await?;
+                if replay_from == 0 && saved.iter().any(|row| row["id"] == input.id
+                    && row["type"] == "synthetic" && row["metadata"]["source"] == "agent")
+                {
+                    projection.delivery = PromptDelivery::AgentStarted;
+                }
                 let summary = saved
                     .iter()
                     .find(|row| row["id"] == input.id.as_str() && row["type"] == "compaction");
@@ -404,6 +423,9 @@ impl Projection {
     pub(crate) async fn restart_attempt(&mut self, why: Again) -> io::Result<String> {
         self.calls.clear();
         self.just_compacted = false;
+        // Stop can arrive during the delay, before the next adapter even opens.
+        self.delivery = PromptDelivery::Unsent;
+        self.heard = false;
         // The next holder replays only its own native attempt.
         let id = self.id();
         let mut kuvo = json!({"notice":true,"nativeAttempt":true});
@@ -451,7 +473,7 @@ impl Projection {
     /// saw, but not an idle row, a second user row, or a second repository snapshot. The next maker
     /// continues this writer.
     pub(crate) async fn finish_attempt(&mut self, result: &TurnResult, why: Again) -> io::Result<()> {
-        let result = &self.record_unread(result).await?;
+        let result = &self.finish_steers(result).await?;
         let error = match &result.outcome {
             Outcome::Failed(error) => Some(error.clone()),
             _ => None,
@@ -700,7 +722,7 @@ impl Projection {
                 last,
                 result,
                 replay_from.as_deref(),
-                self.began_itself,
+                self.delivery,
             ).await {
                 Ok(()) => {
                     self.held_since = None;
@@ -1418,25 +1440,39 @@ impl TurnWriter for Projection {
             let accepted = match &event.event {
                 TurnEvent::TextDelta { delta, .. } => !delta.is_empty(),
                 TurnEvent::Tool { .. } | TurnEvent::PromptStarted => true,
-                TurnEvent::Finished(result) => result.took_prompt,
+                TurnEvent::Finished(result) => result.took_prompt || matches!(result.outcome, Outcome::Succeeded),
                 _ => false,
             };
             // (An agent's start going well only says that the message was written to it.)
             if accepted && !std::mem::replace(&mut self.heard, true) {
+                if self.delivery == PromptDelivery::Unsent {
+                    self.delivery = PromptDelivery::Sent;
+                }
                 #[cfg(debug_assertions)]
                 kuvo_store::test_stop::at("start-heard");
+                // A staged start predates the native write. Save the actual
+                // receipt before removing it, even before the first answer row.
+                if self.delivery == PromptDelivery::Sent && !self.child && !self.summary && self.submission.as_ref()
+                    .is_some_and(|start| start.sent.load(std::sync::atomic::Ordering::Acquire))
+                {
+                    self.store.confirm_start(&self.session, &self.model.provider, &self.turn).await?;
+                }
                 self.started(false).await;
+                #[cfg(debug_assertions)]
+                kuvo_store::test_stop::at("start-settled");
             }
             let mut ended = None;
             if let TurnEvent::Finished(result) = &event.event {
-                let result = self.record_unread(result).await?;
-                ended = Some(EventEnvelope { event: TurnEvent::Finished(result), ..event.clone() });
+                if self.delivery == PromptDelivery::Unconfirmed {
+                    self.store.unconfirmed_start(&self.session, &self.turn).await?;
+                }
+                ended = Some(self.finish_steers(result).await?);
             }
-            let event = ended.as_ref().unwrap_or(event);
             let mut rows = self.rows(&event.event);
             if !self.prior.is_empty() && matches!(event.event, TurnEvent::StepEnded { error: None, .. }) {
                 self.keep_unsaved(std::mem::take(&mut rows), Words::Final);
             }
+            let ended = finished.then(|| rows.last().and_then(|idle| idle["time"]["created"].as_u64())).flatten();
             let totals = if finished {
                 let header = self.store.read(&self.session).await?.ok_or(io::ErrorKind::NotFound)?;
                 let totals = self.bills.through(header.shared_fields());
@@ -1462,7 +1498,7 @@ impl TurnWriter for Projection {
                 }
                 return Ok(());
             }
-            if let TurnEvent::Finished(result) = &event.event
+            if let Some(result) = &ended
                 && !self.summary
                 && !self.child
                 && let Some(last) = rows.last().and_then(|row| row["id"].as_str())
@@ -1487,13 +1523,13 @@ impl TurnWriter for Projection {
             let saved = self.write_checkpointed(rows, held).await?;
             #[cfg(test)]
             if finished { cuts::at("idle"); }
-            self.update_header(&event.event, totals).await?;
+            self.update_header(&event.event, totals, ended).await?;
             #[cfg(test)]
             if finished { cuts::at("header"); }
             if accepted && saved {
                 self.settle_start().await;
             }
-            if finished {
+            if finished && self.delivery != PromptDelivery::Unconfirmed {
                 self.started(true).await;
             }
             self.leave_recorded().await;
@@ -1514,12 +1550,14 @@ impl TurnWriter for Projection {
 
     fn abandon<'a>(&'a mut self, error: &'a io::Error) -> AdapterCall<'a, ()> {
         Box::pin(async move {
+            self.ended_by_agent = false;
             self.apply(&failed(error)).await
         })
     }
 
     fn stopped(&mut self) -> AdapterCall<'_, ()> {
         Box::pin(async move {
+            self.ended_by_agent = false;
             self.apply(&EventEnvelope {
                 position: None,
                 delivery: crate::session::Delivery::Live,
@@ -1562,7 +1600,12 @@ impl Projection {
                 self.record_read(vec![id.to_owned()]).await
             }
             MessageRead::Now => self.record_read(vec![id.to_owned()]).await,
+            MessageRead::Later => {
+                self.later.insert(id.to_owned());
+                Ok(())
+            }
             MessageRead::AfterStep => {
+                self.later.remove(id);
                 if !self.unread.iter().any(|unread| unread.id == id) {
                     let next_under_way = self.current.is_none_or(|step| self.ends_in_tools(step))
                         && !self.steps.last().is_some_and(runs_a_tool);
@@ -1660,6 +1703,7 @@ impl Projection {
             .filter(|input| !ids.contains(&input.id) && self.unread.iter().any(|unread| unread.id == input.id))
             .map(|input| input.id.clone()).collect::<Vec<_>>());
         self.unread.retain(|unread| !ids.contains(&unread.id));
+        self.later.retain(|id| !ids.contains(id));
         self.read.extend(ids.iter().cloned());
         let read = self.handed_over(|input| ids.contains(&input.id)).await?;
         let sure = self.live && !self.steps.iter().any(runs_a_tool);
@@ -1667,7 +1711,7 @@ impl Projection {
         let mut rows: Vec<Value> = self.finish_step(None, None, None).into_iter().collect();
         for input in read {
             let row = input.row();
-            self.recorded.push((input.id, row.clone(), crate::inbox::Left::Read(self.model.provider.clone())));
+            self.recorded.push((input.id, row.clone(), crate::inbox::Left::Accepted(self.model.provider.clone())));
             rows.push(row);
         }
         if self.child && let Err(error) = self.store.child_read(&self.session, &ids).await {
@@ -1792,7 +1836,7 @@ impl Projection {
     /// The messages it may have answered (`before_an_answer`) stand above that, and so do those
     /// sent before them: messages keep the order they were sent in. `left` are all that are left,
     /// in that order. The rest of them.
-    async fn stand_before_answers(&mut self, left: Vec<crate::inbox::Input>, unread: &[Unread], result: &mut TurnResult) -> io::Result<Vec<crate::inbox::Input>> {
+    async fn stand_before_answers(&mut self, left: Vec<crate::inbox::Input>, unread: &[Unread], result: &TurnResult) -> io::Result<Vec<crate::inbox::Input>> {
         let mut places: BTreeMap<(usize, usize), Vec<crate::inbox::Input>> = BTreeMap::new();
         let mut rest = Vec::new();
         let mut next: Option<(usize, usize)> = None;
@@ -1821,7 +1865,7 @@ impl Projection {
             let row = self.split_step(part, from, origin);
             self.keep_row(row, Words::Partial);
             for input in messages {
-                let row = self.left_unread(input, result);
+                let row = self.steer_row(input, result);
                 self.keep_row(row, Words::Partial);
             }
         }
@@ -1844,35 +1888,61 @@ impl Projection {
         Ok(rest)
     }
 
-    /// The row of one its agent never said it read, to be told to the next turn: `result` has it as
-    /// missed, unless its agent keeps it for that turn itself.
-    fn left_unread(&mut self, input: crate::inbox::Input, result: &mut TurnResult) -> Value {
+    fn steer_row(&mut self, input: crate::inbox::Input, result: &TurnResult) -> Value {
+        use crate::inbox::Left;
         let row = input.row();
-        let missed = result.missed.contains(&input.id);
-        let kept = !missed && self.kept.contains(&input.id);
-        if !kept && !missed {
-            result.missed.push(input.id.clone());
-        }
-        let how = if kept { crate::inbox::Left::Read(self.model.provider.clone()) } else { crate::inbox::Left::Unread };
+        let how = if result.missed.contains(&input.id) {
+            Left::Refused
+        } else {
+            Left::Accepted(self.model.provider.clone())
+        };
         self.recorded.push((input.id, row.clone(), how));
         row
     }
 
-    /// Its agent is done, or gone, with messages it never said it read. One it may have answered
-    /// stands above that answer (`before_an_answer`), the others at the end of what it did. Its
-    /// next turn is told them all, unless it keeps them for that one itself: whether it read them
-    /// isn't known, and hearing one twice costs less than never.
-    async fn record_unread(&mut self, result: &TurnResult) -> io::Result<TurnResult> {
+    /// The messages its agent took and that are still in line as its turn ends. Taken isn't read:
+    /// one it names once it reads it, and hasn't, it missed, and its next turn is told it. One it
+    /// says nothing of it read, unless the agent went or was stopped with it: then it's asked
+    /// (`Service::reconcile_steers`), and the message stays in line until it has answered. What
+    /// the agent keeps for its next turn needs no further delivery. The result, with all it missed.
+    async fn finish_steers(&mut self, result: &TurnResult) -> io::Result<TurnResult> {
         let mut result = result.clone();
         let unread = std::mem::take(&mut self.unread);
+        let later = std::mem::take(&mut self.later);
         let left = self.handed_over(|input| {
-            input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken)
-                || unread.iter().any(|unread| unread.id == input.id) || self.kept.contains(&input.id) || result.missed.contains(&input.id)
+            input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken && receipt.under_way)
+                || unread.iter().any(|unread| unread.id == input.id) || later.contains(&input.id)
+                || self.kept.contains(&input.id) || result.missed.contains(&input.id)
         }).await?;
-        let left = self.stand_before_answers(left, &unread, &mut result).await?;
-        if !left.is_empty() {
-            self.keep_files(&left, self.live).await;
-            let rows = left.into_iter().map(|input| self.left_unread(input, &mut result)).collect();
+        let (mut stands, mut asked, mut answered) = (Vec::new(), Vec::new(), false);
+        for input in left.into_iter().rev() {
+            let waits = unread.iter().find(|unread| unread.id == input.id);
+            // (What it answered it read, and so all it got before that.)
+            answered |= waits.is_some_and(|unread| self.before_an_answer(unread).is_some());
+            let already = input.steer_receipt.as_ref().is_some_and(|receipt| receipt.missed);
+            if !result.missed.contains(&input.id) && !self.kept.contains(&input.id) {
+                if already || later.contains(&input.id) || self.child {
+                    result.missed.push(input.id.clone());
+                } else if !answered && !(self.ended_by_agent && match waits {
+                    Some(_) => matches!(result.outcome, Outcome::Succeeded),
+                    None => !self.recovered,
+                }) {
+                    asked.push(input.id);
+                    continue;
+                }
+            }
+            stands.insert(0, input);
+        }
+        let missed: Vec<_> = stands.iter().map(|input| input.id.clone()).filter(|id| result.missed.contains(id)).collect();
+        if !missed.is_empty() || !asked.is_empty() {
+            self.store.steers_ended(&self.session, missed, asked).await?;
+        }
+        #[cfg(test)]
+        cuts::at("missed");
+        let stands = self.stand_before_answers(stands, &unread, &result).await?;
+        if !stands.is_empty() {
+            self.keep_files(&stands, self.live).await;
+            let rows = stands.into_iter().map(|input| self.steer_row(input, &result)).collect();
             // (On disk before the cursor of what the agent saw looks for them.)
             self.write_saved(rows).await?;
             self.leave_recorded().await;
@@ -1970,7 +2040,7 @@ impl Projection {
 }
 
 impl Projection {
-    async fn update_header(&mut self, event: &TurnEvent, totals: Option<Value>) -> io::Result<()> {
+    async fn update_header(&mut self, event: &TurnEvent, totals: Option<Value>, ended: Option<u64>) -> io::Result<()> {
         if !matches!(
             event,
             TurnEvent::Context { .. }
@@ -2046,9 +2116,11 @@ impl Projection {
                     }
                     let time = object(header, "time");
                     let at = now();
-                    for key in ["activity", "updated", "idle"] {
+                    for key in ["activity", "updated"] {
                         time.insert(key.into(), json!(at));
                     }
+                    // (Its end is its row's, the one the queue and the news go by, not this write's.)
+                    time.insert("idle".into(), json!(ended.unwrap_or(at)));
                     let totals = totals.expect("a finished turn has a usage checkpoint");
                     Bills::install(header, &totals);
                     let _ = tell.send(Told::Usage {
@@ -3284,10 +3356,12 @@ mod tests {
                 position: None, delivery: crate::session::Delivery::Live,
                 event: TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: "The first part.".into() },
             }).await.unwrap();
+            // Long enough that ordinary history would be summarized.
+            let paste = "The missed one. ".repeat(1400);
             // The handoff went through: its row written, noted as taken by this agent.
             let handoff = || async {
                 store.write_messages(session, vec![
-                    json!({"type":"user","id":"msg_missed","text":"The missed one","time":{"created":5}}),
+                    json!({"type":"user","id":"msg_missed","text":paste,"time":{"created":5}}),
                 ]).await.unwrap();
                 let provider = provider.clone();
                 store.edit_line(session, move |line| {
@@ -3312,9 +3386,37 @@ mod tests {
             ]).await.unwrap();
             let told = store.handover(session, &provider, "msg_next", false, None).await.unwrap();
             let history = told.history.unwrap_or_default();
-            assert!(history.contains("The missed one"), "handoff first: {handoff_first}\n{history}");
+            assert_eq!(history.matches(&paste).count(), 1, "handoff first: {handoff_first}");
             assert!(!history.contains("First task"), "handoff first: {handoff_first}\n{history}");
         }
+    }
+
+    #[tokio::test]
+    async fn recovering_an_agents_own_turn_doesnt_consume_an_unsent_request() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let session = "ses_recovered";
+        let mut own = input("msg_own");
+        let provider = own.model.provider.clone();
+        store.create(json!({
+            "id": session, "location": {"directory": home.path()},
+            "model": {"providerID": provider, "id": own.model.id},
+            "time": {"created": 1, "updated": 1}
+        }).as_object().unwrap().clone()).await.unwrap();
+        store.write_messages(session, vec![
+            json!({"type":"user","id":"msg_first","text":"First task"}),
+            json!({"type":"synthetic","id":own.id,"text":"Agent started","metadata":{"source":"agent"}}),
+        ]).await.unwrap();
+        let missed = TurnResult { outcome: Outcome::Interrupted, took_prompt: false, missed: vec![] };
+        store.note_seen(session, &provider, "msg_first", "idle", &missed, None, PromptDelivery::Unsent).await.unwrap();
+        own.kind = TurnKind::Recover { note: crate::hold::TurnNote {
+            session: session.into(), from: 0, turn: Some(own.id.clone()),
+            request: None, earlier: Vec::new(), sent_at: None, state: None, replay_gap: false,
+        }};
+        let mut projection = Projection::start(store.clone(), session.into(), "build".into(), &own, None, None).await.unwrap();
+        projection.finish(TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] }).await.unwrap();
+        let next = store.handover(session, &provider, "msg_next", false, None).await.unwrap();
+        assert!(next.history.unwrap_or_default().contains("First task"));
     }
 
     /// A turn the agent began by itself (a background command it ran ended) is its own: its next
@@ -3441,6 +3543,27 @@ mod tests {
             let header = Value::Object(store.read("ses_a").await.unwrap().unwrap().into_fields());
             assert!(header["time"]["idle"].is_u64());
             assert_eq!(header.get("stoppedOn").and_then(Value::as_str), on, "{id}");
+        }
+    }
+
+    /// A turn has one end, however long its row and its header take to be written: a limit is over
+    /// for its list row by the time the queue read from the end's row.
+    #[tokio::test]
+    async fn a_turns_header_ends_it_when_its_row_does() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        store.create(json!({
+            "id": "ses_a", "location": {"directory": home.path()}, "time": {"created": 1, "updated": 1}, "metadata": {}
+        }).as_object().unwrap().clone()).await.unwrap();
+        let limit = TurnError { kind: "limit".into(), message: "Usage limit reached".into(), status: None, limit: None };
+        for (id, outcome) in [("msg_a", Outcome::Failed(limit)), ("msg_b", Outcome::Succeeded), ("msg_c", Outcome::Interrupted)] {
+            let mut projection = Projection::start(store.clone(), "ses_a".into(), "build".into(), &input(id), None, None).await.unwrap();
+            cuts::SLOW_END.scope(std::time::Duration::from_millis(20), projection.finish(TurnResult { outcome, took_prompt: true, missed: vec![] }))
+                .await.unwrap();
+            let end = store.message_page("ses_a", None, 1, crate::session_store::MessageOrder::NewestFirst).await.unwrap().unwrap().messages.remove(0);
+            assert_eq!(end["type"], "idle");
+            let header = Value::Object(store.read("ses_a").await.unwrap().unwrap().into_fields());
+            assert_eq!(header["time"]["idle"], end["time"]["created"], "{id}");
         }
     }
 

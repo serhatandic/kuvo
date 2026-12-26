@@ -49,12 +49,22 @@ pub struct SavedReceipt {
     /// or where the turn ends if it never does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub taken: bool,
+    /// Its agent took it and said it never read it. Saved before its row is, which says only that
+    /// it's in the conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missed: bool,
 }
 
 impl SavedReceipt {
     /// Whether nobody can say any more if the agent took it: only the person can settle it.
     pub fn left_unconfirmed(&self) -> bool {
-        self.unconfirmed && !self.under_way
+        self.unconfirmed && !self.under_way && !self.taken
+    }
+
+    /// Its agent took it, in a turn that's over without a word on whether it read it: the agent is
+    /// asked, and nothing else starts until it has answered.
+    pub fn asks_if_read(&self) -> bool {
+        self.taken && !self.under_way
     }
 }
 
@@ -109,16 +119,41 @@ impl RowDetails {
     }
 }
 
+/// What an empty native history means for this attempt. An interrupted
+/// write can still arrive after the lookup. Only a positive reply settles it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum IfAbsent {
+    #[default]
+    Retry,
+    Carry,
+    Wait,
+}
+
+impl IfAbsent {
+    fn retries(&self) -> bool {
+        *self == Self::Retry
+    }
+}
+
 /// How far a message that begins a turn has come.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Start {
     /// The agent it goes to, once known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent: String,
-    /// The IDs its words went to the agent under: its own, and one for each time the agent was
-    /// started again for it. From the first on, the agent may have it.
+    /// The current native message ID. Older lines can name several
+    /// attempts of the same agent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handed: Vec<String>,
+    /// Which native conversation can answer for this attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    /// A continuation can carry this message after its original start has left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carrier: Option<String>,
+    #[serde(default, rename = "ifAbsent", skip_serializing_if = "IfAbsent::retries")]
+    pub if_absent: IfAbsent,
     /// The agent showed that it has it, and it's about to leave the line.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub heard: bool,
@@ -367,6 +402,11 @@ impl Input {
             && !self.send_now
     }
 
+    /// The turn responsible for this input, including one carried on a continuation.
+    pub(crate) fn handoff_turn(&self) -> &str {
+        self.starts.as_ref().and_then(|start| start.carrier.as_deref()).unwrap_or(&self.id)
+    }
+
     /// Handed to its agent to begin a turn, which hasn't said yet that it took it.
     pub(crate) fn begins_unanswered(&self) -> bool {
         self.start_state == Some(StartState::Handing)
@@ -404,7 +444,7 @@ impl Input {
         // a new turn this is still a queued start, not a steer into a running turn. It stays one
         // while that turn's agent says nothing yet, however long it takes: only with that turn
         // gone can nobody say whether the agent took it.
-        let begins = self.begins_unanswered() && turn == Some(self.id.as_str());
+        let begins = self.begins_unanswered() && turn == Some(self.handoff_turn());
         if self.start_state == Some(StartState::Preparing) || begins {
             listed["preparing"] = true.into();
         }
@@ -496,10 +536,10 @@ impl Input {
 /// How a message leaves its conversation's line.
 #[derive(Clone, Debug)]
 pub(crate) enum Left {
-    /// This agent read it, in a turn it was sent into.
-    Read(String),
-    /// No agent said it read it: the agent's next turn is told it.
-    Unread,
+    /// This agent took the steer. Its read event can come later.
+    Accepted(String),
+    /// Its agent explicitly reported this message as missed.
+    Refused,
     /// It began a turn, or needs no agent.
     Began,
     /// Its turn starts, and this agent doesn't have it yet (`Starting`).
@@ -733,7 +773,7 @@ pub fn next_in_line(
     next
 }
 
-fn prompt_file(file: &Value) -> Option<PromptFile> {
+pub(crate) fn prompt_file(file: &Value) -> Option<PromptFile> {
     let uri = file.get("uri")?.as_str()?.to_owned();
     let name = file.get("name").and_then(Value::as_str).map(str::to_owned);
     match kuvo_store::message_files::inline_bytes(file) {
@@ -903,6 +943,7 @@ mod tests {
             order: None,
             under_way: false,
             taken: false,
+            missed: false,
             unconfirmed: false,
         });
         assert_eq!(next_in_line(&doubtful, false, true, |_| false), None);

@@ -28,6 +28,14 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Messages that were still waiting for another computer in Kuvo Code 0.7 are brought along.
 - While moving from Kuvo Code 0.7, Kuvo says when macOS is waiting for your password, and waits as long as you need. A move that gets nowhere for 10 minutes ends and can be tried again.
 - Removing Kuvo with everything on a Mac says when that includes what Kuvo Code 0.7 left there.
+- A message you send while an agent works is no longer lost if you stop the agent, or its process ends, before it reads it: its next turn gets the message. After a restart, Kuvo asks the agent whether it read the message. If the agent can't say, the message stays in the queue so you can send it again.
+
+- Work an agent began by itself goes on after its process ends or you switch its model.
+
+- Stopping while Kuvo saves an Undo snapshot keeps the whole message. If a connection breaks during a steer or a resumed turn, Kuvo checks for delivery before offering Send Again.
+
+- If an agent may have received a message before the connection broke, Kuvo checks with that agent. If delivery is still uncertain, the message stays in the queue so you can send it again.
+
 - A new sandbox is ready in a few minutes. After five, Kuvo says it’s taking longer than expected; before, it waited half an hour to say so.
 - A checkout that was cancelled or ran out no longer says you weren’t charged: one you paid still counts, and Kuvo tells you to close its page in your browser if you didn’t.
 - Add a Computer shows renting one from Kuvo as a third way, under a computer with a screen and a server. In a narrow window Join Your Computers no longer squeezes the words beside it.
@@ -49,6 +57,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A ready-made bot is added only with the skills shown with it: where you have another skill by the same name, Kuvo says so and adds nothing. A suggestion in New Bot that changed after you picked it says that before a bot is made.
 - When a bot works by itself, its chat stays quiet: its face and its row in the sidebar say that it’s at work. The working line shows once you write or answer, until you have your answer.
 - A bot no longer shows Done for a moment when its session stops at a usage limit or an error.
+- A conversation no longer keeps saying it’s stopped at a usage limit after that limit has reset.
 - A bot moved to another computer can change its own memory there straight away, without being asked for permission first or Kuvo restarting.
 - A bot that moves to another computer no longer jumps back to its old one for a moment in your other computers’ lists.
 - A chat that moves to another computer stays in the list the whole time.
@@ -104,6 +113,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Moving a conversation waits on fewer disk writes while keeping the original safe through the handoff.
 - Restarting Kuvo skips disk writes for unchanged bot files and an up-to-date conversation list.
 
+- If you stop a message just before it goes to your agent, even during a retry, the agent gets your full message with the next one. Long pastes stay whole and the agent knows which files to open.
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.
 - If you press Stop or Send Now while an agent is starting, your next message brings along the one it missed, including the paths to its files.
 - Storage can put away a worktree while checking what deleting its session would remove. That check could make Git say the worktree was busy or had changed.

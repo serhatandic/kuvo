@@ -130,6 +130,9 @@ for (const mode of ["inbox", "message", "absent", "live-absent"]) {
   }
 }
 
+test("OpenCode keeps an admitted steer uncertain when receipt reads time out", {skip, timeout: 90000},
+  () => handoff("steer", "live-timeout"));
+
 async function handoff(action, mode) {
   const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
   privateHome(home); fs.mkdirSync(work, { recursive: true });
@@ -180,7 +183,7 @@ exec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"
       const ended = (await rows()).filter(row => row.type === "idle");
       assert.deepEqual(ended.map(row => [row.outcome, row.reason]), [["interrupted", "superseded"]]);
     }
-    if (mode === "live-absent") {
+    if (mode.startsWith("live-")) {
       const native = heard().find(row => row.kind === "created").session;
       const finished = await fetch(`http://127.0.0.1:${nativeRecord.port}/api/session/${native}/fixture-finish`, {method: "POST"});
       assert.equal(finished.status, 200);
@@ -191,11 +194,25 @@ exec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"
           return all.some(row => row.type === "idle" && row.outcome === "succeeded") && all;
         }, "The original task finished naturally, but the absent steer kept it running", 15000);
         assert.ok(JSON.stringify(done).includes("Finished naturally."));
-        assert.equal(done.filter(row => row.id === "msg_steer").length, 1);
-        await until(gone, "It stayed in the line too");
+        assert.equal(done.filter(row => row.id === "msg_steer").length, 0);
+        await until(async () => (await queue()).items?.some(item => item.id === "msg_steer" && /not confirmed/i.test(item.deliveryLine)),
+          "A lost response was treated as a refusal.");
+        if (mode === "live-timeout") {
+          assert.ok(heard().some(row => row.kind === "receipt-timeout"));
+          fs.unlinkSync(log + ".steer-loss");
+          await until(gone, "The durable receipt didn't settle the steer.", 30000);
+          assert.equal((await rows()).filter(row => row.id === "msg_steer").length, 1);
+          assert.ok(!(await nextPrompt()).text.includes("Send these words now."));
+          assert.equal(attempts().length, 1);
+          return;
+        }
+        fs.unlinkSync(log + ".steer-loss");
         const told = await nextPrompt();
-        assert.equal(told.text.split("Send these words now.").length, 2, told.text);
+        assert.ok(!told.text.includes("Send these words now."), told.text);
         assert.equal(attempts().length, 1);
+        const again = await call("POST", route + "/queue/msg_steer/now", {});
+        assert.equal(again.status, 200, again.text);
+        await until(async () => attempts().length === 2 && await gone(), "Send Again did not settle the uncertain steer.");
         return;
       }
       // The new turn failed before the native agent took the message. The person can resend it.

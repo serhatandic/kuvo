@@ -159,6 +159,24 @@ async fn while_an_update_is_on_trial_the_notes_stay_where_the_earlier_kuvo_reads
     assert!(!Old::is_in(computer.agent().as_object().unwrap()));
 }
 
+/// A send with a request no agent got saves its receipt in the record, where an update on trial has
+/// this place too: neither write takes the other's.
+#[tokio::test]
+async fn a_prompts_place_and_its_receipt_are_both_kept() {
+    for trial in [true, false] {
+        let computer = Computer::with(json!({
+            "missedPrompts": ["msg_1"], "threads": {"codex-cli": {"state": {}, "seen": "msg_2"}},
+        })).await;
+        computer.trial(trial);
+        computer.store.handover(ID, "codex-cli", "msg_3", false, None).await.unwrap();
+        let place = read(&computer.folder(), |undo| undo.place("codex-cli", "msg_3")).unwrap();
+        assert_eq!(place, Some(json!({"seen": "msg_2", "seenSteers": []})), "on trial: {trial}");
+        let agent = computer.agent();
+        assert_eq!(agent["promptReceipts"]["msg_3"][0]["carried"], json!(["msg_1"]), "on trial: {trial}");
+        assert_eq!(agent["threads"]["codex-cli"].get("beforePrompts").is_some(), trial);
+    }
+}
+
 #[tokio::test]
 async fn a_damaged_record_is_never_taken_for_an_empty_one() {
     // One that isn't JSON: nothing is changed, here or in the database.

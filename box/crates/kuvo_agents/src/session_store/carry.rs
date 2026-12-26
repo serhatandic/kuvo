@@ -737,7 +737,7 @@ fn read(
         super::undo_rows::Old::remove(&mut agent);
         super::undo_rows::read(&folder, |undo| super::undo_rows::Old::write_places(undo, &mut agent))?;
         if let Some(line) = store.kept_lines.read(id)? {
-            line.put_in(&mut agent)?;
+            line.put_in_to_move(&mut agent)?;
         }
         let fields = header.into_fields();
         let metadata = fields.get("metadata").cloned();
@@ -2011,6 +2011,34 @@ pub(super) mod tests {
         let row = json!({"id":"msg_first","type":"user","text":"Hello"});
         target.write_messages(id, vec![row.clone()]).await.unwrap();
         assert_eq!(target.message_page(id, None, 10, MessageOrder::OldestFirst).await.unwrap().unwrap().messages, [row]);
+    }
+
+    /// An earlier Kuvo asks the agent about any message with a start, and begins it again where the
+    /// agent says no: one that was stopped moves without, and waits for the person there.
+    #[tokio::test]
+    async fn only_a_message_that_may_begin_again_moves_with_its_start() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = SessionStore::new(temp.path().join("source"));
+        let id = "ses_stopped";
+        let header = json!({"id":id,"location":{"directory":temp.path()}});
+        source.create(header.as_object().unwrap().clone()).await.unwrap();
+        for (message, absent) in [("msg_retry", "retry"), ("msg_wait", "wait"), ("msg_carry", "carry")] {
+            let input = serde_json::from_value(json!({
+                "id":message,"text":"Ship it","files":[],"delivery":"steer","held":true,"startState":"handing",
+                "starts":{"agent":"codex-cli","handed":[message],"ifAbsent":absent},
+            })).unwrap();
+            source.edit_line(id, move |line| (line.inputs.push(input), true)).await.unwrap().unwrap();
+        }
+        let stage = temp.path().join("stage");
+        files::private_folder(&stage).unwrap();
+        let roster = Roster::default();
+        let (packed, _) = blocking(|| read(&source, &roster, id, &[id.to_owned()], false, Some(&stage), u64::MAX)).unwrap();
+        assert_eq!(packed.sessions.len(), 1);
+        let agent: Value = serde_json::from_slice(&fs::read(stage.join("sessions").join(id).join("agent.json")).unwrap()).unwrap();
+        let moved = agent["inbox"].as_array().expect("the line moves");
+        let starts: Vec<_> = moved.iter().map(|input| (input["id"].as_str().unwrap(), input["starts"].is_object())).collect();
+        assert_eq!(starts, [("msg_retry", true), ("msg_wait", false), ("msg_carry", false)]);
+        assert!(moved.iter().all(|input| input["startState"] == "handing"));
     }
 
     #[tokio::test]

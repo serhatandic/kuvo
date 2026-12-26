@@ -69,15 +69,20 @@ async function run(t, plan, step, time, stays = false) {
   const mark = path.join(here.home, "run/test-storage-trial");
   const direct = text => here.agents.inputs().filter(prompt => prompt.includes(text)).length;
   let interrupted = [];
-  // A stopped message may first reach the agent as context for the next one. Quoting
-  // it again isn't a second request, but sending it as new input again is.
+  // An unsent request can come with the next one, even if an empty assistant
+  // step was saved before Stop. Count each such delivery. Older versions sent
+  // the missed words as history, where later quotations aren't new requests.
   const heard = text => {
-    if (!interrupted.includes(text)) return direct(text);
     let count = 0;
     for (const prompt of here.agents.prompts()) {
       const parts = prompt.split("\n\nUser message:\n");
       const input = parts.pop();
-      if (!count && parts.some(history => history.includes(`[You]\n${text}`))) count++;
+      const words = `[You]\n${text}`;
+      for (const history of parts) {
+        const carried = history.split("Earlier messages that didn't reach an agent, in order.")[1];
+        if (carried?.includes(words)) count++;
+        else if (!count && interrupted.includes(text) && history.includes(words)) count++;
+      }
       if (input.includes(text)) count++;
     }
     return count;

@@ -409,6 +409,7 @@ async fn drive(root: PathBuf, binary: PathBuf, mode: &str) {
                 order: None,
                 under_way: false,
                 taken: false,
+                missed: false,
             });
             store
                 .edit_line(SESSION, move |line| {
