@@ -1,8 +1,10 @@
 //! The part of a conversation not yet seen by the agent taking the next turn.
 
-pub(super) mod summary;
 pub(super) mod receipts;
+pub(super) mod summary;
 mod switch;
+
+use receipts::{Proof, Resolution};
 
 use super::{SessionStore, TRANSCRIPT, read_agent, read_header, slots};
 use crate::{
@@ -431,15 +433,6 @@ fn order_requests(folder: &Path, rows: &mut [Value]) -> io::Result<()> {
     Ok(())
 }
 
-// The next agent can be a different one. Keep only the IDs, until a prompt carries
-// these requests through. A steer can be reported missed before its row arrives.
-pub(super) fn remember(agent: &mut serde_json::Map<String, Value>, id: &str) {
-    let ids = agent.entry("missedPrompts").or_insert_with(|| json!([]));
-    if let Some(ids) = ids.as_array_mut() && !ids.iter().any(|kept| kept == id) {
-        ids.push(json!(id));
-    }
-}
-
 impl SessionStore {
     pub(crate) async fn handover(
         &self,
@@ -660,6 +653,13 @@ impl SessionStore {
         }).await?.unwrap_or(false))
     }
 
+    pub(crate) async fn carrier_confirmed(&self, id: &str, start: &crate::inbox::Start) -> io::Result<bool> {
+        let start = start.clone();
+        Ok(self.mutate_existing_with(id, move |folder| {
+            Ok(receipts::confirmed(&read_agent(folder)?, &start))
+        }).await?.unwrap_or(false))
+    }
+
     /// A first reply or a native receipt after restart proves this prompt
     /// arrived. Record its carried messages before retiring the start, even
     /// if the resident won't be here to write the end of the turn.
@@ -747,10 +747,11 @@ impl SessionStore {
                     let missed = !began_itself && !uncertain
                         && super::read_row(folder, &turn)?.is_some_and(|row| row["type"] == "user");
                     if missed {
-                        receipts::missed(&mut agent, &turn);
+                        let proof = if delivery == PromptDelivery::Unsent { Proof::Refused } else { Proof::BeforeWrite };
+                        receipts::settle(&mut agent, &turn, &Resolution::NotSent(proof));
                     }
                     for id in &result.missed {
-                        remember(&mut agent, id);
+                        receipts::settle(&mut agent, id, &Resolution::NotSent(Proof::Refused));
                     }
                     if missed || had_missed || !result.missed.is_empty() {
                         files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
@@ -782,10 +783,10 @@ impl SessionStore {
             if seen.is_some() || had_missed || !result.missed.is_empty() {
                 if seen.is_some() && !began_itself {
                     let partial = matches!(result.outcome, Outcome::AgentExited(_) | Outcome::Interrupted);
-                    receipts::received(&mut agent, &provider, &turn, partial);
+                    receipts::settle(&mut agent, &turn, &Resolution::Received { provider, partial });
                 }
                 for id in &result.missed {
-                    remember(&mut agent, id);
+                    receipts::settle(&mut agent, id, &Resolution::NotSent(Proof::Refused));
                 }
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
             }

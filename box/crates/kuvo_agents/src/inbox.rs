@@ -139,6 +139,9 @@ pub struct Start {
     /// Which native conversation can answer for this attempt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<String>,
+    /// A continuation can carry this message after its original start has left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carrier: Option<String>,
     #[serde(default, rename = "ifAbsent", skip_serializing_if = "IfAbsent::retries")]
     pub if_absent: IfAbsent,
     /// The agent showed that it has it, and it's about to leave the line.
@@ -389,6 +392,11 @@ impl Input {
             && !self.send_now
     }
 
+    /// The turn responsible for this input, including one carried on a continuation.
+    pub(crate) fn handoff_turn(&self) -> &str {
+        self.starts.as_ref().and_then(|start| start.carrier.as_deref()).unwrap_or(&self.id)
+    }
+
     /// Handed to its agent to begin a turn, which hasn't said yet that it took it.
     pub(crate) fn begins_unanswered(&self) -> bool {
         self.start_state == Some(StartState::Handing)
@@ -426,7 +434,7 @@ impl Input {
         // a new turn this is still a queued start, not a steer into a running turn. It stays one
         // while that turn's agent says nothing yet, however long it takes: only with that turn
         // gone can nobody say whether the agent took it.
-        let begins = self.begins_unanswered() && turn == Some(self.id.as_str());
+        let begins = self.begins_unanswered() && turn == Some(self.handoff_turn());
         if self.start_state == Some(StartState::Preparing) || begins {
             listed["preparing"] = true.into();
         }

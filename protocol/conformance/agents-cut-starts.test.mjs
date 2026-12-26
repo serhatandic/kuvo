@@ -468,18 +468,22 @@ async function crashed(here, beforeRestart) {
   beforeRestart?.();
   delete here.fixture.env.KUVO_TEST_SEND_STOP;
   delete here.fixture.env.KUVO_TEST_PAUSE_HANDOVER;
+  delete here.fixture.env.KUVO_TEST_PAUSE_SNAPSHOT;
   await here.fixture.start();
 }
 
 for (const [name, agent] of Object.entries(agents)) {
-  test(`${name}: crash during Stop keeps the complete unsent request`, {skip: skip(agent), timeout: 90000}, async t => {
+  for (const [pause, log] of [
+    ["SNAPSHOT", "Waiting for Stop during snapshot"],
+    ["HANDOVER", "Waiting for Stop after preparing"],
+  ]) test(`${name}: crash during Stop at ${pause} keeps the complete unsent request`, {skip: skip(agent), timeout: 90000}, async t => {
     const here = await opened(t, agent), { fixture } = here;
-    fixture.env.KUVO_TEST_PAUSE_HANDOVER = message;
+    fixture.env[`KUVO_TEST_PAUSE_${pause}`] = message;
     fixture.env.KUVO_TEST_SEND_STOP = "start-stopped";
     await fixture.start();
     const paste = "Start " + "1234567890".repeat(2400) + " end";
     await here.send(message, paste);
-    await until(() => fixture.log().includes("Waiting for Stop after preparing"), here.told, 15000);
+    await until(() => fixture.log().includes(log), here.told, 15000);
     await here.ask("POST", "stop", {}).catch(() => undefined);
     await crashed(here);
     await here.send("msg_after", "After power loss");

@@ -1208,7 +1208,7 @@ impl Service {
         // how its turn ended. One given to a turn under way isn't: it stays.)
         let left_there = |waiting: &Input| (!conversation.checking || conversation.left_to_person.contains(&waiting.id)
             || waiting.starts.as_ref().is_some_and(|start| start.if_absent == IfAbsent::Wait))
-            && conversation.doing.turn() != Some(waiting.id.as_str())
+            && conversation.doing.turn() != Some(waiting.handoff_turn())
             && (waiting.begins_unanswered() || waiting.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed));
         let replaced: Vec<_> = line.iter().filter(|earlier| input.follows(earlier) && earlier.steer_receipt.is_none()
                 && (left_there(earlier) || earlier.turned_away(conversation.doing.turn())))
@@ -1875,6 +1875,9 @@ impl Service {
         row: Value,
         how: Left,
     ) -> io::Result<bool> {
+        // The writer announces its staged row exactly once, even if Stop
+        // already retired the input while the snapshot was being captured.
+        let staged = matches!(how, Left::Starts(_));
         let taken = id.to_owned();
         let left = self
             .store
@@ -1884,7 +1887,7 @@ impl Service {
             })
             .await?
             == Some(true);
-        if left {
+        if left || staged {
             self.delivered(session, id, row).await;
         }
         Ok(left)
@@ -2104,7 +2107,11 @@ impl Service {
         });
     }
 
-    async fn start_seen(&self, session: &str, id: &str) -> io::Result<bool> {
+    async fn start_seen(&self, session: &str, input: &Input) -> io::Result<bool> {
+        if let Some(start) = input.starts.as_ref().filter(|start| start.carrier.is_some()) {
+            return self.store.carrier_confirmed(session, start).await;
+        }
+        let id = input.id.as_str();
         if self.store.start_proven(session, id).await? {
             return Ok(true);
         }
@@ -2255,7 +2262,7 @@ impl Service {
             .filter(|input| input.steer_receipt.is_some() || input.start_state == Some(StartState::Handing))
         {
             if input.start_state == Some(StartState::Handing) {
-                let seen = self.start_seen(session, &input.id).await;
+                let seen = self.start_seen(session, &input).await;
                 let mut began = matches!(seen, Ok(true)) || input.starts.as_ref().is_some_and(|start| start.heard);
                 // (Its start was cut short by a restart, and no turn of it goes on here.)
                 if !began && let (Some(start), Under::None) = (&input.starts, turn) {
@@ -2279,7 +2286,7 @@ impl Service {
                 }
                 if began {
                     if let (Some(start), Under::None) = (&input.starts, turn)
-                        && let Err(error) = self.store.confirm_start(session, &start.agent, &input.id).await
+                        && let Err(error) = self.store.confirm_start(session, &start.agent, input.handoff_turn()).await
                     {
                         eprintln!("Kuvo could not record what reached the agent in {session}: {error}");
                         continue;
@@ -2571,20 +2578,19 @@ impl Service {
         }
         if delivery == Delivery::Steer {
             let input = self.store.line(session).await?.and_then(|line| line.into_iter().find(|input| input.id == id));
-            let recorded = retry && match input.as_ref().and_then(|input| input.start_state) {
-                Some(StartState::Handing) => self.start_seen(session, id).await?,
-                Some(StartState::Preparing) => false,
-                // (Its row can be from a start that a restart cut short: `advance` settles it.)
-                None if input.as_ref().is_some_and(|input| input.starts.is_some()) => false,
-                None => self.store.has_message(session, id).await?,
+            let recorded = retry && match input.as_ref() {
+                Some(waiting) if waiting.begins_unanswered() => self.start_seen(session, waiting).await?,
+                // Its row may be staged before the write. Advance settles it.
+                Some(waiting) if waiting.start_state.is_some() || waiting.starts.is_some() => false,
+                _ => self.store.has_message(session, id).await?,
             };
-            if recorded
-            {
+            if recorded {
                 let _ = self.leave_line(session, id, Value::Null, Left::Began).await?;
                 return Ok(());
             }
-            if input.as_ref().is_some_and(|input| input.start_state == Some(StartState::Handing))
-                && matches!(&state.conversation(session).doing, Doing::Running(live) | Doing::Stopping(live) if live.id == id && !live.turn.is_finishing())
+            if let Some(waiting) = input.as_ref().filter(|input| input.begins_unanswered())
+                && matches!(&state.conversation(session).doing, Doing::Running(live) | Doing::Stopping(live)
+                    if live.id == waiting.handoff_turn() && !live.turn.is_finishing())
             {
                 // The saved input is already going now. Do not send it a
                 // second time or report a disk failure for a live handoff.
@@ -2732,12 +2738,15 @@ impl Service {
         }
         // One whose start was cut short, with no turn of it here any more: the person's to take
         // out, with the row it left.
-        let cut = state.conversation(session).doing.turn() != Some(id)
-            && self.store.line(session).await?.is_some_and(|line| line.iter().any(|input| {
-                input.id == id && (input.starts.is_some() || input.start_state == Some(StartState::Handing))
-            }));
-        if cut {
-            if self.start_seen(session, id).await? {
+        let start = self.store.line(session).await?.unwrap_or_default().into_iter().find(|input| {
+            input.id == id && (input.starts.is_some() || input.begins_unanswered())
+        });
+        let cut = start.is_some();
+        if let Some(start) = start {
+            if state.conversation(session).doing.turn() == Some(start.handoff_turn()) {
+                return Ok(Cancelled::Busy);
+            }
+            if self.start_seen(session, &start).await? {
                 return Ok(Cancelled::Missing);
             }
             self.store.remove_messages(session, self.staged(session, id).await?).await?;
@@ -3448,7 +3457,7 @@ impl Service {
         if sent {
             let staged = input.start_state == Some(StartState::Preparing) || input.starts.is_some();
             let recorded = if staged {
-                match self.start_seen(session, &id).await {
+                match self.start_seen(session, &input).await {
                     Ok(seen) => seen,
                     Err(_) => return,
                 }
@@ -3954,7 +3963,7 @@ impl Service {
             for input in &line {
                 if input.start_state == Some(StartState::Handing)
                     && matches!(&state.conversation(&session).doing, Doing::Running(live) | Doing::Stopping(live) if live.id == input.id)
-                    && matches!(self.start_seen(&session, &input.id).await, Ok(true))
+                    && matches!(self.start_seen(&session, input).await, Ok(true))
                 {
                     let _ = self.leave_line(&session, &input.id, input.row(), Left::Began).await;
                 }

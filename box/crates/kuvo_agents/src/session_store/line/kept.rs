@@ -8,7 +8,8 @@
 //! COMPAT(2027-03-11): the files, but not `Line`'s JSON, which a move carries. They go when no
 //! supported upgrade or rollback has a Kuvo without the database.
 
-use super::{Admission, Line};
+use super::{Admission, Line, Resolution};
+use crate::session_store::handover::receipts;
 use crate::{
     inbox::{Input, StartState},
     session_store::{SessionHeader, read_agent, read_row, slots, valid_id},
@@ -137,33 +138,93 @@ impl Line {
         Ok(())
     }
 
-    /// Notes in what `agent.json` holds which agents read these partway through their turns: a
-    /// handover later doesn't give them those again.
-    fn note_seen(&self, folder: &Path, header: &SessionHeader, agent: &mut Map<String, Value>) -> io::Result<()> {
-        if self.seen.is_empty() {
+    /// This runs with both the conversation and its queue edit held.
+    /// If the receipt cannot be saved, neither release the input nor
+    /// authorize the native write.
+    fn save_outcomes(&mut self, folder: &Path, header: &SessionHeader) -> io::Result<()> {
+        if self.outcomes.is_empty() {
             return Ok(());
         }
-        let threads = slots(folder, header, agent)?;
-        for (provider, input) in &self.seen {
-            let Some(slot) = threads.get_mut(provider).and_then(Value::as_object_mut) else { continue };
-            // Its turn ended first, with it missed: the agent never got it.
-            if let Some(Value::Array(missed)) = slot.get_mut("missedSteers")
-                && let Some(at) = missed.iter().position(|id| id == input.as_str())
+        let mut agent = read_agent(folder)?;
+        let mut changed = false;
+        for (id, outcome) in std::mem::take(&mut self.outcomes) {
+            if matches!(outcome, Resolution::NotSent(_))
+                && !read_row(folder, &id)?.is_some_and(|row| row["type"] == "user")
             {
-                missed.remove(at);
-                if missed.is_empty() {
-                    slot.remove("missedSteers");
-                }
+                // Stop before staging: the original input still owns it.
                 continue;
             }
-            let seen = slot.entry("seenSteers").or_insert_with(|| Value::Array(Vec::new()));
-            if let Value::Array(seen) = seen
-                && !seen.iter().any(|id| id == input.as_str())
+            // A staged start already has its transcript row. Keeping a
+            // second, ordinary queue entry would block the next idle send
+            // after a crash before leave_line.
+            if matches!(outcome, Resolution::NotSent(super::Proof::BeforeWrite))
+                && self.find(&id).is_some_and(|input| input.starts.is_none()
+                    && input.start_state.is_none() && input.steer_receipt.is_none())
             {
-                seen.push(Value::String(input.clone()));
+                self.take(&id);
+                self.sent.push(id.clone());
             }
+            if let Resolution::Received { provider, .. } = &outcome {
+                changed = true;
+                if !Self::note_seen(folder, header, &mut agent, provider, &id)? {
+                    // The turn explicitly declined this steer before the
+                    // late acknowledgement of its transport arrived.
+                    continue;
+                }
+            }
+            if let Resolution::Unknown(start) = &outcome
+                && start.carrier.is_some()
+            {
+                // Guard the late write under the conversation lock.
+                if !receipts::proven(&agent, &id) {
+                    return Err(io::ErrorKind::Interrupted.into());
+                }
+                for carried in receipts::carried(&agent, &id) {
+                    if self.find(&carried).is_some() {
+                        return Err(io::ErrorKind::Interrupted.into());
+                    }
+                    let row = read_row(folder, &carried)?.ok_or(io::ErrorKind::NotFound)?;
+                    let files = row["files"].as_array().into_iter().flatten()
+                        .filter_map(crate::session_store::sent_file).collect();
+                    let mut input = Input::new(carried, row["text"].as_str().unwrap_or_default().to_owned(),
+                        files, crate::inbox::Delivery::Steer);
+                    input.metadata = row["metadata"].as_object().cloned();
+                    input.held = true;
+                    input.start_state = Some(StartState::Handing);
+                    input.starts = Some(start.clone());
+                    self.inputs.push(input);
+                }
+            }
+            changed |= receipts::settle(&mut agent, &id, &outcome);
+        }
+        if changed {
+            write(folder, &agent)?;
         }
         Ok(())
+    }
+
+    /// An explicit refusal takes precedence over a late transport acknowledgement.
+    fn note_seen(
+        folder: &Path, header: &SessionHeader, agent: &mut Map<String, Value>, provider: &str, input: &str,
+    ) -> io::Result<bool> {
+        let threads = slots(folder, header, agent)?;
+        let Some(slot) = threads.get_mut(provider).and_then(Value::as_object_mut) else { return Ok(true) };
+        if let Some(Value::Array(missed)) = slot.get_mut("missedSteers")
+            && let Some(at) = missed.iter().position(|id| id == input)
+        {
+            missed.remove(at);
+            if missed.is_empty() {
+                slot.remove("missedSteers");
+            }
+            return Ok(false);
+        }
+        let seen = slot.entry("seenSteers").or_insert_with(|| Value::Array(Vec::new()));
+        if let Value::Array(seen) = seen
+            && !seen.iter().any(|id| id == input)
+        {
+            seen.push(Value::String(input.to_owned()));
+        }
+        Ok(true)
     }
 }
 
@@ -326,19 +387,7 @@ impl KeptLines {
             }
             let (value, changed) = change(&mut line, known);
             if changed {
-                if !line.seen.is_empty() || !line.missed.is_empty() || line.handing.is_some() {
-                    let mut agent = read_agent(&folder)?;
-                    line.note_seen(&folder, &header, &mut agent)?;
-                    for id in &line.missed {
-                        if read_row(&folder, id)?.is_some_and(|row| row["type"] == "user") {
-                            super::super::handover::receipts::missed(&mut agent, id);
-                        }
-                    }
-                    if let Some((id, message)) = &line.handing {
-                        super::super::handover::receipts::handing(&mut agent, id, message);
-                    }
-                    write(&folder, &agent)?;
-                }
+                line.save_outcomes(&folder, &header)?;
                 if whole.behind {
                     whole.completions.extend(line.completions.iter().cloned());
                 }

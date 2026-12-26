@@ -3613,9 +3613,16 @@ impl Service {
         .telling(self.tell(session));
         #[cfg(debug_assertions)]
         kuvo_store::test_stop::at("start-shown");
-        // The user row now durably confirms the handoff. Until that write,
-        // the selected input remains in the saved line. The agent hasn't
-        // received the prompt, so the repository capture is still before it.
+        #[cfg(debug_assertions)]
+        if std::env::var("KUVO_TEST_PAUSE_SNAPSHOT").as_deref() == Ok(input.id.as_str())
+            && std::env::var("KUVO_TEST_SEND_STOP").as_deref() == Ok("start-stopped")
+        {
+            // The crash test ends the process in Stop. Keep the snapshot
+            // blocked so leave_line cannot save the request for it.
+            eprintln!("Waiting for Stop during snapshot");
+            std::future::pending::<()>().await;
+        }
+        // The row is staged, but the agent hasn't received the prompt.
         // Settle the before mark before telling the user row's editability.
         let snapshots = self.capture_snapshot(session, input, &directory).await;
         let pending_start = if matches!(input.kind, TurnKind::Prompt(_) | TurnKind::Recover { .. }) {

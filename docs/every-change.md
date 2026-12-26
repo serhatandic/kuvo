@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Stopping while Kuvo saves an Undo snapshot keeps the whole message. If a connection breaks during a steer or a resumed turn, Kuvo checks for delivery before offering Send Again.
+
 - If an agent may have received a message before the connection broke, Kuvo checks with that agent. If delivery is still uncertain, the message stays in the queue so you can send it again.
 
 - Kuvo writes much less to your disk while agents work: a file that says the same as before isn't saved again, and more changes save only what changed.

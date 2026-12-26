@@ -2,7 +2,7 @@
 
 pub(super) mod kept;
 
-use super::{SessionStore, read_header};
+use super::{SessionStore, handover::receipts::{Proof, Resolution}, read_header};
 use crate::inbox::{Delivery, IfAbsent, Input, Left, Start, StartState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -36,13 +36,9 @@ pub struct Line {
     /// Those that left it for the conversation, in this change.
     #[serde(skip)]
     sent: Vec<String>,
+    /// Changes to delivery facts written before this edit releases a message.
     #[serde(skip)]
-    seen: Vec<(String, String)>,
-    /// Changes to delivery facts written before this edit releases a start.
-    #[serde(skip)]
-    missed: Vec<String>,
-    #[serde(skip)]
-    handing: Option<(String, String)>,
+    outcomes: Vec<(String, Resolution)>,
     #[serde(skip)]
     child: bool,
 }
@@ -66,23 +62,22 @@ impl Line {
         Some(self.inputs.remove(at))
     }
 
-    /// The turn `turn` starts with was stopped: no restart begins it again.
+    /// Stop may arrive on either side of staging the user row or
+    /// leaving the line. Keep the outcome in the very same edit.
     pub(crate) fn stop_start(&mut self, turn: &str) -> bool {
-        if let Some(input) = self.starting.as_mut().filter(|input| input.id == turn) {
-            if let Some(start) = input.starts.as_mut().filter(|start| !start.handed.is_empty()) {
-                // It can still answer. Keep the proof or the uncertainty.
-                return std::mem::replace(&mut start.if_absent, IfAbsent::Carry) != IfAbsent::Carry;
-            }
-            self.missed.push(turn.to_owned());
-            return self.settle_start(turn);
+        let left = self.starting.as_ref().is_some_and(|input| input.id == turn);
+        let input = if left { self.starting.as_mut() } else { self.find_mut(turn) };
+        let Some(input) = input else { return false };
+        let Some(start) = input.starts.as_mut() else { return false };
+        if !start.handed.is_empty() {
+            let action = if left { IfAbsent::Carry } else { IfAbsent::Wait };
+            return std::mem::replace(&mut start.if_absent, action) != action;
         }
-        self.find_mut(turn).is_some_and(|input| {
-            if let Some(start) = input.starts.as_mut().filter(|start| !start.handed.is_empty()) {
-                return std::mem::replace(&mut start.if_absent, IfAbsent::Wait) != IfAbsent::Wait;
-            }
-            input.held &= input.starts.is_none();
-            input.starts.take().is_some()
-        })
+        input.starts = None;
+        input.held = false;
+        self.outcomes.push((turn.to_owned(), Resolution::NotSent(Proof::BeforeWrite)));
+        self.settle_start(turn);
+        true
     }
 
     /// A stopped write known not to have arrived. Do not take a
@@ -90,7 +85,7 @@ impl Line {
     pub(crate) fn declined_stop(&mut self, id: &str, start: &Start) -> bool {
         if self.find(id).is_some_and(|input| input.begins_unanswered() && input.starts.as_ref() == Some(start)) {
             self.take(id);
-            self.missed.push(id.to_owned());
+            self.outcomes.push((id.to_owned(), Resolution::NotSent(Proof::Refused)));
             self.sent.push(id.to_owned());
             return true;
         }
@@ -129,8 +124,9 @@ impl Line {
         for input in &mut self.inputs {
             if let Some(start) = input.starts.as_mut().filter(|start| !start.handed.is_empty()) {
                 changed |= std::mem::replace(&mut start.if_absent, IfAbsent::Wait) != IfAbsent::Wait;
-            } else {
-                changed |= input.starts.take().is_some();
+            } else if input.starts.take().is_some() {
+                self.outcomes.push((input.id.clone(), Resolution::NotSent(Proof::BeforeWrite)));
+                changed = true;
             }
         }
         changed
@@ -139,7 +135,8 @@ impl Line {
     /// The agent took this one partway through its turn (`seenSteers`), so
     /// a handover later doesn't give it the message again.
     pub(crate) fn note_seen_steer(&mut self, provider: &str, id: &str) {
-        self.seen.push((crate::accounts::Provider::slot(provider), id.to_owned()));
+        let provider = crate::accounts::Provider::slot(provider);
+        self.outcomes.push((id.to_owned(), Resolution::Received { provider, partial: false }));
     }
 
     /// `id` leaves the line, noted as it left. Whether it was still in it.
@@ -157,13 +154,14 @@ impl Line {
                 let starts = Some(Start { agent: agent.clone(), ..Start::default() });
                 self.starting = Some(Input { starts, ..input });
             }
-            Left::Starts(_) => {
-                // Stop won the race between staging the row and leaving
-                // the line. The row now exists and still needs a recipient.
-                self.missed.push(id.to_owned());
+            Left::Starts(_) | Left::Unread => {
+                // A stopped preparation or an explicitly unread steer
+                // cannot be dropped while waiting for the end-of-turn save.
+                let proof = if matches!(how, Left::Unread) { Proof::Refused } else { Proof::BeforeWrite };
+                self.outcomes.push((id.to_owned(), Resolution::NotSent(proof)));
                 self.sent.push(id.to_owned());
             }
-            Left::Unread | Left::Began => self.sent.push(id.to_owned()),
+            Left::Began => self.sent.push(id.to_owned()),
         }
         true
     }
@@ -278,23 +276,26 @@ impl SessionStore {
             } else {
                 line.begins(&turn)
             };
-            let Some(start) = starting.and_then(|input| input.starts.as_mut()) else {
-                // Stop can take the start after the adapter checks its
-                // cancellation token. Only a continuation of an already
-                // accepted turn can legitimately have left the line.
-                return (false, false);
-            };
-            if start.if_absent != IfAbsent::Retry {
+            let mut attempt = attempt;
+            if let Some(start) = starting.and_then(|input| input.starts.as_mut()) {
+                if start.if_absent != IfAbsent::Retry {
+                    return (false, false);
+                }
+                *start = attempt.clone();
+            } else if continuation {
+                // A continuation can carry new requests even though the
+                // original start has been answered and left the line.
+                attempt.carrier = Some(turn.clone());
+                attempt.if_absent = IfAbsent::Wait;
+            } else {
                 return (false, false);
             }
-            *start = attempt;
-            if carries {
-                let handoff = start.handed.first().map(|message| (turn, message.clone()));
-                line.handing = handoff;
+            if carries || attempt.carrier.is_some() {
+                line.outcomes.push((turn, Resolution::Unknown(attempt)));
             }
             (true, true)
         }).await?.ok_or(ErrorKind::NotFound)?;
-        if !allowed && !(continuation && self.start_proven(session, turn).await?) {
+        if !allowed {
             return Err(ErrorKind::Interrupted.into());
         }
         Ok(())
@@ -321,6 +322,15 @@ impl SessionStore {
         let turn = turn.to_owned();
         self.edit_line(session, move |line| {
             let settled = line.settle_start(&turn);
+            let before = line.inputs.len();
+            line.inputs.retain(|input| {
+                if input.starts.as_ref().and_then(|start| start.carrier.as_ref()) == Some(&turn) {
+                    line.sent.push(input.id.clone());
+                    return false;
+                }
+                true
+            });
+            let settled = settled || line.inputs.len() != before;
             // (In the line still, it leaves once what its agent said is saved. Where its turn ended
             // without its agent having it, nothing was cut off: it's the person's to send again.)
             let waiting = line.begins(&turn).filter(|input| input.starts.as_ref().is_some_and(|start| !start.heard));

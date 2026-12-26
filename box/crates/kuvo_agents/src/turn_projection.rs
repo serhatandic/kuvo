@@ -1735,10 +1735,9 @@ impl Projection {
         row
     }
 
-    /// Its agent is done, or gone, with messages it never said it read. One it may have answered
-    /// stands above that answer (`before_an_answer`), the others at the end of what it did. Its
-    /// next turn is told them all, unless it keeps them for that one itself: whether it read them
-    /// isn't known, and hearing one twice costs less than never.
+    /// Project only steers the adapter accounted for. A pending write without
+    /// a receipt stays in the line. A steer the agent explicitly keeps for
+    /// its next turn needs no further delivery from Kuvo.
     async fn record_unread(&mut self, result: &TurnResult) -> io::Result<TurnResult> {
         let mut result = result.clone();
         let unread = std::mem::take(&mut self.unread);

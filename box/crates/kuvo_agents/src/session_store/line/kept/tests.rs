@@ -403,3 +403,63 @@ async fn a_conversation_that_goes_takes_what_is_known_of_its_messages_along() {
     assert!(home.store.delete(CHAT).await.unwrap());
     assert!(!home.knows("msg_a").await && !home.knows("msg_b").await);
 }
+
+#[tokio::test]
+async fn outstanding_cut_after_staging_before_leaving_the_line() {
+    let mut home = Home::new(agent(&["msg_a"])).await;
+    let mut message = input("msg_a");
+    message.text = "A whole paragraph. ".repeat(1600);
+    let original = message.text.clone();
+    let row = message.row();
+    message.starts = Some(Start::default());
+    home.store.edit_line(CHAT, move |line| (line.inputs[0] = message, true)).await.unwrap();
+    home.store.write_messages(CHAT, vec![row]).await.unwrap();
+    // Stop took the writer during snapshot capture. No leave or final event.
+    home.store.edit_line(CHAT, |line| ((), line.stop_start("msg_a"))).await.unwrap();
+    home.restart();
+    assert!(home.waits().await.is_empty(), "a staged copy blocked the next message");
+    let next = home.store.handover(CHAT, "codex-cli", "msg_b", true, None).await.unwrap();
+    assert_eq!(next.history.unwrap_or_default().matches(&original).count(), 1);
+}
+
+#[tokio::test]
+async fn outstanding_cut_after_a_continuation_carried_a_new_request() {
+    use crate::session::{Outcome, PromptDelivery, TurnResult};
+    let mut home = Home::new(agent(&[])).await;
+    let store = &home.store;
+    let requests = [input("msg_steer"), input("msg_another")];
+    let mut rows = vec![input("msg_first").row()];
+    rows.extend(requests.iter().map(Input::row));
+    store.write_messages(CHAT, rows).await.unwrap();
+    let result = TurnResult {
+        outcome: Outcome::AgentExited(None),
+        took_prompt: true,
+        missed: requests.iter().map(|input| input.id.clone()).collect(),
+    };
+    store.note_seen(CHAT, "claude-code", "msg_first", "msg_another", &result, None, PromptDelivery::Sent).await.unwrap();
+    let next = store.handover(CHAT, "claude-code", "msg_first", false, None).await.unwrap();
+    assert!(next.carries);
+    let attempt = Start { agent: "claude-code".into(), handed: vec!["msg_continuation".into()], ..Start::default() };
+    store.start_handing(CHAT, "msg_first", attempt, true).await.unwrap();
+    store.unconfirmed_start(CHAT, "msg_first").await.unwrap();
+    home.restart();
+    let line = home.store.line_after_restart(CHAT).await.unwrap().unwrap();
+    let next = home.store.handover(CHAT, "codex-cli", "msg_new", true, None).await.unwrap();
+    let history = next.history.unwrap_or_default();
+    for request in &requests {
+        assert!(!history.contains(&request.text), "Unconfirmed words were repeated");
+        assert!(line.iter().any(|m| m.id == request.id && m.listed(CHAT)["unconfirmed"] == true));
+    }
+    // The first reply isn't proof. A receipt for the continuation is,
+    // even if the resident ends before it can release the waiting inputs.
+    let start = line[0].starts.as_ref().unwrap();
+    assert!(!home.store.carrier_confirmed(CHAT, start).await.unwrap());
+    home.store.confirm_start(CHAT, "claude-code", "msg_first").await.unwrap();
+    home.restart();
+    for input in home.store.line_after_restart(CHAT).await.unwrap().unwrap() {
+        assert!(home.store.carrier_confirmed(CHAT, input.starts.as_ref().unwrap()).await.unwrap());
+    }
+    home.store.start_settled(CHAT, "msg_first", false).await.unwrap();
+    assert!(home.waits().await.is_empty());
+    assert!(home.agent().get("missedPrompts").is_none());
+}

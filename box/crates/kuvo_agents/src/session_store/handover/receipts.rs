@@ -1,8 +1,9 @@
 //! The line owns a start until its native agent accepts it. Keep the IDs
 //! of requests in the same send beyond the line's lifetime: Undo can remove
-//! their carrier even after a native reset. The transcript remains the only
-//! copy of their text, origin and files.
+//! their carrier even after a native reset. No payload is copied into
+//! agent.json. A pending delivery in the line still has its full input.
 use super::saw_prompt;
+use crate::inbox::Start;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use std::{collections::HashSet, io, path::Path};
@@ -65,13 +66,13 @@ fn put(agent: &mut Agent, turn: &str, attempts: Vec<Receipt>) -> bool {
     true
 }
 
-pub(super) fn proven(agent: &Agent, turn: &str) -> bool {
+pub(in crate::session_store) fn proven(agent: &Agent, turn: &str) -> bool {
     attempts(agent, turn)
         .iter()
         .any(|r| r.phase == Phase::Proven)
 }
 
-pub(super) fn carried(agent: &Agent, turn: &str) -> impl Iterator<Item = String> {
+pub(in crate::session_store) fn carried(agent: &Agent, turn: &str) -> impl Iterator<Item = String> {
     attempts(agent, turn)
         .into_iter()
         .filter(|r| r.phase != Phase::Proven)
@@ -100,28 +101,76 @@ pub(super) fn prepare(
     put(agent, turn, saved)
 }
 
-pub(in crate::session_store) fn handing(agent: &mut Agent, turn: &str, message: &str) {
-    let mut saved = attempts(agent, turn);
-    if let Some(last) = saved.last_mut().filter(|r| r.phase == Phase::Prepared) {
-        last.phase = Phase::Handed;
-        last.message = Some(message.to_owned());
-        put(agent, turn, saved);
-    }
+/// An outcome always belongs to the specific attempt. No response, a
+/// transport error, and a missing positive-only receipt are all Unknown.
+/// Only the owner of a cancelled preparation or a native refusal can
+/// report NotSent. The line keeps Unknown until proof or Send Again.
+#[derive(Clone, PartialEq)]
+pub(in crate::session_store) enum Resolution {
+    NotSent(Proof),
+    Unknown(Start),
+    Received { provider: String, partial: bool },
 }
 
-pub(in crate::session_store) fn missed(agent: &mut Agent, turn: &str) {
+/// Only an explicit negative answer can release a write already in flight.
+/// A Stop can only cancel a preparation.
+#[derive(Clone, Copy, PartialEq)]
+pub(in crate::session_store) enum Proof {
+    BeforeWrite,
+    Refused,
+}
+
+/// The only transition out of outstanding. A native write binds the
+/// complete batch to the receipt in the line before the adapter can run.
+/// A refusal releases only this attempt, never an earlier answer.
+pub(in crate::session_store) fn settle(agent: &mut Agent, turn: &str, outcome: &Resolution) -> bool {
     let mut saved = attempts(agent, turn);
-    saved.retain(|r| r.phase == Phase::Proven);
-    if saved.is_empty() {
-        super::remember(agent, turn);
+    match outcome {
+        Resolution::Unknown(start) => {
+            let Some(last) = saved.last_mut().filter(|r| r.phase == Phase::Prepared) else {
+                return false;
+            };
+            last.phase = Phase::Handed;
+            last.message = start.handed.first().cloned();
+            last.thread.clone_from(&start.thread);
+        }
+        Resolution::NotSent(proof) => {
+            if *proof == Proof::BeforeWrite && saved.last().is_some_and(|r| r.phase == Phase::Handed) {
+                return false;
+            }
+            saved.retain(|r| r.phase == Phase::Proven);
+            if saved.is_empty() {
+                let changed = remember(agent, turn);
+                return put(agent, turn, saved) || changed;
+            }
+        }
+        Resolution::Received { provider, partial } => {
+            return received(agent, saved, provider, turn, *partial);
+        }
     }
-    put(agent, turn, saved);
+    put(agent, turn, saved)
+}
+
+fn remember(agent: &mut Agent, id: &str) -> bool {
+    let ids = agent.entry("missedPrompts").or_insert_with(|| json!([]));
+    if let Some(ids) = ids.as_array_mut() && !ids.iter().any(|kept| kept == id) {
+        ids.push(json!(id));
+        return true;
+    }
+    false
+}
+
+/// A previous reply on the original turn cannot answer for a continuation.
+pub(super) fn confirmed(agent: &Agent, start: &Start) -> bool {
+    start.carrier.as_ref().is_some_and(|carrier| attempts(agent, carrier).iter().any(|r| {
+        r.phase == Phase::Proven && r.message.as_ref() == start.handed.first()
+            && r.agent == crate::accounts::Provider::slot(&start.agent) && r.thread == start.thread
+    }))
 }
 
 // Retire only this attempt's requests. A later steer may also be owed.
 // A partial answer counts even if a retry needs a new native conversation.
-pub(super) fn received(agent: &mut Agent, provider: &str, turn: &str, partial: bool) -> bool {
-    let mut saved = attempts(agent, turn);
+fn received(agent: &mut Agent, mut saved: Vec<Receipt>, provider: &str, turn: &str, partial: bool) -> bool {
     let current = saved.last_mut().filter(|r| r.agent == provider);
     let mut changed = false;
     if let Some(mut pending) = agent.remove("missedPrompts") {
@@ -163,7 +212,7 @@ pub(super) fn confirm(
     provider: &str,
     turn: &str,
 ) -> io::Result<bool> {
-    let mut changed = received(agent, provider, turn, true);
+    let mut changed = settle(agent, turn, &Resolution::Received { provider: provider.to_owned(), partial: true });
     if let Some(slot) = agent
         .get_mut("threads")
         .and_then(|threads| threads.get_mut(provider))
@@ -194,7 +243,7 @@ pub(in crate::session_store) fn remove(agent: &mut Agent, removed: &HashSet<&str
             {
                 for id in receipt.carried {
                     if !removed.contains(id.as_str()) {
-                        super::remember(agent, &id);
+                        remember(agent, &id);
                     }
                 }
             }
