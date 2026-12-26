@@ -9,6 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
 import { relayStandIn } from "./stand-ins/relay-stand-in.mjs";
 import { watchTestProcesses } from "./stand-ins/test-home-processes.mjs";
+import { scenarioParts } from "./scenario-parts.mjs";
 import { createHash, createHmac } from "node:crypto";
 
 const scratchFolders = new Set();
@@ -138,6 +139,11 @@ function tiedLifetime() {
 /** `env`, marked as this run's: what's started with it goes when this process does. */
 export const tied = (env) => tiedLifetime()?.env(env) ?? env;
 
+// A runner can select an area or pass the scenario file straight to node --test.
+const area = process.env.KUVO_CONFORMANCE_AREA;
+const isolatedAccounts = area === "engine-sessions"
+  || scenarioParts("usage").includes(area ?? path.basename(process.argv[1] ?? "", ".test.mjs"));
+
 export function isolatedEnv(root) {
   const env = {};
   for (const name of ["PATH", "SystemRoot", "WINDIR", "PATHEXT"]) {
@@ -161,7 +167,7 @@ export function isolatedEnv(root) {
     KUVO_TEST_ROUTINE_GATHER_MS: "100",
     GIT_AUTHOR_NAME: "Tests", GIT_AUTHOR_EMAIL: "tests@example.com",
     GIT_COMMITTER_NAME: "Tests", GIT_COMMITTER_EMAIL: "tests@example.com",
-    ...(["usage", "engine-sessions"].includes(process.env.KUVO_CONFORMANCE_AREA) ? {
+    ...(isolatedAccounts ? {
       CODEX_HOME: path.join(account, ".codex"),
       CLAUDE_CONFIG_DIR: path.join(account, ".claude"), KUVO_TEST_PRICE_FEEDS: "off",
       KUVO_TEST_PATH_ONLY: "1",

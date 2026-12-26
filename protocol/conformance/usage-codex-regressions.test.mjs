@@ -22,6 +22,19 @@ const read = async call => {
   return answer.json.data;
 };
 
+// Refresh can return while the scan is still running. Wait for this version
+// of the rollout before checking which quota windows the reader accepted.
+async function refreshRollout(call, tokens) {
+  const usage = 'kuvo/agents/api/kuvo/usage';
+  const refresh = await call('POST',usage+'/refresh?zone=UTC',{});
+  assert.equal(refresh.status,200,refresh.text);
+  await until(async () => {
+    const history = await call('GET',usage+'?zone=UTC');
+    assert.equal(history.status,200,history.text);
+    return history.json.data.rows.some(r=>r.provider==='codex-cli'&&r.days.some(d=>d.tokens===tokens));
+  },'The Codex rollout with '+tokens+' tokens never appeared in usage history',30000,100);
+}
+
 test('a Codex renewal replaces the free monthly limit and cached models without a manual refresh', async t => {
   const codex = await scriptedCodex({signedIn:false});
   t.after(() => codex.close());
@@ -98,23 +111,27 @@ test('a complete Codex plan read replaces monthly turn data and refreshes models
   };
   await refresh('Free');
   // A native log can be the last source for a window when a plan changes.
-  const log = async () => {
+  // Use a priced model and different counts so each scan is visible in history.
+  const log = async input => {
     const timestamp = new Date().toISOString();
     write(path.join(home, 'sessions', 'quota.jsonl'), [
       {type:'session_meta', timestamp, payload:{id:'fixture-month'}},
-      {type:'turn_context', timestamp, payload:{model:'gpt-test'}},
-      {type:'event_msg', timestamp, payload:{type:'token_count', info:{last_token_usage:{input_tokens:10,output_tokens:1,total_tokens:11}},
+      {type:'turn_context', timestamp, payload:{model:'gpt-5'}},
+      {type:'event_msg', timestamp, payload:{type:'token_count', info:{last_token_usage:{input_tokens:input,output_tokens:1,total_tokens:input+1}},
         rate_limits:{primary:{used_percent:3,window_minutes:43200,resets_at:reset}}}},
     ].map(JSON.stringify).join('\n')+'\n');
-    assert.equal((await call('POST', 'kuvo/agents/api/kuvo/usage/refresh?zone=UTC', {})).status, 200);
-    return rows(await read(call))[0].windows;
+    await refreshRollout(call, input+1);
   };
-  assert.equal((await log())[0].source, 'turn');
+  const windows = async () => rows(await read(call))[0].windows;
+  await log(10);
+  // The native reader commits the counts before it tells limits about the turn.
+  await until(async () => (await windows())[0]?.source === 'turn', 'The monthly limit never came from the turn');
   write(path.join(home, 'fixture-catalog.json'), catalog('new-model'));
   report({planType:'pro', primary:{usedPercent:8, windowDurationMins:10080, resetsAt:reset}});
   const paid = await refresh('Pro');
   assert.deepEqual(paid.windows.map(w => w.minutes), [10080]);
-  assert.deepEqual((await log()).map(w => w.minutes), [10080]);
+  await log(20);
+  assert.deepEqual((await windows()).map(w => w.minutes), [10080]);
   const offers = async id => {
     const reply = await request(listener, 'GET', 'kuvo/models/offered', undefined, {'x-kuvo-from':'app'});
     return reply.json.models.some(m => m.providerID === 'codex-cli' && m.id === id);
@@ -155,16 +172,7 @@ test('Codex provenance: two accounts cannot share an unattributed native quota l
     {type:'turn_context',timestamp:at,payload:{model:'gpt-5'}},
     {type:'event_msg',timestamp:at,payload:{type:'token_count',info:{last_token_usage:{input_tokens:100,output_tokens:10,total_tokens:110}},rate_limits:{secondary:{used_percent:0,window_minutes:10080,resets_at:firstReset}}}},
   ].map(JSON.stringify).join('\n')+'\n');
-  // Refresh can return while the scan is still running. Seeing the tokens proves
-  // the scan that also observes quota has reached this shared rollout.
-  const usage = 'kuvo/agents/api/kuvo/usage';
-  const refresh = await call('POST',usage+'/refresh?zone=UTC',{});
-  assert.equal(refresh.status,200,refresh.text);
-  await until(async () => {
-    const history = await call('GET',usage+'?zone=UTC');
-    assert.equal(history.status,200,history.text);
-    return history.json.data.rows.some(r=>r.provider==='codex-cli'&&r.days.some(d=>d.tokens>0));
-  },'The shared Codex rollout never appeared in usage history',30000,100);
+  await refreshRollout(call, 110);
   const scanned = await read(call);
   assert.ok(!rows(scanned).some(r=>r.windows.some(w=>w.resetsAt===firstReset*1000)),JSON.stringify(rows(scanned)));
   assert.equal((await call('POST',base+'/refresh',{})).status,200);

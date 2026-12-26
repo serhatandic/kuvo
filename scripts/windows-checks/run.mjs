@@ -20,7 +20,8 @@ if (kind !== "conformance") throw new Error("Only native conformance checks are 
   for (const name of fs.readdirSync(runner).sort()) {
     if (name.endsWith(".test.mjs") && !indexed.has(name)) files.set(name.slice(0, -9), name);
   }
-  const selected = filters.length ? filters : [...files.keys()];
+  const { scenarioParts } = await import(pathToFileURL(path.join(runner, "scenario-parts.mjs")).href);
+  const selected = filters.length ? filters.flatMap(scenarioParts) : [...files.keys()];
   const areas = [];
   const seen = new Set();
   for (const area of selected) {
@@ -72,7 +73,7 @@ if (kind !== "conformance") throw new Error("Only native conformance checks are 
   }
   // The released machine homes the updates area's Linux installer cases start from, made from the
   // staged tags as the coverage map says.
-  if (!native && areas.includes("updates") && !process.env.KUVO_CONFORMANCE_RELEASED_MACHINES) {
+  if (!native && areas.includes("updates-install") && !process.env.KUVO_CONFORMANCE_RELEASED_MACHINES) {
     const cache = fs.mkdtempSync(path.join(process.env.TEMP, "released-machines-"));
     const generator = pathToFileURL(path.join(runner, "compat", "generate.mjs")).href;
     const made = spawnSync("node", ["--input-type=module", "-e",
