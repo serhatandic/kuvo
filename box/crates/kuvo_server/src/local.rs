@@ -39,10 +39,19 @@ use crate::{
 /// wrong meets it, and the box never holds more than this for one request.
 pub(crate) const MAX_BODY: usize = 64 * 1024 * 1024;
 
+#[derive(Clone)]
+pub(crate) enum Routes {
+    Open(Dispatcher),
+    Starting {
+        health: Bytes,
+        pending: tokio::sync::watch::Receiver<Option<Dispatcher>>,
+    },
+}
+
 pub(crate) async fn serve(
     socket: TcpStream,
     authorization: Arc<str>,
-    dispatcher: Dispatcher,
+    dispatcher: Routes,
     leaving: CancellationToken,
 ) {
     let _ = socket.set_nodelay(true);
@@ -163,7 +172,7 @@ fn too_large() -> Response<ResponseBody> {
 async fn answer(
     mut request: Request<Incoming>,
     authorization: &str,
-    dispatcher: Dispatcher,
+    dispatcher: Routes,
     socket: Arc<TcpStream>,
     shutdown: CancellationToken,
 ) -> Response<ResponseBody> {
@@ -175,6 +184,31 @@ async fn answer(
     {
         return empty(StatusCode::UNAUTHORIZED);
     }
+    let dispatcher = match dispatcher {
+        Routes::Open(dispatcher) => dispatcher,
+        Routes::Starting { health, mut pending } => {
+            // The keeper (including the released one) asks directly. An app's
+            // info request needs the real features and account, like any other
+            // request. Never accept its body or send a provisional reply here.
+            if request.method() == http::Method::GET
+                && request.uri().path() == "/kuvo/info"
+                && pending.borrow().is_none()
+                && !request.headers().contains_key("x-kuvo-from")
+                && !request.headers().contains_key("x-kuvo-route-version")
+                && !request.headers().contains_key(header::UPGRADE)
+            {
+                let mut response = empty(StatusCode::OK);
+                response.body_mut().inner = Full::new(health).map_err(|never| match never {}).boxed_unsync();
+                response.headers_mut().insert(header::CONTENT_TYPE, http::HeaderValue::from_static("application/json"));
+                response.headers_mut().insert(header::CONNECTION, http::HeaderValue::from_static("close"));
+                return response;
+            }
+            let Ok(ready) = pending.wait_for(Option::is_some).await else {
+                return empty(StatusCode::SERVICE_UNAVAILABLE);
+            };
+            ready.clone().expect("waiting for the dispatcher")
+        }
+    };
     let upgrade = request
         .headers()
         .contains_key(header::UPGRADE)

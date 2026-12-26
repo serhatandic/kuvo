@@ -159,6 +159,8 @@ A list's number is the relay's term of its main (`relayTerm` in the leadership; 
 
 Where the database is damaged, all that can still be read of it goes on in a new one, made in `run/messages-mended/`. The damaged one stays beside it in `run/messages-damaged-<when>/`, the latest one only.
 
+[Release admission](updates-unstoppable.md#when-the-new-release-can-take-work) keeps the resident from accepting changes until the keeper commits. The following compatibility rule describes the earlier writers and the files a new reader can still find.
+
 While an update is on trial, what a Kuvo before this database reads (`inbox` in `agent.json`; the betas' files) is written after each change, before it's answered. What isn't written there yet is marked `behind`, and tried again. That Kuvo's own changes are taken in once, as the next update is tried (`run/previous` tells one trial from another): Kuvo started again within the same trial goes by the database, and so does one that was up before the next was tried. Where that Kuvo went on from a file that was behind, what left the line here stays out, and what only this line has waits as not confirmed, unless the conversation has it.
 
 ## Message formats

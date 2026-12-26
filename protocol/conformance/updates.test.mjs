@@ -1688,7 +1688,6 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     write(path.join(peer.home, selected, "boxes.json"), signed);
   }
   write(path.join(member.home, previous, "boxes.json"), bridge);
-  write(trial, previous + "/bin");
   const sender = "ses_confirmedWork", recipient = "ses_returningWork";
   const mainChild = "ses_childOfReturning", memberChild = "ses_childOfConfirmed";
   const mainToolChild = "ses_toolChildOfReturning", memberToolChild = "ses_toolChildOfConfirmed";
@@ -1702,6 +1701,10 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   }
   const updateEnv = { KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key };
   const [observer, returning] = await Promise.all([main.start(binary, updateEnv).ready(), member.start(binary, updateEnv).ready()]);
+  // A running writer can see a switch begin. New candidates do not connect
+  // at all before confirmation (updates-trial), but a peer that is already
+  // connected must still be kept out of work placement during the switch.
+  write(trial, previous + "/bin");
   // The children are at work, so a stop that reaches one ends its turn.
   for (const [computer, children] of [[main, [mainChild, mainToolChild]], [member, [memberChild, memberToolChild]]]) {
     for (const child of children) await computer.agents.holdTurn(child);

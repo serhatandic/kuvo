@@ -694,8 +694,12 @@ private final class InTheTests {}
         defer { helper.stop(); cleanUp() }
         try await helper.start()
         let host = json(helper.file)
-        let first = try await post(host, "/link/identity", [:])
         let service = "\(Self.helperID).phone-link"
+        #expect(try await post(host, "/link/inspect", [:], authorized: false).status == 401)
+        #expect(try await post(host, "/link/inspect", [:]).status == 503)
+        #expect(keychain.read(service, "key") == .missing)
+        let first = try await post(host, "/link/identity", [:])
+        #expect(linkKeys(try await post(host, "/link/inspect", [:]).json) == linkKeys(first.json))
         let firstKey = try #require(keychain.read(service, "key").data)
         let original = try #require(LinkIdentityRotation.publicKey(of: firstKey))
         let link = run.appending(path: "link.json")
@@ -714,6 +718,9 @@ private final class InTheTests {}
         try write(link, #"{"formatVersion":1,"keyNow":"\#(renewed)","departedKey":"\#(original)"}"#)
         try await helper.start()
         let restarted = json(helper.file)
+        #expect(linkKeys(try await post(restarted, "/link/inspect", [:]).json) == linkKeys(candidate.json))
+        #expect(keychain.read(service, "key").data == firstKey)
+        #expect(keychain.read(service, "pending").data == bytes)
         #expect(linkKeys(try await post(restarted, "/link/identity", [:]).json) == linkKeys(candidate.json))
         #expect(keychain.read(service, "pending") == .missing)
         #expect(try await post(restarted, "/link/rotate", stage).status == 409)
