@@ -9,6 +9,7 @@ import { bench } from "./bench.mjs";
 import { boxBinary, relayAddress, until } from "./adapter.mjs";
 import { hasWire, loadWire, relayDesktop } from "./paired.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
+import { readSetup } from "./setup-store.mjs";
 import { changeGrants } from "./vault-rows.mjs";
 
 const VAULT = "kuvo/vault";
@@ -375,7 +376,7 @@ test("joined computers keep independent sealed copies, local-only items stay put
     fs.readFileSync(path.join(b.other.home, "box/vault/test-system-key")), "each computer has its own system-key stand-in");
   assert.notDeepEqual(fs.readFileSync(itemPath(main, shared.id)), fs.readFileSync(itemPath(b.other, shared.id)), "each computer seals its own copy");
   for (const computer of [main, b.other]) {
-    const link = fs.readFileSync(path.join(computer.home, "run/link.json"), "utf8");
+    const link = JSON.stringify(readSetup(path.join(computer.home, "run/link.json")));
     assert.ok(!link.includes(secret("shared")) && !link.includes(secret("dev-only")), "setup catalogue contains no values");
   }
 
