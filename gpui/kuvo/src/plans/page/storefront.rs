@@ -71,9 +71,14 @@ impl PlansView {
             .into_any_element()
     }
 
-    /// What the box refused, in its words.
+    /// What the box refused, in its words; or that a checkout cancelled here is still open in the browser.
     fn problem_line(&self) -> Option<gpui::Div> {
-        self.problem.clone().map(|problem| div().w_full().child(Notice::said("plans-problem", Tone::Error, problem)))
+        let said = match &self.problem {
+            Some(problem) => Notice::said("plans-problem", Tone::Error, problem.clone()),
+            None if self.left_open => Notice::inline("plans-left-open", Tone::Info, "Checkout cancelled").detail("Close its page in your browser too: it can still be paid.").callout(),
+            None => return None,
+        };
+        Some(div().w_full().child(said))
     }
 
     /// A sandbox's new plan: its name, the sizes with its own marked, and a button on each other
@@ -90,7 +95,7 @@ impl PlansView {
             let without = licensed(availability).1;
             (!without.is_empty()).then(|| format!("{} doesn’t include the work licence: the one with this plan ends when it changes.", without.join(" and ")))
         } else {
-            account.own_licence().and_then(|_| including(availability)).map(|which| format!("{which} the work licence: pick one and yours stops renewing."))
+            account.own_licence().and_then(|own| including(availability).map(|which| format!("{which} the work licence. Pick one and {}", stops_renewing(own))))
         };
         let columns = self.columns(availability, current.as_deref(), false, cx);
         div()
@@ -117,7 +122,7 @@ impl PlansView {
                             .gap(space::S1)
                             .child(div().debug_selector(|| "plans-headline".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(format!("Change {name}’s plan")))
                             .child(div().debug_selector({ let hint = hint.clone(); move || format!("plans-summary-{hint}") }).text_ui(TypeSize::Small).text_color(c.text_muted).child(hint))
-                            .children(licence.map(|words| div().debug_selector(|| "plans-change-licence".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(words))),
+                            .children(licence.map(|words| div().debug_selector({ let words = words.clone(); move || format!("plans-change-licence-{words}") }).text_ui(TypeSize::Small).text_color(c.text_muted).child(words))),
                     )
                     .child(self.billing_pill(availability.saving.clone(), cx)),
             )
@@ -186,10 +191,7 @@ impl PlansView {
         let licence = account.me.is_some() && (!account.signed_in() || account.licence.is_some()) && account.licence_now() == Held::None;
         let rented = account.sandboxes().len();
         // (Said before anything is bought: nobody pays for two without knowing.)
-        let own = account.own_licence().filter(|_| offers.open()).and_then(|own| {
-            let day = own.period_end.as_deref().and_then(super::super::long_day).unwrap_or_else(|| "the end of what you paid for".into());
-            including(offers).map(|which| format!("{which} the work licence. Buy one and yours stops renewing: it stays valid until {day} and isn’t refunded."))
-        });
+        let own = account.own_licence().filter(|_| offers.open()).and_then(|own| including(offers).map(|which| format!("{which} the work licence. Buy one and {}", stops_renewing(own))));
         let narrow = self.narrow();
         // Sandboxes aren't on sale and the licence is: it comes first, and they follow with their waitlist.
         let paused = !offers.open();
@@ -546,6 +548,12 @@ impl PlansView {
 fn licensed(availability: &Availability) -> (Vec<&str>, Vec<&str>) {
     let names = |includes: bool| availability.plans.iter().filter(move |plan| plan.includes_licence == includes).map(|plan| plan.price.name.as_str()).collect();
     (names(true), names(false))
+}
+
+/// What becomes of a licence of their own once a plan includes one.
+fn stops_renewing(own: &kuvo_box::plans::Subscription) -> String {
+    let day = own.period_end.as_deref().and_then(super::super::long_day).unwrap_or_else(|| "the end of what you paid for".into());
+    format!("yours stops renewing: it stays valid until {day} and isn’t refunded.")
 }
 
 /// Which plans include it, as a sentence starts: "Medium and Large include".

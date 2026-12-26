@@ -1830,7 +1830,9 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
                 account.remember_availability(answer.value.clone());
             }
             let rented = (call.request.path == "kuvo/account/availability").then(|| account.rented(&scope)).flatten();
-            if answer.status < 400 {
+            // (A checkout asked about every few seconds changes no list until it's paid.)
+            let waits = R::ROUTE.method == "GET" && call.request.path.starts_with("kuvo/account/holds/") && answer.value["state"] != "paid";
+            if answer.status < 400 && !waits {
                 account.rentals();
             }
             let mut answer = answer;

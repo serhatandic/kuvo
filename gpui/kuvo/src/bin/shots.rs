@@ -1628,6 +1628,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "p1-spot-offline", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
     Screen { slug: "p1-spot-paid-late", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
     Screen { slug: "p1-spot-waiting-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-expired", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
+    Screen { slug: "p1-spot-let-go", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_let_go) },
     // Someone with a work licence of their own: before buying a plan that includes one, and as it's paid. Then a Medium's change, where Small has none.
     Screen { slug: "p1-own-licence-plans", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-own-licence-plans-narrow", width: 760., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
@@ -4085,6 +4087,13 @@ fn p1b_declined(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     p1b_buy(workspace, window, cx);
     if let Some(plans) = plans_view(workspace, cx) {
         plans.update(cx, |plans, cx| plans.check_now(cx));
+    }
+}
+/// A checkout cancelled here, its page still open in the browser.
+fn p1b_let_go(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_buy(workspace, window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| plans.close(cx));
     }
 }
 fn p1_add_computer(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -8169,8 +8178,10 @@ fn main() -> anyhow::Result<()> {
                         _ => ("held", Some(252), true),
                     });
                     cloud.refuse_state = spot == "offline";
-                    if spot == "paid-late" {
-                        cloud.checkout = "paid";
+                    match spot {
+                        "paid-late" => cloud.checkout = "paid",
+                        "expired" => cloud.checkout = "expired",
+                        _ => {}
                     }
                 }
                 if screen.slug == "p1b-declined" {

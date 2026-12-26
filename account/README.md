@@ -120,7 +120,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `GET /me` | signed in | The account. An optional `Kuvo-Account-Holder: <setupId> <holder>` registers an older session or refreshes its hint after handover. |
 | `GET /sessions`, `DELETE /sessions/:id` | signed in | The account's sessions; ending one (the current one signs out) |
 | `POST /holds` | signed in | `{plan, billing, setupId?, resubscribe?, count?}`: opens the plan's Creem checkout (`checkoutUrl`) and reserves its units for 5 minutes, until `expiresAt` (`reservation`, as below; after two that ran out unpaid it reserves none and `expiresAt` is now). A new one gives up the reservation the account had open. Over 10 in 15 minutes: `too_many_holds`. `count` (1–10, default 1) buys that many of the plan in one checkout: the hold takes count × the plan's units (refused with `sandbox_limit` past ten live, `sold_out` past capacity), Creem bills one subscription with `units: count`, and paying it makes that many sandboxes; a grant with that many left covers them whole. With a grant for the plan: the sandbox is made at once, `state: "paid"`, and `checkoutUrl` is `CHECKOUT_SUCCESS_URL`. `resubscribe` names the account's ended sandbox: once paid (or on its own grant, if that still stands) that same sandbox comes back, with its machine, data and computer, instead of a new one. Refused with `not_resumable` once its machine is gone (past the export window, erased or charged back), while it's live, or while its old subscription isn't cancelled (an unpaid or paused one can still be collected and bring it back itself), and with `plan_change_unsupported` for another plan where the provider can't resize |
-| `GET /holds/:id` | signed in | `{id, state, reservation?}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` (unpaid for an hour). A pending sandbox checkout's `reservation` is `{state, secondsLeft?, room}`: `held` with the seconds left by this server's clock, `ended`, or `none` (it never had one), and whether what it's for still fits. Without a reservation it stays `pending` and can be paid |
+| `GET /holds/:id` | signed in | `{id, state, reservation?}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` (unpaid for an hour). One that was charged always reads `paid`. A pending sandbox checkout's `reservation` is `{state, secondsLeft?, room}`: `held` with the seconds left by this server's clock, `ended`, or `none` (it never had one), and whether what it's for still fits. Without a reservation it stays `pending` and can be paid |
 | `DELETE /holds/:id` | signed in | Cancels: its reservation ends at once |
 | `DELETE /waitlist` | signed in | Leaves it |
 | `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes: `sandboxes` lists every one a subscription bills (several when one checkout bought several); `sandbox` is the first, as before. A sandbox's `state` is `starting`, `ready`, `failed` (it couldn't be made; boxes since the route's start know it) or `ended`, and one starting for longer than it should has `slow: true` |
@@ -167,10 +167,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
   parallel-holds test checks it).
 - **Reservations** (`RESERVATION` in `src/sales.ts`): an unpaid checkout keeps its units for 5 minutes.
   Once two of an account's or a network's ran out unpaid within a day (counted as reserved time, so
-  cancelling just before the end counts too), neither gets another that day: checkouts open with
+  cancelling just before the end counts too, and a spot still open counts whole), neither gets another that day: checkouts open with
   nothing reserved. A network can be an office or a mobile carrier, so this never stops anyone from
   buying: a checkout can be paid with its reservation over or without one, and paid it always gets its
-  sandboxes, over capacity if need be.
+  sandboxes, over capacity if need be, and also with the rentals switch turned off since its link was
+  given out (`holds.offered_in`; the owner is mailed).
 - **Payments** (`src/billing.ts`, `src/creem.ts`): the hold's id is the checkout's `request_id`
   and in its metadata. A webhook is checked and then only names what to read back from Creem; a
   repeat (same event id) is ignored. Read-backs of one subscription run one at a time, so events

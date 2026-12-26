@@ -230,6 +230,13 @@ fn checkout_explains_when_to_start_again_and_when_payment_is_unknown(cx: &mut Te
         stand_in.checkout_becomes(state);
         check_payment(&page, cx);
         checkout_screen(cx, title, false, true);
+        // (Its page in the browser may have been paid meanwhile, or still be: nothing is said for certain.)
+        let says = match state {
+            "cancelled" => "If you already paid, it still counts. If not, close its page in your browser.",
+            "expired" => "If you already paid, it still counts. If not, close its page in your browser and start again.",
+            _ => "You weren’t charged. Try a different card.",
+        };
+        assert!(shown(cx, &format!("checkout-says-{says}")), "{state}");
         click(cx, "plans-paying-again");
         checkout_screen(cx, "Finish checkout in your browser", true, false);
     }
@@ -305,6 +312,17 @@ fn a_licence_held_isnt_offered_again(cx: &mut TestAppContext) {
     assert!(shown(cx, "plans-own-licence"));
     click(cx, "plans-buy-pro");
     assert!(shown(cx, "checkout-line-4 CPUs · 8 GB memory · 50 GB disk · Work licence included, so yours stops renewing"));
+}
+
+/// Changing a Small to a plan that includes the licence says what becomes of one's own, as buying does.
+#[gpui::test]
+fn changing_to_a_plan_with_the_licence_says_what_becomes_of_your_own(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(vec![Sandbox::new("ci-runner", "starter", "monthly", "ready", "2026-12-28T00:00:00.000Z")], Licence::Own));
+    let (workspace, _page, cx) = open(cx, stand_in);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans:sub_ci-runner", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "plans-change-licence-Medium and Large include the work licence. Pick one and yours stops renewing: it stays valid until 14 January 2027 and isn’t refunded."));
 }
 
 /// A plan or billing that changes at renewal says so on its card, billing as the box says it
@@ -1425,7 +1443,7 @@ fn a_smaller_plan_can_always_be_picked_and_a_bigger_one_needs_room(cx: &mut Test
     show(cx, rented());
     assert!(shown(cx, "plans-switch-starter") && shown(cx, "plans-switch-max"));
     assert!(shown(cx, "plans-summary-Pick its new plan. It keeps its sessions, bots and files."));
-    assert!(shown(cx, "plans-change-licence"), "Small doesn't include the licence that comes with Medium");
+    assert!(shown(cx, "plans-change-licence-Small doesn’t include the work licence: the one with this plan ends when it changes."), "Small doesn't include the licence that comes with Medium");
 
     // The last room went after the page was read.
     stand_in.cloud(Cloud { sold_out: Some("max"), ..rented() });
@@ -1545,8 +1563,11 @@ fn cancel_and_quitting_give_the_spot_back(cx: &mut TestAppContext) {
     let (stand_in, page, cx) = paying(cx, Some(("held", Some(300), true)));
     click(cx, "plans-paying-cancel");
     assert_eq!(stand_in.cloud_now().unwrap().released, vec!["hold_1".to_owned()]);
+    let left_open = bounds(cx, "plans-left-open").expect("its page in the browser can still be paid");
+    assert!(left_open.size.height < px(90.) && left_open.size.width > px(400.), "its words have their room: {left_open:?}");
     click(cx, "plans-buy-pro");
     assert_eq!(sheet(&page, cx), Some("paying"));
+    assert!(!shown(cx, "plans-left-open"));
     // (The app's own quitting. The test's `quit` frees this window's context first.)
     TestAppContext::update(cx, |cx| cx.shutdown());
     assert_eq!(stand_in.cloud_now().unwrap().released, vec!["hold_1".to_owned(), "hold_2".to_owned()]);

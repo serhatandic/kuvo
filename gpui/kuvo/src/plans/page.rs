@@ -67,6 +67,8 @@ pub struct PlansView {
     step: Step,
     /// What the box refused on the page itself, in its words.
     problem: Option<String>,
+    /// A checkout was cancelled here: its page in the browser can still be paid, which is said.
+    left_open: bool,
     /// The plans you'll be told about when they're back.
     waitlisted: Vec<String>,
     focus: FocusHandle,
@@ -113,6 +115,7 @@ impl PlansView {
             changing: None,
             step: Step::Choosing,
             problem: None,
+            left_open: false,
             waitlisted: Vec::new(),
             focus: cx.focus_handle(),
             changing_busy: false,
@@ -276,6 +279,7 @@ impl PlansView {
         let count = self.count;
         let resubscribing = self.resubscribing.clone();
         self.step = Step::Opening;
+        self.left_open = false;
         cx.notify();
         self.run(move |client| match &choice {
             Choice::Plan(plan) => client.hold(plan, billing, count, resubscribing.as_deref()),
@@ -423,10 +427,11 @@ impl PlansView {
     }
 
     /// Cancel: a checkout under way is let go (nothing was paid), and the sheet closes.
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub fn close(&mut self, cx: &mut Context<Self>) {
         // (What was asked meanwhile is let go: a sign-in or checkout still on its way opens nothing.)
         self.work = None;
         if let Some(id) = self.unpaid() {
+            self.left_open = true;
             let (client, live) = self.client(cx);
             if live {
                 self.release = Some(cx.background_executor().spawn(async move { client.release_checkout(&id).ok(); }));
@@ -528,9 +533,9 @@ impl PlansView {
             Step::Paying { state: Declined, .. } => retry(
                 handoff("Card declined", "You weren’t charged. Try a different card.", StatusMark::failed(), self.order(cx), cx), "Try again"),
             Step::Paying { state: Cancelled, .. } => retry(
-                handoff("Checkout cancelled", "You weren’t charged.", icon(IconName::Close), self.order(cx), cx), "Start again"),
+                handoff("Checkout cancelled", "If you already paid, it still counts. If not, close its page in your browser.", icon(IconName::Close), self.order(cx), cx), "Start again"),
             Step::Paying { state: Expired, .. } => retry(
-                handoff("Checkout expired", "You weren’t charged. Start a new checkout to pay.", icon(IconName::Clock), self.order(cx), cx), "Start again"),
+                handoff("Checkout expired", "If you already paid, it still counts. If not, close its page in your browser and start again.", icon(IconName::Clock), self.order(cx), cx), "Start again"),
         };
         Some(crate::overlay::sheet(
             "plans-sheet",

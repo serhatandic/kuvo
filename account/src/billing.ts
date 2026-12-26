@@ -7,7 +7,7 @@
 // without word, so a lost webhook only delays things.
 
 import { addressGroup } from "../../relay/src/address.ts";
-import { salesAudience, salesOpen } from "./owner-settings.ts";
+import { promisedMode, salesAudience, salesOpen } from "./owner-settings.ts";
 import { HOUR } from "./clock.ts";
 import { productFor, productId } from "./config.ts";
 import { signatureValid, type CreemStatus, type CreemSubscription } from "./creem.ts";
@@ -32,7 +32,7 @@ type Effect =
   | { kind: "plan_ended"; accountId: string; plan: PlanId | null }
   | { kind: "stop_licence_renewal"; subscriptionId: string }
   | { kind: "room_freed" }
-  | { kind: "deferred_sale"; subscriptionId: string }
+  | { kind: "late_sale"; subscriptionId: string; made: boolean }
   | { kind: "unmatched_sale"; subscriptionId: string; cancel: boolean; first: boolean }
   | { kind: "dispute"; subscriptionId: string };
 
@@ -116,6 +116,7 @@ export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: Plan
   });
   await afterCheckout(deps, ipHash);
   if (!salesOpen(deps, "rentals", who.accountId)) throw new ApiError("sales_paused");
+  deps.db.run("UPDATE holds SET offered_in = ?2 WHERE id = ?1", hold.id, deps.config.creem.mode);
   // Said last: opening the checkout took some of its time.
   const reservation = reservationOf(deps, deps.db.get<HoldRow>(HOLD_ROW, hold.id, who.accountId)!);
   return { ...hold, checkoutUrl: checkout.url, reservation };
@@ -157,25 +158,28 @@ const HOLD_ROW = "SELECT state, units, created_at, expires_at FROM holds WHERE i
  * How one of the buyer's checkouts stands, by a sandbox's hold id or a licence's request id. Only
  * its owner reads it; anyone else's (or none) is not_found. One whose spot ran out is still pending:
  * it can be paid, and older apps go on waiting for it. `reservation` says how its spot stands.
+ * One that was charged is never cancelled or expired, even while its sandbox waits for sales to reopen.
  */
 export function checkoutState(deps: Deps, who: Signedin, id: string): { id: string; state: CheckoutState; reservation?: ReservationView } {
   const held = deps.db.get<HoldRow>(HOLD_ROW, id, who.accountId);
   if (held) {
     const state: CheckoutState =
       held.state === "sold" ? "paid"
+      : charged(deps, id) ? "paid"
       : held.state === "released" ? "cancelled"
       : held.created_at + CHECKOUT_WAIT <= deps.clock.now() ? "expired"
       : "pending";
     return { id, state, ...(state === "pending" ? { reservation: reservationOf(deps, held) } : {}) };
   }
-  const licence = deps.db.get<{ paid: number }>(
-    `SELECT EXISTS (SELECT 1 FROM subscriptions s WHERE s.request_id = c.request_id) AS paid
-     FROM checkouts c WHERE c.request_id = ?1 AND c.account_id = ?2 AND c.kind = 'licence'`,
-    id,
-    who.accountId,
-  );
-  if (licence) return { id, state: licence.paid === 1 ? "paid" : "pending" };
-  throw new ApiError("not_found");
+  const licence = deps.db.get<{ created_at: number }>(
+    "SELECT created_at FROM checkouts WHERE request_id = ?1 AND account_id = ?2 AND kind = 'licence'", id, who.accountId);
+  if (!licence) throw new ApiError("not_found");
+  return { id, state: charged(deps, id) ? "paid" : licence.created_at + CHECKOUT_WAIT <= deps.clock.now() ? "expired" : "pending" };
+}
+
+/** Whether a checkout was paid, by its request id (a trial, or a first payment that failed, has paid nothing). */
+function charged(deps: Deps, requestId: string): boolean {
+  return !!deps.db.get("SELECT 1 FROM subscriptions WHERE request_id = ?1 AND status NOT IN ('trialing', 'unpaid')", requestId);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -277,17 +281,19 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         checkout.hold_id,
       );
       let sandboxes = holdSandboxes();
-      const hold = deps.db.get<{ state: string; quantity: number }>("SELECT state, quantity FROM holds WHERE id = ?", checkout.hold_id);
+      const hold = deps.db.get<{ state: string; quantity: number; offered_in: string | null }>("SELECT state, quantity, offered_in FROM holds WHERE id = ?", checkout.hold_id);
       if (!sandboxes.length && sub.status === "active" && hold?.state !== "sold") {
         // The payment is confirmed (a trial has paid nothing yet): the hold becomes its sandboxes, over capacity or not.
-        // A link issued before closing can still be paid. Commit the subscription and
-        // receipt together. Its unsold hold tells the minute job to recheck on reopening.
+        // A link given out before closing can still be paid, and gets its sandbox. One that never
+        // was waits: commit the subscription and receipt together, and its unsold hold tells the
+        // minute job to recheck on reopening. The owner hears of either.
         if (deps.db.get("SELECT 1 FROM disputes WHERE subscription_id = ?", sub.id)) return;
         if (!salesOpen(deps, "rentals", checkout.account_id)) {
-          if (known?.status !== "active" || known.period_end !== sub.periodEnd) {
-            effects.push({ kind: "deferred_sale", subscriptionId: sub.id });
+          const made = hold?.offered_in != null && hold.offered_in === promisedMode(deps);
+          if (made || known?.status !== "active" || known.period_end !== sub.periodEnd) {
+            effects.push({ kind: "late_sale", subscriptionId: sub.id, made });
           }
-          return;
+          if (!made) return;
         }
         recordSale(deps, checkout.hold_id);
         deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE hold_id = ?1", checkout.hold_id, sub.id);
@@ -426,9 +432,11 @@ async function runEffects(deps: Deps, effects: Effect[]): Promise<void> {
               console.error(`Cancellation of unmatched subscription ${effect.subscriptionId} unconfirmed. Will recheck.`));
           }
           break;
-        case "deferred_sale":
+        case "late_sale":
           await raiseAlert(deps, "refund_failed", "A sandbox payment arrived while paid rentals were off",
-            `Subscription ${effect.subscriptionId} is active. Kuvo will check it again when paid rentals reopen. If sales will stay closed, cancel the subscription and refund the payment in Creem.`, 0);
+            effect.made
+              ? `Subscription ${effect.subscriptionId} is active. Its checkout was opened while paid rentals were on, so its sandbox is made. If it can't run now, cancel the subscription and refund the payment in Creem.`
+              : `Subscription ${effect.subscriptionId} is active. Kuvo will check it again when paid rentals reopen. If sales will stay closed, cancel the subscription and refund the payment in Creem.`, 0);
           break;
         case "room_freed":
           await notifyWaitlist(deps);

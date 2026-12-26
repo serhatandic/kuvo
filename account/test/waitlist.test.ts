@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { admin, buy, call, clock, creem, db, deliver, hold, humanCheck, mail, MINUTE, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
+import { admin, buy, call, clock, creem, db, deps, deliver, hold, humanCheck, mail, MINUTE, minuteJob, overview, setCapacity, signIn, useService } from "./http.ts";
 
 useService();
 
@@ -81,6 +81,28 @@ describe("the waitlist", () => {
     // Room that is news still goes on down the list at once.
     await setCapacity(2);
     assert.deepEqual(roomMails(), ["w1@example.com", "w2@example.com", "w3@example.com"]);
+  });
+
+  it("a mail that can't be sent is tried later and later, and holds up nobody else", async () => {
+    await join("gone@example.com", "starter");
+    let tries = 0;
+    const mailer = deps().mailer;
+    const send = mailer.send.bind(mailer);
+    mailer.send = async (message) => {
+      if (message.to !== "gone@example.com") return send(message);
+      tries++;
+      throw new Error("refused");
+    };
+    try {
+      await setCapacity(1);
+      for (let i = 0; i < 24 * 60; i++) { clock.advance(MINUTE); await minuteJob(); }
+      assert.ok(tries >= 5 && tries <= 12, `${tries} tries in a day`);
+      await join("next@example.com", "starter");
+      await minuteJob();
+      assert.deepEqual(roomMails(), ["next@example.com"]);
+    } finally {
+      mailer.send = send;
+    }
   });
 
   it("no mail while sales are paused; ending the pause lets the list move", async () => {

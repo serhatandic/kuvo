@@ -60,6 +60,14 @@ export function salesAudience(deps: Deps, sale: Sale): "all" | string | null {
   return deps.db.get<{ id: string }>("SELECT id FROM accounts WHERE email = ?", deps.config.ownerEmail)?.id ?? null;
 }
 
+/**
+ * The mode a checkout must have been offered in (`holds.offered_in`) for its payment to count with the
+ * rentals switch off: whoever was let buy and pays late still gets the sandbox. Null: none does.
+ */
+export function promisedMode(deps: Deps): "test" | "live" | null {
+  return deps.config.creem.mode === "live" || deps.config.ownerTestRentals ? deps.config.creem.mode : null;
+}
+
 export function salesOpen(deps: Deps, sale: Sale, accountId: string | null): boolean {
   const audience = salesAudience(deps, sale);
   return audience === "all" || (audience !== null && audience === accountId);

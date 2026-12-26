@@ -668,6 +668,11 @@ describe("the work licence", () => {
     clock.advance(31 * DAY);
     await deliver(creem().renew(sandbox));
     assert.deepEqual((await call("GET", "/v1/licence", { token })).json, included);
+    // Ended, and brought back by its same subscription.
+    await deliver(creem().setStatus(sandbox, "canceled"));
+    assert.equal((await call("GET", "/v1/licence", { token })).json.active, false);
+    await deliver(creem().setStatus(sandbox, "active"));
+    assert.deepEqual((await call("GET", "/v1/licence", { token })).json, included);
     for (const plan of ["pro", "starter"]) {
       const changed = await call("POST", `/v1/subscriptions/${sandbox}/change`, { token, body: { plan, billing: "monthly" } });
       assert.equal(changed.status, 200, changed.text);

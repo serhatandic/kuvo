@@ -366,12 +366,36 @@ describe("owner panel", () => {
     assert.match((await get(path)).text, /New &lt;incident&gt;/);
   });
 
-  it("a late payment survives restart and is fulfilled only on reopening without a second webhook", async () => {
+  it("a checkout given out before sales closed gets its sandbox when it's paid after, and the owner is told once", async () => {
+    const { toggle } = await browser();
+    await toggle("on");
+    await setCapacity(3);
+    const [soon, late, gone] = await Promise.all(["soon", "late", "gone"].map((name) => signIn(`${name}@example.test`)));
+    const held = [await hold(soon!, "starter"), await hold(late!, "starter"), await hold(gone!, "starter")];
+    await call("DELETE", `/v1/holds/${held[2]!.json.id}`, { token: gone });
+    await toggle("off");
+    const paid: string[] = [];
+    for (const [i, open] of held.entries()) {
+      if (i === 1) { clock.advance(2 * HOUR); await minuteJob(); }
+      const payment = creem().pay(checkoutIdOf(open.json.checkoutUrl));
+      for (const event of [...payment.events, ...payment.events]) assert.equal((await deliver(event)).status, 200);
+      paid.push(payment.subscriptionId);
+    }
+    assert.deepEqual(db().all<{ subscription_id: string }>("SELECT subscription_id FROM sandboxes WHERE state = 'live' ORDER BY rowid").map((s) => s.subscription_id), paid);
+    for (const [i, token] of [soon, late, gone].entries()) {
+      assert.equal((await call("GET", `/v1/holds/${held[i]!.json.id}`, { token })).json.state, "paid");
+      assert.equal(mail.to(ADMIN_EMAIL).filter((m) => m.text.includes(paid[i]!)).length, 1);
+    }
+    assert.equal((await hold(soon!, "starter")).json.error, "sales_paused", "nothing new is sold");
+  });
+
+  it("a late payment for a checkout never given out survives restart and is fulfilled only on reopening without a second webhook", async () => {
     const { toggle } = await browser();
     await toggle("on");
     await setCapacity(3);
     const token = await signIn("pending@example.test");
     const checkout = await hold(token, "starter");
+    db().run("UPDATE holds SET offered_in = NULL");
     await toggle("off");
     const paid = creem().pay(checkoutIdOf(checkout.json.checkoutUrl));
     for (const event of paid.events) assert.equal((await deliver(event)).status, 200);
@@ -392,6 +416,7 @@ describe("owner panel", () => {
     await toggle("on");
     await setCapacity(2);
     const checkout = await hold(await signIn("canceled@example.test"), "starter");
+    db().run("UPDATE holds SET offered_in = NULL");
     await toggle("off");
     const id = await pay(checkout.json.checkoutUrl);
     creem().sub(id).status = "canceled"; // The cancellation event never arrived.
@@ -473,7 +498,7 @@ describe("owner panel", () => {
     }
   });
 
-  it("stops fresh claims and creates after closing, including a sandbox paid for earlier", async () => {
+  it("after closing, starts only what was bought through a checkout given out while it was open", async () => {
     const { toggle } = await browser();
     assert.equal((await toggle("on")).status, 303);
     await setCapacity(4);
@@ -487,12 +512,18 @@ describe("owner panel", () => {
     await minuteJob();
     const claim = [...boat().machines.values()][0]!.env.KUVO_RENTAL_CLAIM;
     await rental();
+    db().run("UPDATE holds SET offered_in = NULL");
     assert.equal((await toggle("off")).status, 303);
     const computerKey = generateKeyPairSync("x25519").publicKey.export({ format: "der", type: "spki" }).subarray(-32).toString("base64url");
     assert.equal((await call("POST", path + "/claim", { body: { computerKey, claim } })).json.error, "sales_paused");
     await minuteJob();
     assert.equal(boat().machines.size, 1);
     assert.equal((await hold(token, "starter")).json.error, "sales_paused");
+    // Those bought through a checkout given out while it was open are made and join all the same.
+    db().run("UPDATE holds SET offered_in = 'live'");
+    assert.equal((await call("POST", path + "/claim", { body: { computerKey, claim } })).status, 200);
+    await minuteJob();
+    assert.equal(boat().machines.size, 2);
   });
 });
 

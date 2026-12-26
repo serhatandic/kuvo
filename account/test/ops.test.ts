@@ -415,9 +415,9 @@ describe("migrations", () => {
         assert.deepEqual(
           db.all("SELECT * FROM waitlist ORDER BY position").map((r) => ({ ...(r as object) })),
           [
-            { position: 1, email: "done@example.com", plan: "pro", created_at: 1, notified_at: null },
-            { position: 2, email: "pending@example.com", plan: "starter", created_at: 3, notified_at: null },
-            { position: 3, email: "asked@example.com", plan: "starter", created_at: 4, notified_at: null },
+            { position: 1, email: "done@example.com", plan: "pro", created_at: 1, notified_at: null, failures: 0, retry_at: null },
+            { position: 2, email: "pending@example.com", plan: "starter", created_at: 3, notified_at: null, failures: 0, retry_at: null },
+            { position: 3, email: "asked@example.com", plan: "starter", created_at: 4, notified_at: null, failures: 0, retry_at: null },
           ],
         );
         assert.deepEqual(
@@ -550,7 +550,7 @@ describe("migration order", () => {
     }
   });
 
-  it("at 25, a Small that runs keeps the licence it was bought with, others don't", () => {
+  it("at 25, a Small keeps the licence it was bought with, ended or not: its subscription may bring it back", () => {
     const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
     try {
       const path = built(scratch, files().slice(0, 25));
@@ -563,7 +563,7 @@ describe("migration order", () => {
       old.close();
       const db = new Db(path);
       try {
-        assert.deepEqual(db.all<{ id: string }>("SELECT id FROM sandboxes WHERE licence_kept = 1").map((s) => s.id), ["small"]);
+        assert.deepEqual(db.all<{ id: string }>("SELECT id FROM sandboxes WHERE licence_kept = 1").map((s) => s.id), ["small", "ended"]);
       } finally {
         db.close();
       }

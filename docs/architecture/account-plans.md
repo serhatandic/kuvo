@@ -60,7 +60,7 @@ still a 503.
 | GET sessions | — | 200: sessions[] {id,label,createdAt,lastUsedAt,current} |
 | DELETE sessions/:id | — | 204; revoking current session signs the setup out |
 | POST holds | plan, billing | 201: id, plan, billing, units, expiresAt, checkoutUrl, optional state, reservation {state (held / ended / none), secondsLeft?, room} |
-| GET holds/:id | sandbox hold id or licence requestId | 200: id, state (pending / paid / declined / cancelled / expired), optional reservation (as above; while pending). Count down from `secondsLeft` with a clock that only runs forward, never from `expiresAt`: the computer's date may be off |
+| GET holds/:id | sandbox hold id or licence requestId | 200: id, state (pending / paid / declined / cancelled / expired), optional reservation (as above; while pending). One that was charged is `paid` even while its sandbox waits for sales to reopen; unpaid ones, a licence's too, end after an hour. Count down from `secondsLeft` with a clock that only runs forward, never from `expiresAt`: the computer's date may be off |
 | DELETE holds/:id | hold id or licence requestId | 204 |
 | GET subscriptions | — | 200: subscriptions[] (see below) |
 | POST subscriptions/:id/change | billing and plan for a sandbox; omit plan for a licence | 200: updated subscription |

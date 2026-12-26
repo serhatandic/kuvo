@@ -212,9 +212,10 @@ export function endFlag(deps: Deps, flagId: string): void {
   throw new ApiError(deps.db.get("SELECT 1 FROM flags WHERE id = ?1", flagId) ? "flag_ended" : "not_found");
 }
 
-/** Flags past their day are deleted a day later; checkouts keep a network digest for one day. */
+/** Flags past their day are deleted a day later; checkouts and holds keep a network digest for one day. */
 export function pruneSpikeData(deps: Deps): void {
   const dayAgo = deps.clock.now() - DAY;
   deps.db.run("DELETE FROM flags WHERE expires_at < ?1", dayAgo);
   deps.db.run("UPDATE checkouts SET ip_hash = '' WHERE created_at < ?1 AND ip_hash <> ''", dayAgo);
+  deps.db.run("UPDATE holds SET ip_hash = NULL WHERE created_at < ?1 AND ip_hash IS NOT NULL", dayAgo);
 }

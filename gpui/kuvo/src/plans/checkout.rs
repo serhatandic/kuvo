@@ -33,6 +33,7 @@ pub fn order(order: &Order, cx: &App) -> AnyElement {
 
 /// The browser and Kuvo stay in place as the spinner between them becomes the outcome.
 pub(super) fn handoff(title: &'static str, detail: impl Into<SharedString>, status: impl IntoElement, order: Option<Order>, cx: &App) -> Modal {
+    let detail: SharedString = detail.into();
     let theme = cx.theme();
     let c = &theme.colors;
     let line = || Divider::horizontal().strong().w(space::S6);
@@ -48,7 +49,7 @@ pub(super) fn handoff(title: &'static str, detail: impl Into<SharedString>, stat
     let heading = div()
         .flex().flex_col().gap(space::S1).text_center().pb(space::S2)
         .child(div().debug_selector(move || format!("plans-paying-{title}")).text_role(TextRole::PaneTitle).child(title))
-        .child(div().text_ui(TypeSize::Small).text_color(c.text_muted).child(detail.into()));
+        .child(div().debug_selector({ let detail = detail.clone(); move || format!("checkout-says-{detail}") }).text_ui(TypeSize::Small).text_color(c.text_muted).child(detail));
     let modal = Modal::new("plans-paying", title).title_inside().width(ModalWidth::Medium).occlude()
         .max_h_full().overflow_y_scroll().child(transfer).child(heading);
     let Some(order) = order else { return modal };

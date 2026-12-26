@@ -3,7 +3,7 @@
 // next people whose plan fits get a mail; nothing is reserved, the first to pay gets the room.
 
 import { salesOpen } from "./owner-settings.ts";
-import { HOUR } from "./clock.ts";
+import { DAY, HOUR, MINUTE } from "./clock.ts";
 import type { Deps } from "./deps.ts";
 import { roomOnWaitlistMail } from "./mail.ts";
 import { PLANS, SMALLEST_PLAN_UNITS, type PlanId } from "./plans.ts";
@@ -14,6 +14,9 @@ import { salesState } from "./sales.ts";
  * checkouts give back the same spot every few minutes, and each time isn't news to someone else.
  */
 export const HEAD_START = HOUR;
+
+/** A mail that couldn't be sent waits a minute, then twice as long each time, at most a day. */
+const retryAfter = (failures: number) => Math.min(DAY, MINUTE * 2 ** Math.min(failures, 11));
 
 /** How far down the list one round of mail looks. */
 const LOOK_AHEAD = 200;
@@ -34,7 +37,7 @@ export async function joinWaitlist(deps: Deps, email: string, plan: PlanId, prov
   deps.db.transaction(() => {
     deps.db.run("DELETE FROM waitlist WHERE email = ?1 AND notified_at IS NOT NULL", email);
     deps.db.run(
-      "INSERT INTO waitlist (email, plan, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email) DO UPDATE SET plan = excluded.plan",
+      "INSERT INTO waitlist (email, plan, created_at) VALUES (?1, ?2, ?3) ON CONFLICT (email) DO UPDATE SET plan = excluded.plan, failures = 0, retry_at = NULL",
       email,
       plan,
       now,
@@ -76,9 +79,9 @@ export async function notifyWaitlist(deps: Deps): Promise<NotifyResult> {
   let free = state.freeUnits - offeredUnits(deps);
   if (free < SMALLEST_PLAN_UNITS) return result;
 
-  const entries = deps.db.all<{ position: number; email: string; plan: PlanId }>(
-    "SELECT position, email, plan FROM waitlist WHERE notified_at IS NULL ORDER BY position LIMIT ?1",
-    LOOK_AHEAD,
+  const entries = deps.db.all<{ position: number; email: string; plan: PlanId; failures: number }>(
+    "SELECT position, email, plan, failures FROM waitlist WHERE notified_at IS NULL AND (retry_at IS NULL OR retry_at <= ?2) ORDER BY position LIMIT ?1",
+    LOOK_AHEAD, deps.clock.now(),
   );
   for (const entry of entries) {
     if (free < SMALLEST_PLAN_UNITS || !salesOpen(deps, "rentals", null)) break;
@@ -96,7 +99,8 @@ export async function notifyWaitlist(deps: Deps): Promise<NotifyResult> {
       result.notified++;
       free -= units;
     } catch (error) {
-      deps.db.run("UPDATE waitlist SET notified_at = NULL WHERE position = ?1", entry.position);
+      deps.db.run("UPDATE waitlist SET notified_at = NULL, failures = failures + 1, retry_at = ?2 WHERE position = ?1",
+        entry.position, deps.clock.now() + retryAfter(entry.failures));
       console.error("waitlist mail failed", error);
       result.failed++;
     }

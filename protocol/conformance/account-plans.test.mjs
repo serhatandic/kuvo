@@ -9,6 +9,7 @@ import { describe, test } from "node:test";
 import { useService, serviceBase, clock, MINUTE, mail, call as serviceCall } from "../../account/test/http.ts";
 import { bench } from "./bench.mjs";
 import { boxBinary, openLine, until } from "./adapter.mjs";
+import { setTimeout as sleep } from "node:timers/promises";
 import { accountStandIn } from "./account-stand-in.mjs";
 
 test("rental exports renew expired links without restarting or mixing snapshots", { timeout: 60000 }, async t => {
@@ -155,7 +156,14 @@ test("one setup account buys, changes and cancels sandboxes and a licence", { ti
   assert.equal((await call(other, "GET", "licence")).via, "subscription");
   const hold = await call(other, "POST", "holds", { plan: "pro", billing: "monthly" }, 201);
   assert.equal(hold.checkoutUrl, "https://checkout.creem.io/" + hold.id);
-  assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "pending");
+  // While it waits to be paid, asking after it reads nothing else from the service.
+  await sleep(1500);
+  const before = service.reads;
+  for (let i = 0; i < 3; i++) {
+    assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "pending");
+    await sleep(1100);
+  }
+  assert.equal(service.reads, before);
   service.pay(hold.id);
   assert.equal((await call(ask, "GET", "holds/" + hold.id)).state, "paid");
   const computers = async client => (await client("GET", "kuvo/computers")).json.computers;

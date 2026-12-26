@@ -116,14 +116,15 @@ const HOLD_VERDICT = `
 /**
  * Whether a new checkout may keep a spot: not once this account's or this network's unpaid ones have
  * used up their day (RESERVATION), nor while either is flagged (spikes.ts). A network can be an
- * office or a mobile carrier, so this decides only that, never whether someone may buy.
+ * office or a mobile carrier, so this decides only that, never whether someone may buy. A spot still
+ * open counts whole, so several asked for at once can't each pass.
  */
 function mayReserve(deps: Deps, accountId: string, ipHash: string, now: number): boolean {
-  const kept = `COALESCE(SUM(MIN(COALESCE(h.ended_at, ?1), h.expires_at, h.created_at + ${RESERVATION.lifetimeMs}) - h.created_at), 0)`;
+  const kept = `COALESCE(SUM(MIN(COALESCE(h.ended_at, h.expires_at), h.expires_at, h.created_at + ${RESERVATION.lifetimeMs}) - h.created_at), 0)`;
   const unpaid = "h.state <> 'sold' AND h.created_at > ?2";
   return deps.db.get<{ ok: number }>(
     `SELECT (SELECT ${kept} FROM holds h WHERE h.account_id = ?3 AND ${unpaid}) < ?5
-        AND (SELECT ${kept} FROM holds h JOIN checkouts c ON c.hold_id = h.id WHERE c.ip_hash = ?4 AND c.created_at > ?2 AND ${unpaid}) < ?5
+        AND (SELECT ${kept} FROM holds h WHERE h.ip_hash = ?4 AND ${unpaid}) < ?5
         AND NOT EXISTS (SELECT 1 FROM flags WHERE ended_at IS NULL AND expires_at > ?1
           AND ((subject_kind = 'account' AND subject = ?3) OR (subject_kind = 'ip' AND subject = ?4))) AS ok`,
     now, now - DAY, accountId, ipHash, RESERVATION.unpaidPerDay * RESERVATION.lifetimeMs,
@@ -199,10 +200,10 @@ export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Bil
     const expiresAt = now + (mayReserve(deps, who.accountId, ipHash, now) ? RESERVATION.lifetimeMs : 0);
     const hold = deps.db.get<{ id: string; expires_at: number }>(
       `${HOLD_VERDICT}
-       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup, grant_id, provider, resumes, quantity)
-       SELECT ?7, ?2, ?8, ?9, ?3, ?1, ?10, ?11, ?4, ?12, ?13, ?6 FROM verdict WHERE refusal IS NULL
+       INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup, grant_id, provider, resumes, quantity, ip_hash)
+       SELECT ?7, ?2, ?8, ?9, ?3, ?1, ?10, ?11, ?4, ?12, ?13, ?6, ?14 FROM verdict WHERE refusal IS NULL
        RETURNING id, expires_at`,
-      ...verdict, randomId("hld"), plan, billing, expiresAt, rentalSetup, provider ?? null, resumes?.sandboxId ?? null,
+      ...verdict, randomId("hld"), plan, billing, expiresAt, rentalSetup, provider ?? null, resumes?.sandboxId ?? null, ipHash || null,
     );
     if (hold) return { id: hold.id, plan, billing, quantity, units, expiresAt: iso(hold.expires_at) };
     const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, ...verdict);
