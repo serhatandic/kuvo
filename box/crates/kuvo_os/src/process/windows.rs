@@ -138,6 +138,25 @@ impl Owner {
         Ok(accounting.ActiveProcesses)
     }
 
+    /// What every process of the job has done, those that ended too.
+    pub(super) fn work(&self, so_far: &mut super::GroupWork) {
+        let mut accounting = JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION::default();
+        // SAFETY: the buffer matches the requested job accounting information class.
+        let asked = ok(unsafe {
+            QueryInformationJobObject(
+                self.job.as_raw_handle(),
+                JobObjectBasicAndIoAccountingInformation,
+                ptr::from_mut(&mut accounting).cast(),
+                size_of::<JOBOBJECT_BASIC_AND_IO_ACCOUNTING_INFORMATION>() as u32,
+                null_mut(),
+            )
+        });
+        if asked.is_ok() {
+            let time = accounting.BasicInfo.TotalUserTime.saturating_add(accounting.BasicInfo.TotalKernelTime);
+            so_far.set(accounting.IoInfo.WriteTransferCount, Duration::from_nanos(u64::try_from(time).unwrap_or(0).saturating_mul(100)));
+        }
+    }
+
     fn reap(&mut self) -> io::Result<ExitStatus> {
         self.wait_for(INFINITE)?;
         let mut code = 0;
