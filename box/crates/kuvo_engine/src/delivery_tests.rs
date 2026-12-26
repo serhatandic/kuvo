@@ -893,9 +893,11 @@ async fn a_conversations_messages_go_in_order_through_its_lane() {
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(other.asked(), ["msg_first", "msg_first", "msg_second", "msg_third"]);
+    // (Its computer has the last one before its receipt is saved here.)
     for operation in operations {
-        let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
-        assert_eq!(receipt["status"], "committed", "{receipt}");
+        let mut receipt = Followed::open(&dispatcher, &format!("kuvo/data/messages/{operation}/events")).await;
+        let settled = receipt.until("the message settled", |line| line["status"] != "pending").await;
+        assert_eq!(settled["status"], "committed", "{settled}");
     }
 }
 
@@ -935,6 +937,39 @@ async fn refused_then_taken(other: Arc<Answering>) {
     assert_eq!(settled["status"], "committed", "{settled}");
     assert_eq!(other.asked(), ["msg_whileMoving", "msg_whileMoving"]);
     assert_eq!(other.took.load(Ordering::SeqCst), 1);
+}
+
+/// A message is found at any moment as it settles: in the outbox, or by its receipt.
+#[tokio::test]
+async fn a_message_is_found_all_the_while_it_settles() {
+    let (home, dispatcher) = held_for(Answering::new(&[Answers::Never]));
+    let operation = hold(&dispatcher, "msg_settling", "Settle this").await;
+    let saved = std::fs::read(super::file(&home.path().join("run/owned-data"), "outbox", &operation)).unwrap();
+    let root = home.path().join("settling");
+    let (outbox, receipt) = (super::file(&root, "outbox", &operation), super::file(&root, "message-receipts", &operation));
+    for folder in [&outbox, &receipt] {
+        std::fs::create_dir_all(folder.parent().unwrap()).unwrap();
+    }
+    for round in 0..1000 {
+        let _ = std::fs::remove_file(&receipt);
+        std::fs::write(&outbox, &saved).unwrap();
+        let settles = std::thread::spawn({
+            let (outbox, receipt, written, saved) = (outbox.clone(), receipt.clone(), root.join("written"), saved.clone());
+            move || {
+                std::fs::write(&written, saved).unwrap();
+                std::fs::rename(&written, &receipt).unwrap();
+                std::fs::remove_file(&outbox).unwrap();
+            }
+        });
+        loop {
+            let settled = settles.is_finished();
+            assert!(super::lookup(&root, &operation).await.unwrap().is_some(), "gone as it settled, round {round}");
+            if settled {
+                break;
+            }
+        }
+        settles.join().unwrap();
+    }
 }
 
 /// The message isn't failed: it waits and goes once its computer takes it, whatever words

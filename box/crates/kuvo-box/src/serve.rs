@@ -457,9 +457,8 @@ pub async fn run(
             .map(|key| kuvo_wire::keys::encode(key))
             .unwrap_or_default(),
     );
-    let engine_turns = opencode.as_ref().map(|server| {
-        usage::follow_engine_turns(limits.clone(), home.to_owned(), server)
-    });
+    let engine_turns = opencode.iter().flat_map(|server| [Some(server), server.held()]).flatten()
+        .map(|server| usage::follow_engine_turns(limits.clone(), home.to_owned(), server)).collect::<Vec<_>>();
     stamp("Checking coding-agent accounts");
     kuvo_keeper::note_startup(home, generation, "Checking coding-agent accounts");
     let standalone_plans = kuvo_services::usage::standalone::Readers::for_home(home, &account);
@@ -1115,6 +1114,7 @@ pub async fn run(
         sessions.clone(),
     );
     approvals.register(&mut routes);
+    agents::project_starts::register(home, &account, &mut routes);
     let approvals_kept = approvals.keep();
     let kept_awake = work_settings.keep_awake(sessions.clone());
     let engine_reader = usage::engine_reader(home, &account);
@@ -1810,6 +1810,11 @@ pub async fn run(
                 let account = kuvo_os::platform::Account::current()?.home;
                 let home = kuvo_store::home::Home::new(home)?;
                 kuvo_move::mac::settle_started(&home, &account)?;
+                match kuvo_move::mac::retire_old_helper(&home, &account)? {
+                    kuvo_move::mac::Old::None => {}
+                    kuvo_move::mac::Old::Gone => println!("kuvo-box: the Kuvo Helper an earlier beta left was taken away."),
+                    kuvo_move::mac::Old::Stays(why) => eprintln!("kuvo-box: the Kuvo Helper an earlier beta left stays: {why}."),
+                }
                 Ok(())
             };
             if let Err(error) = settlement() {
@@ -1967,7 +1972,7 @@ pub async fn run(
         watch.abort();
     }
     engine_usage_watch.abort();
-    if let Some(task) = engine_turns {
+    for task in engine_turns {
         task.abort();
     }
     if let Some(task) = cursor_watch {

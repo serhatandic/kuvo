@@ -147,7 +147,7 @@ impl Workspace {
             Face::GroupChat { id, places } => {
                 // (The pointer over a row highlights it.)
                 let behind = if highlighted { c.surface.blend(c.hover) } else { c.surface };
-                face_slot(avatars::pair(id, places.clone(), FACE, &avatars::Behind { rest: behind, hovered: behind, group: id.clone().into() }, cx))
+                face_slot(avatars::crew(id, places.clone(), FACE, false, &avatars::Behind { rest: behind, hovered: behind, group: id.clone().into() }, cx))
             }
             Face::Session(id) => match search.marks.get(id).and_then(|agent| crate::work_bars::session_mark(agent.as_deref()?)) {
                 Some((service, path, color)) => face_slot(

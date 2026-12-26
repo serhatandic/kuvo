@@ -53,6 +53,9 @@ impl<'de> Deserialize<'de> for Asks {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum Ask {
+    /// The project question comes from the folder's own stream, never a session's agent.
+    #[serde(skip)]
+    Project { id: String, shown: Box<Shown> },
     Permission(Permission),
     Question(Question),
     /// Private sign-in fields share the question layout and never have saved drafts.
@@ -405,7 +408,7 @@ impl Ask {
             Ask::Question(question) | Ask::Browser(question) => &question.id,
             Ask::Vault(vault) => &vault.id,
             Ask::Elicitation(request) => &request.id,
-            Ask::Other { id, .. } => id,
+            Ask::Other { id, .. } | Ask::Project { id, .. } => id,
             Ask::Unknown => "",
         }
     }
@@ -419,7 +422,7 @@ impl Ask {
             Ask::Vault(vault) => vault.of.as_deref(),
             Ask::Elicitation(request) => request.of.as_deref(),
             Ask::Other { of, .. } => of.as_deref(),
-            Ask::Unknown => None,
+            Ask::Project { .. } | Ask::Unknown => None,
         }
     }
 
@@ -431,13 +434,14 @@ impl Ask {
             Ask::Vault(vault) => vault.group.as_deref(),
             Ask::Elicitation(request) => request.group.as_deref(),
             Ask::Other { group, .. } => group.as_deref(),
-            Ask::Unknown => None,
+            Ask::Project { .. } | Ask::Unknown => None,
         }
     }
 
     /// How its card says it.
     pub fn shown(&self) -> Shown {
         let told = match self {
+            Ask::Project { shown, .. } => return *shown.clone(),
             Ask::Permission(permission) => &permission.shown,
             Ask::Question(question) | Ask::Browser(question) => &question.shown,
             Ask::Vault(vault) => &vault.shown,
@@ -487,6 +491,7 @@ impl Ask {
                 Some(proposal) => of(title, proposal.line.as_ref(), if proposal.destructive { "delete" } else { &proposal.kind }, !posted),
                 None => Shown { no: Some("Don’t Answer".into()), ..of(title, Some(message), "other", !posted) },
             },
+            Ask::Project { shown, .. } => *shown.clone(),
             Ask::Unknown => Shown::default(),
         }
     }

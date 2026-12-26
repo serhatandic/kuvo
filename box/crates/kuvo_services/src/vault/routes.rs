@@ -189,7 +189,7 @@ impl Resident {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             lane: kuvo_os::threads::Lane::new("kuvo-vault"),
-            changes: tokio::sync::watch::channel(0).0,
+            changes: vault.changes.clone(),
             local: Mutex::new(Local {
                 vault,
                 activity: Activity::new(home),

@@ -906,6 +906,7 @@ impl Composer {
             return false;
         }
         self.folder = folder;
+        cx.notify();
         if self.live {
             self.read_models(cx);
         }
@@ -1120,6 +1121,10 @@ impl Composer {
         models.iter().filter(|model| model.is_offered() && (self.models.offered.as_ref().is_some_and(|offered| offered.scoped) || side.is_none_or(|side| model.side == side))).cloned().collect()
     }
 
+    pub(crate) fn folder_on_screen(&self) -> Option<&str> {
+        self.folder().filter(|folder| self.shown && !folder.is_empty())
+    }
+
     /// Whether it's on screen. A kept conversation's composer isn't asked again in the background;
     /// shown again, what the box couldn't say is asked for at once.
     pub fn set_shown(&mut self, shown: bool, cx: &mut Context<Self>) {
@@ -1127,6 +1132,7 @@ impl Composer {
             return;
         }
         self.shown = shown;
+        cx.notify();
         if !shown {
             self.retrying = None;
             self.leave_suggestion(cx);

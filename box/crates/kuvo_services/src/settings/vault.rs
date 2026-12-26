@@ -1326,7 +1326,7 @@ pub async fn read(ctx: &Context) -> Value {
         );
     }
     if state.tampered {
-        notes.push(json!({"words":"Its files were changed outside Kuvo, so it uses none of them, and every agent’s use is paused. Add its items again.","tone":"warning"}));
+        notes.push(json!({"words":"Its files were damaged or changed outside Kuvo, so it uses none of them, nothing can be added, and every agent’s use is paused. The files and the passwords are left as they are.","tone":"warning"}));
     }
     if !state.agents {
         notes.push(json!({"words":format!("Bots can’t use {computer}’s Vault yet."),"tone":"quiet"}));

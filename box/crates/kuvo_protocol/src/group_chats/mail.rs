@@ -74,6 +74,20 @@ pub enum Settlement {
     Skipped,
 }
 
+/// How a turn ended. `cut`: something stopped it halfway that wasn't the person's Stop, like a
+/// message sent with Send Now, a restart or its agent quitting. What was asked of it is still due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TurnEnd {
+    pub outcome: Settlement,
+    pub cut: bool,
+}
+
+impl From<Settlement> for TurnEnd {
+    fn from(outcome: Settlement) -> Self {
+        Self { outcome, cut: false }
+    }
+}
+
 /// An answer the member wrote in that turn that the chat never got. `why` in plain words, for
 /// everyone. `text`: what it wrote, for the leader, unless the call was really refused (by a block,
 /// a permission or the chat's rules).
@@ -258,6 +272,9 @@ pub enum MailKind {
     Settle {
         key: GrantKey,
         outcome: Settlement,
+        // (Said only where it's so. An older host takes it for a turn that was stopped.)
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        cut: bool,
         // A released computer reads the rest: that the member left no reply.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         unposted: Option<Unposted>,

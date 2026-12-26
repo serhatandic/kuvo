@@ -3,6 +3,8 @@
 //! changed (it moved to another computer, its worktree or project's folders changed), the next
 //! message says what changed, once, ahead of yours.
 
+use std::borrow::Cow;
+
 /// How every agent is told its instructions changed: then what holds now (whole, or what's new),
 /// and what no longer does.
 const CHANGED: &str =
@@ -13,6 +15,22 @@ const DROPPED: &str = "These earlier parts no longer hold at all, each named by 
 const REPLACED: &str = "A part above that starts like an earlier one replaces it whole: what it leaves out no longer holds.";
 /// How much of a dropped part names it, in characters; a shorter one is named whole.
 const NAME: usize = 80;
+
+/// Around what a held project's own files say, which Kuvo hands over (`project_starts`).
+pub(crate) const PROJECT: [&str; 2] = ["<project-instructions>", "</project-instructions>"];
+
+/// What the conversation was told `before`, without the project's part where `now` has none: the
+/// agent reads those files itself again, so they still hold.
+pub(crate) fn still<'a>(before: &'a str, now: &str) -> Cow<'a, str> {
+    let part = |text: &str| Some((text.find(PROJECT[0])?, text.rfind(PROJECT[1])? + PROJECT[1].len())).filter(|(from, to)| from < to);
+    match part(before) {
+        Some((from, to)) if part(now).is_none() => {
+            let kept = [&before[..from], &before[to..]].map(str::trim);
+            Cow::Owned(kept.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n"))
+        }
+        _ => Cow::Borrowed(before),
+    }
+}
 
 /// What to say ahead of a message, when the instructions are `now` and the conversation was told
 /// `before` (none: not known, so they're all said). Nothing when nothing changed.
@@ -26,6 +44,7 @@ pub(crate) fn instructions_note(before: Option<&str>, now: &str) -> Option<Strin
         }
         return Some(reminder(&[format!("{CHANGED}\n\n{}", now.trim())]));
     };
+    let before = &still(before, now);
     let was = paragraphs(before);
     let is = paragraphs(now);
     let added = together(&is)
@@ -52,6 +71,7 @@ pub(crate) fn instructions_note(before: Option<&str>, now: &str) -> Option<Strin
 /// The same with all of `now`, for an agent that keeps its instructions only as part of the
 /// conversation, where a summary may have taken them.
 pub(crate) fn whole_note(before: &str, now: &str) -> Option<String> {
+    let before = &still(before, now);
     let dropped = dropped(&paragraphs(before), &paragraphs(now));
     let mut parts = Vec::new();
     if !now.trim().is_empty() {
@@ -233,6 +253,20 @@ mod tests {
                 .contains(&format!("{CHANGED}\n\na"))
         );
         assert_eq!(instructions_note(None, " "), None);
+    }
+
+    #[test]
+    fn a_projects_part_that_goes_is_no_instruction_that_no_longer_holds() {
+        let [from, to] = PROJECT;
+        let held = format!("Never push.\n\n{from}\nBe brief.\n\nBe kind.\n{to}");
+        assert_eq!(instructions_note(Some(&held), "Never push."), None);
+        assert_eq!(still(&held, "Never push."), "Never push.");
+        let note = instructions_note(Some(&held), "Push.").unwrap();
+        assert!(note.contains("Never push.") && !note.contains("Be kind."), "{note}");
+        // Held still, and changed: the whole of it is said, as any block.
+        let note = instructions_note(Some(&held), &held.replace("kind", "quick")).unwrap();
+        assert!(note.contains(&format!("{from}\nBe brief.\n\nBe quick.\n{to}")) && note.contains("“Be kind.”"), "{note}");
+        assert!(instructions_note(Some("Never push."), &held).unwrap().contains("Be brief."));
     }
 
     #[test]

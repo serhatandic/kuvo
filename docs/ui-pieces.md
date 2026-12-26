@@ -64,6 +64,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 
 - `Icon`, `IconName`, `IconSize`; `Mark`: a provider's or service's logo, the one way it's drawn.
 - `StatusDot`, `status_dot`: a state that's still going. What's at work, waits on you or is new takes its colour, size and words from the app's `dots.rs` (green, amber, blue), never picked on a screen.
+- `sight::matched`: a logo beside bots’ faces, as large by eye as a bot of that size: measured from its picture, so a new one needs nothing. `sight::outline` goes under one that lies over another face; `sight::reads` says whether it can be told among small faces. Shown on the gallery’s Icons page.
 - `StatusMark`: how one thing ended, a check or a cross on a tint (a bot brought in, a failed one).
 - `check_mark`: a checklist item, to do or done.
 - `point`: a point an offer makes (a plan, a way to add a computer), a small check before its words.
@@ -80,7 +81,7 @@ use it. The layers: theme → basic pieces → composed pieces → screens.
 - `Disclosure`: the chevron of something that folds. A row or line that folds has it at its end, after its words, as `vertical()` (⌄ folded, ⌃ open), never before its title; a line that opens a list above itself (`StepCount`), as `above()` (› folded, ⌃ open); a `ListRow` that folds gets it from `toggle`. Only a tree (the sidebar's projects and sessions, files) leads with it.
 - `OpensMark`: › after a row, link or crumb that opens a page.
 - `PinnedFace`, in `pinned_faces`: a bot or a group chat pinned on top of the sidebar, three across: a 52 px face with its mark cut out of its lower right corner, and its name on up to two lines, with a line for how far a move has got along its lower edge. `pin_place` is where a dragged one gets pinned. `narrow_face`: the same in the narrow sidebar, 32 px, without a name.
-- `bot_row`: a bot or a group chat in the sidebar, reached with the keyboard too, a 40 px face (or two of its members') and its two lines. `bot_lines` lays those out: the name with a computer or a time beside it, and under them the subtitle with the status mark at its end.
+- `bot_row`: a bot or a group chat in the sidebar, reached with the keyboard too, a 40 px face (a group chat’s leader with up to three others) and its two lines. `bot_lines` lays those out: the name with a computer or a time beside it, and under them the subtitle with the status mark at its end.
 - `Avatar`, `AvatarFrame`: someone or something with no face of its own; the frame that holds a face (`AvatarFrame::tile` for one that holds an icon). Bot faces are in `bot`.
 - `Chip`: a short tag (filter, status, label, a file in the composer); one of someone's own words is `shrinks()` in a `ListRow`'s `title_extra_shrinks`, so a narrow window cuts it; `FilterChip` filters a list.
 - `QuoteChip`: what's quoted in a message being written, above its field.

@@ -141,7 +141,16 @@ describe("OpenCode's models", { skip }, () => {
   });
 
   test("a project's own models are offered in its pickers only", { timeout: 60000 }, async () => {
-    const inProject = await offered("?folder=" + encodeURIComponent(work.replaceAll("\\", "/")));
+    const there = "?folder=" + encodeURIComponent(work.replaceAll("\\", "/"));
+    // (Once the person said yes to what the project brings.)
+    assert.ok(!(await offered(there)).models.some(each => each.providerID === "workshop"));
+    const { entries } = (await call("GET", "kuvo/project-starts" + there)).json;
+    const said = await call("POST", "kuvo/project-starts", { folder: work, answers: entries.map(({ digest }) => ({ digest, answer: "yes" })) });
+    assert.equal(said.status, 200, said.text);
+    const inProject = await until(async () => {
+      const list = await offered(there);
+      return list.models.some(each => each.providerID === "workshop") && list;
+    }, "The project's own models were never offered.", 30000, 250);
     assert.ok(inProject.models.some(each => each.providerID === "workshop" && each.id === "bench"), JSON.stringify(inProject.models.map(each => each.providerID)));
     const elsewhere = await offered("?folder=" + encodeURIComponent(other.replaceAll("\\", "/")));
     assert.ok(!elsewhere.models.some(each => each.providerID === "workshop"));

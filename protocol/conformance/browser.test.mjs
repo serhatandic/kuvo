@@ -131,8 +131,7 @@ test("the tool server lists browser and show tools and answers an attributed sho
   const resident = box.connect(await box.start().ready());
   assert.equal((await resident("GET","kuvo/info")).status,200);
   let client;
-  const record = JSON.parse(readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
-  client = launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,...toolDoor(box.home,record),KUVO_TOOL_RELAY_KEY:`Bearer ${record.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
+  client = launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,...toolDoor(box.home,"@engine"),KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
   t.after(()=>client.stop());
   const lines = createInterface({input:client.child.stdout})[Symbol.asyncIterator]();
   let id = 0;

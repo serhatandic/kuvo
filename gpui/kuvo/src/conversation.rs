@@ -531,7 +531,10 @@ impl ConversationView {
         };
         // (Drawn again only as something of its own changes: what it says of these is its own too.)
         view._drawn_from = vec![
-            cx.observe(&view.composer, |_, _, cx| cx.notify()),
+            cx.observe(&view.composer, |this, _, cx| {
+                this.follow_project(cx);
+                cx.notify();
+            }),
             cx.observe(&view.asks, |_, _, cx| cx.notify()),
             cx.observe(&view.limit_header, |_, _, cx| cx.notify()),
             cx.observe_global::<crate::yours::Store>(|_, cx| cx.notify()),
@@ -548,6 +551,7 @@ impl ConversationView {
             // (Another computer's through this computer's box, which keeps its last copy for while
             // that computer's away.)
             view.follow_messages(cx);
+            view.follow_project(cx);
             // What it asks, as the box words it, now and as it changes.
             let asks = computer.map_or_else(|| client.follow_asks(&session), |computer| nearest.follow_peer_asks(&session, computer));
             let updates = asks.updates().clone();
@@ -1808,6 +1812,15 @@ impl ConversationView {
             })
             .ok();
         }));
+    }
+
+    fn follow_project(&mut self, cx: &mut Context<Self>) {
+        if !self.live { return; }
+        let folder = self.composer.read(cx).folder_on_screen();
+        if self.asks.read(cx).project_folder() != folder {
+            let folder = folder.map(str::to_owned);
+            self.asks.update(cx, |card, cx| card.follow_project(folder, false, cx));
+        }
     }
 
     pub fn asks(&self) -> &Entity<AskCard> {
@@ -3658,6 +3671,9 @@ impl ConversationView {
             notices.push(kuvo_ui::Said::new("conversation-checking", Tone::Info, "Showing a saved copy · Checking for new messages…"));
         }
         // BOX-NEEDED: plain words for asks that couldn't be read (the box's raw error is shown).
+        if !gone {
+            notices.extend(AskCard::project_notice(&self.asks, cx));
+        }
         if let Some(why) = self.asks_failed.clone().filter(|_| !gone) {
             notices.push(kuvo_ui::Said::new("asks-failed", Tone::Warning, why));
         }

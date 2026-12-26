@@ -11,12 +11,23 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A long quiet step, like a build or a deployment, no longer ends the answer halfway as if the agent were done. Before, that could happen after you wrote to it while it worked.
 - A code you give for a page is typed like on a keyboard, so pages with a box for each digit get all of it. If a page takes only part of it, the agent knows, and it never sees the code itself.
 - When an agent needs you to do something on a page, Open Page on its card shows that page beside the chat. The card goes away if the page is closed.
+- On a Mac that several people use, Kuvo Helper is in the lists in System Settings from the first permission you allow, also right after moving from Kuvo Code 0.7. Before, it could be missing there.
+- On a Mac that had an early beta, Kuvo takes away the old Kuvo Helper that beta left behind.
+- If Kuvo Helper is on in System Settings and Kuvo still waits, the row says how to put that right.
+- One question in the conversation shows what a project wants to run and where it would send requests. If a project can both run programs and redirect requests, the question explains both. Keep Off and Allow take effect from the next turn. You can change your mind in Settings › Permissions › Project Tools.
+- What a project's own files would start by themselves, like hooks, tool servers and sign-in helpers, waits until you've said yes to it, in Claude Code, OpenCode, Codex and Grok Build. Until then the agent works there without it, and still has the project's instructions, skills, commands and agents. When any of it changes, you're asked again. A file agents could read in different ways waits for your answer too.
+- In Full Access a project's own programs start without asking, unless you turned them off. Settings › Permissions › Project Tools lists what started, with Turn Off. In every mode a project's tool server no longer takes the place of your own server with the same name. If your answers were lost, or a project you turned off was moved or renamed, Kuvo asks again, in Full Access too.
+- A session keeps its own rules, for what it asks about and what it never does, when you pick another mode for it or move it to another computer.
+- A group chat no longer stops for good when you, or another agent, write to its leader or a member while they work on their turn in it. They answer you in their own chat, and the discussion goes on.
+- When Send Now, a restart or an agent that quits cuts a turn in a group chat short, its leader gets the turn again, and nobody is asked the same twice. A leader that ends its turn without asking anyone gets one more. If that one ends the same way, the chat says so and waits for you.
+- Ask a group chat’s leader in its own chat to go on, and it takes the discussion up where it stopped, with the answers there already.
 - Kuvo keeps its normal priority when an agent updates or restarts it, so it stays quick while the computer is busy. On Windows it no longer runs below normal priority.
 - When a command an agent runs on a Mac wants to control another app, macOS asks you once for each app. Before, it could refuse without asking.
 - Grok Build’s limits in Kuvo’s menu bar show Grok’s mark again, not a letter C.
 - Agents reach Kuvo’s tools by a private connection only your own account can open, also while Kuvo restarts for an update. Agents at work through the update keep theirs until they start again. Where that connection can’t be opened, the agent is told why at once instead of waiting.
 - Integrations work, and you can sign in to them, also when Kuvo starts on a computer with a full disk.
 - The MCP servers you added come to agents by that private connection too, and an agent at work when Kuvo restarts goes on with them in the same turn. Agents that couldn’t take them before now have them.
+- Grok Build reaches Kuvo’s tools and your MCP servers by the private connection too, and Kuvo opens no local port for agents any more. The one agents from before the update still use closes with the last of them. If a rule of your team keeps Grok Build from reaching them, the session says so.
 - A session you move to another computer works there with what that computer allows, from its first message. One set to Full Access asks first where you haven’t confirmed Full Access, and has it back once you do. One from before Kuvo had these modes starts there like a new session. The mode you see is always the one it works in.
 - An agent's watch goes by its session's mode each time it checks. Where the session asks first, as after a move to a computer without Full Access or once you turn Full Access off, the watch waits, the session is told, and it goes on by itself when it may.
 - After this update, a watch in a session that asks before commands pauses until you allow it, also one you had approved: older versions didn’t keep whether you had. The list of wake-ups says so, shows its whole command and lets you allow it there.
@@ -78,7 +89,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.
 - Kuvo keeps updating when it can’t read or save the last update check.
 - Kuvo can open and update while macOS asks about moving saved sign-ins.
-- When a Work Queue or Vault list is too large, Kuvo tells you once and waits for a change before asking that computer again. The Vault can still get the list from another computer.
+- When a Vault list is too large, Kuvo tells you once and waits for a change before asking that computer again. It can still get the list from another computer.
 - Project copies explain the size limit and how to fit. Bring Back uses the available disk space if your work has grown past that limit.
 - Bringing over saved sign-ins from Kuvo 0.7 continues past conflicting passwords and leaves the originals in Keychain.
 - Grok Build can still use an earlier copy of the same SDK while its update is unavailable.
@@ -96,6 +107,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Kuvo asks clipboard histories to skip values copied from the Vault where supported. It clears its copy after a minute if you haven’t copied anything else.
 - Windows Setup and Kuvo’s launcher use the system’s libraries and include the runtime they need.
 - The terminal installer on a Mac checks Kuvo’s signature before it opens a copy you already have.
+- A session you move to another computer works there with what that computer allows, from its first message. One set to Full Access asks first where you haven’t confirmed Full Access, and has it back once you do. One from before Kuvo had these modes starts there like a new session. The mode you see is always the one it works in.
+- An agent's watch goes by its session's mode each time it checks. Where the session asks first, as after a move to a computer without Full Access or once you turn Full Access off, the watch waits, the session is told, and it goes on by itself when it may.
+- Turning Full Access off on a computer also holds for sessions from before Kuvo had modes: they ask first, and their watches wait. A branch of such a session starts like a new one.
+- When you remove a computer, the Kuvo app on it loses its access to your other computers at the same moment. After this update each app is let in again by its own computer, by itself, whichever computer updates first.
 - Changing a shared setting, a label or a Vault item writes less to disk on each computer in your setup.
 
 - A restart between attempts, or just as an answer finishes, keeps the conversation’s token and cost totals.
@@ -119,6 +134,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Moving a conversation with many subagents takes fewer disk writes on the receiving computer.
 - Moving a conversation waits on fewer disk writes while keeping the original safe through the handoff.
 - Restarting Kuvo skips disk writes for unchanged bot files and an up-to-date conversation list.
+- Adding or changing something in your Vault saves only that, however much the Vault holds. After this update has settled in, beta 104 and earlier can’t read the Vault on that computer any more, and leave its items as they are.
+- When this computer’s Vault files are damaged, Kuvo says that nothing can be added and that your passwords are left as they are, instead of asking you to add everything again.
+- A Vault change that can’t be finished, because the Keychain refuses or the disk is full, is tried again less and less often, not without a pause.
+- Starting and stopping Kuvo saves only the conversations that changed, not the whole list.
 
 - If you stop a message just before it goes to your agent, even during a retry, the agent gets your full message with the next one. Long pastes stay whole and the agent knows which files to open.
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.
@@ -302,6 +321,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - In the Work Queue, labels are in the **Filter** menu, and you change them from the **⋯** menu.
 - The Bots list has no headings any more and nothing in it moves while bots work. Your bots come first, then your group chats, the newest on top. Each bot names its computer once your bots live on more than one, and a face says who it is, where it runs and what it said last when you point at it.
 - A group chat with one bot and sessions shows the sessions’ logos too, in the sidebar, in **⌘K** and in its title. Faces and words stand on the same lines all the way down the chat.
+- A group chat’s picture shows up to four of its members instead of two: its leader large, the others small beside it, and “+5” when there are more. Sessions’ logos are no longer larger than the bots next to them. It’s the same in the sidebar, pinned, in **⌘K** and in its title.
 - When an agent proposes a bot that would run on another of your computers, the card says so at once: “Runs on Lab”. It was behind Details before.
 - **+** in the sidebar makes everything new: a session, a bot, a group chat, or a project from a folder.
 - Where a new session starts is one list of every project on all your computers. Pick one and the session runs on its computer. Type to find one by name, and add one with **New Project…** right there: it’s picked as soon as it’s made.
@@ -2540,8 +2560,16 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Something too large to send to another of your computers, like files over 12 MB together saved with a Work Queue item there, says so at once. Before, it could go on saying it was saving.
 - A bot being moved to another computer stays in its place in the sidebar, among your pins and in its open conversation the whole time, on every computer, and its row says where it’s going. Before, it was gone from the lists until the move was over. Bots are now in the order you made them, Chief first, whichever computer each is on.
 - After a bot moved to another computer, what it’s told about its memory there comes with the memory itself. Before, it could read as if its memory were empty. Its watches run in its own folder there at once.
+- A change in the Work Queue saves only what changed. A new note on a long item is one short entry on the disk; before, the whole item was written again, with all its notes and history.
+- A Work Queue item with very many long notes, over about 6 MB together, now reaches a computer that doesn't have it yet. Before, that computer never got the whole Work Queue, and nothing said so.
+- A computer that becomes the main one waits for a long Work Queue to arrive over a slow line. Before, after half a minute it went on from its own older copy.
 - A bot can be made, changed or suggested with an effort on a model of an OpenCode account, like OpenCode Go. Before, Kuvo said that the model’s efforts can’t be read now, or asked you to sign in.
 - When you tell Chief you’d like someone for work that repeats, it suggests a new bot on a card more reliably, instead of taking the work into its own job. The card’s job says where the bot finds its files.
 - In a group chat, the bot that leads finds its way faster: it may call the others by name, a question goes to what that member was to answer, and each step says what comes next.
 - A member of a group chat that was deleted is shown as deleted. Before, its row said “Checking…” for good.
 - Kuvo’s own help knows more: installing with one line in a terminal, what happens at a plan’s limit, how to keep a Mac awake, and more fixes for common problems.
+- Marketplace opens on its front page, where you left it, never on the last skill or integration you looked at. Only something half done there comes back as it was: a sign-in, ticked skills or words you hadn’t sent.
+- A page in Marketplace, the Library or Insights says where it belongs before its title, like “Marketplace › Release”. Press that word to go up to the front page. Back still goes to where you were.
+- A Work Queue item says the list you opened it from before its title, like “Design › Fix the sign-up form”. Press it to go back to that list with its label and filters, scrolled to where you were.
+- Keyboard shortcuts keep working after you press a button that then goes away, like Sign In on a service's page. Before, they did nothing until you clicked somewhere.
+- A long Work Queue title shows in full on the item's page in a narrow window. Before, its beginning was cut off.

@@ -1,4 +1,7 @@
 //! Agents see the real MCP server's instructions and tool list, without a browser.
+#[path = "../../kuvo_agents/tests/reach/mod.rs"]
+mod reach;
+
 use kuvo_agents::tool_relay::NativeTools;
 use kuvo_services::browser::tools::ToolServer;
 use serde_json::json;
@@ -172,9 +175,9 @@ async fn opencodes_shared_connection_gives_bot_only_tools_to_bots_alone() {
     let home = tempfile::tempdir().unwrap();
     let server = std::sync::Arc::new(ToolServer::new(home.path().to_owned(), false).unwrap());
     server.set_bots(std::sync::Arc::new(Bots(&["ses_bot"])));
-    let relay = kuvo_agents::tool_relay::ToolRelay::new(None, std::sync::Arc::new(NoProgram)).unwrap();
+    let relay = reach::bench(|record| kuvo_agents::tool_relay::ToolRelay::new(record, std::sync::Arc::new(NoProgram)));
     relay.set_native(server);
-    let tools = relay.engine_tools().await.unwrap().unwrap();
+    let tools = reach::reach(&relay, relay.engine_tools().await.unwrap().unwrap()).await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let send = async |method: &str, params: serde_json::Value| -> serde_json::Value {
         client.post(&tools.url)

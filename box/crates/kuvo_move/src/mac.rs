@@ -24,6 +24,7 @@ mod letters;
 mod merge;
 mod new_install;
 mod notices;
+mod old_helper;
 mod paths;
 mod preferences;
 mod retire;
@@ -36,6 +37,7 @@ mod work;
 
 pub use new_install::interrupted as unfinished_install;
 pub use new_install::{new_home, new_home_from_media, new_readiness};
+pub use old_helper::{Old, retire_old_helper};
 pub use publication::{
     ClaudeKeychain, CutoverStep, GenericPassword, KeychainItems, Outcome, Run, back,
     owns_sign_ins_home, resume, resume_with_keychain, settle, settle_started, given_back::put_back_the_rest, set_sign_ins_dismissed, sign_ins, sign_ins_with, sign_ins_waiting, unfinished,

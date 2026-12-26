@@ -268,8 +268,9 @@ process.stdin.on("data", (chunk) => {
       if (queue) {
         const { DatabaseSync } = process.getBuiltinModule("node:sqlite");
         const db = new DatabaseSync(path.join(queue, "queue.db"), { readOnly: true });
-        const items = db.prepare("SELECT json FROM item WHERE place = 'own'").all()
-          .map(row => JSON.parse(row.json)).map(({ id, sessions }) => ({ id, sessions }));
+        const linked = db.prepare("SELECT json FROM part WHERE place = 'own' AND item = ? AND field = 'sessions' ORDER BY key");
+        const items = db.prepare("SELECT id FROM item WHERE place = 'own'").all()
+          .map(({ id }) => ({ id, sessions: linked.all(id).map(row => JSON.parse(row.json)) }));
         db.close();
         heard({ queueAtPrompt: { text, items } });
       }

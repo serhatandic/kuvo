@@ -4838,8 +4838,11 @@ async fn a_suggestion_knows_how_they_write_and_what_the_conversation_is_for() {
         }
         std::fs::write(&file, header.to_string()).unwrap();
         for n in 0..20 {
+            // (Each turn over before the next message: what's waited for below is the suggestion alone.)
             on.case.send(&id, &if n == 10 { long.clone() } else { format!("Ask {n}.") }, Delivery::Steer).await;
+            turn_idle(&mut on.case.events, &id).await;
             on.case.hears(&id, "[Message from Mira] [note] Still building.", Delivery::Steer).await;
+            turn_idle(&mut on.case.events, &id).await;
         }
         let asked = on.asked();
         let mut shown = on.suggestions.watch(&id);

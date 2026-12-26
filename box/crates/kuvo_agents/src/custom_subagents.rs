@@ -398,7 +398,7 @@ fn prompt(agent: &Definition) -> &str {
 
 /// What an agent that takes no rules for one role is told, for a role that may change nothing: it
 /// can't be held to it.
-const READS: &str = "You only read: change, create and delete no file, and run no command that does.";
+pub(crate) const READS: &str = "You only read: change, create and delete no file, and run no command that does.";
 
 /// `agent`'s prompt for an agent that can only be told what the role may do.
 fn told(agent: &Definition) -> String {
@@ -449,7 +449,7 @@ fn named(agents: &[Definition], separator: char) -> Vec<(&Definition, String)> {
         .collect()
 }
 
-fn quoted(text: &str) -> String {
+pub(crate) fn quoted(text: &str) -> String {
     json!(text).to_string().replace('\u{7f}', "\\u007f")
 }
 
@@ -473,7 +473,7 @@ fn owned_name(name: &str) -> bool {
     })
 }
 
-fn set_folder(
+pub(crate) fn set_folder(
     home: &Path,
     kind: &str,
     files: BTreeMap<PathBuf, String>,

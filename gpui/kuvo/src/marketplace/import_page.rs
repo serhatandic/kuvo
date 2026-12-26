@@ -32,6 +32,10 @@ impl Import {
         Self { agents: Reading::NotYet, picked: HashSet::new(), adding: false, added: HashMap::new(), problem: None, scan: None, copy: None }
     }
 
+    pub(super) fn half_done(&self) -> bool {
+        self.adding || !self.picked.is_empty()
+    }
+
     fn found(&self) -> &[ImportAgent] {
         match &self.agents {
             Reading::Ready(agents) => agents,

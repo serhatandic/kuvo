@@ -134,7 +134,7 @@ impl HeldThread {
         let mut env: kuvo_os::platform::Environment = std::env::vars_os().collect();
         // An agent in the sandbox, given Kuvo's tools as one is.
         if self.session.starts_with("ses_held_tools")
-            && let Some(AgentTools::Stdio { command, args, env: theirs, .. }) =
+            && let Some(AgentTools { command, args, env: theirs, .. }) =
                 self.relay.agent_tools(&self.session, 1, true).await?
         {
             let text = |value: &std::ffi::OsStr| value.to_string_lossy().into_owned();

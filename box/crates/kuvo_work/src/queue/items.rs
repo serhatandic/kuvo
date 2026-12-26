@@ -17,6 +17,8 @@ pub(super) mod served;
 mod session_links;
 pub use session_links::StartLink;
 mod tools;
+#[cfg(test)]
+mod written_tests;
 
 use kuvo_os::timer_fires::{self, Timer};
 use super::{

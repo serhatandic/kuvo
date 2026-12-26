@@ -102,10 +102,11 @@ fn a_bot_opens_to_the_sessions_it_oversees_and_one_narrows_the_screen(cx: &mut T
 #[gpui::test]
 fn a_row_narrows_everything_to_it_and_the_crumbs_go_back(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let (_, cx) = insights(cx, stand_in.clone());
+    let (workspace, cx) = insights(cx, stand_in.clone());
+    assert!(!shown(cx, "window-up"));
     click(cx, "insights-row-0");
     assert!(last_asked(&stand_in).ends_with("&bot=bot_foreman"));
-    assert!(shown(cx, "insights-narrow-chip") && shown(cx, "insights-crumb-root"));
+    assert!(shown(cx, "insights-narrow-chip"));
     // Narrowed to the bot, its sessions first.
     assert!(shown(cx, "insights-on-Sessions"));
     click(cx, "insights-row-0");
@@ -120,6 +121,14 @@ fn a_row_narrows_everything_to_it_and_the_crumbs_go_back(cx: &mut TestAppContext
     assert!(!asked.contains("bot=") && !asked.contains("session="), "{asked}");
     assert!(!shown(cx, "insights-narrow-chip"));
     assert!(shown(cx, "insights-on-Bots"));
+    // From two steps in, the title bar leads out to all of it.
+    click(cx, "insights-row-0");
+    click(cx, "insights-row-0");
+    assert_eq!(workspace.read_with(cx, |workspace, cx| workspace.title(cx).1).as_deref(), Some("Insights"));
+    click(cx, "window-up");
+    let asked = last_asked(&stand_in);
+    assert!(!asked.contains("bot=") && !asked.contains("session="), "{asked}");
+    assert!(shown(cx, "insights-on-Bots") && !shown(cx, "window-up"));
 }
 
 #[gpui::test]

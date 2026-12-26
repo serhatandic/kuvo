@@ -1464,6 +1464,11 @@ fn instruction_entries(folder: &Path, id: &str) -> io::Result<Map<String, Value>
     Ok(entries)
 }
 
+/// Where a conversation's header is.
+pub(crate) fn header_file(home: &Path, id: &str) -> Option<PathBuf> {
+    valid_id(id).then(|| home.join("agents/sessions").join(id).join("session.json"))
+}
+
 /// Read the portable conversation's own saved limit without opening its agent.
 pub(crate) fn saved_header(home: &Path, id: &str) -> Option<Map<String, Value>> {
     if !valid_id(id) { return None; }

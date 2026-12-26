@@ -1296,7 +1296,8 @@ test("remote Delete waits for the owner and checks the name there", { timeout: 3
   assert.deepEqual(moved.map(file => readJSON(file).name), ["Ranger"], "only the approved version was deleted");
 });
 
-const older = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+// (A release that puts any job in place without asking: 0.8.0-beta.103, the last.)
+const older = process.env.KUVO_CONFORMANCE_BETA103_BOX_BIN;
 /** A bot made on that older computer, listed here. */
 async function archive(d, ask) {
   const created = await ask("POST", "kuvo/bots", { name: "Archive", job: "File old reports." }, app, 30000);
@@ -1308,7 +1309,7 @@ async function archive(d, ask) {
 }
 
 // (Any release before this one.)
-test("a bot's job on an older computer, which would put any in place without asking, isn't changed from here", { timeout: 240000, skip: !older && "no previous release (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN)" }, async t => {
+test("a bot's job on an older computer, which would put any in place without asking, isn't changed from here", { timeout: 240000, skip: !older && "no 0.8.0-beta.103 (KUVO_CONFORMANCE_BETA103_BOX_BIN)" }, async t => {
   const d = await desk(t);
   const { ask } = await add(d, "Attic", boxBinary(older));
   const id = await archive(d, ask);
