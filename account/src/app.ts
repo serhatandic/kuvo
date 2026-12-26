@@ -418,7 +418,7 @@ export async function createService(deps: Deps): Promise<Service> {
     return json(await startLicenceCheckout(deps, who, billing(input.billing), c.ip()), 201);
   });
 
-  // `?format=chunks-v1`: the provider-neutral shape (export-manifest.ts); without it, as released boxes read it.
+  // `?format=chunks-v1` (export-manifest.ts): the only format, and always asked for by name.
   route("GET", "/v1/rentals/:id/export", async c => json(await requireRentals().exportManifest(c.signedIn(), c.param("id"), c.url.searchParams.get("format"))));
   route("GET", "/v1/rentals/:id", c => json(requireRentals().view(c.signedIn(), c.param("id"))));
   route("POST", "/v1/rentals/:id/bind", async c => json(requireRentals().bind(c.signedIn(), c.param("id"), await c.body())));

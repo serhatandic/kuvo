@@ -1,13 +1,8 @@
-// The one setup script that turns a fresh boat machine into a rented computer's base: the
-// baseline packages, the `kuvo` user, the outbound rules and Kuvo's service, from a verified
-// release. Two callers:
-// - boat-template/build.mjs runs it on a builder and saves the disk as the template (BOAT_TEMPLATE):
-//   the production path.
-// - INTERIM, test-time only: with no template (boat refuses to save one during its trial), the
-//   account service sends it with each rental's create (boat.ts, BOAT_SETUP_*), and it ends by
-//   starting Kuvo so the rental claims as usual. Production goes back to the saved template.
-// Plain TypeScript the build script imports as it is (Node strips the types), so nothing here
-// may need a compile step.
+// The setup script that turns a fresh boat machine into a rented computer's base: the baseline
+// packages, the `kuvo` user, the outbound rules, Kuvo's service from a verified release and the
+// coding agents. build.mjs runs it on a builder and saves the disk as the image rentals start from
+// (BOAT_TEMPLATE). Plain TypeScript the build imports as it is (Node strips the types), so nothing
+// here may need a compile step.
 import { readFileSync } from "node:fs";
 
 // ── Baseline packages, as the owner decided them. ─────────────────────────────────────────────
@@ -41,51 +36,39 @@ export interface Release { version: string; pack: Pack; envelope: Buffer }
  * a Rust release's pack for a target is `packs[target]`. Checks only the shape; the signature is
  * the caller's to check (the box checks it again before installing). Throws with a plain message.
  */
-export function manifestPack(manifest: Buffer, target: string, downloaded: boolean): { version: string; pack: Pack } {
+export function manifestPack(manifest: Buffer, target: string): { version: string; pack: Pack } {
   const body = JSON.parse(manifest.toString("utf8"));
   if (body.kuvo !== "box/1" || body.launch !== "rust" || typeof body.version !== "string" || !/^[0-9A-Za-z.+-]{1,64}$/.test(body.version)) throw new Error("the release feed isn't a Rust box release");
   const pack = body.packs?.[target];
   // Everything that goes into the shell script is plain: no quotes, spaces or $ can come from the feed.
   if (!pack || typeof pack.url !== "string" || !URL.canParse(pack.url) || !/^[a-f0-9]{64}$/.test(pack.sha256) || !Number.isSafeInteger(pack.size) || pack.size <= 0 || pack.size > 1_000_000_000) throw new Error(`the release has no ${target} pack`);
-  // Downloaded on the machine: an https address of plain characters (a port is fine).
-  if (downloaded && !PLAIN_HTTPS.test(pack.url)) throw new Error(`the ${target} pack's address isn't a plain https one`);
+  // Downloaded on the builder: an https address of plain characters (a port is fine).
+  if (!PLAIN_HTTPS.test(pack.url)) throw new Error(`the ${target} pack's address isn't a plain https one`);
   const name = packName(pack.url);
   if (name === null) throw new Error("the pack's name is unexpected");
   return { version: body.version, pack: { url: pack.url, sha256: pack.sha256, size: pack.size, name } };
 }
 
 /** An https address the setup script may put in single quotes as it is. */
-export const PLAIN_HTTPS = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?\/[A-Za-z0-9.\/_~%+-]+$/;
+const PLAIN_HTTPS = /^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?\/[A-Za-z0-9.\/_~%+-]+$/;
 
 /** The file name the box's installer looks for the pack by (its folder holds it under this name). */
-export function packName(url: string): string | null {
+function packName(url: string): string | null {
   const name = new URL(url).pathname.split("/").pop() ?? "";
   return /^[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.gz$/.test(name) ? name : null;
-}
-
-/** The script's lines that download the pack into "$M", as `kuvo`, from its https address. */
-export function downloadPack(pack: Pack, userAgent?: string): string {
-  if (userAgent !== undefined && !/^[A-Za-z0-9._\/-]{1,40}$/.test(userAgent)) throw new Error("the user agent isn't plain");
-  const agent = userAgent === undefined ? "" : ` -A '${userAgent}'`;
-  return `sudo -u kuvo curl -fsSL --proto '=https' --proto-redir '=https' --retry 3${agent} -o "$M/${pack.name}" '${pack.url}'`;
 }
 
 export interface SetupOptions {
   arch: string;
   /** Leaves out the cgroup confinement (KUVO_RENTAL_CGROUP_CONFINED): it never idle-stops. */
   unconfined: boolean;
-  /** The lines that put the pack at "$M/<name>" (downloadPack, or the build's upload wait). */
-  fetchPack: string;
-  /**
-   * "template": installs and enables Kuvo's service without starting it, and checks nothing of a
-   * computer's own is there, for a disk saved as the template. "rental" (INTERIM, test-time):
-   * runs on the rental itself after boat wrote its settings, so it keeps them and starts Kuvo.
-   */
-  purpose: "template" | "rental";
 }
 
-/** The one-time setup script. Everything it writes is fixed here; nothing is evaluated. */
-export function setupScript({ version, pack, envelope }: Release, { arch, unconfined, fetchPack, purpose }: SetupOptions): string {
+/**
+ * The builder's one-time setup script: installs and enables Kuvo's service without starting it.
+ * Everything it writes is fixed here; nothing is evaluated.
+ */
+export function setupScript({ version, pack, envelope }: Release, { arch, unconfined }: SetupOptions): string {
   const file = (name: string) => readFileSync(new URL(name, import.meta.url), "utf8");
   // Without it the box can't tell its own work from anything else and never sleeps; with it, it
   // counts every process in this service's cgroup (Docker containers run outside it: README).
@@ -97,33 +80,12 @@ export function setupScript({ version, pack, envelope }: Release, { arch, unconf
     if (/^(BOXES|INSTALLER|PREPARE|RUN|UNIT|FIREWALL|FIREWALL_UNIT)$/m.test(text)) throw new Error(`${name} holds a heredoc delimiter`);
   }
   if (!TARGET[arch]) throw new Error("the architecture is x86_64 or aarch64");
-  if (!/^[0-9A-Za-z.+-]{1,64}$/.test(version) || !/^[a-f0-9]{64}$/.test(pack.sha256) || !Number.isSafeInteger(pack.size) || !/^[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.gz$/.test(pack.name)) throw new Error("the release isn't plain");
+  if (!/^[0-9A-Za-z.+-]{1,64}$/.test(version) || !/^[a-f0-9]{64}$/.test(pack.sha256) || !Number.isSafeInteger(pack.size) || !PLAIN_HTTPS.test(pack.url) || packName(pack.url) !== pack.name) throw new Error("the release isn't plain");
   const packages = [...REQUIRED_PACKAGES, ...BASELINE_PACKAGES];
   if (packages.some((name) => !/^[a-z0-9][a-z0-9.+-]{0,62}$/.test(name))) throw new Error("a package name isn't plain");
-  const rental = purpose === "rental";
-  const header = rental
-    ? `# Kuvo on a rented computer with no template, ${version}: INTERIM, test-time only (the account
-# service's BOAT_SETUP_*; production starts rentals from the saved template). Made by
-# account/boat-template/setup-script.ts. Runs once as boat's \`user\` (sudo needs no password), after boat
-# wrote the rental's settings. Installs the verified release, service and coding agents, and starts it.`
-    : `# Kuvo's rental template, ${version}: made by account/boat-template/build.mjs. Runs once as boat's
-# \`user\` (sudo needs no password). Installs the verified release, service and coding agents.`;
-  const ending = rental
-    ? `# boat writes the rental's settings (/tmp/kuvo-rental.env, never removed here); Kuvo's service
-# keeps them (prepare waits for them), installs the release above, and claims the rental. Not
-# waited for: it waits for the owner's invitation.
-sudo systemctl start --no-block kuvo-rental.service
-echo "kuvo rental set up: ${version}"
-`
-    : `# Nothing of a computer's own is in the template.
-test ! -e /home/kuvo/.kuvo-code
-test ! -e /home/user/.kuvo-code
-test ! -e /var/lib/kuvo-rental
-sudo rm -f /tmp/kuvo-rental.env
-echo "kuvo rental template ready: ${version}"
-`;
   return `#!/bin/bash
-${header}
+# Kuvo's rental template, ${version}: made by account/boat-template/build.mjs. Runs once as boat's
+# \`user\` (sudo needs no password). Installs the verified release, service and coding agents.
 set -euo pipefail
 cd /
 . /etc/os-release
@@ -159,7 +121,7 @@ sudo -u kuvo tee "$M/boxes.json" > /dev/null < <(base64 -d <<'BOXES'
 ${envelope.toString("base64").replace(/(.{76})/g, "$1\n")}
 BOXES
 )
-${fetchPack}
+sudo -u kuvo curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$M/${pack.name}" '${pack.url}'
 echo '${pack.sha256}  '"$M/${pack.name}" | sha256sum -c -
 [ "$(stat -c %s "$M/${pack.name}")" = "${pack.size}" ]
 tar -xzOf "$M/${pack.name}" ./bin/kuvo-box | sudo -u kuvo tee "$M/kuvo-install-bin" > /dev/null
@@ -217,5 +179,11 @@ install_agent claude https://claude.ai/install.sh bash
 install_agent codex https://chatgpt.com/codex/install.sh sh
 install_agent agy https://antigravity.google/cli/install.sh bash
 # End rental agents
-${ending}`;
+# Nothing of a computer's own is in the template.
+test ! -e /home/kuvo/.kuvo-code
+test ! -e /home/user/.kuvo-code
+test ! -e /var/lib/kuvo-rental
+sudo rm -f /tmp/kuvo-rental.env
+echo "kuvo rental template ready: ${version}"
+`;
 }

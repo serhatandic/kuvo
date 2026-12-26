@@ -37,6 +37,20 @@ describe("rental settings", () => {
     assert.doesNotMatch(config.rentalsProblem!, /boat_stray_key/, "the line names settings, never their values' secrets");
   });
 
+  it("without a saved image rentals are off and the line says so, also with the settings an older server still has", () => {
+    // The four a server had while rentals ran without a saved image: read by nothing now.
+    const old = { BOAT_SETUP_PACK_URL: "https://sandbox-broker.kuvo.run/v1/rental-pack/x.tar.gz", BOAT_SETUP_PACK_SHA256: "a".repeat(64), BOAT_SETUP_PACK_SIZE: "1", BOAT_SETUP_RELEASE: "e30=" };
+    for (const extra of [{}, old]) {
+      const config = parseConfig(testEnv({ ...LIVE, ...extra, BOAT_TEMPLATE: undefined }));
+      assert.equal(config.rentals, null);
+      assert.equal(config.rentalsProblem, "Rentals are off: boat: BOAT_TEMPLATE is missing (the saved image every rental starts from)");
+    }
+    const { rentals, problem } = parseBoat({ ...LIVE, ...old });
+    assert.equal(problem, null);
+    assert.equal(rentals?.providers.length, 1);
+    assert.equal(parseConfig(testEnv(old)).rentalsProblem, null, "alone they turn nothing on");
+  });
+
   it("nothing set: rentals off and nothing to say", () => {
     const config = parseConfig(testEnv());
     assert.equal(config.rentals, null);
@@ -183,7 +197,7 @@ describe("boat client", () => {
   let config: BoatConfig;
   before(async () => {
     await boat.start();
-    config = { live: false, base: new URL(boat.base), apiKey: boat.key, accountKey: boat.accountKey, start: { from: "kuvo-test" },
+    config = { live: false, base: new URL(boat.base), apiKey: boat.key, accountKey: boat.accountKey, template: "kuvo-test",
       inboundBoatOnly: true, exportHosts: ["127.0.0.1"] };
     client = new BoatClient(config);
   });
@@ -370,7 +384,7 @@ describe("boat client", () => {
   });
 
   it("a transport failure is a retryable boat error that names nothing", async () => {
-    const config: BoatConfig = { live: false, base: new URL("http://127.0.0.1:9"), apiKey: boat.key, accountKey: null, start: { from: "kuvo-test" },
+    const config: BoatConfig = { live: false, base: new URL("http://127.0.0.1:9"), apiKey: boat.key, accountKey: null, template: "kuvo-test",
       inboundBoatOnly: false, exportHosts: [] };
     const error = await new BoatClient(config).get("bx_1").catch((e) => e);
     assert.ok(error instanceof BoatError);
