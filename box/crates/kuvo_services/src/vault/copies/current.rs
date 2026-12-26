@@ -171,9 +171,9 @@ impl Fleet {
             let value = serde_json::to_value(catalogue).map_err(|_| invalid())?;
             return self.setup.save_vault_catalog(setup, source, value).await.map(drop).map_err(unsaved);
         }
-        let (epoch, by, next) = (setup.term, setup.primary.clone(), catalogue.clone());
+        let (epoch, by, next, later) = (setup.term, setup.primary.clone(), catalogue.clone(), setup.later.is_some());
         let made = self.on_list(move |list| {
-            if list.missing_rows() {
+            if later || list.missing_rows() {
                 return Err(on_its_way());
             }
             Ok((list.change(epoch, &by, today(), &next, &touched)?, false))
@@ -221,12 +221,12 @@ impl Fleet {
 
     /// An add is of an item that wasn't removed since whoever adds it last had the list.
     /// (`changed`: when an old main changed it, which counts where that's later than the removal.)
-    pub(super) fn takes_add(&self, setup: &Current, id: &str, at: Option<At>, changed: Option<At>) -> Result<()> {
+    pub(super) fn takes_add(&self, setup: &Current, id: &str, at: Option<At>, changed: Option<(At, u64)>) -> Result<()> {
         if setup.list.is_none() {
             return Ok(());
         }
         self.beside(|list| {
-            let later = changed.map_or(Ok(false), |at| list.removed_before(id, at))?;
+            let later = changed.map_or(Ok(false), |(at, time)| list.removed_before(id, at, time))?;
             Ok(((later || list.takes_add(id, at.unwrap_or_default())?, !later && list.removed(id)?), false))
         }).and_then(|told| match told {
             (_, true) => Err(Error::refused(410, REMOVED)),
@@ -319,6 +319,17 @@ impl Fleet {
         self.tell_late(resident, setup).await
     }
 
+    /// The main signs its list above a later one that it signed and doesn't know of any more. No key of
+    /// the Vault is needed for that. Whether it did: it may lack rows first.
+    pub(super) async fn sign_above(&self, setup: &Current) -> Result<bool> {
+        let (true, true, Some(later)) = (setup.main_here, setup.list.is_some(), setup.later) else { return Ok(false) };
+        let (epoch, by) = (setup.term, setup.primary.clone());
+        let made = self.on_list(move |list| Ok((list.sign_apart(epoch, &by, today(), At(later.0, later.1))?, false))).await?;
+        let Some(made) = made else { return Ok(false) };
+        self.sign(setup, &setup.primary, made).await?;
+        Ok(true)
+    }
+
     /// The main signs its list again, where another computer has a later one.
     pub(super) async fn sign_again(&self, setup: &Current, asked: Option<At>) -> Result<()> {
         if !setup.main_here || setup.list.is_none() {
@@ -376,8 +387,8 @@ impl Fleet {
                 },
                 Why::Since(since) => {
                     let (id_, own) = (id.clone(), rows::login(&missing.row.json));
-                    let at = own.as_ref().map_or(At::default(), |(_, _, at)| *at);
-                    let (row, before) = self.on_list(move |list| Ok(((list.row(&id_)?, list.removed_before(&id_, at)?), false))).await?;
+                    let (at, time) = own.as_ref().map_or_else(Default::default, |(item, _, at)| (*at, item.changed));
+                    let (row, before) = self.on_list(move |list| Ok(((list.row(&id_)?, list.removed_before(&id_, at, time)?), false))).await?;
                     if before {
                         // (Removed before it changed here, which that computer hadn't heard.)
                         lost.extend(rows::lost(&missing.row.json, missing.last));
@@ -386,7 +397,7 @@ impl Fleet {
                     // The item itself, where it hasn't changed later: with its password from here.
                     if let (Some((item, _, at)), Some(now)) = (own, known.get(id.as_str()))
                         && item.revision != now.revision
-                        && self.older_than(&id, at).await?
+                        && self.older_than(&id, at, time).await?
                     {
                         match self.changes_again(resident, setup, item, at, now).await {
                             Ok(true) => return Ok(true),
@@ -455,10 +466,33 @@ impl Fleet {
         self.on_list(|list| Ok((list.missing()?.into_iter().map(|missing| missing.row.id).collect(), false))).await
     }
 
-    /// Whether the main's row of this item is from before `at`.
-    async fn older_than(&self, id: &str, at: At) -> Result<bool> {
+    /// Whether the main's list lacks this item, which goes to it again from here first: what waits for
+    /// the item is for then. That it isn't there now says nothing about whether that was done.
+    pub(super) async fn returns_first(&self, setup: &Current, catalogue: &Catalogue, id: &str) -> Result<bool> {
+        if setup.list.is_none() || catalogue.item(id).is_some() {
+            return Ok(false);
+        }
         let id = id.to_owned();
-        self.on_list(move |list| Ok((list.older_than(&id, at)?, false))).await
+        self.on_list(move |list| Ok((list.missing()?.iter().any(|missing| missing.row.id == id && missing.why == Why::Lost && removal(&missing.row.json).is_none()), false))).await
+    }
+
+    /// The number and time of the item's own change that made it this revision, where the main hasn't
+    /// heard of that yet and may.
+    pub(super) async fn unheard_as(&self, setup: &Current, id: &str, revision: &str) -> Result<Option<(At, u64)>> {
+        if setup.list.is_none() {
+            return Ok(None);
+        }
+        let (id, revision) = (id.to_owned(), revision.to_owned());
+        self.on_list(move |list| {
+            let row = list.missing()?.into_iter().find(|missing| missing.row.id == id && missing.why != Why::Unknown);
+            Ok((row.and_then(|missing| rows::login(&missing.row.json)).filter(|(item, ..)| item.revision.as_deref() == Some(&revision)).map(|(item, _, at)| (at, item.changed)), false))
+        }).await
+    }
+
+    /// Whether the main's row of this item is from before `at`, which was at this time.
+    pub(super) async fn older_than(&self, id: &str, at: At, time: u64) -> Result<bool> {
+        let id = id.to_owned();
+        self.on_list(move |list| Ok((list.older_than(&id, at, Some(time))?, false))).await
     }
 
     async fn changes_again(&self, resident: &Arc<Resident>, setup: &Current, mut item: Item, at: At, now: &Item) -> Result<bool> {
@@ -530,7 +564,7 @@ impl Fleet {
             let mut fits = Vec::new();
             for late in late {
                 // (An item that changed later than it was removed there stays: its password may be new.)
-                if late.removed.map_or(Ok(true), |at| list.older_than(&late.id, at))? {
+                if late.removed.map_or(Ok(true), |at| list.older_than(&late.id, at, late.time))? {
                     fits.push(late);
                 }
             }

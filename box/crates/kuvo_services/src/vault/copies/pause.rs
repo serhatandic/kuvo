@@ -59,6 +59,16 @@ impl PauseChange {
     pub(super) fn fits(&self, catalogue: &Catalogue) -> bool {
         self.version(catalogue) == self.before.as_ref()
     }
+    /// A pause goes on from what the list says now where the main lacked what it was asked for on:
+    /// `unheard` are the rows it did, or it knows of none at all. Any other choice there came later.
+    pub(super) fn stricter_on(&mut self, catalogue: &Catalogue, unheard: &BTreeSet<String>) -> bool {
+        let now = self.version(catalogue).cloned();
+        if !self.paused || now.is_some() && !unheard.contains(rows::target_row(&self.target.key())) {
+            return false;
+        }
+        self.before = now;
+        true
+    }
     fn apply(&self, catalogue: &mut Catalogue) {
         let change = |values: &mut BTreeMap<String, String>, id: &str| {
             if self.paused {

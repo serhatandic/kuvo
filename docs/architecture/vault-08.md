@@ -122,8 +122,13 @@ So the document doesn't grow with the Vault, and a change is one row.
   It signs that with a higher number and says what it goes back from; items that may have changed ask first
   from then on, and a notice says so.
 - **Its number only goes up.** A main that took over with an older list signs it again, above the later one,
-  as soon as it knows of that: its own, or another computer's (`listOlder`). So does one that was put back
-  to an earlier day; the others then give it again what was said since.
+  as soon as it knows of that: its own, or another computer's (`listOlder`). One that was put back to an
+  earlier day in its own turn hears it with the setup's other values (`Owner::take_back`, "A main put back
+  to an earlier day" in [PROTOCOL.md](../../protocol/PROTOCOL.md)), changes nothing until it has signed
+  what it has as a branch above both (also while the Vault is locked), sends none of the setup's values
+  before that, and the others then give it again
+  what was said since. Of two changes to one login in the same turn, the one made later counts, by the time
+  each has: the main counted on from the earlier day, so there the higher number may be the older.
 - **A list that can't be read any more** is put aside (`.damaged`) and comes back from the others, on the main
   too. A computer that leaves a setup removes its list.
 - **A pause counts at once.** A computer that lacks rows still takes a pause of a bot or of everything from
@@ -140,6 +145,10 @@ So the document doesn't grow with the Vault, and a change is one row.
 - **A computer without `vault.list`** in a setup that has one can't see that its change was taken, and lets go
   of the password on any refusal. The main takes its new item first and refuses it then, saying it's in the
   Vault. Items from its own Vault aren't answered: it keeps them, and brings them over once it's updated.
+- **A change that waits outlives an older list.** Where a new main has the item as it was before the change it
+  builds on, it goes on from the one that main has; where it lacks the item, everything asked of that waits until it's back, also a removal: that the
+  main doesn't have it doesn't say it was removed. Something stricter (a pause, a permission taken away)
+  counts whatever the list said when it was asked for.
 - **Many at once wait in a batch**, sealed, until the main has them. A batch goes once each of its own items is
   in the list, was removed, or is kept here unused. It outlives the setup it was for: where the computer
   leaves that one, its items are its own again and go to the next.

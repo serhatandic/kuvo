@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If you put your main computer back from a backup, what you changed since then stays: passwords, logins you removed, who may use one, pauses and your setup’s settings. Your other computers give it all back. Before, the older ones could come back on every computer.
+- A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.
 - Your sign-in code keeps working for its ten minutes even if another code is sent. After the usual limit, a new network can still request a code up to the daily inbox limit.
 - Kuvo counts changing IPv6 addresses on the same network together when limiting requests.
 

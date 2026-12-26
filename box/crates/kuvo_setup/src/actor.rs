@@ -45,6 +45,7 @@ pub(crate) mod primary_bot;
 mod vault_catalog;
 mod model_stars;
 mod predecessor;
+mod put_back;
 mod removal;
 mod replication;
 pub mod analytics;
@@ -732,6 +733,8 @@ struct Owner {
     next_unlink: Instant,
     unlink_tries: u32,
     unlink_back: Option<Instant>,
+    /// While the main seems to be from an earlier day.
+    handed_back: Option<put_back::HandedBack>,
     /// Which tip a computer that's behind was sent, when last and how often.
     tips_told: HashMap<[u8; 32], (String, Instant, u32)>,
 }
@@ -1383,6 +1386,9 @@ impl Owner {
         self.can_write()?;
         let mut next = self.link.clone();
         let receipt = next.put(self.own()?, kind, value, expected, operation)?;
+        if kind == SharedKind::VaultList && vault_catalog::later(&next) <= vault_catalog::number(&next.shared[&kind].value["at"]) {
+            next.extra.shift_remove(vault_catalog::LATER);
+        }
         next.shared.one_vault_list();
         self.commit(next).await?;
         if let Err(error) = self.publish(false).await {

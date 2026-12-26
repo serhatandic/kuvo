@@ -207,6 +207,12 @@ impl Behind {
     }
 }
 
+/// Whether one change came before another, by its number and when it was. A main that was put back to
+/// an earlier day counts on from there in the same turn, so there the higher number may be the older.
+fn earlier((at, time): (At, Option<u64>), (other, then): (At, Option<u64>)) -> bool {
+    at < other && !(at.0 == other.0 && time.zip(then).is_some_and(|(time, then)| time > then))
+}
+
 impl List {
     pub fn open(home: &std::path::Path, setup: &str) -> Result<Self> {
         let (db, lost) = VaultList::open_mended(home, setup).map_err(broken)?;
@@ -256,13 +262,15 @@ impl List {
     }
 
     /// Whether the person removed this item before this: whoever changed it later hadn't heard.
-    pub fn removed_before(&self, id: &str, at: At) -> Result<bool> {
-        Ok(self.row(id)?.is_some_and(|json| vault_list::removal(&json).is_some() && vault_list::made(&json) < at))
+    /// (`time` is when that was: see `earlier`.)
+    pub fn removed_before(&self, id: &str, at: At, time: u64) -> Result<bool> {
+        Ok(self.row(id)?.is_some_and(|json| vault_list::removal(&json).is_some()
+            && earlier((vault_list::made(&json), vault_list::removal_time(&json)), (at, Some(time)))))
     }
 
     /// Whether the item itself last changed before this. (Every number of a later main is higher.)
-    pub fn older_than(&self, id: &str, at: At) -> Result<bool> {
-        Ok(self.row(id)?.and_then(|json| login(&json)).is_none_or(|(_, _, now)| now < at))
+    pub fn older_than(&self, id: &str, at: At, time: Option<u64>) -> Result<bool> {
+        Ok(self.row(id)?.and_then(|json| login(&json)).is_none_or(|(item, _, now)| earlier((now, Some(item.changed)), (at, time))))
     }
 
     /// Whether the person removed this item, as the last whole list says.
@@ -545,6 +553,19 @@ impl List {
             return Ok(None);
         }
         self.stage(own.unwrap_or(at).next(epoch), by, day, Change::default()).map(Some)
+    }
+
+    /// The main was put back to an earlier day, and had signed `later` by then: it signs what it has as
+    /// a branch, above both, and the others give it again what it said since. None: it lacks rows.
+    pub fn sign_apart(&mut self, epoch: u64, by: &str, day: u64, later: At) -> Result<Option<Made>> {
+        let (Some(signed), false) = (&self.signed, self.missing_rows()) else { return Ok(None) };
+        let here = signed.head.at;
+        // (Never the number that simply follows: that says nothing was lost.)
+        let mut at = here.max(later).next(epoch);
+        if at == here.next(epoch) {
+            at = at.next(epoch);
+        }
+        self.stage(at, by, day, Change::default()).map(Some)
     }
 
     /// The main goes on from the list it has, though a later one was signed. What the document still

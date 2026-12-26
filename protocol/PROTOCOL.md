@@ -472,6 +472,17 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   and references the pages of earlier operation outcomes. New kinds must keep a positive,
   increasing `sequence` and a `value` on each entry. Outcomes keep their unique operation ID,
   `kind`, `epoch`, `sequence`, `baseRevision` (sequence minus one), `proposal` and `status`.
+- **A main put back to an earlier day** (from a backup, in the same epoch) signs values from before those
+  its members have. A member takes none of them: where one is older than its own, differs under the same
+  `sequence`, or went another way since (the main's `outcomes` name another operation for the sequence it
+  has), it gives the main its last `setup-shared` document back, which the main itself signed. The main
+  checks that, takes each value that's further on than its own, signs its own above those that aren't, and
+  its Vault list as a branch. Who is in the setup comes from both: whoever either list removed is out, and
+  whoever either added is in. For that a signed copy's `outcomes` (256) hold the last 8 of every kind.
+  Nothing goes while no main is behind. A main on an older version does nothing with it: the member tells
+  it after 30 seconds, 1, 2 minutes and so on up to 2 hours, and follows it as before once it has told it
+  three times over two minutes and that main's numbers have passed its own. The Marketplace's list isn't
+  in it.
 - **Who can lead.** The relay says who holds the lease and nothing more: that it's a computer of this
   setup is for the setup's own lists to say. A computer takes a certificate, and with it a new main,
   only where its own list names that computer with the signing key that signed it. One that was off
