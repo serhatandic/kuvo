@@ -2522,13 +2522,8 @@ impl Service {
         }
     }
 
-    /// The conversation's last turn went through on its own, as its saved
-    /// header says.
     async fn last_succeeded(&self, session: &str) -> bool {
-        matches!(
-            self.store.read(session).await,
-            Ok(Some(header)) if header.outcome() == Some("succeeded")
-        )
+        self.store.last_succeeded(session).await.unwrap_or(false)
     }
 
     async fn set_delivery(

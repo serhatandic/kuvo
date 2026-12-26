@@ -26,36 +26,99 @@ fn begins_turn(row: &Value) -> bool {
     )
 }
 
+enum Tail {
+    Open(OpenTurn),
+    Idle(Value),
+    Empty,
+}
+
+impl Tail {
+    fn open(self) -> Option<OpenTurn> {
+        if let Self::Open(turn) = self { Some(turn) } else { None }
+    }
+}
+
+// The final transcript commit precedes the header. A summary has its own
+// idle row but never changes the outcome of the conversation's last turn.
+fn missing_outcome(folder: &Path, header: &super::SessionHeader, idle: &Value) -> io::Result<bool> {
+    let Some(at) = idle["time"]["created"].as_u64() else { return Ok(false) };
+    let Some(outcome @ ("succeeded" | "failed" | "interrupted")) = idle["outcome"].as_str() else {
+        return Ok(false);
+    };
+    let recorded = header.shared_fields().get("time").and_then(|t| t["idle"].as_u64());
+    if recorded.is_some_and(|t| t > at || t == at && header.outcome() == Some(outcome)) {
+        return Ok(false);
+    }
+    if let Some((turn, _)) = idle["id"].as_str().and_then(|id| id.strip_prefix("msg_"))
+        .and_then(|id| id.rsplit_once('_'))
+        && super::read_row(folder, turn)?.is_some_and(|start| start["type"] == "compaction")
+    {
+        return Ok(false);
+    }
+    Ok(true)
+}
+
 impl SessionStore {
     /// The conversation's last turn when it has no end yet. None when it
     /// ended, or when the conversation isn't here.
     pub(crate) async fn open_turn(&self, id: &str) -> io::Result<Option<OpenTurn>> {
-        let Some(folder) = self.folder(id) else {
-            return Ok(None);
-        };
-        let id = id.to_owned();
-        tokio::task::spawn_blocking(move || {
-            if read_header(&folder, &id)?.is_none() {
-                return Ok(None);
-            }
-            open_turn(&folder, None)
-        })
-        .await?
+        self.tail(id, None).await.map(Tail::open)
     }
 
     pub(crate) async fn open_turn_for(&self, id: &str, turn: &str) -> io::Result<Option<OpenTurn>> {
-        let Some(folder) = self.folder(id) else {
-            return Ok(None);
-        };
+        self.tail(id, Some(turn.to_owned())).await.map(Tail::open)
+    }
+
+    async fn tail(&self, id: &str, exact: Option<String>) -> io::Result<Tail> {
+        let Some(folder) = self.folder(id) else { return Ok(Tail::Empty) };
         let id = id.to_owned();
-        let turn = turn.to_owned();
         tokio::task::spawn_blocking(move || {
-            if read_header(&folder, &id)?.is_none() {
-                return Ok(None);
-            };
-            open_turn(&folder, Some(&turn))
-        })
-        .await?
+            let Some(header) = read_header(&folder, &id)? else { return Ok(Tail::Empty) };
+            let end = tail(&folder, exact.as_deref(), false)?;
+            if let Tail::Idle(idle) = &end
+                && !missing_outcome(&folder, &header, idle)?
+            {
+                return Ok(Tail::Empty);
+            }
+            Ok(end)
+        }).await?
+    }
+
+    // Queue recovery cannot assume the last header write succeeded, even
+    // while the disk is still full and repair cannot write it again.
+    pub(crate) async fn last_succeeded(&self, id: &str) -> io::Result<bool> {
+        let Some(folder) = self.folder(id) else { return Ok(false) };
+        let id = id.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let Some(header) = read_header(&folder, &id)? else { return Ok(false) };
+            if let Tail::Idle(idle) = tail(&folder, None, true)?
+                && missing_outcome(&folder, &header, &idle)?
+            {
+                return Ok(idle["outcome"] == "succeeded");
+            }
+            Ok(header.outcome() == Some("succeeded"))
+        }).await?
+    }
+
+    async fn repair_idle(&self, id: &str, idle: Value) -> io::Result<bool> {
+        // Check again under the conversation lock. A later turn or an edit
+        // might have replaced this end while the repair was waiting.
+        self.mutate_existing_with_access(id, false, move |folder, header| {
+            if !matches!(tail(folder, None, true)?, Tail::Idle(last) if last == idle)
+                || !missing_outcome(folder, &header, &idle)?
+            {
+                return Ok(false);
+            }
+            let mut fields = header.into_fields();
+            fields.insert("outcome".into(), idle["outcome"].clone());
+            let time = fields.entry("time").or_insert_with(|| json!({}));
+            if let Some(time) = time.as_object_mut() {
+                time.insert("idle".into(), idle["time"]["created"].clone());
+            }
+            files::write_atomic_confirmed(&folder.join("session.json"),
+                &serde_json::to_vec(&super::FORMAT.encode(fields))?)?;
+            Ok(true)
+        }).await.map(Option::unwrap_or_default)
     }
 
     /// A turn the resident stopped in the middle of (it quit, or was
@@ -64,8 +127,10 @@ impl SessionStore {
     /// waited for it is dropped, unless it was held for the next resident.
     /// Whether anything changed.
     pub async fn repair(&self, id: &str) -> io::Result<bool> {
-        let Some(open) = self.open_turn(id).await? else {
-            return Ok(false);
+        let open = match self.tail(id, None).await? {
+            Tail::Open(open) => open,
+            Tail::Idle(idle) => return self.repair_idle(id, idle).await,
+            Tail::Empty => return Ok(false),
         };
         let mut rows = open.rows;
         let mut changed = close_rows(&mut rows);
@@ -128,16 +193,19 @@ impl SessionStore {
     }
 }
 
-fn open_turn(folder: &Path, exact: Option<&str>) -> io::Result<Option<OpenTurn>> {
+fn tail(folder: &Path, exact: Option<&str>, last_only: bool) -> io::Result<Tail> {
     let file = folder.join(TRANSCRIPT);
     let mut after = Vec::new();
-    let mut visit = |row: Value| -> Option<Option<OpenTurn>> {
+    let mut visit = |row: Value| -> Option<Tail> {
         if row["type"] == "idle" {
-            return Some(None);
+            return Some(Tail::Idle(row));
+        }
+        if last_only {
+            return Some(Tail::Empty);
         }
         if begins_turn(&row) && exact.is_none_or(|id| row["id"].as_str() == Some(id)) {
             after.reverse();
-            return Some(Some(OpenTurn {
+            return Some(Tail::Open(OpenTurn {
                 start: row,
                 rows: std::mem::take(&mut after),
             }));
@@ -158,10 +226,10 @@ fn open_turn(folder: &Path, exact: Option<&str>) -> io::Result<Option<OpenTurn>>
                 return Ok(found);
             }
         }
-        return Ok(None);
+        return Ok(Tail::Empty);
     }
     let Some(bytes) = files::read(&folder.join("messages.json"))? else {
-        return Ok(None);
+        return Ok(Tail::Empty);
     };
     let rows: Vec<Value> = serde_json::from_slice(&bytes)
         .map_err(|error| io::Error::new(ErrorKind::InvalidData, error))?;
@@ -170,7 +238,7 @@ fn open_turn(folder: &Path, exact: Option<&str>) -> io::Result<Option<OpenTurn>>
             return Ok(found);
         }
     }
-    Ok(None)
+    Ok(Tail::Empty)
 }
 
 /// Close what a turn cut short left open: its steps, and the tools, commands

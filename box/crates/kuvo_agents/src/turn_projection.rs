@@ -591,6 +591,30 @@ impl Projection {
         self.unsaved_since = None;
         self.keep_unsaved(rows);
         let mut rows = std::mem::take(&mut self.unsaved);
+        // All recovering adapters rebuild steps from their beginning. Even the
+        // first (live) StepStarted can precede replay. A second interruption
+        // must find the old row until the writer has reproduced its contents.
+        if !self.prior.is_empty() {
+            rows.retain_mut(|row| {
+                let Some(saved) = row["id"].as_str().and_then(|id| self.prior.get(id)) else {
+                    return true;
+                };
+                if row["type"] != "assistant" || saved["type"] != "assistant"
+                    || !covers_replay(saved, row)
+                {
+                    return true;
+                }
+                if row["time"]["completed"].is_null() {
+                    return false;
+                }
+                // Stop during replay can close a step before catching up.
+                if !covers_replay(row, saved) {
+                    *row = saved.clone();
+                    close_rows(std::slice::from_mut(row));
+                }
+                true
+            });
+        }
         let mut saved = true;
         // (Once its wait has ended, a save its turn waits for is tried for `WRITE_TRY` more.)
         let mut last: Option<tokio::time::Instant> = None;
@@ -2738,6 +2762,54 @@ mod tests {
             missed: Vec::new(),
         }))).await.expect("its end gave up on the held database");
         assert_eq!(saved(&store, "ses_held_seen").await, ("Before ".into(), Some(json!("failed"))));
+    }
+
+    #[tokio::test]
+    async fn cutting_replay_at_step_start_keeps_a_finished_tool() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let session = "ses_replay";
+        let mut input = input("msg_replay");
+        store.create(json!({
+            "id": session, "location":{"directory":home.path()},
+            "model":{"providerID":input.model.provider,"id":input.model.id},
+            "time":{"created":1,"updated":1}
+        }).as_object().unwrap().clone()).await.unwrap();
+        let tool = json!({"type":"tool","id":"t","state":{"status":"completed","output":"result"}});
+        store.write_messages(session, vec![
+            json!({"type":"user","id":input.id,"text":"Go","time":{"created":1}}),
+            json!({"type":"assistant","id":"msg_msg_replay_1","content":[tool],"time":{"created":2}})
+        ]).await.unwrap();
+        input.kind = TurnKind::Recover { note: crate::hold::TurnNote {
+            session:session.into(), from:0, turn:Some(input.id.clone()),
+            request:None, earlier:Vec::new(), sent_at:None, state:None, replay_gap:false,
+        }};
+        let mut replay = Projection::start(store, session.into(), "build".into(), &input, None, None).await.unwrap();
+        replay.apply(&live(TurnEvent::StepStarted { model: None })).await.unwrap();
+        drop(replay);
+        let reopened = SessionStore::new(home.path().to_owned());
+        reopened.repair(session).await.unwrap();
+        let rows = reopened.turn_messages(session, row_prefix(&input.id)).await.unwrap();
+        assert_eq!(rows.iter().find(|row| row["type"]=="assistant").unwrap()["content"][0], tool);
+    }
+
+    #[tokio::test]
+    async fn repairing_an_idle_turn_recovers_the_outcome_after_a_header_failure() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        let session = "ses_idle";
+        store.create(json!({
+            "id": session, "location":{"directory":home.path()},
+            "outcome":"succeeded","time":{"created":1,"updated":1,"idle":1}
+        }).as_object().unwrap().clone()).await.unwrap();
+        store.write_messages(session, vec![
+            json!({"type":"user","id":"msg_1","text":"Go","time":{"created":2}}),
+            json!({"type":"idle","id":"msg_2","outcome":"failed","time":{"created":5}})
+        ]).await.unwrap();
+        assert!(!store.last_succeeded(session).await.unwrap());
+        assert!(store.repair(session).await.unwrap());
+        assert_eq!(store.read(session).await.unwrap().unwrap().outcome(), Some("failed"));
+        assert!(!store.repair(session).await.unwrap());
     }
 
     /// When the restarted process is itself carried through a resident update,
