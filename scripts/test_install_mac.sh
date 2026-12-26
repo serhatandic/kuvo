@@ -101,6 +101,11 @@ for version in 0.7.2 9.9.9 10.0.0; do
 done; step 'older, the same and newer'
 fresh; bundle "$work/home/Desktop/My Kuvo.app" 0.8.0; mkdir -p "$work/home/.kuvo-code/app"; printf %s "$work/home/Desktop/My Kuvo.app" > "$work/home/.kuvo-code/app/where"
 run 0 good; opened "$work/home/Desktop/My Kuvo.app"; [[ -z "$(ls -A "$work/Applications")" ]] || fail 'a second one was installed'; step 'where it says it is'
+fresh; bundle "$work/Applications/Kuvo.app" 0.7.2
+run 1 stranger; said 'macOS doesn’t confirm'; [[ ! -e "$work/opened" ]] || fail 'an app signed by someone else opened'
+printf changed >> "$work/Applications/Kuvo.app/Contents/Resources/noise"
+run 1 good; said 'macOS doesn’t confirm'; [[ ! -e "$work/opened" ]] || fail 'a damaged app opened'
+step 'an installed app must still have its signature and be signed by Kuvo'
 fresh; bundle "$work/Applications/Kuvo.app" 1.0 com.example.other; run 1 good; said 'something else at'; [[ $(version_of "$work/Applications/Kuvo.app") == 1.0 ]] || fail 'it was changed'; step 'another app of that name stays'
 
 fresh; mkdir "$work/image"; bundle "$work/image/Kuvo.app" 0.8.0; hdiutil create -quiet -fs HFS+ -srcfolder "$work/image" "$work/image.dmg"
