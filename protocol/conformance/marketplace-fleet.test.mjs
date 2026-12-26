@@ -192,7 +192,7 @@ test("a removed custom integration has a clear answer and its name can be used a
   timeout: 150000,
 }, async t => {
   const { computer, leases } = await bench(t, { presenceEvents: true });
-  const main = await computer("Studio"), away = await computer("Lab", process.env.KUVO_TEST_OLD_BOX_BIN ? boxBinary(process.env.KUVO_TEST_OLD_BOX_BIN) : boxBinary());
+  const main = await computer("Studio"), away = await computer("Lab");
   const header = { "x-kuvo-from": "app" };
   const base = "kuvo/marketplace/apps";
   const body = { title: "Example", url: "https://example.test/mcp", auth: "open" };
@@ -227,40 +227,6 @@ test("a removed custom integration has a clear answer and its name can be used a
     const detail = await returning("GET", base + "/example", undefined, header);
     return detail.status === 200 && readJSON(path.join(away.home, "run/link.json")).shared.marketplaceInstallations.sequence === revision;
   }, "Lab did not receive the new integration revision.");
-});
-
-// The older main doesn't attach a Marketplace snapshot. Its existing signed
-// commit receipt and the ordinary setup replication must still confirm Delete.
-test("a newer member confirms a beta.57 main's committed removal", {
-  skip: !process.env.KUVO_TEST_OLD_BOX_BIN, timeout: 150000,
-}, async t => {
-  const { computer, leases } = await bench(t, { presenceEvents: true });
-  const main = await computer("Studio", boxBinary(process.env.KUVO_TEST_OLD_BOX_BIN));
-  const member = await computer("Desk");
-  const header = { "x-kuvo-from": "app" };
-  const base = "kuvo/marketplace/apps";
-  const body = { title: "Example", url: "https://example.test/mcp", auth: "open" };
-  for (const box of [main, member]) write(path.join(box.home, "box/opencode.json"), "{}");
-  const primary = main.connect(await main.start().ready());
-  const setup = (await primary("GET", "kuvo/setup")).json;
-  const invite = await primary("POST", "kuvo/computers/add/code", {}, header);
-  assert.equal(invite.status, 201, invite.text);
-  await until(() => leases.leaseFor(setup.setup), "Main never got a lease.");
-  const joined = await member.join(invite.json.code);
-  assert.equal(joined.code, 0, joined.log);
-  const desk = member.connect(await member.start().ready());
-  assert.equal((await primary("POST", base + "/custom", body, header)).status, 200);
-  await until(async () => (await desk("GET", base + "/example", undefined, header)).status === 200, "Desk did not receive the integration.");
-  const removed = await desk("DELETE", base + "/example", undefined, header);
-  assert.equal(removed.status, 200, removed.text);
-  assert.ok(removed.json.receipt, removed.text);
-  assert.equal((await primary("GET", base + "/example", undefined, header)).status, 404);
-  assert.equal((await desk("GET", base + "/example", undefined, header)).status, 404);
-  const check = await desk("POST", base + "/custom", {input:body.url,title:body.title,check:true}, header);
-  assert.equal(check.json.nameTaken, false);
-  const readded = await desk("POST", base + "/custom", body, header);
-  assert.equal(readded.status, 200, readded.text);
-  assert.equal((await primary("GET", base + "/example", undefined, header)).status, 200);
 });
 
 // A token pasted once on Studio is saved on Desk and Lab over the vault's encrypted lane (#5571),

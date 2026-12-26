@@ -17,12 +17,6 @@ import { savedChanges } from "./queue-store.mjs";
 const fromMac = { "x-kuvo-from": "mac" };
 const applicant = process.env.KUVO_CONFORMANCE_JOIN_BIN
   ? boxBinary(process.env.KUVO_CONFORMANCE_JOIN_BIN) : boxBinary();
-// Daily backups stopped making new points in beta.64. The released computer
-// can still start a wipe that way, and its already-held records must survive
-// upgrading. Use the actual released writer for those records.
-const backupRelease = process.env.KUVO_CONFORMANCE_BETA63_BOX_BIN
-  ? boxBinary(process.env.KUVO_CONFORMANCE_BETA63_BOX_BIN) : undefined;
-const needsBackupRelease = "Supply released beta.63 in KUVO_CONFORMANCE_BETA63_BOX_BIN.";
 
 test("the computers list shows signed pending wipes and omits resolved removals", { timeout: 30000 }, async t => {
   const { computer, relay } = await bench(t);
@@ -102,10 +96,6 @@ test("a removed Unix member wipes on reconnect and retries the sealed completion
   skip: process.platform === "win32", timeout: 60000,
 }, t => unixMemberWipe(t));
 
-test("an offline member on the released backup writer keeps its data until its configured pre-wipe backup can be verified", {
-  skip: process.platform === "win32" || (!backupRelease && needsBackupRelease), timeout: 110000,
-}, t => unixMemberWipe(t, { makesBackup: true }));
-
 test("a removed Unix member completes a pending wipe after the main computer hands over", {
   skip: process.platform === "win32", timeout: 90000,
 }, t => unixMemberWipe(t, { handover: true }));
@@ -115,7 +105,7 @@ test("a removed member's wipe is done for its main computer where a file can't b
   skip: process.platform !== "darwin", timeout: 90000,
 }, t => unixMemberWipe(t, { stays: true }));
 
-async function unixMemberWipe(t, { makesBackup = false, handover = false, stays = false } = {}) {
+async function unixMemberWipe(t, { handover = false, stays = false } = {}) {
   // (Before the bench's own cleanup, which couldn't delete it either.)
   let unlock;
   t.after(() => unlock?.());
@@ -131,7 +121,7 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false, stays 
   const joined = await lab.join(offer.json.code);
   assert.equal(joined.code, 0, joined.log);
   let observer, workshop;
-  if (makesBackup || handover) {
+  if (handover) {
     workshop = await computer("Workshop");
     const invite = await primary("POST", "kuvo/computers/add/code", {}, fromMac);
     assert.equal(invite.status, 201, invite.text);
@@ -149,15 +139,6 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false, stays 
     write(path.join(locked, "kept.md"), "can't be deleted");
     execFileSync("/bin/chmod", ["+a", "everyone deny delete_child", locked]);
     unlock = () => execFileSync("/bin/chmod", ["-R", "-N", path.dirname(lab.home)]);
-  }
-  const disk = path.join(path.dirname(lab.home), "backup-disk");
-  const configuration = path.join(lab.home, "backup", "configuration.json");
-  const source = "b_" + Buffer.alloc(16, 67).toString("base64url");
-  if (makesBackup) {
-    write(configuration, JSON.stringify({ version: 1, enabled: true, source,
-      key: Buffer.alloc(32, 69).toString("base64url"), dest: { kind: "disk", path: disk },
-      disk: fs.statSync(path.dirname(disk)).dev, projects: [],
-    }), { mode: 0o600 });
   }
   const state = () => readJSON(path.join(leader.home, "run", "link.json"));
   const roster = () => state().shared.membershipAndAccess.value;
@@ -203,22 +184,8 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false, stays 
   });
   t.after(stopIntercepting);
   // The source removed at the primary still starts from its prior, signed roster.
-  // The beta.63 source still has automatic backup preparation. Its current main
-  // must keep the pending operation until that released source can verify its backup.
-  const leaving = lab.start(makesBackup ? backupRelease : undefined);
-  if (makesBackup) {
-    const diagnostic = path.join(lab.home, "run", "uninstall.log");
-    await until(() => fs.existsSync(diagnostic) && fs.readFileSync(diagnostic, "utf8").includes(disk),
-      "The source did not record the unavailable backup disk.", 18000);
-    const sourceLink = readJSON(path.join(lab.home, "run", "link.json"));
-    assert.equal(sourceLink.localWipe.operation, operation);
-    assert.equal(sourceLink.localWipe.prepared, undefined);
-    assert.equal(fs.readFileSync(savedWork, "utf8"), "retire only this work");
-    assert.equal(fs.existsSync(file), false);
-    assert.equal((await primary("GET", "kuvo/computers")).json.wipePending[0].key, target.key);
-    fs.mkdirSync(disk);
-  }
-  await until(() => packets.length >= 2, "The erased source did not retry its completion from a fresh relay address.", makesBackup ? 55000 : 30000);
+  const leaving = lab.start();
+  await until(() => packets.length >= 2, "The erased source did not retry its completion from a fresh relay address.", 30000);
   assert.equal(fs.existsSync(lab.home), false);
   assert.equal(fs.readFileSync(outside, "utf8"), "keep this");
   if (stays) {
@@ -259,27 +226,16 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false, stays 
   if (observer) {
     await until(async () => (await pending(observer)) === undefined, "The observing member did not receive the completion.");
   }
-  if (makesBackup) {
-    const archived = path.join(disk, "kuvo-backups", source);
-    const points = fs.readdirSync(archived);
-    assert.equal(points.length, 1);
-    assert.match(points[0], /-wipe-.*\.kuvo$/);
-    assert.ok(fs.statSync(path.join(archived, points[0])).size > 0);
-  }
 }
 
 test("an unsupported wipe can be cancelled after the source holds its work for review", { timeout: 80000 },
   t => cancelHeldWipe(t));
 
-test("a revoked released member with Relay backups holds its work for a separate export across update", {
-  skip: process.platform === "win32" || (!backupRelease && needsBackupRelease), timeout: 80000,
-}, t => cancelHeldWipe(t, { relayBackup: true }));
-
-async function cancelHeldWipe(t, { relayBackup = false } = {}) {
+async function cancelHeldWipe(t) {
   const fromApp = { "x-kuvo-from": "app" };
-  const { computer, relay, leases } = await bench(t);
+  const { computer, leases } = await bench(t);
   const studio = await computer("Studio");
-  const lab = await computer("Lab", undefined, undefined, { canonical: relayBackup });
+  const lab = await computer("Lab");
   const ask = studio.connect(await studio.start().ready());
   const accepted = (await ask("GET", "kuvo/setup")).json;
   const setup = accepted.setup;
@@ -291,15 +247,7 @@ async function cancelHeldWipe(t, { relayBackup = false } = {}) {
   const read = box => readJSON(path.join(box.home, "run", "link.json"));
   const session = path.join(lab.home, "agents/sessions/ses_retained/messages.json");
   write(session, "saved work");
-  const config = path.join(lab.home, "backup", "configuration.json");
-  if (relayBackup) {
-    write(config, JSON.stringify({ version: 1, enabled: true,
-      source: "b_" + Buffer.alloc(16, 42).toString("base64url"), key: Buffer.alloc(32, 41).toString("base64url"),
-      dest: { kind: "computer", computer: accepted.you.key }, projects: [],
-    }), { mode: 0o600 });
-  }
-  const source = lab.start(relayBackup ? backupRelease : undefined);
-  let there = lab.connect(await source.ready());
+  let there = lab.connect(await lab.start().ready());
   const key = (await there("GET", "kuvo/setup")).json.you.key;
   const route = `kuvo/computers/${key}/unlink-and-wipe`;
   const operation = Buffer.alloc(16, 43).toString("base64url");
@@ -307,38 +255,16 @@ async function cancelHeldWipe(t, { relayBackup = false } = {}) {
   const begun = await take({});
   assert.equal(begun.status, 200, begun.text);
   assert.equal(begun.json.removal.state, "wipe-pending");
-  const error = relayBackup
-    ? "Relay backups require setup access. Choose a separate disk or SSH export to finish wiping this computer."
-    : "This computer’s data layout cannot be wiped from here. Cancel the wipe to leave its data in place.";
-  const nextAction = relayBackup ? "choose-export" : "cancel-wipe";
+  const error = "This computer’s data layout cannot be wiped from here. Cancel the wipe to leave its data in place.";
+  const nextAction = "cancel-wipe";
   const roster = () => read(studio).shared.membershipAndAccess.value;
   await until(() => roster().removals[key]?.error === error, "The main did not record the source review.", 15000);
   assert.equal(read(lab).removalSource.operation, operation);
-  assert.equal(read(lab).removalSource.review, relayBackup ? "choose-export" : "unsupported-layout");
+  assert.equal(read(lab).removalSource.review, "unsupported-layout");
   assert.equal(fs.readFileSync(session, "utf8"), "saved work");
   const held = await take({});
   assert.deepEqual(held.json.removal, { operation, state: "review", accessRemoved: true, nextAction });
   assert.equal(held.json.message, error);
-  if (relayBackup) {
-    await source.stop();
-    fs.rmSync(config);
-    const address = Buffer.from(roster().removals[key].peer.address, "base64url");
-    const primaryAddress = Buffer.from(roster().boxes[0].address, "base64url");
-    let replies = 0;
-    const stop = relay.intercept(address, primaryAddress, packet => {
-      if (packet.payload[0] === 5) replies++;
-      return false;
-    });
-    t.after(stop);
-    // The saved review survives both the retired schedule and a newer executable.
-    there = lab.connect(await lab.start().ready());
-    await until(() => replies >= 2, "The returning source did not answer a new signed wipe instruction.");
-    stop();
-    assert.equal(read(lab).removalSource.review, "choose-export");
-    assert.equal(read(lab).localWipe, undefined);
-    assert.equal(fs.readFileSync(session, "utf8"), "saved work");
-    assert.equal((await ask("GET", "kuvo/computers")).json.wipePending[0].nextAction, "choose-export");
-  }
   const cancelled = await take({ resolve: "cancel" });
   assert.equal(cancelled.status, 200, cancelled.text);
   assert.deepEqual(cancelled.json.removal, { operation, state: "cancelled", accessRemoved: true });
@@ -680,11 +606,7 @@ test("the installer finishes an authorized stopped Mac wipe without its helper",
   skip: process.platform !== "darwin", timeout: 55_000,
 }, t => appOwnedWipe(t, false, { resumeWithoutHelper: true }));
 
-test("an app-owned Mac keeps its data across update when the verified backup disappears during keeper stop", {
-  skip: process.platform !== "darwin" || (!backupRelease && needsBackupRelease), timeout: 70_000,
-}, t => appOwnedWipe(t, false, { diskDisconnects: true }));
-
-async function appOwnedWipe(t, member, { resumeWithoutHelper = false, diskDisconnects = false } = {}) {
+async function appOwnedWipe(t, member, { resumeWithoutHelper = false } = {}) {
   const root = fs.realpathSync(scratch());
   const env = isolatedEnv(root);
   const binary = boxBinary();
@@ -699,20 +621,10 @@ async function appOwnedWipe(t, member, { resumeWithoutHelper = false, diskDiscon
   const work = path.join(app, "Chats", "chat");
   const outside = path.join(env.HOME, "unrelated.txt");
   const steps = path.join(root, "steps");
-  const disk = path.join(env.HOME, "backup-disk");
-  const unplugged = path.join(root, "unplugged-disk");
-  const backupSource = "b_" + Buffer.alloc(16, 72).toString("base64url");
   write(work, "old app data");
   write(outside, "keep this");
   write(path.join(home, "folder-version.json"), '{"version":23}');
   write(path.join(home, "box", "kind"), "mac");
-  if (diskDisconnects) {
-    fs.mkdirSync(disk);
-    write(path.join(home, "backup", "configuration.json"), JSON.stringify({ version: 1, enabled: true,
-      source: backupSource, key: Buffer.alloc(32, 73).toString("base64url"),
-      dest: { kind: "disk", path: disk }, disk: fs.statSync(disk).dev, projects: [],
-    }), { mode: 0o600 });
-  }
   const password = "fixture-helper";
   const keys = new Set(["KUVO_KEY_SAMPLE"]);
   const seed = Buffer.alloc(32, 94).toString("base64url");
@@ -765,7 +677,7 @@ async function appOwnedWipe(t, member, { resumeWithoutHelper = false, diskDiscon
   const keeperScript = path.join(root, "keeper.mjs");
   write(keeperScript, `import fs from "node:fs";
 import http from "node:http";
-const [record, marker, work, steps, disk, unplugged] = process.argv.slice(3);
+const [record, marker, work, steps] = process.argv.slice(3);
 const keeper = http.createServer((req, res) => {
   if (req.method !== "POST" || req.url !== "/stop" || req.headers.authorization !== "Bearer fixture-keeper") {
     return res.writeHead(403).end();
@@ -777,15 +689,13 @@ const keeper = http.createServer((req, res) => {
     if (!fs.readFileSync(steps, "utf8").includes("keeper-blocked")) fs.appendFileSync(steps, "keeper-blocked\\n");
     return res.writeHead(409).end();
   }
-  if (disk) fs.renameSync(disk, unplugged);
   fs.appendFileSync(steps, "keeper\\n");
   res.writeHead(204, { Connection: "close" }).end(() => keeper.close());
 });
 keeper.listen(0, "127.0.0.1", () => fs.writeFileSync(record,
   JSON.stringify({ pid: process.pid, url: "http://127.0.0.1:" + keeper.address().port, password: "fixture-keeper" }), { mode: 0o600 }));
 `);
-  const keeper = launch(process.execPath, [keeperScript, "--box", keeperFile, marker, work, steps,
-    ...(diskDisconnects ? [disk, unplugged] : [])], env, root);
+  const keeper = launch(process.execPath, [keeperScript, "--box", keeperFile, marker, work, steps], env, root);
   const tools = path.join(env.HOME, "tools");
   // Use a fixture tool on this test account. It cannot reach the account Keychain.
   const checkIdentityTiming = member
@@ -805,7 +715,7 @@ printf 'keychain %s\\n' "$5" >> '${steps}'
     ...env, KUVO_BOX: "mac", KUVO_KEYS_ON_HOST: "1", KUVO_ENGINE_CONFIG: path.join(app, "engine-config"),
     KUVO_TEST_UNINSTALL_TOOLS: tools, OPENCODE_PASSWORD: "fixture-serve",
   };
-  const resident = startBox({ binary: diskDisconnects ? backupRelease : binary, home, relay, env: residentEnv });
+  const resident = startBox({ binary, home, relay, env: residentEnv });
   t.after(async () => {
     await Promise.all([resident.stop(), keeper.stop()]);
     helper.closeAllConnections();
@@ -856,30 +766,6 @@ printf 'keychain %s\\n' "$5" >> '${steps}'
     status = await install();
   }
   const identityCleared = "keychain key\nkeychain secret\nkeychain sign\n";
-  if (diskDisconnects) {
-    const diagnostic = path.join(home, "run", "uninstall.log");
-    await until(() => fs.existsSync(diagnostic) && fs.readFileSync(diagnostic, "utf8").includes(disk),
-      () => `The stopped wipe did not report the unavailable backup. ${resident.log()}`, 20_000);
-    assert.equal(fs.readFileSync(steps, "utf8"), "helper\nkeeper\n" + identityCleared);
-    assert.equal(readJSON(marker).phase, "stopping");
-    assert.equal(fs.readFileSync(work, "utf8"), "old app data");
-    const point = readJSON(path.join(home, "run", "link.json")).localWipe.backup;
-    const archive = path.join("kuvo-backups", backupSource, `${point.id}.kuvo`);
-    const saved = fs.readFileSync(path.join(unplugged, archive));
-    await resident.exited;
-    await until(() => !fs.existsSync(app + "-wipe.lock"), "The released wipe worker still holds the operation.");
-    fs.rmSync(keeperFile, { force: true });
-    // The new installer, not the old backup writer, must refuse to cross the
-    // erase commit while the journaled point is still unavailable.
-    const unavailable = await install();
-    assert.deepEqual([unavailable.verdict, unavailable.verb, unavailable.offer], ["waits", null, undefined]);
-    assert.equal(readJSON(marker).phase, "stopping");
-    assert.equal(fs.readFileSync(work, "utf8"), "old app data");
-    assert.equal(fs.readFileSync(steps, "utf8"), "helper\nkeeper\n" + identityCleared);
-    fs.renameSync(unplugged, disk);
-    status = await install();
-    assert.deepEqual(fs.readFileSync(path.join(disk, archive)), saved);
-  }
   await until(() => fs.existsSync(marker) && !readJSON(marker).phase,
     () => `The app-owned wipe did not finish. ${resident.log()}`, 20000);
   if (!resumeWithoutHelper) assert.equal((await keeper.exited).code, 0, keeper.log());
@@ -887,7 +773,7 @@ printf 'keychain %s\\n' "$5" >> '${steps}'
   assert.equal(fs.existsSync(app), false);
   assert.equal(fs.readFileSync(outside, "utf8"), "keep this");
   assert.equal(fs.readFileSync(steps, "utf8"),
-    `helper\n${resumeWithoutHelper ? "keeper-blocked" : "keeper"}\n${identityCleared.repeat(diskDisconnects ? 2 : 1)}`);
+    `helper\n${resumeWithoutHelper ? "keeper-blocked" : "keeper"}\n${identityCleared}`);
   if (member) {
     const primaryLink = path.join(studio.home, "run", "link.json");
     await until(() => readJSON(primaryLink).shared.membershipAndAccess.value.removals[you.key]?.delivered,

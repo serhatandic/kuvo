@@ -331,23 +331,6 @@ test('Each Antigravity call lands on the Kuvo step that made it, so no step is c
   await until(async()=>(last=await insightsTokens(call))===3500,()=>'Insights counted '+last+' tokens for agy’s 3,500');
 });
 
-// A database an earlier box read (one before 12-09 put every call on the first step) is read again
-// once by this one. KUVO_CONFORMANCE_PREVIOUS_BOX_BIN names the earlier box.
-test('An Antigravity history an earlier box counted is counted again once, as agy’s own calls',{skip:!process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN&&'Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.'},async t=>{
-  const {computer}=await bench(t);
-  const box=await computer('AntigravityReread',undefined,antigravityOn);
-  antigravitySteps(box.home);
-  const earlier=box.start(boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
-  const before=box.connect(await earlier.ready());
-  let counted;
-  await until(async()=>(counted=await insightsTokens(before))>=3500,
-    ()=>'The earlier box never finished counting the conversation. Last settled count: '+counted);
-  await earlier.stop();
-  const call=box.connect(await box.start().ready());
-  let last;
-  await until(async()=>(last=await insightsTokens(call))===3500,()=>'After the earlier box counted '+counted+', this one counts '+last+' for agy’s 3,500');
-});
-
 test('Antigravity history reads only usable generation stores, follows WAL changes and forgets removed databases',async t=>{
   const fs=await import('node:fs');
   const {DatabaseSync}=await import('node:sqlite');

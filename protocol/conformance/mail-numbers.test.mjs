@@ -1,6 +1,6 @@
 // Mail between computers counts once, by a number each carries (kuvo_peers/src/relay/door.rs). An earlier
 // version numbers nothing: beside one, and with a computer that goes back to it and forward again, what
-// each says still reaches the other. Both releases are required, even when only this area runs.
+// each says still reaches the other. That release is required, even when only this area runs.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { test } from "node:test";
@@ -10,20 +10,14 @@ import { bench } from "./bench.mjs";
 import { realRelay } from "./real-relay.mjs";
 
 const app = { "x-kuvo-from": "app" };
-const releases = [
-  [103, "KUVO_CONFORMANCE_BETA103_BOX_BIN"],
-  [104, "KUVO_CONFORMANCE_BETA104_BOX_BIN"],
-];
+const variable = "KUVO_CONFORMANCE_BETA104_BOX_BIN";
 
-for (const [beta, variable] of releases) test(`two computers hear each other through an update from beta.${beta}, rollback and another update`, { timeout: 600000 }, async t => {
+test(`two computers hear each other through an update from beta.104, rollback and another update`, { timeout: 600000 }, async t => {
   const previous = process.env[variable];
-  assert.ok(previous, `Set ${variable} to the kuvo-box from 0.8.0-beta.${beta}.`);
+  assert.ok(previous, `Set ${variable} to the kuvo-box from 0.8.0-beta.104.`);
   assert.ok(fs.existsSync(fileURLToPath(new URL("../../relay/node_modules", import.meta.url))), "Run npm ci in relay/ first.");
   const older = boxBinary(previous), newer = boxBinary();
   assert.notEqual(older.file, newer.file, `${variable} must name the earlier release.`);
-  for (const [other, key] of releases) {
-    if (other !== beta && process.env[key]) assert.notEqual(older.file, boxBinary(process.env[key]).file, "Supply distinct beta.103 and beta.104 programs.");
-  }
   const { computer, relay } = await bench(t, { agents: true, relay: data => realRelay({ data }) });
   const studio = await computer("Studio"), lab = await computer("Lab", older);
   const main = await studio.start().ready(), ask = studio.connect(main);

@@ -72,13 +72,12 @@ test("a list that grows past what went before goes on being current elsewhere", 
   assert.ok(now[id(MOST - 1)]);
 });
 
-test("a computer on the release before lists the newest of 22,000 conversations", {
+test("a computer on the release before lists all 22,000 conversations of another", {
   timeout: 300000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
 }, async t => {
   const { studio, seed, listed, join } = await setup(t, previous);
   seed(0, MOST);
   await studio.start().ready(120000);
   await join();
-  const some = await listed(sessions => Object.keys(sessions).length > 10_000);
-  assert.ok(some[id(MOST - 1)] && !some[id(0)], `${Object.keys(some).length} listed`);
+  await listed(sessions => Object.keys(sessions).length === MOST);
 });

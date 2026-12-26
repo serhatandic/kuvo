@@ -1,13 +1,13 @@
 // A conversation at work keeps Kuvo's tools while the box updates under it: Claude Code's and
 // Codex's stand-ins, each with a plain session and a bot's, in the middle of a turn. Their tool
-// program (`kuvo-box mcp`) is the released beta.62's (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) and
+// program (`kuvo-box mcp`) is the released one's (KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) and
 // outlives the box, as on a computer: the test speaks MCP through it as the agent does, listing
 // again on every `list_changed`, and also asks for the list over and over while the box switches.
 // Every list it's given is its own (never every bot's tools, never one without the Work Queue or
 // the Vault): the one it had, or what the new box lists to one that opens its tools then. After
 // the switch a Work Queue call and an integration call work, and an integration switched off as
 // the box switches is gone.
-// Real: the box (beta.62's and this one, under its keeper), the tool program, the Marketplace
+// Real: the box (the release before's and this one, under its keeper), the tool program, the Marketplace
 // relay. Stand-ins: the agents, the integration's service (https on localhost, trusted only by a
 // fixture-feature box in an isolated home, so it's added once this box runs: KUVO_TEST_MARKETPLACE_TLS=1).
 // 12-08: an update in the middle of a turn left a session with a bot's tools and no Work Queue,
@@ -125,7 +125,7 @@ class Tools {
   }
 }
 
-/** The keeper's releases: beta.62's program first, then this one twice (a second update). */
+/** The keeper's releases: the release before's program first, then this one twice (a second update). */
 function releases(binary, home, env, relay) {
   const released = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN ? boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN) : binary;
   const folders = [["0.8.0-beta.1", released], ["0.8.0-beta.2", binary], ["0.8.0-beta.3", binary]].map(([version, program]) => {
@@ -202,7 +202,7 @@ const agents = {
 };
 
 for (const [name, agent] of Object.entries(agents)) {
-  test(`${name}: a session and a bot at work keep their own Kuvo tools through two updates, from beta.62's tool program on`, { skip, timeout: 240000 }, async t => {
+  test(`${name}: a session and a bot at work keep their own Kuvo tools through two updates, from the release before's tool program on`, { skip, timeout: 240000 }, async t => {
     const binary = boxBinary();
     const root = scratch();
     const home = path.join(root, "box");

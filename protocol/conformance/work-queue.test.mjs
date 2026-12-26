@@ -8,15 +8,14 @@ import path from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
-import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, queueOpening, queueReady, readJSON, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, localRelay, openLine, privateHome, queueOpening, queueReady, readJSON, relayAddress, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { stopFixtureHolders } from "./claude.mjs";
 import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
-import { hasWire, relayDesktop } from "./paired.mjs";
-import { editItem, forgetActs, refuseSaves, saveChange, saveItems, saveOlderItems, saveState, savedChanges, savedFence, savedItem, savedItems,
+import { editItem, forgetActs, refuseSaves, saveChange, saveItems, saveState, savedChanges, savedFence, savedItem, savedItems,
   savedReceipt, savedReceipts, savedRows, savedState, saveReceipt, waitAgain } from "./queue-store.mjs";
 
 function seedSessions(computer, ...sessions) {
@@ -63,7 +62,6 @@ async function manualQueue(ask) {
   assert.equal(answer.status, 200, answer.text);
   assert.equal(answer.json.useWorkQueue, false);
 }
-
 
 // Health is available before the resident has opened its saved Work Queue. A scenario
 // that needs a usable queue waits on a read before issuing writes, not on a mutation.
@@ -1821,7 +1819,7 @@ test("a new item made on a member while the main is away waits for it and lands 
 
 test("a new main keeps a confirmed edit from another copy at the same count", { timeout: 120000 }, async t => {
   const { computer, relay, leases } = await bench(t);
-  const lab = await computer("Lab"), spare = await computer("Spare", boxBinary(process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN));
+  const lab = await computer("Lab"), spare = await computer("Spare");
   // Studio is gone. Both surviving computers have a real copy at 7 in
   // Studio's term, one from before an older release restarted its count.
   const { main, member, spare: other } = seedPeerSetup(lab.home, relay.url, 2, 3);
@@ -1834,12 +1832,8 @@ test("a new main keeps a confirmed edit from another copy at the same count", { 
   for (const [peer, title, at] of [[lab, "Original", 8], [spare, "Confirmed", 9]]) {
     const row = { id, owner: "usr_you", number: 1, title, status: "todo", order: 1, created: stamp(8), updated: stamp(at) };
     const mark = { setup: setup.id, main: main.key, term: 1, seq: 7 };
-    if (peer === spare && process.env.KUVO_LEAD_BIN) {
-      saveOlderItems(queueRoot(peer), "usr_you", [row], { place: "copy", mark });
-    } else {
-      saveItems(queueRoot(peer), "usr_you", [row], "copy");
-      saveState(queueRoot(peer), "copy", mark);
-    }
+    saveItems(queueRoot(peer), "usr_you", [row], "copy");
+    saveState(queueRoot(peer), "copy", mark);
   }
   const [local, remote] = await Promise.all([lab, spare].map(async peer => connectQueue(peer, await peer.start().ready())));
   for (const [ask, key] of [[local, other.key], [remote, member.key]]) {
@@ -2628,7 +2622,6 @@ test("GitHub device sign-in keeps the same located attempt for its client", { ti
   assert.equal(ended.json.status, "expired");
 });
 
-
 test("an expired deletion retains its fence and prunes the old item links", { timeout: 60000 }, async t => {
   const { computer, leases } = await bench(t);
   const computerHere = await computer("Lab");
@@ -3014,7 +3007,7 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   assert.equal(joined.code, 0, joined.log);
   await first.stop();
   for (const each of [studio, lab]) rmSync(queueRoot(each), { recursive: true, force: true });
-  (older === "main" ? saveOlderItems : saveItems)(queueRoot(studio), "usr_you", [own, far, shared]);
+  saveItems(queueRoot(studio), "usr_you", [own, far, shared]);
   const mainRecord = await studio.start(older === "main" ? released : undefined).ready(), main = await connectQueue(studio, mainRecord);
   const member = await connectQueue(lab, await lab.start(older === "member" ? released : undefined).ready());
   const status = async (ask, row) => (await ask("GET", "kuvo/work-queue/items/" + row.id)).json?.item?.status;
@@ -6493,7 +6486,6 @@ test("native subagent queue tools use only the parent authenticated by the relay
   assert.equal(idle.isError,true,JSON.stringify(idle));
 });
 
-
 // Claude, Codex and Cursor each project native child tool calls into a separate
 // conversation, while their MCP server configuration retains the root key.
 for (const kind of ["Claude", "Codex", "Cursor"]) {
@@ -6550,7 +6542,6 @@ for (const kind of ["Claude", "Codex", "Cursor"]) {
     await agent.idles(lead);
   });
 }
-
 
 // Keep calls in flight across multiple assistant steps, as native agents can
 // continue projecting other work while a parallel tool request is outstanding.

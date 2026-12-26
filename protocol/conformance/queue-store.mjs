@@ -1,8 +1,7 @@
 // A computer's Work Queue as it's saved (`run/work-queue/queue.db`): what a scenario puts there
 // before Kuvo starts, or finds after. Kuvo keeps what it read, so nothing here changes the queue of
-// one that's running. A computer on 0.8.0-beta.103 or before keeps files there instead: those are
-// read the same way, for the scenarios with a released version.
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+// one that's running.
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -30,30 +29,6 @@ function read(root, use, none) {
   try { return db.prepare("PRAGMA user_version").get().user_version === 0 ? none : use(db); } finally { db.close(); }
 }
 
-const older = root => !existsSync(path.join(root, "queue.db")) && existsSync(path.join(root, "model.json"));
-const olderState = { copy: "copy/state.json", main: "main.json", moved: "moved.json", labels: "labels.json", numbers: "numbers.json", github: "seen.json" };
-// (It moves files as it works: one gone while it's read is read as gone.)
-const file = (...at) => {
-  try { return JSON.parse(readFileSync(path.join(...at), "utf8")); }
-  catch (error) { if (error.code === "ENOENT") return undefined; throw error; }
-};
-function olderItems(root, place) {
-  const folder = path.join(root, place === "copy" ? "copy" : "", "queues");
-  if (!existsSync(folder)) return [];
-  return readdirSync(folder).filter(name => name.endsWith(".json")).sort().flatMap(name => {
-    const [owner, item] = name.slice(0, -".json".length).split("~");
-    if (item !== undefined && file(folder, owner + ".json")?.formatVersion !== 2) return [];
-    return (file(folder, name)?.items ?? []).map(json => ({ owner, json }));
-  });
-}
-/** Puts an owner's items on a computer that starts on a released version (and how far its copy goes). */
-export function saveOlderItems(root, owner, items, { place = "own", mark } = {}) {
-  const folder = path.join(root, place === "copy" ? "copy" : "");
-  mkdirSync(path.join(folder, "queues"), { recursive: true, mode: 0o700 });
-  writeFileSync(path.join(folder, "queues", owner + ".json"), JSON.stringify({ formatVersion: 1, owner, items }));
-  if (mark) writeFileSync(path.join(folder, "state.json"), JSON.stringify({ formatVersion: 1, ...mark }));
-}
-
 export function putItem(root, owner, item, place = "own") {
   open(root, db => put(db, owner, item, place));
 }
@@ -73,8 +48,7 @@ export function saveItems(root, owner, items, place = "own") {
   });
 }
 /** Every item kept in `place`, each with whose queue it's in. */
-export const savedRows = (root, place = "own") => older(root) ? olderItems(root, place)
-  : read(root, db => db.prepare("SELECT owner, json FROM item WHERE place = ? ORDER BY owner, id").all(place)
+export const savedRows = (root, place = "own") => read(root, db => db.prepare("SELECT owner, json FROM item WHERE place = ? ORDER BY owner, id").all(place)
     .map(row => ({ owner: row.owner, json: JSON.parse(row.json) })), []);
 export const savedItems = (root, owner, place = "own") =>
   savedRows(root, place).filter(row => row.owner === owner).map(row => row.json);
@@ -87,13 +61,12 @@ export function editItem(root, id, change, place = "own") {
   putItem(root, owner, json, place);
 }
 
-export const savedState = (root, name) => older(root) ? file(root, olderState[name]) : read(root, db => {
+export const savedState = (root, name) => read(root, db => {
   const row = db.prepare("SELECT json FROM state WHERE name = ?").get(name);
   return row && JSON.parse(row.json);
 });
 /** Undefined takes it out. */
 export function saveState(root, name, value) {
-  if (older(root)) return writeFileSync(path.join(root, olderState[name]), JSON.stringify(value));
   open(root, db => {
     if (value === undefined) db.prepare("DELETE FROM state WHERE name = ?").run(name);
     else db.prepare("INSERT OR REPLACE INTO state (name, json) VALUES (?, ?)").run(name, JSON.stringify(value));

@@ -3,7 +3,7 @@
 // counts what each computer sends to which, and the scripted Antigravity. With
 // KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, also with a computer on that release.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { rmSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
@@ -13,7 +13,7 @@ import { boxBinary, until } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
-import { forgetActs, forgetSteps, savedChanges, savedRows, savedState, savedSteps, saveItems, saveOlderItems } from "./queue-store.mjs";
+import { forgetActs, forgetSteps, savedChanges, savedRows, savedState, savedSteps, saveItems } from "./queue-store.mjs";
 
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 const root = box => path.join(box.home, "run", "work-queue");
@@ -36,7 +36,7 @@ async function setUp(t, items, { others = [], away = [], main, member, spare } =
   const who = address => names.find(name => address.equals(addresses[name])), addresses = address;
   for (const to of names) relay.intercept(null, address[to], packet => { sent.push({ from: who(packet.from), to, bytes: packet.payload.length }); return false; });
   boxes.Lab.agents.seed(session, { title: "Worker" });
-  (main ? saveOlderItems : saveItems)(root(boxes.Studio), "usr_you", items);
+  saveItems(root(boxes.Studio), "usr_you", items);
   const versions = { Studio: main, Lab: member, Spare: spare };
   const runs = Object.fromEntries(names.filter(name => !away.includes(name)).map(name =>
     [name, boxes[name].start(versions[name] && boxBinary(versions[name]), { KUVO_TEST_RELAY_TRAFFIC: "1" })]));
@@ -77,8 +77,8 @@ async function setUp(t, items, { others = [], away = [], main, member, spare } =
   return { boxes, runs, start, relay, leases, keys, address, ask, sent, level, quiet, logs, rows: () => kept(boxes.Studio).map(row => row.json) };
 }
 
-/** COMPAT(0.8.0-beta.103): what a computer has of its items. That release keeps what others asked for in them. */
-const kept = (box, place) => savedRows(root(box), place).map(({ owner, json: { toolReplies, routeWrites, creationReceipt, ...json } }) => ({ owner, json }));
+/** What a computer has of its items. */
+const kept = (box, place) => savedRows(root(box), place);
 
 /** What `boxes` say of the queue to each other, each message with who said it and what about. */
 const queueSaid = [];
@@ -150,10 +150,7 @@ test("what's said for a change is the change and a little more, whatever the ite
     assert.ok(Math.abs(said.bytes - small[what].bytes) <= 25 * said.length, `${what}: ${small[what].bytes} bytes in a small queue, ${said.bytes} in a large one`);
 });
 
-const waits = box => {
-  const folder = name => { const at = path.join(root(box), name); return existsSync(at) ? readdirSync(at).filter(name => name.endsWith(".json")) : []; };
-  return existsSync(path.join(root(box), "queue.db")) ? [...savedChanges(root(box), "to-main"), ...savedChanges(root(box), "forward")] : [...folder("to-main"), ...folder("forward")];
-};
+const waits = box => [...savedChanges(root(box), "to-main"), ...savedChanges(root(box), "forward")];
 test("a turn and a question show on every computer, and say and save nothing of the queue", { timeout: 240000 }, async t => {
   const { boxes, ask, quiet, level, logs, rows } = await setUp(t, [item(1), item(2, { status: "in-progress" })], { others: ["Spare"] });
   const app = { "x-kuvo-from": "app" }, before = JSON.stringify(rows());
@@ -219,8 +216,8 @@ for (const [name, versions] of [["another computer", {}], ["a computer on the re
       const asked = ask.Lab(method, to, { operation: "op-" + n, ...fields }, app);
       await until(() => made(rows()), () => "Studio never took the change.\n" + logs(), 60000, 50);
       const before = rows();
-      // Studio made it, and only what it keeps of changes made says so. (That release keeps that in the item.)
-      if (!versions.main) forgetActs(root(Studio));
+      // Studio made it, and only what it keeps of changes made says so.
+      forgetActs(root(Studio));
       hears();
       const answer = await asked;
       assert.ok(answer.status < 300, `${answer.status} ${answer.text}`);
@@ -273,17 +270,17 @@ test("the whole queue goes only to a computer that has none, or was away longer 
 });
 
 for (const [name, versions] of [["another computer", {}], ["a computer on the release before", { member: previous }]]) {
-  test(`a main that's updated without its list gets it back from ${name}`, { timeout: 240000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN." }, async t => {
-    const { boxes, runs, start, ask, level, logs } = await setUp(t, [item(1, { sessions: [] }), item(2, { sessions: [] })], { main: previous, ...versions });
+  test(`a main that lost its list gets it back from ${name}`, { timeout: 240000, skip: name !== "another computer" && !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN." }, async t => {
+    const { boxes, runs, start, ask, level, logs } = await setUp(t, [item(1, { sessions: [] }), item(2, { sessions: [] })], versions);
     const app = { "x-kuvo-from": "app" };
     const edit = await ask.Studio("PATCH", "kuvo/work-queue/items/1", { operation: "op-before", title: "Changed before" }, app);
     assert.ok(edit.status < 300, edit.text);
     await level();
-    // (Its files are read by nobody: this version keeps the list elsewhere. The other computer is off as
-    // it starts, so it goes on with an empty list.)
+    // (The other computer is off as it starts, so it goes on with an empty list.)
     await Promise.all([runs.Studio.stop(), runs.Lab.stop()]);
-    await start("Studio", null);
-    await until(() => existsSync(path.join(root(boxes.Studio), "queue.db")) && savedState(root(boxes.Studio), "main")?.ready, () => "Studio never went on.\n" + logs(), 60000, 50);
+    rmSync(root(boxes.Studio), { recursive: true });
+    await start("Studio");
+    await until(() => savedState(root(boxes.Studio), "main")?.ready, () => "Studio never went on.\n" + logs(), 60000, 50);
     assert.deepEqual(savedRows(root(boxes.Studio)), []);
     await start("Lab");
     const titles = (box, place) => savedRows(root(boxes[box]), place).map(row => row.json.title).sort();
