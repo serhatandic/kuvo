@@ -11,6 +11,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.
 - Storage can put away a worktree while checking what deleting its session would remove. That check could make Git say the worktree was busy or had changed.
 - Opening the model picker no longer starts Codex a second time to check a version Kuvo already knows.
+- Kuvo does less disk work when starting up, especially after an update.
 - After an update, new Codex conversations use the new permission checks even while another is waiting for your answer. If a conversation needs to switch Codex processes while it still has background work, Kuvo asks you to retry after that work ends.
 - If you put your main computer back from a backup, what you changed since then stays: passwords, logins you removed, who may use one, pauses and your setup’s settings. Your other computers give it all back. Before, the older ones could come back on every computer.
 - A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.

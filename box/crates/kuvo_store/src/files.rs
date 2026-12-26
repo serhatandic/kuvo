@@ -1200,7 +1200,7 @@ fn cut(_: &str, _: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 thread_local! {
-    static DIRECTORY_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static DIRECTORY_SYNCS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     static CUT: std::cell::RefCell<Option<(&'static str, PathBuf)>> = const { std::cell::RefCell::new(None) };
 }
 

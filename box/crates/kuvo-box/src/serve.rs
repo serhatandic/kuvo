@@ -100,6 +100,9 @@ pub async fn run(
     }
     // Held for as long as this runs, so its settings are opened once.
     let settings = kuvo_store::settings_store::Settings::of(home);
+    // The registry holds only weak references. Keep one owner from the first
+    // migration read until the scheduler takes it, including during a trial.
+    let wake_places = kuvo_work::wakes::Places::of(home);
     // A missing marker can mean rollback. Keep imports reversible for
     // the whole start, including a copy that outlasts the keeper's decision.
     let trying = admission.is_some();
@@ -1048,7 +1051,7 @@ pub async fn run(
         native.set_marketplace(&resident_marketplace.service);
     }
     proposals.attach_engine(engine.clone());
-    let wakes = kuvo_work::wakes::Wakes::new(home, engine.clone(), wakes_taken);
+    let wakes = kuvo_work::wakes::Wakes::with_places(wake_places, engine.clone(), wakes_taken);
     wakes.register(&mut routes);
     wakes.use_person(at_computer.presence());
     // (A machine names itself on its asks; a Mac's own aren't named.)

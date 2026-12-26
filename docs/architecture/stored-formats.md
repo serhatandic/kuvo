@@ -163,6 +163,14 @@ Where the database is damaged, all that can still be read of it goes on in a new
 
 While an update is on trial, what a Kuvo before this database reads (`inbox` in `agent.json`; the betas' files) is written after each change, before it's answered. What isn't written there yet is marked `behind`, and tried again. That Kuvo's own changes are taken in once, as the next update is tried (`run/previous` tells one trial from another): Kuvo started again within the same trial goes by the database, and so does one that was up before the next was tried. Where that Kuvo went on from a file that was behind, what left the line here stays out, and what only this line has waits as not confirmed, unless the conversation has it.
 
+## Starting a resident
+
+The ownership fence in `run/resident-epoch` reaches disk before discovery. The PID, serve record, build identifier, SSH readiness marker and current stall display describe this process. Atomic replacement is enough for these files. After a power loss discovery must still identify a live resident and pass its authenticated check. The phone activity marker survives a reboot because older clients use its date.
+
+One owner keeps the wake database open across import, admission and scheduling. Each migration decision still commits separately. The additive usage tables and indexes are one schema transaction. The tools and Marketplace records keep their keys across starts and are written durably when their address or keys change.
+
+The queue migration receipt outlives both the old index and its waiting prompts. A retry seals the removals even if the names have gone. Only when both the receipts and the old files are absent can startup skip those barriers.
+
 ## Message formats
 
 The route schema in `box/crates/kuvo_protocol` is the route index; `box/test/fixtures/routes/` holds endpoint examples. The relay protocol's type byte, the encrypted link type byte and each mail discriminator are separate from schema versions.

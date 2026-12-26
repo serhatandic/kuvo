@@ -106,7 +106,10 @@ impl Files {
 
     pub fn write_bytes(&self, relative: &str, bytes: &[u8]) -> Result<(), Error> {
         let path = self.path(relative);
-        let published = if relative.starts_with("run/setup-checkpoints/") {
+        let published = if relative == "run/link.version" {
+            // The current resident's answer identifies the build after a restart.
+            kuvo_store::files::write_atomic_unflushed(&path, bytes)
+        } else if relative.starts_with("run/setup-checkpoints/") {
             kuvo_store::files::write_atomic_through(&path, bytes, &self.path("run"))
         } else {
             kuvo_store::files::write_atomic(&path, bytes)

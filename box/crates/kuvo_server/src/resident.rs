@@ -135,8 +135,10 @@ impl Resident {
         kuvo_store::fence::claim(&self.run, &self.record.generation.to_string())?;
         let record = serde_json::to_vec(&self.record)?;
         let pid = self.record.pid.to_string();
-        files::write_atomic(&self.run.join("link.pid"), pid.as_bytes())?;
-        files::write_atomic(&self.run.join("serve.json"), &record)
+        // Discovery lasts only for this process. The ownership fence above
+        // must be durable before either record can point at this generation.
+        files::write_atomic_unflushed(&self.run.join("link.pid"), pid.as_bytes())?;
+        files::write_atomic_unflushed(&self.run.join("serve.json"), &record)
     }
 
     pub fn record(&self) -> &ServeRecord {
