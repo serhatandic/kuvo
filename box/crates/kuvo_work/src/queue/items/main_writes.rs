@@ -52,9 +52,11 @@ fn forwarded(sender: &str, act: &str) -> String {
     key(json!(["forwarded-tool", sender, act]))
 }
 
-/// Whether an act was made too long ago to know whether it's made already (`MADE_KEPT`).
-fn too_old(act: &str) -> bool {
-    waiting::made_at(act).is_some_and(|at| at < kuvo_store::now_ms() - ANSWERS_KEPT)
+/// The refusal of an act from too long ago to know whether it's made already.
+fn past_knowing(act: &str) -> Option<Reply> {
+    let now = kuvo_store::now_ms();
+    let message = age::refusal(age::made(act, now)?, now)?;
+    Some(Reply { status: 409, value: json!({"message":message}) })
 }
 
 /// The request headers that go along to the main: the operation that names the write.
@@ -544,8 +546,8 @@ impl Writer {
         if !matches!(self.copies.role(), Role::Main { .. }) {
             return Reply { status: 503, value: json!({"message":format!("{here} isn't the main computer now.")}) };
         }
-        if too_old(&act.id) {
-            return Reply { status: 409, value: json!({"message":TOO_OLD}) };
+        if let Some(refused) = past_knowing(&act.id) {
+            return refused;
         }
         self.copies.settle().await;
         if let Some(refusal) = self.copies.refusal() {
@@ -792,18 +794,20 @@ impl Writer {
                         Err(_) => return Ok(()),
                     }
                 }
-                None if too_old(&act_id(&entry.id)) => Reply { status: 409, value: json!({"message":TOO_OLD}) },
-                None => {
-                    let reply = match kind {
-                        Kind::Route => self.member_route(entry.act.clone(), tools::Once::Sent(act_id(&entry.id))).await,
-                        Kind::Tool => {
-                            let operation = self.made_under(&entry);
-                            self.member_tool(entry.act.clone(), operation).await
-                        }
-                    };
-                    self.copies.confirm().await;
-                    reply
-                }
+                None => match past_knowing(&act_id(&entry.id)) {
+                    Some(refused) => refused,
+                    None => {
+                        let reply = match kind {
+                            Kind::Route => self.member_route(entry.act.clone(), tools::Once::Sent(act_id(&entry.id))).await,
+                            Kind::Tool => {
+                                let operation = self.made_under(&entry);
+                                self.member_tool(entry.act.clone(), operation).await
+                            }
+                        };
+                        self.copies.confirm().await;
+                        reply
+                    }
+                },
             };
             // Made, refused for good, or (the main busy or not sure) tried again.
             let refusal = match reply.status {
@@ -1126,6 +1130,18 @@ mod tests {
         // (Its words and other fields aren't references: one that only says #7 goes.)
         assert!(!own.named("wqi_main", &json!({"name":"queue_update","args":{"item":"#3","note":"Like #7","progress":7}})));
         assert!(!Own::default().named("wqi_own", &json!({"args":{"parent":"#7"}})));
+    }
+
+    /// Past what's kept of it, nobody could tell whether it's made: its ID says when it was asked for.
+    #[test]
+    fn a_change_asked_for_too_long_ago_isnt_made() {
+        const DAY: i64 = 86_400_000;
+        let asked = |ago: i64| past_knowing(&act_id(&waiting::new_id(kuvo_store::now_ms() - ago).unwrap()));
+        assert!(asked(0).is_none() && asked(29 * DAY).is_none());
+        for (ago, why) in [(31 * DAY, age::TOO_OLD), (-2 * DAY, age::AHEAD)] {
+            let refused = asked(ago).unwrap();
+            assert_eq!((refused.status, refused.value["message"].as_str()), (409, Some(why)));
+        }
     }
 }
 

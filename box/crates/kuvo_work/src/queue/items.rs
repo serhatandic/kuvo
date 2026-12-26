@@ -52,7 +52,7 @@ use kuvo_server::{Access, Refusal, Registry};
 use kuvo_services::marketplace::routes::MarketplaceService;
 use kuvo_setup::{QueueLabel, SetupHandle};
 use kuvo_store::{
-    files,
+    age, files,
     format::Fields,
     work_queue::{Fence, Receipt, state},
 };
@@ -280,13 +280,8 @@ impl Drop for Runtime {
     }
 }
 
+/// How often it lets go of what's past keeping.
 const DAY: i64 = 86_400_000;
-/// How long a tool call sent again is answered as it was the first time.
-const ANSWERS_KEPT: i64 = 30 * DAY;
-/// How long it's known that a change was made. One asked for longer ago than `ANSWERS_KEPT` is
-/// refused, so none is made again once this has gone. (A day more, as computers' clocks differ.)
-const MADE_KEPT: i64 = ANSWERS_KEPT + DAY;
-const TOO_OLD: &str = "This was asked for more than 30 days ago, so it wasn't done now. Check whether it was done back then before you ask again.";
 
 #[derive(Default)]
 struct Exchange {
@@ -541,8 +536,9 @@ impl Writer {
         if now.saturating_sub(exchange.answers_let_go) >= DAY {
             let store = self.store.clone();
             tokio::task::spawn_blocking(move || {
-                store.forget_answers_before(now - ANSWERS_KEPT)?;
-                store.forget_made_before(now - MADE_KEPT)
+                store.forget_answers_before(now - age::KEPT)?;
+                // (Kept until `age::ends`: from then on a change asked for again is refused.)
+                store.forget_made_before(now - (age::ends(now) - now))
             }).await.map_err(io::Error::other)??;
             exchange.answers_let_go = now;
         }

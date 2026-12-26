@@ -64,11 +64,6 @@ pub fn act_id(waiting: &str) -> String {
     format!("wqa_{}", waiting.trim_start_matches("wqm_"))
 }
 
-/// When the change an ID (`act_id`) names was made.
-pub fn made_at(act: &str) -> Option<i64> {
-    act.strip_prefix("wqa_")?.split_once('_')?.0.parse().ok()
-}
-
 /// What a change is kept as made under (`Made`): it goes to every computer, so it's short.
 pub fn made_id(operation: &str) -> String {
     use sha2::{Digest, Sha256};
