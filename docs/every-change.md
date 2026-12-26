@@ -23,6 +23,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - If you put your main computer back from a backup, what you changed since then stays: passwords, logins you removed, who may use one, pauses and your setup’s settings. Your other computers give it all back. Before, the older ones could come back on every computer.
 - A phone or computer you remove stays removed when another computer becomes the main one without having heard of it, as with two laptops you use in turn. Before, it had its access again. An erase you asked for still happens too.
 - Settings you changed on your main computer while the others were off are kept when another one takes over, like names, instructions, labels and starred models. Where you changed the same one on both, the main computer’s stays.
+- If two of your computers were each the main one for a while without hearing from each other, the next main computer keeps what was added to the Work Queue on both. Before, it could keep just one’s.
 - A computer goes on answering while a long Vault is read or saved.
 - A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.
 - On Linux, Kuvo’s browser can use the protection that comes with Google Chrome or Chromium. If it runs without that protection, the computer’s page in Settings explains what helps.

@@ -453,6 +453,31 @@ test("a computer that led alone follows the one that took over by the same numbe
   assert.ok(attic.follows(attic, 2) && holder() === attic.key);
 });
 
+test("a third computer that takes over keeps what two added to the Work Queue that led by the same number", {
+  timeout: 420_000,
+}, async t => {
+  const { lab, spare, attic, leases } = await usedInTurn(t);
+  await lab.leads(2);
+  await spare.start();
+  await until(() => spare.follows(lab, 2), "Spare never followed Lab", 60_000, 250);
+  await lab.adds("Lab's, alone");
+  await spare.lists("Lab's, alone");
+  await spare.process.stop();
+  await lab.process.stop();
+  // Attic was off all along, and counts further than Lab did. Lab never comes back.
+  await attic.leads(2);
+  for (const title of ["Attic's", "Attic's second", "Attic's third"]) await attic.adds(title);
+  await attic.process.stop();
+
+  // Spare takes over with Attic there, whose copy it asks for.
+  leases.disconnect(attic.key);
+  leases.advance(400_000);
+  await attic.start();
+  await spare.start();
+  await until(() => spare.link().setup.primary === spare.key, "Spare never led", 120_000, 250);
+  await spare.lists("Lab's, alone", "Attic's", "Attic's second", "Attic's third");
+});
+
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 for (const { kuvo, on } of [{ on: "" }, { kuvo: previous && boxBinary(previous), on: ", which is on an earlier Kuvo" }]) {
   test(`what a main computer removed alone stays removed under the one that took over without hearing of it${on}`, {
