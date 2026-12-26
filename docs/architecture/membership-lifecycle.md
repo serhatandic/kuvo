@@ -17,6 +17,10 @@ account started, changed, or entered another enrollment after discovery.
   the former setup remain effective when a member rejoins it. Relay closes an
   open session when its pairing ID is replaced. The old computer
   roster entry and retired key pair remain revoked at the primary.
+- An app's access is held by the computer that let it in (`by` in its row) and ends with it. A
+  removal takes both out in one save (`Membership::end_unvouched`), and `Link::grants` refuses such a
+  row wherever it's still listed, as after a removal by an older main. The app isn't denied: with its
+  computer back in a setup, it pairs again.
 - A legacy detach may run with a continuing SSH reservation, with a later
   reservation, or with no reservation. A restart between unlink and add can
   bootstrap a standalone setup. None of those transitions turns foreign

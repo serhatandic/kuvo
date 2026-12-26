@@ -223,6 +223,9 @@ impl Owner {
         if let Err(error) = self.number_doubles().await {
             eprintln!("telling computers of one name apart: {error}");
         }
+        if let Err(error) = self.end_unvouched_devices().await {
+            eprintln!("ending the access of apps whose computer isn't here: {error}");
+        }
     }
 
     /// (Chief's report and decision never hold up the lease: a failure is retried next tick.)

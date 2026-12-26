@@ -123,6 +123,8 @@ An app open here or there changes none of this, nor does an agent at work that n
   kept, and only behind those the whole queue in pages. `work-queue-traffic.test.mjs` holds these
   rules, and counts the whole queues sent: none for any change, turn, lost answer, restart or short
   absence.
+- **An app's access names its computer** in 51 bytes a row, at most 64 rows, in the list of computers
+  and in the list of apps. Both go only when one of them changes (`devices_tests.rs`).
 - **A turn changes no item.** What shows as In progress or Needs you because a session works or asks is
   worked out on every computer from the session lists (`queue/turns.rs`). For that a list's row has to
   keep saying that its session is at work, and `waiting` what it asks since when: a turn's start or end

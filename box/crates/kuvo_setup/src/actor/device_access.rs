@@ -95,6 +95,9 @@ impl ManagedDevices for SetupHandle {
                     Error::Fenced if !removing && main.is_some() => devices::Error::WaitingForMain(
                         format!("{} isn't answering. This app reaches your other computers once it does.", main.expect("member's main")),
                     ),
+                    Error::OlderMain if main.is_some() => devices::Error::WaitingForMain(
+                        format!("{} needs its update first. This app reaches your other computers once it has it.", main.expect("member's main")),
+                    ),
                     Error::Invalid(_) if removing => devices::Error::InvalidRemoval,
                     Error::Invalid(_) => devices::Error::InvalidDevice,
                     other => devices::Error::Authority(other.to_string()),
@@ -289,6 +292,22 @@ impl Owner {
         );
     }
 
+    /// Apps saved before their computer was recorded, or left by an older main, lose their access
+    /// once; each asks its own computer again by itself. With none there's nothing to save or send.
+    pub(super) async fn end_unvouched_devices(&mut self) -> Result<(), Error> {
+        if !self.link.setup().is_ok_and(|setup| setup.role == Role::Primary) || self.can_write().is_err() {
+            return Ok(());
+        }
+        let mut roster = self.roster()?;
+        if !roster.end_unvouched() {
+            return Ok(());
+        }
+        let mut next = self.link.clone();
+        next.put(self.own()?, SharedKind::MembershipAndAccess, json!(roster), None, None)?;
+        self.commit(next).await?;
+        self.publish(false).await
+    }
+
     pub(super) fn expire_device_changes(&mut self) {
         let now = Instant::now();
         let expired: Vec<_> = self
@@ -388,6 +407,14 @@ impl Owner {
             return Err(Error::Conflict);
         }
         let Some(receipt) = saved.receipt else {
+            // (An app this computer refuses, which the main keeps: the main is of a release from
+            // before the record.)
+            if let Some(pairing) = &saved.pairing {
+                let roster = self.roster()?;
+                if roster.devices().any(|device| device["pairing"] == pairing.as_str() && !roster.vouched(device)) {
+                    return Err(Error::OlderMain);
+                }
+            }
             // The authenticated main confirms a repeated pair or a removal with no matching grant.
             return Ok(());
         };
@@ -483,6 +510,7 @@ impl Owner {
                 if removed.iter().any(|entry| entry["key"] == key.as_str()) {
                     return Err(Error::DeviceRemoved);
                 }
+                phones.retain(|entry| roster.vouched(entry));
                 if let Some(kept) = phones.iter().find(|entry| entry["key"] == key.as_str()) {
                     if kept["kind"] != "desktop" {
                         return Err(Error::Conflict);
@@ -496,7 +524,8 @@ impl Owner {
                     return Err(Error::Capacity);
                 }
                 let pairing = new_pairing();
-                phones.push(json!({"key": key, "name": short_name(name, 100), "pairing": pairing, "kind": "desktop"}));
+                phones.push(json!({"key": key, "name": short_name(name, 100), "pairing": pairing, "kind": "desktop",
+                    "by": member.unwrap_or(&own.public)}));
                 Some(pairing)
             }
             ManagedDeviceChange::Revoke { grants } => {

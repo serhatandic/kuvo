@@ -1205,6 +1205,82 @@ test("a paired device unlinks a computer through a member, decided once on the m
   assert.ok((await primary("GET", "kuvo/setup")).json.computers.some(peer => peer.key === shed));
 });
 
+test("an app's access ends on every computer with the computer that let it in", {
+  timeout: 150000, skip: !hasWire() && "Provide the stored release Noise fixture",
+}, async t => {
+  const { computer, leases, relay } = await bench(t);
+  const [studio, workshop, lab] = [await computer("Studio"), await computer("Workshop"), await computer("Lab")];
+  const main = studio.connect(await studio.start().ready());
+  const setup = (await main("GET", "kuvo/setup")).json.setup;
+  for (const each of [workshop, lab]) {
+    const offer = await main("POST", "kuvo/computers/add/code", {}, fromMac);
+    assert.equal(offer.status, 201, offer.text);
+    await until(() => leases.leaseFor(setup), "The main computer did not claim a relay lease.");
+    const joined = await each.join(offer.json.code);
+    assert.equal(joined.code, 0, joined.log);
+  }
+  const member = workshop.connect(await workshop.start().ready());
+  const running = lab.start();
+  const gone = lab.connect(await running.ready());
+  const key = (await gone("GET", "kuvo/setup")).json.you.key;
+  const app = (box, ask, seed, session, name, pairOn) => relayDesktop(t, relay, box, ask, Buffer.alloc(32, seed), session, name, { pairOn });
+  // Lab's app reaches both of the others, and Studio's own reaches Workshop.
+  const onStudio = await app(studio, main, 95, 431, "Lab app", gone);
+  const onWorkshop = await app(workshop, member, 95, 432, "Lab app", gone);
+  const own = await app(workshop, member, 96, 433, "Studio app", main);
+  for (const each of [onStudio, onWorkshop, own]) assert.equal((await each.ask("GET", "kuvo/phones")).status, 200);
+
+  // Lab is off, so it can't say anything itself.
+  await running.stop();
+  const removed = await main("POST", `kuvo/computers/${key}/unlink`, { operation: Buffer.alloc(16, 154).toString("base64url") }, fromMac);
+  assert.equal(removed.status, 200, removed.text);
+  const devices = box => readJSON(path.join(box.home, "run", "link.json")).shared.membershipAndAccess.value.devices;
+  assert.deepEqual([devices(studio).phones.map(each => each.key), devices(studio).removed], [[own.key], []]);
+  for (const ask of [main, member]) {
+    await until(async () => {
+      const phones = (await ask("GET", "kuvo/phones")).json.phones.map(each => each.key);
+      return phones.length === 1 && phones[0] === own.key;
+    }, "The app of the computer that was removed still has access.", 30000);
+  }
+  // Neither what was open nor a new code: it can't bring a computer in.
+  for (const each of [onStudio, onWorkshop]) {
+    const answer = await each.ask("POST", "kuvo/computers/add/code", {}).catch(error => error);
+    assert.notEqual(answer.status, 201, "it made a code to add a computer");
+  }
+});
+
+test("an app nobody here answers for is refused by every computer, and its own lets it in again", { timeout: 90000 }, async t => {
+  const { computer, relay } = await bench(t);
+  const [studio, lab] = [await computer("Studio"), await computer("Lab")];
+  const keyed = (n, by) => ({ key: Buffer.alloc(32, n).toString("base64url"), name: `App ${n}`, pairing: `pairing${n}`, kind: "desktop", ...by && { by } });
+  // Studio's own, one saved before its computer was recorded, and one whose computer an older main removed.
+  const seeded = value => { value.devices.phones = [keyed(31, value.boxes[0].key), keyed(32), keyed(33, Buffer.alloc(32, 99).toString("base64url"))]; };
+  for (const [index, box] of [studio, lab].entries()) seedPeerSetup(box.home, relay.url, index + 1, 2, undefined, {}, seeded);
+  const listed = async ask => (await ask("GET", "kuvo/phones")).json.phones.map(each => each.name);
+  const saved = box => readJSON(path.join(box.home, "run", "link.json")).shared.membershipAndAccess;
+
+  // Lab refuses them by itself, while the main is away.
+  const there = lab.connect(await lab.start().ready());
+  assert.deepEqual(await listed(there), ["App 31"]);
+  assert.equal(saved(lab).sequence, 1);
+  const running = studio.start();
+  let here = studio.connect(await running.ready());
+  await until(() => saved(studio).sequence === 2 && saved(lab).sequence === 2, "They stayed in the setup's list.", 45000);
+  for (const box of [studio, lab]) assert.deepEqual(saved(box).value.devices, { phones: [keyed(31, saved(box).value.boxes[0].key)], removed: [] });
+
+  // The app of one of them asks its own computer, as it does by itself once it's turned away.
+  const again = await there("POST", "kuvo/devices/pair", { key: keyed(32).key, kind: "desktop", name: "App 32" }, { "x-kuvo-from": "app" });
+  assert.equal(again.status, 200, again.text);
+  assert.notEqual(again.json.pairing, keyed(32).pairing);
+  assert.equal(saved(studio).value.devices.phones[1].by, saved(studio).value.boxes[1].key);
+  await until(async () => (await listed(there)).length === 2, "Lab did not hear of its app.", 30000);
+  // Nothing more to save or send after a restart.
+  await running.stop();
+  here = studio.connect(await studio.start().ready());
+  assert.deepEqual(await listed(here), ["App 31", "App 32"]);
+  assert.equal(saved(studio).sequence, 3);
+});
+
 test("a released computer enrolls again, keeping work done after unlink", {
   timeout: 120000,
 }, async t => {

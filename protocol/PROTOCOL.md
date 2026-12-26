@@ -1825,7 +1825,12 @@ and removals to it by peer mail, and the main checks the asker again before it s
   are its own, never given to a box; it learns each computer's `key`, `address` and `relay` from
   `kuvo/computers`. The same key gets the same pairing; a revoked key needs a new invitation.
 - The routes keep the wire name `phones`; a grant's `kind` is `desktop` (or `phone`). A removal
-  names its pairing, so an older pairing id can't revoke a newer one. A committed removal closes the
+  names its pairing, so an older pairing id can't revoke a newer one. A grant's `by` is the key of the
+  computer that let the app in. Every computer refuses a grant whose `by` is missing or names no
+  computer of the setup. Removing a computer takes its grants out in the same save, and the main takes
+  out any other such grant once. None of these are put in `removed`: the app pairs again with its own
+  computer. A box whose older main keeps giving a grant without `by` answers the app 503, as while the
+  main is away. A committed removal closes the
   device's sessions, and reaches away members with the setup's membership.
 - `kuvo-box uninstall` first has the main revoke this computer's desktop key, and reports the
   uninstall unfinished until that revocation and the cleanup are confirmed.

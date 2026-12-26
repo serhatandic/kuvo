@@ -394,6 +394,24 @@ impl Membership {
             .into_iter()
             .flatten()
     }
+
+    /// Whether the computer an app was let in by (`by`) is still in the setup. An app nobody is
+    /// recorded for, as releases before the record saved them, isn't.
+    pub fn vouched(&self, device: &Value) -> bool {
+        device.get("by").and_then(Value::as_str).is_some_and(|by| self.boxes.iter().any(|peer| peer.key == by))
+    }
+
+    /// Ends the access of every app whose computer isn't in the setup. (Not among `removed`: it
+    /// may come in by a computer that is.)
+    pub fn end_unvouched(&mut self) -> bool {
+        let gone: Vec<_> = self.devices().filter(|device| !self.vouched(device)).cloned().collect();
+        if !gone.is_empty()
+            && let Some(Value::Array(phones)) = self.extra.get_mut("devices").and_then(|devices| devices.get_mut("phones"))
+        {
+            phones.retain(|device| !gone.contains(device));
+        }
+        !gone.is_empty()
+    }
 }
 
 pub(crate) fn matches_grant(device: &Value, key: &str, pairing: &str) -> bool {
@@ -648,7 +666,8 @@ impl Link {
                     .get("pairing")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                if (!pairing.is_empty() && !safe_token(pairing, 1, 32))
+                if !roster.vouched(device)
+                    || (!pairing.is_empty() && !safe_token(pairing, 1, 32))
                     || roster.boxes.iter().any(|peer| peer.key == key)
                     || roster.removed_grant(key, pairing)
                     || [

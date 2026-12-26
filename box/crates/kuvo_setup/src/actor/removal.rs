@@ -448,6 +448,7 @@ impl Owner {
             &peer,
             &setup.position.primary,
         )?;
+        roster.end_unvouched();
         let record = Removal {
             peer,
             operation: operation.clone(),
