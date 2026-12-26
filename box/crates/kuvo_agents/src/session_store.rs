@@ -47,6 +47,7 @@ mod snapshot_notes;
 mod switching;
 mod told;
 pub(crate) mod titles;
+mod undo_rows;
 mod whose_files;
 pub(crate) use snapshot_notes::TurnSnapshots;
 
@@ -252,6 +253,8 @@ impl SessionStore {
     /// can't be read, no store from before goes.
     pub(crate) async fn look_after_snapshots(&self) -> io::Result<()> {
         let root = self.root.clone();
+        // (Only a store from before each kept its own list needs the conversations' notes.)
+        let joining = self.snapshots.any_without_roots()?;
         let scan = tokio::task::spawn_blocking(
             move || -> io::Result<Option<(Vec<PathBuf>, Vec<(PathBuf, String, u64)>)>> {
                 let entries = match fs::read_dir(&root) {
@@ -288,6 +291,10 @@ impl SessionStore {
                     let Some(directory) = header.directory().map(PathBuf::from) else {
                         continue;
                     };
+                    if !joining {
+                        named.push(directory);
+                        continue;
+                    }
                     let agent = match read_agent(&entry.path()) {
                         Ok(agent) => agent,
                         Err(error) => {
@@ -300,7 +307,14 @@ impl SessionStore {
                         .get("time")
                         .and_then(|time| time["created"].as_u64())
                         .unwrap_or_default();
-                    for note in snapshot_notes::notes(&agent).into_values() {
+                    let notes = match undo_rows::read(&entry.path(), |undo| undo.notes(undo_rows::About::Files)) {
+                        Ok(notes) => notes,
+                        Err(error) => {
+                            eprintln!("Reading snapshot references: {error}");
+                            return Ok(None);
+                        }
+                    };
+                    for note in notes.into_values() {
                         if let Some(tree) = note.before {
                             legacy.push((directory.clone(), tree, note.at.unwrap_or(fallback)));
                         }
@@ -887,8 +901,13 @@ impl SessionStore {
     ) -> io::Result<bool> {
         let session = id.to_owned();
         let provider = crate::accounts::Provider::slot(provider);
+        let place = self.undo_place(id);
         self.mutate_existing(id, move |folder| {
             let header = read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?;
+            // (First: its new conversation never has the places of the one before.)
+            if kind == VendorSave::Fresh || kind == VendorSave::Imported {
+                place.forget_agent(folder, &provider)?;
+            }
             let mut agent = read_agent(folder)?;
             slots(folder, &header, &mut agent)?;
             let before = native_earlier::held(&agent);
@@ -903,7 +922,6 @@ impl SessionStore {
             if kind == VendorSave::Fresh || kind == VendorSave::Imported {
                 slot.remove("seen");
                 slot.remove("seenSteers");
-                slot.remove("beforePrompts");
             }
             if kind == VendorSave::Imported
                 && let Some(last) = last_message_id(folder)?
@@ -1628,12 +1646,14 @@ fn slots<'a>(
 
 /// Plan every native lane against the same inclusive cutoff while the old
 /// transcript is still available. No maker is contacted inside the transaction.
+/// `before`: how far each agent had been told the conversation before the first removed row.
 fn cut_threads(
     folder: &Path,
     header: &SessionHeader,
     agent: &mut Map<String, Value>,
     cut: &CutRows,
     roster: Option<&crate::roster::Roster>,
+    before: &std::collections::BTreeMap<String, Value>,
 ) -> io::Result<()> {
     let directory = Path::new(header.directory().ok_or(ErrorKind::NotFound)?);
     let removed_ids: std::collections::HashSet<_> = cut
@@ -1642,12 +1662,8 @@ fn cut_threads(
         .filter_map(|row| row["id"].as_str())
         .collect();
     handover::receipts::remove(agent, &removed_ids);
-    let first = cut
-        .removed
-        .first()
-        .and_then(|row| row["id"].as_str())
-        .ok_or(ErrorKind::NotFound)?;
-    let before = native_earlier::held(agent);
+    slots(folder, header, agent)?;
+    let held = native_earlier::held(agent);
     let threads = slots(folder, header, agent)?;
     // (A slot it can't read is refused, never dropped: its native IDs stay as they were.)
     if threads.values().any(|slot| !slot.is_object()) {
@@ -1674,11 +1690,7 @@ fn cut_threads(
         else {
             return false;
         };
-        let checkpoint = slot
-            .get("beforePrompts")
-            .and_then(|saved| saved.get(first))
-            .cloned();
-        if let Some(checkpoint) = checkpoint {
+        if let Some(checkpoint) = before.get(provider) {
             // This is the cursor before the whole native prompt, including its
             // handover of other makers' replies or previously missed steers.
             slot.remove("seen");
@@ -1719,14 +1731,11 @@ fn cut_threads(
             }
             slot.remove("seenSteers");
         }
-        if let Some(saved) = slot.get_mut("beforePrompts").and_then(Value::as_object_mut) {
-            saved.retain(|id, _| !removed_ids.contains(id.as_str()));
-        }
         slot.insert("state".into(), Value::Object(state));
         true
     });
     // (A slot that goes leaves its native conversation behind.)
-    native_earlier::keep(agent, before);
+    native_earlier::keep(agent, held);
     Ok(())
 }
 
@@ -2136,7 +2145,8 @@ fn open_transcript_for_write(
     if progress.is_none() && let Some(folder) = file.parent() {
         sqlite::close_progress(folder);
     }
-    let mut db = sqlite::open_wal_in_batch(file, busy, "Coding-agent transcript", &[transcript_schema], progress)
+    // (`undo_rows` takes it to its version itself, once an earlier Kuvo can't come back.)
+    let mut db = sqlite::open_wal_up_to(file, busy, "Coding-agent transcript", &[transcript_schema], undo_rows::VERSION, progress)
         .map_err(io::Error::other)?;
     transcript_indexes(&mut db)?;
     Ok(db)
@@ -2852,7 +2862,7 @@ mod tests {
             kept_last: Some("msg_before".into()),
             legacy_provider: None,
         };
-        let error = cut_threads(folder.path(), &header, &mut agent, &cut, None).unwrap_err();
+        let error = cut_threads(folder.path(), &header, &mut agent, &cut, None, &Default::default()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidData);
         assert_eq!(Value::Object(agent), saved);
     }

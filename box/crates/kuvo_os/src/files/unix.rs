@@ -138,6 +138,21 @@ pub fn private_from_the_start(file: &Path) -> io::Result<()> {
     }
 }
 
+/// By its name: opening and closing a database's file here would drop SQLite's locks on it.
+pub fn set_modified(path: &Path, time: std::time::SystemTime) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let since = time.duration_since(std::time::UNIX_EPOCH).map_err(io::Error::other)?;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut times: [libc::timespec; 2] = [libc::timespec { tv_sec: 0, tv_nsec: libc::UTIME_OMIT }; 2];
+    times[1].tv_sec = since.as_secs().try_into().map_err(io::Error::other)?;
+    times[1].tv_nsec = since.subsec_nanos().into();
+    // SAFETY: the path ends in a zero byte and there are two times, as utimensat reads.
+    if unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
 pub fn restrict_folder(folder: &Path) -> io::Result<()> {
     let metadata = fs::metadata(folder)?;
     // SAFETY: geteuid takes no arguments and has no memory preconditions.

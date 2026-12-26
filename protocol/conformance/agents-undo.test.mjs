@@ -18,6 +18,7 @@ function gitOnFixture(claude) {
 
 import { scriptedAcp, providers } from "./acp.mjs";
 import { saveLine } from "./line.mjs";
+import { changeUndoNote, forgetUndoNotes, keepUndoNotesInAgent, undoNoted, undoNotes } from "./undo-store.mjs";
 
 
 test("Undo and Redo restore the turn's repository files without changing the Git index or unrelated edits", { timeout: 120000 }, async () => {
@@ -49,7 +50,7 @@ test("Undo and Redo restore the turn's repository files without changing the Git
     const messageID = rows.find(row => row.type === "user").id;
     await until(() => {
       const file = path.join(claude.home, "agents", "sessions", id, "agent.json");
-      try { return Array.isArray(JSON.parse(fs.readFileSync(file, "utf8")).snapshots?.[messageID]?.files); }
+      try { return undoNoted(path.dirname(file), messageID); }
       catch { return false; }
     }, "The turn's file snapshot was not finalized.", 30000);
     write("other.txt", "edited independently\n");
@@ -153,7 +154,7 @@ test("Undo in a repository subfolder leaves ignored files, the rest of the repos
     const messageID = rows.find(row => row.type === "user").id;
     await until(() => {
       try {
-        return Array.isArray(JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", id, "agent.json"), "utf8")).snapshots?.[messageID]?.files);
+        return undoNoted(path.join(claude.home, "agents", "sessions", id), messageID);
       } catch { return false; }
     }, "The turn's file snapshot was not finalized.", 30000);
     const undo = await request(claude.listener, "POST", claude.route(id) + "/revert/stage", { messageID }, headers, 45000);
@@ -193,7 +194,7 @@ test("Undo from a steered message restores the repository as it was before that 
     write("a.txt","middle\n");codex.go("read-steer");
     await until(async()=> (await codex.rows(id)).some(row=>row.id===steer),"The steered message wasn't recorded.");
     const file=path.join(codex.home,"agents/sessions",id,"agent.json");
-    const note=()=>{try{return JSON.parse(fs.readFileSync(file,"utf8")).snapshots?.[steer]}catch{}};
+    const note=()=>{try{return undoNotes(path.dirname(file))[steer]}catch{}};
     // (Its next tool comes a while after it read the message, as an agent's does: one that starts before
     // Git is done leaves the message unsure, and Undo leaves the files and says so.)
     await until(()=>note()?.before&&!note().unsure,()=>"The files weren't kept as the message was read: "+JSON.stringify(note()));
@@ -230,7 +231,7 @@ test("a recent interrupted snapshot can be undone, but an old one leaves later e
       const rows=await claude.idles(item.id,2);item.input=rows.findLast(row=>row.type==="user").id;
       assert.equal(rows.at(-1).type,"idle");item.rows=rows.slice(0,-1);
       item.record=path.join(claude.home,"agents/sessions",item.id);item.file=path.join(item.record,"agent.json");
-      await until(()=>{try{return Array.isArray(JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots?.[item.input]?.files)}catch{return false}},"The original snapshot didn't finish.");
+      await until(()=>undoNoted(item.record,item.input),"The original snapshot didn't finish.");
     }
     await claude.stop();
     // A hard resident stop on Windows can leave the completed Claude turn's holder
@@ -239,7 +240,7 @@ test("a recent interrupted snapshot can be undone, but an old one leaves later e
     await stopFixtureHolders(claude.home);
     // The before-tree is real. Recreate only the durable state an unexpected stop can leave.
     for(const item of cases){
-      const agent=JSON.parse(fs.readFileSync(item.file,"utf8"));delete agent.snapshots[item.input].files;fs.writeFileSync(item.file,JSON.stringify(agent));
+      keepUndoNotesInAgent(item.record);const agent=JSON.parse(fs.readFileSync(item.file,"utf8"));delete agent.snapshots[item.input].files;fs.writeFileSync(item.file,JSON.stringify(agent));
       const headerFile=path.join(item.record,"session.json"),head=JSON.parse(fs.readFileSync(headerFile,"utf8"));delete head.outcome;delete head.time.idle;fs.writeFileSync(headerFile,JSON.stringify(head));
       // A legacy portable array is a valid saved layout too. Avoid mixing two SQLite runtimes
       // in the fixture; the snapshot's real before tree and original message IDs stay intact.
@@ -250,7 +251,7 @@ test("a recent interrupted snapshot can be undone, but an old one leaves later e
     await claude.start();
     for(const item of cases){
       await claude.rows(item.id);
-      await until(()=>{try{const note=JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots[item.input];return item.old?note.failed===true:Array.isArray(note.files)}catch{return false}},()=>{let note,header;try{note=JSON.parse(fs.readFileSync(item.file,"utf8")).snapshots?.[item.input];header=JSON.parse(fs.readFileSync(path.join(item.record,"session.json"),"utf8"));}catch{}return ["The interrupted snapshot wasn't settled: "+item.id,JSON.stringify({old:item.old,input:item.input,note,time:header?.time,outcome:header?.outcome}),claude.log()].join("\n");},20000);
+      await until(()=>{try{const note=undoNotes(item.record)[item.input];return item.old?note.failed===true:Array.isArray(note.files)}catch{return false}},()=>{let note,header;try{note=undoNotes(item.record)[item.input];header=JSON.parse(fs.readFileSync(path.join(item.record,"session.json"),"utf8"));}catch{}return ["The interrupted snapshot wasn't settled: "+item.id,JSON.stringify({old:item.old,input:item.input,note,time:header?.time,outcome:header?.outcome}),claude.log()].join("\n");},20000);
       const undo=await request(claude.listener,"POST",claude.route(item.id)+"/revert/stage",{messageID:item.first},headers,45000);
       assert.equal(undo.status,200,undo.text);
       if (item.old) {
@@ -284,7 +285,7 @@ test("Undo shows the file's own lines, and literal Git pathspec-looking names ar
     claude.go("lines-changed");
     const rows=await claude.idles(id);const messageID=rows.find(row=>row.type==="user").id;
     const saved=path.join(claude.home,"agents/sessions",id,"agent.json");
-    await until(()=>{try{return Array.isArray(JSON.parse(fs.readFileSync(saved,"utf8")).snapshots[messageID].files);}catch{return false;}},()=>claude.log(),30000);
+    await until(()=>{return undoNoted(path.dirname(saved),messageID);},()=>claude.log(),30000);
     const undo=await request(claude.listener,"POST",claude.route(id)+"/revert/stage",{messageID},headers,45000);
     assert.equal(undo.status,200,undo.text);
     const patch=undo.json.data.files.find(diff=>path.basename(diff.file??diff.path??"")==="a.txt")?.patch;
@@ -404,7 +405,7 @@ test("Undo restores a replaced file and link without deleting through that link"
     }
     claude.go("vendor-made");const rows=await claude.idles(id);const messageID=rows.find(row=>row.type==="user").id;
     const saved=path.join(claude.home,"agents/sessions",id,"agent.json");
-    await until(()=>{try{return Array.isArray(JSON.parse(fs.readFileSync(saved,"utf8")).snapshots[messageID].files);}catch{return false;}},()=>claude.log(),30000);
+    await until(()=>{return undoNoted(path.dirname(saved),messageID);},()=>claude.log(),30000);
     const undo=await request(claude.listener,"POST",claude.route(id)+"/revert/stage",{messageID},headers,45000);
     assert.equal(undo.status,200,undo.text);assert.equal(fs.readFileSync(config,"utf8"),"plain\n");
     if(process.platform!=="win32"){assert.ok(fs.lstatSync(lib).isSymbolicLink());assert.equal(fs.readlinkSync(lib),outside);}
@@ -447,7 +448,7 @@ exec "$KUVO_TEST_GIT_REAL" "$@"
     fs.writeFileSync(path.join(folder,"a.txt"),"after\n");acp.go("finish");
     const rows=await acp.idles(id);const messageID=rows.find(row=>row.type==="user").id;
     await until(()=>{
-      try{return Array.isArray(JSON.parse(fs.readFileSync(path.join(acp.home,"agents/sessions",id,"agent.json"),"utf8")).snapshots?.[messageID]?.files);}catch{return false;}
+      return undoNoted(path.join(acp.home,"agents/sessions",id),messageID);
     },()=>acp.log(),30000);
     if(during)fs.writeFileSync(marker("block"),"");
     const stage=request(acp.listener,"POST",acp.route(id)+"/revert/stage",{messageID},headers,45000);
@@ -496,7 +497,7 @@ exec "$KUVO_TEST_GIT_REAL" "$@"
     fs.writeFileSync(path.join(folder,"a.txt"),"after\n");acp.go("finish");
     const rows=await acp.idles(id);const messageID=rows.find(row=>row.type==="user").id;
     await until(()=>{
-      try{return Array.isArray(JSON.parse(fs.readFileSync(path.join(acp.home,"agents/sessions",id,"agent.json"),"utf8")).snapshots?.[messageID]?.files);}catch{return false;}
+      return undoNoted(path.join(acp.home,"agents/sessions",id),messageID);
     },()=>acp.log(),30000);
     fs.writeFileSync(marker("block"),"");acp.go("own-go");
     await until(()=>fs.existsSync(marker("started")),()=>["Own-turn snapshot didn't start.",JSON.stringify(acp.heard().slice(-5)),acp.log()].join("\n"),15000);
@@ -535,7 +536,7 @@ for (const scenario of ["expired", "missing", "redo"]) {
       const rows = await claude.idles(id);
       const messageID = rows.find(row => row.type === "user").id;
       const saved = path.join(claude.home, "agents", "sessions", id, "agent.json");
-      await until(() => { try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots[messageID].files); } catch { return false; } }, "Snapshot did not finish.");
+      await until(() => undoNoted(path.dirname(saved), messageID), "Snapshot did not finish.");
       const available = await ask("GET", "/revert/status/" + messageID);
       assert.equal(available.status, 200, available.text);
       assert.deepEqual(available.json.data, { canRestoreFiles: true, canRestoreConversation: true, paths: ["a.txt"] });
@@ -554,9 +555,7 @@ for (const scenario of ["expired", "missing", "redo"]) {
       if (missing) {
         fs.rmSync(path.join(claude.home, "agents", "snapshots"), { recursive: true });
       } else {
-        const agent = JSON.parse(fs.readFileSync(saved, "utf8"));
-        agent.snapshots[messageID].at = Date.now() - 8 * 86400000;
-        fs.writeFileSync(saved, JSON.stringify(agent));
+        changeUndoNote(path.dirname(saved), messageID, note => note.at = Date.now() - 8 * 86400000);
       }
       const status = await ask("GET", "/revert/status/" + messageID);
       assert.equal(status.status, 200, status.text);
@@ -647,12 +646,8 @@ exec "$EDIT_REAL_GIT" "$@"
       }
       const original = (await claude.rows(id)).find(row => row.type === "user");
       const saved = path.join(claude.home, "agents/sessions", id, "agent.json");
-      if (!running) await until(() => {
-        try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots[original.id].files); } catch { return false; }
-      }, "Snapshot did not finish.");
-      if (scenario === "idle") await until(() => {
-        try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots.msg_later.files); } catch { return false; }
-      }, "Later snapshot did not finish.");
+      if (!running) await until(() => undoNoted(path.dirname(saved), original.id), "Snapshot did not finish.");
+      if (scenario === "idle") await until(() => undoNoted(path.dirname(saved), "msg_later"), "Later snapshot did not finish.");
       assert.equal((await claude.rows(id)).find(row => row.id === original.id).canEdit, true);
       if (scenario === "running-expired") {
         // Text can arrive before the step's usage and finish. The turn stays
@@ -661,9 +656,7 @@ exec "$EDIT_REAL_GIT" "$@"
           () => claude.log());
       }
       if (scenario === "expired" || scenario === "running-expired") {
-        const agent = JSON.parse(fs.readFileSync(saved, "utf8"));
-        agent.snapshots[original.id].at = Date.now() - 8 * 86400000;
-        fs.writeFileSync(saved, JSON.stringify(agent));
+        changeUndoNote(path.dirname(saved), original.id, note => note.at = Date.now() - 8 * 86400000);
         assert.equal((await claude.rows(id)).find(row => row.id === original.id).canEdit, false);
       }
       if (scenario === "missing") {
@@ -746,7 +739,7 @@ test("Edit and resend: new words alone keep the message's files, pasted part and
     assert.equal(original.files.length, 1, JSON.stringify(original));
     const saved = path.join(claude.home, "agents/sessions", id, "agent.json");
     await until(() => {
-      try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots[original.id].files); } catch { return false; }
+      try { return undoNoted(path.dirname(saved), original.id); } catch { return false; }
     }, "Snapshot did not finish.");
     // Only the new words, as an app sends them; the pasted part is still in them.
     const edited = await ask("POST", "/edit-resend", { messageID: original.id, id: "msg_kept", text: "Replacement\n" + pasted });
@@ -926,7 +919,7 @@ exec "$EDIT_REAL_GIT" "$@"
     await codex.idles(id);
     const record = path.join(codex.home, "agents/sessions", id);
     const settled = () => {
-      try { return Array.isArray(JSON.parse(fs.readFileSync(path.join(record, "agent.json"), "utf8")).snapshots.msg_original.files); }
+      try { return undoNoted(record, "msg_original"); }
       catch { return false; }
     };
     await until(settled, "Snapshot did not finish.");
@@ -949,8 +942,8 @@ exec "$EDIT_REAL_GIT" "$@"
       const agentFile = path.join(record, "agent.json");
       const agent = JSON.parse(fs.readFileSync(agentFile, "utf8"));
       agent.threads = {};
-      agent.snapshots = {};
       fs.writeFileSync(agentFile, JSON.stringify(agent));
+      forgetUndoNotes(record);
       saveLine(codex.home, id, [{ id: "msg_replacement", text: "Replacement", delivery: "steer", held: true }]);
     }
     await codex.start();
@@ -1017,7 +1010,7 @@ test("Edit and resend: a maker without rewind receives only retained history", {
   await acp.idles(id, 2);
   const saved = path.join(acp.home, "agents/sessions", id, "agent.json");
   await until(() => {
-    try { return Array.isArray(JSON.parse(fs.readFileSync(saved, "utf8")).snapshots.msg_discard.files); }
+    try { return undoNoted(path.dirname(saved), "msg_discard"); }
     catch { return false; }
   }, "Snapshot did not finish");
   const response = await request(acp.listener, "POST", acp.route(id) + "/edit-resend",
