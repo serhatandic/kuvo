@@ -52,7 +52,14 @@ impl Copied {
         copied.share_env(false);
         let first = copied.pack(&pack::Ask::default()).await;
         let applied = pack::apply(&first, &copied.staging(), &copied.folder, None, None, not_cancelled(), None).await.unwrap().unwrap();
-        if is_git { git(&copied.folder, &["config", "core.autocrlf", "false"]); }
+        if is_git {
+            git(&copied.folder, &["config", "core.autocrlf", "false"]);
+            // (Git for Windows wrote the lines' ends its own way until then: written again.)
+            if cfg!(windows) {
+                git(&copied.folder, &["rm", "-r", "-q", "--cached", "."]);
+                git(&copied.folder, &["reset", "-q", "--hard"]);
+            }
+        }
         let placement = json!({
             "id": "plc", "from": encode(&[7u8; 32]), "source": copied.source, "name": "app",
             "directory": copied.folder, "state": "copying", "how": "copy", "placed": applied.placed,

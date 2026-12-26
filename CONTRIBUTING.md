@@ -136,13 +136,18 @@ The native implementation is in `box/crates/kuvo_services/src/browser`; the
 runtime pins and browser tool configuration are in `box/resources/browser`.
 Browser tests use the local conformance stand-ins, never a real profile.
 
-### Compatibility with released Macs
+### Compatibility with older versions
 
-Code that's there only for released Macs (PROTOCOL.md's "For released Macs": Kuvo Code 0.5 to
-0.7.2, and 0.8.0-beta.1) carries a marker where it is, on every side, `COMPAT(<version> <item>):
-what it does. Goes …` (`#` in a shell script), whose item that section names. `scripts/compat.sh
-[0.7 | beta.1]` lists them, so a version's paths go together. Mark what you add for them the same
-way. `node --test scripts/test_compat_markers.mjs` checks native markers and documented kinds.
+Code that's there only for older versions or older saved data carries a marker where it is:
+`COMPAT(YYYY-MM-DD): what it supports and when it can go` (`#` in a shell script). The date is
+when to look at it again, not leave to drop saved data. `scripts/compat.sh` lists them all, the
+oldest date first; one in `box/` or `scripts/` without a date fails
+`node --test scripts/test_compat_markers.mjs`.
+
+Older markers name a version and an item instead, `COMPAT(<version> <item>)`, with their date
+after it as `[review YYYY-MM-DD]`. Their items are in PROTOCOL.md's "For released Macs" (Kuvo Code
+0.5 to 0.7.2, and 0.8.0-beta.1), and `scripts/compat.sh 0.7` (or `beta.1`, `beta.30`, `layout.4`)
+lists one version's. Don't add new ones.
 1.0 keeps two kinds (that section, "What 1.0 keeps of this"): what keeps a box right
 while an older Mac still connects, and what an earlier version left, taken in once; three more
 wait for #717's next part. `protocol/compat-kinds.txt` names each item's kind; follow it in the marker's last sentence (except in files shipped byte for byte in the box release).

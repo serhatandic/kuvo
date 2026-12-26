@@ -63,8 +63,9 @@ pub use kuvo_protocol::feedback::{Draft, Environment, Outcome, State, mailbox};
 
 #[derive(Deserialize)]
 pub struct Form {
+    /// None while this computer's version can't be read.
     #[serde(flatten)]
-    pub environment: Environment,
+    pub environment: Option<Environment>,
     pub draft: Draft,
 }
 

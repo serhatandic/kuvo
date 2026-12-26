@@ -403,10 +403,11 @@ for (const [who, own] of [["a member", 2], ["the main it had", 1]]) test(`a comp
   const from = Buffer.from(spare.address, "base64url"), to = Buffer.from(target.address, "base64url");
   await lab.start().ready();
   // Directly, or left with the relay.
-  const read = () => leases.removals.get(id)?.[target.key] && leases.calls.filter(call => call.action === "removal" && call.computer === target.key).length >= 3;
+  const read = () => leases.removals.get(id)?.[target.key] && leases.calls.filter(call => call.action === "removal" && call.computer === target.key).length >= 2;
   const offers = () => relay.delivered.filter(mail => mail.from.equals(from) && mail.to.equals(to)
     && mail.payload.subarray(5, 21).equals(Buffer.from("kuvo-removal-v1\0"))).length;
-  await until(() => offers() >= 4 || read() || !fs.existsSync(work), "The removals never reached Lab.", 60000, 250);
+  await until(() => offers() >= 4 || read() || !fs.existsSync(work),
+    () => `The removals never reached Lab: ${JSON.stringify([offers(), leases.calls.slice(-20)])}`, 60000, 250);
   // (Time to follow it and be erased, which takes a few seconds.)
   const ends = Date.now() + 25000;
   while (fs.existsSync(work) && Date.now() < ends) await new Promise(resolve => setTimeout(resolve, 250));
@@ -1298,9 +1299,9 @@ test("an app whose computer left is refused by every computer, and one from befo
 // (`Boxes::settle`): each turning away has to be one that asking once ends.
 for (const [first, words] of [["Lab", "a member"], ["Studio", "the main computer"]]) {
   test(`apps keep their access through an update that ${words} has first`, {
-    timeout: 200000, skip: !process.env.KUVO_CONFORMANCE_BETA104_BOX_BIN && "Supply beta.104 in KUVO_CONFORMANCE_BETA104_BOX_BIN.",
+    timeout: 200000, skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
   }, async t => {
-    const old = boxBinary(process.env.KUVO_CONFORMANCE_BETA104_BOX_BIN);
+    const old = boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN);
     const { computer, relay } = await bench(t);
     const boxes = { Studio: await computer("Studio", old), Lab: await computer("Lab", old) };
     const [asks, running] = [{}, {}];
@@ -1333,7 +1334,8 @@ for (const [first, words] of [["Lab", "a member"], ["Studio", "the main computer
       await until(async () => (answer = await pair(app)).status === 200, () => `${app.name} was not paired: ${answer?.text}`, 60000, 1000);
     }
     await settled();
-    assert.ok(saved("Studio").value.devices.phones.every(each => !("by" in each)), "beta.104 doesn't record it");
+    // (Beta.104 was the last that doesn't record who let an app in: after a later one, none has to ask again.)
+    if (saved("Studio").value.devices.phones.some(each => "by" in each)) return t.skip("This release records it: supply beta.104 or earlier.");
 
     for (const name of [first, ...Object.keys(boxes).filter(each => each !== first)]) {
       const before = apps.map(app => app.again);

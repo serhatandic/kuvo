@@ -21,6 +21,7 @@ pub struct VaultSetup {
     pub primary: String,
     pub main_here: bool,
     pub sequence: u64,
+    /// The list in the setup document. Where it was moved beside it since this computer started, as it was.
     pub value: Option<Arc<Value>>,
     /// What the list beside the setup comes to (`kuvo_store::vault_list`), and its own sequence.
     pub list: Option<(u64, Arc<Value>)>,
@@ -56,6 +57,17 @@ pub(super) fn accepted(link: &Link) -> Option<VaultSetup> {
         list: link.shared.get(&SharedKind::VaultList).map(|entry| (entry.sequence, Arc::new(entry.value.clone()))),
         later: later(link).filter(|_| setup.role == Role::Primary),
     })
+}
+
+/// COMPAT(0.8.0 betas): the document has no list any more once it's beside it, and the Vault may not
+/// have read it yet: it gets the first one from it.
+pub(super) fn keep_moved(before: &Option<VaultSetup>, now: &mut Option<VaultSetup>) {
+    if let (Some(before), Some(now)) = (before, now)
+        && before.id == now.id
+        && now.list.is_some()
+    {
+        now.value = before.value.clone();
+    }
 }
 
 pub struct VaultCatalogChanges {

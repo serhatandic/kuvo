@@ -454,8 +454,9 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
         }
     });
     let here = wakes.clone();
-    // (Only the person, in their app, and only where it runs: an agent can't allow its own, and no
-    // computer allows one on another.)
+    // (The person's app alone, and only where it runs: no tool or command of an agent's gets here, and no
+    // computer allows one on another. It isn't proof against an agent whose shell runs anything unasked:
+    // that one can read this computer's password and say it's the app.)
     routes.register::<allow::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let wakes = here.clone();
         async move {

@@ -595,7 +595,7 @@ fn normalize(
     }
 }
 
-fn project(files: &Files, link: &Link, kind: SharedKind) -> Result<Map<String, Value>, Error> {
+pub(crate) fn project(files: &Files, link: &Link, kind: SharedKind) -> Result<Map<String, Value>, Error> {
     use SharedKind::*;
     let value = link.value(kind).unwrap_or(&Value::Null);
     let mut fields = Map::new();

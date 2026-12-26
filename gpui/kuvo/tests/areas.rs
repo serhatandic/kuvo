@@ -1353,7 +1353,7 @@ fn feedback_from_help_waits_for_ten_characters_then_sends(cx: &mut TestAppContex
     cx.simulate_input("0");
     cx.run_until_parked();
     click(cx, "feedback-send");
-    assert_eq!(feedback_sends(&stand), [serde_json::json!({"message": "1234567890"})]);
+    assert_eq!(feedback_sends(&stand), [with_details("1234567890")]);
     assert!(bounds(cx, "feedback-sent").is_some());
     click(cx, "feedback-done");
     assert!(bounds(cx, "feedback-sent").is_none());
@@ -1376,6 +1376,36 @@ fn a_feedback_draft_that_couldnt_be_read_keeps_its_sheet_and_is_read_again(cx: &
     click(cx, "feedback-load-error-retry");
     let form = bounds(cx, "feedback-form").expect("the form");
     assert_eq!(form, failed, "nothing moves");
+}
+
+/// A message as it's sent: Kuvo's version and the system always go along.
+fn with_details(message: &str) -> serde_json::Value {
+    serde_json::json!({"message": message, "environment": {"version": "0.8.0", "os": "macOS"}})
+}
+
+/// The version can't be read: the message goes without it. A draft kept without it by an earlier
+/// Kuvo goes with it, and opening one writes nothing.
+#[gpui::test]
+fn feedback_goes_also_while_kuvos_version_cant_be_read(cx: &mut TestAppContext) {
+    let stand = StandIn::at(Replies::Never, NOW);
+    stand.feedback_kept("Keep the sidebar open");
+    stand.feedback_versionless(true);
+    let (_workspace, cx) = open(cx, stand.clone());
+    open_feedback(cx);
+    let unread = bounds(cx, "feedback-form").unwrap();
+    click(cx, "feedback-close");
+    stand.feedback_versionless(false);
+    open_feedback(cx);
+    assert_eq!(bounds(cx, "feedback-form").unwrap(), unread, "nothing moves");
+    assert!(stand.seen_at("POST", "kuvo/feedback").is_empty(), "opening it writes nothing");
+    click(cx, "feedback-send");
+    stand.feedback_kept("Keep the sidebar open");
+    stand.feedback_versionless(true);
+    click(cx, "feedback-done");
+    open_feedback(cx);
+    click(cx, "feedback-send");
+    assert!(bounds(cx, "feedback-sent").is_some());
+    assert_eq!(feedback_sends(&stand), [with_details("Keep the sidebar open"), serde_json::json!({"message": "Keep the sidebar open"})]);
 }
 
 fn feedback_sends(stand: &StandIn) -> Vec<serde_json::Value> {
@@ -1405,10 +1435,10 @@ fn feedback_offline_keeps_the_draft_and_retries_only_on_request(cx: &mut TestApp
     click(cx, "feedback-close");
     stand.feedback_offline(false);
     open_feedback(cx);
-    assert_eq!(feedback_sends(&stand), [serde_json::json!({"message": message})]);
+    assert_eq!(feedback_sends(&stand), [with_details(message)]);
     click(cx, "feedback-retry");
     assert!(bounds(cx, "feedback-sent").is_some());
-    assert_eq!(feedback_sends(&stand), vec![serde_json::json!({"message": message}); 2]);
+    assert_eq!(feedback_sends(&stand), vec![with_details(message); 2]);
     let attempts: Vec<_> = stand.seen_at("POST", "kuvo/feedback").into_iter()
         .filter_map(|call| call.body?.get("attempt").cloned())
         .collect();
@@ -1423,7 +1453,7 @@ fn feedback_offline_keeps_the_draft_and_retries_only_on_request(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn feedback_checks_the_reply_address_and_includes_only_checked_details(cx: &mut TestAppContext) {
+fn feedback_checks_the_reply_address_before_it_sends(cx: &mut TestAppContext) {
     let stand = StandIn::at(Replies::Never, NOW);
     let (_workspace, cx) = open(cx, stand.clone());
     open_feedback(cx);
@@ -1434,7 +1464,6 @@ fn feedback_checks_the_reply_address_and_includes_only_checked_details(cx: &mut 
     cx.run_until_parked();
     assert!(feedback_sends(&stand).is_empty());
     cx.simulate_input("@example.test");
-    click(cx, "feedback-details");
     cx.simulate_keystrokes("cmd-enter");
     cx.run_until_parked();
     assert_eq!(feedback_sends(&stand), [serde_json::json!({

@@ -386,25 +386,34 @@ impl<R: Reach> Round<'_, R> {
             {
                 continue;
             }
-            for watch in watches {
-                let letters = watch.letters.clone();
-                if let Err(error) = self.watch(&place, &session, watch, env).await {
+            for Watch { letters, .. } in watches {
+                if let Err(error) = self.watch(&place, &session, &letters, env).await {
                     eprintln!("Kuvo could not settle watch {letters}: {error}");
                 }
             }
         }
     }
 
-    /// `watch` as it is now. False where it was cancelled meanwhile: it isn't brought back.
-    fn keep(&self, place: &Place, watch: &Watch) -> Kept<bool> {
+    /// What this round made of `was`: when it's next looked at and what was read, saved over the watch as
+    /// it's kept by now. What the person allowed is theirs. False where nothing is saved: it was
+    /// cancelled meanwhile, or allowed while it was found to wait, and the next round looks again.
+    fn keep(&self, place: &Place, was: &Watch, made: &Watch) -> Kept<bool> {
         self.places.database.write(|tables| {
-            let there = tables.watch(&place.id, &watch.letters)?.is_some();
-            if there { tables.put_watch(&place.id, watch)?; }
-            Ok(there)
+            let Some(now) = tables.watch(&place.id, &was.letters)? else { return Ok(false) };
+            let changed = (&now.reading.consent, now.reading.waits) != (&was.reading.consent, was.reading.waits);
+            if changed && made.reading.waits.is_some() {
+                return Ok(false);
+            }
+            let reading = kept::Reading { consent: now.reading.consent.clone(), ..made.reading.clone() };
+            tables.put_watch(&place.id, &Watch { next: made.next, reading, ..now })?;
+            Ok(true)
         })
     }
 
-    async fn watch(&self, place: &Place, session: &str, mut watch: Watch, env: &kuvo_os::platform::Environment) -> Kept<()> {
+    /// The watch `letters`, as it's kept by its turn: those before it may have taken minutes.
+    async fn watch(&self, place: &Place, session: &str, letters: &str, env: &kuvo_os::platform::Environment) -> Kept<()> {
+        let Some(was) = self.places.database.read(|tables| tables.watch(&place.id, letters))? else { return Ok(()) };
+        let mut watch = was.clone();
         if watch.reading.alert.is_none() {
             let Some(period) = period(&watch.every).filter(|_| watch.reading.paused.is_none() && watch.next <= self.now) else { return Ok(()) };
             let mut token = [0u8; 16];
@@ -418,7 +427,7 @@ impl<R: Reach> Round<'_, R> {
             if let Some(why) = weighed.waits(&watch.reading) {
                 let told = watch.reading.waits == Some(why);
                 watch = waiting(watch, why, (!told).then_some(token), self.now);
-                if !self.keep(place, &watch)? || told {
+                if !self.keep(place, &was, &watch)? || told {
                     return Ok(());
                 }
                 return self.tell(place, session, &watch.letters).await;
@@ -429,7 +438,7 @@ impl<R: Reach> Round<'_, R> {
             let printed = tokio::task::spawn_blocking(move || check::run(&check, &directory, &run, &env)).await;
             let output = printed.ok().and_then(|reading| if let Reading::Printed(output) = reading { Some(output) } else { None });
             watch = looked(watch, period, output, &token, self.now);
-            if !self.keep(place, &watch)? || watch.reading.alert.is_none() {
+            if !self.keep(place, &was, &watch)? || watch.reading.alert.is_none() {
                 return Ok(());
             }
         }

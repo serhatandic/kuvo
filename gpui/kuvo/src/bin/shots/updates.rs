@@ -44,6 +44,7 @@ const SHOTS: &[Shot] = &[
     shot("agents-own"),
     shot("changed-elsewhere"),
     shot("app-ready"),
+    shot("app-ready-held"),
     shot("app-back"),
     shot("app-held"),
     shot("app-newer"),
@@ -154,6 +155,10 @@ fn app(state: &str, cx: &mut App) {
         let mut facts = updater.facts.borrow_mut();
         match state {
             "app-ready" => facts.ready = Some(NEWEST.into()),
+            "app-ready-held" => {
+                facts.ready = Some(NEWEST.into());
+                facts.held = Some("Another copy of Kuvo was still open, so the update couldn’t go in. Quit every open Kuvo, then open it again.".into());
+            }
             "app-back" => facts.notice = Some("Kuvo 0.8.0-beta.103 didn’t open, so you’re back on beta.102.".into()),
             "app-held" => facts.notice = Some("Kuvo’s new version needs a library this computer doesn’t have: libxkbcommon-x11.so.0. To add it: sudo apt install libxkbcommon-x11-0. Kuvo then goes on by itself.".into()),
             "app-newer" => facts.notice = Some("Kuvo on this PC is newer than this app works with. Get the newest from kuvo.run/download and install it: your sessions and settings stay.".into()),
