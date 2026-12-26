@@ -1601,6 +1601,11 @@ test("retiring a source after a failed deletion keeps its complete backup", {
     () => "The source did not save its failed cleanup\n" + source.log() + "\n" + target.log(), 30000);
   const cleanup = await request(resident, "GET", route);
   assert.match(cleanup.json?.note, /original is retired/i);
+  // Before retiring even the first child, the source commits both the
+  // complete backup and where this same backup will go after a restart.
+  const held = readJSON(path.join(here.home, "run/moves", id + ".json"));
+  assert.equal(held.kept, true);
+  assert.equal(typeof held.trash, "string");
   assert.ok(hasAgentSession(here, root));
   assert.ok(!hasAgentSession(here, child));
   assert.ok(hasAgentSession(there, root));
@@ -1612,6 +1617,7 @@ test("retiring a source after a failed deletion keeps its complete backup", {
   await moveRetired(here, id, () => restarted.log());
   assert.deepEqual(agentSessionIds(here), []);
   const backup = readJSON(path.join(here.home, "run/moves/left.json")).find(row => row.id === id);
+  assert.equal(backup.trash, held.trash);
   const contents = [root, child].map(id => {
     const folder = path.join(backup.trash, "conversation", id);
     return [readJSON(path.join(folder, "session.json")).id, readJSON(path.join(folder, "messages.json"))[0].text];

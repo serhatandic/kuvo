@@ -419,6 +419,8 @@ values, and tell those as new. Once the update is kept (`settled`), the files ne
 
 ### Publishing a moved conversation
 
+The source journal binds the transcript digest to the generation and hash before offering a bundle. A change to its conversation family is saved before settling the new family. The destination saves the family and attachment names before installing anything. With no attachments this can be the save that claims the wake folder. Native placement has its own undo journal, so the digest of a placed chat is saved with its arrival before acknowledging it.
+
 The portable transcript is an array. A verified empty array needs no transcript file, just as for a new conversation. For other arrays, `session_store/carry.rs` builds the database in a private directory under the claimed destination. Only this disposable database skips intermediate flushes. The source, received bundle, placement journal and waiting messages keep their usual guarantees. The writer closes the database with no rows left in a side file, then a new reader compares every row in order, including retained pictures. Reusing an existing picture requires matching bytes and sealing its name. Otherwise the original stays inline.
 
 A trial keeps the array for rollback. If conversion or verification fails, the writer reads the array again and checks the digest of the intended rows before publishing the array alone. Failure to verify the array stops placement. If a process dies between making a directory and logging its claim, the next placement can remove the empty directory under the placement lock. A single file in it blocks that removal.
@@ -426,6 +428,8 @@ A trial keeps the array for rollback. If conversion or verification fails, the w
 `files::publish_new_with_header` flushes the finished files together, installs each under a new name and seals the directory and its ancestry. It keeps each file handle open from creation through the flush so delayed write errors reach the caller. **Only then** may it publish and seal `session.json`, which makes the conversation visible. A crash can keep the header rename even before the last directory flush. Combining the two directory flushes could leave a listed conversation without its messages. Until placement is accepted the journal can retire exactly the claimed directories, including any abandoned private drafts. Arrival and ownership still require the usual receipts.
 
 On Linux, each file and directory gets an `fsync`. macOS hands those writes to the filesystem with `fsync` and waits with `F_FULLFSYNC` once per writable volume at each batch boundary. On Windows the store flushes file handles with `FlushFileBuffers` and requests `MOVEFILE_WRITE_THROUGH` when installing each name. [Microsoft documents a flush for copy-and-delete moves](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefileexw). Kuvo renames on one volume. There is no separate directory flush here or equivalent documented guarantee for the order in which those names survive a power loss.
+
+Before removing the first original, the source records both the completed backup and its intended path in the trash in one save. A restart keeps that path, or assigns one to a backup saved by an older release. The finishing journal stays until the outcome is saved. A failed cleanup leaves the journal for the next attempt.
 
 ### Other managed files
 
