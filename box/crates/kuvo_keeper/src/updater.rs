@@ -549,8 +549,11 @@ impl Updater {
         let offered = read_feed(home, &self.keys)
             .filter(|offered| offered.newer_than(seen.as_deref()))
             .map(|offered| offered.version().to_owned());
-        let known = offered.or(seen);
-        let answer = self.fetcher.check_newest(&channel.url, &self.keys, known.as_deref()).await?;
+        let known = offered.as_deref().or(seen.as_deref());
+        let answer = self.fetcher.check_newest(&channel.url, &self.keys, known).await?;
+        if let Some(release) = &answer && release.newer_than(seen.as_deref()) {
+            update_status::remember(home, channel.name, release.version())?;
+        }
         if answer.is_none() && known.is_some() {
             return Err(io::Error::new(io::ErrorKind::NotFound, "The update list wasn’t found (404)."));
         }
@@ -898,11 +901,8 @@ impl Updater {
         }
         match result {
             Ok(Some(fetched)) => {
-                let signed = fetched.version().to_owned();
-                let note = |latest: &str, outcome| update_status::note_feed(
-                    home, Some(latest), now, round, outcome, Some((checked_channel.name, &signed)),
-                );
-                let mut version = signed.clone();
+                let note = |latest: &str, outcome| update_status::note_check(home, Some(latest), now, round, outcome);
+                let mut version = fetched.version().to_owned();
                 if fetched.newer_than(Some(installed)) {
                     let mut candidate = fetched.into_shared()?;
                     // A box/2 release this computer can't take yet is never kept as its offer: the

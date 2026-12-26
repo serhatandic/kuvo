@@ -592,6 +592,25 @@ fn a_release_and_its_stop_come_from_the_second_address_where_the_first_has_them_
 }
 
 #[test]
+fn a_signed_feed_counts_even_if_the_required_stop_cannot_be_used() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("state");
+    let selected = on(&home, "0.8.1", "ab", &requiring("0.8.1", "ab", "0.8.0"));
+    let (address, _paths) = releases(HashMap::from([
+        ("/releases/latest/download/boxes-current.json".into(), requiring("0.10.0", "cd", "0.9.0")),
+        ("/releases/download/v0.9.0/boxes-release.json".into(), requiring("0.9.1", "ef", "0.8.0")),
+    ]));
+    let keeper = keeper(dir.path(), &home, &address);
+    let status = || fs::read(home.join("run/update.json")).ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok()).unwrap_or(Value::Null);
+    let checked = until("the required stop was refused", || status()["last"]["result"] == "failed");
+    stop(keeper, &home);
+    checked.unwrap();
+    assert_eq!(status()["seen"]["stable"], "0.10.0");
+    assert_eq!(fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap(), selected);
+}
+
+#[test]
 fn a_beta_can_follow_stable_and_each_channel_remembers_its_own_highest_version() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("state");

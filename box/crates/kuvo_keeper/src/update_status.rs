@@ -139,6 +139,18 @@ pub(crate) fn seen(home: &Home, channel: &str) -> io::Result<Option<String>> {
         .filter(|version| version_order(version).is_some()).map(str::to_owned))
 }
 
+/// The list itself was verified. Looking up a required stop can still fail.
+pub(crate) fn remember(home: &Home, channel: &str, version: &str) -> io::Result<()> {
+    change(home, |fields| {
+        let seen = fields.entry("seen").or_insert_with(|| json!({}));
+        if !seen.is_object() { *seen = json!({}); }
+        if version_order(version) > seen[channel].as_str().and_then(version_order) {
+            seen[channel] = version.into();
+        }
+        Ok(())
+    })
+}
+
 pub fn checked_round(home: &Home) -> io::Result<Option<String>> {
     Ok(STATE
         .read(&home.run().join("update.json"))
@@ -159,30 +171,12 @@ pub fn note_check(
     round: Option<&str>,
     outcome: Option<Outcome>,
 ) -> io::Result<()> {
-    note_feed(home, latest, checked, round, outcome, None)
-}
-
-/// Remember the signed feed itself, even when the next install is an intermediate release.
-pub(crate) fn note_feed(
-    home: &Home,
-    latest: Option<&str>,
-    checked: i64,
-    round: Option<&str>,
-    outcome: Option<Outcome>,
-    signed: Option<(&str, &str)>,
-) -> io::Result<()> {
     let switched = match &outcome {
         Some(Outcome::Updated { from, to }) => Some((from.clone(), to.to_owned())),
         _ => None,
     };
     change(home, |fields| {
-        if let Some((channel, version)) = signed {
-            let seen = fields.entry("seen").or_insert_with(|| json!({}));
-            if !seen.is_object() { *seen = json!({}); }
-            if version_order(version) > seen[channel].as_str().and_then(version_order) {
-                seen[channel] = version.into();
-            }
-        } else if matches!(outcome, Some(Outcome::Current { .. })) && latest.is_none() {
+        if matches!(outcome, Some(Outcome::Current { .. })) && latest.is_none() {
             fields.remove("latest");
         }
         if let Some(latest) = latest {
