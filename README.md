@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/serhatandic/kuvo/releases/latest"><img src="https://img.shields.io/github/v/release/serhatandic/kuvo?label=stable" alt="Newest stable release"></a>
+  <a href="https://github.com/serhatandic/kuvo/releases"><img src="https://img.shields.io/github/v/release/serhatandic/kuvo?include_prereleases&amp;label=version" alt="Newest version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue" alt="License: PolyForm Noncommercial 1.0.0"></a>
 </p>
 
@@ -37,13 +37,13 @@
 
 ## Get Kuvo
 
-What you see above is Kuvo 0.8. It's in beta on Mac, Windows and Linux, and you can use it today. The newest stable version is 0.7.2, for Mac only.
+Kuvo 0.8 is in beta on Mac, Windows and Linux, and you can use it today.
 
-| Your computer | Beta (0.8) | Stable (0.7.2) |
-| --- | --- | --- |
-| **Mac** with Apple silicon, macOS 26 or later | [Download](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoCode.dmg) | [Download](https://github.com/serhatandic/kuvo/releases/latest/download/KuvoCode.dmg) |
-| **Windows 11** | [Intel or AMD](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoSetup-x64.exe) · [Arm](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoSetup-arm64.exe) | |
-| **Linux** on x86-64 or Arm64 | [install.sh](https://github.com/serhatandic/kuvo/releases/download/beta/install.sh) | |
+| Your computer | Download |
+| --- | --- |
+| **Mac** with Apple silicon, macOS 26 or later | [Download](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoCode.dmg) |
+| **Windows 11** | [Intel or AMD](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoSetup-x64.exe) · [Arm](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoSetup-arm64.exe) |
+| **Linux** on x86-64 or Arm64 | [install.sh](https://github.com/serhatandic/kuvo/releases/download/beta/install.sh) |
 
 On Linux, run `sh install.sh` in the folder you saved it in, without `sudo`. On a server without a screen, run `sh install.sh --server`.
 
@@ -66,18 +66,6 @@ Your computers reach each other through Kuvo's relay. What they send is end-to-e
 ## Build on Kuvo
 
 Four things are meant for others to use: [skills](docs/architecture/skills.md) (a folder with a `SKILL.md`), the [bot import file](docs/architecture/bot-import.md) (`kuvo-import.json`), `kuvo-code://` links that open a session, and the `kuvo-wake` command that wakes an agent later. Everything else, the [protocol](protocol/PROTOCOL.md) included, is internal and changes without notice.
-
-## Build from source
-
-On a Mac with Apple silicon, Xcode 27 or later and Rust:
-
-```sh
-git clone https://github.com/serhatandic/kuvo.git
-cd kuvo/gpui
-../scripts/cargo-locked.sh run -p kuvo
-```
-
-[gpui/README.md](gpui/README.md) covers Rust setup, Windows and Linux, and [box/README.md](box/README.md) the part that runs in the background.
 
 ## Contributing and security
 
