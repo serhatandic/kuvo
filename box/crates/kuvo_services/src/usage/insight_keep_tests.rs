@@ -21,7 +21,7 @@ impl Fixture {
         self.now - KEEP
     }
 
-    fn db(&self) -> Connection {
+    fn db(&self) -> index::Index {
         self.service.open().unwrap()
     }
 
@@ -729,7 +729,9 @@ fn fixture_with_old(rows: usize) -> Fixture {
 fn make_older(fixture: &Fixture) {
     make_whole(fixture);
     fixture.db().query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())).unwrap();
+    // (As with Kuvo stopped: its connection is closed.)
     let folder = fixture.service.home.join("agents/usage");
+    fixture.db().close();
     std::fs::rename(folder.join(INDEX), folder.join(OLDER_INDEX)).unwrap();
     for suffix in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(folder.join(format!("{INDEX}{suffix}")));
@@ -1029,7 +1031,9 @@ fn the_older_index_is_moved_to_its_new_path_once_the_release_is_confirmed_and_a_
     old_usage(&fixture, 1500, 30);
     let whole = make_whole(&fixture);
     // An index from before #5574, its bodies whole, where an older box reads it.
+    // (As with Kuvo stopped: its connection is closed.)
     let folder = fixture.service.home.join("agents/usage");
+    fixture.db().close();
     std::fs::rename(folder.join(INDEX), folder.join(OLDER_INDEX)).unwrap();
     for suffix in ["-wal", "-shm"] {
         let _ = std::fs::remove_file(folder.join(format!("{INDEX}{suffix}")));

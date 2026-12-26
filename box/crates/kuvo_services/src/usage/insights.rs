@@ -49,6 +49,9 @@ mod history;
 pub use history::register;
 #[path = "insight_views.rs"]
 mod views;
+#[path = "insight_index.rs"]
+mod index;
+use index::Index;
 #[path = "insight_keep.rs"]
 mod keep;
 #[path = "insight_slim.rs"]
@@ -183,6 +186,7 @@ pub struct Service {
     hostname: String,
     machine_identity: Arc<std::sync::OnceLock<String>>,
     gate: Arc<Mutex<()>>,
+    index: index::Idle,
     caught_up: Arc<std::sync::atomic::AtomicBool>,
     // A read-only scan confirms freshness without making the durable index dirty.
     local_counted: Arc<std::sync::atomic::AtomicI64>,
@@ -257,6 +261,7 @@ impl Service {
             machine_identity: Arc::default(),
             alias: Arc::default(),
             gate: Arc::default(),
+            index: Arc::default(),
             caught_up: Arc::default(),
             local_counted: Arc::default(),
             observed_stamps: Arc::default(),
@@ -531,7 +536,17 @@ impl Service {
             &self.key
         }
     }
-    fn open(&self) -> Result<Connection> {
+    /// The index, on the connection of the use before where it's still that file.
+    fn open(&self) -> Result<Index> {
+        let path = index_path(&self.home);
+        let db = Index::take(&self.index, &path, || self.open_anew())?;
+        // What's read into the index is written with how far it was read: what a power cut takes of
+        // the last seconds is read again. So a change doesn't wait for the disk; what's only here
+        // does (`count_one_off`).
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        Ok(db)
+    }
+    fn open_anew(&self) -> Result<Connection> {
         let folder = self.home.join("agents/usage");
         kuvo_store::files::create_private_dirs(&folder)?;
         let path = index_path(&self.home);
@@ -558,10 +573,8 @@ impl Service {
     }
     /// `db` again if the index it's on has moved since it was opened (`keep`, #5574). Called with
     /// the Insights gate held.
-    fn current(&self, db: &mut Connection) -> Result<()> {
-        // (By name: SQLite may give the folder another way. Both are in the same one.)
-        let path = index_path(&self.home);
-        if db.path().is_none_or(|open| Path::new(open).file_name() != path.file_name()) {
+    fn current(&self, db: &mut Index) -> Result<()> {
+        if !db.is_at(&index_path(&self.home)) {
             *db = self.open()?;
         }
         Ok(())
