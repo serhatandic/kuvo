@@ -183,6 +183,12 @@ fn the_app_says_only_what_keeps_it_from_the_newest(cx: &mut TestAppContext) {
     opened.cx.run_until_parked();
     assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("It opens once Kuvo restarts."));
     assert!(shown(opened.cx, "row-app-version-restart"));
+    // It restarted, and something kept the new one out: that, and Restart again.
+    updater.facts.borrow_mut().held = Some("Another copy of Kuvo was still open.".into());
+    tell.try_send(()).unwrap();
+    opened.cx.run_until_parked();
+    assert_eq!(detail(&mut opened, "row-app-version").as_deref(), Some("Another copy of Kuvo was still open."));
+    assert!(shown(opened.cx, "row-app-version-restart"));
     // It didn't open, and the one before went on: why, in a sentence.
     updater.facts.borrow_mut().ready = None;
     updater.facts.borrow_mut().notice = Some("Kuvo 0.8.0-beta.63 didn’t open, so you’re back on beta.62.".into());

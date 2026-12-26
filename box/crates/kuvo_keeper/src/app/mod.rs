@@ -47,6 +47,8 @@ pub struct View {
     pub waiting: Option<Waiting>,
     /// Why the app isn't as new as it could be, in a sentence for a person.
     pub said: Option<String>,
+    /// Why the version that waits isn't in place though the app restarted for it, in the same way.
+    pub held: Option<String>,
     /// The version that didn't open here, and the one the app went back to.
     pub back: Option<Back>,
     /// A version is being made ready.
@@ -116,6 +118,10 @@ pub fn view(home: &Home) -> Option<View> {
     let open = app.open();
     view.waiting = view.waiting.filter(|waiting| waiting.version == selected && open.is_none_or(|(version, _)| version != selected));
     view.installed = Some(installed_version(&app, &selected)?);
+    #[cfg(target_os = "macos")]
+    {
+        view.held = app.held().filter(|_| view.waiting.is_some());
+    }
     Some(view)
 }
 

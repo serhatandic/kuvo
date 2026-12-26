@@ -46,6 +46,10 @@ pub fn inside(path: &Path, folder: &Path) -> bool {
     folder.components().all(|part| path.next().is_some_and(|own| same(own.as_os_str(), part.as_os_str()))) && path.next().is_some()
 }
 
+fn named(program: &Path, name: &str) -> bool {
+    program.file_name().is_some_and(|own| own.eq_ignore_ascii_case(name))
+}
+
 /// `folder`, and where it really is: Windows says a running program's path with every junction
 /// followed (a profile moved to another disk).
 fn spellings(folder: &Path) -> Vec<PathBuf> {
@@ -104,25 +108,40 @@ pub fn running_in(folder: &Path) -> io::Result<Vec<u32>> {
 
 /// Ends what runs a program in `folder`: only once Kuvo is being taken away, and it didn't end.
 pub fn end_in(folder: &Path) -> io::Result<()> {
-    let folders = spellings(folder);
     for id in running_in(folder)? {
-        // SAFETY: a process opened to end it, where it may be.
-        if let Ok(process) = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, id) } {
-            let process = Handle(process);
-            // (Asked again now that it's open: its number can't go to another program meanwhile.)
-            if program_of(id).is_some_and(|program| folders.iter().any(|folder| inside(&program, folder))) {
-                // SAFETY: as above.
-                let _ = unsafe { TerminateProcess(process.0, 1) };
-            }
-        }
+        end_one(folder, id);
     }
     Ok(())
+}
+
+/// Ends process `id`, where it runs a program in `folder`.
+pub fn end_one(folder: &Path, id: u32) {
+    // SAFETY: a process opened to end it, where it may be.
+    if let Ok(process) = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION, false, id) } {
+        let process = Handle(process);
+        // (Asked again now that it's open: its number can't go to another program meanwhile.)
+        if program_of(id).is_some_and(|program| spellings(folder).iter().any(|folder| inside(&program, folder))) {
+            // SAFETY: as above.
+            let _ = unsafe { TerminateProcess(process.0, 1) };
+        }
+    }
 }
 
 impl App {
     /// The processes running a program of this app, but for this one.
     pub fn running(&self) -> io::Result<Vec<u32>> {
         running_in(&self.folder)
+    }
+
+    /// The app's own programs that are open, with their paths: a version's, and never its launcher.
+    pub(crate) fn open_programs(&self) -> Vec<(u32, PathBuf)> {
+        let running = self.running().unwrap_or_default().into_iter().filter_map(|id| Some((id, program_of(id)?)));
+        running.filter(|(_, program)| self.version_of(program).is_some() && named(program, crate::PROGRAM)).collect()
+    }
+
+    /// Whether its launcher runs.
+    pub(crate) fn launcher_runs(&self) -> bool {
+        self.running().unwrap_or_default().into_iter().filter_map(program_of).any(|program| self.version_of(&program).is_none() && named(&program, crate::LAUNCHER))
     }
 
     /// The versions that are open, by their folders' names.

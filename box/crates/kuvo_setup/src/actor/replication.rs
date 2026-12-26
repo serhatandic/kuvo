@@ -244,7 +244,7 @@ impl Owner {
         let Ok(roster) = self.roster() else { return };
         let usage = super::analytics::place(&self.link);
         let library = self.link.marketplace_sequence();
-        for peer in roster.hosts(&own.public) {
+        for peer in super::removal::untold::hosts(&self.link, &roster, &own.public) {
             // (One that's away asks the relay itself once it's back.)
             if self.handle.heard.get().is_some_and(|peers| peers.view().away(&peer.key)) {
                 continue;
@@ -506,7 +506,11 @@ impl Owner {
 
     /// Whether the setup itself vouches for the main this certificate names (`checkpoint::vouched`),
     /// by the list here or by what its checkpoint carries on.
-    fn vouched_tip(&self, doc: &Document, cert: &checkpoint::Certificate) -> Result<bool, Error> {
+    pub(super) fn vouched_tip(&self, doc: &Document, cert: &checkpoint::Certificate) -> Result<bool, Error> {
+        // (Another main's list can have one that was removed: that one doesn't lead here for it.)
+        if super::removal::untold::computer(&self.link, &cert.setup.primary) {
+            return Ok(false);
+        }
         let sign = encode(&doc.origin);
         if checkpoint::vouched(&self.link, &cert.setup.primary, &sign, &[])? {
             return Ok(true);
@@ -539,6 +543,7 @@ impl Owner {
     async fn note_later_main(&mut self, from: &str, doc: &Document, cert: &checkpoint::Certificate) -> Result<(), Error> {
         if cert.relay_term <= self.followed_term()
             || !self.roster()?.boxes.iter().any(|peer| peer.key == from)
+            || super::removal::untold::computer(&self.link, &cert.setup.primary)
             || matches!(self.vouched_tip(doc, cert), Ok(true))
             || self.went_on_without_us() && self.link.extra[LATER_MAIN]["term"].as_u64() >= Some(cert.relay_term)
         {
@@ -672,12 +677,21 @@ impl Owner {
             // may already have advanced a value past this epoch's starting point.
             next.shared.merge_unknown(shared.unknown);
         }
+        // (The main is followed also where these can't be read.)
+        if let Err(error) = super::changed_alone::note(&self.files, &self.link, &mut next, &outcomes) {
+            eprintln!("keeping what was changed here without the new main computer: {error}");
+        }
         next.shared_outcomes.extend(outcomes);
         if next.extra.get(LATER_MAIN).is_some_and(|later| later["term"].as_u64() <= Some(cert.relay_term)) {
             next.extra.shift_remove(LATER_MAIN);
         }
         next.leadership.insert(doc.n, doc.envelope);
-        self.commit(next).await
+        super::removal::untold::note(&self.link, &mut next, &own.public)?;
+        self.commit(next).await?;
+        // (Asked of another main than before: at once.)
+        self.untold = Default::default();
+        self.changed_alone = Default::default();
+        Ok(())
     }
 
     async fn try_pending_tips(&mut self) {
@@ -724,7 +738,7 @@ impl Owner {
                 // Ask for inventories before sending checkpoints or replicas.
                 if self.link.setup().is_ok_and(|setup| setup.role == Role::Primary) && self.identity.is_some() {
                     self.refresh_exports().await?;
-                    for peer in self.roster()?.hosts(&self.own()?.public) {
+                    for peer in super::removal::untold::hosts(&self.link, &self.roster()?, &self.own()?.public) {
                         self.send(&peer, json!({"docs":{"ask":true},"at":lease::wall()})).await;
                     }
                 } else {
@@ -747,7 +761,7 @@ impl Owner {
                 .any(|field| envelope.0.contains_key(*field)) =>
             {
                 let from = encode(key);
-                if !self.roster()?.boxes.iter().any(|peer| peer.key == from) {
+                if !self.roster()?.boxes.iter().any(|peer| peer.key == from) || super::removal::untold::computer(&self.link, &from) {
                     return Ok(());
                 }
                 if let Some(docs) = envelope.0.get("docs") {
@@ -1127,6 +1141,7 @@ impl Owner {
                         for peer in self.roster()?.boxes.into_iter().filter(|peer| {
                             peer.key != *own
                                 && peer.key != from
+                                && !super::removal::untold::computer(&self.link, &peer.key)
                                 && peer.sign.as_ref().is_some_and(|sign| *sign != signer)
                         }) {
                             if let Some(host) = Host::from_text(&peer.key, &peer.address) {
@@ -1232,6 +1247,10 @@ impl Owner {
             self.commit(next).await?;
             if !large_skills { self.offer_inventory(false).await?; }
         }
+        // (What was changed here without it can be told now, or is there.)
+        if self.link.extra.contains_key(super::changed_alone::FIELD) {
+            self.next_edits = Some(Instant::now());
+        }
         Ok(())
     }
 
@@ -1251,7 +1270,7 @@ impl Owner {
         Ok(())
     }
 
-    fn main_available(&self) -> bool {
+    pub(super) fn main_available(&self) -> bool {
         self.lease.holds(&self.link) && self.link.setup().ok()
             .and_then(|setup| self.host(&setup.position.primary))
             .is_some_and(|main| self.handle.heard.get().is_some_and(|peers| {
@@ -1274,15 +1293,15 @@ impl Owner {
         let supports = |key: &[u8; 32]| view.as_ref().is_some_and(|view| view.supports_activity_revisions(key));
         let roster = self.roster()?;
         let own = &self.own()?.public;
-        let hosts = || roster.hosts(own);
-        let negotiated = hosts().any(|peer| supports(&peer.key));
+        let hosts = super::removal::untold::hosts(&self.link, &roster, own);
+        let negotiated = hosts.iter().any(|peer| supports(&peer.key));
         if !periodic && !negotiated { return Ok(()); }
         let have = document::header(&self.link, &self.exports);
         let changed = self.handle.heard.get().is_some_and(|peers| {
             let revision = (negotiated && !have.is_empty()).then(|| inventory_revision(&have));
             peers.confirm_documents(revision.clone()) != revision
         });
-        for peer in hosts() {
+        for peer in hosts {
             if !periodic && encode(&peer.key) != setup.position.primary { continue; }
             let due = if supports(&peer.key) { changed } else { periodic };
             if due {
@@ -1309,7 +1328,7 @@ impl Owner {
         let epoch = setup.position.epoch;
         let roster = self.roster()?;
         let own = self.own()?.public.clone();
-        for peer in roster.hosts(&own) {
+        for peer in super::removal::untold::hosts(&self.link, &roster, &own) {
             if self.handle.heard.get().is_some_and(|peers| peers.view().away(&peer.key)) {
                 continue;
             }
@@ -1539,7 +1558,7 @@ impl Owner {
             .ok()?
             .boxes
             .into_iter()
-            .find(|peer| peer.key == key)?;
+            .find(|peer| peer.key == key && !super::removal::untold::computer(&self.link, key))?;
         Host::from_text(&peer.key, &peer.address)
     }
 
