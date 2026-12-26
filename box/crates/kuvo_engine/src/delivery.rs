@@ -1043,7 +1043,7 @@ impl Lanes {
         let run = self.engine.home.join("run");
         let mut routing = kuvo_os::watch::FileSet::new(hub);
         routing.set_targets(
-            vec![run.join("link.json")],
+            vec![run.join(kuvo_store::link::NAME)],
             vec![
                 (run.join("moves"), false),
                 (run.join("moves/decisions"), false),

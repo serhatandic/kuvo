@@ -160,7 +160,7 @@ mod tests {
             "box/vault/unlock.key",
             "box/vault/values/v_abcdefghij",
             "run/serve.json",
-            "run/link.json",
+            crate::link::PATH,
             "run/agents/relay.json",
             "desktop/identity",
             "agents/claude/accounts/a1/.credentials.json",
