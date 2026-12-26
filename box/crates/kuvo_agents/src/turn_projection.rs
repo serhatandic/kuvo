@@ -1437,6 +1437,7 @@ impl TurnWriter for Projection {
             if !self.prior.is_empty() && matches!(event.event, TurnEvent::StepEnded { error: None, .. }) {
                 self.keep_unsaved(std::mem::take(&mut rows), Words::Final);
             }
+            let ended = finished.then(|| rows.last().and_then(|idle| idle["time"]["created"].as_u64())).flatten();
             let totals = if finished {
                 let header = self.store.read(&self.session).await?.ok_or(io::ErrorKind::NotFound)?;
                 let totals = self.bills.through(header.shared_fields());
@@ -1487,7 +1488,7 @@ impl TurnWriter for Projection {
             let saved = self.write_checkpointed(rows, held).await?;
             #[cfg(test)]
             if finished { cuts::at("idle"); }
-            self.update_header(&event.event, totals).await?;
+            self.update_header(&event.event, totals, ended).await?;
             #[cfg(test)]
             if finished { cuts::at("header"); }
             if accepted && saved {
@@ -1970,7 +1971,7 @@ impl Projection {
 }
 
 impl Projection {
-    async fn update_header(&mut self, event: &TurnEvent, totals: Option<Value>) -> io::Result<()> {
+    async fn update_header(&mut self, event: &TurnEvent, totals: Option<Value>, ended: Option<u64>) -> io::Result<()> {
         if !matches!(
             event,
             TurnEvent::Context { .. }
@@ -2046,9 +2047,11 @@ impl Projection {
                     }
                     let time = object(header, "time");
                     let at = now();
-                    for key in ["activity", "updated", "idle"] {
+                    for key in ["activity", "updated"] {
                         time.insert(key.into(), json!(at));
                     }
+                    // (Its end is its row's, the one the queue and the news go by, not this write's.)
+                    time.insert("idle".into(), json!(ended.unwrap_or(at)));
                     let totals = totals.expect("a finished turn has a usage checkpoint");
                     Bills::install(header, &totals);
                     let _ = tell.send(Told::Usage {
@@ -3441,6 +3444,27 @@ mod tests {
             let header = Value::Object(store.read("ses_a").await.unwrap().unwrap().into_fields());
             assert!(header["time"]["idle"].is_u64());
             assert_eq!(header.get("stoppedOn").and_then(Value::as_str), on, "{id}");
+        }
+    }
+
+    /// A turn has one end, however long its row and its header take to be written: a limit is over
+    /// for its list row by the time the queue read from the end's row.
+    #[tokio::test]
+    async fn a_turns_header_ends_it_when_its_row_does() {
+        let home = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(home.path().to_owned());
+        store.create(json!({
+            "id": "ses_a", "location": {"directory": home.path()}, "time": {"created": 1, "updated": 1}, "metadata": {}
+        }).as_object().unwrap().clone()).await.unwrap();
+        let limit = TurnError { kind: "limit".into(), message: "Usage limit reached".into(), status: None, limit: None };
+        for (id, outcome) in [("msg_a", Outcome::Failed(limit)), ("msg_b", Outcome::Succeeded), ("msg_c", Outcome::Interrupted)] {
+            let mut projection = Projection::start(store.clone(), "ses_a".into(), "build".into(), &input(id), None, None).await.unwrap();
+            cuts::SLOW_END.scope(std::time::Duration::from_millis(20), projection.finish(TurnResult { outcome, took_prompt: true, missed: vec![] }))
+                .await.unwrap();
+            let end = store.message_page("ses_a", None, 1, crate::session_store::MessageOrder::NewestFirst).await.unwrap().unwrap().messages.remove(0);
+            assert_eq!(end["type"], "idle");
+            let header = Value::Object(store.read("ses_a").await.unwrap().unwrap().into_fields());
+            assert_eq!(header["time"]["idle"], end["time"]["created"], "{id}");
         }
     }
 

@@ -23,6 +23,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A ready-made bot is added only with the skills shown with it: where you have another skill by the same name, Kuvo says so and adds nothing. A suggestion in New Bot that changed after you picked it says that before a bot is made.
 - When a bot works by itself, its chat stays quiet: its face and its row in the sidebar say that it’s at work. The working line shows once you write or answer, until you have your answer.
 - A bot no longer shows Done for a moment when its session stops at a usage limit or an error.
+- A conversation no longer keeps saying it’s stopped at a usage limit after that limit has reset.
 - A bot moved to another computer can change its own memory there straight away, without being asked for permission first or Kuvo restarting.
 - A bot that moves to another computer no longer jumps back to its old one for a moment in your other computers’ lists.
 - A chat that moves to another computer stays in the list the whole time.
