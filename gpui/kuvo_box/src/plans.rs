@@ -44,9 +44,6 @@ pub struct Price {
     pub monthly_cents: u64,
     #[serde(default)]
     pub yearly_cents: u64,
-    /// A launch price: kept by whoever subscribes at it, while they stay subscribed.
-    #[serde(default)]
-    pub launch_price: bool,
 }
 
 impl Price {
@@ -213,6 +210,9 @@ pub struct LicenceOffer {
     /// Whether it can be bought now (none from a box or service before #5586: while sales are open).
     #[serde(default)]
     pub available: Option<bool>,
+    /// The same, said apart from `sales` (none from a box or service before the licence had its own switch).
+    #[serde(default, rename = "onSale")]
+    pub on_sale: Option<bool>,
 }
 
 impl std::ops::Deref for LicenceOffer {
@@ -227,7 +227,7 @@ impl std::ops::Deref for LicenceOffer {
 #[derive(Debug, Clone, PartialEq, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Availability {
-    /// `open` or `paused`.
+    /// `open` or `paused`: whether sandboxes are on sale.
     #[serde(default)]
     pub sales: String,
     #[serde(default)]
@@ -256,15 +256,16 @@ impl Availability {
         self.plans.iter().find(|plan| plan.id == id)
     }
 
+    /// Whether sandboxes are on sale. The licence says so itself.
     pub fn open(&self) -> bool {
         self.sales == "open"
     }
 
     /// COMPAT(2027-03-11): an older box's path; its removal is filed with the app's other old-box fallbacks.
-    /// Whether the licence on its own can be picked now, as the box says (an older box: while
-    /// sales are open).
+    /// Whether the licence on its own can be bought now, as the box says, whatever `sales` says of
+    /// sandboxes. (An older box or service sells it only while sales are open.)
     pub fn licence_available(&self) -> bool {
-        self.licence.available.unwrap_or_else(|| self.open())
+        self.licence.on_sale.unwrap_or_else(|| self.open() && self.licence.available.unwrap_or(true))
     }
 
     /// The plan Plans raises, where the box says one.
@@ -323,6 +324,38 @@ pub struct Checkout {
     pub url: String,
     /// Paid already (a grant): nothing to pay in the browser.
     pub paid: bool,
+    /// How its spot stands (none for the licence, or from a box or service before reservations).
+    pub reservation: Option<Reservation>,
+}
+
+/// Whether a sandbox's checkout still keeps its spot. It can be paid in every one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Spot {
+    Held,
+    Ended,
+    /// This checkout never kept one.
+    None,
+}
+
+/// A sandbox checkout's spot, as the account service says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reservation {
+    pub state: Spot,
+    /// While held: the time left by the service's clock, never this computer's date.
+    #[serde(default)]
+    pub seconds_left: Option<u32>,
+    /// Whether what's being bought still fits.
+    pub room: bool,
+}
+
+/// A checkout as it was just read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+pub struct CheckoutRead {
+    pub state: CheckoutState,
+    #[serde(default)]
+    pub reservation: Option<Reservation>,
 }
 
 /// How a checkout stands (`GET kuvo/account/holds/:id`).
@@ -663,6 +696,8 @@ impl BoxClient {
             checkout_url: String,
             #[serde(default)]
             state: Option<CheckoutState>,
+            #[serde(default)]
+            reservation: Option<Reservation>,
         }
         let mut body = json!({ "plan": plan, "billing": billing.id() });
         if count > 1 {
@@ -673,7 +708,7 @@ impl BoxClient {
             body["resubscribe"] = json!(sandbox);
         }
         let answer: Answer = self.value(&Request::post("kuvo/account/holds", body))?;
-        Ok(Checkout { id: answer.id, url: answer.checkout_url, paid: answer.state == Some(CheckoutState::Paid) })
+        Ok(Checkout { id: answer.id, url: answer.checkout_url, paid: answer.state == Some(CheckoutState::Paid), reservation: answer.reservation })
     }
 
     /// The licence's own checkout.
@@ -685,15 +720,11 @@ impl BoxClient {
             checkout_url: String,
         }
         let answer: Answer = self.value(&Request::post("kuvo/account/licence/checkout", json!({ "billing": billing.id() })))?;
-        Ok(Checkout { id: answer.request_id, url: answer.checkout_url, paid: false })
+        Ok(Checkout { id: answer.request_id, url: answer.checkout_url, paid: false, reservation: None })
     }
 
-    pub fn checkout_state(&self, id: &str) -> Result<CheckoutState> {
-        #[derive(Deserialize)]
-        struct Answer {
-            state: CheckoutState,
-        }
-        Ok(self.get::<Answer>(&format!("kuvo/account/holds/{id}"))?.state)
+    pub fn checkout_state(&self, id: &str) -> Result<CheckoutRead> {
+        self.get(&format!("kuvo/account/holds/{id}"))
     }
 
     /// Lets a checkout go (not a subscription's cancellation).
@@ -782,9 +813,9 @@ mod tests {
         assert_eq!((pro.price.name.as_str(), pro.price.cents(Billing::Yearly), pro.includes_licence, pro.cpus), ("Medium", 49000, true, Some(4)));
         assert_eq!(said.licence.cents(Billing::Monthly), 1200);
         assert!(said.open());
-        assert!(!pro.price.launch_price && !said.licence.launch_price, "no launch price unless the box says so");
-        let launch: Availability = serde_json::from_str(r#"{"sales":"paused","plans":[{"id":"starter","name":"Small","monthlyCents":1900,"yearlyCents":19000,"available":false,"includesLicence":false,"launchPrice":true}],"licence":{"name":"Work licence","monthlyCents":1200,"yearlyCents":12000,"launchPrice":true}}"#).unwrap();
-        assert!(!launch.open() && launch.plan("starter").unwrap().price.launch_price && launch.licence.launch_price);
+        // (A box or service before launch prices went still marks them: nothing reads it.)
+        let older: Availability = serde_json::from_str(r#"{"sales":"paused","plans":[{"id":"starter","name":"Small","monthlyCents":1900,"yearlyCents":19000,"available":false,"includesLicence":false,"launchPrice":true}],"licence":{"name":"Work licence","monthlyCents":1200,"yearlyCents":12000,"launchPrice":true}}"#).unwrap();
+        assert!(!older.open() && !older.plan("starter").unwrap().includes_licence);
     }
 
     #[test]

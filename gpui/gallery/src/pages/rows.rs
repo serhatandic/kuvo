@@ -426,13 +426,13 @@ fn cards(cx: &App) -> impl IntoElement {
                 .grid()
                 .grid_cols(2)
                 .gap(space::S3)
-                .child(div().flex().flex_col().child(Card::new().fills().band("Launch price", None).child(div().text_display(kuvo_ui::Display::Price).text_color(c.text).child("$19")).child(words("Fills: as tall as its neighbour."))))
+                .child(div().flex().flex_col().child(Card::new().fills().band("New", None).child(div().text_display(kuvo_ui::Display::Price).text_color(c.text).child("$19")).child(words("Fills: as tall as its neighbour."))))
                 .child(
                     div().flex().flex_col().child(
                         Card::new()
                             .fills()
                             .featured(true)
-                            .band("Launch price", Some("Recommended".into()))
+                            .band("New", Some("Recommended".into()))
                             .child(div().text_display(kuvo_ui::Display::Price).text_color(c.text).child("$49"))
                             .child(words("Band: what holds for this card alone, solid when featured."))
                             .child(div().flex().flex_col().gap(space::S2).child(point("Points an offer makes", true, cx)).child(point("A check before each", true, cx))),

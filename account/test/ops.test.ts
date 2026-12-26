@@ -155,17 +155,17 @@ describe("settings", () => {
   it("accepts a 28-character Creem webhook secret for checkout and signed events", () => {
     const secret = "whsec_0123456789abcdef012345";
     const { creem } = parseConfig(testEnv({ CREEM_WEBHOOK_SECRET: secret }));
-    assert.equal(creemSetupProblem(creem), null);
+    assert.equal(creemSetupProblem(creem, "sandbox"), null);
     assert.ok(signatureValid("{}", sign("{}", secret), creem.webhookSecret));
   });
 
   it("requires whsec_ followed by at least 16 characters for a supplied Creem webhook secret", () => {
     const { creem } = parseConfig(testEnv({ CREEM_WEBHOOK_SECRET: "whsec_" + "a".repeat(16) }));
-    assert.equal(creemSetupProblem(creem), null);
+    assert.equal(creemSetupProblem(creem, "sandbox"), null);
     for (const value of ["short", "a".repeat(32), "whsec_" + "a".repeat(15), "whsec_01234567 89abcdef"]) {
       assert.throws(() => parseConfig(testEnv({ CREEM_WEBHOOK_SECRET: value })),
         (error: unknown) => error instanceof ConfigError && /CREEM_WEBHOOK_SECRET.*whsec_.*16/.test(error.message));
-      assert.ok(creemSetupProblem({ ...creem, webhookSecret: value }));
+      assert.ok(creemSetupProblem({ ...creem, webhookSecret: value }, "licence"));
       assert.equal(signatureValid("{}", sign("{}", value), value), false);
     }
   });
@@ -339,7 +339,7 @@ describe("migrations", () => {
       const db = new Db(path);
       try {
         assert.equal(db.get<{ user_version: number }>("PRAGMA user_version")?.user_version, MIGRATIONS);
-        assert.deepEqual(db.all("SELECT * FROM sandboxes").map((r) => ({ ...(r as object) })), sandboxesBefore.map((r) => ({ ...r })));
+        assert.deepEqual(db.all("SELECT * FROM sandboxes").map((r) => ({ ...(r as object) })), sandboxesBefore.map((r) => ({ ...r, licence_kept: 0 })));
         assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
         assert.deepEqual(db.all<{ quantity: number }>("SELECT quantity FROM holds ORDER BY id").map((r) => r.quantity), [1, 1]);
         assert.equal(db.get<{ machine_id: string }>("SELECT machine_id FROM rentals WHERE sandbox_id = 'sbx_1'")?.machine_id, "bx_1");
@@ -415,9 +415,9 @@ describe("migrations", () => {
         assert.deepEqual(
           db.all("SELECT * FROM waitlist ORDER BY position").map((r) => ({ ...(r as object) })),
           [
-            { position: 1, email: "done@example.com", plan: "pro", created_at: 1, notified_at: null },
-            { position: 2, email: "pending@example.com", plan: "starter", created_at: 3, notified_at: null },
-            { position: 3, email: "asked@example.com", plan: "starter", created_at: 4, notified_at: null },
+            { position: 1, email: "done@example.com", plan: "pro", created_at: 1, notified_at: null, failures: 0, retry_at: null },
+            { position: 2, email: "pending@example.com", plan: "starter", created_at: 3, notified_at: null, failures: 0, retry_at: null },
+            { position: 3, email: "asked@example.com", plan: "starter", created_at: 4, notified_at: null, failures: 0, retry_at: null },
           ],
         );
         assert.deepEqual(
@@ -542,6 +542,28 @@ describe("migration order", () => {
         assert.deepEqual(columns(db, "pending_licence_cancellations"), ["subscription_id"]);
         assert.equal(db.get<{ email: string }>("SELECT email FROM accounts")?.email, "owner@example.com");
         assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("at 25, a Small keeps the licence it was bought with, ended or not: its subscription may bring it back", () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-account-migrate-"));
+    try {
+      const path = built(scratch, files().slice(0, 25));
+      const old = new DatabaseSync(path);
+      old.exec("PRAGMA foreign_keys = OFF");
+      for (const [id, plan, state] of [["small", "starter", "live"], ["ended", "starter", "ended"], ["medium", "pro", "live"]]) {
+        old.exec(`INSERT INTO sandboxes (id, account_id, hold_id, plan, billing, units, state, over_capacity, created_at)
+          VALUES ('${id}', 'acc', 'hold_${id}', '${plan}', 'monthly', 1, '${state}', 0, 1)`);
+      }
+      old.close();
+      const db = new Db(path);
+      try {
+        assert.deepEqual(db.all<{ id: string }>("SELECT id FROM sandboxes WHERE licence_kept = 1").map((s) => s.id), ["small", "ended"]);
       } finally {
         db.close();
       }
