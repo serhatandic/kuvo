@@ -306,7 +306,9 @@ impl McpSignIns {
             }
             Err(OAuthError::Refused(_)) => {
                 let turned_down = Grant { access: String::new(), refresh: None, ..grant };
-                let _ = self.write(integration, Some(turned_down)).await;
+                if let Err(error) = self.write(integration, Some(turned_down)).await {
+                    eprintln!("Kuvo couldn't note that an MCP sign-in was refused: {error}");
+                }
                 Access::Refused
             }
             Err(_) => {
