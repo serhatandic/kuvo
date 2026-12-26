@@ -35,7 +35,6 @@ const large = 16_000;
  *  `sometimes`: it isn't seen in every run. */
 const known = [
   { why: "The Vault's list is saved whole, twice", name: /^box\/vault\/(items\.json|transaction-v1)$/ },
-  { why: "A turn's start writes its conversation's facts again", on: /^a turn starts$/, name: /^agents\/sessions\/ses_\*\/session\.json$/, sometimes: true },
   { why: "A start saves the session list whole", on: /starts again/, name: /^run\/lists\/sessions\.json$/ },
 ];
 /** The most a change of each kind may send and save, in bytes, and wait for the disks: all three computers
@@ -99,9 +98,16 @@ async function costs(t, many) {
     }
     write(path.join(box.home, "bin/bot-words.json"), fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url)));
     fs.mkdirSync(directory, { recursive: true }); fs.mkdirSync(chats, { recursive: true });
-    // (None has said anything: text seeded in the old format is taken into its database minutes after the start.)
+    // Only the conversations we rename have a history. Their warm-up turn takes it into SQLite.
     const seed = (id, at, more) => box.agents.seed(id, { title: `Review the release changes for project ${at}`, directory, created: now - (at + 2) * hour, updated: now - (at + 1) * hour, ...more });
-    for (const n of range(many.sessions)) seed(`ses_${name}${n}`, n);
+    for (const n of range(many.sessions)) {
+      const history = n === 3 && name !== "Spare" ? range(many === long ? 40 : 2).map(at => ({
+        type: "assistant", id: `msg_step${at}`, model: { providerID: "codex-cli", id: "gpt-5.4" },
+        time: { created: now - 5 * hour + at * 1000, completed: now - 5 * hour + at * 1000 + 1 },
+        tokens: { input: 100, output: 20 }, content: [],
+      })) : undefined;
+      seed(`ses_${name}${n}`, n, { messages: history });
+    }
     for (const n of range(many.archived)) seed(`ses_${name}Old${n}`, n + 3000, { metadata: { "kuvo.archived": true } });
     for (const n of range(many.bots)) {
       const id = `bot_helper${name}${n}`, folder = path.join(box.home, "bots", id), at = new Date(now - n * hour).toISOString();
@@ -121,10 +127,12 @@ async function costs(t, many) {
     createInterface({ input: run.child.stderr }).on("line", line => {
       const [, kind, bytes] = line.match(/^relay-frame (\S+) (\d+)$/) ?? [];
       if (kind) { sent.push({ from: name, kind, bytes: Number(bytes) }); if (!clockKinds.test(kind)) last = Date.now(); return; }
+      if (line.startsWith("disk-insights ")) { saved.push({ how: "insights", file: line.slice("disk-insights ".length) }); return; }
       const [, how, rest] = line.match(/^disk-(file|added|wait) (.+)$/) ?? [];
       if (!how) return;
       const [, same, size, file] = how === "wait" ? [, , 0, rest] : rest.match(/^(?:(same|new) )?(\d+) (.+)$/);
       const row = { on: name, how, same: same === "same", bytes: Number(size), file: within(file) };
+      if (how === "file" && row.file === "agents/sessions/ses_*/session.json") row.header = path.basename(path.dirname(file));
       saved.push(row); if (!clockFiles.test(row.file)) last = Date.now();
     });
     ask[name] = boxes[name].connect(await run.ready(60_000));
@@ -175,8 +183,15 @@ async function costs(t, many) {
   await quiet(6000, 120_000);
   // (The first change after all this was made up has the usage index look through it once more.)
   for (const name of ["Studio", "Lab"]) { await ok(ask[name]("POST", `kuvo/sessions/ses_${name}0/rename`, { title: "The first change" }, app)); await quiet(4000, 20_000); }
-  // (A conversation's first turn makes its database.)
-  for (const [name, id] of [["Studio", "ses_Studio3"], ["Studio", "ses_Studio4"], ["Lab", "ses_Lab3"], ["Lab", "ses_Lab5"]]) { await boxes[name].agents.holdTurn(id); await boxes[name].agents.finishTurn(id); }
+  // The first turn makes its database. Looking up the model's context window
+  // must leave the header alone until the outcome, even on this first turn.
+  let earlyHeaders = 0;
+  for (const [name, id] of [["Studio", "ses_Studio3"], ["Studio", "ses_Studio4"], ["Lab", "ses_Lab3"], ["Lab", "ses_Lab5"]]) {
+    const before = saved.length;
+    await boxes[name].agents.holdTurn(id);
+    earlyHeaders += saved.slice(before).filter(row => row.on === name && row.header === id).length;
+    await boxes[name].agents.finishTurn(id);
+  }
   // (What's searched is read in at first, a while after the start.)
   const pages = () => JSON.stringify(names.map(name => [...logs(boxes[name].home)]));
   await until(async () => { const before = pages(); await quiet(5000); return pages() === before; }, "It never came to rest.", 120_000);
@@ -185,10 +200,11 @@ async function costs(t, many) {
     const [sentBefore, savedBefore, logsBefore] = [sent.length, saved.length, Object.fromEntries(names.map(name => [name, logs(boxes[name].home)]))];
     await act();
     await quiet(still, 15_000);
-    const row = rows[what] = { kinds: {}, files: {}, same: {}, whole: {}, waited: {}, waits: 0 };
+    const row = rows[what] = { kinds: {}, files: {}, same: {}, whole: {}, waited: {}, waits: 0, insights: [] };
     const count = (list, key, bytes) => list[key] = (list[key] ?? 0) + bytes;
     for (const { kind, bytes } of sent.slice(sentBefore)) if (what === "nothing" || !clockKinds.test(kind)) count(row.kinds, kind, bytes);
     for (const { how, same, bytes, file } of saved.slice(savedBefore)) {
+      if (how === "insights") { row.insights.push(file); continue; }
       if (what !== "nothing" && clockFiles.test(file)) continue;
       if (how === "wait") { row.waits++; count(row.waited, file, 1); } else count(row.files, file, bytes);
       // (An empty file says something by its time.)
@@ -214,6 +230,7 @@ async function costs(t, many) {
   await measure("a session archived", () => ok(Studio("POST", "kuvo/sessions/ses_Studio4/archive", { archived: true }, app)));
   await measure("a session out of the archive", () => ok(Studio("POST", "kuvo/sessions/ses_Studio4/archive", { archived: false }, app)));
   await measure("a turn starts", () => boxes.Lab.agents.holdTurn("ses_Lab5"));
+  rows["a turn starts"].earlyHeaders = earlyHeaders;
   await measure("a turn ends", () => boxes.Lab.agents.finishTurn("ses_Lab5"));
   await measure("a bot renamed", () => ok(Studio("PATCH", "kuvo/bots/bot_helperStudio0", { name: "Renamed" }, app)));
   await measure("a wake-up added", () => ok(Studio("POST", "kuvo/wakes/ses_Studio1", { due: Math.floor(now / 1000) + 86400, note: "One more." }, app)));
@@ -247,6 +264,9 @@ test("a change sends and saves what it changed, however long the lists are", { t
       continue;
     }
     for (const side of [base, row]) {
+      if (on.startsWith("a session renamed") && side.insights.some(id => /^ses_(Studio|Lab)3$/.test(id))) wrong.push(`${on}: Insights opened the transcript for a title`);
+      if (on.includes("archive") && side.insights.includes("ses_Studio4")) wrong.push(`${on}: Insights opened the transcript for an archive change`);
+      if (on === "a turn starts" && (side.earlyHeaders || side.files["agents/sessions/ses_*/session.json"])) wrong.push("A turn republished the conversation's facts before they changed");
       for (const [file, bytes] of Object.entries(side.same)) say(on, file, `is written the same again, ${bytes} bytes`);
       for (const [file, bytes] of Object.entries(side.whole)) say(on, file, `is written whole, ${bytes} bytes`);
     }

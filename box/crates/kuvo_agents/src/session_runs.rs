@@ -380,6 +380,7 @@ impl Doing {
 #[derive(Default)]
 struct Conversation {
     doing: Doing,
+    waiting: Option<line::Waiting>,
     idle_at: Option<Instant>,
     /// A conversation that has used OpenCode, whose shared server should park sooner.
     opencode: bool,
@@ -1330,6 +1331,13 @@ impl SessionRuns {
                     item.as_object_mut().and_then(|item| item.remove("turnedAway"));
                 }
             }
+            if !listed.is_empty() && !self.turns.borrow().contains_key(session)
+                && let Some((wait, _)) = line::before_turn(&self.agents, &self.store, session).await
+            {
+                for item in &mut listed {
+                    item["turnWait"] = serde_json::json!({ "turn": wait.turn, "line": wait.line, "commands": wait.commands });
+                }
+            }
             return Ok(Some(listed));
         }
     }
@@ -1380,6 +1388,17 @@ impl SessionRuns {
             reply,
         })
         .await
+    }
+
+    /// A command offer can only release its own wait. A late press leaves
+    /// ordinary queue delivery in charge, even when another turn is live.
+    pub async fn stop_and_send(&self, session: String, id: String, offer: String) -> io::Result<bool> {
+        let stop = self.line(|reply| line::Request::StopAndSend {
+            session, id, offer, reply,
+        }).await?;
+        let background = self.store.background();
+        futures_util::future::join_all(stop.iter().map(|id| background.stop(id))).await;
+        Ok(!stop.is_empty())
     }
 
     /// Take a waiting message back. `defer`: one being handed to the agent
@@ -2450,6 +2469,7 @@ impl Service {
                 self.asks.forget_allowances(&session);
                 let conversation = state.conversation(&session);
                 conversation.retired = true;
+                conversation.waiting = None;
                 let _ = reply.send(Ok(conversation.doing.live().cloned()));
             }
             Command::RetireIdle { session, updated, sides, held, decided, reply } => {
@@ -2934,6 +2954,7 @@ impl Service {
         match operation {
             FileOperation::MovedProject => {
                 if let Ok(Value::Object(header)) = &result {
+                    self.store.selection_changed(&session);
                     self.asks.forget_allowances(&session);
                     self.agents.feed().emit_from("session.metadata.updated",
                         serde_json::json!({"sessionID":session}),

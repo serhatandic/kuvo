@@ -2285,13 +2285,14 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let session = sessions::id(&call)?;
             let mut target = Target::for_session(&here, &call, &session)?;
             // (Another computer's conversation: whether that computer answers, said again as it changes.)
+            let stops = crate::query(&call.request.path, "stops").as_deref() == Some("1");
             let mut reach = (target.owner != "here").then(|| here.ownership.as_ref().and_then(|authority| authority.changes())).flatten();
             let mut queue_changes = here.queues.changes();
             let mut states = here.states();
             let mut queue_files = queue::follow_files(&here.home);
             // Another computer's conversation: its own queue too, while this follow lasts.
             let following = call.cancel.child_token();
-            let mut owner = (target.owner != "here").then(|| owner_queue::follow(call.dispatcher(), call.request.caller.clone(), &target.owner, &session, following.clone()));
+            let mut owner = (target.owner != "here").then(|| owner_queue::follow(call.dispatcher(), call.request.caller.clone(), &target.owner, &session, stops, following.clone()));
             Ok(RouteReply::ndjson::<200>(async_stream::try_stream! {
                 let _following = following.drop_guard();
                 let mut fresh = store.queue(&here, &session, &target).await.map_err(|error| io::Error::other(error.reply().status.to_string()))?;
@@ -2302,7 +2303,8 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
                 let mut retry = false;
                 loop {
                     if fresh != last {
-                        yield JsonLine::new(serde_json::from_value(fresh.clone()).map_err(io::Error::other)?)?;
+                        let shown = queue::actions::for_client(fresh.clone(), stops);
+                        yield JsonLine::new(serde_json::from_value(shown).map_err(io::Error::other)?)?;
                         last = fresh.clone();
                     }
                     if initial { initial = false; } else {
