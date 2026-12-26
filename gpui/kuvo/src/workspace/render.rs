@@ -6,7 +6,11 @@ impl Workspace {
     /// The main view's title and what's beside it, as the title bar shows them: a conversation's
     /// title and its project, or the page an area shows.
     pub fn title(&self, cx: &App) -> (Option<SharedString>, Option<SharedString>) {
-        if matches!(self.area, Area::Insights | Area::WhatsNew) { return (Some(self.area.name().into()), None); }
+        if self.area == Area::WhatsNew { return (Some(self.area.name().into()), None); }
+        if self.area == Area::Insights {
+            let (title, beside) = self.insights.read(cx).title();
+            return (Some(title), beside);
+        }
         if self.area == Area::Library {
             let (title, beside) = self.library.read(cx).title();
             return (Some(title), beside);
@@ -324,7 +328,7 @@ impl Render for Workspace {
                 }))
             })
             .on_action(cx.listener(|this, _: &ShowSettings, window, cx| this.open_settings(window, cx)))
-            .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.show_area(Area::Insights, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowUsage, window, cx| this.open_by_name(Area::Insights, window, cx)))
             .when(library_here, |d| d.on_action(cx.listener(|this, _: &ShowLibrary, window, cx| this.open_by_name(Area::Library, window, cx))))
             .when(market_here, |d| d.on_action(cx.listener(|this, _: &ShowMarketplace, window, cx| this.open_by_name(Area::Marketplace, window, cx))))
             .on_action(cx.listener(|this, place: &OpenPlace, window, cx| {

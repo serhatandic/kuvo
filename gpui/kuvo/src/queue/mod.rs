@@ -295,6 +295,11 @@ pub struct QueueView {
     /// `removed`), and the view that's for (what narrows it, its first page's route).
     further: std::collections::BTreeMap<String, usize>,
     further_for: String,
+    /// How far down the list was as an item was opened from it: the row at its top, that row's place
+    /// and how much of it was past the top.
+    left_at: Option<(Row, gpui::ListOffset)>,
+    /// Back from that item: the list goes there once its rows are drawn.
+    returns: bool,
     /// The group whose next page is on its way.
     further_asked: Option<String>,
     /// Changes to an item sent and not answered yet, and the latest wanted while one is on its
@@ -458,6 +463,8 @@ impl QueueView {
             further: Default::default(),
             further_for: String::new(),
             further_asked: None,
+            left_at: None,
+            returns: false,
             flying: HashMap::new(),
             waiting: HashMap::new(),
             text_focus: None,
@@ -667,7 +674,8 @@ impl QueueView {
 
     /// What narrows the list now, for the box to apply: what's searched for, the filters that are
     /// on, the statuses picked (Deleted with them, where it's listed), and the label whose list
-    /// shows. (Open, with no status picked, isn't sent: its lanes are the whole view's.)
+    /// shows, or waits under the item opened from it. (Open, with no status picked, isn't sent: its
+    /// lanes are the whole view's.)
     pub fn narrowing(&self) -> Narrow {
         let mut by = Narrow { q: self.query.clone(), ..Narrow::default() };
         for filter in &self.filters {
@@ -676,10 +684,10 @@ impl QueueView {
                 Filter::Owner { owner, .. } => by.owners.push(owner.clone()),
             }
         }
-        match &self.shown {
-            Shown::List(Scope::Label(id)) => by.labels.push(id.clone()),
-            Shown::List(Scope::NoLabel) => by.labels.push("none".into()),
-            _ => {}
+        match &self.scope {
+            Scope::Label(id) => by.labels.push(id.clone()),
+            Scope::NoLabel => by.labels.push("none".into()),
+            Scope::All => {}
         }
         if !self.statuses.is_empty() {
             by.statuses = self.statuses.clone();
@@ -799,12 +807,25 @@ impl QueueView {
         if self.shown != shown {
             // (What's being written on the page it leaves is saved, for its own item.)
             self.leave_writing(cx);
-            if let Shown::List(scope) = &shown {
-                self.scope = scope.clone();
+            // An item is over the list it was opened from, which is as it was once it's back: as far
+            // down, with the pages read. Any other list starts at its top, with its first page.
+            let from_list = matches!(self.shown, Shown::List(_));
+            match &shown {
+                Shown::Item(_) if from_list => {
+                    let top = self.list.logical_scroll_top();
+                    self.left_at = self.rows.get(top.item_ix).map(|row| (row.clone(), top));
+                }
+                Shown::Item(_) => {}
+                Shown::List(scope) => {
+                    self.returns = !from_list && *scope == self.scope && self.left_at.is_some();
+                    if !self.returns {
+                        self.further.clear();
+                    }
+                    self.scope = scope.clone();
+                }
             }
+            let listed = matches!(shown, Shown::List(_));
             self.shown = shown;
-            // (Shown again, a list starts at its first page.)
-            self.further.clear();
             self.problem = None;
             self.sheet = None;
             self.return_to_draft = None;
@@ -819,9 +840,39 @@ impl QueueView {
             self.page_scroll.set_offset(gpui::point(px(0.), px(0.)));
             self.read(cx);
             // (A label's list is the box's too: its items, and its counts of them.)
-            self.search(cx);
+            if listed {
+                self.search(cx);
+            }
         }
         self.rebuild(cx);
+    }
+
+    /// Where the page shown leads up to: an item's to the list it was opened from (the whole queue,
+    /// or a label's), a label's list to the whole queue. None on the whole queue, and for an item
+    /// looked at over a draft: its own bar leads back to that.
+    fn leads_up(&self) -> Option<&Scope> {
+        match &self.shown {
+            _ if self.return_to_draft.is_some() => None,
+            Shown::Item(_) => Some(&self.scope),
+            Shown::List(Scope::All) => None,
+            Shown::List(_) => Some(&Scope::All),
+        }
+    }
+
+    /// That list's name, and whether it's the whole queue.
+    pub fn up(&self) -> Option<(String, bool)> {
+        self.leads_up().map(|scope| (self.scope_name(scope), *scope == Scope::All))
+    }
+
+    pub fn go_up(&mut self, cx: &mut Context<Self>) {
+        if let Some(scope) = self.leads_up().cloned() {
+            self.act(Act::List(scope), cx);
+        }
+    }
+
+    /// The title of item `id`, once its page has read it.
+    pub fn item_title(&self, id: &str) -> Option<String> {
+        self.whole().filter(|whole| whole.item.id == id).map(|whole| whole.item.title.clone())
     }
 
     /// Reads the item shown, whole (again, each time it's shown). What's being written on its page
@@ -1080,6 +1131,14 @@ impl QueueView {
             let tail = self.rows[start..].iter().rev().zip(rows[start..].iter().rev()).take_while(|(old, new)| old == new).count();
             self.list.splice(start..self.rows.len() - tail, rows.len() - tail - start);
             self.rows = rows;
+        }
+        if self.returns && matches!(self.shown, Shown::List(_)) && self.unread().is_none() {
+            self.returns = false;
+            if let Some((row, mut top)) = self.left_at.take() {
+                // (Its place, should the list have changed over it meanwhile; else as far down.)
+                top.item_ix = self.rows.iter().position(|each| *each == row).unwrap_or(top.item_ix);
+                self.list.scroll_to(top);
+            }
         }
         cx.notify();
     }

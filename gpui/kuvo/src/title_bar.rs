@@ -133,7 +133,7 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
     // The title is the bar's strongest words; where it is, quieter beside it.
     let words = Words {
         face: bot_face.map(|face| div().debug_selector(|| "bot-chat-title".into()).child(face).into_any_element()),
-        up: up.map_or_else(Vec::new, |area| [(false, true), (true, true), (true, false)].map(|(mark, parted)| way_up(area, mark, parted, cx)).into()),
+        up: up.as_ref().map_or_else(Vec::new, |up| [(false, true), (true, true), (true, false)].map(|(mark, parted)| way_up(up, mark, parted, cx)).into()),
         title: title.map(|title| div().debug_selector(|| "window-title".into()).truncate().text_role(TextRole::WindowTitle).text_color(c.text).child(title).into_any_element()),
         // (Where it leads up, that's said before it.)
         beside: beside.filter(|_| up.is_none()).map(|beside| div().debug_selector(|| "window-context".into()).truncate().text_role(TextRole::WindowContext).text_color(c.text_faint).child(beside).into_any_element()),
@@ -399,16 +399,17 @@ fn session_more_menu(workspace: &Workspace, session: &str, cx: &Context<Workspac
         .into_any_element()
 }
 
-/// Where a page belongs, before its title, and the way up to it: by the area's name, or by its `mark`
+/// Where a page belongs, before its title, and the way up to it: by its name, or by its area's `mark`
 /// where the title needs the room, `parted` from it by a chevron while there's room for that too.
-fn way_up(area: Area, mark: bool, parted: bool, cx: &Context<Workspace>) -> AnyElement {
+fn way_up(up: &crate::workspace::Up, mark: bool, parted: bool, cx: &Context<Workspace>) -> AnyElement {
     let button = match mark {
-        true => Button::icon_only("window-up", area.icon(), area.name()),
-        false => Button::new("window-up", area.name()).quiet().label_size(TypeSize::Small),
+        true => Button::icon_only("window-up", up.area.icon(), up.name.clone()),
+        false => Button::new("window-up", up.name.clone()).quiet().label_max_w(px(160.)).label_size(TypeSize::Small),
     };
-    let said = format!("Go to {}", area.name());
-    let button = button.ghost().size(ButtonSize::Small).hanging().accessible_name(said.clone()).tooltip(said).tooltip_keys(area.keys())
-        .on_click(cx.listener(move |this, _, window, cx| this.open_by_name(area, window, cx)));
+    let said = format!("Go to {}", up.name);
+    let button = button.ghost().size(ButtonSize::Small).hanging().accessible_name(said.clone()).tooltip(said)
+        .when(up.front, |button| button.tooltip_keys(up.area.keys()))
+        .on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx)));
     // (Its wash starts clear of the divider; its own room parts it from the chevron.)
     div().flex().items_center().pl(space::S1)
         .child(crate::shot_points::capture("window-up".into(), div().debug_selector(|| "window-up".into()).child(buttons(button))))

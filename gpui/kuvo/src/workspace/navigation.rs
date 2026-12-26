@@ -691,6 +691,7 @@ impl Workspace {
         match area {
             Area::Marketplace if here => self.marketplace.update(cx, |view, cx| view.go_to(None, window, cx)),
             Area::Marketplace => self.marketplace.update(cx, |view, cx| view.open_front(window, cx)),
+            Area::Insights if here => self.insights.update(cx, |view, cx| view.show_all_usage(cx)),
             Area::Library if here => self.library.update(cx, |view, cx| view.show_everyones(cx)),
             Area::Queue if here => {
                 if let Some(queue) = self.area_view(Area::Queue).cloned() {
@@ -702,12 +703,26 @@ impl Workspace {
         self.show_area(area, window, cx);
     }
 
-    /// The area whose front page the page open is over: the title bar says it before the page's
-    /// title, and a press on it leads up ([`Self::open_by_name`]). None on a front page, and in the
-    /// areas without one: their pages are in the column (Bots, Sessions, Settings), or lead back in
-    /// the page itself (Insights).
-    pub fn up(&self, cx: &App) -> Option<Area> {
-        (matches!(self.area, Area::Marketplace | Area::Library | Area::Queue) && self.title(cx).1.is_some()).then_some(self.area)
+    /// Where the page open leads up to: its area's front page, or for a Work Queue item the list it
+    /// was opened from. The title bar says it before the page's title, and a press on it goes there
+    /// ([`Self::go_up`]). None on a front page, and in the areas without one: their pages are in the
+    /// column (Bots, Sessions, Settings).
+    pub fn up(&self, cx: &App) -> Option<Up> {
+        let (name, front) = match self.area {
+            Area::Queue => self.area_view(Area::Queue)?.read(cx).queue_page()?.read(cx).up()?,
+            Area::Marketplace | Area::Library | Area::Insights if self.title(cx).1.is_some() => (self.area.name().to_owned(), true),
+            _ => return None,
+        };
+        Some(Up { area: self.area, name: name.into(), front })
+    }
+
+    pub fn go_up(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.area_view(Area::Queue).filter(|_| self.area == Area::Queue).and_then(|view| view.read(cx).queue_page().cloned()) else {
+            return self.open_by_name(self.area, window, cx);
+        };
+        page.update(cx, |page, cx| page.go_up(cx));
+        // (What was pressed goes with the page: the keyboard stays in the window.)
+        window.focus(&self.focus, cx);
     }
 
     /// Folds the column away, or brings it back (its button in the title bar, or View › Show Sidebar).
