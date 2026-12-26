@@ -23,8 +23,12 @@ pub(in crate::queue) fn next_versions(before: &Value, now: &Value) -> Option<Val
     static REVISIONS: std::sync::LazyLock<Revisions> = std::sync::LazyLock::new(Revisions::new);
     let id = now["id"].as_str()?;
     let mut row = now.clone();
+    let versions = match before.get("offlineEdits") {
+        None => &[][..],
+        Some(edits) => edits["versions"].as_array()?.as_slice(),
+    };
     row["offlineEdits"] = json!({
-        "versions":before["offlineEdits"]["versions"].as_array()?,
+        "versions":versions,
         "choices":[], "receipts":[], "additions":{}
     });
     Some(json!(REVISIONS.observe_item(&mut row, id, None))["versions"].take())

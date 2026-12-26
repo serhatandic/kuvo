@@ -65,9 +65,16 @@ impl Derived {
         if self.0.is_some() {
             fields.remove("revisions");
         }
-        if self.1 && let Some(edits) = fields.get_mut("offlineEdits").and_then(Value::as_object_mut) {
-            edits.remove("versions");
-            if edits.is_empty() { fields.remove("offlineEdits"); }
+        if self.1 && let Some(edits) = fields.get_mut("offlineEdits") {
+            // The very first observation inserts an object with ["=", value].
+            // Keep its other fields even when they are empty. Later observations
+            // patch the existing object and need only the changed fields.
+            if edits[0] == "=" {
+                if let Some(initial) = edits[1].as_object_mut() { initial.remove("versions"); }
+            } else if let Some(delta) = edits.as_object_mut() {
+                delta.remove("versions");
+                if delta.is_empty() { fields.remove("offlineEdits"); }
+            }
         }
         *change = json!(["r",change,self.0,self.1]);
     }
@@ -358,6 +365,28 @@ mod tests {
         diff
     }
 
+
+    #[test]
+    fn starting_offline_history_sends_no_existing_text_and_replays_on_beta() {
+        let mut was = item("a", 400);
+        was["notes"] = json!([{"id":"old","number":1,"text":"Keep these words","at":1,"by":{"user":true}}]);
+        was["noteSequence"] = json!(1);
+        let mut now = was.clone();
+        let mut seed = was.clone();
+        seed["offlineEdits"] = json!({"versions":[],"choices":[],"receipts":[],"additions":{}});
+        now["offlineEdits"] = seed["offlineEdits"].clone();
+        now["offlineEdits"]["versions"] = next_versions(&seed, &now).unwrap();
+        let diff = change(&[was.clone()], &[now], &Default::default());
+        let sent = for_peer(vec![json!(diff)], true);
+        let wire = sent[0].to_string();
+        assert!(!wire.contains("Some words") && !wire.contains("Keep these words"), "{} bytes", wire.len());
+        let held = items(&[was]);
+        let mut copy = Applying::new(&held, (3, 7), check_of(&held, (3, 7)));
+        let mut received: Diff = serde_json::from_str(&wire).unwrap();
+        assert!(copy.take_and_keep(&mut received));
+        assert_eq!(for_peer(vec![json!(received)], false)[0]["items"], json!(diff.items));
+        eprintln!("First snapshot {} -> {} bytes", for_peer(vec![json!(diff)], false)[0].to_string().len(), wire.len());
+    }
 
     #[test]
     fn a_checked_status_step_sends_one_clock_and_no_snapshot_text() {

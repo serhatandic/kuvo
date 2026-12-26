@@ -252,6 +252,11 @@ a small history because a large snapshot can push its predecessor out of the his
 window. Without offline history the earlier measurements were 645 bytes on beta 104
 and 917 with individual stamps. A turn alone sends no Work Queue messages.
 
+Starting offline history on a previously untracked item also reuses the text the
+recipient already holds. With a 4,800-character description and an existing comment,
+the first checked step fell from 5,195 to 145 JSON bytes before packing. The
+expanded step remains available to beta 104.
+
 An ordinary deletion step includes an extra 29 bytes of JSON for a 13-digit date and
 the item's short check. A peer that understands recovery includes a deletion check in
 the existing `ask` or `copyState`. The extra JSON costs 13 bytes with no deletions, or
