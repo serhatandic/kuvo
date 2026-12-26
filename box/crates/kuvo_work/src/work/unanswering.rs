@@ -147,6 +147,9 @@ pub fn reset_of(error: &TurnError, at: u64) -> Option<u64> {
 
 /// Whether `model` costs nothing, by its engine's prices (an OpenCode Zen model's name may say so).
 pub fn is_free(model: &Value) -> bool {
+    if model["free"] == true {
+        return true;
+    }
     let cost = match &model["cost"] {
         Value::Array(cost) => cost.clone(),
         cost @ Value::Object(_) => vec![cost.clone()],
@@ -348,9 +351,9 @@ impl Unanswerings {
         }
     }
 
-    /// Whether `model` is free, as the coding agents' models are priced.
+    /// Whether `model` is free, as the models here are priced.
     async fn free_there(engine: &BotEngine, model: &ModelRef) -> bool {
-        let listed = engine.agent_models().await;
+        let listed = engine.models().await;
         let this = |each: &&Value| {
             each["providerID"] == model.provider.as_str() && each["id"] == model.id.as_str()
         };

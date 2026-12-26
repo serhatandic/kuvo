@@ -1,7 +1,7 @@
 //! What a line opens, in the lines' place: every session, command, wake-up, file, picture or side
 //! chat, each with its whole title. (Subagents open in the side panel, which has their list.)
 
-use super::card::LIST_FIRST;
+use super::card::{Asked, LIST_FIRST};
 use super::held::PICTURES;
 use super::lines::PICTURE_GAP;
 use super::*;
@@ -155,8 +155,8 @@ impl ActivityCard {
             }))
     }
 
-    /// Its wake-ups, the next first, then what it checks now and then. Cancelling one asks in its
-    /// own place.
+    /// Its wake-ups, the next first, then what it checks now and then. Cancelling one, or
+    /// allowing one that waits, asks in its own place.
     fn wake_list(&self, list: gpui::Div, bars: &WorkBars, cx: &Context<Self>) -> gpui::Div {
         let schedule = match &self.wakes {
             Heard::Now(schedule) => schedule,
@@ -166,46 +166,73 @@ impl ActivityCard {
         wakes.sort_by(|a, b| a.due.total_cmp(&b.due));
         let when = |words: &Option<String>| Some(if schedule.paused { "paused".to_owned() } else { words.clone()? });
         let rows = wakes.into_iter().map(|wake| {
-            (format!("wake-{}", wake.id), wake.summary.clone(), repeats(wake.every.as_deref()), when(&wake.due_words), wake.cancel_key.clone().map(Cancel::Wake))
+            (format!("wake-{}", wake.id), wake.summary.clone(), repeats(wake.every.as_deref()), when(&wake.due_words), wake.cancel_key.clone().map(Cancel::Wake), None)
         }).chain(schedule.watches.iter().map(|watch| {
             let every = repeats(Some(&watch.every));
             let every = every.strip_prefix("Every").map_or(every.clone(), |rest| format!("Checks every{rest}"));
-            (format!("watch-{}", watch.letters), watch.summary.clone(), every, when(&watch.next_words), Some(Cancel::Watch(watch.letters.clone())))
+            (format!("watch-{}", watch.letters), watch.summary.clone(), every, when(&watch.next_words), Some(Cancel::Watch(watch.letters.clone())), watch.waits.as_ref().map(|waits| (watch.letters.clone(), waits)))
         }));
         list.when(schedule.wakes.is_empty() && schedule.watches.is_empty(), |d| d.child(kuvo_ui::Empty::new("activity-wake-ups-none", "Nothing planned.").dense()))
-            .children(self.cancel_failed.clone().map(|why| {
+            .children(self.not_done.clone().map(|why| {
                 div().px(ROW_SIDE).pb(space::S1).child(kuvo_ui::Notice::said("activity-cancel-failure", kuvo_ui::Tone::Warning, why))
             }))
-            .children(rows.map(|(id, title, every, when, cancel)| {
+            .children(rows.map(|(id, title, every, when, cancel, waits)| {
                 let checks = matches!(cancel, Some(Cancel::Watch(_)));
+                let cancel = cancel.map(Asked::Cancel);
+                let keep = |cx: &Context<Self>| {
+                    let this = cx.weak_entity();
+                    move |_: &mut Window, cx: &mut App| {
+                        this.update(cx, |this, cx| {
+                            this.asking = None;
+                            cx.notify();
+                        }).ok();
+                    }
+                };
                 if cancel.is_some() && cancel == self.asking {
                     let (question, go) = if checks { ("Stop this check?", "Stop") } else { ("Cancel this wake-up?", "Cancel It") };
-                    let (keep, stop) = (cx.weak_entity(), cx.weak_entity());
+                    let stop = cx.weak_entity();
                     return SummaryQuestion::new(id, question, title, go)
-                        .on_keep(move |_, cx| {
-                            keep.update(cx, |this, cx| {
-                                this.asking = None;
-                                cx.notify();
-                            }).ok();
-                        })
+                        .on_keep(keep(cx))
                         .on_go(move |_, cx| {
                             stop.update(cx, |this, cx| this.cancel_asked(cx)).ok();
                         })
                         .into_any_element();
                 }
-                let going = cancel.is_some() && cancel == self.canceling;
-                let ask = cancel.filter(|_| !going).map(|cancel| {
-                    Button::icon_only(SharedString::from(format!("{id}-cancel")), IconName::Close, if checks { "Stop this check" } else { "Cancel this wake-up" })
-                        .ghost().quiet().size(ButtonSize::Small).disabled(self.canceling.is_some())
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            (this.asking, this.cancel_failed) = (Some(cancel.clone()), None);
-                            cx.notify();
-                        }))
+                // (Nothing is allowed of a computer that can't be reached: what it says may be old.)
+                let allow = waits.as_ref().and_then(|(letters, waits)| Some((letters.clone(), waits.allow.as_ref().filter(|_| !bars.background_failed)?)));
+                if let Some((letters, allow)) = allow.clone().filter(|(letters, _)| self.asking == Some(Asked::Allow(letters.clone()))) {
+                    let (this, check) = (cx.weak_entity(), allow.check.clone());
+                    return SummaryQuestion::allows(id, allow.question.clone(), allow.about.clone(), allow.check.clone())
+                        .on_keep(keep(cx))
+                        .on_go(move |_, cx| {
+                            this.update(cx, |this, cx| this.allow(letters.clone(), check.clone(), cx)).ok();
+                        })
+                        .into_any_element();
+                }
+                let going = cancel.is_some() && cancel == self.doing;
+                let allowing = waits.as_ref().is_some_and(|(letters, _)| self.doing == Some(Asked::Allow(letters.clone())));
+                let busy = self.doing.is_some();
+                let ask = |button: Button, asked: Asked| {
+                    button.size(ButtonSize::Small).disabled(busy).on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        (this.asking, this.not_done) = (Some(asked.clone()), None);
+                        cx.notify();
+                    }))
+                };
+                let stop = cancel.filter(|_| !going && !allowing).map(|cancel| {
+                    ask(Button::icon_only(SharedString::from(format!("{id}-cancel")), IconName::Close, if checks { "Stop this check" } else { "Cancel this wake-up" }).ghost().quiet(), cancel)
                 });
-                SummaryEntry::new(id.clone(), title).listed().detail(Some(every))
-                    .value(if going { Some(if checks { "stopping…" } else { "canceling…" }.to_owned()) } else { when }, Voice::Quiet)
-                    .action(ask)
+                let offer = allow.filter(|_| !going && !allowing).map(|(letters, _)| ask(Button::new(SharedString::from(format!("{id}-allow")), "Allow…"), Asked::Allow(letters)));
+                let value = if going { Some(if checks { "stopping…" } else { "canceling…" }.to_owned()) } else if allowing { Some("allowing…".to_owned()) } else { when };
+                let entry = SummaryEntry::new(id.clone(), title).listed();
+                match waits {
+                    Some((_, waits)) if waits.allow.is_some() => entry.waits(waits.words.clone()),
+                    Some((_, waits)) => entry.detail(Some(waits.words.clone())),
+                    None => entry.detail(Some(every)),
+                }
+                    .value(value, Voice::Quiet)
+                    .action(stop)
+                    .offer(offer)
                     .pointed(self.is_posed(&id))
                     .into_any_element()
             }))

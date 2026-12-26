@@ -73,6 +73,9 @@ p384 = { version = "0.14", features = ["pem"] }
 p521 = { version = "0.14", features = ["pem"] }
 sha1 = { version = "0.11", features = ["oid"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+kuvo_move = { path = "../kuvo_move" }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

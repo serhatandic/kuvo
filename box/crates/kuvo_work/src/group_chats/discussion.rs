@@ -804,6 +804,9 @@ impl GroupChat {
                 "A decision ends the point.",
             )?;
         }
+        if let Some(member) = f.member.as_ref().filter(|_| f.needs.is_empty()) {
+            f.needs.extend(rules::asked_of(self, &f.point, f.stage, member));
+        }
         let stage = self.point_mut(&f.point)?.stage;
         let to = if f.decision.is_some() {
             Stage::Record
@@ -833,10 +836,12 @@ impl GroupChat {
         }
         if let Some(member) = &f.member {
             require(
-                self.member(member).is_some_and(|m| m.admission.status != Admission::Failed)
-                    && !f.needs.is_empty(),
-                "Choose a member who can answer and an outstanding question.",
+                self.member(member).is_some_and(|m| m.admission.status != Admission::Failed),
+                "Choose a member who can answer: one of those in this group chat.",
             )?;
+            if f.needs.is_empty() {
+                return Err(GroupChatError::Refused(rules::which_need(self, &f.point)));
+            }
             let question = f
                 .question
                 .as_ref()

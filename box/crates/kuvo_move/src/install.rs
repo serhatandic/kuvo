@@ -93,6 +93,13 @@ pub fn judge(
     helper_ready: Option<bool>,
 ) -> Result<Judgement, Error> {
     let disk = Disk(home.root().into());
+    // (Asked for and not done: it goes on with that, whatever else is here.)
+    #[cfg(target_os = "macos")]
+    if crate::mac::fresh::starting_fresh(home) {
+        let waits = crate::status::active_move_lock(&disk, false);
+        let (verdict, verb) = if waits { (Verdict::Waits, None) } else { (Verdict::Fresh, Some(Verb::New)) };
+        return Ok(Judgement { verdict, verb, status: crate::status::status(None) });
+    }
     let status = rehome_status(home);
     let facts = HomeFacts::read(&disk)?;
     let say = |verdict, verb| {

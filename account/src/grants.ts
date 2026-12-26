@@ -12,7 +12,7 @@ import { productId } from "./config.ts";
 import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
-import { paidSalesOpen } from "./owner-settings.ts";
+import { salesOpen } from "./owner-settings.ts";
 import type { Billing, PlanId } from "./plans.ts";
 import { createHold, endSandbox, recordSale, requestErase, type HoldView, type Resume } from "./sales.ts";
 import type { Signedin } from "./sessions.ts";
@@ -113,7 +113,7 @@ export function takeGrant(deps: Deps, who: Signedin, plan: PlanId, billing: Bill
     if (!grant) {
       // A larger quantity must never silently convert a grant into a paid order.
       if (!resumes && quantity > 1 && standingGrant(deps, who.email, plan)) {
-        throw new ApiError(paidSalesOpen(deps, who.accountId) ? "sandbox_limit" : "sales_paused");
+        throw new ApiError(salesOpen(deps, "rentals", who.accountId) ? "sandbox_limit" : "sales_paused");
       }
       return null;
     }

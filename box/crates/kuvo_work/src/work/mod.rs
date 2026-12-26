@@ -648,12 +648,12 @@ impl Work {
             async move {
                 let held = work.unanswering.now();
                 // (Which of an account's models a hold on its paid or free ones covers: as the
-                // coding agents' models are priced.)
+                // models here are priced.)
                 let mut listed = None;
                 if held.iter().any(|each| each.paid || each.free)
                     && let Some(engine) = work.list.engine().bot_engine()
                 {
-                    listed = Some(engine.agent_models().await).filter(|models| !models.is_empty());
+                    listed = Some(engine.models().await).filter(|models| !models.is_empty());
                 }
                 let list = Unanswerings::list(&held, listed.as_deref());
                 Ok(RouteReply::json::<200>(typed(list)?))

@@ -5,13 +5,13 @@ use std::{
     io::Write as _,
     path::{Path, PathBuf},
     thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use kuvo_os::process::{Spawn, Stdio};
 use zeroize::Zeroizing;
 
-use super::{GenericPassword, KeychainItems};
+use super::{GenericPassword, KeychainItems, super::bounded::Working};
 use kuvo_store::home::Home;
 
 pub struct ClaudeKeychain {
@@ -159,9 +159,11 @@ fn run(
         let mut stdin = child.stdin.take().expect("security stdin");
         thread::spawn(move || stdin.write_all(input.as_bytes()))
     });
-    let deadline = Instant::now() + Duration::from_secs(60);
+    // (Its question is about Claude Code's sign-in: the person's time isn't counted.)
+    let mut asking = |_| {};
+    let mut working = Working::new(Duration::from_secs(60), &mut asking);
     while !child.has_exited()? {
-        if Instant::now() >= deadline {
+        if working.over() {
             child.stop(Duration::from_secs(1), |_| {})?;
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
