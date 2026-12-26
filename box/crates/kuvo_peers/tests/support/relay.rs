@@ -140,27 +140,17 @@ impl TestRelay {
         }
     }
 
-    /// Move a paused clock without confusing a quiet computer with a dead
-    /// relay: it's heard before the next clock step.
-    pub(crate) async fn advance_alive(&mut self, mut elapsed: Duration) {
+    /// Keep the relay alive through each jump. Pause only for the jump itself so
+    /// Tokio can't run a timeout to completion while the real socket is busy.
+    pub(crate) async fn pass_alive(&mut self, mut elapsed: Duration) {
         while !elapsed.is_zero() {
-            // A real socket can leave the runtime idle. A paused clock would jump to
-            // the next timer while waiting for the pong, adding time to every step.
-            tokio::time::resume();
             self.heard().await;
-            tokio::time::pause();
             let step = elapsed.min(Duration::from_secs(45));
+            tokio::time::pause();
             tokio::time::advance(step).await;
+            tokio::time::resume();
             elapsed -= step;
         }
-    }
-
-    /// The same, with the clock going by itself again after it: a paused one leaps to the next
-    /// timer whenever all wait for a socket or a disk, past what the connection stands.
-    pub(crate) async fn pass_alive(&mut self, elapsed: Duration) {
-        tokio::time::pause();
-        self.advance_alive(elapsed).await;
-        tokio::time::resume();
     }
 
     pub(crate) async fn frame(&mut self) -> (Kind, u32, Vec<u8>) {

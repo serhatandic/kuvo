@@ -2327,11 +2327,8 @@ async fn move_snapshots_refresh_on_a_minute_and_on_request() {
         clock.store(1_060_000, Ordering::Relaxed);
         // The active publication is now a real elapsed-time deadline, not a
         // periodic round that notices a manually changed wall clock.
-        wire.send(vec![0]).await;
-        tokio::time::pause();
-        tokio::time::advance(Duration::from_secs(60)).await;
+        wire.pass_alive(Duration::from_secs(60)).await;
         assert_eq!(wire.moving().await[0]["sent"], 50);
-        tokio::time::resume();
 
         let ask = json!({"at":1_060_001, "ask":"agents"});
         let bytes = Envelope(ask.as_object().unwrap().clone())
@@ -2481,16 +2478,12 @@ async fn a_saved_letter_retries_each_minute_until_its_recipient_replies() {
     let (prefix, said) = first["text"].as_str().unwrap().split_once("\n\n[Cut short here: ").unwrap();
     assert!(text.starts_with(prefix) && !prefix.is_empty() && prefix.len() <= 24_000);
     assert!(said.ends_with("Ask its sender for the rest.]"));
-    tokio::time::pause();
     clock.store(1_059_000, Ordering::Relaxed);
     assert!(
         tokio::time::timeout(Duration::from_secs(4), wire.mailed("letter"))
             .await
             .is_err()
     );
-    // The clock stands still only to jump ahead. While a socket or a file is on its way Tokio
-    // sees nothing to do, and a clock standing still would run every wait out at once.
-    tokio::time::resume();
     wire.send(sealed(json!({"at":1_059_000,"delivered":{"id":id,"ok":false,"why":"The engine is restarting.","retry":true}}), PEER_KEY, PEER_ADDRESS)).await;
     wire.send(sealed(
         json!({"at":1_059_000,"delivered":{"id":id,"ok":true}}),
@@ -2785,19 +2778,14 @@ async fn switch_retry_survives_wall_clock_changes() {
         let sent_at = || serde_json::from_slice::<Value>(&std::fs::read(&journal).unwrap()).unwrap()["sentAt"].clone();
         assert_eq!(sent_at(), 1_000_000);
 
-        tokio::time::pause();
         clock.store(1_000_001, Ordering::Relaxed);
         assert!(tokio::time::timeout(Duration::from_secs(10), wire.move_step("switch")).await.is_err());
         assert_eq!(sent_at(), 1_000_000);
-        wire.send(vec![0]).await;
-        tokio::time::advance(Duration::from_secs(52)).await;
+        wire.pass_alive(Duration::from_secs(52)).await;
         assert_eq!(wire.move_step("switch").await, first);
         assert_eq!(sent_at(), 1_000_001);
         assert!(tokio::time::timeout(Duration::from_secs(1), wire.move_step("switch")).await.is_err());
 
-        // Native file notifications run on the OS's real clock. Don't let
-        // Tokio auto-advance a paused timeout ahead of that external event.
-        tokio::time::resume();
         clock.store(990_000, Ordering::Relaxed);
         // The injected clock changed; wake the actual driver watch rather
         // than expecting a periodic move scan to discover the change.
