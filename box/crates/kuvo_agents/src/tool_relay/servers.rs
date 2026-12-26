@@ -78,6 +78,19 @@ pub struct RelayedServer {
     /// The `Authorization` header: the conversation's key.
     pub authorization: String,
     pub timeout: Duration,
+    /// The program that is this server for an agent that starts one (`kuvo-box mcp`). None where
+    /// this relay has no socket for it.
+    pub program: Option<ServerProgram>,
+}
+
+/// A program an agent starts as one of the computer's servers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerProgram {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// How long a call may take, with Kuvo restarting during it.
+    pub timeout: Duration,
 }
 
 /// What a command's server is started as.
@@ -173,6 +186,15 @@ struct Later {
 struct Served {
     directory: PathBuf,
     servers: HashMap<String, ComputerServer>,
+}
+
+impl Served {
+    fn of(directory: &Path, found: &ComputerServers) -> Self {
+        Self {
+            directory: directory.to_owned(),
+            servers: found.servers.iter().map(|each| (each.name.clone(), each.clone())).collect(),
+        }
+    }
 }
 
 struct StandIn {
@@ -343,37 +365,38 @@ impl ToolRelay {
         }
         let key = self.hold(session, holder).await?;
         let port = self.port().await?;
+        let forwarder = self.state().forwarder.clone();
         let mut state = self.state();
-        state.servers.served.insert(
-            session.to_owned(),
-            Served {
-                directory: directory.to_owned(),
-                servers: found
-                    .servers
-                    .iter()
-                    .map(|each| (each.name.clone(), each.clone()))
-                    .collect(),
-            },
-        );
+        state.servers.served.insert(session.to_owned(), Served::of(directory, found));
         let times = state.servers.set_right.get(session);
-        Ok(found
+        found
             .servers
             .iter()
             .map(|each| {
                 let again = times
                     .and_then(|times| times.get(&each.name))
                     .map_or(String::new(), |times| format!("?again={times}"));
-                RelayedServer {
+                let at = format!("{}{again}", percent_encoding::utf8_percent_encode(&each.name, percent_encoding::NON_ALPHANUMERIC));
+                let authorization = format!("Bearer {key}");
+                let program = match &forwarder {
+                    Some(command) => self.forwarder_env(&authorization, each.timeout)?.map(|env| ServerProgram {
+                        command: command.clone(),
+                        args: vec!["mcp".into()],
+                        env: env.into_iter().chain([(crate::tool_forwarder::SERVER, at.clone())])
+                            .map(|(name, value)| (name.to_owned(), value)).collect(),
+                        timeout: each.timeout + super::FORWARDER_WAITS,
+                    }),
+                    None => None,
+                };
+                Ok(RelayedServer {
                     name: each.name.clone(),
-                    url: format!(
-                        "http://127.0.0.1:{port}/mcp/{}{again}",
-                        percent_encoding::utf8_percent_encode(&each.name, percent_encoding::NON_ALPHANUMERIC)
-                    ),
-                    authorization: format!("Bearer {key}"),
+                    url: format!("http://127.0.0.1:{port}/mcp/{at}"),
+                    authorization,
                     timeout: each.timeout,
-                }
+                    program,
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// The servers the box signs in to, as OpenCode's one server reaches them through the relay
@@ -493,6 +516,17 @@ impl ToolRelay {
         started
     }
 
+    /// Its agent was at work when Kuvo restarted: its servers are looked up, as its next message
+    /// would have them.
+    async fn know_servers(&self, session: &str) {
+        if self.state().servers.served.contains_key(session) {
+            return;
+        }
+        let Some(directory) = self.0.host.integration_directory(session, false).await else { return };
+        let found = self.0.host.servers(&directory, false).await;
+        self.state().servers.served.entry(session.to_owned()).or_insert_with(|| Served::of(&directory, &found));
+    }
+
     pub(super) async fn answer_server(
         &self,
         parts: Parts,
@@ -500,6 +534,7 @@ impl ToolRelay {
         session: &str,
         name: &str,
     ) -> Response<Body> {
+        self.know_servers(session).await;
         let (served, entry) = {
             let state = self.state();
             let served = state.servers.served.get(session).cloned();

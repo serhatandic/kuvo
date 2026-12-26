@@ -92,13 +92,12 @@ impl Agent {
 }
 
 fn start(port: u16) -> Agent {
+    start_with(Relay::address(&format!("http://127.0.0.1:{port}/mcp"), "Bearer fixture".into(), Duration::from_secs(5)).unwrap())
+}
+
+fn start_with(relay: Relay) -> Agent {
     let (input, agent_input) = tokio::io::duplex(1 << 16);
     let (agent_output, output) = tokio::io::duplex(1 << 16);
-    let relay = Relay {
-        url: format!("http://127.0.0.1:{port}/mcp"),
-        key: "Bearer fixture".into(),
-        timeout: Duration::from_secs(5),
-    };
     tokio::spawn(forward(relay, BufReader::new(agent_input), agent_output));
     Agent { input, output: BufReader::new(output).lines() }
 }
@@ -236,4 +235,71 @@ async fn a_remote_integration_call_is_never_sent_twice() {
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0].body["params"]["name"], "integration_call");
     assert_eq!(seen[1].body["params"]["name"], "integration_example_write");
+}
+
+// One of the computer's servers says more than answers: its own requests, progress and what
+// happens by itself all reach the agent, and the agent's answers reach it. An answer cut off goes
+// on where it was, and a call that may have been heard isn't made twice.
+#[tokio::test]
+async fn a_servers_whole_conversation_goes_both_ways_and_a_call_is_made_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let relay = Relay::address(&format!("http://{}/mcp", listener.local_addr().unwrap()), "Bearer fixture".into(), Duration::from_secs(5)).unwrap().for_server("notes".into());
+    let seen = Arc::new(Mutex::new(Vec::<(String, String, Value)>::new()));
+    let noted = seen.clone();
+    let event = |id: u32, message: Value| format!("id: {id}\ndata: {message}\n\n");
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else { return };
+            let noted = noted.clone();
+            tokio::spawn(async move {
+                let mut stream = BufReader::new(stream);
+                let (mut head, mut length) = (String::new(), 0);
+                loop {
+                    let mut line = String::new();
+                    if stream.read_line(&mut line).await.unwrap() <= 2 { break; }
+                    let line = line.to_ascii_lowercase();
+                    if let Some(said) = line.strip_prefix("content-length: ") { length = said.trim().parse().unwrap(); }
+                    head.push_str(&line);
+                }
+                let mut body = vec![0; length];
+                stream.read_exact(&mut body).await.unwrap();
+                let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+                let resumed = head.contains("last-event-id: 2");
+                let what = body["params"]["name"].as_str().or(body["method"].as_str()).unwrap_or(if resumed { "resumed" } else if head.contains("last-event-id") { "listen again" } else if head.starts_with("get") { "listen" } else { "answer" }).to_owned();
+                noted.lock().unwrap().push((what.clone(), head, body.clone()));
+                let (kind, said) = match what.as_str() {
+                    "initialize" => ("application/json", json!({"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}).to_string()),
+                    "listen" => ("text/event-stream", event(1, json!({"jsonrpc":"2.0","method":"notifications/resources/updated"}))),
+                    "asks" => ("text/event-stream", event(1, json!({"jsonrpc":"2.0","id":2,"method":"elicitation/create"})) + &event(2, json!({"jsonrpc":"2.0","method":"notifications/progress"})) + "data: {\"half"),
+                    "resumed" => ("text/event-stream", event(3, json!({"jsonrpc":"2.0","id":2,"result":{"content":[]}}))),
+                    // (Heard, and the connection is gone.)
+                    "breaks" => return,
+                    _ => ("text/plain", String::new()),
+                };
+                let status = if kind == "text/plain" { 202 } else { 200 };
+                let head = format!("HTTP/1.1 {status} X\r\ncontent-type: {kind}\r\nmcp-session-id: s-1\r\nconnection: close\r\n\r\n");
+                let _ = stream.get_mut().write_all((head + &said).as_bytes()).await;
+            });
+        }
+    });
+    let mut agent = start_with(relay);
+    let tool = |id: u32, name: &str| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name}});
+    agent.send(json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}})).await;
+    assert_eq!(agent.answer().await["id"], 1);
+    agent.send(json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+    assert_eq!(agent.answer().await["method"], "notifications/resources/updated");
+    agent.send(tool(2, "asks")).await;
+    assert_eq!(agent.answer().await["method"], "elicitation/create");
+    assert_eq!(agent.answer().await["method"], "notifications/progress");
+    agent.send(json!({"jsonrpc":"2.0","id":2,"result":{"action":"accept"}})).await;
+    assert_eq!(agent.answer().await, json!({"jsonrpc":"2.0","id":2,"result":{"content":[]}}));
+    agent.send(tool(3, "breaks")).await;
+    let broken = agent.answer().await;
+    assert_eq!(broken["id"], 3);
+    assert!(broken["error"]["message"].as_str().unwrap().contains("It may have been done"), "{broken}");
+    let seen = seen.lock().unwrap().clone();
+    let times = |what: &str| seen.iter().filter(|each| each.0 == what).count();
+    assert_eq!((times("asks"), times("resumed"), times("breaks"), times("answer")), (1, 1, 1, 1));
+    assert!(seen.iter().all(|(_, head, _)| head.contains(" /mcp/notes http/1.1") && head.contains("authorization: bearer fixture")), "{seen:?}");
+    assert!(seen[1..].iter().all(|(_, head, _)| head.contains("mcp-session-id: s-1") && head.contains("mcp-protocol-version: 2025-06-18")), "{seen:?}");
 }

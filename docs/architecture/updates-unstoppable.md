@@ -31,9 +31,11 @@ generation and build. A Mac with its keys in the Helper also requires the select
 No client, relay connection, lease from another computer or release feed is needed.
 
 The local listener holds ordinary calls without dispatch. The app’s own info request waits
-for a complete answer. SSH waits at the listener. The tools relay binds its previous
-local port so a held forwarder can connect without exhausting its restart allowance.
-The socket waits in the listen queue. There is no tool handler, peer link,
+for a complete answer. SSH waits at the listener. The tools relay binds its socket
+(`run/agents/tools.sock`, a named pipe on Windows) and its previous local port so a held forwarder
+can connect without exhausting its restart allowance. (Going back by hand to beta 104 or before,
+which has no such socket, leaves agents at work without Kuvo's tools until they start again.)
+The connection waits in the listen queue. There is no tool handler, peer link,
 reminder delivery or other background work yet. Running agents keep talking to their holders,
 which journal their output just as during any restart. The winning resident adopts them.
 On failure the connections close without a save or send acknowledgement. The caller keeps
