@@ -2151,7 +2151,9 @@ impl Listener {
                 thread: self.native.clone(), turn: self.first.clone(),
                 message: id.clone(), holder: None,
             };
-            if confirmed(&self.turn.caller, &self.turn.directory, &receipt).await {
+            if tokio::time::timeout(ASKS_ITS_INBOX, confirmed(
+                &self.turn.caller, &self.turn.directory, &receipt,
+            )).await.unwrap_or(false) {
                 self.admitted.insert(id);
                 return true;
             }
@@ -2163,7 +2165,12 @@ impl Listener {
     /// there is any more work. Check the inbox before active runs because an
     /// admitted input can move from the former into the latter.
     async fn native_work_pending(&mut self) -> Option<bool> {
-        if self.sent.iter().any(|id| !self.delivered.contains(id)) {
+        // A steer without a POST answer was just checked by awaiting_delivery.
+        // An unavailable inbox must not keep an otherwise idle turn open
+        // forever. Its saved receipt can still be checked after this turn.
+        if self.sent.iter().any(|id| !self.delivered.contains(id)
+            && (id == &self.first || self.admitted.contains(id)))
+        {
             let inbox = self
                 .turn
                 .caller
@@ -2269,16 +2276,14 @@ impl Listener {
         }
         self.asks.abort_all();
         let _ = self.sink.cancel_asks().await;
-        // What it has and hasn't taken up waits in its own inbox, and begins its next run. Only it
-        // says so: one that was sent and isn't there may never have arrived, so Kuvo tells its next turn.
-        let mut missed = Vec::new();
+        // Only a positive receipt can retire a steer. With a lost POST
+        // response, even an empty inbox can't authorize another send.
         for id in self.sent.iter().filter(|id| **id != self.first && !self.delivered.contains(*id)) {
             let has = self.admitted.contains(id) || tokio::time::timeout(ASKS_ITS_INBOX, confirmed(
                 &self.turn.caller, &self.turn.directory,
                 &SteerReceipt { thread: self.native.clone(), turn: self.first.clone(), message: id.clone(), holder: None },
             )).await.unwrap_or(false);
             if !has {
-                missed.push(id.clone());
                 continue;
             }
             let keeps = TurnEvent::Message { id: id.clone(), read: MessageRead::NextTurn };
@@ -2294,7 +2299,7 @@ impl Listener {
             .event(envelope(TurnEvent::Finished(TurnResult {
                 outcome,
                 took_prompt,
-                missed,
+                missed: Vec::new(),
             })))
             .await;
         // (Only now that its end is written: a box making way meanwhile leaves it for the next,
@@ -3562,10 +3567,9 @@ mod tests {
         assert_eq!(left, vec!["turn_msg_2".to_owned()], "the next turn stays left");
     }
 
-    // Sent as it works, and its turn ends: OpenCode keeps only what it says it has, in its answer
-    // or its inbox. One it never got, or can't be asked about, is told by Kuvo's next turn.
+    // A steer stays in the line when neither the POST nor the inbox proves delivery.
     #[tokio::test]
-    async fn only_what_opencode_says_it_has_is_kept_for_its_next_run() {
+    async fn outstanding_opencode_loss_is_neither_receipt_nor_refusal() {
         use http_body_util::Full;
         use hyper::{Request, Response, body::{Bytes, Incoming}, service::service_fn};
         use std::{convert::Infallible, sync::Mutex as Plain};
@@ -3607,11 +3611,11 @@ mod tests {
             }
             fn save_state(&self, _: VendorState) -> AdapterCall<'_, ()> { Box::pin(async { Ok(()) }) }
         }
-        for (outcome, port, kept, missed) in [
-            (Outcome::Succeeded, port, vec!["msg_answered", "msg_inbox"], vec!["msg_lost"]),
-            (Outcome::Interrupted, port, vec!["msg_answered", "msg_inbox"], vec!["msg_lost"]),
+        for (outcome, port, kept) in [
+            (Outcome::Succeeded, port, vec!["msg_answered", "msg_inbox"]),
+            (Outcome::Interrupted, port, vec!["msg_answered", "msg_inbox"]),
             // (Its server is gone.)
-            (Outcome::AgentExited(None), 1, vec!["msg_answered"], vec!["msg_inbox", "msg_lost"]),
+            (Outcome::AgentExited(None), 1, vec!["msg_answered"]),
         ] {
             let scratch = tempfile::tempdir().unwrap();
             let home = scratch.path();
@@ -3655,7 +3659,8 @@ mod tests {
             };
             reader.finish(outcome).await;
             let sorted = |ids: &Plain<Vec<String>>| { let mut ids = ids.lock().unwrap().clone(); ids.sort(); ids };
-            assert_eq!((sorted(&sink.kept), sorted(&sink.missed)), (kept.into_iter().map(str::to_owned).collect(), missed.into_iter().map(str::to_owned).collect()));
+            assert_eq!(sorted(&sink.kept), kept);
+            assert!(sorted(&sink.missed).is_empty());
         }
         http.abort();
     }
