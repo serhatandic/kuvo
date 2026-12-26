@@ -10,16 +10,21 @@ use std::{
     collections::HashSet,
     fs, io,
     path::{Component, Path, PathBuf},
+    sync::OnceLock,
 };
 
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+
+use kuvo_os::platform::{Account, Platform};
+use kuvo_store::home::Home;
 
 use crate::accounts::AgentKind;
 
 pub mod answers;
 mod antigravity;
 mod claude;
+pub(crate) mod claude_start;
 mod codex;
 mod cursor;
 mod markdown;
@@ -28,6 +33,23 @@ mod opencode;
 mod tests;
 
 pub use answers::{Answer, State, View, answer, view};
+
+/// `view` for a conversation in `folder`, as it is now.
+pub(crate) async fn view_now(home: &Home, folder: &Path) -> io::Result<View> {
+    let (home, folder) = (home.root().to_owned(), folder.to_owned());
+    Ok(tokio::task::spawn_blocking(move || {
+        view(&home, &folder, person().as_deref(), kuvo_store::now_ms())
+    }).await?)
+}
+
+/// The person's own folder, whose settings are theirs and never a project's.
+fn person() -> Option<PathBuf> {
+    static PERSON: OnceLock<Option<PathBuf>> = OnceLock::new();
+    PERSON.get_or_init(|| {
+        let account = Account::current().ok()?;
+        account.home_folder(Platform::current(), &std::env::vars_os().collect()).ok()
+    }).clone()
+}
 
 /// Whether Kuvo can start `agent` without a project's own things. (What Antigravity reads by itself
 /// it always starts: it has no way to be told not to.)
@@ -115,6 +137,8 @@ pub struct Found {
     /// The files and folders (with all that's in them) that say so, there or not.
     pub files: Vec<PathBuf>,
     pub folders: Vec<PathBuf>,
+    /// The project's folders they were looked for in, from its top down.
+    pub levels: Vec<PathBuf>,
 }
 
 /// What the files of the project that `folder` is in would start. `home`: Kuvo's. `person`: the
@@ -125,6 +149,7 @@ pub fn read(home: &Path, folder: &Path, person: Option<&Path>) -> Found {
     let levels = levels(&folder, person.as_deref());
     let top = levels.first().cloned().unwrap_or_else(|| folder.clone());
     let mut reader = Reader { top: top.clone(), level: top.clone(), folder: folder.clone(), found: Found { project: project(home, &top, person.as_deref()), ..Found::default() } };
+    reader.found.levels = levels.clone();
     for level in levels {
         reader.level = level;
         claude::read(&mut reader);

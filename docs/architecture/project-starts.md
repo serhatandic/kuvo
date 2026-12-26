@@ -63,3 +63,24 @@ changed. Nothing is sent to anyone who isn't looking.
   when it works there.
 - Claude Code counts a committed file's `allow` rules only where the person accepted its own question
   about the folder. That answer is theirs, and those rules aren't entries.
+
+## How each agent is held
+
+**Claude Code** (`claude_start.rs`) has no switch for a project's programs alone, so it starts without
+the project's settings (`--setting-sources user`) and gets the rest handed back:
+
+- `--add-dir` with the conversation's folder, for its `CLAUDE.md` and rules. Those of the folders above
+  it and `CLAUDE.local.md` go into Kuvo's instructions: giving it the folders above would let it read
+  more than it may without asking.
+- `--plugin-dir` with Kuvo's copy of the project's skills and commands, without hooks, the tools they
+  allow themselves and inline shell. The copy is one of the skill sets in `run/agents/skills`, kept
+  while a process names it.
+- The project's agents, in `initialize`. One Kuvo has by that name wins.
+- What the project denies or has asked about, in the one `--settings`.
+
+Where only uncommitted rules have no yes, it starts with `--setting-sources user,project` and gets the
+uncommitted file back without them.
+
+What it's started with has a key (`claudeProject` in its holder's meta). When that changes at a turn, it
+starts again with `--resume`, as for changed skills. A change in what's left out changes nothing. While a
+command it left running is still at work, it goes on as it is until that ends.

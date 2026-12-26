@@ -393,3 +393,73 @@ fn answers_are_kept_while_the_project_is_worked_in_and_never_without_end() {
     assert!(kept.len() == 2_000 && !kept.contains_key("older") && !kept.contains_key("old-0") && kept.contains_key("old-2099"));
     assert!(!room.view().held());
 }
+
+mod claude {
+    use super::{super::claude_start::{ClaudeStart, claude_start}, *};
+
+    fn start(room: &Room, folder: &Path) -> ClaudeStart {
+        claude_start(&Home::new(room.home()).unwrap(), folder, &room.view_at(folder, NOW)).unwrap()
+    }
+
+    #[test]
+    fn a_project_with_nothing_or_a_yes_starts_as_always() {
+        let room = Room::new();
+        room.put("CLAUDE.md", "Be brief.");
+        assert_eq!(start(&room, &room.project()).key, None);
+        room.put(".claude/settings.json", json!({"apiKeyHelper": "./key"}));
+        assert_eq!(start(&room, &room.project()).sources, Some("user"));
+        room.say(Answer::Yes);
+        assert_eq!(start(&room, &room.project()).key, None);
+        // Something for another agent alone holds that one.
+        room.put(".codex/config.toml", "[mcp_servers.notes]\ncommand = \"notes\"\n");
+        room.put(".claude/settings.json", json!({}));
+        assert!(room.view().held());
+        assert_eq!(start(&room, &room.project()).key, None);
+    }
+
+    #[test]
+    fn what_is_said_above_the_conversations_folder_is_handed_over() {
+        let room = Room::new();
+        room.put(".claude/settings.json", json!({"apiKeyHelper": "./key", "permissions": {"deny": ["Edit(/docs/**)", "Read(//etc/**)", "Bash(/bin/rm)"]}}));
+        room.put("CLAUDE.md", "At the top.");
+        room.put(".claude/rules/style.md", "In the rules.");
+        room.put("app/CLAUDE.md", "In the app.");
+        room.put("app/CLAUDE.local.md", "Mine.");
+        put(&room.person().join("work/CLAUDE.md"), "At work.");
+        let app = room.project().join("app");
+        let held = start(&room, &app);
+        assert_eq!(held.folder.as_ref(), Some(&app));
+        let at = |text: &str| held.instructions.find(text);
+        assert!(at("At work.") < at("At the top.") && at("At the top.") < at("In the rules.") && at("In the rules.") < at("Mine."));
+        assert!(at("At work.").is_some());
+        assert_eq!(at("In the app."), None);
+        let top = room.project().to_string_lossy().replace('\\', "/");
+        let top = top.trim_start_matches('/');
+        assert_eq!(held.settings["permissions"]["deny"], json!([format!("Edit(//{top}/docs/**)"), "Read(//etc/**)", "Bash(/bin/rm)"]));
+    }
+
+    #[test]
+    fn a_change_in_what_is_left_out_starts_nothing_anew() {
+        let room = Room::new();
+        room.put(".claude/settings.json", json!({"apiKeyHelper": "./key"}));
+        room.put(".claude/skills/ship/SKILL.md", "---\nname: ship\ndescription: >\n  Ships\n  it\n---\nShip.");
+        let first = start(&room, &room.project());
+        room.put(".claude/settings.json", json!({"apiKeyHelper": "./other", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "date"}]}]}}));
+        assert_eq!(start(&room, &room.project()), first);
+        room.put(".claude/skills/ship/SKILL.md", "---\nname: ship\ndescription: Ships it\n---\nShip it.");
+        assert_ne!(start(&room, &room.project()), first);
+    }
+
+    #[test]
+    fn a_yes_to_one_uncommitted_rule_counts_for_that_rule() {
+        let room = Room::new();
+        let hooks = json!({"Stop": [{"hooks": [{"type": "command", "command": "date"}]}]});
+        room.put(".claude/settings.local.json", json!({"permissions": {"allow": ["Bash(touch *)"], "deny": ["WebFetch"]}, "hooks": hooks}));
+        room.say(Answer::Yes);
+        assert_eq!(start(&room, &room.project()).key, None);
+        room.put(".claude/settings.local.json", json!({"permissions": {"allow": ["Bash(touch *)", "Bash(date)"], "deny": ["WebFetch"]}, "hooks": hooks}));
+        let start = start(&room, &room.project());
+        assert_eq!(start.sources, Some("user,project"));
+        assert_eq!(json!(start.settings), json!({"hooks": hooks, "permissions": {"allow": ["Bash(touch *)"], "deny": ["WebFetch"]}}));
+    }
+}

@@ -104,3 +104,47 @@ pub(super) fn name(file: &Path, folder: &Path) -> String {
 pub(super) fn is(file: &Path) -> bool {
     file.extension().is_some_and(|end| end.eq_ignore_ascii_case("md"))
 }
+
+/// A header's text as it's meant: without quotes, a long one in one piece.
+pub(super) fn said(value: &str) -> String {
+    let value = value.trim();
+    if value.starts_with('"') && let Ok(text) = serde_json::from_str::<String>(value) {
+        return text;
+    }
+    if let Some(text) = value.strip_prefix('\'').and_then(|text| text.strip_suffix('\'')) {
+        return text.replace("''", "'");
+    }
+    let mut lines = value.lines();
+    let first = lines.next().unwrap_or_default();
+    let block = first.starts_with(['|', '>']);
+    let kept = Some(first).filter(|_| !block);
+    let joined = if first.starts_with('|') { "\n" } else { " " };
+    kept.into_iter().chain(lines).map(str::trim).collect::<Vec<_>>().join(joined).trim().to_owned()
+}
+
+/// A header's list, in any of the ways it's written: `a, b`, `[a, b]` or a line for each.
+pub(super) fn list(value: &str) -> Vec<String> {
+    let value = value.trim();
+    let lines: Vec<&str> = value.lines().filter_map(|line| line.trim_start().strip_prefix("- ")).collect();
+    let mut parts = Vec::new();
+    if lines.is_empty() {
+        // (`Bash(git add, git commit)` is one.)
+        let (mut depth, mut from) = (0_usize, 0);
+        let inner = value.strip_prefix('[').and_then(|inner| inner.strip_suffix(']')).unwrap_or(value);
+        for (at, c) in inner.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    parts.push(&inner[from..at]);
+                    from = at + 1;
+                }
+                _ => {}
+            }
+        }
+        parts.push(&inner[from..]);
+    } else {
+        parts = lines;
+    }
+    parts.into_iter().map(said).filter(|part| !part.is_empty()).collect()
+}

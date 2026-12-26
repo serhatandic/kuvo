@@ -374,49 +374,22 @@ impl SkillSet {
         if self.enabled.is_empty() {
             return Ok(None);
         }
-        let root = home.run().join("agents/skills");
-        if !kuvo_store::skills::plain_store_root(home.root(), &root) {
-            return Err(io::Error::other(
-                "Skill cache folder isn't managed by Kuvo.",
-            ));
-        }
-        files::private_folder(&root)?;
-        let _guard = kuvo_store::locks::file_lock(&root.join(".lock"))?;
-        let folder = root.join(self.fingerprint(manifest));
-        if reuse_snapshot(&folder)? {
-            return Ok(Some(folder));
-        }
-        let staging = tempfile::Builder::new()
-            .prefix(".kuvo-skill-set-")
-            .tempdir_in(&root)?;
-        files::write_new(&staging.path().join(".staging"), b"")?;
-        for skill in &self.enabled {
-            let name = &skill.delivery_name;
-            write_skill(&staging.path().join("skills").join(name), skill)?;
-        }
-        let cursor = staging.path().join(".cursor");
-        fs::create_dir(&cursor)?;
-        // Cursor sees a workspace folder. Use a relative link as on the TS
-        // bridge; on Windows without symlink privileges give it real files.
-        if kuvo_os::files::symlink(Path::new("../skills"), &cursor.join("skills"), true).is_err() {
+        snapshot(home, &self.fingerprint(manifest), |staging| {
             for skill in &self.enabled {
-                write_skill(&cursor.join("skills").join(&skill.delivery_name), skill)?;
+                let name = &skill.delivery_name;
+                write_skill(&staging.join("skills").join(name), skill)?;
             }
-        }
-        let manifest_path = staging.path().join(".claude-plugin/plugin.json");
-        fs::create_dir_all(manifest_path.parent().expect("manifest folder"))?;
-        files::write_new(&manifest_path, &serde_json::to_vec(manifest)?)?;
-        files::write_new(&staging.path().join(".complete"), b"")?;
-        fs::remove_file(staging.path().join(".staging"))?;
-        match fs::rename(staging.path(), &folder) {
-            Ok(()) => {}
-            Err(e) => {
-                if !reuse_snapshot(&folder)? {
-                    return Err(e);
+            let cursor = staging.join(".cursor");
+            fs::create_dir(&cursor)?;
+            // Cursor sees a workspace folder. Use a relative link as on the TS
+            // bridge; on Windows without symlink privileges give it real files.
+            if kuvo_os::files::symlink(Path::new("../skills"), &cursor.join("skills"), true).is_err() {
+                for skill in &self.enabled {
+                    write_skill(&cursor.join("skills").join(&skill.delivery_name), skill)?;
                 }
             }
-        }
-        Ok(Some(folder))
+            write_manifest(staging, manifest)
+        }).map(Some)
     }
 
     pub(crate) async fn plugin(&self, home: &Home) -> io::Result<Option<PathBuf>> {
@@ -524,6 +497,47 @@ impl SkillSet {
 mod antigravity;
 
 const COPY_MARKER: &str = ".kuvo-delivered-skill";
+/// A folder for an agent to be started with, made whole by `write` or not at all, and only once for
+/// `name` (64 hex digits, of what's in it). It's kept while an agent that names it in
+/// `kuvoSkillSets` runs (`sweep`).
+pub(crate) fn snapshot(home: &Home, name: &str, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
+    let root = home.run().join("agents/skills");
+    if !kuvo_store::skills::plain_store_root(home.root(), &root) {
+        return Err(io::Error::other(
+            "Skill cache folder isn't managed by Kuvo.",
+        ));
+    }
+    files::private_folder(&root)?;
+    let _guard = kuvo_store::locks::file_lock(&root.join(".lock"))?;
+    let folder = root.join(name);
+    if reuse_snapshot(&folder)? {
+        return Ok(folder);
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".kuvo-skill-set-")
+        .tempdir_in(&root)?;
+    files::write_new(&staging.path().join(".staging"), b"")?;
+    write(staging.path())?;
+    files::write_new(&staging.path().join(".complete"), b"")?;
+    fs::remove_file(staging.path().join(".staging"))?;
+    match fs::rename(staging.path(), &folder) {
+        Ok(()) => {}
+        Err(e) => {
+            if !reuse_snapshot(&folder)? {
+                return Err(e);
+            }
+        }
+    }
+    Ok(folder)
+}
+
+/// Says what a folder is as a Claude Code plugin.
+pub(crate) fn write_manifest(folder: &Path, manifest: &Value) -> io::Result<()> {
+    let path = folder.join(".claude-plugin/plugin.json");
+    fs::create_dir_all(path.parent().expect("manifest folder"))?;
+    files::write_new(&path, &serde_json::to_vec(manifest)?)
+}
+
 fn reuse_snapshot(folder: &Path) -> io::Result<bool> {
     match folder.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
