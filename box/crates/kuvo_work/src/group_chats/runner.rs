@@ -1807,6 +1807,8 @@ mod tests {
             s.ask("review", &reply).await;
             s.settle(if cut { CUT } else { Settlement::NoReply.into() }).await;
             assert_eq!(s.grant().needs.contains(&reply), cut);
+            let notice = s.group_chat().messages.iter().rev().find(|m| m.kind == MessageKind::Notice).unwrap().text.clone();
+            assert_eq!(notice.contains("cut off"), cut, "{notice}");
             if cut {
                 s.ask("review", &reply).await;
                 s.act("group_chat_pass", json!({})).await;

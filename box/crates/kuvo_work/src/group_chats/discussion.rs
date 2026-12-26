@@ -733,6 +733,7 @@ impl GroupChat {
             let text = match outcome {
                 _ if not_posted.is_some() => not_posted.unwrap_or_default(),
                 Settlement::NoReply => format!("{name} didn’t leave a public reply."),
+                Settlement::Cancelled if cut => format!("{name}’s turn was cut off before it answered."),
                 Settlement::Cancelled => format!("{name} stopped."),
                 Settlement::Skipped => format!("You went on without {name}."),
                 Settlement::Unavailable | Settlement::Failed => format!("{name} couldn’t reply."),
