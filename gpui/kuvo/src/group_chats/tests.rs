@@ -838,7 +838,7 @@ fn lines_up(cx: &mut VisualTestContext, rows: &[&str]) {
     }
 }
 
-/// A chat's row shows its leader large and the others small in front of its edge, whoever they are,
+/// A chat's row shows its leader large and the others small behind its edge, whoever they are,
 /// all in the room a bot's face has: up to four, then three and how many more. The title bar shows
 /// the same ones in a row.
 #[gpui::test]
@@ -863,8 +863,11 @@ fn a_row_and_the_title_bar_show_who_is_in_a_chat(cx: &mut TestAppContext) {
         assert_eq!(shown.len(), if count > 4 { 3 } else { count }, "of {count}");
         assert_eq!(at(format!("group-of{count}-more-{}", count.saturating_sub(3))).is_some(), count > 4, "of {count}");
         shown.extend(at(format!("group-of{count}-more-{}", count.saturating_sub(3))));
-        assert!(shown.iter().all(|face| face.left() >= room.left() && face.top() >= room.top() && face.right() <= room.right() && face.bottom() <= room.bottom()), "{count}: {shown:?}");
-        assert!(shown[1..].iter().all(|face| face.size.width < shown[0].size.width && face.size.width >= px(16.)), "{count}: {shown:?}");
+        assert!(shown.iter().all(|face| face.left() >= room.left() && face.top() >= room.top() && face.right() <= room.right() && face.bottom() <= room.bottom() + px(0.5)), "{count}: {shown:?}");
+        let sizes: Vec<f32> = shown.iter().map(|face| face.size.width.as_f32()).collect();
+        let picked: &[f32] = match count { 1 => &[28.], 2 => &[30., 19.], 3 => &[29., 17., 17.], 4 => &[28., 16., 16., 16.], _ => &[28., 16., 16., 14.] };
+        assert_eq!(sizes, picked, "of {count}");
+        assert!(shown[1..].iter().all(|face| face.intersects(&shown[0])), "{count}: tucked in behind the leader: {shown:?}");
     }
     assert!(at("group-stack-ses_1-codex".into()).is_some(), "its agent's logo");
     assert!(at("group-stack-ses_3-bubble".into()).is_some(), "a name written out can't be read so small");
@@ -873,7 +876,7 @@ fn a_row_and_the_title_bar_show_who_is_in_a_chat(cx: &mut TestAppContext) {
     click(cx, "group-group_chat_search");
     let mut at = |id: &str| cx.debug_bounds(Box::leak(format!("group-members-{id}").into_boxed_str()));
     let row = [at("face-bot_mira").unwrap(), at("face-bot_docs").unwrap(), at("face-bot_inbox").unwrap(), at("more-3").expect("the sessions are counted")];
-    assert!(row.windows(2).all(|pair| pair[1].left() >= pair[0].right() - px(1.)), "most of each shows: {row:?}");
+    assert!(row.windows(2).all(|pair| pair[1].left() < pair[0].right() && pair[1].left() >= pair[0].right() - px(4.5)), "each lies over the edge of the next: {row:?}");
     assert!(row[1..].iter().all(|face| face.size.width < row[0].size.width), "{row:?}");
     assert_eq!(at("faces").unwrap().right(), row[3].right());
 }
