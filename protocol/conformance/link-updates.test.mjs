@@ -107,6 +107,10 @@ for (const beta of [49, 103, 104]) test(`the setup survives a trial, a change on
   assert.equal(readJSON(file).formatVersion, 2);
   const after = readSetup(file);
   assert.deepEqual(after.leadership, changed.leadership);
-  for (const n of [5, 6]) assert.ok(after.phones.some(row => row.key === key(n)));
-  assert.deepEqual(after.shared.membershipAndAccess, changed.shared.membershipAndAccess);
+  // What the older one saved is what this one goes on from. The one change since: an app let in by
+  // an earlier version names no computer that did, so its access ends once and it pairs again.
+  assert.deepEqual(after.phones, []);
+  const { sequence, value } = changed.shared.membershipAndAccess;
+  value.devices.phones = [];
+  assert.deepEqual(after.shared.membershipAndAccess, { sequence: sequence + 1, value });
 });
