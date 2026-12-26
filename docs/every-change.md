@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- After a restore, the Work Queue keeps offline edits that still need your decision. A computer that remembers a permanent deletion keeps the item out of its copy and tells the main computer again if the first notice gets lost.
 - After a backup restore or a change of main computer, the Work Queue combines edits and comments, keeps the other version of conflicting edits in the item’s history, and remembers permanent deletions. Items that need new numbers keep their original links.
 - Work Queue imports keep their numbers after an interruption. Linked issues get a replacement number after a clash, slow connections avoid repeat transfers, and a worker stopping or another computer’s clock running ahead no longer overrides your choice of status.
 - Kuvo offers older saved logins on the same host and asks before using one on a different port. A login saved for that port takes priority.

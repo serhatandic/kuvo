@@ -116,10 +116,25 @@ The newest stamp per field or note wins. An older writer retains the map and can
 a value without renewing its stamp. A mismatched value check identifies that successor.
 Its time comes from the field's own edit event where available, at least one above its
 old stamp. The computer is empty when its identity is unknown.
-For items that never had stamps, the best evidence is the recorded change to that field,
-the note and the item's dates. No reader can recover edits absent from all surviving
-copies. Competing values are recorded as ordinary notes with deterministic IDs so they
+Without a stamp, use the field's own change event, the note or removal date, or the
+creation date. An unrelated edit never dates the field. No reader can recover edits
+absent from all surviving copies. Competing values are recorded as ordinary notes with deterministic IDs so they
 survive rollback and a repeated merge. The usual limits of 200 notes and 50 events apply.
+
+Offline edits keep one chain of revision bases. A client with an unknown base must
+refresh. Merge outstanding choices by ID, decisions by operation and additions by key.
+A settled choice leaves a `c:<choice ID>` entry in `revisions` with `[time, computer]`.
+If a beta 104 branch has the decision that introduced a choice and the choice itself
+is absent, the merge treats that choice as settled.
+
+The optional `derive` index in a saved step maps item offsets to
+`[clock or null, observe]`. The ordinary patches remain readable by beta 104.
+For a peer with `work-queue.recovery`, a patch in a checked step or a return can be
+`["r", patch, clock or null, observe]`. A clock is one `[time, computer]` for the
+write. The receiver computes the field stamps from the old and new values. When
+`observe` is true it appends the offline snapshot locally, applying the same retention
+limits. Only exact reproductions use this encoding. The step check covers the full
+result. Peers save the expanded step so that an older reader can still take over.
 
 A permanent deletion is final, unlike a move or a soft deletion. Its existing `deleted`
 fence can include the setup. Copies keep only the address and deletion time in that setup.
@@ -128,6 +143,13 @@ receipts in a year. Neither time away nor a change of main proves that a backup 
 return the item, so the receipt stays for the life of the queue. A member running beta 104
 keeps a deletion marker as a temporary operation receipt. On upgrade Kuvo turns surviving
 markers into permanent fences. A member that missed one asks for the difference at reconnect.
+Each incoming row, including a pending return, is subject to local deletion receipts.
+The member repeats the check until the main confirms agreement with `deleted: true`
+in the check, step reply or last page. A whole queue alone cannot settle a difference.
+`copyDeletes` carries at most 16,384 entries per list. On sorted key pages `after`
+is exclusive and `through` inclusive. A missing bound means the end in that direction.
+Absence outside the page has no meaning. A whole queue and a takeover copy assemble
+only pages with the same sender, queue check, term, sequence and page count.
 
 While returning edits to a restored main, `change` can hold a `merge-made` row keyed by
 setup and item ID. Its value is the list of operation IDs absent from the main's copy.

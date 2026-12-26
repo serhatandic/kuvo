@@ -97,7 +97,11 @@ const history = n => ({
 /** What the same few changes cost, by what's said for each: in a queue of `many`, the item with `past` notes and events. */
 async function costs(t, many, past) {
   const others = Array.from({ length: many - 1 }, (_, n) => item(n + 2, { sessions: [], ...history(1) }));
-  const { boxes, ask, quiet, level, logs } = await setUp(t, [item(1, { sessions: [], ...history(past) }), ...others], { others: ["Spare"], away: ["Attic"] });
+  const target = item(1, {
+    sessions: [], body: words(17, 4000), ...history(past),
+    offlineEdits: { versions: [], choices: [], receipts: [], additions: {} },
+  });
+  const { boxes, ask, quiet, level, logs } = await setUp(t, [target, ...others], { others: ["Spare"], away: ["Attic"] });
   const app = { "x-kuvo-from": "app" }, cost = {};
   const measure = async (what, act) => {
     await quiet();
@@ -137,16 +141,14 @@ test("what's said for a change is the change and a little more, whatever the ite
     for (const what of ["nothing", "a read", "the same status again", "the same edit sent again"]) assert.deepEqual([...cost[what]], [], what);
     // (Each of the two computers there is told, and one says that it holds it. The one that's away is sent nothing.)
     for (const [what, own] of [["a status", 0], ["a description of 1,500", 1500], ["a word in it", 9], ["a comment of 600", 600]]) {
-      // The change now carries one stamp (three for status, order and completion time).
-      // Allow that cost only on the two deliveries. A receipt has no stamps.
-      const stamps = what === "a status" ? 85 : 40;
-      assert.ok(cost[what].bytes <= 2 * (own + 330 + stamps) + 130, `${what}: ${cost[what].bytes} bytes, ${cost[what].join(", ")}, for ${cost[what].steps}`);
+      // One clock covers all changed fields. Each recipient rebuilds the snapshot.
+      assert.ok(cost[what].bytes <= 2 * (own + 330) + 130, `${what}: ${cost[what].bytes} bytes, ${cost[what].join(", ")}, for ${cost[what].steps}`);
       assert.equal(cost[what].length, 3, `${what}: ${cost[what].join(", ")}`);
     }
     // (Asked, answered with the change, and the third computer is told. The one that asked holds it: nobody has to say so.)
     const asked = cost["a status asked for on another computer"];
     assert.equal(asked.length, 3, asked.join(", "));
-    assert.ok(asked.bytes <= 3 * 330 + 2 * 85, `${asked.bytes} bytes, ${asked.join(", ")}`);
+    assert.ok(asked.bytes <= 3 * 330, `${asked.bytes} bytes, ${asked.join(", ")}`);
   }
   // (Places in a long list and the number of notes have a few digits more, and pack a little worse.)
   for (const [what, said] of Object.entries(large))
