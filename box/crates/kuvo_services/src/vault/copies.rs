@@ -6,6 +6,7 @@ use kuvo_peers::{
     relay::{RelayEvent, RelayHandle, Sender},
     setup_lists::Reader,
 };
+use kuvo_os::threads::in_place;
 use kuvo_setup::SetupHandle;
 use kuvo_wire::{
     keys::{Host, decode_exact, encode},
@@ -50,6 +51,7 @@ mod activity;
 mod batches;
 mod betas;
 mod current;
+mod draft;
 mod list;
 mod pause;
 mod rows;
@@ -58,6 +60,7 @@ pub(super) use list::Closed;
 pub(super) use pause::{PauseChange, PauseTarget, PendingPause};
 use betas::TAKEN_THERE;
 use current::{Current, refused_for_good, waits_on};
+use draft::{Draft, Names};
 use list::{Ask, List, RowsPage, Signed};
 use rows::Late;
 pub(super) use rows::Returned;
@@ -171,10 +174,11 @@ impl Proposal {
         }
     }
     pub(super) fn fits(&self, catalogue: &Catalogue) -> bool {
-        catalogue
-            .item(&self.id)
-            .and_then(|item| item.revision.as_deref())
-            == self.before.as_deref()
+        self.follows(catalogue.item(&self.id))
+    }
+    /// Whether it's a change of the item as the list has it.
+    fn follows(&self, listed: Option<&Item>) -> bool {
+        listed.and_then(|item| item.revision.as_deref()) == self.before.as_deref()
     }
     fn for_peer(&self) -> Result<Value> {
         if self
@@ -864,138 +868,15 @@ impl Fleet {
         }
     }
 
-    /// The current main decides a proposed change of one item, and makes it in `catalogue`.
-    fn admit(&self, setup: &Current, catalogue: &mut Catalogue, names: &mut Names, from: &str, here: &str, proposal: &mut Proposal) -> Result<()> {
-        if !proposal.fits(catalogue) {
-            return Err(conflict());
-        }
-        super::check_id(&proposal.id)?;
-        if decode_exact::<16>(&proposal.revision).is_none() {
-            return Err(invalid());
-        }
-        if proposal
-            .item
-            .as_ref()
-            .is_some_and(|item| item.only_on_computer.is_none())
-        {
-            let bytes = Zeroizing::new(serde_json::to_vec(&*proposal).map_err(|_| invalid())?);
-            if bytes.len() > MAX_BYTES.saturating_sub(1024) {
-                return Err(Error::refused(
-                    400,
-                    "A vault item is too large to copy to your computers.",
-                ));
-            }
-        }
-        let previous = catalogue.item(&proposal.id);
-        if previous.is_none() && proposal.item.is_some() {
+    /// The current main decides a proposed change of one item, and makes it in `draft`.
+    fn admit(&self, setup: &Current, draft: &mut Draft, from: &str, here: &str, proposal: &mut Proposal) -> Result<()> {
+        draft.admit(proposal, &setup.id, from, here, |proposal| {
             let changed = proposal.changed.zip(proposal.item.as_ref().map(|item| item.changed));
-            self.takes_add(setup, &proposal.id, proposal.at, changed)?;
-        }
-        if let Some(item) = proposal.item.as_mut() {
-            if item.local_original.is_some()
-                || item.id != proposal.id
-                || item.fleet_setup.as_deref() != Some(&setup.id)
-                || item.revision.as_deref() != Some(&proposal.revision)
-                || item.origin.as_deref()
-                    != previous
-                        .and_then(|item| item.origin.as_deref())
-                        .or(Some(from))
-                || (item.name.is_empty() || item.name.chars().count() > 120)
-            {
-                return Err(invalid());
-            }
-            let local_only = item.only_on_computer.as_deref();
-            if local_only.is_some_and(|owner| owner != from)
-                || previous
-                    .and_then(|item| item.only_on_computer.as_deref())
-                    .is_some_and(|owner| owner != from)
-            {
-                return Err(Error::refused(
-                    409,
-                    "Change this item on the computer that keeps it.",
-                ));
-            }
-            if local_only.is_some() && from != here {
-                if proposal.values.is_some() {
-                    return Err(invalid());
-                }
-            } else {
-                let values = proposal.values.as_ref().ok_or_else(invalid)?;
-                if values.keys().ne(item.fields.iter()) || !item.key_matches(values) {
-                    return Err(invalid());
-                }
-            }
-            let duplicate = |name: &str| names.taken(name, &item.id);
-            if duplicate(&item.name) {
-                if proposal.migrated_from.is_none() && proposal.migrated_name.is_none() {
-                    return Err(super::items::name_taken(&item.name));
-                }
-                let name = decode_exact::<32>(from)
-                    .and_then(|key| {
-                        self.peers
-                            .view()
-                            .roster
-                            .member(&key)
-                            .map(|peer| peer.name.clone())
-                    })
-                    .unwrap_or_else(|| self.peers.view().roster.name.clone());
-                let original = item.name.clone();
-                for number in 1..=1000 {
-                    let suffix = if number == 1 {
-                        format!(" ({name})")
-                    } else {
-                        format!(" ({name} {number})")
-                    };
-                    let name = format!(
-                        "{}{suffix}",
-                        original
-                            .chars()
-                            .take(120usize.saturating_sub(suffix.chars().count()))
-                            .collect::<String>()
-                    );
-                    if !duplicate(&name) {
-                        item.name = name;
-                        break;
-                    }
-                }
-                if duplicate(&item.name) {
-                    return Err(conflict());
-                }
-            }
-            if !item.integration_approvals.is_empty() && catalogue.grants.iter().any(|g| g.item == item.id) {
-                return Err(Error::refused(409, "Bots can read this key in commands. Paste a fresh key."));
-            }
-            names.now(&item.id, Some(&item.name));
-            match catalogue.items.iter_mut().find(|old| old.id == item.id) {
-                Some(old) => *old = item.clone(),
-                None => catalogue.items.push(item.clone()),
-            }
-            if proposal.migrated_from.is_some() {
-                catalogue.grants.retain(|grant| grant.item != item.id);
-                catalogue.grants.extend(
-                    proposal
-                        .grants
-                        .iter()
-                        .filter(|grant| grant.item == item.id)
-                        .cloned(),
-                );
-                if let Some(why) = &proposal.paused {
-                    catalogue.paused_items.insert(item.id.clone(), why.clone());
-                }
-            } else if proposal.inline_key && proposal.before.is_some() {
-                if !proposal.chosen.as_ref().is_some_and(Vec::is_empty) { return Err(invalid()); }
-                catalogue.grants.retain(|grant| grant.item != item.id);
-            } else if proposal.before.is_none() {
-                catalogue.grants.extend(Grant::chosen_for(item, proposal.chosen.as_deref(), item.created, Some(from)));
-            }
-            if let Some(at) = proposal.changed {
-                catalogue.since.insert(item.id.clone(), at);
-            }
-        } else {
-            names.now(&proposal.id, None);
-            catalogue.remove(&proposal.id);
-        }
-        Ok(())
+            self.takes_add(setup, &proposal.id, proposal.at, changed)
+        }, || {
+            let view = self.peers.view();
+            decode_exact::<32>(from).and_then(|key| view.roster.member(&key).map(|peer| peer.name.clone())).unwrap_or_else(|| view.roster.name.clone())
+        })
     }
 
     async fn decide(
@@ -1014,12 +895,14 @@ impl Fleet {
         }
         let here = self.here()?;
         blocking(resident, |vault| vault.check_fleet_health()).await?;
-        let mut catalogue = (*setup.catalogue()?).clone();
+        let catalogue = setup.catalogue()?;
         if proposal.accepted(&catalogue) {
             return Ok(());
         }
-        let mut names = Names::of(&catalogue);
-        self.admit(&setup, &mut catalogue, &mut names, from, &here, &mut proposal)?;
+        let catalogue = in_place(|| {
+            let mut draft = Draft::of((*catalogue).clone());
+            self.admit(&setup, &mut draft, from, &here, &mut proposal).map(|()| draft.catalogue)
+        })?;
         let touched = proposal.id.clone();
         // The main's value (if any) is sealed durably before publishing its
         // signed metadata. A crash between these steps is recovered from intent.
@@ -2195,33 +2078,6 @@ fn host_of(peers: &Reader, key: &ComputerKey) -> Option<Host> {
         .member(key)
         .filter(|_| view.advertises(key, FEATURE))
         .and_then(|peer| peer.host())
-}
-
-/// Whose name each is, however it's written: no two items have the same.
-struct Names(HashMap<String, String>, HashMap<String, String>);
-
-impl Names {
-    fn of(list: &Catalogue) -> Self {
-        let mut names = Self(HashMap::new(), HashMap::new());
-        list.items.iter().for_each(|item| names.now(&item.id, Some(&item.name)));
-        names
-    }
-
-    fn taken(&self, name: &str, by: &str) -> bool {
-        self.0.get(&name.to_lowercase()).is_some_and(|id| id != by)
-    }
-
-    fn now(&mut self, id: &str, name: Option<&str>) {
-        if let Some(old) = self.1.remove(id)
-            && self.0.get(&old).is_some_and(|kept| kept == id)
-        {
-            self.0.remove(&old);
-        }
-        if let Some(name) = name.map(str::to_lowercase) {
-            self.0.entry(name.clone()).or_insert_with(|| id.into());
-            self.1.insert(id.into(), name);
-        }
-    }
 }
 
 /// Name the computers that cannot follow a shared Vault change yet.

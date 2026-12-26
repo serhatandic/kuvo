@@ -8,9 +8,9 @@ import { createServer } from "node:http";
 import path from "node:path";
 import { test } from "node:test";
 import { SetupCodes } from "../../relay/src/setup-code.ts";
-import { accountStandIn } from "./account-stand-in.mjs";
 import { until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { rentedSandbox } from "./rented-sandbox.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const listening = async (t, handle) => {
@@ -168,41 +168,15 @@ test("a computer with work of its own joins from the terminal with the key that 
 });
 
 test("a sandbox this setup rented joins with the key it claimed with", { timeout: 120000 }, async t => {
-  const id = "sbx_fixture";
-  const rental = { bound: undefined, key: undefined, joined: false, setup: undefined };
-  const service = await accountStandIn(t, { id, answer: (method, url, body) => {
-    if (url === `/v1/rentals/${id}`) return { setupId: rental.setup, holdId: "checkout-1", computerKey: rental.key, paid: true, revoke: false,
-      joined: rental.joined, ...(rental.bound ? { invitationUntil: rental.bound.invitationUntil } : {}) };
-    if (url === `/v1/rentals/${id}/bind`) return rental.bound = body;
-    if (url === `/v1/rentals/${id}/joined`) return { joined: rental.joined = true };
-  } });
-  const broker = await listening(t, async (request, response) => {
-    const chunks = [];
-    for await (const chunk of request) chunks.push(chunk);
-    const body = JSON.parse(Buffer.concat(chunks));
-    if (request.url.endsWith("/claim")) {
-      rental.key = body.computerKey;
-      return response.end(JSON.stringify({ brokerKey: Buffer.alloc(32, 7).toString("base64url") }));
-    }
-    response.end(JSON.stringify({ paid: true, mayWork: true, demandRevision: 1, serverAt: 1, paidUntil: 3600001,
-      setupId: rental.setup, invitation: rental.bound?.invitation }));
-  });
+  const sandbox = await rentedSandbox(t);
   const { add, open, setup } = await approving(t);
-  const studio = await add("Studio", { KUVO_TEST_ACCOUNT_URL: service.url, KUVO_TEST_RENTAL_BROKER: "1" });
-  const guest = await add("Guest", { KUVO_RENTAL_ID: id, KUVO_RENTAL_BROKER: `http://127.0.0.1:${broker}`, KUVO_RENTAL_CLAIM: "fixture-claim" }, { canonical: true });
+  const studio = await add("Studio", sandbox.mainEnv);
+  const guest = await add("Guest", sandbox.guestEnv, { canonical: true });
   const main = await open(studio);
-  rental.setup = (await setup(main)).setup;
-  const account = async (method, route, body, status) => {
-    const reply = await main(method, "kuvo/account/" + route, body, { "x-kuvo-from": "mac" });
-    assert.equal(reply.status, status, reply.text);
-    return reply.json;
-  };
-  const { challengeId } = await account("POST", "signin/start", { email: "test@example.invalid" }, 202);
-  await account("POST", "signin/verify", { challengeId, code: "ABCD1234" }, 200);
-  service.pay((await account("POST", "holds", { plan: "pro", billing: "monthly" }, 201)).id);
+  await sandbox.rent(main);
   const joined = await guest.command(["install", "--rental-join"]);
   assert.equal(joined.code, 0, joined.log);
-  assert.ok((await setup(main)).computers.some(row => row.key === rental.key));
+  assert.ok((await setup(main)).computers.some(row => row.key === sandbox.rental.key));
   const [invite] = Object.values(linkOf(studio).installerInvites);
-  assert.deepEqual(invite.approved, { key: rental.key });
+  assert.deepEqual(invite.approved, { key: sandbox.rental.key });
 });

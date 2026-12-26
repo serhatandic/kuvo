@@ -35,7 +35,7 @@ function currentWords(file, line) {
   if (file.endsWith("/skills.rs")) words = words.replace('"description":"Skills in Kuvo Code."', "");
   // Released source paths, and the old download kept beside the new one.
   words = words.replaceAll("KuvoCode/Stores/", "");
-  if (file === "scripts/release-lanes.mjs" || file.startsWith("scripts/test_") || file === "docs/releases.md") {
+  if (file === "scripts/release-lanes.mjs" || file.startsWith("scripts/test_") || ["docs/releases.md", "README.md"].includes(file)) {
     words = words.replaceAll("KuvoCode.dmg", "");
   }
   return words;
