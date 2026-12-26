@@ -45,6 +45,12 @@ pub(crate) struct Change {
     by: Submitter,
 }
 
+impl Change {
+    pub(super) fn here(model: ModelStar, starred: bool) -> Self {
+        Self { model, starred, by: Submitter::Computer }
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 struct Stars {
     starred: Vec<ModelStar>,

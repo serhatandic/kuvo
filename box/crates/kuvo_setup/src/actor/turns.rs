@@ -198,7 +198,16 @@ impl Owner {
                 }
                 if self.next_edits.is_some_and(|at| at <= Instant::now()) {
                     if let Err(error) = self.flush_edits().await { eprintln!("setup edit delivery: {error}"); }
-                    self.next_edits = edits::rows(&self.files).ok().filter(|rows| rows.iter().any(|row| row.queued_edit.is_some())).map(|_| Instant::now() + Duration::from_secs(5));
+                    let untold = self.tell_untold().await.unwrap_or_else(|error| {
+                        eprintln!("telling the main computer what was removed: {error}");
+                        Some(Instant::now() + Duration::from_secs(5))
+                    });
+                    let edits = edits::rows(&self.files).ok().filter(|rows| rows.iter().any(|row| row.queued_edit.is_some())).map(|_| Instant::now() + Duration::from_secs(5));
+                    let changed = self.tell_changed_alone().await.unwrap_or_else(|error| {
+                        eprintln!("telling the main computer what was changed here: {error}");
+                        Some(Instant::now() + Duration::from_secs(60))
+                    });
+                    self.next_edits = edits.into_iter().chain(untold).chain(changed).min();
                 }
                 if maintenance.is_some_and(|at| at <= Instant::now()) {
                     self.prepare_wipe().await;

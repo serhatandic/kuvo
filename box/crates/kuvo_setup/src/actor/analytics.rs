@@ -38,6 +38,19 @@ pub struct SetupAnalytics {
 }
 
 impl SetupAnalytics {
+    /// What a setup without one starts with.
+    pub(super) fn fresh(enabled: bool, noted: bool) -> Self {
+        Self {
+            enabled,
+            noted,
+            revision: 0,
+            setup_id: kuvo_telemetry::store::random_id().unwrap_or_default(),
+            setup_since: Some(kuvo_telemetry::store::today_utc()),
+            by: None,
+            taken: None,
+        }
+    }
+
     fn last_of(&self, computer: &str) -> u64 {
         self.taken.as_ref().and_then(|taken| taken.get(computer)).copied().unwrap_or(0)
     }
@@ -325,15 +338,7 @@ impl Owner {
         if enabled.is_none() && !noted {
             return (refused(400, "Say whether analytics are on, or that the note was shown."), None);
         }
-        let local = SetupAnalytics {
-            enabled: enabled.unwrap_or(true),
-            noted,
-            revision: 0,
-            setup_id: kuvo_telemetry::store::random_id().unwrap_or_default(),
-            setup_since: Some(kuvo_telemetry::store::today_utc()),
-            by: None,
-            taken: None,
-        };
+        let local = SetupAnalytics::fresh(enabled.unwrap_or(true), noted);
         let last = self.last_choice(from);
         let made = enabled.map(|_| Made { computer: from, at, seen: body["seen"].as_u64(), long_off: self.usage.long_off() });
         let answer = self.keep_analytics(enabled, noted, local, made).await

@@ -513,6 +513,23 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   it after 30 seconds, 1, 2 minutes and so on up to 2 hours, and follows it as before once it has told it
   three times over two minutes and that main's numbers have passed its own. The Marketplace's list isn't
   in it.
+- **What a main changed alone.** A main can save under its lease while its members are off and then go
+  away, so that another takes over from an older copy. A computer that has those changes, that main or a
+  member that had heard, compares its own values with the new main's checkpoint before it takes it, and
+  keeps what the other doesn't know in the same write.
+  - Removals always win. Where its own list has a computer or a paired device as removed and the new main's
+    list still has it, it gives that one nothing, takes nothing from it, and doesn't follow it as a main. It
+    asks the main to remove it again: a `computers` act with `DELETE` and the same `operation` and `wipe`, and
+    a `device-save` with `revoke`. At once, after 5, 10, 20 seconds and so on up to an hour, until the
+    main's list says so; from the third time under another operation, the same from whoever asks, as the
+    main may know the first one from the list it was in. If it becomes the main itself, it does that itself. An
+    erase is asked for as long as it would have held, a year. A key that was removed never comes back.
+  - Any other setting is asked for again, as a change made there now, where the main's value is still the
+    one it was changed from: field by field for names, choices, labels, starred models, subagents and
+    usage settings. That goes once the main's own `setup-shared` is there, ten times since the last one it
+    took, and none after 30 days. Where both changed the same one, the main's stays.
+  - Until such a computer is back, the new main can't know. A computer added by that main alone has to be
+    added again, and so does a personality.
 - **Who can lead.** The relay says who holds the lease and nothing more: that it's a computer of this
   setup is for the setup's own lists to say. A computer takes a certificate, and with it a new main,
   only where its own list names that computer with the signing key that signed it. One that was off

@@ -49,6 +49,7 @@ mod put_back;
 pub(crate) mod removal;
 mod replication;
 pub mod analytics;
+mod changed_alone;
 mod changes;
 pub mod instructions;
 mod subagents;
@@ -59,7 +60,7 @@ pub(crate) use startup::*;
 mod view;
 pub(crate) use view::*;
 mod turns;
-pub(crate) use removal::{Unlink, released};
+pub(crate) use removal::{Unlink, released, untold::phone as removed_untold};
 
 pub use device_access::{ManagedDeviceChange, ManagedDeviceGrant, ManagedDeviceSave};
 use handover::{Handover, HandoverReply};
@@ -747,6 +748,8 @@ struct Owner {
     unlink_back: Option<Instant>,
     /// A computer that's to hear it was removed is there: it's told directly, whatever the relay keeps.
     unlink_heard: bool,
+    untold: removal::untold::Asked,
+    changed_alone: changed_alone::Asked,
     /// Until when one that was just told so may answer.
     unlink_answers: Option<Instant>,
     looked_at_removals: Option<Instant>,
@@ -988,7 +991,7 @@ impl Owner {
             };
             let _ = network
                 .sender
-                .trust_applied(grants, roster.hosts(&own.public).collect())
+                .trust_applied(grants, removal::untold::hosts(&self.link, &roster, &own.public))
                 .await;
         }
         self.refresh();

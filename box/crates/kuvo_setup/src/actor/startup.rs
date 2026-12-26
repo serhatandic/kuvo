@@ -287,6 +287,8 @@ impl PreparedSetup {
             unlink_tries: 0,
             unlink_back: None,
             unlink_heard: false,
+            untold: Default::default(),
+            changed_alone: Default::default(),
             unlink_answers: None,
             looked_at_removals: None,
             looked_for_removal: None,
@@ -655,7 +657,7 @@ pub(super) fn peer_roster(link: &Link, identity: Option<&Identity>) -> Option<Ro
     let named = link.value(SharedKind::SetupNames);
     let mut name = link.name.clone().unwrap_or_default();
     let mut members = Vec::new();
-    for peer in roster.boxes.into_iter().filter(|_| listed) {
+    for peer in roster.boxes.into_iter().filter(|peer| listed && !super::removal::untold::computer(link, &peer.key)) {
         let title = named
             .and_then(|names| names.get(&peer.key))
             .and_then(Value::as_str)
@@ -704,7 +706,7 @@ pub(super) fn relay_config(
         url: url.into(),
         secret: identity.secret,
         key: identity.key,
-        peers: roster.hosts(&identity.public).filter(|_| listed).collect(),
+        peers: if listed { super::removal::untold::hosts(link, &roster, &identity.public) } else { Vec::new() },
         legacy_enrollers: vec![],
         grants: grants
             .into_iter()
