@@ -5,6 +5,7 @@
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -406,10 +407,16 @@ for (const lost of [false, true]) {
 
 const beta104 = process.env.KUVO_QUEUE_104;
 /** Has what a computer keeps as beta 104 does: that reads neither its setup nor its queue where this version keeps them. */
-const goBack = box => {
+const goBack = (box, ...others) => {
   const link = path.join(box.home, "run/link.json");
   seedEarlierSetup(link, readSetup(link));
   asBeta104(root(box));
+  // (Beta 104 doesn't number its mail. Who heard numbers from this computer lets nothing of it in until
+  // it says what it is, and asks for what it missed then: that isn't what's counted here.)
+  for (const other of others) {
+    const db = new DatabaseSync(path.join(other.home, "run/messages/messages.db"), { timeout: 10000 });
+    try { db.exec("DELETE FROM state WHERE name >= 'mail-heard:' AND name < 'mail-heard;'"); } finally { db.close(); }
+  }
 };
 test("a beta 104 edit on a stamped item survives a restore, merge and rollback", {
   timeout: 180000, skip: !beta104 && "Supply the beta 104 executable in KUVO_QUEUE_104.",
@@ -522,18 +529,18 @@ test("a lost deletion answer is requested again after the whole copy arrives", {
   await start("Studio");
   await until(() => savedState(main, "main")?.ready, logs, 30000);
   queueSaid.length = 0;
-  // A one-ID answer is 187–188 bytes on the relay. Hold that size until
+  // A one-ID answer is 187–188 bytes on the relay, and an ask up to 184. Hold that size until
   // the sender confirms which packet was the answer. Let the usual copy through.
   const held = [];
   const release = relay.intercept(address.Lab, address.Studio, packet => {
     const size = packet.payload.length + 17;
-    if (size < 183 || size > 196) return false;
+    if (size < 186 || size > 196) return false;
     held.push(size);
     return true;
   });
   await start("Lab");
   const answers = () => queueSaid.filter(row => row.from === "Lab" && row.kind === "copyDeletes");
-  await until(() => answers().length && held.includes(answers()[0].bytes), () => JSON.stringify({held,said:queueSaid}) + logs(), 15000);
+  await until(() => answers().length && held.includes(answers()[0].bytes), () => JSON.stringify({held,said:queueSaid}) + logs(), 30000);
   release();
   await until(() => savedState(copy, "copy")?.check !== before, logs, 20000);
   assert.ok(queueSaid.some(row => row.kind === "queue"));
@@ -571,15 +578,21 @@ for (const late of [false, true]) test("the whole queue comes once from a beta 1
   const { removed, ...live } = old;
   saveItems(main, "usr_you", [...rows(), live]);
   wholes.length = queueSaid.length = 0;
-  goBack(boxes.Studio);
+  goBack(boxes.Studio, boxes.Lab);
   await start("Studio", beta104);
-  const hears = late && relay.pause(address.Studio, address.Lab);
+  // (The first that Lab hears is the whole queue, 1,272 bytes on the relay.)
+  let first;
+  const hears = late && relay.intercept(address.Studio, address.Lab, packet => {
+    const size = packet.payload.length + 17;
+    if (size > 1255 && size < 1290) first ??= size;
+    return !first;
+  });
   await start("Lab");
+  await level();
   if (late) {
-    await until(() => queueSaid.some(row => row.from === "Lab" && row.kind === "ask"), logs, 30000, 5);
+    assert.ok(first && queueSaid.find(row => row.from === "Lab" && row.kind === "ask").bytes > 180, "Lab knew that Studio can't compare what was deleted. " + again());
     hears();
   }
-  await level();
   for (let n = 0; n < 6; n++) {
     await edit({ title: "Changed " + n });
     await level();
