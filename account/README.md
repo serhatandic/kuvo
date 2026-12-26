@@ -678,29 +678,57 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
 
 ### The template
 
-`boat-template/build.mjs` makes it, once, and again whenever new rentals should start on a newer
-release (running ones update themselves):
+The release script makes it as its last step, once a release is published
+(`scripts/release-image.sh`): for every beta until 0.8.0, then for full releases only. The release
+is out by then, and nothing in this step changes that. It has 45 minutes for everything: up to 35 to
+make the image, the rest to see the last save through and clear up. Its last line says whether new
+rentals start from the new image or still from the last good one, or that this isn't certain. By itself, or again:
 
 ```sh
-BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs            # --name kuvo-rental by default
-BOAT_BUILD_KEY=boat_… node account/boat-template/build.mjs --feed https://github.com/serhatandic/kuvo/releases/download/beta/boxes.json   # the newest beta
-node account/boat-template/build.mjs --print-script                    # only check the feed and print the script
+scripts/release.sh image <version>
+scripts/release.sh image <version> --clear   # makes none, only deletes what an earlier one left at boat
 ```
 
-`--feed` takes the https address of a release's `boxes.json`, or a file with one; without it, the
-latest full release's. The builder downloads the pack from the https address the release names.
-Nothing in the rental reaches a feed at its first start: it installs from the
-template's release; its keeper only checks for updates later.
+`boat-template/build.mjs` does the work:
 
-It reads Kuvo's public release feed and checks it against the update keys pinned in the box, then
-makes a builder sandbox (no account secrets) whose one-time setup script installs the baseline
-packages, makes the `kuvo` user (no general sudo; boat's `user` home closed to it), downloads the Linux
-pack, checks its SHA-256 and size, installs the outbound rules (`firewall.nft`, checked with
-`nft -c`, and `kuvo-firewall.service`) and `kuvo-rental.service` with its `prepare` and `run`
-helpers, all enabled. The builder starts the rules and checks rootless Docker and Compose.
-The script stops the builder, saves its disk under the name and deletes the builder.
-`BOAT_BUILD_KEY` is a separate, short-lived key (a day) with sandbox create, read,
-stop and delete and snapshot read and write; it never goes in the template or the service.
+1. It reads the release's own signed record from its tag, and checks it against the update keys
+   pinned in the box.
+2. It makes a builder sandbox (no account secrets) whose one-time setup script installs the baseline
+   packages, makes the `kuvo` user (no general sudo; boat's `user` home closed to it), downloads the
+   Linux pack, checks its SHA-256 and size, installs the outbound rules (`firewall.nft`, checked with
+   `nft -c`, and `kuvo-firewall.service`) and `kuvo-rental.service` with its `prepare` and `run`
+   helpers, all enabled. The builder starts the rules and checks rootless Docker and Compose.
+3. It saves the builder's disk as `kuvo-rental-next`, starts a sandbox from that and installs Kuvo
+   there with the command a rental's first start gives (`checkScript`).
+4. Only then does it save the disk as `kuvo-rental`. boat keeps the image that was there until the
+   new one is ready, so the service needs no change, and a failed build leaves the last good one.
+
+However it ends, also with Ctrl-C, it deletes the sandboxes and `kuvo-rental-next`. The builder is the
+exception while boat may still be saving it as `kuvo-rental`: it waits up to five minutes to know,
+and otherwise leaves it and says so. Where anything is left, the last line gives the `--clear` command. What a build that was
+killed left, the next one clears: sandboxes with the label `kuvo-template-build=kuvo-rental`, and that
+image. So make one image at a time. Nothing in a rental reaches a feed at its first start: it
+installs from the image's release, and its keeper checks for updates later.
+
+**The key.** The step reads its own boat key from the login Keychain of the Mac that ships, as
+`Kuvo rental image key`, account `boat`. Without it the step says so and the release is as good as
+ever. The key needs these actions and no others: `sandbox.create`, `sandbox.read`, `sandbox.stop`,
+`sandbox.delete-own`, `snapshot.read` and `snapshot.write`. It never goes in the image or the service.
+A test release (`--test`) uses the made-up `boat-key` in its test folder and never opens the Keychain.
+To put it there (it asks for the key, so it's in no command line):
+
+```sh
+security add-generic-password -U -s "Kuvo rental image key" -a boat -w
+```
+
+By hand, with a key in `BOAT_BUILD_KEY`:
+
+```sh
+node account/boat-template/build.mjs --release <version>                  # --name kuvo-rental by default
+node account/boat-template/build.mjs --release <version> --print-script   # only check the record and print the script
+```
+
+`--keep-builder` leaves the builder to look at after a failure, until the next build.
 
 **Baseline packages** are `BASELINE_PACKAGES` at the top of `setup-script.ts` (the script
 `build.mjs` runs), beside the ones the rules and Docker need (`REQUIRED_PACKAGES`). Use
@@ -793,8 +821,8 @@ unless it says root):
 **The owner:**
 
 1. On boat: a paid plan (its trial saves no image), wallet auto top-up, EU location. Make the service key (scopes above,
-   a year) and a build key (a day).
-2. Build the template: `BOAT_BUILD_KEY=… node account/boat-template/build.mjs`. Give the VPS
+   a year) and the image's key ("The template").
+2. Make the image: `scripts/release.sh image <version>`. Give the VPS
    Manager the service key, the account key (the Vault item `BOAT_SUPER_KEY`) and the template's name.
 
 **The VPS Manager:**
@@ -840,6 +868,18 @@ unless it says root):
     the account log). Then revoke
     again with `{"erase": true}`: within a minute boat no longer lists it, the phase is `deleted`,
     and the computer leaves the setup.
+
+**The image with each release** (only real boat can show these):
+
+15. Make the image twice (by hand with a key in `BOAT_BUILD_KEY`, or with the Keychain's): the second replaces `kuvo-rental` though the first's
+    builder is deleted, and boat then lists one saved image and no sandbox with the label
+    `kuvo-template-build`. A rental started from the image doesn't have that label either.
+16. While the second is at "Saving it as kuvo-rental…", rent one: it starts, from the earlier image
+    (`/opt/kuvo-rental/media/boxes.json`).
+17. Stop a build with Ctrl-C at "Starting a sandbox from it…", and one at "Saving it as
+    kuvo-rental…": boat lists no sandbox and no `kuvo-rental-next` afterwards, and a rental still starts.
+    The second waits for that save first, and what it says last is the image a rental then starts from.
+18. Read how long each step took. Making it has to fit in 35 minutes, and all of it in 45, with room to spare.
 
 Every scenario runs here without boat:
 
