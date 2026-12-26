@@ -39,8 +39,32 @@ const SKIPPED: [&str; 16] = [
 pub const DELETED: &str = "deleted";
 /// What a committed file is when it's been made a link: never packed.
 const LINK: &str = "link";
-/// The largest pack made.
+/// The transfer and its contents each have this budget.
 const MOST: u64 = 4 << 30;
+const MAX_MANIFEST: u64 = 32 << 20;
+const MAX_ENTRIES: usize = 250_000;
+const MAX_NAME: u64 = 32 * 1024;
+
+fn too_big() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "The project copy is too large.")
+}
+
+#[derive(Default)]
+struct Contents {
+    entries: usize,
+    bytes: u64,
+}
+
+impl Contents {
+    fn add(&mut self, size: u64, manifest: bool) -> io::Result<()> {
+        if size > MOST - self.bytes || self.entries >= MAX_ENTRIES || (manifest && size > MAX_MANIFEST) {
+            return Err(too_big());
+        }
+        self.bytes += size;
+        self.entries += 1;
+        Ok(())
+    }
+}
 /// How long a pack is kept for the computer that asked for it.
 const KEPT_FOR: Duration = Duration::from_secs(24 * 60 * 60);
 /// git bundling or cloning a big repository.
@@ -108,7 +132,26 @@ pub struct Manifest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Built {
     pub id: String,
+    #[serde(deserialize_with = "pack_size")]
     pub size: u64,
+}
+
+fn pack_size<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u64, D::Error> {
+    let size = u64::deserialize(input)?;
+    if size > MOST {
+        return Err(serde::de::Error::custom(too_big()));
+    }
+    Ok(size)
+}
+
+impl Built {
+    pub(super) fn check(&self) -> io::Result<()> {
+        if self.size > MOST { return Err(too_big()); }
+        if !valid_id(&self.id) {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid copy ID."));
+        }
+        Ok(())
+    }
 }
 
 pub fn valid_id(id: &str) -> bool {
@@ -379,17 +422,23 @@ fn write_pack(into: &Path, manifest: &Manifest, bundle: Option<&Path>, folder: &
         header.set_entry_type(tar::EntryType::Regular);
         header
     };
+    let mut contents = Contents::default();
+    if manifest.files.len() > MAX_ENTRIES { return Err(too_big()); }
     let said = serde_json::to_vec(manifest)?;
+    contents.add(said.len() as u64, true)?;
     tar.append_data(&mut header(said.len() as u64, 0o644), "manifest.json", said.as_slice())?;
     if let Some(bundle) = bundle {
         let file = File::open(bundle)?;
         let size = file.metadata()?.len();
+        contents.add(size, false)?;
         tar.append_data(&mut header(size, 0o644), "bundle", file)?;
     }
     for (path, entry) in manifest.files.iter().filter(|(_, entry)| entry.sent) {
         // Reopen without following a link if it changed since we gathered the files.
         let file = kuvo_os::files::open_plain(&folder.join(path))?;
         let size = file.metadata()?.len();
+        contents.add(size, false)?;
+        if path.len() as u64 + 7 > MAX_NAME { return Err(too_big()); }
         let mode = if entry.exec { 0o755 } else { 0o644 };
         // (Read only as far as it was when its size was taken: a file that grows meanwhile can't
         // make the entry lie about its size.)
@@ -421,6 +470,7 @@ pub fn chunk(home: &Path, from: &str, id: &str, offset: u64, len: u32) -> io::Re
 }
 
 pub(super) fn part_of(file: &Path, offset: u64, len: u32) -> io::Result<Vec<u8>> {
+    if len > kuvo_peers::project_link::CHUNK { return Err(too_big()); }
     let mut file = File::open(file)?;
     io::Seek::seek(&mut file, io::SeekFrom::Start(offset))?;
     let mut bytes = Vec::with_capacity(len as usize);
@@ -458,7 +508,7 @@ fn clean_unpacked(into: &Path) {
 
 pub(super) fn unpack(pack: &Path, into: &Path, cancel: Arc<AtomicBool>) -> io::Result<Manifest> {
     let result = unpacking(pack, into, &cancel);
-    if cancelled(&cancel) {
+    if result.is_err() || cancelled(&cancel) {
         clean_unpacked(into);
     }
     result
@@ -477,12 +527,29 @@ fn unpacking(pack: &Path, into: &Path, cancel: &AtomicBool) -> io::Result<Manife
     }
     std::fs::create_dir_all(into)?;
     let gz = flate2::read::GzDecoder::new(io::BufReader::new(File::open(pack)?));
-    let mut tar = tar::Archive::new(gz);
+    // Include tar metadata and padding in a separate ceiling on the decompressed stream.
+    let mut tar = tar::Archive::new(gz.take(MOST + (MAX_ENTRIES as u64 * 1024)));
+    let mut contents = Contents::default();
     tar.set_preserve_permissions(false);
-    for entry in tar.entries()? {
+    // The writer uses GNU long names. Read those explicitly so tar never collects
+    // unbounded extension records in memory before handing us a file.
+    let mut long_name = None;
+    for entry in tar.entries()?.raw(true) {
         if cancelled(cancel) { return Err(stopped()); }
         let mut entry = entry?;
-        let path = entry.path()?.to_string_lossy().into_owned();
+        if entry.header().entry_type().is_gnu_longname() {
+            if long_name.is_some() || entry.size() > MAX_NAME { return Err(too_big()); }
+            let mut name = String::new();
+            entry.read_to_string(&mut name)?;
+            if name.ends_with('\0') { name.pop(); }
+            long_name = Some(name);
+            continue;
+        }
+        let path = match long_name.take() {
+            Some(name) => name,
+            None => entry.path()?.to_string_lossy().into_owned(),
+        };
+        contents.add(entry.size(), path == "manifest.json")?;
         let fine = path == "manifest.json" || path == "bundle" || path.strip_prefix("files/").is_some_and(safe_path);
         if !fine || entry.header().entry_type() != tar::EntryType::Regular {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("A pack can't hold {path}.")));
@@ -491,10 +558,14 @@ fn unpacking(pack: &Path, into: &Path, cancel: &AtomicBool) -> io::Result<Manife
         if cancelled(cancel) { return Err(stopped()); }
         if let Some(parent) = at.parent() { std::fs::create_dir_all(parent)?; }
         if cancelled(cancel) { return Err(stopped()); }
-        io::copy(&mut entry, &mut File::create(&at)?)?;
+        let size = entry.size();
+        if io::copy(&mut entry, &mut File::create(&at)?)? != size {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
     }
     if cancelled(cancel) { return Err(stopped()); }
     let manifest: Manifest = serde_json::from_slice(&std::fs::read(into.join("manifest.json"))?)?;
+    if manifest.files.len() > MAX_ENTRIES { return Err(too_big()); }
     if manifest.format_version != 1 || !manifest.files.keys().all(|path| safe_path(path)) {
         return Err(io::Error::new(io::ErrorKind::InvalidData, "A pack from a newer Kuvo Code, or a damaged one."));
     }
@@ -886,6 +957,59 @@ mod tests {
     fn a_pack_names_only_files_inside_its_project() {
         for fine in ["README.md", "src/main.rs", ".github/workflows/ci.yml", ".env"] { assert!(safe_path(fine), "{fine}"); }
         for not in ["", "../x", "/etc/passwd", "a/../../b", ".git/config", "src/.git/hooks/pre-commit", "./x"] { assert!(!safe_path(not), "{not}"); }
+    }
+
+    #[test]
+    fn long_project_names_round_trip_within_the_budget() {
+        let test = tempfile::tempdir().unwrap();
+        let pack = test.path().join("pack.tgz");
+        let into = test.path().join("unpacked");
+        let name = "a".repeat(120);
+        let file = test.path().join(&name);
+        std::fs::write(&file, b"here").unwrap();
+        let mut manifest = Manifest { format_version: 1, ..Default::default() };
+        manifest.files.insert(name.clone(), Entry { digest: digest_of(&file).unwrap(), sent: true, exec: false, env: false });
+        write_pack(&pack, &manifest, None, test.path()).unwrap();
+        unpack(&pack, &into, Arc::new(AtomicBool::new(false))).unwrap();
+        assert_eq!(std::fs::read(into.join("files").join(name)).unwrap(), b"here");
+    }
+
+    #[test]
+    fn project_files_share_one_budget() {
+        let mut contents = Contents::default();
+        contents.add(512, true).unwrap();
+        contents.add(MOST - 512, false).unwrap();
+        assert!(contents.add(1, false).is_err());
+        let mut full = Contents { entries: MAX_ENTRIES, bytes: 0 };
+        assert!(full.add(0, false).is_err());
+    }
+
+    #[test]
+    fn a_copy_is_bounded_before_fetching() {
+        let id = "a".repeat(64);
+        for (size, allowed) in [(MOST, true), (MOST + 1, false)] {
+            assert_eq!(serde_json::from_value::<Built>(serde_json::json!({"id":id,"size":size})).is_ok(), allowed);
+        }
+    }
+
+    #[test]
+    fn an_oversize_entry_is_refused_before_creating_the_file() {
+        let test = tempfile::tempdir().unwrap();
+        let pack = test.path().join("pack.tgz");
+        let into = test.path().join("unpacked");
+        for (name, size) in [("files/data", MOST + 1), ("manifest.json", 64 << 20)] {
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            header.set_path(name).unwrap();
+            header.set_size(size);
+            header.set_cksum();
+            let mut gzip = flate2::write::GzEncoder::new(File::create(&pack).unwrap(), flate2::Compression::fast());
+            gzip.write_all(header.as_bytes()).unwrap();
+            gzip.finish().unwrap();
+            let error = unpack(&pack, &into, Arc::new(AtomicBool::new(false))).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(!into.exists());
+        }
     }
 
     #[test]

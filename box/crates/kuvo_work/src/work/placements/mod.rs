@@ -1226,6 +1226,7 @@ impl Placements {
     /// Pulls pack `built` from `key` into `staging`, on from what's there of it already.
     async fn pull_into(&self, link: &Link, key: ComputerKey, staging: &Path, built: &pack::Built, progress: impl Fn(u64, Option<u64>)) -> Result<PathBuf, Pull> {
         use std::io::Write as _;
+        built.check().map_err(|error| Pull::Failed(error.to_string()))?;
         let staging = staging.to_owned();
         std::fs::create_dir_all(&staging).map_err(|error| Pull::Failed(error.to_string()))?;
         let part = staging.join(format!("{}.part", built.id));

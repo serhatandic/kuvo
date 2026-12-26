@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- The 4 GiB limit for a project copy now applies to the unpacked files as well as the download.
 - Kuvo stops reading an unusually large sign-in reply from a connected service.
 - Kuvo asks clipboard histories to skip values copied from the Vault where supported. It clears its copy after a minute if you haven’t copied anything else.
 - Windows Setup and Kuvo’s launcher use the system’s libraries and include the runtime they need.
