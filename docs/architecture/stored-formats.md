@@ -409,6 +409,10 @@ values, and tell those as new. Once the update is kept (`settled`), the files ne
 
 ## Managed files in backups and moves
 
+The source journal binds the transcript digest to the generation and hash before offering a bundle. A change to its conversation family is saved before settling the new family. The destination saves the family and attachment names before installing anything. With no attachments this can be the save that claims the wake folder. Native placement has its own undo journal, so the digest of a placed chat is saved with its arrival before acknowledging it.
+
+Before removing the first original, the source records both the completed backup and its intended path in the trash in one save. A restart keeps that path, or assigns one to a backup saved by an older release. The finishing journal stays until the outcome is saved. A failed cleanup leaves the journal for the next attempt.
+
 - The session attachment store owns the regular files under the box and Mac attachment roots; expiry and deletion stay with it. A Work Queue item's file list defines its promised files and sizes.
 - Attachments are opaque bytes whatever their name.
 - A move inventories both attachment roots for the root session and carried children, plus managed references in exports and waiting prompts. Each file has its own identity, size and SHA-256, and a missing managed reference blocks the move. Installation assigns an absolute path under the destination session's attachment folder and rewrites known paths in engine exports, bridge transcripts, session metadata and the waiting queue: in generated notes only absolute-path lines of the final attachment block change; bare prose paths and provider-private native files keep their text. Moved payloads are exempt from the 14-day upload cleanup.
