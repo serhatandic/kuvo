@@ -336,7 +336,7 @@ mod tests {
                 "runningRelease": "0.8.0-beta.65",
                 "serverGeneration": "new-start"
             })).unwrap();
-            let row=Read::Answer(proof).status("Studio","0.8.0-beta.65",0.);
+            let row=Read::Answer(proof).status("Studio","0.8.0-beta.65","0.8.0-beta.65",0.);
             assert_eq!(row.mark, Mark::Current, "{:?}",kuvo_protocol::gate::compatibility(&features));
         }
     }

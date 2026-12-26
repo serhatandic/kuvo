@@ -229,6 +229,8 @@ pub enum UsageSample {
     Landing,
     /// The same, Max's 5-hour used up until it resets at 15:11.
     LandingOut,
+    /// The GitHub page's picture: six agents' plans, all with room.
+    Readme,
     /// The box's cards and rings (#952): Claude's two accounts behind one ring (Max active, $20 used up), Codex with two resets, and 20 Antigravity accounts behind one ring.
     Cards,
     /// The same with four Antigravity accounts, Claude before its first reading, and Codex with no reset.
@@ -311,7 +313,7 @@ pub fn answer(areas: &Areas, method: &str, route: &str, now: f64, needing: usize
         "kuvo/agents/api/kuvo/limits" | "kuvo/agents/api/kuvo/limits/refresh" | "kuvo/agents/api/kuvo/limits/attention" => {
             let (rows, rail) = match areas.usage {
                 _ if areas.empty => (Vec::new(), json!([])),
-                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::CardsEveryKind | UsageSample::Landing | UsageSample::LandingOut => {
+                UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::CardsEveryKind | UsageSample::Landing | UsageSample::LandingOut | UsageSample::Readme => {
                     let (mut rows, mut rail) = carded(now, areas.usage, areas.resets_used);
                     updated(&mut rows, &mut rail);
                     if !areas.before_rows {
@@ -863,7 +865,7 @@ fn accounts(now: f64, sample: UsageSample) -> Vec<Value> {
     ];
     match sample {
         // (Served with their cards, `carded`.)
-        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::CardsEveryKind | UsageSample::Landing | UsageSample::LandingOut | UsageSample::Case(_) => {}
+        UsageSample::Default | UsageSample::Cards | UsageSample::CardsFew | UsageSample::CardsAsOf | UsageSample::CardsRead | UsageSample::CardsMixed | UsageSample::CardsSaid | UsageSample::CardsPlans | UsageSample::CardsUnread | UsageSample::CardsTall | UsageSample::CardsRingLow | UsageSample::CardsOneOld | UsageSample::CardsFable | UsageSample::CardsEveryKind | UsageSample::Landing | UsageSample::LandingOut | UsageSample::Readme | UsageSample::Case(_) => {}
         UsageSample::Many => {
             rows.insert(4, row("antigravity", "Antigravity", Some("antigravity"), "", "Pro", vec![
                 window("gemini-5h", "Gemini · 5-hour", 0.35, 4.0 * HOUR, Some(300), None, Some("Gemini · 5-hour")),
@@ -1421,6 +1423,19 @@ fn carded(now: f64, sample: UsageSample, resets_used: u32) -> (Vec<Value>, Value
             ], json!({ "title": "Grok Build", "name": "Pro" }));
             let rail = json!([group(vec![max.clone(), pro.clone()]), single(&codex), single(&gemini), single(&grok)]);
             (vec![max, pro, codex, gemini, grok], rail)
+        }
+        UsageSample::Readme => {
+            let two = |id: &str, service: &str, title: &str, plan: &str, five: f64, week: f64| {
+                row(id, service, title, "", plan, vec![window("five_hour", "Session", five, 2.6 * HOUR, 300), window("seven_day", "Weekly", week, 4.0 * DAY, 10080)], json!({ "title": title, "name": plan }))
+            };
+            let month = |id: &str, service: &str, title: &str, plan: &str, used: f64| row(id, service, title, "", plan, vec![window("cycle", "Monthly", used, 12.0 * DAY, 43200)], json!({ "title": title, "name": plan }));
+            let rows = vec![
+                two("claude#max", "claude", "Claude", "Max", 0.24, 0.31), two("codex#pro", "codex", "Codex", "Pro", 0.38, 0.22),
+                two("antigravity#pro", "antigravity", "Antigravity", "Pro", 0.12, 0.35), month("cursor#pro", "cursor", "Grok Build", "Pro", 0.45),
+                two("opencode#go", "opencode", "OpenCode Go", "Go", 0.08, 0.17), month("copilot#pro", "copilot", "Copilot", "Pro", 0.2),
+            ];
+            let rail = json!(rows.iter().map(single).collect::<Vec<_>>());
+            (rows, rail)
         }
         UsageSample::CardsEveryKind => {
             // (A month's window, as the box titles it, and one read `ago` minutes back: old past

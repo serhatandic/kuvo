@@ -89,6 +89,7 @@ impl App {
                 installed: view.installed?,
                 waiting: view.waiting.map(|waiting| Waiting { version: waiting.version, since: waiting.since.into() }),
                 said: view.said,
+                held: view.held,
                 back: view.back.map(|back| Back { words: back.words(), version: back.from }),
                 checked: update_status::checked(&self.home).map(Into::into),
                 busy: view.preparing || updater::busy(&self.home),

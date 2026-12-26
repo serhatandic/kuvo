@@ -131,17 +131,21 @@ impl Checkbox {
     }
 }
 
+/// A checkbox's group: its box answers a pointer anywhere on it.
+const CHECKBOX: &str = "checkbox";
+
 impl RenderOnce for Checkbox {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
         let checked = self.checked;
         let disabled = self.disabled;
-        let accent_text = c.accent_text;
         let ring = c.focus_ring;
         let selector = self.id.to_string();
         // Disabled reads as such at a glance, in light and dark: a filled, sunken box with a soft
         // edge (no empty well to click) and a faint label.
+        // The box answers the pointer, also from its label: words that change colour read as a link.
         let box_ = div()
+            .id("box")
             .flex()
             .flex_none()
             .items_center()
@@ -149,10 +153,19 @@ impl RenderOnce for Checkbox {
             .size(px(16.))
             .rounded(radius::SMALL)
             .map(|d| match (checked, disabled) {
-                (true, false) => d.bg(c.accent).child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.text_on_accent)),
+                (true, false) => d
+                    .bg(c.accent)
+                    .group_hover(CHECKBOX, |s| s.bg(c.accent_hover))
+                    .group_active(CHECKBOX, |s| s.bg(c.accent_pressed))
+                    .child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.text_on_accent)),
                 (true, true) => d.bg(c.sunken).border_1().border_color(c.border).child(Icon::new(IconName::Check).size(IconSize::Nav).color(c.text_faint)),
                 (false, true) => d.bg(c.sunken).border_1().border_color(c.border),
-                (false, false) => d.bg(c.surface).border_1().border_color(c.border_strong),
+                (false, false) => d
+                    .bg(c.surface)
+                    .border_1()
+                    .border_color(c.border_strong)
+                    .group_hover(CHECKBOX, |s| s.border_color(c.text_faint))
+                    .group_active(CHECKBOX, |s| s.bg(c.element).border_color(c.text_muted)),
             })
             .when(disabled, |d| {
                 let selector = format!("{selector}-disabled");
@@ -165,7 +178,7 @@ impl RenderOnce for Checkbox {
         let mut root = div()
             .debug_selector(move || selector)
             .id(self.id)
-            .group("checkbox")
+            .group(CHECKBOX)
             .flex()
             .items_center()
             .gap(space::S2)
@@ -180,8 +193,7 @@ impl RenderOnce for Checkbox {
                 .cursor_pointer()
                 .tab_index(0)
                 .rounded(radius::SMALL)
-                .focus_visible(move |s| s.shadow(crate::button::focus_ring(ring)))
-                .when(!checked, |d| d.hover(move |s| s.text_color(accent_text)));
+                .focus_visible(move |s| s.shadow(crate::button::focus_ring(ring)));
             if let Some(handler) = self.on_change {
                 root = root.on_click(move |_, window, cx| handler(!checked, window, cx));
             }

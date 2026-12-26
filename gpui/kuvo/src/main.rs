@@ -66,7 +66,7 @@ fn main() {
         #[cfg(target_os = "macos")]
         std::process::exit(goes.parse().map_or(1, |goes| kuvo::reopen::mac_brings_back(goes, brings_back == kuvo::reopen::BRINGS_BACK)));
         #[cfg(not(target_os = "macos"))]
-        std::process::exit(std::env::current_exe().ok().zip(goes.parse().ok()).map_or(1, |(own, goes)| kuvo::reopen::bring_back(&own, goes)));
+        std::process::exit(std::env::current_exe().ok().zip(goes.parse().ok()).map_or(1, |(own, goes)| kuvo_installed_app::coming_back::bring_back(&own, goes)));
     }
     // Windows: this app registered as what opens `kuvo-code://` links for your account, or taken
     // out (`kuvo --register-links`, `kuvo --unregister-links`: the installer's), then it ends.

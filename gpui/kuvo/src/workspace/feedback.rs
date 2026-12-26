@@ -1,7 +1,7 @@
 //! The Help sheet. The local computer keeps the draft and sends it only on request.
 use super::*;
 use kuvo_box::help::{Draft, Environment, State};
-use kuvo_ui::{Button, CouldntLoad, LoadingLabel, Modal, ModalWidth, Notice, TextInput, Tone, small::Checkbox, text_field::{TextField, TextFieldEvent}, theme::space};
+use kuvo_ui::{Button, CouldntLoad, LoadingLabel, Modal, ModalWidth, Notice, TextInput, Tone, text_field::{TextField, TextFieldEvent}, theme::space};
 
 impl Workspace {
     pub fn show_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -44,7 +44,6 @@ pub(super) struct Feedback {
     message: Entity<TextField>,
     reply: Entity<TextField>,
     details: Option<Environment>,
-    include: bool,
     // One write at a time. While saving, remember only the latest edit or the explicit send.
     displayed: Draft,
     attempt: Option<String>,
@@ -98,7 +97,6 @@ impl Feedback {
             message,
             reply,
             details: None,
-            include: false,
             displayed: Draft::default(),
             attempt: None,
             writing: false,
@@ -124,9 +122,8 @@ impl Feedback {
             this.update(cx, |this, cx| {
                 match form {
                     Ok(form) => {
-                        this.displayed = form.draft.clone();
-                        this.details = Some(form.environment);
-                        this.include = form.draft.environment.is_some();
+                        this.details = form.environment;
+                        this.displayed = Draft { environment: this.details.clone(), ..form.draft.clone() };
                         this.message.update(cx, |field, cx| field.set_text(form.draft.message, cx));
                         this.reply
                             .update(cx, |field, cx| field.set_text(form.draft.reply_email.unwrap_or_default(), cx));
@@ -147,7 +144,7 @@ impl Feedback {
         Draft {
             message: self.message.read(cx).text().to_owned(),
             reply_email: (!reply.is_empty()).then(|| reply.to_owned()),
-            environment: if self.include { self.details.clone() } else { None },
+            environment: self.details.clone(),
         }
     }
 
@@ -211,7 +208,6 @@ impl Feedback {
                         this.reply.update(cx, |field, cx| field.set_text("", cx));
                         this.displayed = Draft::default();
                         this.attempt = None;
-                        this.include = false;
                         this.focus_next = true;
                         if this.open { Stage::Sent } else { Stage::Closed }
                     }
@@ -245,12 +241,9 @@ impl Feedback {
     fn fields(&self, id: &'static str, cx: &Context<Self>) -> Modal {
         let c = &cx.theme().colors;
         let draft = self.draft(cx);
-        let sending = self.stage == Stage::Sending;
         let label = |text: &'static str| div().text_ui(TypeSize::Small).medium().text_color(c.text).child(text);
         let group = || div().flex().flex_col().gap(space::S1_5).flex_none();
-        // (Not known while the draft is read: only the line's room is seen then.)
-        let include = self.details.as_ref().map_or_else(|| "Include Kuvo".to_owned(), |details| format!("Include Kuvo {} and {}", details.version, details.os));
-        let sheet = cx.entity().downgrade();
+        let details = self.details.as_ref().map(|details| format!(" ({}, {})", details.version, details.os)).unwrap_or_default();
         Self::frame(id)
             .child(
                 group()
@@ -283,27 +276,13 @@ impl Feedback {
                     ),
             )
             .child(
-                group()
+                div()
+                    .debug_selector(|| "feedback-details".into())
+                    .flex_none()
                     .pb(space::S2)
-                    .child(
-                        Checkbox::new("feedback-details", self.include)
-                            .disabled(sending)
-                            .label(include)
-                            .on_change(move |include, _, cx| {
-                                sheet
-                                    .update(cx, |this, cx| {
-                                        this.include = include;
-                                        this.changed(cx);
-                                    })
-                                    .ok();
-                            }),
-                    )
-                    .child(
-                        div()
-                            .text_ui(TypeSize::Small)
-                            .text_color(c.text_muted)
-                            .child("No chats, logs or screenshots are attached."),
-                    ),
+                    .text_ui(TypeSize::Small)
+                    .text_color(c.text_muted)
+                    .child(format!("Your Kuvo version and system{details} are sent too. No chats, logs or screenshots.")),
             )
     }
 
@@ -316,7 +295,6 @@ impl Feedback {
             let reason: String = match state {
                 State::Offline => "You’re offline. Reconnect and try again.".into(),
                 State::Uncertain => "We couldn’t confirm delivery. Try again.".into(),
-                State::DetailsChanged => "Kuvo changed. Uncheck the version and system before trying again.".into(),
                 State::Invalid => "Check your message and email, then try again.".into(),
                 State::Limited => seconds.map_or_else(
                     || "Try again in a few minutes.".into(),

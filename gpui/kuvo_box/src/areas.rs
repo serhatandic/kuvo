@@ -917,6 +917,9 @@ pub struct AppUpdate {
     /// Why the app isn't as new as it could be, in the box's words.
     #[serde(default)]
     pub said: Option<String>,
+    /// Why the version that waits still does though the app restarted for it, in the box's words.
+    #[serde(default)]
+    pub held: Option<String>,
     /// The version that didn't open, so the app went back from it.
     #[serde(default)]
     pub back: Option<AppWentBack>,
