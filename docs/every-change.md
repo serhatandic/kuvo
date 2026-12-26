@@ -8,6 +8,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.
+- If you press Stop or Send Now while an agent is starting, your next message brings along the one it missed, including the paths to its files.
 - Storage can put away a worktree while checking what deleting its session would remove. That check could make Git say the worktree was busy or had changed.
 - Opening the model picker no longer starts Codex a second time to check a version Kuvo already knows.
 - After an update, new Codex conversations use the new permission checks even while another is waiting for your answer. If a conversation needs to switch Codex processes while it still has background work, Kuvo asks you to retry after that work ends.
