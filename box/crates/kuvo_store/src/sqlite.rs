@@ -465,6 +465,14 @@ impl<S: Schema> Database<S> {
         done
     }
 
+    /// Release the owner's handle and prevent it reopening while moving
+    /// a damaged database aside. The caller excludes other writers.
+    pub(crate) fn while_closed<T>(&self, f: impl FnOnce() -> T) -> T {
+        let mut kept = guard(&self.connection);
+        *kept = None;
+        f()
+    }
+
     /// Told after each change saved here.
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()

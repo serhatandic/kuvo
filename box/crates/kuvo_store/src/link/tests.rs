@@ -402,3 +402,70 @@ fn an_unfamiliar_choice_format_survives_an_edit_and_empty_maps_stay_empty() {
         assert_eq!(read::<Value>(&path).unwrap().unwrap(), record);
     }
 }
+
+fn damaged_import(state: bool) {
+    for trial in [true, false] {
+        for on_save in [true, false] {
+            let root = fixture(trial);
+            let home = root.path();
+            let path = home.join(PATH);
+            if state {
+                let db = rusqlite::Connection::open(home.join(FILE)).unwrap();
+                db.execute("UPDATE state SET revision=x'01'", []).unwrap();
+            } else {
+                fs::write(home.join(FILE), b"damaged mirror").unwrap();
+            }
+            let bytes = fs::read(home.join(FILE)).unwrap();
+            let old = fs::read(&path).unwrap();
+            let inspected = read::<Value>(&path);
+            assert_eq!(fs::read(home.join(FILE)).unwrap(), bytes);
+            let save = if on_save {
+                write(&path, &change(2))
+            } else {
+                prepare(home)
+            };
+            if !trial {
+                assert!(inspected.is_err());
+                assert!(save.is_err());
+                assert_eq!(fs::read(home.join(FILE)).unwrap(), bytes);
+                assert_eq!(fs::read(&path).unwrap(), old);
+                continue;
+            }
+            assert_eq!(inspected.unwrap().unwrap(), change(1));
+            save.unwrap();
+            let kept = fs::read_dir(home.join("run"))
+                .unwrap()
+                .flatten()
+                .find(|e| {
+                    e.file_name()
+                        .to_string_lossy()
+                        .starts_with("setup-damaged-")
+                })
+                .unwrap();
+            assert_eq!(fs::read(kept.path().join("setup.db")).unwrap(), bytes);
+            let n = if on_save { 2 } else { 1 };
+            assert_eq!(read::<Value>(&path).unwrap().unwrap(), change(n));
+            assert_eq!(
+                rusqlite::Connection::open(home.join(FILE))
+                    .unwrap()
+                    .query_row("SELECT confirmed FROM state", [], |row| row
+                        .get::<_, bool>(0))
+                    .unwrap(),
+                false
+            );
+            fs::remove_file(home.join("run/test-storage-trial")).unwrap();
+            prepare(home).unwrap();
+            assert_eq!(read::<Value>(&path).unwrap().unwrap(), change(n));
+        }
+    }
+}
+
+#[test]
+fn a_damaged_trial_file_is_kept_and_rebuilt() {
+    damaged_import(false);
+}
+
+#[test]
+fn a_damaged_trial_state_is_kept_and_rebuilt() {
+    damaged_import(true);
+}
