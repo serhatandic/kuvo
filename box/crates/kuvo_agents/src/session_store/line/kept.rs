@@ -11,7 +11,7 @@
 use super::{Admission, Line, Resolution};
 use crate::session_store::handover::receipts;
 use crate::{
-    inbox::{Input, StartState},
+    inbox::{IfAbsent, Input, StartState},
     session_store::{SessionHeader, read_agent, read_row, slots, valid_id},
 };
 use kuvo_store::{
@@ -138,6 +138,17 @@ impl Line {
         Ok(())
     }
 
+    /// As `put_in`, for the computer it moves to, whose Kuvo may be an earlier one: that one begins
+    /// again whatever has a start, and only a start that may be begun again keeps it.
+    pub(in crate::session_store) fn put_in_to_move(&self, agent: &mut Map<String, Value>) -> io::Result<()> {
+        let mut line = self.clone();
+        line.take_start_back();
+        for input in &mut line.inputs {
+            input.starts.take_if(|start| start.if_absent != IfAbsent::Retry);
+        }
+        line.put_in(agent)
+    }
+
     /// This runs with both the conversation and its queue edit held.
     /// If the receipt cannot be saved, neither release the input nor
     /// authorize the native write.
@@ -176,7 +187,7 @@ impl Line {
                 && start.carrier.is_some()
             {
                 // Guard the late write under the conversation lock.
-                if !receipts::proven(&agent, &id) {
+                if receipts::owed(&agent, &id) {
                     return Err(io::ErrorKind::Interrupted.into());
                 }
                 for carried in receipts::carried(&agent, &id) {

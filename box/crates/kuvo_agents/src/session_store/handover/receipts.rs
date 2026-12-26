@@ -72,6 +72,14 @@ pub(in crate::session_store) fn proven(agent: &Agent, turn: &str) -> bool {
         .any(|r| r.phase == Phase::Proven)
 }
 
+/// No agent had what the turn starts with, and it's owed to the next one: an attempt that was
+/// taken back can't be written any more. (A turn its agent began itself, or that an earlier Kuvo
+/// left to be tried again, has no receipts, and owes nothing.)
+pub(in crate::session_store) fn owed(agent: &Agent, turn: &str) -> bool {
+    !proven(agent, turn) && agent.get("missedPrompts").and_then(Value::as_array)
+        .is_some_and(|ids| ids.iter().any(|id| id == turn))
+}
+
 pub(in crate::session_store) fn carried(agent: &Agent, turn: &str) -> impl Iterator<Item = String> {
     attempts(agent, turn)
         .into_iter()

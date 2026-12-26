@@ -613,6 +613,7 @@ async fn run<F, Fut>(
         // temporary foreground entry before the portable idle row can be read.
         foreground.end_all();
         let result = end.result();
+        writer.ended_by_agent = matches!(&end, End::Reported(_, result) if !matches!(result.outcome, Outcome::AgentExited(_)));
         // A confirmed process exit allows a negative history answer
         // to settle the write. Give a busy adapter a bounded chance.
         // The durable queue checks again after the adapter retires.

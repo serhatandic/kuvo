@@ -110,6 +110,12 @@ pub(crate) struct Projection {
     read: BTreeSet<String>,
     /// What its agent keeps past this turn's end (`MessageRead::NextTurn`).
     kept: Vec<String>,
+    /// What its agent took and hasn't named yet (`MessageRead::Later`).
+    later: BTreeSet<String>,
+    /// Its agent ended the turn itself, its process still there: what it says nothing of, it has.
+    pub(crate) ended_by_agent: bool,
+    /// An earlier resident began it: what its agent took then may have gone unnoticed.
+    recovered: bool,
     /// Rows of messages read, or unread at its end, not out of the line yet: ID, row, and how each
     /// leaves it.
     recorded: Vec<(String, Value, crate::inbox::Left)>,
@@ -333,6 +339,9 @@ impl Projection {
             unread: Vec::new(),
             read: BTreeSet::new(),
             kept: Vec::new(),
+            later: BTreeSet::new(),
+            ended_by_agent: true,
+            recovered: matches!(input.kind, TurnKind::Recover { .. }),
             recorded: Vec::new(),
             live: true,
             breaks,
@@ -464,7 +473,7 @@ impl Projection {
     /// saw, but not an idle row, a second user row, or a second repository snapshot. The next maker
     /// continues this writer.
     pub(crate) async fn finish_attempt(&mut self, result: &TurnResult, why: Again) -> io::Result<()> {
-        self.finish_steers(result).await?;
+        let result = &self.finish_steers(result).await?;
         let error = match &result.outcome {
             Outcome::Failed(error) => Some(error.clone()),
             _ => None,
@@ -1452,11 +1461,12 @@ impl TurnWriter for Projection {
                 #[cfg(debug_assertions)]
                 kuvo_store::test_stop::at("start-settled");
             }
+            let mut ended = None;
             if let TurnEvent::Finished(result) = &event.event {
                 if self.delivery == PromptDelivery::Unconfirmed {
                     self.store.unconfirmed_start(&self.session, &self.turn).await?;
                 }
-                self.finish_steers(result).await?;
+                ended = Some(self.finish_steers(result).await?);
             }
             let mut rows = self.rows(&event.event);
             if !self.prior.is_empty() && matches!(event.event, TurnEvent::StepEnded { error: None, .. }) {
@@ -1487,7 +1497,7 @@ impl TurnWriter for Projection {
                 }
                 return Ok(());
             }
-            if let TurnEvent::Finished(result) = &event.event
+            if let Some(result) = &ended
                 && !self.summary
                 && !self.child
                 && let Some(last) = rows.last().and_then(|row| row["id"].as_str())
@@ -1539,12 +1549,14 @@ impl TurnWriter for Projection {
 
     fn abandon<'a>(&'a mut self, error: &'a io::Error) -> AdapterCall<'a, ()> {
         Box::pin(async move {
+            self.ended_by_agent = false;
             self.apply(&failed(error)).await
         })
     }
 
     fn stopped(&mut self) -> AdapterCall<'_, ()> {
         Box::pin(async move {
+            self.ended_by_agent = false;
             self.apply(&EventEnvelope {
                 position: None,
                 delivery: crate::session::Delivery::Live,
@@ -1587,7 +1599,12 @@ impl Projection {
                 self.record_read(vec![id.to_owned()]).await
             }
             MessageRead::Now => self.record_read(vec![id.to_owned()]).await,
+            MessageRead::Later => {
+                self.later.insert(id.to_owned());
+                Ok(())
+            }
             MessageRead::AfterStep => {
+                self.later.remove(id);
                 if !self.unread.iter().any(|unread| unread.id == id) {
                     let next_under_way = self.current.is_none_or(|step| self.ends_in_tools(step))
                         && !self.steps.last().is_some_and(runs_a_tool);
@@ -1685,6 +1702,7 @@ impl Projection {
             .filter(|input| !ids.contains(&input.id) && self.unread.iter().any(|unread| unread.id == input.id))
             .map(|input| input.id.clone()).collect::<Vec<_>>());
         self.unread.retain(|unread| !ids.contains(&unread.id));
+        self.later.retain(|id| !ids.contains(id));
         self.read.extend(ids.iter().cloned());
         let read = self.handed_over(|input| ids.contains(&input.id)).await?;
         let sure = self.live && !self.steps.iter().any(runs_a_tool);
@@ -1869,8 +1887,6 @@ impl Projection {
         Ok(rest)
     }
 
-    /// A read event chooses the position of a steer. Its absence
-    /// cannot retract the agent's acceptance.
     fn steer_row(&mut self, input: crate::inbox::Input, result: &TurnResult) -> Value {
         use crate::inbox::Left;
         let row = input.row();
@@ -1883,25 +1899,55 @@ impl Projection {
         row
     }
 
-    /// Project only steers the adapter accounted for. A pending write without
-    /// a receipt stays in the line. A steer the agent explicitly keeps for
-    /// its next turn needs no further delivery from Kuvo.
-    async fn finish_steers(&mut self, result: &TurnResult) -> io::Result<()> {
+    /// The messages its agent took and that are still in line as its turn ends. Taken isn't read:
+    /// one it names once it reads it, and hasn't, it missed, and its next turn is told it. One it
+    /// says nothing of it read, unless the agent went or was stopped with it: then it's asked
+    /// (`Service::reconcile_steers`), and the message stays in line until it has answered. What
+    /// the agent keeps for its next turn needs no further delivery. The result, with all it missed.
+    async fn finish_steers(&mut self, result: &TurnResult) -> io::Result<TurnResult> {
+        let mut result = result.clone();
         let unread = std::mem::take(&mut self.unread);
+        let later = std::mem::take(&mut self.later);
         let left = self.handed_over(|input| {
-            input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken)
-                || unread.iter().any(|unread| unread.id == input.id) || self.kept.contains(&input.id) || result.missed.contains(&input.id)
+            input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken && receipt.under_way)
+                || unread.iter().any(|unread| unread.id == input.id) || later.contains(&input.id)
+                || self.kept.contains(&input.id) || result.missed.contains(&input.id)
         }).await?;
-        let left = self.stand_before_answers(left, &unread, result).await?;
-        if !left.is_empty() {
-            self.keep_files(&left, self.live).await;
-            let rows = left.into_iter().map(|input| self.steer_row(input, result)).collect();
+        let (mut stands, mut asked, mut answered) = (Vec::new(), Vec::new(), false);
+        for input in left.into_iter().rev() {
+            let waits = unread.iter().find(|unread| unread.id == input.id);
+            // (What it answered it read, and so all it got before that.)
+            answered |= waits.is_some_and(|unread| self.before_an_answer(unread).is_some());
+            let already = input.steer_receipt.as_ref().is_some_and(|receipt| receipt.missed);
+            if !result.missed.contains(&input.id) && !self.kept.contains(&input.id) {
+                if already || later.contains(&input.id) || self.child {
+                    result.missed.push(input.id.clone());
+                } else if !answered && !(self.ended_by_agent && match waits {
+                    Some(_) => matches!(result.outcome, Outcome::Succeeded),
+                    None => !self.recovered,
+                }) {
+                    asked.push(input.id);
+                    continue;
+                }
+            }
+            stands.insert(0, input);
+        }
+        let missed: Vec<_> = stands.iter().map(|input| input.id.clone()).filter(|id| result.missed.contains(id)).collect();
+        if !missed.is_empty() || !asked.is_empty() {
+            self.store.steers_ended(&self.session, missed, asked).await?;
+        }
+        #[cfg(test)]
+        cuts::at("missed");
+        let stands = self.stand_before_answers(stands, &unread, &result).await?;
+        if !stands.is_empty() {
+            self.keep_files(&stands, self.live).await;
+            let rows = stands.into_iter().map(|input| self.steer_row(input, &result)).collect();
             // (On disk before the cursor of what the agent saw looks for them.)
             self.write_saved(rows).await?;
             self.leave_recorded().await;
         }
         self.kept.clear();
-        Ok(())
+        Ok(result)
     }
 
     /// What was read leaves the line once its row is on disk. (A stop between the two leaves it

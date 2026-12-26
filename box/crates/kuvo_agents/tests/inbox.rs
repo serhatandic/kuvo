@@ -3330,6 +3330,49 @@ async fn late_native_offer_after_stop_is_declined_until_next_user_message() {
     case.settled(&id, 3).await;
 }
 
+// A turn its agent began was handed nothing to have a receipt for: it goes on all the same when its
+// process goes.
+#[tokio::test]
+async fn a_turn_its_agent_began_goes_on_after_its_process_is_lost() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_ownexits");
+    case.with(|script| script.continuity = true);
+    case.send(&id, "first", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let own = case.with(|script| {
+        script.mode = Mode::Works;
+        script.own_turns.clone().unwrap()
+    });
+    assert!(own.offer(&id, "codex-cli").await);
+    until("its own turn", || case.with(|script| script.spoke) == 2).await;
+    let turn = case.with(|script| script.turns[1].0.clone());
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::AgentExited(None));
+    case.settled(&id, 2).await;
+    assert_eq!(case.idles(&id).await[1]["outcome"], "succeeded");
+    assert_eq!(case.with(|script| script.turns[2].0.clone()), turn);
+    assert_eq!(case.runs().len(), 3);
+}
+
+// Beta 104 kept no receipts: the turn it left to be tried again goes on here.
+#[tokio::test]
+async fn a_turn_an_earlier_kuvo_left_to_be_tried_again_goes_on_without_receipts() {
+    let mut case = Case::new().await;
+    case.with(|script| script.continuity = true);
+    let id = case.create("ses_earlierretry");
+    let turn = case.waits_to_retry(&id).await;
+    let handover = case.hands_over().await;
+    let file = case.root.join("agents/sessions").join(&id).join("agent.json");
+    let mut agent: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    agent.as_object_mut().unwrap().remove("promptReceipts");
+    std::fs::write(&file, agent.to_string()).unwrap();
+    case.with(|script| script.mode = Mode::Replies);
+    let _before = case.next(handover).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.idles(&id).await[0]["outcome"], "succeeded");
+    assert_eq!(case.with(|script| script.turns[3].0.clone()), turn);
+}
+
 #[tokio::test]
 async fn an_idle_thread_opened_before_the_resident_can_offer_its_next_turn() {
     let scratch = tempfile::tempdir().unwrap();

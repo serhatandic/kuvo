@@ -778,6 +778,8 @@ pub enum MessageRead {
     /// It took it and doesn't say when it reads it: that's once the step under way has ended,
     /// with its tools.
     AfterStep,
+    /// It took it, and names it once it reads it: one it hasn't named as its turn ends, it missed.
+    Later,
     /// It keeps it past the end of this turn, and reads it as its next one starts.
     NextTurn,
 }

@@ -1,6 +1,7 @@
 //! Cut the resident at each durable boundary and open a new one on
 //! exactly what was on disk. Only the five native agents are scripted.
 use super::*;
+use kuvo_agents::inbox::SavedReceipt;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Message {
@@ -237,6 +238,14 @@ fn receipt_cut_matrix() {
                 let (home, id) = resident().block_on(confirmed(message, kind, cut, words, receipts));
                 resident().block_on(async {
                     let mut case = restart(home, kind, receipts.then_some(true)).await;
+                    // It took the steer, and can't say whether it read it: that's for the person.
+                    if !receipts && message == Message::Steer && cut == ReceiptCut::BeforeRow {
+                        line_until(&case, CHAT, &at, |line| {
+                            line.iter().any(|m| m.id == id && m.steer_receipt.as_ref().is_some_and(SavedReceipt::left_unconfirmed))
+                        }).await;
+                        check(&mut case, &id, words, Cut::AwaitingReceipt, &at).await;
+                        return;
+                    }
                     line_until(&case, CHAT, &at, |line| !line.iter().any(|m| m.id == id)).await;
                     check(&mut case, &id, words, Cut::Received, &at).await;
                     assert_eq!(

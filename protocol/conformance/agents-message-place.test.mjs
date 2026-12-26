@@ -135,7 +135,42 @@ for (const restarts of [false, true]) {
   });
 }
 
-test("Codex: an accepted steer survives restart without a second delivery", { timeout: 120000 }, async t => {
+test("Codex: a message its turn never read is told to the next, once", { timeout: 120000 }, async t => {
+  const codex = await scriptedCodex();
+  t.after(() => codex.close());
+  codex.seed(id, folder(codex));
+  const said = (item, text) => ["item/completed", { item: { type: "agentMessage", id: item, text } }];
+  // (First: the next turn is told the one before too.)
+  codex.script("Go on", [said("answer", answer)]);
+  codex.script("Build it", [{ names: true }, said("working", "Working."), { until: "never" }]);
+  await codex.start();
+  await codex.prompt(id, "Build it");
+  await says(codex, "Working.");
+  await send(codex);
+  await waits(codex);
+  await accepted(codex, id);
+  // Codex's history on disk, without a message it had only in memory.
+  const { threadId } = codex.sent("turn/steer")[0].params;
+  codex.go(`codex-steered-${threadId}.json`, JSON.stringify({ id: "before", status: "interrupted", items: [
+    { type: "userMessage", id: "first", clientId: "its-own", content: [] },
+  ] }));
+  await codex.stop();
+  await codex.start();
+  // (Above or below the stop, as the turn's end was written before Kuvo went or after it came back.)
+  let stopped;
+  await until(async () => (stopped = shape(await codex.rows(id))).length === 4, "It was never in the conversation", 20000);
+  assert.deepEqual(stopped.toSorted(), ["> Build it", "Working.", "> " + question, "interrupted"].toSorted());
+  await empties(codex);
+  await codex.prompt(id, "Go on");
+  const all = await codex.idles(id, 2);
+  assert.deepEqual(shape(all), [...stopped, "> Go on", answer, "succeeded"]);
+  assert.equal(all.filter(row => row.id === sent).length, 1);
+  const told = codex.sent("turn/start").map(each => JSON.stringify(each.params.input)).filter(input => input.includes(question));
+  assert.equal(told.length, 1, "The next turn is told it, once");
+  await empties(codex);
+});
+
+test("Codex: a message sent before a Stop, and never read, is told to the next turn, once", { timeout: 60000 }, async t => {
   const codex = await scriptedCodex();
   t.after(() => codex.close());
   codex.seed(id, folder(codex));
@@ -147,22 +182,14 @@ test("Codex: an accepted steer survives restart without a second delivery", { ti
   await says(codex, "Working.");
   await send(codex);
   await waits(codex);
-  await accepted(codex, id);
-  await codex.stop();
-  await codex.start();
-  // (Its agent can't say any more whether it read it. Above or below the stop, as the turn's end
-  // was written before Kuvo went or after it came back.)
-  let stopped;
-  await until(async () => (stopped = shape(await codex.rows(id))).length === 4, "It was never in the conversation", 20000);
-  assert.deepEqual(stopped.toSorted(), ["> Build it", "Working.", "> " + question, "interrupted"].toSorted());
+  await codex.interrupt(id);
+  const stopped = ["> Build it", "Working.", "> " + question, "interrupted"];
+  assert.deepEqual(shape(await codex.idles(id)), stopped);
   await empties(codex);
   await codex.prompt(id, "Go on");
-  const all = await codex.idles(id, 2);
-  assert.deepEqual(shape(all), [...stopped, "> Go on", answer, "succeeded"]);
-  assert.equal(all.filter(row => row.id === sent).length, 1);
+  assert.deepEqual(shape(await codex.idles(id, 2)), [...stopped, "> Go on", answer, "succeeded"]);
   const told = codex.sent("turn/start").map(each => JSON.stringify(each.params.input)).filter(input => input.includes(question));
-  assert.equal(told.length, 0, "The next turn repeated an accepted steer");
-  await empties(codex);
+  assert.equal(told.length, 1, "The next turn is told it, once");
 });
 
 test("Codex: a message to a subagent stands where the subagent reads it", { timeout: 90000 }, async t => {
@@ -198,7 +225,7 @@ test("Codex: a message to a subagent stands where the subagent reads it", { time
   assert.equal(all.filter(row => row.id === sent).length, 1);
 });
 
-test("Codex: an accepted steer stays with its subagent after interruption", { timeout: 90000 }, async t => {
+test("Codex: a message a subagent never read is given to its next turn", { timeout: 90000 }, async t => {
   const codex = await scriptedCodex();
   t.after(() => codex.close());
   codex.seed(id, folder(codex));
@@ -213,7 +240,7 @@ test("Codex: an accepted steer stays with its subagent after interruption", { ti
     ["item/completed", { item: { ...call, status: "completed" } }],
     ["item/completed", { item: { type: "agentMessage", id: "parent-finished", text: "Reader started." } }],
   ]);
-  codex.script("Go on", [{ names: true }, ["item/completed", { item: { type: "agentMessage", id: "child-both", text: "Both then." } }]]);
+  codex.script("Go on", [{ names: true }, { untilTold: true }, { reads: true }, ["item/completed", { item: { type: "agentMessage", id: "child-both", text: "Both then." } }]]);
   codex.script("Once more", [{ names: true }, ["item/completed", { item: { type: "agentMessage", id: "child-more", text: "Again." } }]]);
   await codex.start();
   await codex.prompt(id, "Delegate it");
@@ -234,10 +261,12 @@ test("Codex: an accepted steer stays with its subagent after interruption", { ti
   await post("msg_goOn", "Go on");
   const all = await codex.idles(child, 2);
   assert.deepEqual(shape(all), [...stopped, "> Go on", "Both then.", "succeeded"]);
-  assert.equal(steers().length, 1, "The next turn repeated the accepted steer");
+  assert.equal(steers().length, 2, "Its next turn never had it");
+  assert.match(JSON.stringify(steers()[1].params.input), new RegExp(question.replace("?", "\\?")));
+  // It read it then: the one after isn't given it.
   await post("msg_onceMore", "Once more");
   assert.deepEqual(shape(await codex.idles(child, 3)), [...stopped, "> Go on", "Both then.", "succeeded", "> Once more", "Again.", "succeeded"]);
-  assert.equal(steers().length, 1);
+  assert.equal(steers().length, 2);
 });
 
 test("Grok Build: a message stands where its turn has it, and one held for a long step goes once", { timeout: 120000 }, async t => {

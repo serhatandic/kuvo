@@ -413,6 +413,11 @@ struct Conversation {
     waiting_files: Vec<Command>,
     editing: bool,
     checking: bool,
+    /// Steers its agent said here that it took. (Only the turn's writer hears what it read.)
+    accepted: BTreeSet<String>,
+    /// The line was to go on while its agent was still asked what it read, and how the turn before
+    /// ended (`advance`).
+    behind_asked: Option<Option<bool>>,
     /// Messages its agent was asked about and nobody could settle: they wait for the person.
     left_to_person: BTreeSet<String>,
     /// A next-step delivery may be waiting; idle step notifications do not read disk.
@@ -2656,6 +2661,7 @@ impl Service {
                 conversation.doing = Doing::Files;
                 conversation.editing = true;
                 conversation.asked = None;
+                conversation.behind_asked = None;
                 let service = self.clone();
                 state.files.spawn(async move {
                     let result = async {
@@ -2809,6 +2815,7 @@ impl Service {
             conversation.routine_stopped = false;
         }
         conversation.asked = None;
+        conversation.behind_asked = None;
         conversation.recovery = line::Recovery::None;
         conversation.switching = None;
         conversation.goes_on = false;
@@ -3583,6 +3590,7 @@ impl Service {
                     {
                         return Err(io::Error::new(ErrorKind::PermissionDenied, message));
                     }
+                    service.settle_between(&session).await;
                     service.make_attempt(&session, input, policy, remembered, why).await
                 })
             })

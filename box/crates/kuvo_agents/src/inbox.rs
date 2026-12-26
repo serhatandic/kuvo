@@ -49,12 +49,22 @@ pub struct SavedReceipt {
     /// or where the turn ends if it never does.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub taken: bool,
+    /// Its agent took it and said it never read it. Saved before its row is, which says only that
+    /// it's in the conversation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub missed: bool,
 }
 
 impl SavedReceipt {
     /// Whether nobody can say any more if the agent took it: only the person can settle it.
     pub fn left_unconfirmed(&self) -> bool {
-        self.unconfirmed && !self.under_way
+        self.unconfirmed && !self.under_way && !self.taken
+    }
+
+    /// Its agent took it, in a turn that's over without a word on whether it read it: the agent is
+    /// asked, and nothing else starts until it has answered.
+    pub fn asks_if_read(&self) -> bool {
+        self.taken && !self.under_way
     }
 }
 
@@ -933,6 +943,7 @@ mod tests {
             order: None,
             under_way: false,
             taken: false,
+            missed: false,
             unconfirmed: false,
         });
         assert_eq!(next_in_line(&doubtful, false, true, |_| false), None);

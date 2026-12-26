@@ -400,6 +400,22 @@ impl SessionStore {
         }).await.map(drop)
     }
 
+    /// A turn ended with these still in its agent's hands: `missed` it never read, and it's `asked`
+    /// about the others.
+    pub(crate) async fn steers_ended(&self, session: &str, missed: Vec<String>, asked: Vec<String>) -> io::Result<()> {
+        self.edit_line(session, move |line| {
+            for input in &mut line.inputs {
+                let Some(receipt) = &mut input.steer_receipt else { continue };
+                if missed.contains(&input.id) {
+                    (receipt.taken, receipt.missed) = (true, true);
+                } else if asked.contains(&input.id) {
+                    (receipt.taken, receipt.under_way) = (true, false);
+                }
+            }
+            ((), true)
+        }).await.map(drop)
+    }
+
     /// The subagent read `ids`, now if not in the turn it was sent them in.
     pub(crate) async fn child_read(&self, child: &str, ids: &[String]) -> io::Result<()> {
         let ids = ids.to_vec();
