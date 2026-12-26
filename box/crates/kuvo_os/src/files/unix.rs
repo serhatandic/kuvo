@@ -481,10 +481,13 @@ impl super::PinnedDirectory {
             if let Some(bits) = permissions {
                 set_mode(&file, u32::from(bits & 0o777))?;
             }
+            super::note_wait(&self.path);
             file.sync_all()?;
             self.check()?;
             check()?;
             let flags = if replace { RenameFlags::empty() } else { RenameFlags::NOREPLACE };
+            #[cfg(debug_assertions)]
+            super::said::writing(&self.path.join(name), bytes);
             renameat_with(dir, draft.as_str(), dir, name, flags)?;
             Ok(())
         })();
@@ -492,6 +495,7 @@ impl super::PinnedDirectory {
             let _ = unlinkat(dir, draft.as_str(), AtFlags::empty());
         }
         result?;
+        super::note_wait(&self.path);
         dir.sync_all()
     }
 }

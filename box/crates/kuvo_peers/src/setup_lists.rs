@@ -812,6 +812,7 @@ impl Resident {
         roster: Roster,
         endpoint: Option<Arc<relay::Endpoint>>,
     ) -> Self {
+        prune_copies(&run, &roster);
         let mut lists = read_copies(&run, &roster, LIST_FILE);
         let mut list_journals = delta::Journals::default();
         list_journals.replay(&run, &mut lists);
@@ -849,6 +850,7 @@ impl Resident {
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),
             local: Arc::new(local),
+            left: Arc::default(),
             queue_waiting: None,
             reach: Arc::new(Reach::load(&run)),
             lists,
@@ -943,6 +945,7 @@ impl Resident {
         let mut expiry_retry: Option<tokio::time::Instant> = None;
         loop {
             let mut beat = false;
+            self.view.forget_left(clock());
             let expiry = self
                 .view
                 .move_notices
@@ -986,7 +989,12 @@ impl Resident {
                         // (Only its rows changed since are made again, #5346.)
                         let before = self.view.local_lists.as_deref().map(|lists| (self.view.local.as_ref(), lists));
                         self.view.local_lists = local.publication_after(before).map(Arc::new);
-                        self.view.local = local;
+                        let before = std::mem::replace(&mut self.view.local, local);
+                        // (Where its move is told of only as its files are read again.)
+                        if before.a_moved_one_left(&self.view.local) && let Err(error) = self.refresh_move_ownership().await {
+                            eprintln!("Refreshing move ownership: {error}");
+                        }
+                        self.view.note_left(&before, clock());
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::None);
                         }
@@ -1275,6 +1283,33 @@ impl Resident {
                     if let Some(publisher) = &mut publisher { publisher.request(self.view.clone(), clock(), Refresh::Heartbeat); }
                     beat = true;
                 },
+            }
+            // Only a changed accepted membership retires copies. Going offline never does.
+            let removed = {
+                let before = publish.borrow();
+                !Arc::ptr_eq(&before.roster, &self.view.roster)
+                    && before.roster.members.iter().any(|old| self.view.roster.member(&old.key).is_none())
+            };
+            if removed {
+                let roster = self.view.roster.clone();
+                let member = |key: &ComputerKey| roster.member(key).is_some();
+                self.view.lists.retain(|key, _| member(key));
+                self.view.models.retain(|key, _| member(key));
+                self.view.earlier_accounts.retain(|key, _| member(key));
+                self.view.notice_copies.retain(|key, _| member(key));
+                self.view.archive_copies.retain(|key, _| member(key));
+                self.view.activities.retain(|key, _| member(key));
+                self.agents_told.retain(|key, _| member(key));
+                self.list_parts.retain(|key, _| member(key));
+                self.notice_parts.retain(|key, _| member(key));
+                self.bell_parts.retain(|key, _| member(key));
+                self.bell_revisions.retain(|key, _| member(key));
+                self.archive_parts.retain(|key, _| member(key));
+                self.activity_parts.retain(|key, _| member(key));
+                self.model_parts.retain(|key, _| member(key));
+                self.models_asked.retain(|key, _| member(key));
+                let run = self.run.clone();
+                let _ = tokio::task::spawn_blocking(move || prune_copies(&run, &roster)).await;
             }
             // Only a changed view is told to those who follow it: every mail from another computer
             // woke them all to work out what they show again (#5165, #5276). One that judges the
@@ -1760,7 +1795,25 @@ async fn relay_event(relay: &mut Option<Relay>) -> Option<relay::Event> {
     }
 }
 
-fn copy_path(run: &Path, key: &ComputerKey, file: &str) -> PathBuf {
+/// The only entries we own here are cache directories named by canonical computer keys.
+fn prune_copies(run: &Path, roster: &Roster) {
+    let root = run.join("peers");
+    if !root.symlink_metadata().is_ok_and(|entry| entry.is_dir()) { return; }
+    let Ok(entries) = fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(key) = kuvo_wire::keys::decode_exact::<32>(name) else { continue };
+        if encode(&key) != name || roster.member(&key).is_some() || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        if let Err(error) = kuvo_store::files::remove_tree_synced(&entry.path()) {
+            eprintln!("Removing old peer copies: {error}");
+        }
+    }
+}
+
+pub(crate) fn copy_path(run: &Path, key: &ComputerKey, file: &str) -> PathBuf {
     run.join("peers").join(encode(key)).join(file)
 }
 
@@ -2076,6 +2129,31 @@ mod announced_tests {
         for name in told.iter().filter(|name| first.contains(name)) { assert!(read.contains(name), "{name} is past what it reads"); }
     }
 
+    #[tokio::test]
+    async fn cached_pages_follow_membership_across_restarts_and_removal() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let file = |key| copy_path(&run, &key, "reads/page.json");
+        for key in [[7; 32], [8; 32]] {
+            let path = file(key);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"{}").unwrap();
+        }
+        let mut roster = other_computer();
+        roster.here = Some([1; 32]);
+        let peers = ResidentPeers::start(home.path(), roster.clone(), None, None, Arc::new(|| 1000)).await.unwrap();
+        assert!(file([7; 32]).exists(), "an offline member stays");
+        assert!(!file([8; 32]).exists(), "removed before restart");
+        let mut reader = peers.reader();
+        roster.members.clear();
+        let (_send, rosters) = watch::channel(Some(Arc::new(roster)));
+        peers.follow_setup_roster(rosters).await;
+        while !reader.view().roster.members.is_empty() {
+            reader.changed().await.unwrap();
+        }
+        assert!(!file([7; 32]).exists(), "removed while running");
+    }
+
     fn other_computer() -> Roster {
         let other = crate::directory::Member {
             id: None, key: [7; 32], address: Some([8; 16]), name: "Other".into(),
@@ -2120,7 +2198,7 @@ mod announced_tests {
     /// `from` tells `to` of its agents, beside `owns`, in one mail: the bots `to` then lists of it.
     fn tell(from: &View, to: &mut View, owns: &str, at: Millis) -> Vec<String> {
         let mut state = fit_announcement(json!({
-            "list": from.announced_agents(), "owns": owns, "features": from.features(), "computer": {"working": 1},
+            "list": from.told_agents_here(at), "owns": owns, "features": from.features(), "computer": {"working": 1},
         }));
         state["at"] = json!(at);
         let mail = envelope(json!({"at": at, "agents": state}));
@@ -2178,6 +2256,40 @@ mod announced_tests {
         local.bots.as_mut().unwrap().remove("bot_quiet");
         hold(&mut here, local);
         assert_eq!(tell(&here, &mut there, "", 6_000), ["ses_lead"]);
+    }
+
+    /// A bot being moved away takes no messages here, and your other computers are told of it as
+    /// before (so nothing is sent for it) until this computer lets it go.
+    #[test]
+    fn a_bot_moving_away_stays_told_of_until_its_let_go() {
+        use crate::directory::{MoveLocation, RecordScope};
+        let run = tempfile::tempdir().unwrap();
+        let mut here = Resident::load(run.path().to_owned(), other_computer(), None).view;
+        with_two_bots(&mut here, [("ses_task".into(), json!({"title": "Task"}))]);
+        let told = |view: &View| json!(view.told_agents_here(5_000)).as_array().unwrap().clone();
+        let before = told(&here);
+        assert_eq!(before, *json!(here.announced_agents()).as_array().unwrap());
+
+        // Held for its move, with a chat that moves too: a chat that's held isn't told of.
+        let mut local = (*here.local).clone();
+        local.ownership.frozen.extend(["ses_quiet".to_owned(), "ses_task".to_owned()]);
+        hold(&mut here, local);
+        assert_eq!(told(&here), before[..2]);
+        assert_eq!(here.announced_agents().iter().map(|agent| &*agent.session).collect::<Vec<_>>(), ["ses_lead"]);
+
+        // It went, its new computer not heard yet; then its new computer was.
+        let mut local = (*here.local).clone();
+        local.list.as_mut().unwrap().sessions.remove("ses_quiet");
+        local.ownership.journal.insert((RecordScope::Session, "ses_quiet".into()), MoveLocation {
+            key: here.roster.members[0].key, departed_at: Some(4_000), retiring: false,
+        });
+        hold(&mut here, local.clone());
+        let mut left = told(&here);
+        left.sort_by_key(|agent| agent["session"].to_string());
+        assert_eq!(left, before[..2]);
+        local.bots.as_mut().unwrap().remove("bot_quiet");
+        hold(&mut here, local);
+        assert_eq!(told(&here), before[..1]);
     }
 
     #[test]

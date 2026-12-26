@@ -13,7 +13,7 @@ mod opencode;
 pub(crate) use opencode::is_oauth;
 pub mod store;
 
-pub use oauth::{Discovered, OAuthError, Tokens, random, CLIENT_NAME, registration_body};
+pub use oauth::{sign_in_json, Discovered, OAuthError, Tokens, random, CLIENT_NAME, registration_body};
 pub use store::{Client, FileStore, Grant, SignInStore};
 
 use std::{

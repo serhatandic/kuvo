@@ -236,6 +236,12 @@ kuvo_mac_passing() {
     [ -n "$disk" ] && mount | grep -F " on $disk (" | grep -q '[(,] *read-only[,)]'
 }
 
+# Check the same signature on an installed copy and on a new download.
+kuvo_mac_signed() {
+    codesign --verify --deep --strict "$1" 2>/dev/null || return 1
+    [ -z "$team" ] || codesign --verify -R="anchor apple generic and certificate leaf[subject.OU] = \"$team\" and identifier \"run.kuvo.code\"" "$1" 2>/dev/null
+}
+
 # The app on a Mac: downloaded, checked with Apple's own tools, and put in Applications. A Kuvo that's
 # there is never touched, whatever its version: it updates itself, and may be at work.
 kuvo_mac() {
@@ -251,6 +257,7 @@ kuvo_mac() {
         fi
         [ "$(plutil -extract CFBundleIdentifier raw -o - "$there/Contents/Info.plist" 2>/dev/null)" = run.kuvo.code ] ||
             stop "There’s something else at $there, so nothing was installed. Move it or rename it, then run this again."
+        kuvo_mac_signed "$there" || stop "macOS doesn’t confirm that $there is Kuvo’s app. It wasn’t opened or changed. Move it out of Applications or rename it, then run this again. Your sessions and settings stay."
         say "Kuvo $(plutil -extract CFBundleShortVersionString raw -o - "$there/Contents/Info.plist") is on this Mac already, in ${there%/*}. It updates itself, so nothing was changed. Opening it…"
         open "$there" || stop "It couldn’t be opened. Move it to the Trash, then run this again: your sessions and settings stay."
         return
@@ -263,10 +270,9 @@ kuvo_mac() {
     download
     app=$work/Kuvo.app
     refused="macOS doesn’t confirm that the download is Kuvo’s app, so it was thrown away. $nothing Run this again; if it happens again, please tell us: https://github.com/serhatandic/kuvo/issues"
-    codesign --verify --deep --strict "$app" 2>/dev/null || stop "$refused"
+    kuvo_mac_signed "$app" || stop "$refused"
     # (Kuvo's own Developer ID, and Apple's word that it checked the app. A test's app has neither.)
     if [ -n "$team" ]; then
-        codesign --verify -R="anchor apple generic and certificate leaf[subject.OU] = \"$team\" and identifier \"run.kuvo.code\"" "$app" 2>/dev/null || stop "$refused"
         spctl --assess --type execute "$app" 2>/dev/null || stop "$refused"
     fi
     # Beside its place first, as that's a copy where Applications is on another disk: what's stopped in

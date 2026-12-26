@@ -13,6 +13,21 @@ fn action(id: &str, title: &str, tooltip: Option<&str>) -> Value {
     action
 }
 
+fn menu(yours: bool, steer: bool, now: Option<&str>) -> Vec<Value> {
+    let mut menu = Vec::new();
+    if steer {
+        menu.push(action("steer", "Steer", None));
+    }
+    if let Some(title) = now {
+        menu.push(action("now", title, None));
+    }
+    if yours {
+        menu.push(action("edit", "Edit", None));
+    }
+    menu.push(action("remove", "Remove", None));
+    menu
+}
+
 /// A waiting message's actions in each state, and where it's drawn (`shownIn`): over the composer,
 /// or in the conversation, for the agent's next step. `steers`: its agent reads one at its next
 /// step; others read it when they finish.
@@ -26,18 +41,7 @@ pub(crate) fn item(row: &mut Value, steers: bool) {
     let steered = !queued && !on_box;
     // (Where nothing is taken before the run ends, there's nothing to steer it into.)
     let steers = queued && !on_box && taken_mid_turn;
-    let menu = |steer: bool| {
-        let mut menu = Vec::new();
-        if steer {
-            menu.push(action("steer", "Steer", None));
-        }
-        menu.push(action("now", "Send Now", None));
-        if yours {
-            menu.push(action("edit", "Edit", None));
-        }
-        menu.push(action("remove", "Remove", None));
-        menu
-    };
+    let menu = |steer| menu(yours, steer, Some("Send Now"));
     // While the run goes on: Steer one that waits for it to end; one already for the agent's next
     // step, or held on the box, goes as Send Now sends it.
     let go = if steers {
@@ -60,6 +64,51 @@ pub(crate) fn item(row: &mut Value, steers: bool) {
     }
     row["actions"] = json!({ "running": running, "idle": idle });
     row["shownIn"] = json!(if !queued && !held { "conversation" } else { "composer" });
+}
+
+/// The shared view includes command actions. Strip them only from the
+/// reply to a client that can't echo the offer (including beta.104).
+pub(crate) fn for_client(mut queue: Value, stops: bool) -> Value {
+    if !stops && let Some(items) = queue.get_mut("items").and_then(Value::as_array_mut) {
+        for item in items {
+            let Some(actions) = item.get_mut("actions").and_then(Value::as_object_mut) else { continue };
+            for offer in actions.values_mut() {
+                if offer["go"]["stop"].is_string() {
+                    offer.as_object_mut().unwrap().remove("go");
+                    if let Some(menu) = offer["menu"].as_array_mut() {
+                        menu.retain(|action| !action["stop"].is_string());
+                    }
+                }
+            }
+        }
+    }
+    queue
+}
+
+/// A previous turn still owns the conversation. There is no running turn
+/// to steer into. Only offer to stop work the agent can already identify.
+pub(super) fn waiting(row: &mut Value, line: &str, turn: &str, commands: &[String]) {
+    let stop = match commands.len() {
+        0 => None,
+        1 => Some(("Stop and Send Now", "Stop this command and send your message")),
+        _ => Some(("Stop Commands and Send Now", "Stop these commands and send your message")),
+    };
+    let menu = menu(row["from"].is_null(), false, stop.map(|(title, _)| title));
+    let mut offer = json!({ "line": line, "menu": menu });
+    if let Some((title, tip)) = stop {
+        offer["go"] = action("now", title, Some(tip));
+        // The two controls carry the same snapshot of public command IDs.
+        // An old client or an ordinary retry sends no permission to stop.
+        let ids = format!("{turn}:{}", commands.join(","));
+        offer["go"]["stop"] = json!(ids);
+        for action in offer["menu"].as_array_mut().unwrap() {
+            if action["id"] == "now" {
+                action["stop"] = json!(ids);
+            }
+        }
+    }
+    row["shownIn"] = json!("composer");
+    row["actions"] = json!({ "idle": offer, "running": offer });
 }
 
 /// What's offered on a message of yours on its way, before any list has it: what its row will offer
@@ -120,6 +169,25 @@ mod tests {
     }
     fn ids(state: &Value) -> Vec<&str> {
         state["menu"].as_array().unwrap().iter().map(|action| action["id"].as_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn a_stop_is_offered_only_when_the_agent_knows_which_commands_are_running() {
+        let mut row = json!({ "from": null });
+        super::waiting(&mut row, "Checking", "turn", &[]);
+        for state in ["idle", "running"] {
+            let offer = &row["actions"][state];
+            assert_eq!(ids(offer), ["edit", "remove"]);
+            assert!(offer.get("go").is_none());
+        }
+        super::waiting(&mut row, "Waiting for 2 commands", "turn", &["a".into(), "b".into()]);
+        let offer = &row["actions"]["idle"];
+        assert_eq!(offer["go"]["stop"], "turn:a,b");
+        assert_eq!(offer["menu"][0]["stop"], "turn:a,b");
+        assert!(offer["menu"][1].get("stop").is_none());
+        assert_eq!(ids(offer), ["now", "edit", "remove"]);
+        assert_eq!(offer["go"]["title"], "Stop Commands and Send Now");
+        assert_eq!(offer["go"]["title"], offer["menu"][0]["title"]);
     }
 
     // Each waiting message says what's offered on it, in each state, in the box's words (#5616):

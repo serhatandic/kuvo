@@ -610,6 +610,31 @@ fn staged_imports_expire_after_ten_minutes() {
 // ============================================================================
 
 #[tokio::test]
+async fn moving_fifteen_conflicting_logins_does_not_use_the_apps_comparisons() {
+    let dir = TempDir::new().unwrap();
+    let (resident, dispatcher) = dispatch_with(dir.path());
+    let mut ids = Vec::new();
+    for n in 0..16 {
+        let (code, result, _) = call_checked(&dispatcher, app_request(Method::POST, "kuvo/vault/items",
+            json!({"name":format!("site {n}"), "kind":"login", "sites":[format!("site{n}.example")],
+                   "username":"tester", "values":{"password":"saved"}}))).await;
+        assert_eq!(code, 200);
+        ids.push(result["item"]["id"].as_str().unwrap().to_owned());
+    }
+    let ask = |id: &str, password: &str| app_request(Method::POST, &format!("kuvo/vault/items/{id}/same"),
+        json!({"values":{"password": password}}));
+    for (index, id) in ids.iter().enumerate() {
+        let password = if index < 15 { "different" } else { "saved" };
+        assert_eq!(resident.matches_moved_login(id, password).unwrap(), index == 15);
+    }
+    for id in &ids[..10] {
+        assert_eq!(call_checked(&dispatcher, ask(id, "different")).await.0, 200);
+    }
+    assert_eq!(call_checked(&dispatcher, ask(&ids[0], "saved")).await.0, 429);
+    assert!(resident.matches_moved_login(&ids[0], "saved").unwrap());
+}
+
+#[tokio::test]
 async fn routes_handle_partial_failures_duplicates_grants_concurrent_reads_and_no_password_leaks() {
     let dir = TempDir::new().unwrap();
     let (resident, dispatcher) = dispatch_with(dir.path());

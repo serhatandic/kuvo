@@ -1051,6 +1051,7 @@ for (const older of [undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN]) 
     const saved = readJSON(file);
     saved.metadata = { kuvo: { bot } };
     if(parent) saved.parentID = parent;
+    else saved.permissions = [{ action: "external_directory", resource: path.join(folder, "*"), effect: "allow" }];
     write(file, JSON.stringify(saved));
   }
   write(path.join(source.home,"agents/sessions",id,"agent.json"), JSON.stringify({ threads: { "claude-code": { state: { claudeSession: native, claudeStarted: true } } } }));
@@ -1073,6 +1074,8 @@ for (const older of [undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN]) 
   seedClaudeSession(source.home, projectSession, { directory: projectDirectory, model: "default" });
   const projectHeader = path.join(source.home, "agents/sessions", projectSession, "session.json");
   write(projectHeader, JSON.stringify({ ...readJSON(projectHeader), metadata: { kuvo: { bot: projectBot } } }));
+  // (What a bot is told is made from these words: a home without them has no bots to tell.)
+  write(path.join(target.home,"bin/bot-words.json"),fs.readFileSync(new URL("../../box/resources/shared/bot-words.json",import.meta.url)));
   const srcProcess=source.start(),targetProcess=target.start();
   const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
   // The source's public move view says when the destination is ready.
@@ -1134,7 +1137,16 @@ for (const older of [undefined, process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN]) 
   assert.equal(brought.status,200,brought.text);
   assert.equal((brought.json.data??brought.json).parentID,id);
   assert.equal(readJSON(path.join(placed,"bot.json")).model.id,"opus");
+  if(!older) assert.equal(fs.readFileSync(path.join(placed,"directory"),"utf8"),destination);
   assert.equal((session.json.data??session.json).model.id,"opus");
+  // Its own rules name its folder here, with nothing restarted: its memory is its own to change.
+  if(!older) {
+    const own=home=>(readJSON(path.join(home,"agents/sessions",id,"session.json")).permissions??[])
+      .filter(rule=>rule.action==="external_directory"&&rule.resource.endsWith(path.join(bot,"*"))).map(rule=>rule.resource);
+    await until(()=>own(target.home).includes(path.join(placed,"*")),()=>"Its rules name "+JSON.stringify(own(target.home)),15000);
+    assert.deepEqual(own(target.home),[path.join(placed,"*")]);
+    assert.equal(readJSON(path.join(placed,"told.json")).rules,placed);
+  }
   write(path.join(placed,"memory","there.md"),"Learned there.");
   for(const [to,body] of [["/cancel",{wake:"4102444800-Port01-1d"}],["",{due:4102444900,note:"Set there."}]]){
     const changed=await request(dest,"POST",`kuvo/wakes/${id}${to}`,body,{"x-kuvo-from":"app"});
@@ -1601,6 +1613,11 @@ test("retiring a source after a failed deletion keeps its complete backup", {
     () => "The source did not save its failed cleanup\n" + source.log() + "\n" + target.log(), 30000);
   const cleanup = await request(resident, "GET", route);
   assert.match(cleanup.json?.note, /original is retired/i);
+  // Before retiring even the first child, the source commits both the
+  // complete backup and where this same backup will go after a restart.
+  const held = readJSON(path.join(here.home, "run/moves", id + ".json"));
+  assert.equal(held.kept, true);
+  assert.equal(typeof held.trash, "string");
   assert.ok(hasAgentSession(here, root));
   assert.ok(!hasAgentSession(here, child));
   assert.ok(hasAgentSession(there, root));
@@ -1612,6 +1629,7 @@ test("retiring a source after a failed deletion keeps its complete backup", {
   await moveRetired(here, id, () => restarted.log());
   assert.deepEqual(agentSessionIds(here), []);
   const backup = readJSON(path.join(here.home, "run/moves/left.json")).find(row => row.id === id);
+  assert.equal(backup.trash, held.trash);
   const contents = [root, child].map(id => {
     const folder = path.join(backup.trash, "conversation", id);
     return [readJSON(path.join(folder, "session.json")).id, readJSON(path.join(folder, "messages.json"))[0].text];
@@ -2477,25 +2495,16 @@ test("a brief relay drop during a move neither marks the peer away nor sends a d
   const session = "ses_briefDrop", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
   here.agents.seed(session, { directory });
-  const { openOneWay, Frame } = await testMail(t);
+  const outgoing = mailBetween(relay, await testMail(t), here, there);
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
-  const [sourceKey] = [main, member].map(peer => Buffer.from(peer.key, "base64url"));
-  const [, targetSecret] = [here, there].map(peer =>
-    Buffer.from(readJSON(path.join(peer.home, "run/link.json")).key, "base64url"));
   let offers = 0;
   let heldOffer = null;
   const release = relay.intercept(from, to, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    try {
-      const { payload } = openOneWay(packet.payload.subarray(5), targetSecret, sourceKey);
-      const move = JSON.parse(payload).move;
-      if (move?.op === "offer") {
-        offers += 1;
-        heldOffer ??= packet;
-        return true;
-      }
-    } catch {}
-    return false;
+    const move = outgoing.read(packet)?.move;
+    if (move?.op !== "offer") return false;
+    offers += 1;
+    heldOffer ??= move;
+    return true;
   });
   t.after(release);
   const [source] = await Promise.all([here.start().ready(), there.start().ready()]);
@@ -2528,7 +2537,7 @@ test("a brief relay drop during a move neither marks the peer away nor sends a d
   assert.equal(mid.json.state, "moving", mid.text);
 
   release();
-  relay.replay(heldOffer);
+  outgoing.send({ move: heldOffer });
   await until(async () => {
     const reply = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
     assert.notEqual(reply.json?.state, "failed", reply.text);
@@ -2551,22 +2560,20 @@ test("a destination resumes a partial move after restarting", {
   here.agents.seed(session, { directory, messages: [{ type: "user", text: said }] });
   write(path.join(here.home, "wakes", session, "session"), session);
   write(path.join(here.home, "wakes", session, "wakes", "4102444800-Part01"), "Later");
-  const { openOneWay, Frame } = await testMail(t);
+  const codec = await testMail(t);
+  const outgoing = mailBetween(relay, codec, here, there);
+  const incoming = mailBetween(relay, codec, there, here);
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
-  const [sourceKey, targetKey] = [main, member].map(peer => Buffer.from(peer.key, "base64url"));
-  let remaining, firstAck, restarting = false, announced = false;
+  let remaining, firstAck;
   const release = relay.intercept(from, to, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const move = JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 2), sourceKey).payload).move;
+    const move = outgoing.read(packet)?.move;
     if (move?.op !== "part" || move.i === 0) return false;
-    remaining ??= { packet, move };
+    remaining ??= move;
     return true;
   });
   t.after(release);
   t.after(relay.intercept(to, from, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { move, agents } = JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 1), targetKey).payload);
-    if (restarting && agents?.features?.includes("moves.two-computers")) announced = true;
+    const move = incoming.read(packet)?.move;
     if (move?.op === "got" && move.i === 0) firstAck = move;
     return false;
   }));
@@ -2578,8 +2585,8 @@ test("a destination resumes a partial move after restarting", {
   const { id } = begun.json.move;
   await until(() => remaining && firstAck, "The destination did not keep the first part", 15000);
   assert.equal(firstAck.id, id);
-  assert.equal(remaining.move.of, 2);
-  assert.equal(remaining.move.i, 1);
+  assert.equal(remaining.of, 2);
+  assert.equal(remaining.i, 1);
   assert.equal(agentSessionIds(there).length, 0);
   for (const [resident, place, progress] of [
     [source, member.name, "Moving to " + member.name + "…"],
@@ -2595,12 +2602,20 @@ test("a destination resumes a partial move after restarting", {
   }
   await targetProcess.stop();
   await until(() => !relay.has(to), "The stopped destination did not leave the relay");
-  restarting = true;
+  const afterStop = relay.delivered.length;
   const restarted = there.start();
   await restarted.ready();
-  await until(() => announced, () => "The restarted destination did not announce that it could receive moves\n" + restarted.log());
+  // The destination can confirm or amend its last announcement instead of repeating it.
+  await until(() => {
+    const known = announcedAgents(here.home)[member.key];
+    if (!known?.features?.includes("moves.two-computers")) return false;
+    return incoming.sent(afterStop).some(({ agents, agentsDelta, agentsAt }) => {
+      const at = agents?.at ?? agentsDelta?.at ?? agentsAt;
+      return at != null && at === known.at;
+    });
+  }, () => "The restarted destination did not announce that it could receive moves\n" + restarted.log());
   release();
-  relay.replay(remaining.packet);
+  outgoing.send({ move: remaining });
   await moveRetired(here, id, () => sourceProcess.log() + "\n" + restarted.log());
   const receipt = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
   assert.equal(receipt.json.state, "done", receipt.text);
@@ -3406,18 +3421,16 @@ test("a chat's wake-ups stay held until its new computer owns it", {
     wakes: wakes.map(wake => [wake.name, wake.summary, wake.note]), watches: watches.map(watch => [watch.letters, watch.every, watch.note, watch.reading.last]) });
   const kept = (directory, hold = "user-paused") => ({ hold, directory, wakes: [["4102444800-Keep01-1w", "The plan", wake]],
     watches: [["Plan01", "1h", "Say what changed.", "2/1 1"]] });
-  const { openOneWay, Frame } = await testMail(t);
+  const codec = await testMail(t);
+  const outgoing = mailBetween(relay, codec, here, there);
+  const incoming = mailBetween(relay, codec, there, here);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
-  const remote = Buffer.from(main.key, "base64url");
-  let switchPacket;
+  let firstSwitch;
   const release = relay.intercept(from, to, packet => {
-    if (packet.payload[0] !== 5) return false;
-    try {
-      const { payload } = openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 2), remote);
-      if (JSON.parse(payload).move?.op !== "switch") return false;
-      switchPacket = packet;
-      return true;
-    } catch { return false; }
+    const move = outgoing.read(packet)?.move;
+    if (move?.op !== "switch") return false;
+    firstSwitch = move;
+    return true;
   });
   t.after(release);
   const srcProcess = here.start(binary, { KUVO_CHATS: sourceChats });
@@ -3431,11 +3444,11 @@ test("a chat's wake-ups stay held until its new computer owns it", {
   const begun = await request(source, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
   assert.equal(begun.status, 202, begun.text);
   const id = begun.json.move.id;
-  await until(() => switchPacket, "The held wake-ups did not reach their destination", 15000);
+  await until(() => firstSwitch, "The held wake-ups did not reach their destination", 15000);
   assert.deepEqual(as(wakesOf(here.home, session)), kept(sourceChats, "moving:" + id));
   assert.deepEqual(as(wakesOf(there.home, session)), kept(path.join(there.home, "chats"), "moving:" + id));
   release();
-  relay.replay(switchPacket);
+  outgoing.send({ move: firstSwitch });
   const logs = () => srcProcess.log() + "\n" + dstProcess.log();
   await moveRetired(here, id, logs);
   const first = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
@@ -3466,10 +3479,9 @@ test("a chat's wake-ups stay held until its new computer owns it", {
   await until(async () => (await there.agents.rows(destination, session)).at(-1)?.type === "idle", "The new owner did not finish its note");
   let returnSwitch;
   const releaseReturn = relay.intercept(to, from, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { payload } = openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 1), Buffer.from(member.key, "base64url"));
-    if (JSON.parse(payload).move?.op !== "switch") return false;
-    returnSwitch = packet;
+    const move = incoming.read(packet)?.move;
+    if (move?.op !== "switch") return false;
+    returnSwitch = move;
     return true;
   });
   t.after(releaseReturn);
@@ -3481,7 +3493,7 @@ test("a chat's wake-ups stay held until its new computer owns it", {
   await until(() => returnSwitch, "The returning copy did not reach its activation");
   assert.equal(leftNote(), wake);
   releaseReturn();
-  relay.replay(returnSwitch);
+  incoming.send({ move: returnSwitch });
   await moveRetired(there, back.json.move.id, logs);
   const returned = await request(destination, "GET", "kuvo/moves/receipt?id=" + back.json.move.id);
   assert.equal(returned.status, 200, returned.text);
@@ -3493,9 +3505,7 @@ test("a chat's wake-ups stay held until its new computer owns it", {
   const letter = "ltr_returnedOwner", tool = path.join(here.home, "run/replies", letter);
   let mailed = 0;
   t.after(relay.intercept(from, to, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { payload } = openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 2), remote);
-    if (JSON.parse(payload).letter?.id === letter) mailed++;
+    if (outgoing.read(packet)?.letter?.id === letter) mailed++;
     return false;
   }));
   write(tool + ".alive", "");
@@ -4203,15 +4213,16 @@ test("a refused letter becomes one queued note to the conversation that sent it"
   there.agents.seed(recipient, { metadata: { "kuvo.archived": true }, directory: path.join(there.home, "chats") });
   const id = "ltr_refusedByOwner", sending = path.join(here.home, "run/outbox/sending");
   const file = path.join(sending, id + ".json");
-  const { sealOneWay, openOneWay, Frame, frame } = await testMail(t);
+  const codec = await testMail(t);
+  const { sealOneWay, Frame, frame } = codec;
+  const incoming = mailBetween(relay, codec, there, here);
   const ownKey = Buffer.from(main.key, "base64url"), address = Buffer.from(main.address, "base64url");
   const rejecting = Buffer.from(member.address, "base64url");
   let receipt;
   const release = relay.intercept(rejecting, address, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { payload } = openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 1), Buffer.from(member.key, "base64url"));
-    if (JSON.parse(payload).delivered?.id !== id) return false;
-    receipt = packet;
+    const delivered = incoming.read(packet)?.delivered;
+    if (delivered?.id !== id) return false;
+    receipt = delivered;
     return true;
   });
   t.after(release);
@@ -4234,7 +4245,7 @@ test("a refused letter becomes one queued note to the conversation that sent it"
   const { message } = sealOneWay(forged, Buffer.alloc(32, 3), ownKey);
   other.send(address, frame(Frame.mail, 0, message));
   release();
-  relay.replay(receipt);
+  incoming.send({ delivered: receipt });
 
   const notice = await until(() => fs.readdirSync(sending).find(name =>
     name.endsWith(".json") && name !== path.basename(file)), "No notice was saved for the held sender");
@@ -4284,25 +4295,23 @@ test("an answer left by a tool reaches the new owner once", {
     { until: "respond-to-moved-conversation" },
     { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: localAnswer } } },
   ]);
-  const { openOneWay, Frame } = await testMail(t);
+  const codec = await testMail(t);
+  const outgoing = mailBetween(relay, codec, here, there);
+  const incoming = mailBetween(relay, codec, there, here);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
-  const sender = Buffer.from(main.key, "base64url"), secret = Buffer.alloc(32, 2);
   let switching;
   const sentNotes = [], noteReceipts = [];
   const release = relay.intercept(from, to, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { payload } = openOneWay(packet.payload.subarray(5), secret, sender);
-    const mail = JSON.parse(payload);
+    const mail = outgoing.read(packet);
+    if (!mail) return false;
     if (mail.letter?.note) sentNotes.push(mail.letter.id);
     if (mail.move?.op !== "switch") return false;
-    switching = packet;
+    switching = mail.move;
     return true;
   });
   t.after(release);
   t.after(relay.intercept(to, from, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { payload } = openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 1), Buffer.from(member.key, "base64url"));
-    const { delivered } = JSON.parse(payload);
+    const delivered = incoming.read(packet)?.delivered;
     if (delivered) noteReceipts.push(delivered);
     return false;
   }));
@@ -4364,7 +4373,7 @@ test("an answer left by a tool reaches the new owner once", {
   assert.deepEqual(await agentUsers(there, session), []);
   assert.deepEqual(sentNotes, []);
   release();
-  relay.replay(switching);
+  outgoing.send({ move: switching });
   await moveRetired(here, begun.json.move.id, logs);
   await until(async () => !fs.existsSync(reply + ".json") &&
     (await agentUsers(there, session)).some(message => message.text?.includes(answer)),
@@ -5040,18 +5049,16 @@ for (const change of [{title:"Renamed on the way"},{metadata:{"kuvo.archived":tr
   const sourceFile=path.join(source.env.CODEX_HOME,relative);
   const original=JSON.stringify({type:"session_meta",payload:{id:native,cwd:chats}})+"\n";
   write(sourceFile,original);
-  const {openOneWay,Frame}=await testMail(t);
-  const [from,to]=[main,member].map(peer=>Buffer.from(peer.address,"base64url"));
-  const offers=new Set();let held, hold=true;
-  t.after(relay.intercept(from,to,packet=>{
-    if(packet.payload[0]!==Frame.mail)return false;
-    const {payload}=openOneWay(packet.payload.subarray(5),Buffer.alloc(32,2),Buffer.from(main.key,"base64url"));
-    const move=JSON.parse(payload).move;
-    if(move?.op==="offer"&&!offers.has(move.generation)){
-      offers.add(move.generation);
-      if(offers.size===1)held=packet;
-    }
-    return hold&&move?.op==="offer"&&move.generation===1;
+  const outgoing = mailBetween(relay, await testMail(t), source, target);
+  const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
+  const offers = new Set();
+  let held, hold = true;
+  t.after(relay.intercept(from, to, packet => {
+    const move = outgoing.read(packet)?.move;
+    if (move?.op !== "offer") return false;
+    offers.add(move.generation);
+    held ??= move;
+    return hold && move.generation === 1;
   }));
   const srcProcess=source.start(),targetProcess=target.start();
   const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
@@ -5061,7 +5068,10 @@ for (const change of [{title:"Renamed on the way"},{metadata:{"kuvo.archived":tr
   await until(()=>held,()=>srcProcess.log(),15000);
   const action="kuvo/sessions/"+session+(change.title?"/rename":"/archive"), payload=change.title?change:{archived:true};
   const patched=await request(src,"POST",action,payload,agentHeaders,30000);
-  assert.equal(patched.status,409,patched.text);hold=false;relay.replay(held);
+  assert.equal(patched.status,409,patched.text);
+  // Other mail can pass the offer while the change is refused. Retry the same generation.
+  hold = false;
+  outgoing.send({ move: held });
   await moveRetired(source,begun.json.move.id,()=>srcProcess.log()+"\n"+targetProcess.log(),90000);
   const receipt=await request(src,"GET","kuvo/moves/receipt?id="+begun.json.move.id);
   assert.equal(receipt.json.state,"done",receipt.text);

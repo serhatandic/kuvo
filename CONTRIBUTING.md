@@ -166,7 +166,12 @@ maker built it, signed in as you. The Rust box runs them in `box/crates/kuvo_age
 - **OpenCode**: the computer's own install, run through its server.
 
 Cursor's SDK is installed from npm the first time it is needed (`runtime/<agent>`), at the
-version in the agents' files.
+version in the agents' files. When changing `sdk!` in `cursor/worker.rs`, use the pinned Bun
+in an empty directory with a private package named `kuvo-agents-runtime` and that exact
+`@cursor/sdk` dependency. Run `bun install --lockfile-only --ignore-scripts`, review the
+versions and integrity hashes, and save the result as strict JSON in `cursor/sdk-<version>.lock`
+(`JSON.stringify(Bun.JSONC.parse(await Bun.file("bun.lock").text()), null, 2)`).
+Update the conformance stand-in too. The `runtime_packages` tests check the lock against the SDK.
 
 ### Dependencies
 

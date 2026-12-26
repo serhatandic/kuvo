@@ -2,10 +2,14 @@
 //! PROTOCOL.md, `bots.elsewhere`): what this box already hears from its peers (their agents), as a
 //! list a client can draw.
 
-use std::{collections::BTreeMap, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Mutex,
+};
 
 use kuvo_peers::{
-    directory::Look,
+    directory::{AnnouncedAgent, Look},
     lists::{BotActivity, BotsTold},
     reach::{Millis, Standing},
     session::ComputerKind,
@@ -50,77 +54,206 @@ fn folder_goes(computer: &str, trash: Option<&str>) -> String {
     }
 }
 
-/// The bots your other computers list, each once: one two of them list (it's moving from one to
-/// the other) is the one's that told this box last; one that lives here is this box's own,
-/// whatever another still says; one whose move away from here is finishing is the computer's it
-/// went to. By computer, as this box knows them, then as each listed its own.
-pub fn bots_elsewhere(view: &View, run: &Path, bots: &Path, now: Millis) -> Vec<Elsewhere> {
+/// A bot that lived here and moved, as this computer last had it, until the computer it went to
+/// is heard listing it.
+pub(super) struct Left {
+    pub id: String,
+    /// The key of the computer it went to.
+    pub to: String,
+    pub activity: BotActivity,
+}
+
+/// What this box knows beside what your other computers told it: its own bots as listed now, those
+/// a move is bringing here, and those that just left.
+pub(super) struct Known<'a> {
+    pub run: &'a Path,
+    pub bots: &'a Path,
+    pub here: &'a BTreeSet<String>,
+    pub arriving: &'a [String],
+    pub left: &'a [Left],
+    pub places: &'a Mutex<Places>,
+}
+
+/// Where each bot two computers may tell of was last shown, and which of them told of it then.
+#[derive(Default)]
+pub(super) struct Places(BTreeMap<String, Place>);
+
+struct Place {
+    on: String,
+    tellers: BTreeSet<String>,
+}
+
+impl Places {
+    /// Which of `tellers` (each with when it was last heard) has a bot of which no move is known.
+    /// Its new computer begins to tell of it while its old one still does, and it stays there
+    /// whichever of them is heard from next.
+    fn on(&self, id: &str, tellers: &[(&str, Millis)]) -> Option<String> {
+        let latest = |among: &mut dyn Iterator<Item = &(&str, Millis)>| {
+            among.copied().reduce(|last, each| if each.1 > last.1 { each } else { last }).map(|(key, _)| key.to_owned())
+        };
+        let Some(place) = self.0.get(id) else { return latest(&mut tellers.iter()) };
+        latest(&mut tellers.iter().filter(|(key, _)| !place.tellers.contains(*key)))
+            .or_else(|| tellers.iter().any(|(key, _)| *key == place.on).then(|| place.on.clone()))
+            .or_else(|| latest(&mut tellers.iter()))
+    }
+}
+
+/// The bots your other computers list, each once; one that lives here is this box's own, whatever
+/// another still says. One that moves is its old computer's until its new one has it, then its new
+/// one's, also where only the old one (or this one) has said it so far. Of one two of them list
+/// with no move known, the one that began to last counts (`Places`). By computer, as this box knows
+/// them, then as each listed its own.
+pub(super) fn bots_elsewhere(view: &View, known: &Known<'_>, now: Millis) -> Vec<Elsewhere> {
     let told = view.bots_told(now);
-    let mut latest: BTreeMap<&str, (usize, Millis)> = BTreeMap::new();
+    let keys: Vec<String> = told.iter().map(|computer| encode(&computer.computer.key)).collect();
+    let own = view.roster.here.map(|key| encode(&key));
+    let mut listers: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     for (at, computer) in told.iter().enumerate() {
         for bot in &computer.bots {
-            let id = bot.id.as_deref().unwrap_or_default();
-            if latest
-                .get(id)
-                .is_none_or(|(_, heard)| computer.heard > *heard)
-            {
-                latest.insert(id, (at, computer.heard));
-            }
+            listers.entry(bot.id.as_deref().unwrap_or_default()).or_default().push(at);
         }
     }
-    let gone_to = kuvo_peers::moves::bots_gone_to(run);
-    let away = kuvo_peers::moves::away_sessions(run);
+    let mut places = known.places.lock().expect("where bots were shown");
+    let mut shown = BTreeMap::new();
     let mut listed = Vec::new();
     for (at, computer) in told.iter().enumerate() {
-        let BotsTold {
-            computer: member,
-            standing,
-            trash,
-            activity,
-            ..
-        } = computer;
-        let key = encode(&member.key);
-        let name = &member.name;
         for bot in &computer.bots {
             let id = bot.id.as_deref().unwrap_or_default();
-            let its_own = match gone_to.get(id) {
-                Some(to) => *to == key,
-                None => {
-                    latest.get(id).map(|(latest, _)| *latest) == Some(at)
-                        && BotHere::read(bots, id).is_none_or(|here| away.contains(&here.session))
-                }
-            };
-            if !its_own {
+            // (One a computer names twice is told once: taken out when it's listed.)
+            let Some(tellers) = listers.get(id) else { continue };
+            if known.here.contains(id) {
                 continue;
             }
-            // (Listed once by each computer; one that names a bot twice is told once.)
-            latest.remove(id);
+            let arriving = known.arriving.iter().any(|each| each == id);
+            let gone_to = kuvo_peers::moves::bot_gone_to(known.run, id, &bot.session);
+            if !arriving && gone_to.is_none() && BotHere::read(known.bots, id).is_some() {
+                continue;
+            }
+            let Some((on, teller)) = owner(view, &told, &keys, tellers, bot, gone_to, &places, now) else {
+                continue;
+            };
+            if teller != at || (!arriving && own.is_some() && own == on) {
+                continue;
+            }
+            let on = on.filter(|_| !arriving).and_then(|on| keys.iter().position(|key| *key == on)).unwrap_or(at);
+            shown.insert(id.to_owned(), Place { on: keys[on].clone(), tellers: tellers.iter().map(|at| keys[*at].clone()).collect() });
+            listers.remove(id);
+            let activity = [on, at].into_iter().chain(0..told.len())
+                .filter_map(|at| told[at].activity?.get(id))
+                .chain(known.left.iter().filter(|left| left.id == id).map(|left| &left.activity))
+                .find(|activity| activity.session == bot.session)
+                .cloned();
+            listed.push(Elsewhere::on(&told[on], bot, activity));
+        }
+    }
+    places.0 = shown;
+    drop(places);
+    for left in known.left {
+        if known.here.contains(&left.id) || listed.iter().any(|bot| bot.id == left.id) {
+            continue;
+        }
+        if let Some(on) = keys.iter().position(|key| *key == left.to) {
+            let activity = &left.activity;
             listed.push(Elsewhere {
-                id: id.to_owned(),
-                session: bot.session.clone(),
-                name: bot.name.clone(),
-                look: bot.look.clone(),
-                job: bot.about.clone(),
-                key: key.clone(),
-                computer: name.clone(),
-                kind: member.kind,
-                // (Its wake-ups aren't told between computers: said without a count.)
-                deletes: delete_lines(name, folder_goes(name, *trash), None),
-                standing: *standing,
-                activity: activity
-                    .and_then(|all| all.get(id))
-                    .filter(|activity| activity.session == bot.session)
-                    .cloned(),
-                unfinished: bot.unfinished == Some(true),
-                primary_setup: bot.primary_setup.clone(),
-                primary_onboarding_done: bot.primary_onboarding_done,
+                id: left.id.clone(),
+                session: activity.session.clone(),
+                name: activity.name.clone().unwrap_or_default(),
+                look: activity.look.as_ref().and_then(Look::of),
+                job: activity.job.clone().filter(|job| !job.is_empty()),
+                unfinished: activity.unfinished == Some(true),
+                primary_setup: activity.primary_setup.clone(),
+                primary_onboarding_done: activity.primary_onboarding_done,
+                ..Elsewhere::at(&told[on], Some(activity.clone()))
             });
         }
     }
     listed
 }
 
+/// How long the computer a bot went to may be heard from without its list naming the bot yet (ms).
+pub(super) const NAMES_IT_WITHIN: Millis = 30_000;
+
+/// The key of the computer a bot lives on (none: the one that tells of it), and which of `tellers`
+/// told of it. A computer that sent it on tells of it only until its new one does: once that one
+/// was heard without it, the bot isn't there any more either (deleted, or gone on).
+fn owner(
+    view: &View,
+    told: &[BotsTold<'_>],
+    keys: &[String],
+    tellers: &[usize],
+    bot: &AnnouncedAgent,
+    gone_to: Option<(String, Option<Millis>)>,
+    places: &Places,
+    now: Millis,
+) -> Option<(Option<String>, usize)> {
+    let session = bot.session.as_str();
+    let latest = |among: &mut dyn Iterator<Item = usize>| {
+        among.reduce(|last, each| if told[each].heard > told[last].heard { each } else { last })
+    };
+    // (Its move from here still finishing, then the latest move any computer told of.)
+    let (finishing, gone_to) = match gone_to {
+        Some((key, None)) => (Some((key, None)), None),
+        gone_to => (None, gone_to),
+    };
+    let went = finishing.or_else(|| view.moved_to(session, now)).or(gone_to);
+    if let Some((key, _)) = &went
+        && let Some(on) = keys.iter().position(|each| each == key).filter(|on| tellers.contains(on))
+    {
+        return Some((Some(key.clone()), on));
+    }
+    let sent_on = |at: usize| view.sent_on(&keys[at], session);
+    if !matches!(went, Some((_, None)))
+        && let staying = tellers.iter().copied().filter(|at| sent_on(*at).is_none())
+            .map(|at| (keys[at].as_str(), told[at].heard)).collect::<Vec<_>>()
+        && let Some(on) = places.on(bot.id.as_deref().unwrap_or_default(), &staying)
+        && let Some(at) = keys.iter().position(|key| *key == on)
+    {
+        return Some((None, at));
+    }
+    let at = latest(&mut tellers.iter().copied())?;
+    let (key, since) = went.or_else(|| sent_on(at).map(|(key, at)| (key, Some(at))))?;
+    let without = keys.iter().position(|each| *each == key)
+        .is_some_and(|on| since.is_some_and(|since| told[on].heard > since + NAMES_IT_WITHIN));
+    (!without).then_some((Some(key), at))
+}
+
 impl Elsewhere {
+    /// A row of `computer`, of no bot yet.
+    fn at(computer: &BotsTold<'_>, activity: Option<BotActivity>) -> Self {
+        let name = &computer.computer.name;
+        Self {
+            id: String::new(),
+            session: String::new(),
+            name: String::new(),
+            look: None,
+            job: None,
+            key: encode(&computer.computer.key),
+            computer: name.clone(),
+            kind: computer.computer.kind,
+            // (Its wake-ups aren't told between computers: said without a count.)
+            deletes: delete_lines(name, folder_goes(name, computer.trash), None),
+            standing: computer.standing,
+            activity,
+            unfinished: false,
+            primary_setup: None,
+            primary_onboarding_done: None,
+        }
+    }
+
+    fn on(computer: &BotsTold<'_>, bot: &AnnouncedAgent, activity: Option<BotActivity>) -> Self {
+        Self {
+            id: bot.id.clone().unwrap_or_default(),
+            session: bot.session.clone(),
+            name: bot.name.clone(),
+            look: bot.look.clone(),
+            job: bot.about.clone(),
+            unfinished: bot.unfinished == Some(true),
+            primary_setup: bot.primary_setup.clone(),
+            primary_onboarding_done: bot.primary_onboarding_done,
+            ..Self::at(computer, activity)
+        }
+    }
+
     /// As `kuvo/bots` says it: away with when it was last heard from, or switching to a new
     /// release; and what it's doing as its computer said.
     pub fn said(&self) -> Value {
@@ -177,6 +310,25 @@ impl Elsewhere {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A move seen from a third computer that isn't told of it: its old computer and its new one
+    /// both tell of the bot for a moment, and either may be heard from last.
+    #[test]
+    fn a_moved_bot_never_goes_back_to_the_computer_it_left_for_being_heard_from_last() {
+        let mut places = Places::default();
+        let mut hear = |tellers: &[(&str, Millis)]| {
+            let on = places.on("bot_far1", tellers).unwrap();
+            places.0.insert("bot_far1".into(), Place { on: on.clone(), tellers: tellers.iter().map(|(key, _)| (*key).to_owned()).collect() });
+            on
+        };
+        assert_eq!(hear(&[("studio", 1)]), "studio");
+        assert_eq!(hear(&[("studio", 3), ("lab", 2)]), "lab");
+        assert_eq!(hear(&[("studio", 4), ("lab", 2)]), "lab");
+        assert_eq!(hear(&[("lab", 5)]), "lab");
+        // Back again, and a move that was given up.
+        assert_eq!(hear(&[("studio", 6), ("lab", 7)]), "studio");
+        assert_eq!(hear(&[("lab", 8)]), "lab");
+    }
 
     #[test]
     fn reply_crosses_the_existing_peer_list_and_both_bot_routes() {

@@ -7,7 +7,6 @@
 import type { Db } from "./db.ts";
 import type { PlanId } from "./plans.ts";
 import { EXPORT_FORMAT, EXPORT_LIMITS, checkExportManifest, type ExportManifest } from "./export-manifest.ts";
-import { PLAIN_HTTPS, SETUP_SCRIPT_LIMIT, TARGET, downloadPack, manifestPack, packName, setupScript } from "../boat-template/setup-script.ts";
 import {
   ProviderError, type MachineState, type ProviderAdapter, type KeyAlarm, type ProviderAlarm, type ProviderCapabilities,
   type ProviderErrorCode, type ProviderMachine, type ProvisionRequest, type ReleaseReason, type SandboxProvider,
@@ -29,11 +28,8 @@ export interface BoatConfig {
    * sandbox call. None: those checks are off and the admin is alerted; sales go on.
    */
   accountKey: string | null;
-  /**
-   * How a rental's machine starts: from the saved snapshot (scripts: account/boat-template/), the
-   * production path, or (INTERIM, test-time only) from boat's default image with a setup script.
-   */
-  start: { from: string } | { setupScript: string };
+  /** The saved image every rental's machine starts from (made by account/boat-template/build.mjs). */
+  template: string;
   /**
    * Whether creates ask boat to take inbound connections only from boat itself: yes unless
    * BOAT_INBOUND=open says otherwise. Open outbound either way (boat blocks port 25 in every mode).
@@ -49,8 +45,6 @@ export interface BoatConfig {
  */
 export interface Machine {
   id: string; state: string; labels?: Record<string, string>;
-  /** A create's setup script: pending, running, done, failed (non-zero exit, or boat lost track of it), or null without one. */
-  setupStatus?: string | null;
 }
 
 /** Where the guest's service finds its rental, written once by boat at first start (`files`). */
@@ -185,8 +179,7 @@ export class BoatClient {
   }
 
   /**
-   * Makes the rental's machine from the template (or, INTERIM, from boat's default image with the
-   * setup script: BOAT_SETUP_*), under an idempotency key per claim (boat keeps
+   * Makes the rental's machine from the template, under an idempotency key per claim (boat keeps
    * keys 24 hours; a retry sends the same body). No account secrets (`noEnv`), boat keeps no
    * process lists or output (`monitoring: false`). Outbound is open, like a person's own computer:
    * boat blocks port 25, and the template's own rules (boat-template/firewall.nft) keep Kuvo's
@@ -197,7 +190,7 @@ export class BoatClient {
     const settings = { KUVO_RENTAL_ID: rental, KUVO_RENTAL_CLAIM: claim, KUVO_RENTAL_BROKER: broker };
     // Only in the file, not in `env` too: one place boat holds the claim, the one the template reads.
     const answer = await this.watch(this.request("POST", "/sandboxes", {
-      type: size, ttlSeconds, ...this.config.start, noEnv: true, monitoring: false,
+      type: size, ttlSeconds, from: this.config.template, noEnv: true, monitoring: false,
       ...(this.config.inboundBoatOnly ? { network: { mode: "open", inbound: "boat-only" } } : {}),
       labels: { "kuvo-rental": rental }, name: rental,
       files: [{ path: RENTAL_ENV_FILE, content: Object.entries(settings).map(([k, v]) => `${k}=${v}\n`).join(""), encoding: "utf8" }],
@@ -426,8 +419,7 @@ export class BoatProvider implements SandboxProvider {
   async inspect(machineId: string): Promise<ProviderMachine> {
     try {
       const machine = await this.client.get(machineId);
-      // boat keeps a machine whose setup script failed, and calls it ready (INTERIM, BOAT_SETUP_*).
-      return { id: machineId, state: machineState(machine.state), ...(machine.setupStatus === "failed" ? { setupFailed: true } : {}) };
+      return { id: machineId, state: machineState(machine.state) };
     }
     catch (error) {
       if (error instanceof BoatError && error.status === 404) return { id: machineId, state: "gone" };
@@ -467,55 +459,6 @@ function matchesExportHost(hostname: string, rule: string): boolean {
 const TEMPLATE = /^(?:[a-z0-9][a-z0-9-]{0,62}|bsh_[A-Za-z0-9_-]{4,120})$/;
 const RESERVED_TEMPLATES = new Set(["latest", "tree", "pull", "rm", "save", "current", "self", "new"]);
 
-// ── INTERIM, test-time only: rentals without a saved template. ─────────────────────────────
-// boat won't save a template during its plan's trial, so for testing a rental can start from boat's
-// default image and run the template's own setup script (boat-template/setup-script.ts) itself,
-// downloading the Linux pack from where it's published (sandbox-broker.kuvo.run/v1/rental-pack/, nginx's). Only
-// while BOAT_TEMPLATE is unset; production sets it and these go. What it costs: every rental
-// spends minutes on apt and the download before it claims, depends on the pack's host, and starts
-// on whichever release these name, not on one checked on a builder first.
-export const SETUP_SETTINGS = ["BOAT_SETUP_PACK_URL", "BOAT_SETUP_PACK_SHA256", "BOAT_SETUP_PACK_SIZE", "BOAT_SETUP_RELEASE"] as const;
-/** What a rental's pack download says it is (some hosts refuse curl's own). */
-export const SETUP_USER_AGENT = "Kuvo";
-const SETUP_ARCH = "x86_64";
-
-/**
- * The setup script from BOAT_SETUP_*, or what's wrong. BOAT_SETUP_RELEASE is the signed release
- * (boxes.json) the pack comes from, base64: the box's installer needs it beside the pack and checks
- * its signature itself. Its pack for this target must be the one the other three name.
- */
-function parseSetup(env: Record<string, string | undefined>): { script: string } | { problem: string } {
-  const missing = SETUP_SETTINGS.filter((name) => !env[name]);
-  if (missing.length) return { problem: `without BOAT_TEMPLATE, ${missing.join(", ")} must be set too` };
-  const url = env.BOAT_SETUP_PACK_URL!;
-  if (!PLAIN_HTTPS.test(url) || packName(url) === null) return { problem: "BOAT_SETUP_PACK_URL must be a plain https address of a .tar.gz" };
-  const sha256 = env.BOAT_SETUP_PACK_SHA256!.toLowerCase();
-  if (!/^[a-f0-9]{64}$/.test(sha256)) return { problem: "BOAT_SETUP_PACK_SHA256 must be the pack's SHA-256 in hex" };
-  const size = Number(env.BOAT_SETUP_PACK_SIZE);
-  if (!/^[1-9][0-9]{0,9}$/.test(env.BOAT_SETUP_PACK_SIZE!) || !Number.isSafeInteger(size) || size > 1_000_000_000) return { problem: "BOAT_SETUP_PACK_SIZE must be the pack's size in bytes" };
-  let envelope: Buffer;
-  let found: ReturnType<typeof manifestPack>;
-  try {
-    envelope = Buffer.from(env.BOAT_SETUP_RELEASE!, "base64");
-    const parsed = JSON.parse(envelope.toString("utf8"));
-    if (typeof parsed?.manifest !== "string" || typeof parsed?.signature !== "string" || typeof parsed?.key !== "string") throw new Error();
-    found = manifestPack(Buffer.from(parsed.manifest, "base64"), TARGET[SETUP_ARCH]!, false);
-  } catch { return { problem: "BOAT_SETUP_RELEASE must be a signed release (boxes.json) in base64" }; }
-  if (envelope.length > 64 * 1024) return { problem: "BOAT_SETUP_RELEASE is too large" };
-  if (found.pack.sha256 !== sha256 || found.pack.size !== size || found.pack.name !== packName(url)) {
-    return { problem: `BOAT_SETUP_RELEASE's ${TARGET[SETUP_ARCH]} pack (${found.pack.name}) isn't the one BOAT_SETUP_PACK_URL, _SHA256 and _SIZE name` };
-  }
-  const pack = { url, sha256, size, name: found.pack.name };
-  try {
-    const script = setupScript({ version: found.version, pack, envelope }, {
-      arch: SETUP_ARCH, unconfined: false, fetchPack: downloadPack(pack, SETUP_USER_AGENT), purpose: "rental",
-    });
-    if (Buffer.byteLength(script) > SETUP_SCRIPT_LIMIT) return { problem: "the setup script is over boat's 64 KB" };
-    return { script };
-  } catch (error) { return { problem: `the setup script couldn't be made (${(error as Error).message})` }; }
-}
-// ─────────────────────────────────────────────────────────────────────────────────────────
-
 /**
  * boat's settings. Never fatal: with any set but not all valid, boat is off and `problem` says
  * why. A real boat (anything but a loopback stand-in) also needs BOAT_LIVE=1.
@@ -542,15 +485,9 @@ export function parseBoat(env: Record<string, string | undefined>): { config: Bo
   const accountKey = env.BOAT_ACCOUNT_KEY || null;
   if (accountKey !== null && !/^\S{16,512}$/.test(accountKey)) problems.push("BOAT_ACCOUNT_KEY must be a boat key or unset");
   else if (accountKey !== null && !standIn && !/^(boat|box)_/.test(accountKey)) problems.push("BOAT_ACCOUNT_KEY isn't a boat key (boat_…)");
-  // The saved template is the production path, and wins whenever it's set. Without it, the
-  // INTERIM test-time path (BOAT_SETUP_*) sets each rental up from boat's default image.
   const template = env.BOAT_TEMPLATE ?? "";
-  let start: BoatConfig["start"] | null = null;
-  if (template === "" && SETUP_SETTINGS.some((name) => env[name])) {
-    const setup = parseSetup(env);
-    if ("problem" in setup) problems.push(setup.problem); else start = { setupScript: setup.script };
-  } else if (!TEMPLATE.test(template) || RESERVED_TEMPLATES.has(template)) problems.push("BOAT_TEMPLATE must be a saved snapshot's name (a-z, 0-9, -)");
-  else start = { from: template };
+  if (template === "") problems.push("BOAT_TEMPLATE is missing (the saved image every rental starts from)");
+  else if (!TEMPLATE.test(template) || RESERVED_TEMPLATES.has(template)) problems.push("BOAT_TEMPLATE must be a saved snapshot's name (a-z, 0-9, -)");
 
   // Outbound is open (boat blocks port 25 in every mode). BOAT_NETWORK_ALLOW, the old allowlist,
   // is no longer read. Inbound stays limited to boat, as it always was, unless BOAT_INBOUND=open.
@@ -566,13 +503,13 @@ export function parseBoat(env: Record<string, string | undefined>): { config: Bo
     }
   }
 
-  if (problems.length || !base || !start) return { config: null, problem: problems.join("; ") };
-  return { config: { live: !standIn, base, apiKey, accountKey, start, inboundBoatOnly: inbound !== "open", exportHosts }, problem: null };
+  if (problems.length || !base) return { config: null, problem: problems.join("; ") };
+  return { config: { live: !standIn, base, apiKey, accountKey, template, inboundBoatOnly: inbound !== "open", exportHosts }, problem: null };
 }
 
 export const boatAdapter: ProviderAdapter<BoatConfig> = {
   id: "boat",
-  settings: ["BOAT_LIVE", "BOAT_API_BASE", "BOAT_API_KEY", "BOAT_ACCOUNT_KEY", "BOAT_TEMPLATE", "BOAT_INBOUND", "BOAT_EXPORT_HOSTS", ...SETUP_SETTINGS],
+  settings: ["BOAT_LIVE", "BOAT_API_BASE", "BOAT_API_KEY", "BOAT_ACCOUNT_KEY", "BOAT_TEMPLATE", "BOAT_INBOUND", "BOAT_EXPORT_HOSTS"],
   // The broker's settings had boat's names before there was more than one provider.
   brokerAliases: { url: "BOAT_BROKER_URL", secret: "BOAT_BROKER_SECRET", relayWakeSecret: "BOAT_RELAY_WAKE_SECRET" },
   parse: parseBoat,

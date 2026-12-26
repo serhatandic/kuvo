@@ -95,7 +95,8 @@ impl Drop for Checks {
     }
 }
 
-const PROBE: &str = r#"
+fn probe_script() -> String {
+    format!(r#"
 set -eu
 K="$HOME/.kuvo-code"
 [ "$(uname -s)" = Linux ] || exit 0
@@ -107,13 +108,14 @@ if [ -L "$K/bin" ]; then
 elif [ -f "$K/bin/box-version" ]; then
     case "$(cat "$K/bin/box-version")" in 0.7.2 | 0.8.0-beta.1) ;; *) exit 0 ;; esac
 else
-    [ -f "$K/bin/kuvo-start" ] || [ -f "$K/run/link.json" ] || exit 0
+    [ -f "$K/bin/kuvo-start" ] || [ -f "$K/{}" ] || exit 0
 fi
 case "$(uname -m)" in
     x86_64) printf 'x86_64-unknown-linux-musl\n' ;;
     aarch64) printf 'aarch64-unknown-linux-musl\n' ;;
 esac
-"#;
+"#, kuvo_store::link::PATH)
+}
 
 /// COMPAT(2027-03-11): What this computer knows of each released machine it's updating: one that's waiting to finish
 /// updating, why, since when, and when it's tried next (`run/released-machines.json`).
@@ -328,7 +330,7 @@ exec "$K/bin/kuvo-box" install-released-machine-member '{identity}'
 
 async fn probe(machine: &mut SavedMachine) -> io::Result<Option<&'static str>> {
     let probe = machine
-        .run(PROBE, Vec::new(), Duration::from_secs(60))
+        .run(&probe_script(), Vec::new(), Duration::from_secs(60))
         .await?;
     if !probe.status.success() {
         return Err(io::Error::other(

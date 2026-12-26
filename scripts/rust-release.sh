@@ -14,7 +14,8 @@
 #   scripts/rust-release.sh check <programs> <commit>
 #       the check alone, on a programs folder (rust-program-<target>/…).
 #   scripts/rust-release.sh check-stamp <programs> <commit>
-#       verifies all six boxes carry that commit, before a private feed packages them.
+#       verifies all six boxes carry that commit, before a private feed packages them, and take
+#       Marketplace lists with the key pinned here (scripts/marketplace-pin.sh), not the test key.
 #   scripts/rust-release.sh dry-run <bridge>
 #       the proof: a release staged in a temporary folder, its check, and the check refusing a
 #       program from another commit and one for another system. All of it goes when it ends.
@@ -82,6 +83,7 @@ check_stamp() {
                 say "$target: $name wasn't built from $short." >&2
                 bad=1
             fi
+            case "$name" in kuvo-box*) ./scripts/marketplace-pin.sh check "$program" || bad=1 ;; esac
         done
     done
     [ "$bad" = 0 ]
@@ -247,6 +249,7 @@ clean_checkout() {
 release() {
     version=$1 bridge=$2
     printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-beta\.[0-9]+)?$' || die "not a release's version: $version"
+    ./scripts/marketplace-pin.sh >/dev/null || die "nothing was built."
     [ -d "$bridge" ] || die "no bridge folder at $bridge."
     bridge=$(cd "$bridge" && pwd -P)
     clean_checkout || die "this checkout has changes not committed: a release is built from one commit."

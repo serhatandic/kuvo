@@ -37,3 +37,15 @@ test("every address limit uses the network key and the site snippets reference t
     for (const [, name] of conf(file).matchAll(/^\s*limit_(?:req zone=|conn )(\w+)/gm)) assert.ok(zones.has(name!), name);
   }
 });
+
+test("all proxied HTTPS hosts require authenticated origin pulls", () => {
+  const relay = conf("../../relay/nginx/kuvo-link-proxy.conf");
+  for (const file of ["../../relay/nginx/kuvo-link.conf", "../nginx/kuvo-account.conf", "../nginx/kuvo-sandbox-broker.conf"]) {
+    const tls = conf(file).split(/^server \{/m).filter(block => block.includes("listen-https.conf"));
+    assert.ok(tls.length);
+    for (const block of tls) {
+      assert.match(block.replace("include /opt/edge/nginx/kuvo-link-proxy.conf;", () => relay),
+        /include \/opt\/edge\/nginx\/cloudflare-aop\.conf;/, file);
+    }
+  }
+});

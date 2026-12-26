@@ -16,7 +16,7 @@ impl SavedLink<'_> {
             path: lock,
             source,
         })?;
-        if self.files.read::<Value>(LINK)? != self.previous {
+        if self.files.link::<Value>()? != self.previous {
             return Err(refused(
                 "This computer’s identity changed. Run the installer again.",
             ));

@@ -3817,9 +3817,11 @@ fn archiving_and_suggesting_bots_are_chosen_on_sessions(cx: &mut TestAppContext)
     let cards = view.read_with(cx, |view, _| view.page_cards());
     assert_eq!(cards.last(), Some(&("While You Work".into(), ["row-subagent-model", "row-suggestion-model", "row-suggest-bots", "row-archive", "row-subagents"].map(str::to_owned).to_vec())));
     assert_eq!(view.read_with(cx, |view, _| view.row_shown("row-archive")).as_deref(), Some("Never"));
+    let height = bounds(cx, "row-archive").unwrap().size.height;
     click(cx, "row-archive-menu");
     click(cx, "menu-item-After 30 days");
-    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-archive")).as_deref(), Some("Sooner once the pull request is merged. Continue one and it’s back."));
+    assert_eq!(view.read_with(cx, |view, _| view.row_detail("row-archive")).as_deref(), Some(""));
+    assert_eq!(bounds(cx, "row-archive").unwrap().size.height, height);
     click(cx, "row-suggest-bots-switch");
     let sent = bodies(&stand_in, "PATCH", "kuvo/settings/models");
     assert_eq!(sent.iter().map(|sent| (sent["row"].clone(), sent["value"].clone())).collect::<Vec<_>>(), [(json!("archive"), json!("30")), (json!("suggest-bots"), json!(false))]);

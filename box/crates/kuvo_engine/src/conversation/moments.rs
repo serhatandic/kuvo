@@ -16,7 +16,8 @@ use super::reasoning::Reasoning;
 const RETRY_BLOCKS_AFTER: Duration = Duration::from_secs(10);
 
 /// What blocks a conversation, as its row says (`blocked`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub(crate) enum Blocked {
     Error,
     Limit,
@@ -47,6 +48,30 @@ pub(crate) struct Moments {
     pub retrying: BTreeMap<String, Blocked>,
     /// Those whose turn under way began with a wake-up.
     pub waking: BTreeSet<String>,
+    /// Those a limit doesn't hold any more, by when the last turn it stopped had ended.
+    pub limits_over: BTreeMap<String, u64>,
+    /// When the queue's limits were first read: one that stopped a turn before then and isn't in
+    /// `stopped` is over. None: not read yet.
+    pub limits_known: Option<u64>,
+}
+
+/// How a conversation's last turn stopped, as its header says in the write that ends the turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Stopped {
+    pub on: Blocked,
+    /// When it ended.
+    pub at: u64,
+}
+
+impl Stopped {
+    /// What still blocks it: an error does until it runs again or is read, a limit until the queue
+    /// lets it go. What isn't heard of the queue yet never makes it look finished.
+    pub(crate) fn blocks(self, id: &str, moments: &Moments) -> Option<Blocked> {
+        let over = self.on == Blocked::Limit
+            && (moments.limits_known.is_some_and(|known| self.at <= known)
+                || moments.limits_over.get(id).is_some_and(|over| self.at <= *over));
+        moments.stopped.get(id).copied().or((!over).then_some(self.on))
+    }
 }
 
 /// Follows the events, keeping what `Moments` says.
@@ -61,6 +86,8 @@ pub(super) struct Follow {
     /// Whether the first message delivered for the turn about to start was a wake-up (one
     /// delivered after it, as it starts, goes into that turn).
     next: BTreeMap<String, bool>,
+    limits_over: BTreeMap<String, u64>,
+    limits_known: Option<u64>,
 }
 
 impl Follow {
@@ -88,8 +115,12 @@ impl Follow {
             "session.idle" => {
                 self.next.remove(session);
             }
+            "session.execution.succeeded" => {
+                self.limits_over.remove(session);
+            }
             "session.deleted" => {
                 self.stopped.remove(session);
+                self.limits_over.remove(session);
                 self.turns.remove(session);
                 self.next.remove(session);
             }
@@ -118,6 +149,15 @@ impl Follow {
         {
             self.retries.remove(session);
         }
+    }
+
+    /// The queue let go of the limit that stopped the turn that ended at `stopped`.
+    pub(super) fn limit_over(&mut self, session: &str, stopped: u64) {
+        self.limits_over.insert(session.to_owned(), stopped);
+    }
+
+    pub(super) fn limits_read(&mut self, at: u64) {
+        self.limits_known = Some(at);
     }
 
     /// The queue kept no stop for a turn that failed at a limit: it stopped on an error, until it
@@ -151,6 +191,8 @@ impl Follow {
             stopped: self.stopped.clone(),
             retrying: self.retries.iter().filter(|(_, (at, _))| *at <= now).map(|(id, (_, by))| (id.clone(), *by)).collect(),
             waking: self.turns.iter().filter(|(_, wakes)| **wakes).map(|(id, _)| id.clone()).collect(),
+            limits_over: self.limits_over.clone(),
+            limits_known: self.limits_known,
         }
     }
 }
@@ -227,5 +269,22 @@ mod tests {
         follow.hear("ses_bot", "session.inbox.delivered", &wake);
         follow.hear("ses_bot", "session.execution.started", &json!({}));
         assert!(follow.moments().waking.is_empty());
+    }
+
+    #[test]
+    fn a_limit_blocks_until_the_queue_lets_that_one_go_whichever_is_heard_first() {
+        let mut follow = Follow::default();
+        let limit = |at| Stopped { on: Blocked::Limit, at };
+        // Its end is known, and nothing of it heard yet, of the events or the queue.
+        assert_eq!(limit(20).blocks("ses_a", &follow.moments()), Some(Blocked::Limit));
+        follow.limits_read(10);
+        assert_eq!(limit(20).blocks("ses_a", &follow.moments()), Some(Blocked::Limit));
+        // One from before the start that the queue doesn't hold is over.
+        assert_eq!(limit(9).blocks("ses_a", &follow.moments()), None);
+        follow.limit_over("ses_a", 21);
+        assert_eq!(limit(20).blocks("ses_a", &follow.moments()), None);
+        // It went on and stopped again, the news of which is late.
+        assert_eq!(limit(30).blocks("ses_a", &follow.moments()), Some(Blocked::Limit));
+        assert_eq!(Stopped { on: Blocked::Error, at: 9 }.blocks("ses_a", &follow.moments()), Some(Blocked::Error));
     }
 }

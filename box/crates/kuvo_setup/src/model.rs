@@ -890,7 +890,7 @@ mod link_tests {
             }
         });
         files.write(LINK, &kept).unwrap();
-        let before: Link = files.read(LINK).unwrap().unwrap();
+        let before: Link = files.link().unwrap().unwrap();
         assert_eq!(before.id.as_deref(), Some("legacy"));
         assert_eq!(before.leadership[&1].d, "old document");
         let mut next = before.clone();
@@ -904,7 +904,7 @@ mod link_tests {
             files.write(LINK, &current).unwrap();
         }
         update_link(&files, &before, &mut next, ComputerKind::Machine).unwrap();
-        let actual: Value = files.read(LINK).unwrap().unwrap();
+        let actual: Value = files.link().unwrap().unwrap();
         assert_eq!(actual["phones"], json!([{"key":"old device"}]));
         assert_eq!(actual["shared"]["setupFutureKind"]["value"], "keep");
         assert_eq!(actual["shared"]["setupTimeZone"]["value"], "Europe/Istanbul");

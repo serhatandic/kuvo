@@ -1256,6 +1256,7 @@ pub async fn run(
             }
         })
     };
+    let bots_arriving = bots.follow_arrivals();
     let bots_settled = bots.settle_at_start();
     let primary_checklist = bots.follow_primary_checklist();
     let models_followed = bots.follow_models();
@@ -1477,7 +1478,7 @@ pub async fn run(
     vault.register(&mut routes);
     #[cfg(target_os = "macos")]
     if kind == ComputerKind::Mac {
-        super::sign_ins::register(&mut routes, kuvo_store::home::Home::new(home.to_owned())?);
+        super::sign_ins::register(&mut routes, kuvo_store::home::Home::new(home.to_owned())?, vault.clone());
     }
     let removal = setup.handle();
     let shown = setup.handle();
@@ -1913,6 +1914,7 @@ pub async fn run(
     primary_bot_made.abort();
     primary_checklist.abort();
     models_followed.abort();
+    bots_arriving.abort();
     bots_retold.abort();
     bots_held.inspect(tokio::task::JoinHandle::abort);
     approvals_kept.abort();

@@ -12,7 +12,7 @@ const FOLDERS: &[&str] = &[
     // The vault: its items and, on Linux and a Mac without Kuvo Helper, its key.
     "box/vault",
     // The box's running state: the app's loopback password (`serve.json`), the link's keys
-    // (`link.json`, `host.json`, `socket.key`), the agents' tool-relay and holder keys, the
+    // (`setup.db`, `link.json`, `host.json`, `socket.key`), the agents' tool-relay and holder keys, the
     // engine's password.
     "run",
     // The desktop app's pairing identity and, on Linux, its device key.
@@ -160,7 +160,11 @@ mod tests {
             "box/vault/unlock.key",
             "box/vault/values/v_abcdefghij",
             "run/serve.json",
-            "run/link.json",
+            crate::link::PATH,
+            crate::link::FILE,
+            crate::link::RECEIPT,
+            "run/setup.db-wal",
+            "run/setup.db-shm",
             "run/agents/relay.json",
             "desktop/identity",
             "agents/claude/accounts/a1/.credentials.json",

@@ -323,6 +323,8 @@ fn running(home: &Home, keys: &[String]) -> Running {
             if layout == Some(layout::Layout::Unmarked)
                 && missing(home.bin())
                 && missing(home.root().join(kuvo_store::link::PATH))
+                && missing(home.root().join(kuvo_store::link::FILE))
+                && missing(home.root().join(kuvo_store::link::RECEIPT))
                 && missing(home.run().join("removed.json"))
             {
                 Running::Nothing

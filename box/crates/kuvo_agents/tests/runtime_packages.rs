@@ -13,6 +13,7 @@ fn stand_in_bun() {
     let ours = args.iter().position(|arg| arg == "--").map_or(&args[..], |at| &args[at + 1..]);
     let record = serde_json::json!({
         "args": ours,
+        "lock": fs::read_to_string(folder.join("bun.lock")).ok(),
         "beBun": std::env::var("BUN_BE_BUN").ok(),
         "install": std::env::var("BUN_INSTALL").ok(),
         "cache": std::env::var("BUN_INSTALL_CACHE_DIR").ok(),
@@ -68,6 +69,7 @@ fn packages(root: &Path, extra: &[(&str, &str)]) -> RuntimePackages {
         root.join("runtime"),
         root.join("bun"),
         Installer {
+            lock: kuvo_agents::cursor::SDK_LOCK,
             program: std::env::current_exe().unwrap(),
             leading: ["--ignored", "--exact", "--nocapture", "--quiet", "stand_in_bun", "--"]
                 .map(OsString::from)
@@ -86,6 +88,58 @@ fn sdk(version: &str) -> Vec<Package> {
 
 fn runs(root: &Path) -> Vec<serde_json::Value> {
     serde_json::from_slice(&fs::read(root.join("runs.json")).unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn an_earlier_install_still_runs_while_the_registry_is_unavailable() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let blocked = packages(root, &[("STAND_IN_FAIL", "1")]);
+    let wanted = sdk(kuvo_agents::cursor::SDK_VERSION);
+    let agent = "cursor-1.6.0";
+    let folder = blocked.folder(agent);
+    let sdk_dir = folder.join("node_modules/@cursor/sdk");
+    fs::create_dir_all(&sdk_dir).unwrap();
+    fs::write(sdk_dir.join("package.json"), serde_json::json!({"version":wanted[0].version}).to_string()).unwrap();
+    fs::write(sdk_dir.join("index.js"), "// working copy").unwrap();
+    assert_eq!(blocked.ensure(agent, &wanted, true).await.unwrap(), folder);
+    assert!(sdk_dir.join("index.js").exists());
+    assert!(!blocked.has(agent, &wanted));
+    assert!(blocked.ensure(agent, &sdk("0.0.1"), true).await.is_err());
+    let available = packages(root, &[]);
+    available.ensure(agent, &wanted, true).await.unwrap();
+    assert!(available.has(agent, &wanted));
+    assert!(!sdk_dir.join("index.js").exists());
+    assert_eq!(runs(root).len(), 3);
+}
+
+#[tokio::test]
+async fn an_existing_sdk_is_pinned_once_even_without_a_version_change() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path();
+    let runtime = packages(root, &[]);
+    let wanted = sdk(kuvo_agents::cursor::SDK_VERSION);
+    let folder = runtime.folder("cursor");
+    let installed = folder.join("node_modules/@cursor/sdk");
+    fs::create_dir_all(&installed).unwrap();
+    fs::write(installed.join("package.json"), serde_json::json!({"version":wanted[0].version}).to_string()).unwrap();
+
+    for _ in 0..2 {
+        runtime.ensure("cursor", &wanted, true).await.unwrap();
+    }
+    let log = runs(root);
+    assert_eq!(log.len(), 1);
+    let lock = fs::read_to_string(folder.join("bun.lock")).unwrap();
+    assert_eq!(log[0]["lock"], lock);
+    let tree: serde_json::Value = serde_json::from_str(&lock).unwrap();
+    assert_eq!(tree["workspaces"][""]["dependencies"]["@cursor/sdk"], wanted[0].version);
+    assert_eq!(tree["packages"]["@cursor/sdk"][0], format!("@cursor/sdk@{}", wanted[0].version));
+    for package in tree["packages"].as_object().unwrap().values() {
+        assert!(package[3].as_str().unwrap().starts_with("sha512-"));
+    }
+    fs::write(folder.join("bun.lock"), "{}").unwrap();
+    runtime.ensure("cursor", &wanted, true).await.unwrap();
+    assert_eq!(runs(root).len(), 2, "the lock changed");
 }
 
 #[tokio::test]
@@ -109,7 +163,7 @@ async fn an_agents_packages_install_once_in_its_own_folder() {
     let run = &runs[0];
     assert_eq!(
         run["args"],
-        serde_json::json!(["install", "--no-save", "--no-progress", "--silent"])
+        serde_json::json!(["install", "--frozen-lockfile", "--no-progress", "--silent"])
     );
     assert_eq!(run["beBun"], "1");
     assert_eq!(run["kept"], "yes");
@@ -141,7 +195,7 @@ async fn an_agents_packages_install_once_in_its_own_folder() {
     assert!(packages.has("cursor", &sdk("1.0.36")));
     assert_eq!(
         self::runs(root)[1]["args"],
-        serde_json::json!(["install", "--no-save", "--no-progress", "--silent", "--omit", "optional"])
+        serde_json::json!(["install", "--frozen-lockfile", "--no-progress", "--silent", "--omit", "optional"])
     );
     packages.reset("cursor").unwrap();
     assert!(!root.join("runtime/cursor").exists());

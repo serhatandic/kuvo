@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Error,
-    actor::{LINK, validate_disk},
+    actor::validate_disk,
     cleanup,
     model::{Link, Role},
     storage::Files,
@@ -148,7 +148,7 @@ fn stopped_machine(
         });
     }
     validate_disk(&files)?;
-    if let Some(link) = files.read::<Link>(LINK)?
+    if let Some(link) = files.link::<Link>()?
         && needs_handover(&link)?
     {
         return Ok(refusal(MAIN_UNINSTALL));
@@ -173,7 +173,7 @@ fn stopped_machine(
         ));
     }
     let mac = kuvo_os::mac_box::mac_home(files.root());
-    let link: Option<Link> = files.read(LINK)?;
+    let link: Option<Link> = files.link()?;
     if let Some(link) = link {
         // A member may have joined since the read before we obtained the lock.
         if needs_handover(&link)? {
@@ -320,7 +320,7 @@ fn needs_handover(link: &Link) -> Result<bool, Error> {
 }
 
 fn run_check(files: &Files, home: &Path, entries: StartupEntries) -> Result<Value, Error> {
-    let link: Link = files.read(LINK)?.unwrap_or_default();
+    let link: Link = files.link()?.unwrap_or_default();
     let computers = link
         .member_list()
         .map_or(0, |roster| roster.boxes.len().saturating_sub(1));

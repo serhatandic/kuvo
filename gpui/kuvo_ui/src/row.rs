@@ -521,6 +521,8 @@ pub struct PinnedFace {
     pub selected: bool,
     /// It can't be heard now: its name steps back.
     pub quiet: bool,
+    /// How far something it's in has got (0 to 1), as a line along its lower edge.
+    pub progress: Option<f32>,
     /// What a screen reader says of it.
     pub said: String,
 }
@@ -540,6 +542,7 @@ impl PinnedFace {
             .children(self.beside.map(|computer| div().debug_selector({ let said = format!("{}-beside-{computer}", self.selector); move || said }).w_full().truncate().text_size(crate::theme::scaled(px(11.))).text_color(color(c.text_muted)).child(computer)));
         let pressed = c.pressed;
         pressed_with_a_face(self.selector, self.selected, focus, self.said, cx)
+            .relative()
             .flex_col()
             .flex_grow(1.)
             .min_w_0()
@@ -552,6 +555,9 @@ impl PinnedFace {
             .active(move |cell| cell.bg(pressed))
             .child(marked_face(self.face, self.mark, behind))
             .child(name)
+            .children(self.progress.map(|progress| {
+                div().absolute().left(space::S3).right(space::S3).bottom(space::S0_5).child(crate::Meter::new(progress).thin())
+            }))
     }
 }
 

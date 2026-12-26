@@ -280,3 +280,42 @@ fn the_switch_copy_of_a_million_files_stops_the_beta_only_for_what_changed() {
     assert!(!copy.join("tmp").exists());
     assert_eq!(inode(&copy.join(sample)), kept, "the stopped part copies only what changed");
 }
+
+#[tokio::test]
+async fn an_interrupted_restore_cannot_mix_a_backups_setup_with_a_later_one() {
+    use kuvo_setup::SetupRuntime;
+    use kuvo_store::link;
+    use serde_json::{Value, json};
+
+    let scratch = tempfile::tempdir().unwrap();
+    let home = directory(scratch.path(), "source");
+    write(&home, "folder-version.json", br#"{"version":23}"#);
+    let open = || SetupRuntime::prepare(&home, "Studio".into(), false, None);
+    drop(open().await.unwrap());
+    let path = home.join(link::PATH);
+    let before: Value = link::read(&path).unwrap().unwrap();
+    let backup = service(&home).preserve_before_rust().unwrap();
+    let mut later = before.clone();
+    later["name"] = json!("Renamed");
+    {
+        let _lock = link::lock(&path).unwrap();
+        link::write(&path, &later).unwrap();
+    }
+    let restore = |file| fs::copy(backup.join(file), home.join(file)).unwrap();
+
+    // Restoring only the pre-start file can't override the owner.
+    restore(link::PATH);
+    drop(open().await.unwrap());
+    assert_eq!(link::read::<Value>(&path).unwrap().unwrap(), later);
+    let kept = fs::read(&path).unwrap();
+
+    // Restoring the database but not its receipt stops the owner. Finishing
+    // the restore brings back the whole saved setup, even the pre-start file.
+    restore(link::FILE);
+    assert!(open().await.is_err());
+    assert_eq!(fs::read(&path).unwrap(), kept);
+    restore(link::RECEIPT);
+    drop(open().await.unwrap());
+    assert_eq!(link::read::<Value>(&path).unwrap().unwrap(), before);
+    assert_eq!(fs::read(&path).unwrap(), fs::read(backup.join(link::PATH)).unwrap());
+}

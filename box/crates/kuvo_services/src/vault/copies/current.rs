@@ -617,6 +617,10 @@ impl Fleet {
             _ => Ok(()),
         };
         if let Err(error) = done {
+            if error.status == 413 {
+                if let Some(tell) = resident.tell.get() { tell("The Vault couldn’t sync", error.to_string()); }
+                resident.vault_changed();
+            }
             eprintln!("Vault: another computer's list couldn't be used: {error}");
         }
         if *self.moved.borrow() != before {

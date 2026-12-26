@@ -26,14 +26,26 @@ use gpui::{
 use crate::{
     button::{Button, ButtonSize},
     icon::IconName,
+    selection::{SelectionState, Spot},
     theme::{ActiveTheme, space},
 };
+
+/// Keep the original character through a whole resize. Picking a new first word at
+/// each width would gradually walk backwards through a paragraph.
+struct Reading {
+    top: gpui::ListOffset,
+    row: usize,
+    spot: Option<Spot>,
+    y: Pixels,
+    pressed: bool,
+}
 
 /// The state of a chat list. Cheap to clone; clones share the same list.
 #[derive(Clone)]
 pub struct ChatListState {
     list: ListState,
     unseen: Rc<Cell<bool>>,
+    reading: Rc<RefCell<Option<Reading>>>,
     /// Whether the reader has scrolled since [`Self::note_place`].
     moved: Rc<Cell<bool>>,
     /// Its messages end before the latest: the reader's further back than what's kept of them.
@@ -82,7 +94,7 @@ impl ChatListState {
             }
             view.update(cx, |_, cx| cx.notify()).ok();
         });
-        Self { list, unseen, moved, apart: Rc::default(), pending, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), _sized: sized }
+        Self { list, unseen, reading: Rc::default(), moved, apart: Rc::default(), pending, inset: Rc::new(Cell::new(px(0.))), covered: Rc::default(), held: Rc::default(), lead: Rc::default(), left: Rc::default(), opened: Rc::default(), spaces: Rc::default(), _sized: sized }
     }
 
     /// Put inside what floats over the list's bottom, filling it: measures its height as it's laid
@@ -181,14 +193,55 @@ impl ChatListState {
         self.left.set(true);
     }
 
-    /// Scrolls so the held message's end is where it was: measures from it up to the view's top, as
-    /// the list keeps its place by the message there.
-    fn keep_held(&self, bounds: Bounds<Pixels>, render: &mut RenderItem, window: &mut Window, cx: &mut App) {
+    /// Record the line in the last painted layout. Buttons and other non-text rows
+    /// have no character, so keep the top of their row.
+    fn reading_at(&self, text: &SelectionState, press: Option<gpui::Point<Pixels>>) -> Option<Reading> {
+        if self.is_following() { return None; }
+        let top = self.list.logical_scroll_top();
+        let origin = self.list.viewport_bounds().top() + self.spaces.get().0;
+        let line = text.reading_line(origin, press);
+        let y = press.map(|p| p.y).or_else(|| line.as_ref().map(|(_, y)| *y)).unwrap_or(origin);
+        let row = (top.item_ix..self.item_count()).find(|&ix| {
+            self.place(ix).is_some_and(|r| r.end > y.max(origin) - origin)
+        })?;
+        let (spot, y) = match line {
+            Some((spot, y)) => (Some(spot), y - origin),
+            None => (None, self.place(row)?.start),
+        };
+        Some(Reading { top, row, spot, y, pressed: press.is_some() })
+    }
+
+    /// Lay out only from the held line back to the top. A fold holds a row's end,
+    /// a width change holds the pressed line or the text at the top of the view.
+    fn keep_held(&self, bounds: Bounds<Pixels>, text: Option<&SelectionState>, render: &mut RenderItem, window: &mut Window, cx: &mut App) {
         let space = gpui::size(gpui::AvailableSpace::Definite(bounds.size.width), gpui::AvailableSpace::MinContent);
-        let Some((ix, mut above)) = self.held.take().filter(|(ix, _)| *ix < self.item_count()) else { return };
+        let mut reading = self.reading.borrow_mut();
+        let resized = bounds.size.width != self.list.viewport_bounds().size.width;
+        if self.is_following() || self.held.get().is_some() || reading.as_ref().is_some_and(|r| {
+            r.top != self.list.logical_scroll_top() || r.row >= self.item_count() || r.pressed && !resized
+        }) {
+            *reading = None;
+        }
+        let (mut top, mut above) = if let Some((ix, end)) = self.held.take().filter(|(ix, _)| *ix < self.item_count()) {
+            (ix, end - render(ix, window, cx).layout_as_root(space, window, cx).height)
+        } else if resized && let (Some(r), Some(text)) = (reading.as_mut(), text) {
+            r.pressed = false;
+            let mut above = r.y;
+            if let Some(spot) = &r.spot {
+                let Some(within) = text.measure_line(spot, window, |window| {
+                    render(r.row, window, cx).layout_as_root(space, window, cx);
+                }) else {
+                    *reading = None;
+                    return;
+                };
+                above -= within;
+            }
+            (r.row, above)
+        } else {
+            return;
+        };
         self.left.set(true);
-        let mut top = ix + 1;
-        while top > 0 && (above > px(0.) || top > ix) {
+        while top > 0 && above > px(0.) {
             top -= 1;
             above -= render(top, window, cx).layout_as_root(space, window, cx).height;
         }
@@ -607,11 +660,12 @@ pub fn chat_list(
     state: &ChatListState,
     render: impl FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static,
 ) -> ChatList {
-    ChatList { state: state.clone(), render: Box::new(render), top_space: px(0.), bottom_space: px(0.) }
+    ChatList { state: state.clone(), text: None, render: Box::new(render), top_space: px(0.), bottom_space: px(0.) }
 }
 
 /// GPUI's list, with the held message put back in its place before it's laid out.
 struct Held {
+    text: Option<SelectionState>,
     list: gpui::List,
     state: ChatListState,
     render: Rc<RefCell<RenderItem>>,
@@ -629,7 +683,7 @@ impl Element for Held {
     }
 
     fn prepaint(&mut self, id: Option<&GlobalElementId>, inspector: Option<&InspectorElementId>, bounds: Bounds<Pixels>, layout: &mut Self::RequestLayoutState, window: &mut Window, cx: &mut App) -> Self::PrepaintState {
-        self.state.keep_held(bounds, &mut self.render.borrow_mut(), window, cx);
+        self.state.keep_held(bounds, self.text.as_ref(), &mut self.render.borrow_mut(), window, cx);
         self.list.style().padding.top = Some((self.state.spaces.get().0 + self.state.lead.get()).into());
         let held = self.state.left.take().then(|| self.state.list.logical_scroll_top());
         let state = self.list.prepaint(id, inspector, bounds, layout, window, cx);
@@ -637,6 +691,16 @@ impl Element for Held {
         // the latest.)
         if let Some(top) = held && self.state.list.is_following_tail() && self.state.list.is_scrolled_to_end() == Some(false) {
             self.state.list.scroll_to(top);
+        }
+        if let Some(text) = &self.text {
+            let mut reading = self.state.reading.borrow_mut();
+            if self.state.is_following() {
+                *reading = None;
+            } else if let Some(r) = reading.as_mut() {
+                r.top = self.state.list.logical_scroll_top();
+            } else {
+                *reading = self.state.reading_at(text, None);
+            }
         }
         state
     }
@@ -648,6 +712,7 @@ impl Element for Held {
 
 #[derive(IntoElement)]
 pub struct ChatList {
+    text: Option<SelectionState>,
     state: ChatListState,
     render: RenderItem,
     top_space: Pixels,
@@ -655,6 +720,12 @@ pub struct ChatList {
 }
 
 impl ChatList {
+    /// Use the transcript's laid-out text to keep the same words in view as it rewraps.
+    pub fn track_text(mut self, text: &SelectionState) -> Self {
+        self.text = Some(text.clone());
+        self
+    }
+
     /// Leave room above the first row for controls floating over the transcript.
     pub fn top_space(mut self, space: Pixels) -> Self {
         self.top_space = space;
@@ -719,7 +790,15 @@ impl RenderOnce for ChatList {
         div()
             .relative()
             .size_full()
-            .child(Held { list, state: self.state.clone(), render })
+            .when_some(self.text.clone(), |d, text| {
+                let state = self.state.clone();
+                d.capture_any_mouse_up(move |event, _, _| {
+                    if event.button == gpui::MouseButton::Left {
+                        *state.reading.borrow_mut() = state.reading_at(&text, Some(event.position));
+                    }
+                })
+            })
+            .child(Held { list, state: self.state.clone(), render, text: self.text })
             .children(jump)
     }
 }

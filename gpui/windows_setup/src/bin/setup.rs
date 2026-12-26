@@ -9,6 +9,7 @@
 
 #[cfg(windows)]
 fn main() {
+    kuvo_windows_setup::system::use_system_libraries();
     std::process::exit(setup::main());
 }
 

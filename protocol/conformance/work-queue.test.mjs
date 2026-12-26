@@ -1,4 +1,5 @@
 // A real resident keeps its Work Queue in an isolated home with a local relay.
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 import { spawn } from "node:child_process";
 import assert from "node:assert/strict";
 import { createHash, verify } from "node:crypto";
@@ -512,7 +513,7 @@ test("labels can be renamed and removed without reusing a retired ID", { timeout
     assert.deepEqual(again.json.labels, [replacement]);
     assert.deepEqual(again.json.label, replacement);
     const kept = savedState(queue, "labels")
-      ?? JSON.parse(readFileSync(path.join(queue, "..", "link.json"), "utf8")).shared.queueLabels.value;
+      ?? readSetup(path.join(queue, "..", "link.json")).shared.queueLabels.value;
     assert.deepEqual(kept.removed, [label.id]);
   }));
 
@@ -1411,7 +1412,7 @@ async function mainAndMember(t, { agents = false, handover = false, sessions = [
   await hears(main, labKey, "Studio did not hear that Lab keeps a copy of the Work Queue.");
   await until(() => savedState(queueRoot(lab), "copy")?.main === studioKey,
     "Lab never took its copy of Studio's Work Queue.", 45000, 100);
-  const studioAddress = relayAddress(Buffer.from(readJSON(path.join(studio.home, "run", "link.json")).secret, "base64url"));
+  const studioAddress = relayAddress(Buffer.from(readSetup(path.join(studio.home, "run", "link.json")).secret, "base64url"));
   return { studio, lab, primary, main, member, labProcess, setup: setup.json, studioKey, labKey, relay, studioAddress };
 }
 
@@ -1826,7 +1827,7 @@ test("a new main keeps a confirmed edit from another copy at the same count", { 
   // Studio's term, one from before an older release restarted its count.
   const { main, member, spare: other } = seedPeerSetup(lab.home, relay.url, 2, 3);
   seedPeerSetup(spare.home, relay.url, 3, 3);
-  const { setup } = readJSON(path.join(lab.home, "run/link.json"));
+  const { setup } = readSetup(path.join(lab.home, "run/link.json"));
   leases.seed(setup, Object.fromEntries([main, member, other].map(row => [row.key, row.sign])), 500);
   leases.disconnect(other.key); // Only Lab can claim the lease. Both can exchange mail.
   const id = "wqi_abcdefghijklmnopqrst";
@@ -1865,7 +1866,7 @@ test("the main changing hands loses no confirmed Work Queue change, and the old 
   const id = added.json.item.id;
   // Studio answered once Lab held it: Lab's copy has it already.
   assert.equal(copyRows(lab).find(row => row.id === id)?.title, "Kept through the handover");
-  await until(() => readJSON(path.join(lab.home, "run", "link.json")).leadership?.[setup.epoch],
+  await until(() => readSetup(path.join(lab.home, "run", "link.json")).leadership?.[setup.epoch],
     "Lab did not receive the current leadership certificate.", 20000, 100);
   const sent = await main("POST", "kuvo/setup/handover", { primary: labKey, epoch: setup.epoch }, { "x-kuvo-from": "mac" }, 30000);
   assert.equal(sent.status, 202, sent.text);
@@ -3975,7 +3976,7 @@ test("a restarted main allocates above the inherited number counter", { timeout:
     queueNumberAllocation: { sequence: 1, value: { next: 2001 } },
   });
   const run = path.join(studio.home, "run");
-  const link = JSON.parse(readFileSync(path.join(run, "link.json"), "utf8"));
+  const link = readSetup(path.join(run, "link.json"));
   const setup = link.setup;
   const lease = leases.seed(setup, { [main.key]: main.sign, [member.key]: member.sign }, 4000);
   recordRelayLease(run, setup, { high: 4000, floor: 0, relay: lease });
@@ -4691,7 +4692,7 @@ test("a signed label removal while a member is offline strips live and deleted r
   assert.ok(copied().find(row => row.id === removed).removed);
   // Studio can miss a quick disconnect. Drop mail for the absent Lab silently,
   // so Lab must check its saved position even if Studio still thinks it's online.
-  const address = relayAddress(Buffer.from(readJSON(path.join(lab.home, "run", "link.json")).secret, "base64url"));
+  const address = relayAddress(Buffer.from(readSetup(path.join(lab.home, "run", "link.json")).secret, "base64url"));
   relay.intercept(null, address, () => !relay.has(address));
   await resident.stop();
   const before = savedState(queueRoot(studio), "main");
@@ -4737,7 +4738,7 @@ test("a missing number ledger recovers above retained work and settles unnumbere
   const { main, member } = seedPeerSetup(studio.home, relay.url);
   seedPeerSetup(lab.home, relay.url, 2);
   const run = path.join(studio.home, "run");
-  const setup = JSON.parse(readFileSync(path.join(run, "link.json"), "utf8")).setup;
+  const setup = readSetup(path.join(run, "link.json")).setup;
   const lease = leases.seed(setup, { [main.key]: main.sign, [member.key]: member.sign }, 1000);
   recordRelayLease(run, setup, { high: 1000, floor: 0, relay: lease });
   const queue = path.join(run, "work-queue");
@@ -5050,7 +5051,7 @@ test("an outside source never spends a number granted to a waiting import", { ti
   const { main, member } = seedPeerSetup(studio.home, relay.url);
   seedPeerSetup(lab.home, relay.url, 2);
   const run = path.join(studio.home, "run");
-  const setup = JSON.parse(readFileSync(path.join(run, "link.json"))).setup;
+  const setup = readSetup(path.join(run, "link.json")).setup;
   const lease = leases.seed(setup, { [main.key]: main.sign, [member.key]: member.sign }, 1000);
   recordRelayLease(run, setup, { high: 1000, floor: 0, relay: lease });
   const root = path.join(lab.home, "run", "work-queue");
@@ -5344,7 +5345,7 @@ test("a label restore preview returns promptly when the relay cannot reach the m
   const { main, member } = seedPeerSetup(studio.home, relay.url);
   seedPeerSetup(lab.home, relay.url, 2);
   const run = path.join(studio.home, "run");
-  const setup = JSON.parse(readFileSync(path.join(run, "link.json"))).setup;
+  const setup = readSetup(path.join(run, "link.json")).setup;
   const lease = leases.seed(setup, { [main.key]: main.sign, [member.key]: member.sign }, 1000);
   recordRelayLease(run, setup, { high: 1000, floor: 0, relay: lease });
   const a = studio.start(), b = lab.start();
@@ -5375,7 +5376,7 @@ test("a provisional label preview restores the saved definitions of 344 items on
   const { main, member } = seedPeerSetup(studio.home, relay.url);
   seedPeerSetup(lab.home, relay.url, 2);
   const run = path.join(studio.home, "run");
-  const setup = JSON.parse(readFileSync(path.join(run, "link.json"))).setup;
+  const setup = readSetup(path.join(run, "link.json")).setup;
   const lease = leases.seed(setup, { [main.key]: main.sign, [member.key]: member.sign }, 1000);
   recordRelayLease(run, setup, { high: 1000, floor: 0, relay: lease });
   const library = [
@@ -5451,7 +5452,7 @@ test("a member's Work Queue answers reads and writes while its copy of 1,200 ite
   const { main, member } = seedPeerSetup(studio.home, relay.url);
   seedPeerSetup(lab.home, relay.url, 2);
   const run = path.join(studio.home, "run");
-  const setup = JSON.parse(readFileSync(path.join(run, "link.json"))).setup;
+  const setup = readSetup(path.join(run, "link.json")).setup;
   const lease = leases.seed(setup, { [main.key]: main.sign, [member.key]: member.sign }, 1000);
   recordRelayLease(run, setup, { high: 1000, floor: 0, relay: lease });
   const root = path.join(run, "work-queue");
@@ -5542,7 +5543,7 @@ async function mainOfTwelveHundred(t, { body = unpacked, older = false } = {}) {
   const { main, member } = seedPeerSetup(studio.home, relay.url);
   seedPeerSetup(lab.home, relay.url, 2);
   const run = path.join(studio.home, "run");
-  const setup = JSON.parse(readFileSync(path.join(run, "link.json"))).setup;
+  const setup = readSetup(path.join(run, "link.json")).setup;
   const lease = leases.seed(setup, { [main.key]: main.sign, [member.key]: member.sign }, 1000);
   recordRelayLease(run, setup, { high: 1000, floor: 0, relay: lease });
   const root = path.join(run, "work-queue");
@@ -6742,13 +6743,13 @@ test("signed label IDs survive a member restore, concurrent edits and a change o
   const link = path.join(lab.home, "run", "link.json");
   await add(main, "Initial");
   await check(member, ["lbl_initial"]);
-  const backup = readJSON(link);
+  const backup = readSetup(link);
   // (At one moment on both computers, and two on each: every one holds.)
   await Promise.all([add(main, "Studio"), add(member, "Lab"), add(main, "Desk"), add(member, "Bench")]);
   const expected = ["lbl_bench", "lbl_desk", "lbl_initial", "lbl_lab", "lbl_studio"];
   for (const ask of [main, member]) await check(ask, expected);
   await labProcess.stop();
-  write(link, JSON.stringify(backup));
+  seedEarlierSetup(link, backup);
   const restored = await connectQueue(lab, await lab.start().ready());
   await check(restored, expected);
   const handover = await main("POST", "kuvo/setup/handover", { primary: labKey, epoch: setup.epoch },

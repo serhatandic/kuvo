@@ -9,7 +9,7 @@ use serde_json::json;
 use tokio::time::{self, Instant};
 
 use super::{
-    DESKTOP_NOT_REVOKED, Files, LINK, Link, Outcome, app_owned, desktop_granted, desktop_key,
+    DESKTOP_NOT_REVOKED, Files, Link, Outcome, app_owned, desktop_granted, desktop_key,
     needs_handover, refusal, removal_in_progress, validate_disk,
 };
 
@@ -61,7 +61,7 @@ async fn stop_live_here(home: &Home) -> io::Result<()> {
         return Ok(());
     }
     validate_disk(&kept).map_err(io::Error::other)?;
-    let original = kept.read::<Link>(LINK).map_err(io::Error::other)?;
+    let original = kept.link::<Link>().map_err(io::Error::other)?;
     if original
         .as_ref()
         .map(needs_handover)
@@ -92,7 +92,7 @@ async fn stop_live_here(home: &Home) -> io::Result<()> {
     }
     let deadline = Instant::now() + Duration::from_secs(8);
     loop {
-        let current = kept.read::<Link>(LINK).map_err(io::Error::other)?;
+        let current = kept.link::<Link>().map_err(io::Error::other)?;
         if current
             .as_ref()
             .and_then(|link| link.setup().ok())

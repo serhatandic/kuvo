@@ -17,7 +17,10 @@ routes); this page keeps the rules.
   `connection`, `actions` and the older routes.
 - The address of the service connection determines which destinations a sign-in can use.
   For a public service, discovery, registration and token requests use a resolver that returns
-  only public addresses. The sign-in page is checked before the browser takes it. A service
+  only public addresses on direct connections. When the computer uses an HTTPS proxy,
+  Kuvo checks the service and destination addresses locally before asking the proxy to
+  connect. The proxy's own address grants no access to local destinations.
+  The sign-in page is checked before the browser takes it. A service
   on the local network can sign in there. The optional `public_only` flag stays in the local
   OAuth grant for refresh. Older versions ignore it. For a grant without it, the computer
   checks the configured service address again.
@@ -160,6 +163,8 @@ plus `duplicates` and `uncheckedComputers`.
 - Duplicates compare the normalized endpoint including its path, not just the origin; catalog adds
   check too. No addition happens on an unresolved duplicate (409, same list). If the setup authority
   finds a shared entry changed meanwhile, recheck before offering the replacement again.
+- A catalog add names its card's `digest`. Where the list has another entry by that ID now, nothing is
+  added: 409 with `app`, its card as it is, to be looked at again. (An app from before sends none.)
 - The caller chooses `duplicateAction:"use-existing", existing:<id>` (returns that entry unchanged;
   a legacy local entry stays on its computer, only replacement installs across the setup) or
   `"replace", duplicates:<the returned list>` with the original fields. Shared old entries are
