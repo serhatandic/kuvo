@@ -6,19 +6,28 @@
 
 use super::{
     preferences, processes,
-    publication::{clean_key_tool_lock, destination::Destination, given_back, keychain, now, unfinished},
+    publication::{clean_key_tool_lock, destination::Destination, given_back, keychain, now, unfinished, PENDING},
 };
 use crate::{Disk, Error, app_source, entries, install::HomeFacts, json_at, metadata, status::active_move_lock};
 use kuvo_os::platform::Platform;
 use kuvo_store::{files, home::Home, layout::{self, Layout}, locks::OwnedLock};
 use serde::Serialize;
-use serde_json::Value;
-use std::{io, path::Path, time::Duration};
+use serde_json::{Value, json};
+use std::{io, path::Path, time::{Duration, SystemTime}};
 
 pub(super) const MARK: &str = "updates/start-fresh";
 /// There from the moment a move is done until the Kuvo it made has come up.
 const NEVER_UP: &str = "updates/rehome/never-up";
 const REHOME: &str = "updates/rehome";
+/// There from the moment a move of an earlier Kuvo Code's data is tried until one is done.
+const TRIED: &str = "updates/rehome/tried";
+/// What else a move that was cut short leaves, also one of a Kuvo that didn't note that it tried.
+const LEAVES: [&str; 6] = [
+    "updates/rehome/state.json", "updates/rehome/journal.json", "updates/rehome/publication.json",
+    "updates/rehome/rust-stage", "updates/rehome/staging", NEVER_UP,
+];
+/// Written by a Kuvo that answers, each time it starts.
+const ANSWERS: &str = "run/serve.answers";
 const WAIT: Duration = Duration::from_secs(3);
 
 pub const GOING_ON: &str = "Kuvo is starting fresh on this Mac: opening the app goes on with that.";
@@ -37,10 +46,26 @@ pub fn starting_fresh(home: &Home) -> bool {
     disk.path(MARK).and_then(|path| metadata(&path)).is_ok_and(|mark| mark.is_some())
 }
 
-/// Whether a move is done whose Kuvo hasn't come up yet, and since when.
-pub fn never_up(home: &Home) -> Option<std::time::SystemTime> {
+/// Whether a move is done whose Kuvo hasn't come up yet, and since when. One that answered since is in use,
+/// whether or not it could take the mark away.
+pub fn never_up(home: &Home) -> Option<SystemTime> {
     let disk = Disk(home.root().to_owned());
-    disk.path(NEVER_UP).and_then(|path| metadata(&path)).ok()??.modified().ok()
+    let at = |name: &str| disk.path(name).and_then(|path| metadata(&path)).ok()??.modified().ok();
+    at(NEVER_UP).filter(|moved| at(ANSWERS).is_none_or(|answered| answered < *moved))
+}
+
+/// Whether a move was tried here and isn't done, or its Kuvo never came up.
+pub fn tried(home: &Home) -> bool {
+    let disk = Disk(home.root().to_owned());
+    [TRIED].iter().chain(&LEAVES).any(|name| disk.path(name).and_then(|path| metadata(&path)).is_ok_and(|entry| entry.is_some()))
+}
+
+pub fn note_tried(home: &Home) -> Result<(), Error> {
+    Ok(files::write_atomic(&Disk(home.root().to_owned()).path(TRIED)?, b"")?)
+}
+
+pub fn forget_tried(home: &Home) -> Result<(), Error> {
+    Ok(files::remove_file_synced(&Disk(home.root().to_owned()).path(TRIED)?)?)
 }
 
 pub(super) fn note_never_up(disk: &Disk) -> Result<(), Error> {
@@ -149,14 +174,25 @@ fn saved_machines(source: &Path) -> Result<bool, Error> {
     Ok(preferences::has_machines(&prefs))
 }
 
-/// Marks this home to be started fresh, on the disk before anything else is touched.
-pub fn ask(home: &Home) -> Result<(), Error> {
+/// Marks this home to be started fresh, on the disk before anything else is touched. `never_up`: a moved Kuvo
+/// is here that hadn't come up.
+pub fn ask(home: &Home, never_up: bool) -> Result<(), Error> {
     let disk = Disk(home.root().to_owned());
     let mark = disk.path(MARK)?;
     if metadata(&mark)?.is_some() {
         return Ok(());
     }
-    Ok(files::write_atomic(&mark, b"{\"formatVersion\":1}\n")?)
+    let mark_says = json!({"formatVersion":1, "neverUp":never_up});
+    Ok(files::write_atomic(&mark, format!("{mark_says}\n").as_bytes())?)
+}
+
+/// Whether the moved Kuvo here, which hadn't come up when this was asked, did just before it was marked: then
+/// it's theirs, with everything in it. Told once nothing of it runs any more. (What the move left goes aside
+/// last, with the mark that it never came up: until then this can be told.)
+pub fn came_up_after_all(home: &Home) -> bool {
+    let disk = Disk(home.root().to_owned());
+    let says = |name: &str| json_at::<Value>(&disk.0.join(name)).ok().flatten().unwrap_or_default();
+    says(MARK)["neverUp"] == true && says("updates/rehome/state.json")["state"] == "done" && never_up(home).is_none()
 }
 
 /// Whether the failed move's own copies made room, where the disk was too full to begin.
@@ -165,14 +201,23 @@ pub fn make_room(home: &Home) -> Result<bool, Error> {
     if active_move_lock(&disk, false) {
         return Ok(false);
     }
-    remove_copies(&disk)
+    let made = remove_copies(&disk)?;
+    // (They may have been all that showed a move was tried.)
+    if made && !tried(home) {
+        note_tried(home)?;
+    }
+    Ok(made)
 }
 
-/// Removes what the failed move had copied and not placed, which nothing reads again: a move tried again
-/// makes it anew.
+/// Removes what the failed move had copied and not placed, where nothing reads it again: a move tried again
+/// makes it anew. One that was placing it needs it to go on or back, until starting fresh is begun.
 fn remove_copies(disk: &Disk) -> Result<bool, Error> {
+    let placing = metadata(&disk.path(PENDING)?)?.is_some() && metadata(&disk.path(MARK)?)?.is_none();
     let mut any = false;
-    for copies in ["updates/rehome/rust-stage", "updates/rehome/staging", "updates/rehome/new-stage"] {
+    for copies in ["updates/rehome/rust-stage", "updates/rehome/new-stage", "updates/rehome/staging"] {
+        if placing && copies.ends_with("/staging") {
+            continue;
+        }
         let copies = disk.path(copies)?;
         if metadata(&copies)?.is_some() {
             files::remove_tree_synced(&copies)?;

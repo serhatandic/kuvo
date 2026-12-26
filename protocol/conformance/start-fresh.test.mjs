@@ -107,6 +107,26 @@ async function isFresh(here, before, { machines = true } = {}) {
   assert.deepEqual([status.verdict, status.verb ?? null, status.startFresh ?? null], ["ours", null, null]);
 }
 
+const bots = async here => {
+  const said = await request(await here.answers(), "GET", "kuvo/bots", undefined, { "x-kuvo-from": "app" }, 60000);
+  return said.json.bots.map(bot => bot.name);
+};
+/** launchd doesn't start anything, until what this gives back is called. */
+const nothingStarts = here => {
+  const launchctl = path.join(here.account, "tools/launchctl"), works = fs.readFileSync(launchctl);
+  fs.writeFileSync(launchctl, "#!/bin/sh\n[ \"$1\" != print ] || exit 113\nexit 0\n");
+  return () => fs.writeFileSync(launchctl, works);
+};
+const launchctl = (here, verb) => spawnSync(path.join(here.account, "tools/launchctl"), [verb, "all"], { env: here.env, stdio: "ignore" });
+/** Kuvo started again, as with the Mac. */
+async function again(here) {
+  const { pid } = await here.answers();
+  launchctl(here, "bootout");
+  await until(() => !here.ours().length, () => `still running: ${here.ours()}`, 20000, 100);
+  launchctl(here, "bootstrap");
+  await here.answers(pid);
+}
+
 async function startsFresh(here, before, more) {
   const done = run(here, "fresh");
   assert.deepEqual([done.code, done.result, done.started], [0, "done", true], JSON.stringify(done));
@@ -210,40 +230,69 @@ test("a new Kuvo where what the cut-short move had unpacked is damaged, and its 
   await startsFresh(here, before);
 });
 
-test("a new Kuvo where the disk is full: nothing is begun, and it can be asked again once there's room", onMac, async t => {
-  const here = await earlier();
-  // (Kuvo's folder is a disk of its own here, so nothing else on this Mac fills up.)
+/** A folder of the account's, on a disk of its own, so nothing else on this Mac fills up: what fills it and
+ * takes that away again. */
+async function diskAt(t, here, folder) {
   const image = path.join(here.root, "full.sparseimage"), hdiutil = (...args) => spawnSync("/usr/bin/hdiutil", args, { encoding: "utf8" });
-  const made = hdiutil("create", "-size", "3g", "-type", "SPARSE", "-fs", "APFS", "-volname", "kuvo-full", image);
+  fs.rmSync(image, { force: true });
+  const made = hdiutil("create", "-size", "4g", "-type", "SPARSE", "-fs", "APFS", "-volname", "kuvo-full", image);
   assert.equal(made.status, 0, made.stderr);
-  fs.mkdirSync(here.home, { recursive: true });
-  const attached = hdiutil("attach", "-nobrowse", "-owners", "off", "-mountpoint", here.home, image);
+  fs.mkdirSync(folder, { recursive: true });
+  const attached = hdiutil("attach", "-nobrowse", "-owners", "off", "-mountpoint", folder, image);
   assert.equal(attached.status, 0, attached.stderr);
   const detach = () => {
-    spawnSync(path.join(here.account, "tools/launchctl"), ["bootout", "all"], { env: here.env });
+    spawnSync("/bin/sh", ["-c", `[ ! -x "$1" ] || "$1" bootout all`, "stop", path.join(here.account, "tools/launchctl")], { env: here.env });
     for (const pid of here.ours()) try { process.kill(pid, "SIGKILL"); } catch {}
-    return until(() => hdiutil("detach", "-force", here.home).status === 0 || !fs.existsSync(path.join(here.home, "updates")), "the disk should come off", 20000, 500);
+    return until(() => hdiutil("detach", "-force", folder).status === 0 || !hdiutil("info").stdout.includes(image), "the disk should come off", 20000, 500);
   };
   t.after(detach);
+  const ballast = path.join(folder, "ballast");
+  return { detach, empty: () => fs.rmSync(ballast), fill() {
+    const file = fs.openSync(ballast, "w");
+    for (let size = 64 << 20; size >= 4096; size >>= 1) {
+      const block = Buffer.alloc(size, 7);
+      try { for (;;) if (fs.writeSync(file, block) < size) break; } catch (error) { assert.equal(error.code, "ENOSPC"); }
+    }
+    fs.closeSync(file);
+  } };
+}
+const full = /^This computer’s disk is full, so Kuvo couldn’t be set up\. Free up \d[\d.,]* [MG]B on \S.*, then try again\.$/;
+
+test("a new Kuvo where the disk is full: nothing is begun, and it can be asked again once there's room", onMac, async t => {
+  const here = await earlier(), disk = await diskAt(t, here, here.home);
   const before = here.all(), staged = path.join(here.home, "updates/rehome/rust-stage/copied");
   write(staged, Buffer.alloc(4 << 20, 1));
-  const fill = path.join(here.home, "ballast"), file = fs.openSync(fill, "w");
-  for (let size = 64 << 20; size >= 4096; size >>= 1) {
-    const block = Buffer.alloc(size, 7);
-    try { for (;;) if (fs.writeSync(file, block) < size) break; } catch (error) { assert.equal(error.code, "ENOSPC"); }
-  }
-  fs.closeSync(file);
+  disk.fill();
   const failed = run(here, "move");
   assert.notEqual(failed.code, 0, JSON.stringify(failed));
   assert.deepEqual(failed.startFresh, question(here), JSON.stringify(failed));
-  const full = run(here, "fresh");
-  assert.deepEqual([full.code, full.message], [1, "This computer’s disk is full, so Kuvo couldn’t be set up. Free up some space, then try again."], JSON.stringify(full));
-  assert.deepEqual(full.startFresh, question(here));
+  const said = run(here, "fresh");
+  assert.equal(said.code, 1, JSON.stringify(said));
+  assert.match(said.message, full);
+  assert.deepEqual(said.startFresh, question(here));
   assert.deepEqual([here.ask("status").verb, fs.existsSync(staged)], ["move", false], "the move's own copies made what room they could");
-  fs.rmSync(fill);
+  disk.empty();
   await startsFresh(here, before);
-  await detach();
+  await disk.detach();
 });
+
+for (const step of ["FirstPlacement", "Git"]) {
+  test(`a fresh start that finds the disk full leaves the move able to go on: ${step}`, onMac, async t => {
+    const here = await earlier(), disk = await diskAt(t, here, here.account);
+    assert.equal(spawnSync("/bin/cp", ["-Rp", here.first + "/.", here.account]).status, 0);
+    killMove(here, step);
+    disk.fill();
+    const said = run(here, "fresh");
+    assert.equal(said.code, 1, JSON.stringify(said));
+    assert.deepEqual(said.startFresh, question(here));
+    disk.empty();
+    const moved = run(here, "move");
+    assert.deepEqual([moved.code, moved.result, moved.started], [0, "done", true], JSON.stringify(moved));
+    assert.deepEqual(await bots(here), ["Scout"]);
+    assert.match(said.message, full);
+    await disk.detach();
+  });
+}
 
 test("starting fresh, killed after every step, goes on with that at the next start", { ...onMac, timeout: 1200000 }, async () => {
   for (let step = 1; ; step++) {
@@ -270,29 +319,27 @@ test("a moved Kuvo that never came up can be left for a new one, and one that di
   const here = await earlier();
   keysStay(here);
   const before = here.all();
-  const launchctl = path.join(here.account, "tools/launchctl"), works = fs.readFileSync(launchctl);
-  fs.writeFileSync(launchctl, "#!/bin/sh\n[ \"$1\" != print ] || exit 113\nexit 0\n");
-  const moved = run(here, "move");
+  const starts = nothingStarts(here), moved = run(here, "move");
   assert.equal(moved.result, "done", JSON.stringify(moved));
   const status = here.ask("status");
   assert.equal(status.verdict, "ours");
   assert.deepEqual(status.startFresh, question(here));
-  fs.writeFileSync(launchctl, works);
+  starts();
   await startsFresh(here, before);
 
-  const again = await earlier();
-  keysStay(again);
-  again.open();
-  await again.answers();
-  await until(() => !again.ask("status").startFresh, "a Kuvo that came up isn't offered to be left", 20000);
-  const refused = run(again, "fresh");
+  const other = await earlier();
+  keysStay(other);
+  other.open();
+  await other.answers();
+  await until(() => !other.ask("status").startFresh, "a Kuvo that came up isn't offered to be left", 20000);
+  const refused = run(other, "fresh");
   assert.deepEqual([refused.code, refused.result, refused.startFresh ?? null], [1, "refused", null], JSON.stringify(refused));
   // However damaged the move's records are by then: that Kuvo is in use.
-  for (const record of ["journal.json", "publication.json"]) fs.writeFileSync(path.join(again.home, "updates/rehome", record), "{");
-  assert.equal(run(again, "status").startFresh, undefined);
-  const still = run(again, "fresh");
+  for (const record of ["journal.json", "publication.json"]) fs.writeFileSync(path.join(other.home, "updates/rehome", record), "{");
+  assert.equal(run(other, "status").startFresh, undefined);
+  const still = run(other, "fresh");
   assert.deepEqual([still.code, still.result, still.startFresh ?? null], [1, "refused", null], JSON.stringify(still));
-  assert.ok((await (await request(await again.answers(), "GET", "kuvo/bots", undefined, { "x-kuvo-from": "app" })).json).bots.length, "its data is there");
+  assert.ok((await (await request(await other.answers(), "GET", "kuvo/bots", undefined, { "x-kuvo-from": "app" })).json).bots.length, "its data is there");
 });
 
 test("a moved Kuvo that saved its setup and never came up leaves none of it to the new one", onMac, async () => {
@@ -300,14 +347,13 @@ test("a moved Kuvo that saved its setup and never came up leaves none of it to t
   keysStay(here);
   const before = here.all();
   // Its first start ends right after its setup is saved, on a trial it never confirms.
-  const launchctl = path.join(here.account, "tools/launchctl"), works = fs.readFileSync(launchctl);
-  fs.writeFileSync(launchctl, "#!/bin/sh\n[ \"$1\" != print ] || exit 113\nexit 0\n");
+  const starts = nothingStarts(here);
   assert.equal(run(here, "move").result, "done");
   const made = { "run/setup.db": "a setup of its own", "run/setup.db-wal": "its last change", "run/setup.head": "x".repeat(32),
     "run/link.json": JSON.stringify({ formatVersion: 2, key: "another" }), "run/previous": "bin/earlier", "run/keeper-rollback": "bin/later" };
   for (const [name, text] of Object.entries(made)) write(path.join(here.home, name), text);
   assert.deepEqual(here.ask("status").startFresh, question(here));
-  fs.writeFileSync(launchctl, works);
+  starts();
   await startsFresh(here, before);
   const reads = (folder, name) => { try { return fs.readFileSync(path.join(folder, name), "utf8"); } catch { return null; } };
   for (const [name, text] of Object.entries(made)) assert.notEqual(reads(here.home, name), text, `${name} isn't the new one's`);
@@ -320,31 +366,72 @@ test("what couldn't be put back is tried again at each start, until it's back", 
   const here = await earlier(), before = here.all(), keychain = here.env.KUVO_TEST_REHOME_KEYCHAIN;
   killMove(here, "CredentialRetired");
   const left = path.join(here.home, "updates/put-back.json"), history = path.join(here.account, ".claude/projects");
-  const again = async () => {
-    const { pid } = await here.answers();
-    const launchctl = path.join(here.account, "tools/launchctl");
-    spawnSync(launchctl, ["bootout", "all"], { env: here.env });
-    await until(() => !here.ours().length, () => `still running: ${here.ours()}`, 20000, 100);
-    spawnSync(launchctl, ["bootstrap", "all"], { env: here.env, stdio: "ignore" });
-    await here.answers(pid);
-  };
   here.env.KUVO_TEST_REHOME_KEYCHAIN = path.join(here.root, "gone.keychain-db");
   fs.chmodSync(history, 0o500);
   const done = run(here, "fresh");
   assert.deepEqual([done.code, done.result, done.started], [0, "done", true], JSON.stringify(done));
-  await again();
+  await again(here);
   assert.ok(fs.existsSync(left), "it's still to be put back");
   assert.equal(here.signIn(here.item), null);
 
   // One of them can be, and the other isn't given up.
   fs.chmodSync(history, 0o755);
-  await again();
+  await again(here);
   await until(() => JSON.stringify(here.all()) === JSON.stringify(before), "the history has its name again", 20000);
   assert.ok(fs.existsSync(left), "the sign-in is still to be put back");
   here.env.KUVO_TEST_REHOME_KEYCHAIN = keychain;
-  await again();
+  await again(here);
   await until(() => !fs.existsSync(left), "all of it is back", 20000);
   await isFresh(here, before);
+});
+
+test("a history folder the new Kuvo has used since keeps its name", onMac, async () => {
+  const here = await earlier();
+  killMove(here, "Git");
+  const projects = path.join(here.account, ".claude/projects"), left = path.join(here.home, "updates/put-back.json");
+  const earlierName = path.join(projects, slug(path.join(here.before.S, "Chats/c1")));
+  const [name] = fs.readdirSync(projects).filter(name => path.join(projects, name) !== earlierName);
+  fs.chmodSync(projects, 0o500);
+  assert.equal(run(here, "fresh").result, "done");
+  await here.answers();
+  assert.ok(fs.existsSync(left), "it's still to be put back");
+  write(path.join(projects, name, "new.jsonl"), "a thread of the new Kuvo's");
+  fs.chmodSync(projects, 0o755);
+  await again(here);
+  await until(() => !fs.existsSync(left), "it isn't tried again", 20000);
+  assert.deepEqual([fs.readdirSync(projects), fs.readdirSync(path.join(projects, name)).sort()], [[name], ["new.jsonl", "thread.jsonl"]]);
+});
+
+test("a moved Kuvo that came up just as start fresh was pressed is theirs", onMac, async () => {
+  const here = await earlier();
+  keysStay(here);
+  const starts = nothingStarts(here);
+  assert.equal(run(here, "move").result, "done");
+  assert.equal(run(here, "fresh", { KUVO_TEST_FRESH_ENDS_AT: "1" }).killed, "SIGKILL");
+  // (Its start had got as far as this when it was marked, and the installer couldn't stop it.)
+  fs.rmSync(path.join(here.home, "updates/rehome/never-up"));
+  starts();
+  const { verb } = here.ask("status"), on = here.ask(verb);
+  assert.deepEqual([on.code, on.result, on.started], [0, "nothing", true], JSON.stringify(on));
+  assert.deepEqual(await bots(here), ["Scout"]);
+  assert.equal(here.ask("status").startFresh, undefined);
+  assert.equal(run(here, "fresh").result, "refused");
+});
+
+test("a moved Kuvo that answered is in use, also where that can't be noted", onMac, async () => {
+  const here = await earlier();
+  keysStay(here);
+  const starts = nothingStarts(here);
+  assert.equal(run(here, "move").result, "done");
+  fs.chmodSync(path.join(here.home, "updates/rehome"), 0o500);
+  starts();
+  launchctl(here, "bootstrap");
+  await here.answers();
+  await until(() => fs.existsSync(path.join(here.home, "run/serve.answers")), "it takes requests", 20000);
+  assert.ok(fs.existsSync(path.join(here.home, "updates/rehome/never-up")));
+  launchctl(here, "bootout");
+  assert.equal(here.ask("status").startFresh, undefined);
+  assert.equal(run(here, "fresh").result, "refused");
 });
 
 test("start fresh pressed twice, and once it's done", onMac, async () => {
@@ -365,7 +452,11 @@ test("start fresh pressed twice, and once it's done", onMac, async () => {
 });
 
 test("nothing offers a fresh start before anything failed for good, or with nothing of 0.7.2's there", onMac, async () => {
-  const here = await earlier();
+  const here = await earlier(), before = everything(here.account);
+  const untried = here.ask("status"), refused = run(here, "fresh");
+  assert.deepEqual([untried.verb, untried.startFresh ?? null], ["move", null], "no move was tried yet");
+  assert.deepEqual([refused.code, refused.result, refused.startFresh ?? null], [1, "refused", null], JSON.stringify(refused));
+  assert.deepEqual(here.all(), Object.fromEntries(Object.entries(before).filter(([name]) => !own.test(name.split("/")[0]))));
   const copier = path.join(here.account, "tools/copier");
   write(copier, "#!/bin/sh\nexec /bin/sleep 300\n", { mode: 0o700 });
   const move = spawn("/bin/sh", [path.join(here.root, "release/kuvo-install"), "move", "--app", here.bundle],

@@ -75,7 +75,7 @@ impl Error {
             Self::Input { .. } => UNREADABLE,
             // (One of Kuvo's own is in words already; the system's names a file or a number.)
             Self::Io(error) if is_the_systems(error) => match error.kind() {
-                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "This computer’s disk is full, so Kuvo couldn’t be set up. Free up some space, then try again.",
+                io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => DISK_FULL,
                 io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => "Kuvo isn’t allowed to write in its folder, .kuvo-code in your home folder. Check that you own it, then try again.",
                 _ => UNFINISHED,
             },
@@ -94,6 +94,7 @@ fn is_the_systems(error: &io::Error) -> bool {
     error.raw_os_error().is_some() || !matches!(error.kind(), InvalidData | InvalidInput | Other | TimedOut)
 }
 
+pub const DISK_FULL: &str = "This computer’s disk is full, so Kuvo couldn’t be set up. Free up some space, then try again.";
 const UNFINISHED: &str = "Kuvo couldn’t finish setting up this time, and kept everything of yours. Try again.";
 const UNREADABLE: &str = "Kuvo couldn’t read some of its files on this computer, and left them as they are. Try again.";
 

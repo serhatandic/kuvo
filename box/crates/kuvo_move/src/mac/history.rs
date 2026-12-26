@@ -8,6 +8,7 @@ use std::{
     collections::BTreeSet,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 pub(super) fn folders(source: &Path, databases: &[Rekey]) -> Result<BTreeSet<String>, Error> {
@@ -311,12 +312,13 @@ impl External {
         self.0.iter().rev().try_for_each(Relocation::undo)
     }
 
-    /// Whether there's nothing left to try again.
-    pub(super) fn put_back(&self, account: &Path) -> bool {
+    /// Whether there's nothing left to try again. `in_use`: a new Kuvo's agents may have history in the same
+    /// folders since then, which keeps its name.
+    pub(super) fn put_back(&self, account: &Path, in_use: Option<SystemTime>) -> bool {
         let roots = agent_dirs(account);
         let mut all = true;
         for entry in self.0.iter().rev() {
-            if let Err(error) = entry.named(&roots).and_then(|()| entry.undo()) {
+            if let Err(error) = entry.named(&roots).and_then(|()| if in_use.is_some_and(|since| changed_since(&entry.to, since)) { Ok(()) } else { entry.undo() }) {
                 all &= !tried_again(entry.to.display(), &error);
             }
         }
@@ -335,6 +337,12 @@ impl External {
     pub(super) fn actions(&self) -> impl Iterator<Item = Value> {
         self.0.iter().map(|entry| json!({ "act": "rename", "from": entry.from, "to": entry.to, "formatVersion": 1 }))
     }
+}
+
+/// Whether something was written in a history folder since. (Not where that can't be told: it's tried again.)
+fn changed_since(folder: &Path, since: SystemTime) -> bool {
+    let changed = |path: &Path| std::fs::symlink_metadata(path).and_then(|meta| meta.modified()).is_ok_and(|at| at >= since);
+    changed(folder) || entries(folder).unwrap_or_default().iter().any(|entry| changed(&entry.path()))
 }
 
 const INVALID: &str = "The saved move has an invalid coding-agent history path.";

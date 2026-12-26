@@ -1940,7 +1940,7 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
   `startFresh: {title, says, confirm}`: what to ask, a paragraph each, before running `fresh`. That makes
   a new box without the data, which stays where it is. Show it only on a move that stopped, beside
   trying again. Once `fresh` has begun it's gone from the answers: `status` then names `new`, which goes on
-  with it. A step of a move with `waits` (words to show) waits for the person, as for macOS's password.
+  with it. `fresh` is refused where no move was tried, or where the moved box was in use. A step of a move with `waits` (words to show) waits for the person, as for macOS's password.
   On Linux and Windows `status` names `new` for a box that's set up and doesn't run (quit, or stopped
   by anything else), unless something is bringing it back. `new` then starts it as it starts with the
   computer, with what it has: `failed` with a `message` to show, or `waits` while another starts it.

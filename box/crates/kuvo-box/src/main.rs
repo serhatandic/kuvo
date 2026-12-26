@@ -1060,7 +1060,7 @@ fn install_status(
     // (Where a move failed, or was stopped, the app offers to start fresh.)
     #[cfg(target_os = "macos")]
     let with_fresh = |mut reply: serde_json::Value| {
-        if let Some(offer) = source.as_deref().and_then(|source| install_media::fresh_offer(&home, source, &folder)) {
+        if kuvo_move::mac::fresh::tried(&home) && let Some(offer) = source.as_deref().and_then(|source| install_media::fresh_offer(&home, source, &folder)) {
             reply["startFresh"] = offer;
         }
         reply

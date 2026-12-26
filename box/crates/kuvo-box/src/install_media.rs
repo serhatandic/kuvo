@@ -4,7 +4,7 @@ use std::{
     cell::Cell,
     ffi::OsStr,
     fs,
-    io::{self, Write},
+    io::{self, Read, Seek, Write},
     path::{Path, PathBuf},
     process::ExitCode,
     time::Duration,
@@ -55,14 +55,28 @@ pub fn run(source: &OsStr, root: &OsStr, bundle: &OsStr, asked: Asked) -> ExitCo
         let message = said(error);
         (1, json!({"result":"failed", "message":message}))
     });
-    // (Asked for a new one, nothing of an earlier Kuvo Code's failed to move.)
-    if code != 0
-        && asked != Asked::New
-        && answer["result"] != "waits"
-        && answer["download"].is_null()
-        && let Some(offer) = Place::of(root, bundle).ok().and_then(|place| place.fresh_offer())
-    {
-        answer["startFresh"] = offer;
+    if code != 0 && let Ok(place) = Place::of(root, bundle) {
+        let begun = fresh::starting_fresh(&place.home);
+        if (begun || asked == Asked::Fresh)
+            && answer["message"] == kuvo_move::DISK_FULL
+            && let Ok(missing @ 1..) = missing_room(source, &place)
+        {
+            answer["message"] = format!("This computer’s disk is full, so Kuvo couldn’t be set up. Free up {} on {}, then try again.",
+                kuvo_setup::leaving::size_words(missing), disk_name(place.home.root())).into();
+        }
+        // (Asked for a new one, nothing of an earlier Kuvo Code's failed to move.)
+        if asked != Asked::New
+            && answer["result"] != "waits"
+            && answer["download"].is_null()
+            && (asked == Asked::Move || answer["result"] == "failed" || fresh::tried(&place.home))
+            && let Some(offer) = place.fresh_offer()
+        {
+            answer["startFresh"] = offer;
+            // (For `status`, and for what's asked next. One that never got as far as trying failed too.)
+            if asked == Asked::Move && let Err(error) = fresh::note_tried(&place.home) {
+                eprintln!("Noting that the move failed: {error}");
+            }
+        }
     }
     // (A client that stopped reading changes nothing here.)
     let _ = writeln!(io::stdout().lock(), "{answer}");
@@ -75,6 +89,30 @@ fn disk_is_full(error: &(dyn std::error::Error + 'static)) -> bool {
         _ => error.downcast_ref::<io::Error>(),
     };
     error.is_some_and(|error| matches!(error.kind(), io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded))
+}
+
+/// How much room is missing on the home's disk for a new Kuvo: its release, unpacked as it's made, set up
+/// and selected, and what it writes as it starts.
+fn missing_room(source: &Path, place: &Place) -> io::Result<u64> {
+    let (signed, _) = verified(source, &release_keys(place.real))?;
+    let mut pack = fs::File::open(source.join(signed.pack_for(kuvo_keeper::manifest::local_target()?)?.filename()?))?;
+    // (A gzip file ends with its size unpacked.)
+    let mut size = [0; 4];
+    pack.seek(io::SeekFrom::End(-4))?;
+    pack.read_exact(&mut size)?;
+    let needed = u64::from(u32::from_le_bytes(size)) * 3 + 50_000_000;
+    let folder = if place.home.root().is_dir() { place.home.root() } else { &place.profile };
+    Ok(needed.saturating_sub(kuvo_os::platform::available_space(folder)?))
+}
+
+/// The disk a folder is on, by the name Finder shows.
+fn disk_name(folder: &Path) -> String {
+    let named = folder.canonicalize().ok().and_then(|folder| Some(folder.strip_prefix("/Volumes").ok()?.iter().next()?.to_string_lossy().into_owned()));
+    let boot = || {
+        fs::read_dir("/Volumes").ok()?.flatten().find(|volume| fs::read_link(volume.path()).is_ok_and(|to| to == Path::new("/")))
+            .map(|volume| volume.file_name().to_string_lossy().into_owned())
+    };
+    named.or_else(boot).unwrap_or_else(|| "this Mac’s disk".into())
 }
 
 /// An error in words for a person: one of Kuvo's own is in them already, the system's isn't.
@@ -290,6 +328,9 @@ fn install(source: &Path, root: &Path, bundle: &Path, asked: Asked) -> Answered 
     if before.verdict != Verdict::Ours {
         left_running::stop(home, LaunchAgent::for_account(profile, real).as_ref())?;
     }
+    if !restart && let Err(error) = fresh::note_tried(home) {
+        eprintln!("Noting that the move is tried: {error}");
+    }
     let media = staging::prepare_install(home, &signed, source)?;
     if restart {
         let (result, set_aside) =
@@ -334,6 +375,9 @@ fn install(source: &Path, root: &Path, bundle: &Path, asked: Asked) -> Answered 
         end_here(real, "KUVO_TEST_MOVE_ENDS_AT", &format!("{step:?}"));
     });
     let mut value = serde_json::to_value(&move_result)?;
+    if move_result.exit_code() == 0 && let Err(error) = fresh::forget_tried(home) {
+        eprintln!("Noting that the move is done: {error}");
+    }
     if move_result.exit_code() == 0 && value["result"] == "done" {
         staging::select_install(home, &signed, source, &envelope)?;
         if let Some(agent) = LaunchAgent::for_account(profile, real) {
@@ -407,6 +451,12 @@ fn start_fresh(source: &Path, bundle: &Path, place: &Place, wiped: Option<&Reins
             refused("Kuvo is set up on this Mac already, so it doesn’t start fresh. Open it again.")
         };
     }
+    if !fresh::starting_fresh(home) && !fresh::tried(home) {
+        // (Where that can't even be noted, a move that failed couldn't either.)
+        fresh::note_tried(home)?;
+        fresh::forget_tried(home)?;
+        return refused("Kuvo starts fresh only where moving your sessions didn’t work, and that wasn’t tried on this Mac yet. Open it again.");
+    }
     // (A damaged copy of the app changes nothing.)
     let (signed, envelope) = verified(source, &release_keys(*real))?;
     files::create_private_dirs(&home.updates())?;
@@ -419,23 +469,24 @@ fn start_fresh(source: &Path, bundle: &Path, place: &Place, wiped: Option<&Reins
     let install = home.updates().join("install");
     if !fresh::starting_fresh(home) {
         // (There's room for it, or nothing changes. One unpacked for the move may be what's damaged.)
+        if missing_room(source, place).is_ok_and(|missing| missing > 0) {
+            return Err(io::Error::from(io::ErrorKind::StorageFull).into());
+        }
         let there = install.exists();
         match staging::prepare_install(home, &signed, source) {
             Err(error) if !there || disk_is_full(&error) => return Err(error.into()),
             _ => {}
         }
-        fresh::ask(home)?;
+        fresh::ask(home, waited)?;
         step();
-        left_running::stop_all(home, place.agent().as_ref())?;
-        // (It came up just now after all: it's theirs, with everything in it.)
-        if waited && fresh::never_up(home).is_none() {
-            fresh::done(home)?;
-            let mut value = json!({"result":"nothing", "verdict":Verdict::Ours});
-            let on = start(place, wiped, &mut value)?;
-            return Ok((u8::from(!on), value));
-        }
     }
     left_running::stop_all(home, place.agent().as_ref())?;
+    if fresh::came_up_after_all(home) {
+        fresh::done(home)?;
+        let mut value = json!({"result":"nothing", "verdict":Verdict::Ours});
+        let on = start(place, wiped, &mut value)?;
+        return Ok((u8::from(!on), value));
+    }
     files::remove_tree_synced(&install)?;
     let media = staging::prepare_install(home, &signed, source)?;
     step();

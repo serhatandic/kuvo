@@ -5,7 +5,7 @@
 use super::{ClaudeKeychain, PENDING, Publication, VERSION, keychain, metadata, read_pending, write_json};
 use crate::{Disk, Error};
 use kuvo_store::{files, home::Home};
-use std::{io, path::Path, time::Duration};
+use std::{io, path::Path, time::{Duration, SystemTime}};
 
 /// The move's record, kept in the new home until all it changed is back.
 pub(in crate::mac) const LEFT: &str = "updates/put-back.json";
@@ -18,7 +18,7 @@ pub(in crate::mac) fn put_back(home: &Home, account: &Path, system: &Path, sourc
     match disk.path(PENDING).map_err(Into::into).and_then(|path| read_pending(&path)) {
         Ok(Some(publication)) if publication.plan.to == home.root() && publication.plan.from == source => {
             let kept = disk.path(LEFT).map_err(Error::from).and_then(|left| {
-                if publication.put_back(home, account, system, false) {
+                if publication.put_back(home, account, system, None) {
                     Ok(files::remove_file_synced(&left)?)
                 } else {
                     write_json(&left, &publication, false)
@@ -46,14 +46,15 @@ pub fn put_back_the_rest(home: &Home, account: &Path, system: &Path) -> Result<(
     let Some(meta) = metadata(&left)? else {
         return Ok(());
     };
-    if meta.modified()?.elapsed().is_ok_and(|kept| kept > TRIES_FOR) {
+    let since = meta.modified()?;
+    if since.elapsed().is_ok_and(|kept| kept > TRIES_FOR) {
         return Ok(files::remove_file_synced(&left)?);
     }
     if let Some(publication) = read_pending(&left)?
         && publication.version == VERSION
         && publication.plan.to == home.root()
         && metadata(&publication.plan.from)?.is_some()
-        && !publication.put_back(home, account, system, true)
+        && !publication.put_back(home, account, system, Some(since))
     {
         return Ok(());
     }
@@ -61,16 +62,16 @@ pub fn put_back_the_rest(home: &Home, account: &Path, system: &Path) -> Result<(
 }
 
 impl Publication {
-    /// Whether there's nothing left to try again. `in_use`: a new Kuvo runs in the home by now, and what's
-    /// its own stays.
-    fn put_back(&self, home: &Home, account: &Path, system: &Path, in_use: bool) -> bool {
+    /// Whether there's nothing left to try again. `in_use`: a new Kuvo has the home since then, and what it
+    /// used stays.
+    fn put_back(&self, home: &Home, account: &Path, system: &Path, in_use: Option<SystemTime>) -> bool {
         let sign_ins = self.credentials.is_empty()
             || match self.credentials.validate(&self.plan).and_then(|()| Ok(ClaudeKeychain::for_move(home, system)?)) {
-                Ok(Some(items)) => self.credentials.put_back(&self.plan, &items, in_use),
+                Ok(Some(items)) => self.credentials.put_back(&self.plan, &items, in_use.is_some()),
                 Ok(None) => true,
                 Err(error) => !tried_again("Claude Code's sign-ins", &error),
             };
-        let history = self.history.put_back(account);
+        let history = self.history.put_back(account, in_use);
         let repositories = match self.repairs.validate() {
             Ok(()) => self.repairs.put_back(),
             Err(error) => !tried_again("the repositories' worktree records", &error),
