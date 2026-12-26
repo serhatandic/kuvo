@@ -651,10 +651,14 @@ impl Projection {
                 }
                 *saved = row.clone();
             }
-            match self.unsaved.iter_mut().find(|kept| kept["id"] == row["id"]) {
-                Some(kept) => *kept = row,
-                None => self.unsaved.push(row),
-            }
+            self.stage_row(row);
+        }
+    }
+
+    fn stage_row(&mut self, row: Value) {
+        match self.unsaved.iter_mut().find(|kept| kept["id"] == row["id"]) {
+            Some(kept) => *kept = row,
+            None => self.unsaved.push(row),
         }
     }
 
@@ -1646,16 +1650,36 @@ impl Projection {
     /// then it answered nothing. One taken between two steps goes above all of the next.
     fn before_an_answer(&self, unread: &Unread) -> Option<(usize, usize)> {
         let (step, part, length) = unread.at;
-        let parts = &self.steps.last()?.parts;
+        let last = self.steps.last()?;
+        let parts = &last.parts;
         let (part, length) = if step + 1 == self.steps.len() { (part, length) } else { (0, 0) };
         let says = |part: &Part, from: usize| matches!(part, Part::Text { kind: TextKind::Text, text, .. } if !text[from..].trim().is_empty());
         let below = parts.iter().skip(part + 1).any(|part| says(part, 0));
-        match parts.get(part)? {
+        let place = match parts.get(part)? {
             // (An agent that names its blocks begins another to answer.)
             Part::Text { block: Some(_), .. } if length > 0 => below.then_some((part + 1, 0)),
             Part::Text { kind: TextKind::Text, text, .. } if below || says(&parts[part], length) => Some((part, sentence_start(text, length))),
             _ => below.then_some((part, 0)),
+        }?;
+        // A cut replay can still be in an earlier step. A split here
+        // would take the ID of the next saved step.
+        if self.prior.keys().any(|id| self.index(id).is_some_and(|i| i > self.next)) {
+            return None;
         }
+        if let Some(saved) = self.prior.get(&last.id) {
+            let content = saved["content"].as_array()?;
+            let (part, from) = place;
+            if part > content.len() {
+                return None;
+            }
+            if from > 0 {
+                let Part::Text { text, .. } = parts.get(part)? else { return None };
+                if !content.get(part)?["text"].as_str()?.starts_with(&text[..from]) {
+                    return None;
+                }
+            }
+        }
+        Some(place)
     }
 
     /// The last step ends before `(part, from)`, and what it did from there on is a step of its own,
@@ -1663,6 +1687,25 @@ impl Projection {
     fn split_step(&mut self, part: usize, from: usize) -> Value {
         let id = self.id();
         let at = self.steps.len() - 1;
+        // Move the saved parts at the same boundary as the live ones. The
+        // answer may include results the replay hasn't reached. Completion
+        // and usage belong to the original step alone.
+        if let Some(saved) = self.prior.get_mut(&self.steps[at].id) {
+            let parts = saved["content"].as_array_mut().expect("checked in before_an_answer");
+            let mut tail = parts.split_off(part);
+            if from > 0 {
+                let mut head = tail[0].clone();
+                let text = tail[0]["text"].as_str().expect("checked the split point");
+                head["text"] = json!(text[..from].trim_end());
+                tail[0]["text"] = json!(&text[from..]);
+                parts.push(head);
+            }
+            // The shortened original must be written even if replay
+            // adds nothing else to it. Both halves go in one commit.
+            let prefix = saved.clone();
+            self.stage_row(prefix);
+            self.prior.insert(id.clone(), json!({"type":"assistant","id":id,"content":tail}));
+        }
         let step = &mut self.steps[at];
         let mut rest = step.parts.split_off(part);
         if from > 0 && let Some(Part::Text { kind, block, text, created, streamed, ended, .. }) = rest.first_mut() {
@@ -2754,6 +2797,83 @@ mod tests {
         reopened.repair(session).await.unwrap();
         let rows = reopened.turn_messages(session, row_prefix(&input.id)).await.unwrap();
         assert_eq!(rows.iter().find(|row| row["type"]=="assistant").unwrap()["content"][0], tool);
+    }
+
+    async fn recover_steps(home: &std::path::Path, events: &[TurnEvent]) -> Projection {
+        let store = SessionStore::new(home.to_owned());
+        let session = "ses_recovered";
+        let mut input = input("msg_original");
+        input.model.provider = "codex-cli".into();
+        store.create(json!({
+            "id":session, "location":{"directory":home},
+            "model":{"providerID":input.model.provider,"id":input.model.id},
+            "time":{"created":1,"updated":1}, "tokens":{"input":5}, "cost":1.0
+        }).as_object().unwrap().clone()).await.unwrap();
+        store.write_messages(session, vec![json!({"type":"user","id":input.id,"text":"Go","time":{"created":1}})]).await.unwrap();
+        let mut writer = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None).await.unwrap();
+        for event in events {
+            writer.apply(&live(event.clone())).await.unwrap();
+        }
+        writer.save().await.unwrap();
+        drop(writer);
+        input.kind = TurnKind::Recover { note: crate::hold::TurnNote {
+            session:session.into(), from:0, turn:Some(input.id.clone()),
+            request:None, earlier:Vec::new(), sent_at:None, state:None, replay_gap:false,
+        }};
+        Projection::start(store, session.into(), "build".into(), &input, None, None).await.unwrap()
+    }
+
+    fn replay(event: TurnEvent) -> EventEnvelope {
+        EventEnvelope { event, position: None, delivery: crate::session::Delivery::Replay }
+    }
+
+    #[tokio::test]
+    async fn splitting_a_recovered_step_places_its_answer_and_tool_only_after_the_steer() {
+        let tool = TurnEvent::Tool {
+            id:"result".into(), name:"shell".into(), metadata:Map::new(),
+            state:ToolState::Completed { input:json!({}), content:vec![ToolOutput::Text("ok".into())] },
+        };
+        for (separate, cut) in [(true, false), (true, true), (false, true)] {
+            let home = tempfile::tempdir().unwrap();
+            let block = |text: &str| TurnEvent::TextDelta {
+                kind: TextKind::Text, block: separate.then(|| text.into()), delta: text.into(),
+            };
+            let events = [block("Before. "), block("After"), tool.clone()];
+            // The answer and tool can be new, or saved before a replay cut just before the tool.
+            let mut p = recover_steps(home.path(), if cut { &events } else { &events[..1] }).await;
+            p.apply(&replay(events[0].clone())).await.unwrap();
+            if !cut {
+                p.apply(&replay(TurnEvent::ReplayCaughtUp)).await.unwrap();
+            }
+            let mut sent = crate::inbox::Input::new("msg_steer".into(), "Check".into(), vec![], crate::inbox::Delivery::Steer);
+            sent.steer_receipt = serde_json::from_value(json!({
+                "provider":"codex-cli", "underWay":true, "taken":true,
+                "receipt":{"thread":"native","turn":"turn","message":"msg_steer"},
+            })).unwrap();
+            p.store.edit_line(&p.session, move |line| { line.inputs.push(sent); ((), true) }).await.unwrap().unwrap();
+            let taken = TurnEvent::Message { id:"msg_steer".into(), read:MessageRead::AfterStep };
+            if cut {
+                p.apply(&replay(taken)).await.unwrap();
+                p.apply(&replay(events[1].clone())).await.unwrap();
+                p.stopped().await.unwrap();
+            } else {
+                p.apply(&live(taken)).await.unwrap();
+                p.apply(&live(events[1].clone())).await.unwrap();
+                p.apply(&live(tool.clone())).await.unwrap();
+                p.finish(TurnResult { outcome:Outcome::Succeeded, took_prompt:true, missed:vec![] }).await.unwrap();
+            }
+            let page = p.store.message_page(&p.session, None, 10, crate::session_store::MessageOrder::OldestFirst).await.unwrap().unwrap();
+            let mut words = Vec::new();
+            for row in &page.messages {
+                if let Some(text) = row["text"].as_str() {
+                    words.push(text);
+                }
+                for part in row["content"].as_array().into_iter().flatten() {
+                    words.push(part["text"].as_str().or_else(|| part["id"].as_str()).unwrap().trim());
+                }
+            }
+            assert_eq!(words, ["Go", "Before.", "Check", "After", "result"], "separate {separate}, cut {cut}");
+        }
     }
 
     #[tokio::test]
