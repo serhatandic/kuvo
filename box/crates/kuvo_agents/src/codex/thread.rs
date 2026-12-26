@@ -913,6 +913,16 @@ impl Actor {
             self.route();
         }
         let server = self.shared.server_cancellable(cancel).await?;
+        if self.server.as_ref().is_some_and(|old| old.id != server.id && !old.closed())
+            && (self.terminals.keeps_working() || !self.children.is_empty())
+        {
+            // Moving this route would release the old server with work still
+            // on it. The old server can't take new turns under the new rules.
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "Codex needs to restart. Let the background work in this conversation finish or stop it, then try again.",
+            ));
+        }
         if self.server.as_ref().is_none_or(|old| old.id != server.id) {
             self.server = Some(server.clone());
             self.loaded = false;

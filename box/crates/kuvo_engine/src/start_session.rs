@@ -1649,6 +1649,8 @@ pub(crate) async fn git(folder: &Path, args: &[&str]) -> Option<String> {
         .kill_on_drop(true)
         .current_dir(folder)
         .args(args)
+        // A deletion preview mustn't refresh the index while Storage is putting it away.
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR");
