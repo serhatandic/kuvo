@@ -432,7 +432,11 @@ impl Fleet {
         }
         let more = !lost.is_empty();
         if more {
-            settled.extend(self.returns(resident, setup, lost).await?);
+            match self.returns(resident, setup, lost).await {
+                Ok(decided) => settled.extend(decided),
+                // (What was told besides isn't told once more for it.)
+                Err(error) => later = Some(error),
+            }
         }
         if !settled.is_empty() {
             self.on_list(move |list| list.told(&settled).map(|()| ((), false))).await?;

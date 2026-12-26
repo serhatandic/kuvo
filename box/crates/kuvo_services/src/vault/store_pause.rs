@@ -197,7 +197,7 @@ impl Vault {
             return Err(bad_intent());
         }
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+        self.recover_when_due()?;
         let local: Option<Pause> = self.read_for_change(File::Paused)?;
         let pause = if let Some(mut local) = local {
             let before = local.clone();
@@ -231,7 +231,7 @@ impl Vault {
             return Ok(());
         }
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+        self.recover_when_due()?;
         let Some(mut local): Option<Pause> = self.read_for_change(File::Paused)? else {
             return Ok(());
         };

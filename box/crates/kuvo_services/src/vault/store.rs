@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -27,8 +28,22 @@ pub struct Vault {
     fence: Option<Fence>,
     /// Whether what a stopped write left was cleared, once in a run.
     swept: bool,
+    /// A change that couldn't be finished, until whoever reads the vault may try it again.
+    unfinished: Option<Unfinished>,
     /// Counts up as the items or permissions in `vault.db` change, for whoever shows them.
     pub(super) changes: tokio::sync::watch::Sender<u64>,
+}
+
+/// How long the first look after a change couldn't be finished waits to try again, and the longest.
+const TRY_AGAIN: Duration = Duration::from_secs(2);
+const SELDOM: Duration = Duration::from_secs(60);
+
+struct Unfinished {
+    since: Instant,
+    wait: Duration,
+    /// What it's refused with.
+    status: u16,
+    why: std::borrow::Cow<'static, str>,
 }
 
 enum Backend {
@@ -252,13 +267,14 @@ impl Vault {
             backend,
             fence: None,
             swept: false,
+            unfinished: None,
             changes: Default::default(),
         }
     }
 
     /// Explicit stand-in for integration tests with disposable homes.
     pub fn open_fixture(home: &Path) -> Self {
-        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::fixture(home)), fence: None, swept: false, changes: Default::default() }
+        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::fixture(home)), fence: None, swept: false, unfinished: None, changes: Default::default() }
     }
 
     /// A vault whose key is kept the given way, for tests.
@@ -266,7 +282,7 @@ impl Vault {
     pub(super) fn open_with_key(home: &Path, key: impl FnOnce(&Path) -> super::system_key::Store) -> Self {
         let folder = home.join("box/vault");
         let store = key(&folder);
-        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::with_store(folder, store)), fence: None, swept: false, changes: Default::default() }
+        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::with_store(folder, store)), fence: None, swept: false, unfinished: None, changes: Default::default() }
     }
 
     /// The refusal for a locked vault, with its reason when known.
@@ -405,7 +421,7 @@ impl Vault {
 
     fn read_values(&mut self, id: &str, expected: Option<&Item>) -> Result<Values> {
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+        self.recover_when_due()?;
         let items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         let item = items.iter().find(|item| item.id == id).filter(|item| self.fleet_visible(item)).ok_or_else(missing)?;
         if expected.is_some_and(|approved| approved.version() != item.version()) {
@@ -461,6 +477,9 @@ impl Vault {
         if !transaction.activity.is_empty() {
             Activity::new(&self.home).check(&transaction.activity)?;
         }
+        // (Also what this change leaves alone: nothing is kept beside records that were lost or changed.)
+        let _: Option<Vec<Item>> = self.read_for_change(File::Items)?;
+        let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
         if self.signed.in_rows()? {
             return self.start_in_rows(transaction);
         }
@@ -495,11 +514,32 @@ impl Vault {
     /// before applying it or starting any later transaction.
     fn recover_locked(&mut self) -> Result<()> {
         if self.signed.in_rows()? {
-            return self.recover_in_rows();
+            self.recover_in_rows()?;
+        } else {
+            self.recover_in_files()?;
+            self.bring_into_rows();
         }
-        self.recover_in_files()?;
-        self.bring_into_rows();
+        self.unfinished = None;
         Ok(())
+    }
+
+    /// The same for who only reads, or brings over what another computer has. One that couldn't be
+    /// finished waits longer each time, however many ask meanwhile: they get what it was refused
+    /// with. (A change of the person's tries at once.)
+    fn recover_when_due(&mut self) -> Result<()> {
+        let wait = match &self.unfinished {
+            Some(last) if last.since.elapsed() < last.wait => {
+                if self.under_way()? {
+                    return Err(Error::refused(last.status, last.why.clone()));
+                }
+                TRY_AGAIN
+            }
+            Some(last) => (last.wait * 2).min(SELDOM),
+            None => TRY_AGAIN,
+        };
+        self.recover_locked().inspect_err(|error| {
+            self.unfinished = Some(Unfinished { since: Instant::now(), wait, status: error.status, why: error.message.clone() });
+        })
     }
 
     fn recover_in_files(&mut self) -> Result<()> {
@@ -517,7 +557,7 @@ impl Vault {
     pub(super) fn recover_if_pending(&mut self) -> Result<()> {
         if self.file_key().is_some() && self.under_way()? {
             let _writer = Writer::acquire(&self.home)?;
-            self.recover_locked()?;
+            self.recover_when_due()?;
         }
         Ok(())
     }

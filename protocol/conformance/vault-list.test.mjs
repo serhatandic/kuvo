@@ -6,12 +6,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { bench } from "./bench.mjs";
 import { boxBinary, readJSON, relayAddress, until } from "./adapter.mjs";
 import { hasWire, loadWire } from "./paired.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
-import { vaultRows } from "./vault-rows.mjs";
+import { foldRows, vaultFile, vaultRows } from "./vault-rows.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const VAULT = "kuvo/vault";
@@ -570,6 +571,47 @@ test("a list whose file is damaged comes back whole from another computer, and n
   assert.ok([200, 202].includes(left.status), left.text);
   const stays = () => fs.readdirSync(folder(all[1])).filter(name => name.startsWith(old.slice(0, -3)));
   await until(() => stays().length === 0, () => `its list stayed: ${stays()}`, 60_000, 500);
+});
+
+test("a computer whose Vault database is damaged removes nothing on another, and has all of it once the file is back", { timeout: 2 * LONG }, async t => {
+  const fixture = await bench(t);
+  let all = await joined(fixture);
+  const many = ["First", ...named("Shop", 12)];
+  await add(all[0], "First");
+  await brings(all[0], many.slice(1));
+  for (const each of all) await has(each, many, "not all of them");
+  for (const n of [1, 0]) {
+    const other = all[1 - n], file = vaultFile(all[n].computer.home);
+    await all[n].process.stop();
+    foldRows(all[n].computer.home);
+    const whole = fs.readFileSync(file), damaged = Buffer.from("no database at all ".repeat(1000));
+    fs.writeFileSync(file, damaged);
+    all[n] = await starts(all[n].computer);
+    await hear(all);
+    const { items, state } = (await all[n].ask("GET", VAULT, undefined, app, 60_000)).json;
+    assert.ok(state.tampered && !items.some(item => item.availableHere), "it doesn't say what happened");
+    // A change of the other's goes around while it's like this, and what it has stays as it is.
+    const last = `After ${n}`;
+    const added = await other.ask("POST", `${VAULT}/items`, { kind: "login", name: last, sites: ["example.test"], values: { password: secret(last) } }, app, 60_000);
+    assert.ok([200, 202].includes(added.status), added.text);
+    many.push(last);
+    for (let look = 0; look < 10; look++) {
+      const now = (await listed(other)).map(item => item.name);
+      assert.deepEqual(many.slice(0, -1).filter(name => !now.includes(name)), [], "gone from the other");
+      assert.ok(await same(other, "First"), "its password");
+      await delay(1000);
+    }
+    assert.equal(values(other).length >= many.length - 1, true);
+    assert.deepEqual(fs.readFileSync(file), damaged, "the damaged file isn't as it was");
+    await all[n].process.stop();
+    fs.writeFileSync(file, whole);
+    all[n] = await starts(all[n].computer);
+    await hear(all);
+    for (const each of all) {
+      await has(each, many, "not all of them after that", 90_000);
+      for (const name of ["First", last]) assert.ok(await same(each, name), `the password of ${name}`);
+    }
+  }
 });
 
 // With the released kuvo-box of a version that has no list beside the setup (0.8.0-beta.103).
