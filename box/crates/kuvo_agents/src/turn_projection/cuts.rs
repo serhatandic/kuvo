@@ -7,7 +7,15 @@ const TURN: &str = "msg_turn";
 const CUT: &str = "KUVO_TEST_TURN_CUT";
 const EXIT: i32 = 82;
 
+tokio::task_local! {
+    /// How long a turn's end takes to reach the disk, between its row and its header.
+    pub(super) static SLOW_END: std::time::Duration;
+}
+
 pub(super) fn at(point: &str) {
+    if point == "idle" {
+        let _ = SLOW_END.try_with(|slow| std::thread::sleep(*slow));
+    }
     if std::env::var(CUT).as_deref() == Ok(point) {
         std::process::exit(EXIT);
     }

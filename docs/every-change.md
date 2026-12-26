@@ -10,6 +10,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Kuvo keeps its normal priority when an agent updates or restarts it, so it stays quick while the computer is busy. On Windows it no longer runs below normal priority.
 - When a command an agent runs on a Mac wants to control another app, macOS asks you once for each app. Before, it could refuse without asking.
 - Grok Build’s limits in Kuvo’s menu bar show Grok’s mark again, not a letter C.
+- Agents reach Kuvo’s tools by a private connection only your own account can open, also while Kuvo restarts for an update. Agents at work through the update keep theirs until they start again. Where that connection can’t be opened, the agent is told why at once instead of waiting.
+- Integrations work, and you can sign in to them, also when Kuvo starts on a computer with a full disk.
+- The MCP servers you added come to agents by that private connection too, and an agent at work when Kuvo restarts goes on with them in the same turn. Agents that couldn’t take them before now have them.
 - A session you move to another computer works there with what that computer allows, from its first message. One set to Full Access asks first where you haven’t confirmed Full Access, and has it back once you do. One from before Kuvo had these modes starts there like a new session. The mode you see is always the one it works in.
 - An agent's watch goes by its session's mode each time it checks. Where the session asks first, as after a move to a computer without Full Access or once you turn Full Access off, the watch waits, the session is told, and it goes on by itself when it may.
 - After this update, a watch in a session that asks before commands pauses until you allow it, also one you had approved: older versions didn’t keep whether you had. The list of wake-ups says so, shows its whole command and lets you allow it there.
@@ -57,6 +60,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A ready-made bot is added only with the skills shown with it: where you have another skill by the same name, Kuvo says so and adds nothing. A suggestion in New Bot that changed after you picked it says that before a bot is made.
 - When a bot works by itself, its chat stays quiet: its face and its row in the sidebar say that it’s at work. The working line shows once you write or answer, until you have your answer.
 - A bot no longer shows Done for a moment when its session stops at a usage limit or an error.
+- A conversation no longer keeps saying it’s stopped at a usage limit after that limit has reset.
 - A bot moved to another computer can change its own memory there straight away, without being asked for permission first or Kuvo restarting.
 - A bot that moves to another computer no longer jumps back to its old one for a moment in your other computers’ lists.
 - A chat that moves to another computer stays in the list the whole time.
