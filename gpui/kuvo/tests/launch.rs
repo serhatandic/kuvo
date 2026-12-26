@@ -328,7 +328,7 @@ fn a_move_refused_for_0_8_0_offers_its_download_and_nothing_else(cx: &mut TestAp
     let made = tempfile::tempdir().unwrap();
     let (bundle, installer) = carried(made.path());
     let first = "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.";
-    let dmg = "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/KuvoCode.dmg";
+    let dmg = "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/Kuvo.dmg";
     bundle.says("status", None, 0, &[&to_move()]);
     bundle.says("move", None, 1, &[&format!(r#"{{"result":"refused","verdict":"app-07","status":{{{STEPS}}},"message":"{first}","download":{{"label":"Download Kuvo 0.8.0","url":"{dmg}"}}}}"#)]);
     let here = Here::default();

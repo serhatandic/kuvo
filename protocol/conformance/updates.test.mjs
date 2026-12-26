@@ -4919,7 +4919,7 @@ test("an installer over a moved home without programs offers the required downlo
   const mac = process.platform === "darwin";
   const windows = process.platform === "win32";
   const bundle = mac && macInstallerBundle(env.HOME, "run.kuvo.code.kept-fixture");
-  const asset = mac ? "KuvoCode.dmg" : windows ? `KuvoSetup-${process.arch}.exe` : undefined;
+  const asset = mac ? "Kuvo.dmg" : windows ? `KuvoSetup-${process.arch}.exe` : undefined;
   const link = asset ? `download/v0.8.0/${asset}` : "tag/v0.8.0";
   for (const verb of mac ? ["new"] : ["status", "new"]) {
     const args = mac ? ["install-media", release, ".kuvo-code", bundle, "--start"]
@@ -4972,13 +4972,13 @@ test("the Mac installer of a release after 0.8.0 leaves an earlier app's home to
   assert.deepEqual(replies, [
     [0, "app-07", "move", undefined, undefined],
     [1, "app-07", "refused", "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.",
-      { label: "Download Kuvo 0.8.0", url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/KuvoCode.dmg" }],
+      { label: "Download Kuvo 0.8.0", url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/Kuvo.dmg" }],
     [1, "app-07", "refused", "Kuvo Code has your sessions and settings on this Mac already: they move into their new place instead.", undefined],
   ]);
   // (That's where scripts/release.sh publishes a release's disk image, and its appcast names it.)
   const script = fs.readFileSync(new URL("../../scripts/release.sh", import.meta.url), "utf8");
   assert.match(script, /^GITHUB=https:\/\/github\.com\/serhatandic\/kuvo\/releases$/m);
-  assert.match(script, /"\$ADDRESS\/download\/v\$VERSION\/KuvoCode\.dmg"/);
+  assert.match(script, /"\$ADDRESS\/download\/v\$VERSION\/Kuvo\.dmg"/);
   assert.deepEqual(inventory(legacy), before, "the earlier app's home is as it was");
   assert.equal(fs.existsSync(home), false, "nothing of the newer release's is made");
 });

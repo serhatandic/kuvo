@@ -10166,7 +10166,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
                     "launch-move-starting" => launch.show_move(Stage::Starting, Moving { steps, at: Some(11), of: Some(11), title: Some("Starting Kuvo on this Mac".into()), finishing: true, ..Moving::default() }, None, cx),
                     "launch-move-refused" | "launch-move-refused-narrow" => launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: not_yet.into(), note: None, download: None }, Moving { steps, at: Some(1), of: Some(11), stopped_at: Some(1), ..Moving::default() }, None, cx),
                     "launch-move-refused-download" => {
-                        let download = kuvo_box::install::Download { label: "Download Kuvo 0.8.0".into(), url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/KuvoCode.dmg".into() };
+                        let download = kuvo_box::install::Download { label: "Download Kuvo 0.8.0".into(), url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/Kuvo.dmg".into() };
                         launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.".into(), note: None, download: Some(download) }, Moving { steps, ..Moving::default() }, None, cx)
                     }
                     "launch-move-stuck" => launch.show_move(Stage::Stopped { line: "Couldn’t finish moving".into(), message: stuck.into(), note: None, download: None }, Moving { steps, at: Some(11), of: Some(11), stopped_at: Some(11), ..Moving::default() }, None, cx),
