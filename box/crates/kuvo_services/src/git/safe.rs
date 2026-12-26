@@ -832,6 +832,7 @@ fn git(args: &[String], cwd: Option<&Path>, within: Duration) -> Ran {
     command
         .args(args)
         .env(GIT_QUIET.0, GIT_QUIET.1)
+        .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

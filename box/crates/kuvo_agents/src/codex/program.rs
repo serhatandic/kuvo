@@ -204,7 +204,7 @@ impl Program {
     pub fn launch(
         &self,
         compaction: &str,
-    ) -> io::Result<(Start, crate::program_updates::store::Staged)> {
+    ) -> io::Result<(Start, crate::program_updates::store::Staged, Option<String>)> {
         if let (Some(home), Some(yours)) = (&self.managed, self.your_codex()) {
             shadow_home(home, &yours);
         }
@@ -222,6 +222,7 @@ impl Program {
             executable.path(),
             Some("@openai/codex"),
         )?;
+        let version = staged.known_version(executable.path(), &self.home.run().join("agents/program-cache"));
         let arguments = self.launch_arguments();
         let settings = LaunchSettings::for_arguments(&arguments);
         let mut command = vec![staged.executable.clone()];
@@ -252,14 +253,14 @@ impl Program {
                 portable_requests: None,
             },
             staged,
+            version,
         ))
     }
 
     /// `launch` with the hook its steps are weighed by, where its Codex has such hooks. (An earlier
     /// one wouldn't start with it.)
-    pub async fn with_hook(&self, launch: &mut Start) {
+    pub async fn with_hook(&self, launch: &mut Start, kept: Option<String>) {
         let Some(executable) = launch.command.first().cloned() else { return };
-        let kept = crate::program_updates::kept_installed_version(&executable, &self.home.run().join("agents/program-cache"));
         let version = match kept {
             Some(version) => Some(version),
             None => crate::program_updates::installed_version(&executable).await,

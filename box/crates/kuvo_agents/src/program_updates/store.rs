@@ -51,6 +51,24 @@ pub struct Staged {
     _lease: Option<Lease>,
 }
 
+impl Staged {
+    /// Trust a check of the install only for the exact version it would have
+    /// staged then. A newer install may have failed to stage, or an npm
+    /// launcher may be unchanged across two different packages.
+    pub(crate) fn known_version(&self, source: &Path, cache: &Path) -> Option<String> {
+        if let Some(version) = super::kept_installed_version(&self.executable, cache) {
+            return Some(version);
+        }
+        let key = self.version_dir.as_ref()?.file_name()?.to_str()?;
+        let checked = super::kept_check(&super::check_file(cache, source), &file_stamp(source)?)?;
+        checked.value.installed.filter(|_| checked.stage_key.as_deref() == Some(key))
+    }
+}
+
+pub(super) fn codex_key(source: &Path) -> Option<String> {
+    StagePlan::for_source(source, Some("@openai/codex")).ok()??.version_key().ok()
+}
+
 /// Shared OS file lock on a staged version. Dropping releases the lock and removes the version
 /// immediately if it is no longer current and nothing else uses it.
 pub struct Lease {

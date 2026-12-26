@@ -802,6 +802,34 @@ fn an_npm_program_is_staged_with_its_whole_package() {
     );
 }
 
+fn keep_codex_version(cache: &Path, entry: &Path, version: &str) {
+    let checked = Checked {
+        probe_revision: PROBE_REVISION,
+        file: file_stamp(entry).unwrap(),
+        stage_key: store::codex_key(entry),
+        at: now_ms(),
+        value: Maintenance { installed: Some(version.into()), ..Default::default() },
+        retry_probe: false,
+    };
+    files::write_atomic(&check_file(cache, entry), &serde_json::to_vec(&checked).unwrap()).unwrap();
+}
+
+#[test]
+fn the_same_launcher_can_start_a_different_codex_package() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = home.path().join("cache");
+    let package = home.path().join("prefix/lib/node_modules/@openai/codex");
+    let entry = put(&package, "bin/codex.js", "require('../vendor/codex')");
+    put(&package, "package.json", r#"{"version":"0.173.0"}"#);
+    put(&package, "vendor/codex", "new");
+    keep_codex_version(&cache, &entry, "0.173.0");
+    let stage = || store::prepare(home.path(), "codex", &entry, Some("@openai/codex")).unwrap();
+    assert_eq!(stage().known_version(&entry, &cache).as_deref(), Some("0.173.0"));
+    put(&package, "package.json", r#"{"version":"0.172.0"}"#);
+    put(&package, "vendor/codex", "old");
+    assert_eq!(stage().known_version(&entry, &cache), None);
+}
+
 /// A newer version that can't be staged leaves the one serving to serve on.
 #[cfg(unix)]
 #[test]
@@ -821,6 +849,8 @@ fn a_newer_program_that_cant_be_staged_leaves_the_one_serving() {
     let host = put(&release, "bin/codex-code-mode-host", "host 2");
     std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o000)).unwrap();
     let unreadable = std::fs::read(&host).is_err();
+    let cache = home.path().join("cache");
+    keep_codex_version(&cache, &entry, "2.0.0");
     let second = store::prepare(home.path(), "codex", &entry, None);
     std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o755)).unwrap();
     if !unreadable {
@@ -828,12 +858,14 @@ fn a_newer_program_that_cant_be_staged_leaves_the_one_serving() {
     }
     let second = second.unwrap();
     assert_eq!(second.executable, serving);
+    assert_eq!(second.known_version(&entry, &cache), None);
     assert_eq!(std::fs::read_to_string(&second.executable).unwrap(), "codex 1");
     assert!(second.executable.with_file_name("codex-code-mode-host").is_file());
     drop(second);
     // Readable again, version 2 is staged whole and serves.
     let third = store::prepare(home.path(), "codex", &entry, None).unwrap();
     assert_ne!(third.executable, serving);
+    assert_eq!(third.known_version(&entry, &cache).as_deref(), Some("2.0.0"));
     assert_eq!(std::fs::read_to_string(&third.executable).unwrap(), "codex 2");
 }
 

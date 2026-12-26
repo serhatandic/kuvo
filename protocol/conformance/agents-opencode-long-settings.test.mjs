@@ -32,7 +32,9 @@ async function conversation(executable, { settings, project = {}, person = {}, k
   write(theirs, JSON.stringify(person));
   write(path.join(work, "opencode.json"), JSON.stringify(project));
   write(openCodeConfig(root), JSON.stringify(standInSettings(model.url)));
-  saveSettings(home, settings);
+  // The keeper starts beta 103 first. Give it the file it reads, for the next release to import.
+  if (kept) write(path.join(home, "box/kuvo-settings-v1.json"), JSON.stringify(settings));
+  else saveSettings(home, settings);
   const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1", OPENCODE_CONFIG: theirs };
   const start = () => startBox({ binary: boxBinary(), home, env, relay });
   const two = kept && twoReleases(boxBinary(), home, env, relay), residents = [];
@@ -272,7 +274,8 @@ for (const [version, executable] of releases) test(`OpenCode ${version} asks Kuv
   const many = Number(process.env.KUVO_TEST_ALLOWED_COMMANDS ?? 10);
   await conversation(executable, { settings: { permissions: [{ action: "shell", resource: "touch *", effect: "allow" }] }, kept: true }, async box => {
     const { script, model, rows, said, send, ends, runs, made } = box;
-    await runs(shell("touch first"));
+    assert.equal(await runs(shell("touch first")), 0);
+    assert.ok(made("first"), await said());
     const seen = [], feeds = await Promise.all(["kuvo/line", "kuvo/work/events", "kuvo/setup/sessions/list/events"].map(route => openLine(box.listener, "", route, headers, 170000)));
     for (const feed of feeds) {
       assert.equal(feed.status, 200);

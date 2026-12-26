@@ -123,8 +123,15 @@ for (const mode of ["edit", "undo", "crash"]) test(`OpenCode preserves native co
 });
 
 
-// OpenCode's native durable inbox and transcript can settle a lost Send Now acknowledgement.
-for (const mode of ["inbox", "message", "absent", "live-absent"]) test(`OpenCode Send Now after an interrupted native handoff: ${mode}`, {skip, timeout: 90000}, async () => {
+// Steer goes into the running turn. Send Now interrupts it, so the same lost
+// acknowledgement is for the start of a new turn, with a staged user row.
+for (const mode of ["inbox", "message", "absent", "live-absent"]) {
+  for (const [action, title] of [["now", "Send Now"], ["steer", "Steer"]]) {
+    test(`OpenCode ${title} after an interrupted native handoff: ${mode}`, {skip, timeout: 90000}, () => handoff(action, mode));
+  }
+}
+
+async function handoff(action, mode) {
   const root = fs.realpathSync(scratch()), home = path.join(root, "box"), work = path.join(root, "work");
   privateHome(home); fs.mkdirSync(work, { recursive: true });
   const log = path.join(root, "heard.jsonl");
@@ -150,56 +157,101 @@ exec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"
     const session = started.json.info?.id ?? started.json.id;
     const route = `kuvo/sessions/${session}`;
     const rows = async () => (await call("GET", `kuvo/agents/api/session/${session}/message?order=asc`)).json?.data ?? [];
-    const queue = async () => (await call("GET", route + "/queue?items=1")).json?.items ?? [];
+    const queue = async () => (await call("GET", route + "/queue?items=1")).json;
+    const gone = async () => (await queue()).items?.length === 0;
+    const attempts = () => heard().filter(row => row.kind === "prompt" && row.id === "msg_steer");
+    const nextPrompt = async () => {
+      const next = await call("POST", route + "/send", {id: "msg_next", words: "And now?", delivery: "steer"});
+      assert.equal(next.status, 200, next.text);
+      return until(() => heard().find(row => row.kind === "prompt" && row.id === "msg_next"), () => box.log(), 15000);
+    };
     const first = await call("POST", route + "/send", {id: "msg_first", words: "Begin work.", delivery: "steer"});
     assert.equal(first.status, 200, first.text);
     await until(async () => JSON.stringify(await rows()).includes("Working."),
       () => `The first native turn did not start: ${JSON.stringify(heard())}\n${box.log()}`, 30000);
     const waiting = await call("POST", route + "/send", {id: "msg_steer", words: "Send these words now.", delivery: "queue"});
     assert.equal(waiting.status, 200, waiting.text);
-    const sending = call("POST", route + "/queue/msg_steer/now").catch(() => undefined);
+    const sending = call("POST", route + "/queue/msg_steer/" + action).catch(() => undefined);
     await until(() => heard().some(row => row.kind === "handoff-cut"), "The native handoff did not reach its cut");
     const nativeRecord = JSON.parse(fs.readFileSync(path.join(home,"run/agents/opencode/server.json"),"utf8"));
     nativePid = nativeRecord.pid;
+    const now = action === "now";
+    assert.deepEqual(heard().filter(row => row.kind === "interrupt").map(row => row.wasActive), now ? [true] : []);
+    if (now) {
+      const ended = (await rows()).filter(row => row.type === "idle");
+      assert.deepEqual(ended.map(row => [row.outcome, row.reason]), [["interrupted", "superseded"]]);
+    }
     if (mode === "live-absent") {
       const native = heard().find(row => row.kind === "created").session;
       const finished = await fetch(`http://127.0.0.1:${nativeRecord.port}/api/session/${native}/fixture-finish`, {method: "POST"});
       assert.equal(finished.status, 200);
       await sending;
-      const done = await until(async () => {
-        const all = await rows();
-        return all.some(row => row.type === "idle" && row.outcome === "succeeded") && all;
-      }, "The original task finished naturally, but the absent steer kept it running", 15000);
-      assert.ok(JSON.stringify(done).includes("Finished naturally."));
-      // OpenCode doesn't have it: it stands once at the end of that turn, and the next is told it.
-      assert.equal(done.filter(row => row.id === "msg_steer").length, 1);
-      await until(async () => !(await queue()).some(item => item.id === "msg_steer"), "It stayed in the line too");
-      const next = await call("POST", route + "/send", {id: "msg_next", words: "And now?", delivery: "steer"});
-      assert.equal(next.status, 200, next.text);
-      const told = await until(() => heard().find(row => row.kind === "prompt" && row.id === "msg_next"), () => box.log(), 15000);
-      assert.equal(told.text.split("Send these words now.").length, 2, told.text);
-      assert.equal(heard().filter(row => row.kind === "prompt" && row.id === "msg_steer").length, 1);
-      return;
+      if (!now) {
+        const done = await until(async () => {
+          const all = await rows();
+          return all.some(row => row.type === "idle" && row.outcome === "succeeded") && all;
+        }, "The original task finished naturally, but the absent steer kept it running", 15000);
+        assert.ok(JSON.stringify(done).includes("Finished naturally."));
+        assert.equal(done.filter(row => row.id === "msg_steer").length, 1);
+        await until(gone, "It stayed in the line too");
+        const told = await nextPrompt();
+        assert.equal(told.text.split("Send these words now.").length, 2, told.text);
+        assert.equal(attempts().length, 1);
+        return;
+      }
+      // The new turn failed before the native agent took the message. The person can resend it.
+      await until(async () => {
+        const line = await queue();
+        return line.paused && line.items?.some(item => item.id === "msg_steer" && item.held && /not confirmed/i.test(item.deliveryLine));
+      }, "The failed start was not held for Send Now");
+      assert.equal(attempts().length, 1);
+      fs.unlinkSync(log + ".steer-loss");
+      const retry = await call("POST", route + "/queue/msg_steer/now", {});
+      assert.equal(retry.status, 200, retry.text);
+    } else {
+      box.child.kill("SIGKILL"); await box.exited; await sending;
+      await stopPids([nativePid]); nativePid = undefined;
+      // The new native process must recover from disk. A missing start can now succeed.
+      if (now && mode === "absent") fs.unlinkSync(log + ".steer-loss");
+      const beforeRecovery = heard().length;
+      box = startBox({binary, home, env, relay});
+      listener = await box.ready();
+      if (mode === "inbox" || mode === "message") {
+        // A local user row alone doesn't prove that the native handoff was checked.
+        await until(() => heard().slice(beforeRecovery).some(row => row.kind === "receipt-read" && row.source === mode),
+          () => "Missing native receipt check: " + JSON.stringify(heard()) + box.log());
+        assert.equal(attempts()[0].text.split("Send these words now.").length, 2);
+      }
     }
-    box.child.kill("SIGKILL"); await box.exited; await sending;
-    // Also replace the native process: it must recover its committed data from disk.
-    await stopPids([nativePid]); nativePid = undefined;
-    box = startBox({binary, home, env, relay});
-    listener = await box.ready();
-    if (mode === "absent") {
-      const still = await until(async () => (await queue()).find(item => item.id === "msg_steer" && /not confirmed/i.test(item.deliveryLine ?? "")), "The unconfirmed input was not retained for Resend");
-      assert.match(still.deliveryLine, /not confirmed/i);
+
+    if (!now && mode === "absent") {
+      await until(async () => (await queue()).items?.some(item => item.id === "msg_steer" && /not confirmed/i.test(item.deliveryLine)),
+        "The unconfirmed steer was not retained for Resend");
       await until(() => heard().some(row => row.kind === "receipt-read"), "The native receipt was never checked");
       assert.equal((await rows()).filter(row => row.id === "msg_steer").length, 0);
     } else {
+      const retry = mode === "absent" || mode === "live-absent";
       const settled = await until(async () => {
-        const users = (await rows()).filter(row => row.id === "msg_steer");
-        return users.length && !(await queue()).some(item => item.id === "msg_steer") && users;
-      }, () => "The committed native input did not settle: " + JSON.stringify(heard()) + "\n" + box.log(), 15000);
-      assert.equal(settled.length, 1);
-      assert.equal(settled[0].text, "Send these words now.");
+        const all = await rows();
+        if (retry && !all.some(row => row.type === "idle" && row.outcome === "succeeded")) return;
+        return all.some(row => row.id === "msg_steer") && await gone() && all;
+      }, () => "The native input did not settle: " + JSON.stringify(heard()) + "\n" + box.log(), 15000);
+      assert.deepEqual(settled.filter(row => row.id === "msg_steer").map(row => row.text), ["Send these words now."]);
+      if (retry) {
+        // One failed POST, then exactly one admission. The next prompt can see it in
+        // OpenCode's history and mustn't carry the same words into another turn.
+        const next = await nextPrompt();
+        assert.equal(attempts().length, 2);
+        // A restart can prepend the interrupted turn's context to the actual prompt.
+        const accepted = attempts()[1].text;
+        assert.equal(accepted.split("\n\nUser message:\n").at(-1), "Send these words now.");
+        assert.deepEqual(next.context.filter(row => row.id === "msg_steer").map(row => row.text), [accepted]);
+        assert.equal(JSON.stringify(next.context).split("Send these words now.").length, 2);
+        assert.ok(!next.text.includes("Send these words now."), next.text);
+        return;
+      }
     }
-    assert.equal(heard().filter(row => row.kind === "prompt" && row.id === "msg_steer").length, 1, "The interrupted native handoff was resent");
+    assert.equal(attempts().length, 1, "The interrupted native handoff was resent");
   } finally {
     let pid;
     try { pid = JSON.parse(fs.readFileSync(path.join(home,"run/agents/opencode/server.json"),"utf8")).pid; } catch {}
@@ -210,7 +262,7 @@ exec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"
     await relay.close();
     fs.rmSync(root, {recursive: true, force: true});
   }
-});
+}
 
 // The native POST can answer normally without ever starting its admitted
 // turn. The real resident must keep the message, end Working and let the user retry.

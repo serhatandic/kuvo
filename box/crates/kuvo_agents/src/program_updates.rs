@@ -362,10 +362,21 @@ struct Checked {
     #[serde(default)]
     probe_revision: u8,
     file: FileStamp,
+    /// Which staged copy can use this version when deciding Codex's launch arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stage_key: Option<String>,
     at: u64,
     value: Maintenance,
     #[serde(default)]
     retry_probe: bool,
+}
+
+async fn stage_key(definition: &Definition) -> Option<String> {
+    if definition.npm_package.as_deref() != Some("@openai/codex") {
+        return None;
+    }
+    let source = definition.executable.clone();
+    tokio::task::spawn_blocking(move || store::codex_key(&source)).await.ok()?
 }
 
 /// One file per executable, kept across resident restarts. A path is local to this computer.
@@ -401,7 +412,8 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
     let Some(stamp) = file_stamp(&definition.executable) else {
         return Maintenance::default();
     };
-    let same = kept_check(&file, &stamp);
+    let key = stage_key(definition).await;
+    let same = kept_check(&file, &stamp).filter(|before| before.stage_key == key);
     let same = same.as_ref();
     if newest == Newest::Kept
         && let Some(before) = same
@@ -461,10 +473,11 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
         ..Maintenance::default()
     };
     // If an installer raced this check, a later request must read the new executable.
-    if file_stamp(&definition.executable).as_ref() == Some(&stamp) {
+    if file_stamp(&definition.executable).as_ref() == Some(&stamp) && stage_key(definition).await == key {
         if let Ok(bytes) = serde_json::to_vec(&Checked {
             probe_revision: PROBE_REVISION,
             file: stamp.clone(),
+            stage_key: key,
             at: now_ms(),
             value: value.clone(),
             retry_probe,
@@ -1495,6 +1508,7 @@ pub async fn prepare_computer_opencode(home: &Path) -> io::Result<(String, store
         if !retry_probe && file_stamp(&found.executable).as_ref() == Some(&stamp) {
             let checked = Checked {
                 probe_revision: PROBE_REVISION,
+                stage_key: None,
                 file: stamp.clone(), at: now_ms(), retry_probe,
                 value: Maintenance { installed: version.clone(), compatibility: compatibility.clone(), ..Default::default() },
             };
