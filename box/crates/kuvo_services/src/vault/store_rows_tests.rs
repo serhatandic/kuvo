@@ -546,10 +546,14 @@ fn a_full_disk_at_any_point_loses_nothing() {
                 if trial_first { trial(&home, false); }
                 fill(leave * 4096);
                 let done = act(&mut vault);
-                // While it's full, what's shown is what's there or why it can't be: never nothing.
+                // While it's full, what's there can be read, unless a change waits to be finished: then
+                // it says so. It's never shown as nothing.
                 match vault.items() {
                     Ok(items) => assert!(items.len() >= 2 || name == "remove" && items.len() == 1, "{name}: {leave}"),
-                    Err(_) => unread += 1,
+                    Err(error) => {
+                        assert!(vault.under_way().unwrap(), "{name}: {leave}: {error}");
+                        unread += 1;
+                    }
                 }
                 drop(vault);
                 std::fs::remove_file(&filler).unwrap();
@@ -575,4 +579,25 @@ fn a_full_disk_at_any_point_loses_nothing() {
     }
     println!("refused {refused} times, unread {unread} times");
     assert!(refused >= 30, "{refused}");
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn how_long_a_large_vault_takes() {
+    for on_trial in [true, false] {
+        let home = tempfile::tempdir().unwrap();
+        if on_trial { trial(home.path(), true); }
+        let mut vault = fixture(home.path());
+        vault.make().unwrap();
+        vault.add_many_for((0..5_000).map(|n| (login(&format!("Shop {n}"), "shop-secret"), None)).collect(), 1, "mac").unwrap();
+        let id = vault.named("Shop 700").unwrap().unwrap().id;
+        let time = |what: &str, act: &mut dyn FnMut()| {
+            let since = std::time::Instant::now();
+            (0..10).for_each(|_| act());
+            println!("{} {what}: {:?} each", if on_trial { "files" } else { "rows" }, since.elapsed() / 10);
+        };
+        time("read", &mut || drop(vault.items().unwrap()));
+        let mut n = 0;
+        time("rename", &mut || { n += 1; vault.change_logged(&id, given(json!({"name":format!("Renamed {n}")})), 5, Some("mac".into())).unwrap(); });
+    }
 }

@@ -187,6 +187,10 @@ pub fn is_damage(error: &Error) -> bool {
     }
 }
 
+fn is_full(error: &Error) -> bool {
+    matches!(error, Error::Sql(source) if source.sqlite_error_code() == Some(rusqlite::ErrorCode::DiskFull))
+}
+
 fn damaged(what: &str) -> Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("The Vault's records have {what}.")).into()
 }
@@ -230,8 +234,9 @@ impl VaultRows {
             *kept = Some((identity, connection));
         }
         let done = using(&mut kept.as_mut().expect("just opened").1);
-        if done.is_err() {
-            // (A failed commit leaves nothing to go on from: the next use opens it afresh.)
+        // (After anything unexpected the next use opens it afresh. A full disk only takes the change
+        // back: to open it again would need room, and what's there can be read all along.)
+        if done.as_ref().is_err_and(|error| !is_full(error)) {
             *kept = None;
         }
         done.map(Some)
@@ -315,10 +320,11 @@ impl VaultRows {
             // (It's sealed, so what's left of it in a freed page needn't be written over.)
             connection.query_row("PRAGMA secure_delete=FAST", [], |_| Ok(()))?;
             connection.pragma_update(None, "synchronous", "NORMAL")?;
-            connection.execute("DELETE FROM pending", [])?;
+            let done = connection.execute("DELETE FROM pending", []);
+            // (Also where that failed: the next change is one the disk must have.)
             connection.pragma_update(None, "synchronous", "FULL")?;
             connection.query_row("PRAGMA secure_delete=ON", [], |_| Ok(()))?;
-            Ok(())
+            Ok(done.map(drop)?)
         }).map(|_| ())
     }
 
@@ -545,7 +551,8 @@ mod tests {
         let next = [Next { kind: Kind::Items, before: Some((1, &kept.head.digest)), number: 2, change: &change }];
         let error = rows.commit(&next, None, sign).unwrap_err();
         assert!(error.full() && !is_damage(&error), "{error}");
-        assert_eq!(all(&rows, Kind::Items).len(), 50);
+        assert_eq!(all(&rows, Kind::Items).len(), 50, "what's there can be read while it's full");
+        rows.full_for_test(false).unwrap();
         rows.commit(&next, None, sign).unwrap();
         assert_eq!(all(&rows, Kind::Items).len(), 900);
         let again = rows.commit(&next, None, sign).unwrap_err();
