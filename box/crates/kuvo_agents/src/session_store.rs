@@ -895,7 +895,7 @@ impl SessionStore {
                 slot.insert("seen".into(), last.into());
             }
             native_earlier::keep(&mut agent, before);
-            files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
+            files::write_atomic_confirmed(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
         })
         .await
     }

@@ -13,6 +13,20 @@ use tokio::{
 
 const ID: &str = "0123456789ab";
 
+#[test]
+fn repeated_holder_metadata_leaves_the_published_record_in_place() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut held = state(temp.path(), "test".into(), protocol::HoldKind::JsonRpc);
+    let stamp = || kuvo_store::files::file_stamp(&temp.path().join(format!("{ID}.json"))).unwrap().unwrap();
+    held.publish().unwrap();
+    let first = stamp();
+    held.publish().unwrap();
+    assert_eq!(stamp(), first);
+    held.record.generation += 1;
+    held.publish().unwrap();
+    assert_ne!(stamp(), first);
+}
+
 /// The agent's side of its stdio.
 pub(crate) struct StandIn {
     pub heard: mpsc::Receiver<String>,

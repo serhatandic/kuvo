@@ -8,6 +8,28 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+#[cfg(test)]
+#[tokio::test]
+async fn a_repeated_window_and_agent_state_leave_the_files_in_place() {
+    use serde_json::json;
+    let temp = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(temp.path().to_owned());
+    let id = "ses_window";
+    let model = json!({"providerID":"test","id":"local"});
+    let header = json!({"id":id,"model":model,"time":{"created":1},"location":{"directory":temp.path()}});
+    store.create(header.as_object().unwrap().clone()).await.unwrap();
+    let stamp = |name: &str| files::file_stamp(&temp.path().join(id).join(name)).unwrap().unwrap();
+    let before = stamp("session.json");
+    let save = || async {
+        store.keep_listed_window(id, model.clone(), 8192).await.unwrap();
+        store.save_state(id, "codex-cli", json!({"nativeID":"one"}).as_object().unwrap().clone()).await.unwrap();
+        (stamp("session.json"), stamp("agent.json"))
+    };
+    let first = save().await;
+    assert_ne!(before, first.0);
+    assert_eq!(save().await, first);
+}
+
 /// What a client may change on a saved conversation's header.
 #[derive(Debug, Default)]
 pub struct SessionPatch {
@@ -422,7 +444,7 @@ impl SessionStore {
                 })?
                 .into_fields();
             edit(&mut header);
-            files::write_atomic(
+            files::write_atomic_confirmed(
                 &folder.join("session.json"),
                 &serde_json::to_vec(&FORMAT.encode(header))?,
             )

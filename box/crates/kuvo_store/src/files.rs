@@ -146,10 +146,21 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// `write_atomic`, unless the file says this already.
 pub fn write_atomic_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_changed(path, bytes, |_| Ok(()))
+}
+
+/// For a repeat that may follow a failed directory sync. The previous atomic
+/// writer flushed the bytes before renaming, but the name may still need it.
+pub fn write_atomic_confirmed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_changed(path, bytes, sync_parent)
+}
+
+fn replace_changed(path: &Path, bytes: &[u8], same: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
     if fs::read(path).is_ok_and(|kept| kept == bytes) {
-        return Ok(());
+        same(path)
+    } else {
+        write_atomic(path, bytes)
     }
-    write_atomic(path, bytes)
 }
 
 /// Check for outside edits after the draft is flushed, just before replacing the file.
