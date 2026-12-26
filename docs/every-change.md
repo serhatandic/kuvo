@@ -17,6 +17,15 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Send Feedback has no checkbox any more. One line says that your Kuvo version and system are sent too, and which they are. If Kuvo updated since you wrote your message, it goes with the version you have now.
 - A checkbox’s words no longer turn blue under the pointer, as if they were a link. The box itself answers instead, also when it’s ticked.
 - A new sandbox is ready in a few minutes. After five, Kuvo says it’s taking longer than expected; before, it waited half an hour to say so.
+- A checkout that was cancelled or ran out no longer says you weren’t charged: one you paid still counts, and Kuvo tells you to close its page in your browser if you didn’t.
+- Add a Computer shows renting one from Kuvo as a third way, under a computer with a screen and a server. In a narrow window Join Your Computers no longer squeezes the words beside it.
+- The work licence comes with Medium and Large, no longer with Small. Plans says so, and tells you before you buy or change a plan what happens to the licence you have. A Small you already rent keeps its licence.
+- Plans no longer marks prices as launch prices.
+- Computers from Kuvo has its own button at the foot of the sidebar, beside your plans’ rings.
+- Moving a sandbox to a bigger plan needs room for it. When there’s none, Kuvo says so before anything is charged. You can always move to a smaller plan.
+- While you pay for a sandbox it’s reserved for five minutes: Kuvo shows the time left, and what you can do when it ends. Cancel or quit, and the spot is free again. Others on your network never stop you from buying.
+- If Kuvo can’t check your payment for a moment, it says so and keeps trying.
+- The work licence can be on sale while sandboxes aren’t. Plans then shows it first, and you can still ask for an email when sandboxes are back.
 - After an update, a resumed agent’s new answer can replace its unfinished draft, even when it starts with different words.
 - After a restart, several messages sent during one answer stay beside the right words. Kuvo counts finished steps and Claude Code charges once, even if the turn was interrupted.
 - Marketplace takes Kuvo’s list only when it’s signed by Kuvo. If the list can’t be checked, Marketplace says so and shows the last good one.

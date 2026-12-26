@@ -1605,7 +1605,45 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "p1b-sign-in", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-waiting", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-declined", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
-    // A checkout Kuvo Account refuses: one already open, and the hourly limit, each said in the bar.
+    // Computers from Kuvo beside the rings: a wide column, the usual one, the narrowest, the strip, no plan connected.
+    Screen { slug: "p1-cloud-wide", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-many", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-narrow", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-strip", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "p1-cloud-no-plan", width: 1280., height: 820., session: None, typed: None, empty: true, opens: &[], walks: 0, attach: &[], panel: None },
+    // The two switches: neither, only the work licence, only sandboxes, and both on sale.
+    Screen { slug: "p1-sold-neither-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-neither-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-licence-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-licence-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-sandboxes-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-sandboxes-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-both-plans", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-both-account", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    Screen { slug: "p1-sold-licence-plans-narrow", width: 760., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-licence-plans-signed-out", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-sold-licence-account-signed-out", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
+    // A sandbox reserved while it's paid for: each way its spot can stand.
+    Screen { slug: "p1-spot-waiting", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-last-minute", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-ended", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-sold-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-offline", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
+    Screen { slug: "p1-spot-paid-late", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
+    Screen { slug: "p1-spot-waiting-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-expired", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
+    Screen { slug: "p1-spot-let-go", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_let_go) },
+    // Someone with a work licence of their own: before buying a plan that includes one, and as it's paid. Then a Medium's change, where Small has none.
+    Screen { slug: "p1-own-licence-plans", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-own-licence-plans-narrow", width: 760., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
+    Screen { slug: "p1-own-licence-paying", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-change-licence", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_change) },
+    // Add a Computer while computers from Kuvo are sold, and while they aren't.
+    Screen { slug: "p1-add-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
+    Screen { slug: "p1-add-computer-narrow", width: 640., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
+    Screen { slug: "p1-paused-add-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_add_computer) },
+    // A checkout Kuvo Account refuses: one already open (a service before reservations), and too many in a short time, each said in the bar.
     Screen { slug: "p1b-hold-open", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-too-many-holds", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-change", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_change) },
@@ -4063,6 +4101,17 @@ fn p1b_declined(workspace: &mut Workspace, window: &mut Window, cx: &mut Context
     if let Some(plans) = plans_view(workspace, cx) {
         plans.update(cx, |plans, cx| plans.check_now(cx));
     }
+}
+/// A checkout cancelled here, its page still open in the browser.
+fn p1b_let_go(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    p1b_buy(workspace, window, cx);
+    if let Some(plans) = plans_view(workspace, cx) {
+        plans.update(cx, |plans, cx| plans.close(cx));
+    }
+}
+fn p1_add_computer(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    account_read(workspace, cx);
+    workspace.show_in_computers("add", window, cx);
 }
 /// Change Plan from ci-runner's page: Large picked.
 fn p1b_change(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -7209,13 +7258,13 @@ fn main() -> anyhow::Result<()> {
                 use kuvo::yours::{Change, change};
                 change(Change::TextSize(text_size), cx);
                 let width = match screen.slug {
-                    "sidebar-wide" => 420.,
-                    "sidebar-narrow-sessions" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
+                    "sidebar-wide" | "p1-cloud-wide" => 420.,
+                    "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)
                     "insights-large-narrowest" => 440.,
                     slug if slug.starts_with("column-title-") && slug.contains("-smallest") => 440.,
-                    "sidebar-narrow-bots" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "p1-cloud-strip" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);
@@ -8163,20 +8212,41 @@ fn main() -> anyhow::Result<()> {
                     "p1b-plans" | "p1b-sign-in" | "p1-card-none" | "p1-account-signed-out" | "c2a-away" | "c3-foot-offer" | "c4-plans" | "c4-plans-yearly-three" | "c4-plans-narrow" | "p1-paused-account-signed-out" | "p1-paused-plans-signed-out" | "p1-paused-plans-1440" => Cloud::signed_out(),
                     "p1-paused-plans-signed-in" => Cloud::signed_in(Vec::new(), Licence::None),
                     "p1-paused-plans-granted" => Cloud { granted: Some("starter"), ..Cloud::signed_in(Vec::new(), Licence::None) },
-                    "p1b-plans-yearly" | "p1-account-licence" => Cloud::signed_in(Vec::new(), Licence::Own),
+                    "p1b-plans-yearly" | "p1-account-licence" | "p1-own-licence-plans" | "p1-own-licence-plans-narrow" | "p1-own-licence-paying" => Cloud::signed_in(Vec::new(), Licence::Own),
                     "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" | "p1b-hold-open" | "p1b-too-many-holds" => Cloud::signed_in(Vec::new(), Licence::None),
                     _ => Cloud::signed_in(three(), Licence::Included),
                 };
+                if let Some(spot) = screen.slug.strip_prefix("p1-spot-") {
+                    cloud = Cloud::signed_in(Vec::new(), Licence::None);
+                    cloud.reservation = Some(match spot {
+                        "last-minute" => ("held", Some(48), true),
+                        "ended" => ("ended", None, true),
+                        "none" => ("none", None, true),
+                        "sold-out" => ("ended", None, false),
+                        _ => ("held", Some(252), true),
+                    });
+                    cloud.refuse_state = spot == "offline";
+                    match spot {
+                        "paid-late" => cloud.checkout = "paid",
+                        "expired" => cloud.checkout = "expired",
+                        _ => {}
+                    }
+                }
                 if screen.slug == "p1b-declined" {
                     cloud.checkout = "declined";
                 }
                 // (The box's words for these refusals, as `account_message` in the box says them.)
                 cloud.refuse_hold = match screen.slug {
                     "p1b-hold-open" => Some((409, "hold_open", "You already have a checkout open. Finish it in your browser, or try again in an hour.")),
-                    "p1b-too-many-holds" => Some((429, "too_many_holds", "You’ve started too many checkouts in the last hour. Try again later.")),
+                    "p1b-too-many-holds" => Some((429, "too_many_holds", "You’ve started too many checkouts in a short time. Try again later.")),
                     _ => None,
                 };
-                cloud.paused = screen.slug.starts_with("p1-paused") || (screen.slug.starts_with("c4-buy-") && screen.slug.ends_with("-paused"));
+                let sold = screen.slug.strip_prefix("p1-sold-").and_then(|slug| slug.split('-').next());
+                if let Some(sold) = sold {
+                    cloud = if screen.slug.ends_with("-signed-out") { Cloud::signed_out() } else { Cloud::signed_in(Vec::new(), Licence::None) };
+                    cloud.licence_sold = Some(matches!(sold, "licence" | "both"));
+                }
+                cloud.paused = matches!(sold, Some("neither" | "licence")) || screen.slug.starts_with("p1-paused") || (screen.slug.starts_with("c4-buy-") && screen.slug.ends_with("-paused"));
                 stand_in.cloud(cloud);
                 if screen.slug.starts_with("c2a-behind") {
                     stand_in.fleet_phase(0);

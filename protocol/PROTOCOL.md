@@ -2153,8 +2153,8 @@ What a client must know that the routes don't say.
 - **Artifacts and the Library.** Each box keeps its agents' outputs and
   what was handed to you. The box passes those routes on as they are.
 - **Kuvo Account plans.** `kuvo/account/availability` decides what is on sale: with `sales: paused`
-  nothing can be bought (the licence too) and the waitlist stays; a plan or licence with
-  `launchPrice: true` is shown as a launch price, kept while its subscriber stays subscribed.
+  sandboxes can't be bought and the waitlist stays. A plan's `includesLicence` says whether the work
+  licence comes with it (Medium and Large).
   A plan's `pitch`, `points`, `note` and `recommended` are its words on Plans, drawn as sent; a
   plan without them (an older box or service) shows its name, price and size alone, none raised.
   `licence.available` says whether the licence alone can be picked; without it, while sales are open.
