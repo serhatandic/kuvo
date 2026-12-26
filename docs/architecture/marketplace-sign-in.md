@@ -15,6 +15,15 @@ routes); this page keeps the rules.
 - The routes below need `kuvo/info.features` to name `marketplace.sign-in-all` (checklist:
   `marketplace.remote-sign-in`; pasted tokens: `marketplace.token-copies`). Older clients keep using
   `connection`, `actions` and the older routes.
+- The address of the service connection determines which destinations a sign-in can use.
+  For a public service, discovery, registration and token requests use a resolver that returns
+  only public addresses on direct connections. When the computer uses an HTTPS proxy,
+  Kuvo checks the service and destination addresses locally before asking the proxy to
+  connect. The proxy's own address grants no access to local destinations.
+  The sign-in page is checked before the browser takes it. A service
+  on the local network can sign in there. The optional `public_only` flag stays in the local
+  OAuth grant for refresh. Older versions ignore it. For a grant without it, the computer
+  checks the configured service address again.
 
 ## Connections and sign-in-all
 
@@ -136,7 +145,7 @@ POST `.../save-token` with `{token, computers:[key]}` saves a token on each comp
   and answers. Nothing is written on the way or logged; the catalogue never holds it.
 - The answer is one row per computer: `signed-in`, or `failed` with that computer's reason in `line`
   (away, vault locked, integration not there yet, token refused or unreachable from there, an older
-  Kuvo Code, no answer), a `try-again` action and `pasteAgain`. No line asks for anything to be done
+  Kuvo, no answer), a `try-again` action and `pasteAgain`. No line asks for anything to be done
   on that computer: it may have no app.
 - The client keeps the pasted token only in the open sheet's masked field, until every computer
   ticked has saved it or the sheet closes; Try Again sends it again, and with the field empty the row

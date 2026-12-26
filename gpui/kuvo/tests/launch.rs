@@ -328,7 +328,7 @@ fn a_move_refused_for_0_8_0_offers_its_download_and_nothing_else(cx: &mut TestAp
     let made = tempfile::tempdir().unwrap();
     let (bundle, installer) = carried(made.path());
     let first = "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.";
-    let dmg = "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/KuvoCode.dmg";
+    let dmg = "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/Kuvo.dmg";
     bundle.says("status", None, 0, &[&to_move()]);
     bundle.says("move", None, 1, &[&format!(r#"{{"result":"refused","verdict":"app-07","status":{{{STEPS}}},"message":"{first}","download":{{"label":"Download Kuvo 0.8.0","url":"{dmg}"}}}}"#)]);
     let here = Here::default();
@@ -357,7 +357,7 @@ fn an_earlier_kuvo_code_s_sessions_are_moved_and_the_app_opens(cx: &mut TestAppC
     let made = tempfile::tempdir().unwrap();
     let (bundle, installer) = carried(made.path());
     bundle.says("status", None, 0, &[&to_move()]);
-    let dropped = "Websites you were signed in to in Kuvo Code's browser need signing in again. Your history and saved passwords come along.";
+    let dropped = "Your browsing history moves to Kuvo. You’ll need to sign in to websites again.";
     let done = format!(r#"{{"result":"done","verdict":"ours","started":true,"status":{{"dropped":["{dropped}"],{STEPS}}}}}"#);
     bundle.says("move", None, 0, &[r#"{"step":"plan","title":"Checking this Mac","index":1,"of":5}"#, r#"{"step":"done","title":"Starting Kuvo on this Mac","index":5,"of":5}"#, &done]);
     let here = Here::default();
@@ -629,7 +629,7 @@ fn a_build_that_isnt_the_app_in_its_bundle_only_attaches(cx: &mut TestAppContext
     let (launch, cx) = open(cx, dev.clone(), &here);
     assert_eq!(message(&launch, cx).as_deref(), Some(NOT_RUNNING));
     assert!(shown(cx, "launch-note") && shown(cx, "launch-again") && !shown(cx, "first-run-card"));
-    // A box that's here (set up by Kuvo Code itself): it attaches, as it always did.
+    // A box that's here (set up by Kuvo itself): it attaches, as it always did.
     let box_here = StandIn::at(Replies::Never, NOW);
     here.answers(&box_here);
     click(cx, "launch-again");

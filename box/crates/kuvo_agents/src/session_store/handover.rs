@@ -242,7 +242,7 @@ fn items(rows: &[Value], partway: bool, names: &Names) -> Vec<Item> {
                 let why = row["error"]["message"].as_str().unwrap_or_else(|| {
                     match text(&row["outcome"]) {
                         "interrupted" if row["reason"] == "restart" => {
-                            "Kuvo Code restarted, and it stopped with it."
+                            "Kuvo restarted, and it stopped with it."
                         }
                         "interrupted" if row["reason"] == "superseded" => {
                             "You sent another message then, which stopped it."

@@ -258,15 +258,98 @@ pub fn citation_update(sessions_dir: &Path, previous: &HashMap<String, String>) 
     (shown.into_iter().map(|(path, at_ms)| ShownCitation { path, at_ms }).collect(), checkpoints)
 }
 
+/// What became of the checkpoints since the whole file, a line for each start that found something
+/// changed: `{session: revision}`, or null for one that's gone. An earlier Kuvo reads the whole file
+/// alone, and reads those conversations again.
+const CITATION_CHANGES: &str = "citations-changes-v1.jsonl";
+/// The whole file is written again past this, or past what it takes itself.
+const MOST_CITATION_CHANGES: usize = 64 * 1024;
+
 pub(crate) fn load_citation_checkpoints(artifacts_root: &Path) -> HashMap<String, String> {
-    kuvo_store::files::text_of(&artifacts_root.join("citations-v1.json"))
+    let mut checkpoints: HashMap<String, String> = kuvo_store::files::text_of(&artifacts_root.join("citations-v1.json"))
         .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    let lines = std::fs::read(artifacts_root.join(CITATION_CHANGES)).unwrap_or_default();
+    for line in kuvo_store::files::complete_journal_prefix(&lines).split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
+        // (Nothing waits for the disk: after a power cut the end may be anything.)
+        let Ok(changes) = serde_json::from_slice::<HashMap<String, Option<String>>>(line) else { break };
+        for (id, revision) in changes {
+            match revision {
+                Some(revision) => checkpoints.insert(id, revision),
+                None => checkpoints.remove(&id),
+            };
+        }
+    }
+    checkpoints
 }
 
-pub(crate) fn save_citation_checkpoints(artifacts_root: &Path, checkpoints: &HashMap<String, String>) {
+pub(crate) fn save_citation_checkpoints(artifacts_root: &Path, before: &HashMap<String, String>, checkpoints: &HashMap<String, String>) {
+    let mut changes: Map<String, Value> = checkpoints.iter().filter(|(id, revision)| before.get(*id) != Some(*revision))
+        .map(|(id, revision)| (id.clone(), Value::String(revision.clone()))).collect();
+    changes.extend(before.keys().filter(|id| !checkpoints.contains_key(*id)).map(|id| (id.clone(), Value::Null)));
+    if changes.is_empty() { return; }
+    let (whole, lines) = (artifacts_root.join("citations-v1.json"), artifacts_root.join(CITATION_CHANGES));
+    let mut line = Value::Object(changes).to_string().into_bytes();
+    line.push(b'\n');
+    let kept = std::fs::read(&lines).unwrap_or_default();
+    let readable = kuvo_store::files::complete_journal_prefix(&kept);
+    let sound = readable.split(|byte| *byte == b'\n').all(|line| line.is_empty() || serde_json::from_slice::<Map<String, Value>>(line).is_ok());
+    let most = std::fs::metadata(&whole).map_or(0, |file| (file.len() as usize).max(MOST_CITATION_CHANGES));
+    if sound && readable.len() + line.len() <= most
+        && kuvo_store::files::append_unflushed(&lines, readable.len() as u64, &line).is_ok()
+    {
+        return;
+    }
     let map: Map<String, Value> = checkpoints.iter().map(|(k, v)| (k.clone(), Value::String(v.clone()))).collect();
-    if let Ok(encoded) = serde_json::to_string(&Value::Object(map)) {
-        let _ = kuvo_store::files::write_secret(&artifacts_root.join("citations-v1.json"), encoded.as_bytes());
+    if kuvo_store::files::write_secret(&whole, Value::Object(map).to_string().as_bytes()).is_ok() {
+        // (Left there, they'd only have those conversations read again.)
+        let _ = std::fs::remove_file(&lines);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_start_saves_the_conversations_that_changed_since_the_last() {
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path();
+        let (whole, lines) = (root.join("citations-v1.json"), root.join(CITATION_CHANGES));
+        let all: HashMap<String, String> = (0..500).map(|n| (format!("ses_{n}"), format!("r{n}"))).collect();
+        save_citation_checkpoints(root, &HashMap::new(), &all);
+        assert_eq!(load_citation_checkpoints(root), all);
+        let before = std::fs::read(&whole).unwrap();
+        let mut now = all.clone();
+        now.insert("ses_3".into(), "later".into());
+        now.insert("ses_new".into(), "first".into());
+        now.remove("ses_4");
+        save_citation_checkpoints(root, &all, &now);
+        assert_eq!(load_citation_checkpoints(root), now);
+        assert_eq!(std::fs::read(&whole).unwrap(), before);
+        assert!(std::fs::metadata(&lines).unwrap().len() < 100);
+        save_citation_checkpoints(root, &now, &now);
+        assert!(std::fs::metadata(&lines).unwrap().len() < 100, "nothing changed");
+
+        // A line cut short isn't there: those conversations are read again, and the next goes in its place.
+        let line = std::fs::read(&lines).unwrap();
+        std::fs::write(&lines, &line[..line.len() - 3]).unwrap();
+        assert_eq!(load_citation_checkpoints(root), all);
+        save_citation_checkpoints(root, &all, &now);
+        assert_eq!(load_citation_checkpoints(root), now);
+        // A damaged one is let go with all after it.
+        std::fs::write(&lines, b"{\"ses_3\": \n{\"ses_3\":\"other\"}\n").unwrap();
+        assert_eq!(load_citation_checkpoints(root), all);
+        save_citation_checkpoints(root, &all, &now);
+        assert!(!lines.exists());
+        assert_eq!(load_citation_checkpoints(root), now);
+        // The lines have an end.
+        for n in 0..3000 {
+            let was = now.clone();
+            now.insert("ses_3".into(), format!("a later revision, the {n}th"));
+            save_citation_checkpoints(root, &was, &now);
+            assert!(std::fs::metadata(&lines).map_or(0, |file| file.len()) <= MOST_CITATION_CHANGES as u64);
+        }
+        assert_eq!(load_citation_checkpoints(root), now);
     }
 }

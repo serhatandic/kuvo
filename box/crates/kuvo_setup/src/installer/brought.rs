@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::{
     Error,
-    actor::{LINK, write_link},
+    actor::write_link,
     model::{ComputerKind, Identity, Link, Position},
     random,
     storage::Files,
@@ -49,7 +49,7 @@ pub enum Brought {
 pub fn hold(home: &Path) -> Result<Option<BroughtComputer>, Error> {
     let files = Files::new(home.to_owned());
     let _lock = files.lock_link()?;
-    let mut link = files.read::<Link>(LINK)?.unwrap_or_default();
+    let mut link = files.link::<Link>()?.unwrap_or_default();
     if link.setup.is_some() {
         return Ok(None);
     }
@@ -79,7 +79,7 @@ pub fn adopt(home: &Path, envelope: Envelope, relay: &str) -> Result<(), Error> 
     let refused = || Error::Installer("This computer can't join that setup.".into());
     let files = Files::new(home.to_owned());
     let _lock = files.lock_link()?;
-    let mut link = files.read::<Link>(LINK)?.ok_or_else(refused)?;
+    let mut link = files.link::<Link>()?.ok_or_else(refused)?;
     if link.setup.is_some() {
         return Err(refused());
     }

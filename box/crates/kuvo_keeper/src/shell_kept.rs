@@ -44,11 +44,10 @@ pub fn release(home: &Home) -> io::Result<()> {
 /// Stops the resident recorded here: that very process, which is this home's own `kuvo-box` and
 /// holds its client lock. Marked off first, it stops its coding agents with it.
 pub fn stop_resident(home: &Home, grace: Duration) -> io::Result<()> {
-    let Some(record) = files::read(&home.run().join("serve.json"))? else {
+    let Some(record) = files::read_process::<ServeRecord>(&home.run().join("serve.json"))? else {
         return Ok(());
     };
-    let pid = serde_json::from_slice::<ServeRecord>(&record)?.pid;
-    opened(home, pid)?.map_or(Ok(()), |mut resident| resident.stop(grace))
+    opened(home, record.pid)?.map_or(Ok(()), |mut resident| resident.stop(grace))
 }
 
 /// Stops the resident that's this process for its keeper to start the next, which takes up its coding

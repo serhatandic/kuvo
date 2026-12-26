@@ -12,6 +12,14 @@ use url::Url;
 
 use super::store::Client;
 
+const SIGN_IN_BYTES: usize = 256 * 1024;
+
+/// Metadata, registration and tokens for both configured servers and Marketplace apps.
+pub async fn sign_in_json<T: serde::de::DeserializeOwned>(response: reqwest::Response) -> std::io::Result<T> {
+    let bytes = crate::http_body::limited_bytes(response, SIGN_IN_BYTES).await?;
+    Ok(serde_json::from_slice(&bytes)?)
+}
+
 /// Why a step didn't work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OAuthError {
@@ -110,7 +118,7 @@ impl Asker {
         if !answer.status().is_success() {
             return None;
         }
-        answer.json().await.ok()
+        sign_in_json(answer).await.ok()
     }
 }
 
@@ -284,9 +292,9 @@ pub async fn register(asker: &Asker, metadata: &Metadata, redirect: &str, scope:
     }
     let answer = asker.http.post(endpoint).json(&asked).send().await.map_err(|_| OAuthError::Unreachable("Its sign-in couldn't be reached.".into()))?;
     if !answer.status().is_success() {
-        return Err(OAuthError::Unsupported(format!("Its sign-in didn't take Kuvo Code as a client ({}).", answer.status().as_u16())));
+        return Err(OAuthError::Unsupported(format!("Its sign-in didn't take Kuvo as a client ({}).", answer.status().as_u16())));
     }
-    let said: Value = answer.json().await.map_err(|_| OAuthError::Unreachable("Its sign-in answered nothing usable.".into()))?;
+    let said: Value = sign_in_json(answer).await.map_err(|_| OAuthError::Unreachable("Its sign-in answered nothing usable.".into()))?;
     let id = said["client_id"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| OAuthError::Unreachable("Its sign-in answered nothing usable.".into()))?;
     Ok(Client { id: id.to_owned(), secret: said["client_secret"].as_str().filter(|secret| !secret.is_empty()).map(str::to_owned) })
 }
@@ -358,7 +366,7 @@ async fn token_request(asker: &Asker, endpoint: &str, client: &Client, mut form:
         .await
         .map_err(|_| OAuthError::Unreachable("Its sign-in couldn't be reached.".into()))?;
     let status = answer.status().as_u16();
-    let said: Value = answer.json().await.unwrap_or_default();
+    let said: Value = sign_in_json(answer).await.unwrap_or_default();
     match tokens_of(&said) {
         Ok(tokens) if (200..300).contains(&status) => Ok(tokens),
         Err(Some(error)) if REFUSALS.contains(&error.as_str()) && (matches!(status, 400 | 401) || (200..300).contains(&status)) => Err(OAuthError::Refused(error)),
@@ -404,7 +412,7 @@ pub async fn takes(asker: &Asker, server: &str, access: &str) -> Option<bool> {
         return None;
     }
     let session = answer.headers().get("mcp-session-id").and_then(|value| value.to_str().ok()).map(str::to_owned);
-    let _ = answer.bytes().await;
+    crate::http_body::limited_bytes(answer, SIGN_IN_BYTES).await.ok()?;
     let _ = post(json!({"jsonrpc":"2.0","method":"notifications/initialized"}), session.clone()).await;
     let listed = post(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}), session).await.ok()?;
     match listed.status().as_u16() {
@@ -417,6 +425,30 @@ pub async fn takes(asker: &Asker, server: &str, access: &str) -> Option<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sign_in_replies_are_bounded_even_without_a_content_length() {
+        use std::io::{BufRead, BufReader, Write};
+        for declared in [true, false] {
+            for extra in [0, 1] {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+                let url = format!("http://{}/metadata", listener.local_addr().unwrap());
+                let server = std::thread::spawn(move || {
+                    let (mut stream, _) = listener.accept().unwrap();
+                    for line in BufReader::new(&stream).lines() {
+                        if line.unwrap().is_empty() { break; }
+                    }
+                    let size = 256 * 1024 + extra;
+                    let length = if declared { format!("Content-Length: {size}\r\n") } else { String::new() };
+                    write!(stream, "HTTP/1.1 200 OK\r\n{length}Connection: close\r\n\r\n{{}}").unwrap();
+                    let _ = stream.write_all(&vec![b' '; size - 2]);
+                });
+                let answer = Asker::for_server(&url).get_json(&url).await;
+                server.join().unwrap();
+                assert_eq!(answer, (extra == 0).then(|| json!({})), "declared: {declared}, extra: {extra}");
+            }
+        }
+    }
 
     #[test]
     fn a_challenge_names_its_metadata_and_scope() {

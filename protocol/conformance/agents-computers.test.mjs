@@ -9,7 +9,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, readJSON, request, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { seedAcpSession } from "./acp.mjs";
 import { provider as codex } from "./codex.mjs";
 import { transcript } from "./claude.mjs";
@@ -44,7 +44,7 @@ async function computers(t, { older, seed = () => {} } = {}) {
   const [onStudio, onLab] = await Promise.all([a.ready(), b.ready()]);
   const logs = () => a.log() + "\n" + b.log();
   const hears = (box, key) => until(() => {
-    try { return readJSON(path.join(box.home, "run/peer-agents.json"))[key]?.features?.includes("moves.two-computers"); } catch { return false; }
+    try { return announcedAgents(box.home)[key]?.features?.includes("moves.two-computers"); } catch { return false; }
   }, logs, 30000);
   await Promise.all([hears(studio, member.key), hears(lab, main.key)]);
   const ask = studio.connect(onStudio);

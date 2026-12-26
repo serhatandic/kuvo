@@ -966,7 +966,7 @@ impl Dispatcher {
             }
             return Refusal::new(
                 StatusCode::FORBIDDEN,
-                "Open this from a paired Kuvo Code client.",
+                "Open this from a paired Kuvo client.",
             )
             .reply();
         }

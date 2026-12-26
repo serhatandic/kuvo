@@ -668,7 +668,7 @@ const LOKUM_AWAY: &str = "lokum didn’t answer, so its outputs aren’t include
 const STUDIO_SAID: &str = "Mac Studio answered with only part of its outputs.";
 
 /// A computer that didn't answer, or runs an older Kuvo, adds no words to the card or to their list:
-/// what the others made shows as it is (#5380: "mini-local needs a newer Kuvo Code to show its
+/// what the others made shows as it is (#5380: "mini-local needs a newer version of Kuvo to show its
 /// outputs here." and "lokum-tailscale's outputs couldn't be read…" ended the section).
 #[gpui::test]
 fn outputs_say_nothing_of_a_computer_that_didnt_answer(cx: &mut TestAppContext) {

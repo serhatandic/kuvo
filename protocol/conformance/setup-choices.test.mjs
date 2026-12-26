@@ -307,7 +307,7 @@ test("a computer whose update can still be taken back exchanges no choices until
   // Lab as a beta left it, trying its update.
   const old = "true", kept = name => path.join(b.home, name);
   write(kept("box/agents-update-themselves.json"), old);
-  write(kept("run/previous"), "versions/older/bin");
+  write(kept("run/test-storage-trial"), "versions/older/bin");
   const lab = await joins(leases, studio, b);
   await choose(studio, "updates", "agent-versions", "early");
   await choose(studio, "instructions", "instructions", "Said after it.");
@@ -316,7 +316,7 @@ test("a computer whose update can still be taken back exchanges no choices until
   // Going back now, the beta would find nothing agreed on that it doesn't have itself.
   assert.deepEqual(chosen(b.home, "setup-choices"), {});
   assert.equal(chosen(b.home, "agent-updates").themselves, true);
-  fs.rmSync(kept("run/previous"));
+  fs.rmSync(kept("run/test-storage-trial"));
   await has(lab.ask, "updates", "agent-versions", "early", "The setup's choice never came once the update was kept.");
   assert.equal(fs.readFileSync(kept("box/agents-update-themselves.json"), "utf8"), old);
   assert.equal((await rowOf(studio, "updates", "agent-versions")).value, "early");

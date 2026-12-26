@@ -14,7 +14,7 @@ async fn a_panicking_step_says_try_again_and_the_next_request_is_answered() {
         .start(None)
         .unwrap();
     let handle = runtime.handle();
-    let saved = std::fs::read(home.join("run/link.json")).unwrap();
+    let saved = std::fs::read(home.join(kuvo_store::link::PATH)).unwrap();
     assert!(
         handle
             .request_command(Command::MaySwitchFleet)
@@ -35,5 +35,5 @@ async fn a_panicking_step_says_try_again_and_the_next_request_is_answered() {
             .await
             .is_ok()
     );
-    assert_eq!(std::fs::read(home.join("run/link.json")).unwrap(), saved);
+    assert_eq!(std::fs::read(home.join(kuvo_store::link::PATH)).unwrap(), saved);
 }

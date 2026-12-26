@@ -586,6 +586,7 @@ impl Book {
         }
         Ok(book)
     }
+    #[cfg(test)]
     pub fn store(&self, path: &Path) -> std::io::Result<()> {
         kuvo_store::files::write_secret(
             path,

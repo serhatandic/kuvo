@@ -108,8 +108,8 @@ test("show tools say what they showed without opening the browser", async t => {
   assert.deepEqual(await tool("show_file",{path:file}),{text:`Shown in the conversation: the file ${file}.`,isError:false});
   assert.deepEqual(await tool("show_file",{path:folder}),{text:`${folder} is a folder: show a file in it, or the folder with show_in_panel.`,isError:true});
   assert.deepEqual(await tool("show_in_panel",{path:"report.txt"}),{text:`Give the full path: ${file}`,isError:true});
-  assert.deepEqual(await tool("show_in_panel",{path:file},true),{text:`Shown: the file ${file} is open in Kuvo Code's side panel, beside this conversation.`,isError:false});
-  assert.deepEqual(await tool("show_in_panel",{path:folder},false),{text:`Kept for later: the folder ${folder} opens in Kuvo Code's side panel when the user comes back to this conversation. They're in another one right now, so don't say it's open.`,isError:false});
+  assert.deepEqual(await tool("show_in_panel",{path:file},true),{text:`Shown: the file ${file} is open in Kuvo's side panel, beside this conversation.`,isError:false});
+  assert.deepEqual(await tool("show_in_panel",{path:folder},false),{text:`Kept for later: the folder ${folder} opens in Kuvo's side panel when the user comes back to this conversation. They're in another one right now, so don't say it's open.`,isError:false});
   assert.deepEqual(await tool("mark_final",{path:file}),{text:`Marked final: ${file}. It's kept at the top of what you made, for the user.`,isError:false});
   assert.deepEqual(await tool("show_widget",{html:"<p>Report</p>"}),{text:"Kuvo can’t show widgets in this conversation. Reply with text or use show_file for a file.",isError:true});
   assert.deepEqual(await tool("show_widget",{html:" "}),{text:"Kuvo can’t show widgets in this conversation. Reply with text or use show_file for a file.",isError:true});
@@ -305,13 +305,13 @@ test("a failed first browser download reports why and observes its retry time",{
   assert.equal(downloads(source).length,count,"The download is not retried during backoff");
 });
 
-async function browserMcp(box, session = "ses_browser") {
+async function browserMcp(box, session = "ses_browser", key = "@engine") {
   const { boxBinary, launch } = await import("./adapter.mjs");
   const { createInterface } = await import("node:readline");
   const fs = await import("node:fs");
   const binary=boxBinary();
   const tools=JSON.parse(fs.readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
-  const client=launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TOOL_RELAY:`http://127.0.0.1:${tools.port}/mcp`,KUVO_TOOL_RELAY_KEY:`Bearer ${tools.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
+  const client=launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,KUVO_TOOL_RELAY:`http://127.0.0.1:${tools.port}/mcp`,KUVO_TOOL_RELAY_KEY:`Bearer ${tools.keys[key]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
   const lines=createInterface({input:client.child.stdout})[Symbol.asyncIterator]();let next=0;
   async function mcp(method,params={},onProgress){const id=++next;client.child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");for(;;){const line=await lines.next();assert.ok(!line.done,client.log());const answer=JSON.parse(line.value);if(answer.method==="notifications/progress"){assert.ok(onProgress,line.value);onProgress(answer.params);continue;}assert.equal(answer.id,id,line.value);assert.ok(answer.result,line.value);return answer.result;}}
   await mcp("initialize",{protocolVersion:"2025-06-18"});
@@ -703,13 +703,17 @@ test("real Chrome reads, acts, prints, uploads, downloads, changes tabs and stre
     view.send({id:6,method:"Kuvo.dialogAnswer",params:{targetId:target,accept:true}});
     const answer=await view.until(m=>m.id===6);assert.ok(answer.result,JSON.stringify(answer));
     const release=await view.until(m=>m.id===5);assert.ok(release.result,JSON.stringify(release));
-    view.send({id:2,method:"Kuvo.go",params:{targetId:target,input:url}});
+    const viewerURL=url+"/viewer";
+    view.send({id:2,method:"Kuvo.go",params:{targetId:target,input:viewerURL}});
     const navigatedView=await view.until(m=>m.id===2);assert.ok(navigatedView.result,JSON.stringify(navigatedView));
     const nextFrame=await view.until(m=>m.binary && !m.binary.subarray(4+m.binary.readUInt32BE(0)).equals(frame.binary.subarray(4+length)));
     const nextLength=nextFrame.binary.readUInt32BE(0),nextHeader=JSON.parse(nextFrame.binary.subarray(4,4+nextLength));
     assert.ok(nextHeader.params.frameId!==header.params.frameId);
     assert.notDeepEqual(nextFrame.binary.subarray(4+nextLength),frame.binary.subarray(4+length));
     view.send({method:"Kuvo.frameAck",params:{frameId:nextHeader.params.frameId}});
+    // The frame can show the dialog closing or a partially loaded page.
+    // Wait for the new document before clicking its file input.
+    await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===target&&p.url===viewerURL&&p.title==="Browser fixture"&&!p.loading));
     view.send({id:7,method:"Kuvo.input",params:{targetId:target,kind:"mouse",type:"mousePressed",x:40,y:70,button:"left",clickCount:1}});
     assert.ok((await view.until(m=>m.id===7)).result);
     view.send({id:8,method:"Kuvo.input",params:{targetId:target,kind:"mouse",type:"mouseReleased",x:40,y:70,button:"left",clickCount:1}});
@@ -1083,13 +1087,23 @@ test("a loaded page's tab keeps its own title, and an untitled page is named aft
   }
 });
 
-// A page that goes on to another as soon as it loads: when its load is told, Chrome is already on
-// its way to the next (asked, it names no address yet, or the next one). Each is in the history
-// under its own title, the first as the page that loaded.
+// Give Chrome time to report the first title while the page is loading. A synchronous
+// replacement inside load can suppress that page's load event altogether. Forward
+// in the next task so both visits reach Kuvo, even if Chrome has moved on when asked.
 test("a page that moves on as it loads is in history under its own title, and so is the next",{timeout:90000,skip:!chromeBuild},async t=>{
   const {computer}=await bench(t),fs=await import("node:fs"),http=await import("node:http"),{once}=await import("node:events"),{until}=await import("./adapter.mjs");
-  let port;
-  const server=http.createServer((req,res)=>{res.writeHead(200,{"content-type":"text/html"});res.end(req.url==="/next"?"<!doctype html><title>Next page</title><h1>Next</h1>":`<!doctype html><title>Moving page</title><h1>Moving on</h1><script>addEventListener("load",()=>location.replace("http://127.0.0.1:${port}/next"))</script>`);});
+  let port,finish;
+  const titled=new Promise(resolve=>{finish=resolve;});
+  const server=http.createServer(async(req,res)=>{
+    if(req.url==="/forward.js"){
+      await titled;
+      res.writeHead(200,{"content-type":"text/javascript"});
+      return res.end(`addEventListener("load",()=>setTimeout(()=>location.replace("http://127.0.0.1:${port}/next"),0))`);
+    }
+    res.writeHead(200,{"content-type":"text/html"});
+    res.end(req.url==="/next"?"<!doctype html><title>Next page</title><h1>Next</h1>":
+      '<!doctype html><title>Moving page</title><h1>Moving on</h1><script async src="/forward.js"></script>');
+  });
   server.listen(0,"127.0.0.1");await once(server,"listening");port=server.address().port;t.after(()=>new Promise(resolve=>server.close(resolve)));
   const box=await computer("Moving",undefined,()=>({KUVO_BROWSER_IDLE:"15"}));
   fs.mkdirSync(path.join(box.home,"browser"),{recursive:true});
@@ -1103,6 +1117,8 @@ test("a page that moves on as it loads is in history under its own title, and so
     const target=first.params.active||first.params.pages[0].targetId;
     view.send({id:1,method:"Kuvo.go",params:{targetId:target,input:`http://localhost:${port}/`}});
     assert.ok((await view.until(m=>m.id===1)).result);
+    await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===target&&p.url===`http://localhost:${port}/`&&p.title==="Moving page"));
+    finish();
     await view.until(m=>m.method==="Kuvo.pages"&&m.params.pages.some(p=>p.targetId===target&&p.url===`http://127.0.0.1:${port}/next`&&p.title==="Next page"));
     let sites=[];
     try{
@@ -1110,6 +1126,7 @@ test("a page that moves on as it loads is in history under its own title, and so
     }catch{}
     assert.deepEqual(sites.map(s=>[s.host,s.title]).sort(),[[`127.0.0.1:${port}`,"Next page"],[`localhost:${port}`,"Moving page"]]);
   }finally{
+    finish();
     await view?.close();
   }
 });
@@ -1117,12 +1134,13 @@ test("a page that moves on as it loads is in history under its own title, and so
 // How the box keeps its browser's tabs, against a stand-in Chrome the test steers (Windows has no
 // executable fixture for Chrome's pipe). The box, its view socket and its tools are real.
 const tabCases = {timeout:60000,skip:process.platform==="win32"};
-async function tabsBench(t, idle = "15") {
+async function tabsBench(t, idle = "15", failures, fields = {}) {
   const {tabsBrowser}=await import("./stand-ins/browser-tabs-stand-in.mjs");
   const {computer}=await bench(t);
   const box=await computer("Tabs",undefined,()=>({KUVO_BROWSER_IDLE:idle}));
-  conversation(box,{id:"ses_browser",title:"Browser",directory:box.home});
-  const chrome=tabsBrowser(box.home);
+  if (fields.metadata) await confirmModes(box);
+  box.agents.seed("ses_browser", {title:"Browser",directory:box.home, ...fields});
+  const chrome=tabsBrowser(box.home, failures);
   const record=await box.start().ready();
   await box.connect(record)("GET","kuvo/info");
   return {box,record,chrome};
@@ -1145,6 +1163,69 @@ async function watchTabs(record) {
   return {view,ask,next,told,page,close:()=>view.close()};
 }
 const site="http://tabs.test";
+
+const noSandbox = "[1:1:FATAL:content/browser/zygote_host/zygote_host_impl_linux.cc:133] No usable sandbox!";
+for (const failure of ["user namespace available, browser failed for another reason", noSandbox])
+  test("a passing Chrome start failure keeps protection on the next attempt: " + failure,
+    { ...tabCases, skip: process.platform === "win32" || process.geteuid() === 0 }, async t => {
+      const {box,record} = await tabsBench(t, "15", [failure]);
+      const tabs = await watchTabs(record);
+      try {
+        await tabs.told(f => f.active);
+        assert.equal(readFileSync(path.join(box.home,"browser","home","attempts"), "utf8"), "on\non\n");
+      } finally { await tabs.close(); }
+    });
+
+// The Linux container run also covers a kernel that denies namespace creation
+// and a system helper installed (or deliberately misconfigured) in the image.
+test("the computer describes browser protection only while Chrome runs without it",
+  { ...tabCases, skip: process.platform !== "linux" }, async t => {
+    const {openLine,until} = await import("./adapter.mjs");
+    const blocked = process.env.KUVO_TEST_BROWSER_BLOCKED === "1";
+    const root = process.geteuid() === 0;
+    const {box,record,chrome} = await tabsBench(t, "1", blocked ? [noSandbox,noSandbox] : []);
+    const read = async () => {
+      const page = await box.connect(record)("GET","kuvo/settings/computer");
+      assert.equal(page.status, 200, page.text);
+      return page.json.line;
+    };
+    assert.equal(await read(), undefined);
+    const stream = await openLine(record,"?lines=1","kuvo/settings/tabs/overview/events",{},45000);
+    t.after(() => stream.close());
+    const frames = stream.frames();
+    const ready = await until(async () => {
+      const tab = (await frames.next()).value;
+      return tab.retryAfter === 10000 && tab.sections[0];
+    }, "the computer never finished loading");
+    assert.equal(ready.line, undefined);
+    const tabs = await watchTabs(record);
+    try {
+      await tabs.told(f => f.active);
+      const started = await chrome.step("launch");
+      assert.equal(started.protected, !(root || blocked));
+      const helper = process.env.KUVO_TEST_BROWSER_HELPER;
+      if (helper !== undefined) assert.equal(started.helper, helper || null);
+      const line = await read();
+      if (root || blocked) {
+        assert.match(line, /Chrome/);
+        const update = (await frames.next()).value;
+        assert.equal(update.firstLine,line);
+        assert.deepEqual(update.sections,[]);
+        assert.ok(Buffer.byteLength(JSON.stringify(update)) < 200);
+      } else assert.equal(line, undefined);
+    } finally { await tabs.close(); }
+    await chrome.stopped();
+    if (root || blocked) assert.equal((await frames.next()).value.firstLine, "");
+    assert.equal(await read(), undefined);
+    if (blocked && !root) {
+      const again = await watchTabs(record);
+      try {
+        await again.told(f => f.active);
+        assert.equal((await chrome.step("launch")).protected, true);
+        assert.equal(await read(), undefined);
+      } finally { await again.close(); }
+    }
+  });
 
 for(const replaced of [true,false])test(replaced
   ? "a redirect keeps the original title when the navigation entry is already replaced"
@@ -2555,6 +2636,25 @@ async function stableBrowser(t,{outcome="success",older=false,holdList=false,leg
 // Windows has no shell/Node executable fixture for Chrome's sandboxed pipe.
 const stableCases={timeout:90000,skip:process.platform==="win32"};
 
+test("the final browser fill checks the port of the document that owns the field", () => {
+  const script = JSON.parse(readFileSync(new URL("../../box/resources/browser/config.json", import.meta.url), "utf8")).scripts.fill;
+  const fill = new Function("find", "index", "site", "kindOf", "wanted", "viewOf", "value", script);
+  class Input {
+    ownerDocument = { location: new URL("https://example.org:8443/login") };
+    set value(value) { this.filled = value; }
+    scrollIntoView() {}
+    focus() {}
+    dispatchEvent() {}
+    setAttribute() {}
+  }
+  const field = new Input();
+  const run = site => fill(() => field, 1, site, () => "password", "password", () => ({HTMLInputElement:Input, Event}), "fixture");
+  assert.match(run("example.org"), /nothing was filled/);
+  assert.equal(field.filled, undefined);
+  assert.equal(run("example.org:8443"), "ok");
+  assert.equal(field.filled, "fixture");
+});
+
 test("the live box browser fills a named vault sign-in and offers saved names on an ask",stableCases,async t=>{
   const fixture=await stableBrowser(t,{holdList:true,vaultMachine:true});
   const {ask,mcp,url,box,fs,resident}=fixture;
@@ -2562,7 +2662,7 @@ test("the live box browser fills a named vault sign-in and offers saved names on
   const {until}=await import("./adapter.mjs");
   const header={"x-kuvo-from":"app"};
   const made=await ask("POST","kuvo/vault/items",{
-    name:"Fixture login",kind:"login",sites:["localhost"],values:{password:"fixture-vault-password"}
+    name:"Fixture login",kind:"login",sites:[url],values:{password:"fixture-vault-password"}
   },header);
   assert.equal(made.status,200,made.text);
   const item=made.json.item;
@@ -2958,7 +3058,7 @@ test("live-view user password offers are private, bound to the site, and save on
   const header={"x-kuvo-from":"app"};
   const secret="fixture-panel-saved-password", manual="fixture-panel-new-password";
   const made=await ask("POST","kuvo/vault/items",{
-    name:"Panel login",kind:"login",sites:["localhost"],username:"fixture-user",values:{password:secret}
+    name:"Panel login",kind:"login",sites:[url],username:"fixture-user",values:{password:secret}
   },header);
   assert.equal(made.status,200,made.text);
   const item=made.json.item;
@@ -2981,7 +3081,7 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.ok((await action("Kuvo.view",{width:480,height:320})).result);
   assert.ok((await action("Kuvo.go",{input:url+"/panel-login"})).result);
   const offer=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
-  assert.equal(offer.site,"localhost");
+  assert.equal(offer.site,new URL(url).host);
   assert.deepEqual(offer.items.map(i=>i.id),[item.id]);
   assert.ok(!JSON.stringify(offer).includes(secret));
   const caller=await openView(record);
@@ -2995,7 +3095,7 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(box.home,"browser","home","panel-fill-fixture.json"),"utf8")),{passwordFilled:true});
   const activity=await ask("GET","kuvo/vault/activity",undefined,header);
   assert.equal(activity.status,200,activity.text);
-  assert.ok(activity.json.entries.some(entry=>entry.what==="used"&&entry.item===item.id&&entry.site==="localhost"));
+  assert.ok(activity.json.entries.some(entry=>entry.what==="used"&&entry.item===item.id&&entry.site===new URL(url).host));
   // Using a saved item does not make a manual-save prompt, even when
   // the viewer submits the form.
   assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
@@ -3014,14 +3114,14 @@ test("live-view user password offers are private, bound to the site, and save on
   const current=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
   assert.ok((await action("Kuvo.go",{input:url.replace("localhost","127.0.0.1")+"/panel-login"})).result);
   assert.ok((await action("Kuvo.passwordUse",{promptId:current.id,itemId:item.id,changed:item.changed})).error);
-  assert.ok(!view.has(m=>m.method==="Kuvo.passwordOffer"&&m.params.site==="127.0.0.1"));
+  assert.ok(!view.has(m=>m.method==="Kuvo.passwordOffer"&&m.params.site===new URL(url).host.replace("localhost","127.0.0.1")));
   assert.ok((await action("Kuvo.go",{input:url+"/panel-signin"})).result);
   const third=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
   assert.ok((await action("Kuvo.passwordDismiss",{promptId:third.id})).result);
   assert.ok((await action("Kuvo.input",{kind:"text",text:manual})).result);
   assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
   const save=(await view.until(m=>m.method==="Kuvo.passwordSaveOffer")).params;
-  assert.equal(save.site,"localhost");
+  assert.equal(save.site,new URL(url).host);
   assert.equal(save.computer,"Stable Chrome");
   assert.equal(save.username,"manual-fixture-user");
   assert.ok(!JSON.stringify(save).includes(manual));
@@ -3047,7 +3147,7 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.ok((await action("Kuvo.passwordDismiss",{promptId:never.id,never:true})).result);
   assert.ok((await action("Kuvo.passwordDismiss",{promptId:never.id,never:true})).error);
   const settings=await ask("GET","kuvo/browser/settings");
-  assert.ok(settings.json.never.includes("localhost"));
+  assert.ok(settings.json.never.includes(new URL(url).host));
   assert.equal(settings.json.offersToSave,true);
   assert.ok((await action("Kuvo.go",{input:url+"/panel-disabled"})).result);
   const suppressed=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
@@ -3056,7 +3156,7 @@ test("live-view user password offers are private, bound to the site, and save on
   assert.ok((await action("Kuvo.input",{kind:"key",type:"rawKeyDown",key:"Enter",text:"\r"})).result);
   assert.ok(!view.has(m=>m.method==="Kuvo.passwordSaveOffer"));
   assert.deepEqual((await ask("GET","kuvo/vault",undefined,header)).json.items.map(i=>i.id).sort(),originalItems);
-  assert.equal((await ask("DELETE","kuvo/browser/settings/never/localhost")).status,200);
+  assert.equal((await ask("DELETE","kuvo/browser/settings/never/"+encodeURIComponent(new URL(url).host))).status,200);
   assert.equal((await ask("PATCH","kuvo/browser/settings",{offersToSave:false})).status,200);
   assert.ok((await action("Kuvo.go",{input:url+"/panel-disabled"})).result);
   const disabled=(await view.until(m=>m.method==="Kuvo.passwordOffer")).params;
@@ -3455,3 +3555,207 @@ test("a small download finished before its first progress event is still named a
   } finally {await tabs.close();}
 });
 
+
+async function confirmModes(box) {
+  const { write } = await import("./adapter.mjs");
+  write(path.join(box.home,"box/approval.json"), '{"fullAccess":true,"last":"askFirst","since":10}');
+}
+
+for (const approval of ["fullAccess", "askFirst"]) test(`Kuvo tools respect resource permissions in ${approval}`, {timeout:90000}, async t => {
+  const { tabsBrowser } = await import("./stand-ins/browser-tabs-stand-in.mjs");
+  const { write, until } = await import("./adapter.mjs");
+  const { sessionAsks, answerSessionAsk } = await import("./claude.mjs");
+  const { pathToFileURL } = await import("node:url");
+  const { computer } = await bench(t);
+  const box = await computer("Tools");
+  const session = "ses_browser", directory = path.join(box.home, "work");
+  const file = path.join(directory, "private.txt"), pdf = path.join(directory, "private.pdf");
+  const skill = path.join(directory,"my-skill");
+  const outside = path.join(box.home,"outside");
+  write(file, "private");
+  write(path.join(skill,"SKILL.md"),"---\nname: my-skill\ndescription: A skill\n---\nHello");
+  write(path.join(skill,"private.txt"),"file");
+  write(path.join(outside,"ordinary.txt"),"file");
+  await confirmModes(box);
+  box.agents.seed(session, { directory, metadata: { kuvo: { approval, applied: approval } },
+    permissions: approval === "askFirst" ? [{action:"shell", resource:"*", effect:"ask"}] : [] });
+  if (process.platform !== "win32") tabsBrowser(box.home);
+  const record = await box.start().ready(), ask = box.connect(record);
+  await ask("GET","kuvo/info");
+  const mcp = await browserMcp(box);
+  t.after(() => mcp.close());
+  const fixture = {title:"Attachment", files:[file]};
+  await box.agents.holdTurn(session,{name:"queue_add",args:fixture});
+  const added = await ask("POST","kuvo/work-queue/tools",{session,name:"queue_add",arguments:fixture});
+  assert.equal(added.json.isError,false,added.text);
+  await box.agents.finishTurn(session);
+  saveSettings(box.home, {permissions: [
+    ["read","private.txt"], ["edit","private.pdf"], ["webfetch","tabs.test"], ["shell","echo blocked*"],
+    ["external_directory", outside],
+  ].map(([action,resource]) => ({action,resource,effect:"deny"}))});
+  const denied = /Settings › Permissions/;
+  for (const [name,args] of [
+    ["show_file",{path:file}], ["show_in_panel",{path:file}], ["mark_final",{path:file}],
+    ["watch_for_change",{every:"5m",check:"echo blocked",note:"Tell me"}],
+    ["make_project",{name:"private",clone:"https://tabs.test/repo.git"}],
+    ["make_project",{name:"other",folder:path.join(outside,"project")}],
+    ["start_session",{task:"Look here",folder:outside}],
+    ["skill_add",{from:outside}], ["skill_add",{from:skill}],
+    ["service_add",{from:"echo blocked command"}],
+    ["service_add",{from:"https://tabs.test/mcp"}],
+  ]) await t.test(name, async () => {
+    const reply = await ask("POST","kuvo/agent-tools",{session,name,arguments:args});
+    assert.match(reply.json.text,denied);
+    assert.equal(reply.json.isError,true);
+  });
+  for (const [name,args] of [
+    ["browser_navigate",{url:"https://www.tabs.test/page"}], ["browser_new_tab",{url:pathToFileURL(file).href}],
+    ["browser_navigate",{url:pathToFileURL(path.join(outside,"ordinary.txt")).href}],
+    ["browser_upload",{index:1,files:[file]}], ["browser_save_pdf",{path:pdf}],
+  ]) await t.test(name, {skip:process.platform==="win32"}, async () => {
+    const result = await mcp.call(name,args);
+    assert.match(result.content[0].text,denied);
+    assert.equal(result.isError,true);
+  });
+  for (const [name,args] of [
+    ["queue_add",{title:"A file", files:[file]}],
+    ["queue_update",{item:1, files:[file]}],
+    ["queue_show",{item:1, file:"private.txt"}],
+  ]) await t.test(name, async () => {
+    await box.agents.holdTurn(session,{name,args});
+    const native = await browserMcp(box, session, session);
+    try {
+      // A Never on the attachment must settle the call before any card
+      // for the queue change. Distinguish an unexpected card from a hang.
+      const before = new Set((await sessionAsks(record,session)).map(card => card.id));
+      let settled = false;
+      const pending = native.call(name,args).finally(() => { settled = true; });
+      pending.catch(() => {});
+      const first = await until(async () => settled || (await sessionAsks(record,session)).find(card => !before.has(card.id)), "Queue did not answer");
+      if (first !== true) await answerSessionAsk(record,session,first.id,{answer:"reject"});
+      const answer = await pending;
+      assert.equal(first,true,"Asked about a prohibited attachment");
+      assert.match(answer.content[0].text,denied);
+      assert.equal(answer.isError,true);
+    } finally { await native.close(); }
+  });
+});
+
+for (const approval of ["fullAccess", "askFirst"]) test(`Browser permissions follow a redirect and a download in ${approval}`, tabCases, async t => {
+  const { box, chrome, record } = await tabsBench(t, "15", undefined, {
+    metadata:{kuvo:{approval, applied:approval}},
+    permissions:approval==="askFirst"?[{action:"shell",resource:"*",effect:"ask"}]:[],
+  });
+  const { until, write } = await import("./adapter.mjs");
+  const { sessionAsks, answerSessionAsk } = await import("./claude.mjs");
+  const session = "ses_browser";
+  const rules = [
+    {action:"webfetch",resource:"members.test",effect:"ask"},
+    {action:"webfetch",resource:"blocked.test",effect:"deny"},
+  ];
+  saveSettings(box.home, {permissions:rules.slice(0,1)});
+  const mcp = await browserMcp(box);
+  const tabs = await watchTabs(record);
+  const name = "browser_navigate", args = {url:"https://members.test/open"};
+  try {
+    await box.agents.holdTurn(session,{name,args});
+    const pending = mcp.call(name,args);
+    pending.catch(()=>{});
+    const card = await until(async () => (await sessionAsks(record, session))[0], "No website approval", 10000);
+    await answerSessionAsk(record,session,card.id,{answer:"always"});
+    said(await pending);
+    assert.deepEqual(card.resources,[args.url]);
+    said(await mcp.call(name,args));
+    assert.deepEqual(await sessionAsks(record,session),[]);
+    saveSettings(box.home,{permissions:rules});
+    const [{targetId:id}] = await chrome.step("tabs");
+    await chrome.step("click",{id,click:"hold"});
+    const click = mcp.call("browser_click",{index:1});
+    await until(()=>chrome.step("clicking",{id}),"Click didn't start");
+    try {
+      // A redirect covered by the same website Ask belongs to this step.
+      await chrome.step("tell",{id,method:"Fetch.requestPaused",params:{
+        frameId:id,requestId:"same-site",resourceType:"Document",request:{url:"https://members.test/next"}
+      }});
+      const allowed = await until(async () => (await chrome.step("fetch")).find(r=>r.requestId==="same-site"), "The website was asked about twice");
+      assert.equal(allowed.blocked,false);
+      for (const frameId of [id,"nested"]) {
+        const requestId = "request-"+frameId;
+        await chrome.step("tell",{id,method:"Fetch.requestPaused",params:{frameId,requestId,resourceType:"Document",request:{url:"https://blocked.test/next"}}});
+        const outcome = await until(async () => (await chrome.step("fetch")).find(r=>r.requestId===requestId), "Request didn't settle");
+        assert.equal(outcome.blocked,frameId===id);
+      }
+    } finally { await chrome.step("releaseClick",{id}); await click; }
+    assert.equal((await click).isError,true);
+    const guid="12345678-1234-4123-8123-123456789001";
+    const tell = (method,params) => chrome.step("tell",{method,params});
+    await tell("Browser.downloadWillBegin",{guid,frameId:id,suggestedFilename:"report.txt"});
+    saveSettings(box.home,{permissions:[...rules,{action:"edit",resource:"report.txt",effect:"deny"}]});
+    const staged = path.join(box.home,"browser","in-progress",guid);
+    write(staged+".crdownload","data");
+    await tell("Browser.downloadProgress",{guid,state:"canceled",receivedBytes:4});
+    await tabs.view.until(m=>m.method==="Kuvo.downloadFailed");
+    const { renameSync } = await import("node:fs");
+    renameSync(staged+".crdownload",staged);
+    await tell("Browser.downloadProgress",{guid,state:"completed",receivedBytes:4,totalBytes:4});
+    const result = await tabs.view.until(m=>["Kuvo.downloaded","Kuvo.downloadFailed"].includes(m.method));
+    assert.equal(result.method,"Kuvo.downloadFailed");
+    for (const name of ["report.txt", guid]) assert.ok(!existsSync(path.join(box.home,"browser","downloads",name)));
+    assert.ok(!existsSync(staged));
+  } finally { await tabs.close(); await mcp.close(); }
+});
+
+for (const approval of ["fullAccess", "askFirst"]) test(`A watch asks once for its check in ${approval}`, async t => {
+  const { until } = await import("./adapter.mjs");
+  const { sessionAsks, answerSessionAsk } = await import("./claude.mjs");
+  const { wakesOf, setWakes } = await import("./wakes.mjs");
+  const { computer } = await bench(t);
+  const box = await computer("Watch");
+  const session = "ses_watch";
+  await confirmModes(box);
+  box.agents.seed(session, {directory:box.home, metadata:{kuvo:{approval, applied:approval}},
+    permissions:approval==="askFirst"?[{action:"shell",resource:"*",effect:"ask"}]:[]});
+  const first = box.start();
+  const record = await first.ready(), ask = box.connect(record);
+  await ask("GET","kuvo/info");
+  saveSettings(box.home,{permissions:[{action:"shell",resource:"echo watched*",effect:"ask"}]});
+  const name = "watch_for_change", args = {every:"5m",check:"echo watched",note:"Tell me"};
+  await box.agents.holdTurn(session,{name,args});
+  const pending = ask("POST","kuvo/agent-tools",{session,name,arguments:args});
+  const card = await until(async () => (await sessionAsks(record,session))[0], "No watch approval", 10000);
+  assert.deepEqual(card.resources,[args.check]);
+  assert.equal(wakesOf(box.home,session).watches.length,0);
+  await answerSessionAsk(record,session,card.id,{answer:"once"});
+  const result = await pending;
+  assert.equal(result.json.isError,false,result.text);
+  assert.deepEqual(await sessionAsks(record,session),[]);
+  await box.agents.finishTurn(session);
+  await first.stop();
+  // A due wake starts a watch round on startup without waiting a minute.
+  const due = Math.floor(Date.now()/1000)-5;
+  setWakes(box.home,session,{wakes:{[due+"-Begin1"]:"Start a round"}});
+  const next = await box.start().ready();
+  const reading = () => wakesOf(box.home,session).watches[0]?.reading;
+  await until(() => reading()?.last, "The approved command did not run after restart", 20000);
+  assert.deepEqual(await sessionAsks(next,session),[]);
+});
+
+for (const approval of ["fullAccess", "askFirst"]) test(`Restoring an agent tab respects current permissions in ${approval}`, tabCases, async t => {
+  const {box,record,chrome} = await tabsBench(t,"15", undefined, {metadata:{kuvo:{approval,applied:approval}}});
+  const {write} = await import("./adapter.mjs");
+  const session = "ses_browser";
+  write(path.join(box.home,"run","pages.json"),JSON.stringify([
+    {session,url:"https://blocked.test/task",verifiedAddress:true},
+    {session,url:"https://members.test/task",verifiedAddress:true},
+    {panel:"",panelTab:"mine",url:"https://blocked.test/personal",verifiedAddress:true,active:true}
+  ]));
+  saveSettings(box.home,{permissions:[
+    {action:"webfetch",resource:"blocked.test",effect:"deny"},
+    {action:"webfetch",resource:"members.test",effect:"ask"},
+  ]});
+  const tabs = await watchTabs(record);
+  try {
+    await tabs.told(f => f.pages.some(p => p.url === "https://blocked.test/personal" && !p.loading));
+    assert.equal((await chrome.step("calls"))["Page.navigate"],1);
+  } finally { await tabs.close(); }
+});

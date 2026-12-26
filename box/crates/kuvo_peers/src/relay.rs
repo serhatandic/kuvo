@@ -2,6 +2,7 @@
 //! socket. Peer mail still needs an authenticated application receipt before it can be retired.
 
 use kuvo_os::timer_fires::{self, Timer};
+use kuvo_store::messages::Messages;
 use std::{
     collections::{HashMap, VecDeque},
     sync::Arc,
@@ -31,6 +32,8 @@ use crate::{
     session::{self, BoxHello, ClientHello, Id, Output, Sessions},
 };
 
+mod door;
+pub(crate) mod still;
 pub mod renewal;
 mod traffic;
 
@@ -198,6 +201,7 @@ pub struct RelayHandle {
     stay: watch::Sender<Stay>,
     takes_bytes: TakesBytes,
     open: renewal::Open,
+    door: door::Door,
 }
 
 /// Why a connection stays though nobody it trusts is left.
@@ -208,6 +212,11 @@ struct Stay {
 }
 
 impl RelayHandle {
+    /// Keeps which mail came, and how far this computer's own numbers got, as Kuvo stops.
+    pub async fn keep_numbers(&self) {
+        self.door.close().await;
+    }
+
     /// Only a durable message waiting here calls for the shorter reconnect interval.
     pub fn delivery_pending(&self, pending: bool) {
         self.delivery_pending.send_if_modified(|before| {
@@ -254,10 +263,6 @@ impl RelayHandle {
             Some(reads) => { all.insert(key, reads); }
             None => { all.remove(&key); }
         }
-    }
-
-    pub(crate) fn nobody_takes_bytes(&self) {
-        self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
     /// Send a removal completion that the old identity sealed before erasure.
@@ -536,16 +541,23 @@ impl Drop for Relay {
 
 impl Relay {
     pub fn start(config: Config) -> Self {
-        Self::open(config, true)
+        Self::open(config, true, None)
     }
 
     /// The resident's: connected only while somebody could write to this computer, which is
     /// whoever `config` trusts, or whoever `RelayHandle::stay` waits for. Alone, it sends nothing.
-    pub fn start_resident(config: Config) -> Self {
-        Self::open(config, false)
+    /// `kept` is where it keeps which mail came (`door`).
+    pub fn start_resident(config: Config, kept: Option<Arc<Messages>>) -> Self {
+        Self::open(config, false, kept)
     }
 
-    fn open(config: Config, stay: bool) -> Self {
+    /// The resident's too, always connected: of a computer from before setups.
+    pub fn start_unmanaged(config: Config, kept: Arc<Messages>) -> Self {
+        Self::open(config, true, Some(kept))
+    }
+
+    fn open(config: Config, stay: bool, kept: Option<Arc<Messages>>) -> Self {
+        let door = door::Door::new(kept);
         let (commands, rx) = mpsc::channel(64);
         let (events, event_rx) = mpsc::channel(128);
         let (observations, _) = broadcast::channel(128);
@@ -566,6 +578,7 @@ impl Relay {
             delivery_pending,
             stay,
             open: open.clone(),
+            door: door.clone(),
         };
         let endpoint = Endpoint {
             address: address_of(&config.secret),
@@ -585,12 +598,14 @@ impl Relay {
                 pending_events: VecDeque::new(),
                 sessions: Sessions::default(),
                 work_queue_parts: WorkQueueParts::default(),
+                minutes: still::Minutes::default(),
                 quiet: Fences::default(),
                 stay: staying,
                 open,
                 renewal: None,
                 alone: None,
                 back: HashMap::new(),
+                door,
             }
             .run(resumes, pending, replacements),
         );
@@ -710,6 +725,7 @@ struct Owner {
     pending_events: VecDeque<Event>,
     sessions: Sessions,
     work_queue_parts: WorkQueueParts,
+    minutes: still::Minutes,
     quiet: Fences,
     peer_mail: PeerMailSlot,
     takes_bytes: TakesBytes,
@@ -720,6 +736,8 @@ struct Owner {
     alone: Option<Instant>,
     /// When each awaited computer was last said to be back.
     back: HashMap<Address, Instant>,
+    /// Which mail may come in: each once.
+    door: door::Door,
 }
 
 impl Owner {
@@ -729,6 +747,10 @@ impl Owner {
         mut pending: watch::Receiver<bool>,
         mut replacements: mpsc::Receiver<Replacement>,
     ) {
+        // (Ends with this.)
+        let mut tending = tokio::task::JoinSet::new();
+        tending.spawn(self.door.clone().tend());
+        self.door.ready().await;
         loop {
             // Drop the old socket (even during connect or backoff) before
             // acknowledging. Keep subscribers, never old peer/session state.
@@ -741,6 +763,7 @@ impl Owner {
             self.config = config;
             self.mail_keys = MailKeys::new(&self.config);
             self.work_queue_parts = WorkQueueParts::default();
+            self.minutes = still::Minutes::default();
             self.quiet = Fences::default();
             self.pending_events.clear();
             let ended: Vec<_> = self.sessions.reset().collect();
@@ -966,7 +989,7 @@ impl Owner {
                 };
                 if kind == Kind::Mail {
                     if number == 0 {
-                        self.receive_mail(from, body, payload.len())?;
+                        self.receive_mail(socket, from, body, payload.len()).await?;
                     }
                 } else {
                     self.traffic.record("in", traffic::Kind::SESSION, payload.len());
@@ -1018,7 +1041,7 @@ impl Owner {
         let _ = self.observations.send(Arc::new(RelayEvent::Back(from)));
     }
 
-    fn receive_mail(&mut self, from: Address, body: &[u8], frame_len: usize) -> Result<(), Error> {
+    async fn receive_mail(&mut self, socket: &mut Socket, from: Address, body: &[u8], frame_len: usize) -> Result<(), Error> {
         if let Some(sealed) = body.strip_prefix(INSTALLER) {
             if body.len() <= INSTALLER_LIMIT
                 && self.observations.receiver_count() > 0
@@ -1047,18 +1070,32 @@ impl Owner {
             return Ok(());
         };
         self.traffic.record("in", traffic::kind(&envelope), frame_len);
+        let numbered = door::is_numbered(&envelope);
+        match self.door.enter(key, &mut envelope) {
+            // Every version that numbers its mail reads it packed: known from its first mail here,
+            // so what it asks for as it comes back goes packed too.
+            door::Entry::Open => if numbered {
+                self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Reads::Packed);
+            },
+            door::Entry::Shut => return Ok(()),
+            door::Entry::Tell(answer) => {
+                if let Ok(payload) = self.seal(&answer, &key) {
+                    write(socket, relay_send(&from, &payload)).await?;
+                    self.traffic.record("out", traffic::kind(&answer), payload.len());
+                }
+                return Ok(());
+            }
+        }
+        if let Some(ask) = self.minutes.receive(key, &mut envelope)
+            && let Ok(payload) = self.seal(&ask, &key)
+        {
+            write(socket, relay_send(&from, &payload)).await?;
+            self.traffic.record("out", traffic::kind(&ask), payload.len());
+        }
         if !self.work_queue_parts.receive(key, &mut envelope) {
             return Ok(());
         }
-        let release_part = envelope
-            .0
-            .keys()
-            .all(|field| matches!(field.as_str(), "at" | "release"))
-            && envelope.0.get("release").is_some_and(|release| {
-                release.get("part").and_then(|part| part.as_u64()).is_some()
-                    || release.get("i").and_then(|index| index.as_u64()).is_some()
-                        && release.get("d").and_then(|data| data.as_str()).is_some()
-            });
+        let release_part = door::is_release_part(&envelope);
         let memory = is_memory(&envelope);
         if memory || release_part {
             if memory {
@@ -1086,6 +1123,7 @@ impl Owner {
     }
 
     fn seal(&self, envelope: &Envelope, to: &[u8; 32]) -> Result<Vec<u8>, kuvo_wire::mail::Error> {
+        let envelope = self.door.numbered(envelope);
         let reads = self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(to).copied();
         match reads {
             Some(Reads::Packed) => envelope.seal_packed(&self.config.key, to),
@@ -1237,6 +1275,7 @@ impl Owner {
                 self.mail_keys.refresh(&self.config);
                 self.work_queue_parts
                     .retain(|key| self.config.peers.iter().any(|peer| &peer.key == key));
+                self.minutes.retain(|key| self.config.peers.iter().any(|peer| &peer.key == key));
                 self.config.grants = grants;
                 for id in self.sessions.revoke(&self.config.grants) {
                     let output = self.sessions.close(id);

@@ -204,6 +204,8 @@ fn quarantine(path: &Path) -> std::io::Result<()> {
 pub struct Writer {
     db: Connection,
     path: std::path::PathBuf,
+    // Set only after the whole list and an empty overlay were both committed.
+    legacy: Option<crate::files::FileStamp>,
 }
 
 impl Writer {
@@ -219,7 +221,13 @@ impl Writer {
             }
             other => other?,
         };
-        Ok(Self { db, path })
+        Ok(Self { db, path, legacy: None })
+    }
+
+    pub fn legacy_is_current(&self, run: &Path) -> bool {
+        self.legacy.as_ref().is_some_and(|saved| {
+            crate::files::file_stamp(&run.join(LEGACY)).ok().flatten().as_ref() == Some(saved)
+        })
     }
 
     /// The caller falls back to a whole seed when a transaction fails. A
@@ -243,7 +251,9 @@ impl Writer {
         snapshot: &impl serde::Serialize,
         facts: &Value,
     ) -> Result<(), Error> {
-        crate::files::write_atomic(&run.join(LEGACY), &serde_json::to_vec(snapshot)?)?;
+        self.legacy = None;
+        let path = run.join(LEGACY);
+        crate::files::write_atomic(&path, &serde_json::to_vec(snapshot)?)?;
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM rows", [])?;
         tx.execute(
@@ -251,6 +261,7 @@ impl Writer {
             params![identity(facts), facts.to_string()],
         )?;
         tx.commit()?;
+        self.legacy = crate::files::file_stamp(&path).ok().flatten();
         Ok(())
     }
 
@@ -261,6 +272,7 @@ impl Writer {
         facts: &Value,
         rows: impl IntoIterator<Item = (String, Option<String>)>,
     ) -> Result<(), Error> {
+        self.legacy = None;
         let tx = self.db.transaction()?;
         tx.execute("UPDATE seed SET facts=?1 WHERE id=1", [facts.to_string()])?;
         {

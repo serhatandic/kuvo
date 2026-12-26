@@ -1054,7 +1054,7 @@ impl Driver {
                             view,
                             key,
                             &mut row,
-                            "The computer it’s moving to needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."
+                            "The computer it’s moving to needs a newer version of Kuvo for this move. It updates by itself: try the move again once it has."
                                 .into(),
                             409,
                         )
@@ -1155,7 +1155,7 @@ impl Driver {
     }
 
     /// Why the computer `row` goes to can't take what `feature` says it can (none: it can): it's
-    /// still starting, or its Kuvo Code is too old.
+    /// still starting, or its Kuvo is too old.
     fn lacking(&self, view: &View, row: &Journal, feature: &str) -> Option<String> {
         if view
             .announced
@@ -1217,8 +1217,12 @@ impl Driver {
             tree(&exports, root_of(row))?
         };
         let discovered = ids.iter().any(|id| !row.sessions.contains(id));
-        row.sessions = ids;
-        row.save(self.run_dir())?;
+        // The reservation already fences the original family. Extend the
+        // fence before settling any conversations that have since joined it.
+        if row.sessions != ids {
+            row.sessions = ids;
+            row.save(self.run_dir())?;
+        }
         session
             .settle(&row.sessions)
             .await
@@ -1264,9 +1268,10 @@ impl Driver {
                     "Its conversations changed during the move.",
                 ));
             }
+            // These describe this particular bundle. Publish them with its
+            // generation and hash in stage_manifest, before the first offer.
             row.digest = Some(packed.digest);
             row.left_of = packed.left;
-            row.save(self.run_dir())?;
             Some(path)
         } else {
             None
@@ -1633,9 +1638,11 @@ impl Driver {
         handoff::retire_source(self.run_dir(), row, self.reader.now())?;
         self.retire_memory(&row.id);
         let result = self.clean_source(row).await;
-        row.cleanup_pending = Some(result.is_err());
-        row.save(self.run_dir())?;
+        // On success the outcome records completion before journal removal.
+        // Until then a restart can repeat cleanup from the finishing journal.
         let note = if result.is_err() {
+            row.cleanup_pending = Some(true);
+            row.save(self.run_dir())?;
             Some(listing::CLEANUP)
         } else {
             row.note.as_deref()
@@ -1673,9 +1680,8 @@ impl Driver {
                     },
                 )?;
             }
-            row.extra.insert("kept".into(), true.into());
-            row.save(self.run_dir())?;
         }
+        left::mark_kept(self.run_dir(), row, &backup, self.reader.now())?;
         for id in row.sessions.iter().rev() {
             session.remove_retired(id).await.map_err(io::Error::other)?;
         }
@@ -1914,7 +1920,7 @@ impl Driver {
                 &self.relay,
                 view,
                 key,
-                refused("The computer it’s moving from needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."),
+                refused("The computer it’s moving from needs a newer version of Kuvo for this move. It updates by itself: try the move again once it has."),
             )
             .await;
             return Ok(());
@@ -1924,7 +1930,7 @@ impl Driver {
                 &self.relay,
                 view,
                 key,
-                refused("The computer it’s moving from needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."),
+                refused("The computer it’s moving from needs a newer version of Kuvo for this move. It updates by itself: try the move again once it has."),
             )
             .await;
             return Ok(());
@@ -2341,9 +2347,14 @@ impl Driver {
         if let Some(was) = manifest.was {
             row.extra.insert("was".into(), serde_json::to_value(was)?);
         }
-        row.save(self.run_dir())?;
-        if let Some(payloads) = row.payloads.as_ref() {
+        // Record what to undo before the first installation. With no
+        // attachments, wake_folder::place can make that same save before
+        // changing the wake database.
+        if let Some(payloads) = row.payloads.as_ref().filter(|p| !p.sessions.is_empty()) {
+            row.save(self.run_dir())?;
             session_files::install(home, &staged_files, &payloads.sessions)?;
+        } else if wake.is_none() {
+            row.save(self.run_dir())?;
         }
         if wake.is_some() {
             wake_folder::place(self.run_dir(), row, &staged_wake, &directory)?;
@@ -2388,8 +2399,10 @@ impl Driver {
             row.digest = Some(placed.digest);
             row.extra
                 .insert("createdSessions".into(), json!(row.sessions));
-            row.save(self.run_dir())?;
+            // Native undo uses placed-carry and the already recorded family.
+            // Save the digest with arrival, unless a bot has to be installed first.
             if !chat {
+                row.save(self.run_dir())?;
                 self.agents
                     .get()
                     .ok_or_else(|| io::Error::other("The coding agents aren't ready."))?
@@ -2429,14 +2442,14 @@ impl Driver {
         self.place_evidence(row, manifest.forward_evidence)
     }
 
-    /// A move from a computer on an older Kuvo Code, which sent its Work Queue items along: the
+    /// A move from a computer on an older Kuvo, which sent its Work Queue items along: the
     /// main computer keeps them now, so that computer updates first and keeps them till then.
     fn queue_carried(&self, peer: &str) -> io::Error {
         let name = decode_exact(peer)
             .and_then(|key| self.reader.view().roster.member(&key).map(|member| member.name.clone()))
             .unwrap_or_else(|| "the computer it came from".to_owned());
         io::Error::other(format!(
-            "{name} needs a newer Kuvo Code for this move, so its Work Queue items go to your main computer first. It updates by itself: move it again once it has."
+            "{name} needs a newer version of Kuvo for this move, so its Work Queue items go to your main computer first. It updates by itself: move it again once it has."
         ))
     }
 
@@ -3594,9 +3607,9 @@ fn side_name(header: &Value) -> String {
     }
 }
 
-/// Why a conversation with side chats can't go to `place`, a computer whose Kuvo Code can't take them.
+/// Why a conversation with side chats can't go to `place`, a computer whose Kuvo can't take them.
 pub(super) fn sides_need_update(place: &str, what: &str) -> String {
-    format!("{place} needs a newer Kuvo Code to take side chats. It updates by itself: move {what} once it has.")
+    format!("{place} needs a newer version of Kuvo to take side chats. It updates by itself: move {what} once it has.")
 }
 
 async fn subject(

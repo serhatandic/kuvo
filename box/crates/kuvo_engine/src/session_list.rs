@@ -1006,6 +1006,7 @@ impl Checkpoint {
     }
 
     async fn keep(&mut self, home: &Path, legacy: bool) {
+        let stopping_without_changes = legacy && self.pending.is_none();
         let snapshot = self.pending.take().or_else(|| {
             if legacy { self.kept.clone() } else { None }
         });
@@ -1020,6 +1021,9 @@ impl Checkpoint {
         let reset = legacy || (!self.baseline_complete && writing.pending.is_empty());
         let result = tokio::task::spawn_blocking(move || {
             let mut writer = writer;
+            if stopping_without_changes && writer.as_ref().is_some_and(|w| w.legacy_is_current(&run)) {
+                return (writer, true);
+            }
             let result = (|| -> Result<(), kuvo_store::session_seed::Error> {
                 // The metadata is small; only the changed session rows are serialized.
                 let mut metadata = writing.as_ref().clone();
@@ -1072,6 +1076,39 @@ impl Checkpoint {
 #[cfg(test)]
 mod checkpoint_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn stopping_only_replaces_the_legacy_list_if_it_is_behind_or_missing() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join("run/lists/sessions.json");
+        let mut list = Snapshot::new();
+        let mut checkpoint = Checkpoint::new(&list);
+        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
+        let stamp = || kuvo_store::files::file_stamp(&file).unwrap().unwrap();
+        let first = stamp();
+        checkpoint.flush_legacy(home.path()).await;
+        assert_eq!(stamp(), first);
+
+        list.seq += 1;
+        checkpoint.offer(home.path(), Arc::new(list.clone())).await;
+        checkpoint.flush(home.path()).await;
+        assert_eq!(stamp(), first);
+        checkpoint.flush_legacy(home.path()).await;
+        let latest = stamp();
+        assert_ne!(latest, first);
+        checkpoint.flush_legacy(home.path()).await;
+        assert_eq!(stamp(), latest);
+
+        std::fs::write(&file, b"{}").unwrap();
+        checkpoint.flush_legacy(home.path()).await;
+        let repaired: Snapshot = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(repaired.seq, list.seq);
+
+        std::fs::remove_file(&file).unwrap();
+        checkpoint.flush_legacy(home.path()).await;
+        let restored: Snapshot = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        assert_eq!(restored.seq, list.seq);
+    }
 
     /// A row's provider is its mark's, never the account a coding agent's id names (#5380): rows
     /// from another computer carry it to this one.

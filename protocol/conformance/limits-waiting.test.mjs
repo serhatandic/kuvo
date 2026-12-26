@@ -90,7 +90,7 @@ const agents = {
 };
 
 const day = 24 * 3_600_000;
-/** A queue as Kuvo Code beta.62 kept one (#5749): not paused, no stop kept, a limit it went on
+/** A queue as Kuvo beta.62 kept one (#5749): not paused, no stop kept, a limit it went on
  * from days ago, and two messages from another agent that waited weeks. (Made-up words.) */
 const keptQueue = (now, rows) => ({ paused: false, held: [], resumedLimitAt: now - 5 * day,
   waiting: rows.map(([id, text, at]) => ({ id, text, from: "The lead", at })) });

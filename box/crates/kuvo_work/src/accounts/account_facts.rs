@@ -567,7 +567,7 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
             };
             let message = match flag("signOutShared") {
                 true => format!("{name} is signed out on {computer}, in other apps that use the same sign-in, and its models leave the model picker. {stays}; sign in again to use it."),
-                false => format!("{name} is signed out in Kuvo Code on {computer}, and its models leave the model picker. {stays}; sign in again to use it. Outside Kuvo Code, {name} stays as it is."),
+                false => format!("{name} is signed out in Kuvo on {computer}, and its models leave the model picker. {stays}; sign in again to use it. Outside Kuvo, {name} stays as it is."),
             };
             let mut out = confirm("signOut", "Sign Out", format!("Sign out of {name}?"), message);
             if flag("signOutShared") {
@@ -575,7 +575,7 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
             }
             actions.push(out);
         }
-        // The agent taken out of Kuvo Code on this computer (#993): what works without Kuvo Code
+        // The agent taken out of Kuvo on this computer (#993): what works without Kuvo
         // stays (#5626), said only where it's so: its program, where it's on the computer, and
         // its own sign-in, where it's signed in with the one the terminal shares. One not
         // installed here has nothing to take out yet: Install only.
@@ -583,15 +583,15 @@ pub(super) fn state(account: &Value, offered: &Value, agents: bool, ended: Optio
             let installed = meta.get("program").and_then(|program| program["path"].as_str()).is_some_and(|path| !plain(&path.into()).is_empty());
             let signed_in = !said.is_empty() && flag("signOutShared");
             let stays = match (installed, signed_in) {
-                (true, true) => format!(" {name} itself stays installed and signed in, for use outside Kuvo Code."),
-                (true, false) => format!(" {name} itself stays installed, for use outside Kuvo Code."),
-                (false, true) => format!(" {name} stays signed in outside Kuvo Code."),
+                (true, true) => format!(" {name} itself stays installed and signed in, for use outside Kuvo."),
+                (true, false) => format!(" {name} itself stays installed, for use outside Kuvo."),
+                (false, true) => format!(" {name} stays signed in outside Kuvo."),
                 (false, false) => String::new(),
             };
             actions.push(confirm(
                 "remove",
                 "Remove",
-                format!("Remove {name} from Kuvo Code on {computer}?"),
+                format!("Remove {name} from Kuvo on {computer}?"),
                 format!("{name} leaves Accounts and the model picker on {computer}; your sessions stay, to read.{stays}"),
             ));
         }
@@ -795,14 +795,14 @@ mod tests {
         let remove = |account: &Value| said(account)["actions"].as_array().unwrap().iter().find(|action| action["id"] == "remove").cloned();
         let ours = agent("codex-cli", "Codex", json!({"agent": "codex", "installed": true, "removable": true, "signsOut": true, "signOutShared": true, "program": {"path": "~/.local/bin/codex"}}));
         let confirm = remove(&ours).expect("Remove")["confirm"].clone();
-        assert_eq!(confirm["title"], "Remove Codex from Kuvo Code on lokum?");
+        assert_eq!(confirm["title"], "Remove Codex from Kuvo on lokum?");
         assert_eq!(confirm["label"], "Remove");
-        assert_eq!(confirm["message"], "Codex leaves Accounts and the model picker on lokum; your sessions stay, to read. Codex itself stays installed and signed in, for use outside Kuvo Code.");
-        // Its sign-in isn't the terminal's (Antigravity's is in Kuvo Code's folder): only its
+        assert_eq!(confirm["message"], "Codex leaves Accounts and the model picker on lokum; your sessions stay, to read. Codex itself stays installed and signed in, for use outside Kuvo.");
+        // Its sign-in isn't the terminal's (Antigravity's is in Kuvo's folder): only its
         // program is said to stay.
         let kept = agent("antigravity", "Antigravity", json!({"agent": "antigravity", "installed": true, "removable": true, "signsOut": true, "program": {"path": "~/.local/bin/agy"}}));
-        assert_eq!(remove(&kept).expect("Remove")["confirm"]["message"], "Antigravity leaves Accounts and the model picker on lokum; your sessions stay, to read. Antigravity itself stays installed, for use outside Kuvo Code.");
-        // None on the computer (Grok Build's comes with Kuvo Code): nothing said to stay.
+        assert_eq!(remove(&kept).expect("Remove")["confirm"]["message"], "Antigravity leaves Accounts and the model picker on lokum; your sessions stay, to read. Antigravity itself stays installed, for use outside Kuvo.");
+        // None on the computer (Grok Build's comes with Kuvo): nothing said to stay.
         let none = agent("cursor", "Grok Build", json!({"agent": "cursor", "installed": true, "removable": true}));
         assert_eq!(remove(&none).expect("Remove")["confirm"]["message"], "Grok Build leaves Accounts and the model picker on lokum; your sessions stay, to read.");
         // Not one you added (that's Remove Account), nor where the box doesn't say it can.

@@ -161,7 +161,11 @@ test("setup search merges two residents, keeps the latest duplicate, and reports
   assert.equal(joined.code, 0, joined.log);
   // (Its conversations once it joined: a computer with conversations of its own can't join.)
   const large = "different computer ".repeat(4500);
-  add(second, names[1], 6, `Remote: ${marker}.`, { kept: large });
+  add(second, names[1], 6, "Ask the child.", { kept: large });
+  second.agents.seed("ses_remoteChild", {
+    directory: second.home, parent: names[1], updated: 6, title: "Remote child",
+    messages: [{ type: "user", text: `Remote: ${marker}.` }],
+  });
   add(second, names[2], 10, `Newer: ${marker}.`);
   const member = second.connect(await second.start().ready());
   const memberSetup = await member("GET", "kuvo/setup");
@@ -178,6 +182,7 @@ test("setup search merges two residents, keeps the latest duplicate, and reports
   ]);
   assert.equal(merged.json.results[0].snippet, `Newer: ${marker}.`);
   assert.equal(merged.json.results[2].info.metadata.kept, large);
+  assert.equal(merged.json.results[2].subagent.id, "ses_remoteChild");
   assert.deepEqual(merged.json.awayComputers, []);
   assert.deepEqual(merged.json.unavailableComputers, []);
 
@@ -188,10 +193,17 @@ test("setup search merges two residents, keeps the latest duplicate, and reports
     assert.equal(answer.status, 200, answer.text);
     return [answer, relay.delivered.slice(from).reduce((bytes, row) => bytes + row.payload.length, 0)];
   };
-  const [, whole] = await sent(route);
+  const [full, whole] = await sent(route);
   const [brief, few] = await sent(route + "&brief=1");
-  assert.deepEqual(brief.json.results.map(row => [row.session, row.snippet, row.info.metadata]), merged.json.results.map(row => [row.session, row.snippet, undefined]));
-  assert.ok(few < whole / 4 && few < 20_000, `A brief search sent ${few} bytes, a whole one ${whole}.`);
+  const header = ({ id, title, time }) => ({ id, title, time: { updated: time.updated } });
+  const matches = answer => answer.json.results.map(row => [row.session, row.snippet]);
+  assert.deepEqual(matches(brief), matches(merged));
+  assert.deepEqual(brief.json, {
+    ...full.json,
+    results: full.json.results.map(({ info, subagent, ...result }) => ({
+      ...result, info: header(info), ...(subagent && { subagent: header(subagent) }),
+    })),
+  });
   t.diagnostic(`One search of one other computer, two results: ${few} bytes brief, ${whole} whole.`);
 
   assert.deepEqual(ids((await main("GET", route + "&limit=1")).json.results), [names[2]]);

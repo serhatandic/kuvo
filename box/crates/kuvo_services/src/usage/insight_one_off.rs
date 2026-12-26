@@ -17,6 +17,8 @@ impl Service {
         let pricing = self.pricing()?;
         let _gate = self.hold();
         let mut db = self.open()?;
+        // (Nothing else has this: it's on the disk before it counts.)
+        db.pragma_update(None, "synchronous", "FULL")?;
         let tx = db.transaction()?;
         let mut seq = get(&tx, "sequence")?.and_then(|v| v.as_u64()).unwrap_or(0);
         let line = lineage::line_of(&tx, session)?;

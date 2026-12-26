@@ -101,7 +101,7 @@ impl Work {
     fn computers_words(&self) -> String {
         let names: Vec<String> = self.members().iter().map(name_of).collect();
         if names.is_empty() {
-            "You have no other computers set up with Kuvo Code.".into()
+            "You have no other computers set up with Kuvo.".into()
         } else {
             format!("Your other computers: {}.", names.join(", "))
         }
@@ -311,7 +311,7 @@ impl Work {
                 Went::Answer(answer) => answer,
                 Went::Failed(why) => refused(format!("On {name}: {why}")),
                 Went::Older => refused(format!(
-                    "\"{session}\" is on {name}, which needs a newer Kuvo Code before its sessions can be reached from here. It updates by itself: try again once it has."
+                    "\"{session}\" is on {name}, which needs a newer version of Kuvo before its sessions can be reached from here. It updates by itself: try again once it has."
                 )),
                 Went::Offline { .. } => said(offline),
                 Went::Away {
@@ -536,7 +536,7 @@ pub struct RowsThere {
 
 pub(crate) fn older_words(name: &str) -> String {
     format!(
-        "{name} needs a newer Kuvo Code to take work from other computers. It updates by itself: try again once it has."
+        "{name} needs a newer version of Kuvo to take work from other computers. It updates by itself: try again once it has."
     )
 }
 

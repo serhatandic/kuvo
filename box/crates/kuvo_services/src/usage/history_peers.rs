@@ -399,14 +399,11 @@ impl Book {
             .and_then(|bytes| serde_json::from_slice(&bytes).ok())
             .unwrap_or_default()
     }
-    pub fn keep(&self, path: &Path) -> std::io::Result<()> {
-        if self.peers.is_empty() && !path.exists() {
+    pub fn keep(&self, file: &kuvo_store::kept_file::KeptFile) -> std::io::Result<()> {
+        if self.peers.is_empty() && !file.exists() {
             return Ok(());
         }
-        kuvo_store::files::write_secret(
-            path,
-            &serde_json::to_vec(self).map_err(std::io::Error::other)?,
-        )
+        file.save(&serde_json::to_vec(self).map_err(std::io::Error::other)?).map(|_| ())
     }
     pub(super) fn revision(&self, id: &str) -> Value {
         self.peers.get(id).map_or(Value::Null, |peer| {

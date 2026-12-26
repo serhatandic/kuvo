@@ -223,7 +223,7 @@ impl Service {
             || removed && self.file.exists())
             && self.cache_error.is_none()
             && let Ok(bytes) = serde_json::to_vec(&*state)
-            && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
+            && let Err(error) = self.file.save(&bytes)
         {
             eprintln!("Couldn't keep the current plan sign-ins: {error}");
         }
@@ -290,7 +290,7 @@ impl Service {
         if self.file.exists()
             && self.cache_error.is_none()
             && let Ok(bytes) = serde_json::to_vec(&*state)
-            && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
+            && let Err(error) = self.file.save(&bytes)
         {
             eprintln!("Couldn't keep the current engine plan sign-ins: {error}");
         }
@@ -325,7 +325,7 @@ impl Service {
             && self.cache_error.is_none()
             && let Ok(bytes) = serde_json::to_vec(&*state)
         {
-            let _ = kuvo_store::files::write_secret(&self.file, &bytes);
+            let _ = self.file.save(&bytes);
         }
         self.publish(&state, now);
         self.changes.send_modify(|n| *n = n.wrapping_add(1));
@@ -455,7 +455,7 @@ impl Service {
         state.entries.insert(account.provider, entry);
         if self.cache_error.is_none()
             && let Ok(bytes) = serde_json::to_vec(&*state)
-            && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
+            && let Err(error) = self.file.save(&bytes)
         {
             eprintln!("Couldn't keep the peer plan read schedule: {error}");
         }

@@ -67,8 +67,27 @@ fn a_later_computers_archive_is_never_asked_for_whole_again() {
         assert!(same.reply.is_none(), "asked for it whole");
     }
     // This computer's next Kuvo has what this one left out, from its own copy.
-    let kept = kept::read::<Value>(&copy_path(run.path(), &KEY, ARCHIVE_FILE)).unwrap();
-    assert_eq!(kept["groups"], after["groups"]);
+    let kept = start(run.path()).view.archive_copies[&KEY].bytes().unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&kept).unwrap()["groups"], after["groups"]);
+}
+
+#[test]
+fn what_a_computer_asks_for_names_what_it_has_and_is_asked_once() {
+    let run = tempfile::tempdir().unwrap();
+    let copy = archive(40);
+    let digest = encode(&Sha256::digest(serde_json::to_vec(&copy).unwrap()));
+    start(run.path()).receive(mail(json!({"archiveCopy": at(copy, 10)})), 10).unwrap();
+    // The other started again since, and so did this one: its revision here is the earlier one.
+    let mut here = start(run.path());
+    let asked = |here: &mut Resident, said: Value, now| here.receive(mail(said), now).unwrap().reply.map(|(_, reply)| Value::Object(reply.0));
+    assert_eq!(asked(&mut here, json!({"archiveAt": 20}), 20), Some(json!({"at": 20, "ask": "archive", "has": {"archiveCopy": digest}})));
+    assert_eq!(asked(&mut here, json!({"archiveAt": 20}), 21), None, "it's on its way");
+    assert_eq!(asked(&mut here, json!({"archiveAt": 20}), 20 + COPY_ASKED).unwrap()["ask"], "archive", "it never came");
+    // Confirmed, it's asked for at once when something else is missed.
+    let now = 30 + COPY_ASKED;
+    assert_eq!(asked(&mut here, json!({"archiveAt": now, "copyDigest": digest}), now), None);
+    assert_eq!(asked(&mut here, json!({"archiveAt": now}), now), None);
+    assert_eq!(asked(&mut here, json!({"archiveAt": now + 1}), now + 1).unwrap()["has"]["archiveCopy"], digest);
 }
 
 #[test]

@@ -25,6 +25,8 @@ use super::{
 };
 use crate::work::projects::git;
 
+mod manifest;
+
 /// The feature of the bring-back routes.
 pub const FEATURE: &str = "projects.bringBack";
 
@@ -223,7 +225,7 @@ impl Placements {
         let starting = || (503, "This computer is still starting: try again in a moment.".to_owned());
         let unanswered = |unanswered: Unanswered| match unanswered {
             Unanswered::Away | Unanswered::Unknown => (503, "That computer isn't answering.".to_owned()),
-            Unanswered::Older => (409, "That computer needs a newer Kuvo Code.".to_owned()),
+            Unanswered::Older => (409, "That computer needs a newer version of Kuvo.".to_owned()),
             Unanswered::Refused(why) => (409, why),
         };
         let link = self.link.get().cloned().ok_or_else(starting)?;
@@ -264,7 +266,7 @@ impl Placements {
         let asked = json!({"bringBack": {"directory": record.directory, "id": record.back.id}});
         let answer = link.ask(key, asked, PACK_WITHIN).await.map_err(|unanswered| match unanswered {
             Unanswered::Away | Unanswered::Unknown => failure(BringCode::ComputerAway, "It isn't answering."),
-            Unanswered::Older => failure(BringCode::CopyFailed, "It needs a newer Kuvo Code."),
+            Unanswered::Older => failure(BringCode::CopyFailed, "It needs a newer version of Kuvo."),
             Unanswered::Refused(why) => failure(BringCode::CopyFailed, why),
         })?;
         let answer = &answer["bringBack"];
@@ -272,8 +274,6 @@ impl Placements {
             return Err(failure(BringCode::NotARepository, "It isn't a Git repository there."));
         }
         let source = answer["source"].as_str().ok_or_else(|| failure(BringCode::CopyFailed, "Its answer named no project."))?.to_owned();
-        let built = serde_json::from_value::<pack::Built>(answer["pack"].clone()).ok().filter(|built| pack::valid_id(&built.id))
-            .ok_or_else(|| failure(BringCode::CopyFailed, "Its answer wasn't a pack."))?;
         let base = answer["base"].as_str().map(str::to_owned);
         let name = answer["name"].as_str().unwrap_or("project").to_owned();
         record.source = Some(source.clone());
@@ -282,7 +282,10 @@ impl Placements {
             return Err(failure(BringCode::NotARepository, "The project here isn't a Git repository."));
         }
         let staging = self.home.join("box/bring-backs").join(&record.back.id);
-        let pulled = self.pull_into(&link, key, &staging, &built, |_, _| {}).await;
+        let budget = pack::Budget::returning(&self.home).map_err(|error| failure(BringCode::CopyFailed, error.to_string()))?;
+        let built = pack::Built::offered(&answer["pack"], budget).map_err(|error| failure(BringCode::CopyFailed, error.to_string()))?;
+        let pulled = self.pull_into(&link, key, &staging, &built, budget, |_, _| {}).await;
+        if pulled.is_err() { let _ = tokio::fs::remove_dir_all(&staging).await; }
         let part = pulled.map_err(|pull| match pull {
             Pull::Away => failure(BringCode::ComputerAway, "It stopped answering."),
             Pull::Gone => failure(BringCode::CopyFailed, "The changes came damaged."),
@@ -318,7 +321,7 @@ impl Placements {
         let head = git(&folder, &["rev-parse", "--verify", "--quiet", "HEAD"], &[]).await;
         let (files, _) = pack::here(&folder, true).await?;
         let base = placement.placed.as_ref().and_then(|placed| placed.head.clone());
-        let built = pack::build(&self.home, directory, from, &pack::Ask { have: base.clone(), ..Default::default() }).await?;
+        let built = pack::build_return(&self.home, directory, from, &pack::Ask { have: base.clone(), ..Default::default() }).await?;
         let snapshot = Bringing { id: id.to_owned(), placed: Placed { head, files, ..Placed::default() } };
         self.update(&placement.id, |p| p.bringing = Some(snapshot));
         Ok(json!({"bringBack": {"git": true, "source": placement.source, "pack": built, "base": base, "name": placement.name}}))
@@ -382,8 +385,13 @@ pub async fn onto_branch(pack: &Path, staging: &Path, folder: &Path, base: Optio
     let copy_failed = |why: String| failure(BringCode::CopyFailed, why);
     let unpacked = staging.join("unpacked");
     let (pack_, unpacked_) = (pack.to_owned(), unpacked.clone());
-    let cancel = Arc::new(AtomicBool::new(false));
-    let manifest = tokio::task::spawn_blocking(move || pack::unpack(&pack_, &unpacked_, cancel)).await
+    let cancel = AtomicBool::new(false);
+    let (manifest, mut changed) = tokio::task::spawn_blocking(move || {
+        std::fs::create_dir_all(&unpacked_)?;
+        let budget = pack::Budget::returning(&unpacked_)?;
+        pack::unpacking(&pack_, &unpacked_, &cancel, budget)?;
+        manifest::read(&unpacked_)
+    }).await
         .map_err(|error| copy_failed(error.to_string()))?.map_err(|error| copy_failed(error.to_string()))?;
     if !manifest.git { return Err(failure(BringCode::NotARepository, "It isn't a Git repository there.")); }
     let head = manifest.head.clone().ok_or_else(|| copy_failed("It has no commit there.".into()))?;
@@ -395,9 +403,8 @@ pub async fn onto_branch(pack: &Path, staging: &Path, folder: &Path, base: Optio
         return Err(copy_failed("Its commits aren't all here.".into()));
     }
     // What's unsaved there: one commit on top, made in an index of its own.
-    let changed: Vec<(&String, &pack::Entry)> = manifest.files.iter().filter(|(path, entry)| !entry.env && pack::safe_path(path)).collect();
     let mut tip = head.clone();
-    if !changed.is_empty() {
+    if changed.peek().is_some() {
         let index = staging.join("index").to_string_lossy().into_owned();
         let env = [("GIT_INDEX_FILE", index.as_str())];
         let run = |args: Vec<String>| {
@@ -409,11 +416,12 @@ pub async fn onto_branch(pack: &Path, staging: &Path, folder: &Path, base: Optio
             }
         };
         run(vec!["read-tree".into(), head.clone()]).await.map_err(copy_failed)?;
-        for (path, entry) in changed {
+        for change in changed {
+            let (path, entry) = change.map_err(|error| copy_failed(error.to_string()))?;
             if entry.digest == pack::DELETED {
                 run(vec!["update-index".into(), "--force-remove".into(), "--".into(), path.clone()]).await.map_err(copy_failed)?;
             } else if entry.sent {
-                let at = unpacked.join("files").join(path).to_string_lossy().into_owned();
+                let at = unpacked.join("files").join(&path).to_string_lossy().into_owned();
                 let blob = run(vec!["hash-object".into(), "-w".into(), "--no-filters".into(), "--".into(), at]).await.map_err(copy_failed)?;
                 let mode = if entry.exec { "100755" } else { "100644" };
                 run(vec!["update-index".into(), "--add".into(), "--cacheinfo".into(), format!("{mode},{blob},{path}")]).await.map_err(copy_failed)?;
@@ -422,7 +430,7 @@ pub async fn onto_branch(pack: &Path, staging: &Path, folder: &Path, base: Optio
         let tree = run(vec!["write-tree".into()]).await.map_err(copy_failed)?;
         let message = format!("Unsaved changes on {computer}");
         let named = git(folder, &["config", "user.email"], &[]).await.is_some_and(|email| !email.is_empty());
-        let identity = [("GIT_AUTHOR_NAME", "Kuvo Code"), ("GIT_AUTHOR_EMAIL", "kuvo@localhost"), ("GIT_COMMITTER_NAME", "Kuvo Code"), ("GIT_COMMITTER_EMAIL", "kuvo@localhost")];
+        let identity = [("GIT_AUTHOR_NAME", "Kuvo"), ("GIT_AUTHOR_EMAIL", "kuvo@localhost"), ("GIT_COMMITTER_NAME", "Kuvo"), ("GIT_COMMITTER_EMAIL", "kuvo@localhost")];
         let identity: &[(&str, &str)] = if named { &[] } else { &identity };
         let made = git(folder, &["commit-tree", &tree, "-p", &head, "-m", &message], identity).await;
         tip = made.ok_or_else(|| copy_failed("git couldn't make the commit of what's unsaved.".into()))?;
@@ -503,7 +511,7 @@ mod tests {
         std::fs::create_dir_all(home.join("box")).unwrap();
         let projects = json!({"version": 1, "projects": [{"directory": there.to_string_lossy(), "name": "website"}]});
         std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
-        let built = pack::build(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), ..Default::default() }).await.unwrap();
+        let built = pack::build_return(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), ..Default::default() }).await.unwrap();
         let path = pack::pack_path(&home, &built.id);
         for (n, branch) in [(1, "from-mini-website"), (2, "from-mini-website-2")] {
             let made = onto_branch(&path, &test.path().join(format!("staging{n}")), &mac, Some(&base), "Mini", "website").await.unwrap();
@@ -535,7 +543,7 @@ mod tests {
         std::fs::create_dir_all(home.join("box")).unwrap();
         let projects = json!({"version": 1, "projects": [{"directory": there.to_string_lossy(), "name": "website"}]});
         std::fs::write(home.join("box/projects.json"), serde_json::to_vec(&projects).unwrap()).unwrap();
-        let built = pack::build(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), ..Default::default() }).await.unwrap();
+        let built = pack::build_return(&home, there.to_str().unwrap(), "mac", &pack::Ask { have: Some(base.clone()), ..Default::default() }).await.unwrap();
         let path = pack::pack_path(&home, &built.id);
         for (n, branch) in [(1, "from-mini/website"), (2, "from-mini/website-2")] {
             let staging = test.path().join(format!("staging{n}"));

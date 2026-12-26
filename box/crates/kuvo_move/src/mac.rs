@@ -36,7 +36,7 @@ pub use new_install::interrupted as unfinished_install;
 pub use new_install::{new_home, new_home_from_media, new_readiness};
 pub use publication::{
     ClaudeKeychain, CutoverStep, GenericPassword, KeychainItems, Outcome, Run, back,
-    owns_sign_ins_home, resume, resume_with_keychain, settle, settle_started, set_sign_ins_dismissed, sign_ins, sign_ins_waiting, unfinished,
+    owns_sign_ins_home, resume, resume_with_keychain, settle, settle_started, set_sign_ins_dismissed, sign_ins, sign_ins_with, sign_ins_waiting, unfinished,
 };
 
 const STAGE: &str = "updates/rehome/rust-stage";

@@ -139,7 +139,7 @@ pub enum Refused {
     Unknown(String),
     /// This computer itself.
     Here,
-    /// What's kept of placements here is from a newer Kuvo Code, or damaged.
+    /// What's kept of placements here is from a newer Kuvo, or damaged.
     Unreadable,
     /// This computer doesn't know its setup's computers yet (it's starting).
     NotYet,
@@ -1212,20 +1212,19 @@ impl Placements {
     async fn ask_pack(&self, link: &Link, key: ComputerKey, placement: &Placement, ask: &pack::Ask) -> Result<pack::Built, Pull> {
         let asked = json!({"pack": {"directory": placement.source, "have": ask.have, "files": ask.files, "envOnly": ask.env_only}});
         let answer = link.ask(key, asked, PACK_WITHIN).await.map_err(Pull::from)?;
-        serde_json::from_value::<pack::Built>(answer["pack"].clone())
-            .ok().filter(|built| pack::valid_id(&built.id))
-            .ok_or_else(|| Pull::Failed("The other computer's answer wasn't a pack.".into()))
+        pack::Built::offered(&answer["pack"], pack::Budget::Copy).map_err(|error| Pull::Failed(error.to_string()))
     }
 
     /// Pulls pack `built` from `key` into this placement's staging folder, on from what's there
     /// of it already: [`WINDOW`] chunks on their way at once, each written in order as it comes.
     async fn pull(&self, link: &Link, key: ComputerKey, id: &str, staging: &Path, built: &pack::Built) -> Result<PathBuf, Pull> {
-        self.pull_into(link, key, staging, built, |done, total| self.progress(id, done, total)).await
+        self.pull_into(link, key, staging, built, pack::Budget::Copy, |done, total| self.progress(id, done, total)).await
     }
 
     /// Pulls pack `built` from `key` into `staging`, on from what's there of it already.
-    async fn pull_into(&self, link: &Link, key: ComputerKey, staging: &Path, built: &pack::Built, progress: impl Fn(u64, Option<u64>)) -> Result<PathBuf, Pull> {
+    async fn pull_into(&self, link: &Link, key: ComputerKey, staging: &Path, built: &pack::Built, budget: pack::Budget, progress: impl Fn(u64, Option<u64>)) -> Result<PathBuf, Pull> {
         use std::io::Write as _;
+        built.check(budget).map_err(|error| Pull::Failed(error.to_string()))?;
         let staging = staging.to_owned();
         std::fs::create_dir_all(&staging).map_err(|error| Pull::Failed(error.to_string()))?;
         let part = staging.join(format!("{}.part", built.id));
@@ -1279,10 +1278,10 @@ impl Placements {
     pub(crate) async fn bring_file(&self, from: &str, file: &pack::Built, folder: &Path) -> Result<PathBuf, NotBrought> {
         let (Some(link), Some(key)) = (self.link.get(), decode_exact::<32>(from)) else { return Err(NotBrought::Away) };
         link.wake_for(&key).await;
-        let mut pulled = self.pull_into(link, key, folder, file, |_, _| {}).await;
+        let mut pulled = self.pull_into(link, key, folder, file, pack::Budget::Copy, |_, _| {}).await;
         if matches!(pulled, Err(Pull::Gone)) {
             // (It may have come damaged.)
-            pulled = self.pull_into(link, key, folder, file, |_, _| {}).await;
+            pulled = self.pull_into(link, key, folder, file, pack::Budget::Copy, |_, _| {}).await;
         }
         pulled.map_err(|why| match why {
             Pull::Away => NotBrought::Away,
@@ -1738,7 +1737,7 @@ impl Placements {
         match link.ask(key, asked, FACTS_WITHIN).await {
             Ok(answer) => Ok(answer),
             Err(Unanswered::Refused(why)) => Err((409, why)),
-            Err(Unanswered::Older) => Err((409, "That computer needs a newer Kuvo Code.".into())),
+            Err(Unanswered::Older) => Err((409, "That computer needs a newer version of Kuvo.".into())),
             Err(_) => Err((503, "That computer isn't answering.".into())),
         }
     }
@@ -1776,7 +1775,7 @@ impl kuvo_engine::ProjectPlaces for Placements {
             Refused::Unknown(why) => refusal(StatusCode::NOT_FOUND, &why),
             // (This computer's own project: it's started here as any other is.)
             Refused::Here => refusal(StatusCode::CONFLICT, "That project is on this computer: start it by its folder."),
-            Refused::Unreadable => refusal(StatusCode::SERVICE_UNAVAILABLE, "What's kept of projects put here is from a newer Kuvo Code."),
+            Refused::Unreadable => refusal(StatusCode::SERVICE_UNAVAILABLE, "A newer version of Kuvo saved the projects on this computer."),
             Refused::NotYet => refusal(StatusCode::SERVICE_UNAVAILABLE, "This computer is still starting: try again in a moment."),
         })?;
         let folder = self.reserve(&placement.id)
@@ -1838,7 +1837,7 @@ impl From<Unanswered> for Pull {
     fn from(unanswered: Unanswered) -> Self {
         match unanswered {
             Unanswered::Away | Unanswered::Unknown => Self::Away,
-            Unanswered::Older => Self::Failed("The other computer needs a newer Kuvo Code.".into()),
+            Unanswered::Older => Self::Failed("The other computer needs a newer version of Kuvo.".into()),
             Unanswered::Refused(why) => Self::Failed(why),
         }
     }

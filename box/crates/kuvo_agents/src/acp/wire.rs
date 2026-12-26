@@ -15,7 +15,7 @@ pub(crate) fn initialize(files: bool) -> Value {
     json!({
         "protocolVersion": 1,
         "clientCapabilities": capabilities,
-        "clientInfo": {"name": "kuvo-code", "title": "Kuvo Code", "version": "1"},
+        "clientInfo": {"name": "kuvo-code", "title": "Kuvo", "version": "1"},
     })
 }
 

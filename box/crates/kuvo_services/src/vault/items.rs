@@ -293,6 +293,17 @@ impl Item {
         value
     }
 
+    /// Earlier logins kept just the host. Offer the login for an explicit choice
+    /// on that host's other ports, without extending any standing permission.
+    pub(super) fn needs_port_approval(&self, site: &str) -> bool {
+        self.kind == Kind::Login && !self.usable_on(site)
+            && site.split_once(':').is_some_and(|(host, _)| self.sites.iter().any(|saved| saved == host))
+    }
+
+    pub(super) fn offered_on(&self, site: &str) -> bool {
+        self.usable_on(site) || self.needs_port_approval(site)
+    }
+
     pub(crate) fn usable_on(&self, host: &str) -> bool {
         self.sites.iter().any(|site| {
             host == site
@@ -374,7 +385,10 @@ pub(crate) fn site_of(given: &str) -> Option<String> {
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
         && host.bytes().any(|b| b.is_ascii_alphanumeric()))
-    .then(|| host.to_owned())
+    .then(|| match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
 }
 
 pub(super) fn changes(

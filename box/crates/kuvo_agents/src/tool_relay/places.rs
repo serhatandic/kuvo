@@ -1,4 +1,4 @@
-//! Where Kuvo Code's own tools are, as the box knows them: the program its
+//! Where Kuvo's own tools are, as the box knows them: the program its
 //! engine's settings start for them (`kuvo`), which an agent's
 //! relay runs with the conversation in `KUVO_SESSION`.
 
@@ -7,7 +7,7 @@ use kuvo_os::platform::Environment;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, time::Duration};
 
-/// The name Kuvo Code's own tools have among the engine's servers.
+/// The name Kuvo's own tools have among the engine's servers.
 pub(crate) const TOOL_SERVER_NAME: &str = kuvo_store::own_tools::SERVER;
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -18,7 +18,7 @@ struct ToolProgram {
     timeout: Duration,
 }
 
-/// Where each conversation's Kuvo Code tools are: none until the box is told.
+/// Where each conversation's Kuvo tools are: none until the box is told.
 #[derive(Default)]
 pub struct ToolPlaces {
     program: Mutex<Option<ToolProgram>>,

@@ -3,7 +3,7 @@
 //! Goes once no supported upgrade, repair or rollback can reach this older installation.
 
 use super::*;
-use crate::{actor::LINK, model::Link};
+use crate::model::Link;
 use kuvo_peers::{
     devices::{RecordWriter, record_writer},
     session::ComputerKind,
@@ -40,7 +40,7 @@ impl SetupHandle {
         records: Option<&Arc<dyn RecordEdits>>,
     ) -> Result<Option<Response>, Refusal> {
         let files = self.files.clone();
-        let link = tokio::task::spawn_blocking(move || files.read::<Link>(LINK))
+        let link = tokio::task::spawn_blocking(move || files.link::<Link>())
             .await
             .map_err(|_| Refusal::new(StatusCode::INTERNAL_SERVER_ERROR, "The rename stopped."))?
             .map_err(refusal)?;

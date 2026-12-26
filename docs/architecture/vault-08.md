@@ -53,8 +53,9 @@ Only the authenticated local app on the Mac where they were saved gets this offe
 (`GET kuvo/box/rehome`: `state:"done"`, `way:"move"`, `owed` has `"passwords"`; `signInsCard` carries
 the offer, absence means none). Say first that macOS may ask to let Kuvo read the old Keychain entries.
 Start with `POST kuvo/box/rehome {signIns:true}`; `signInsDismissed` hides the offer. The registered
-helper is preferred for reading only if it has the original app's signing identifier. An entry that
-can't be verified in the vault stays in the old Keychain: no silent loss.
+helper is preferred for reading only if it has the original app's signing identifier. The resident compares each login directly with its local Vault before removing an original.
+A mismatch leaves the original in the Keychain and the move continues with the next login.
+App comparisons have a separate limit of ten mismatches in a rolling minute.
 
 ## Setup-wide list and computer-local copies
 
@@ -234,6 +235,12 @@ elsewhere.
 internally and fills the fields. Raw `POST kuvo/vault/fill` is for the authenticated local browser
 only, not an agent API. A request from another site is refused and recorded. A user decision made while
 the page changes never fills the password into the new page.
+
+The saved site includes a non-default port. A host saved without a port matches the default
+port only for automatic use. Older logins kept just the host. For another port on that same
+host, the browser offers the login for an explicit choice. An agent needs approval for that
+one sign-in, even with a standing grant. The card names the port. The browser checks the
+original origin again when approval returns and in the document immediately before filling it.
 
 A conversation’s asks include live browser sign-ins as `kind: "browser"` on the local and peer
 routes. The fields use the question card with a `masked` flag. Keep every field out of drafts,

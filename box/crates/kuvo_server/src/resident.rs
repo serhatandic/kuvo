@@ -41,6 +41,15 @@ pub struct Resident {
     ssh: ssh::Listener,
     run: PathBuf,
     owner: Option<OwnedLock>,
+    opening: Option<Opening>,
+}
+
+// Only a release on trial needs to accept the keeper's health check before
+// it starts the rest of the resident. Dropping this aborts all pending sockets.
+struct Opening {
+    ready: tokio::sync::watch::Sender<Option<Dispatcher>>,
+    tasks: JoinSet<()>,
+    leaving: CancellationToken,
 }
 
 impl Resident {
@@ -110,6 +119,7 @@ impl Resident {
             ssh,
             run,
             owner: Some(owner),
+            opening: None,
         };
         // The publishing task owns the guard even if the async caller cancels.
         tokio::task::spawn_blocking(move || {
@@ -125,6 +135,8 @@ impl Resident {
         kuvo_store::fence::claim(&self.run, &self.record.generation.to_string())?;
         let record = serde_json::to_vec(&self.record)?;
         let pid = self.record.pid.to_string();
+        // After a power cut a rollback can run an older installer before
+        // another resident replaces discovery. It requires parseable records.
         files::write_atomic(&self.run.join("link.pid"), pid.as_bytes())?;
         files::write_atomic(&self.run.join("serve.json"), &record)
     }
@@ -140,19 +152,59 @@ impl Resident {
         self.owner.take()
     }
 
+    fn authorization(&self) -> Arc<str> {
+        format!("Basic {}", STANDARD.encode(format!("opencode:{}", self.record.password))).into()
+    }
+
+    /// No dispatcher, SSH, agent or peer exists yet. Keep the same listener and
+    /// generation. Only the keeper can finish a request until `serve` takes over.
+    pub async fn wait_for_commit(
+        &mut self,
+        build: &str,
+        decision: impl Future<Output = io::Result<()>>,
+    ) -> io::Result<()> {
+        let authorization = self.authorization();
+        let (ready, pending) = tokio::sync::watch::channel(None);
+        let routes = local::Routes::Starting {
+            health: serde_json::to_vec(&serde_json::json!({
+                "serverGeneration": self.record.generation,
+                "serverBuild": build,
+            }))?.into(),
+            pending,
+        };
+        let mut tasks = JoinSet::new();
+        let leaving = CancellationToken::new();
+        tokio::pin!(decision);
+        loop {
+            tokio::select! {
+                result = &mut decision => {
+                    result?;
+                    self.opening = Some(Opening { ready, tasks, leaving });
+                    return Ok(());
+                }
+                accepted = self.http.accept() => {
+                    let (socket, _) = accepted?;
+                    tasks.spawn(local::serve(socket, authorization.clone(), routes.clone(), leaving.clone()));
+                }
+                _ = tasks.join_next(), if !tasks.is_empty() => {},
+            }
+        }
+    }
+
     pub async fn serve(
         mut self,
         dispatcher: Dispatcher,
         pairings: Arc<dyn ssh::Pairings>,
         shutdown: impl Future<Output = ()>,
     ) -> io::Result<()> {
-        let authorization: Arc<str> = format!(
-            "Basic {}",
-            STANDARD.encode(format!("opencode:{}", self.record.password)),
-        )
-        .into();
-        let mut tasks = JoinSet::new();
-        let leaving = CancellationToken::new();
+        let authorization = self.authorization();
+        let (mut tasks, leaving) = match self.opening.take() {
+            Some(Opening { ready, tasks, leaving }) => {
+                ready.send_replace(Some(dispatcher.clone()));
+                (tasks, leaving)
+            }
+            None => (JoinSet::new(), CancellationToken::new()),
+        };
         tokio::pin!(shutdown);
         let result = loop {
             tokio::select! {
@@ -165,7 +217,7 @@ impl Resident {
                     let authorization = authorization.clone();
                     let dispatcher = dispatcher.clone();
                     let leaving = leaving.clone();
-                    tasks.spawn(local::serve(socket, authorization, dispatcher, leaving));
+                    tasks.spawn(local::serve(socket, authorization, local::Routes::Open(dispatcher), leaving));
                 }
                 accepted = self.ssh.accept() => {
                     let socket = match accepted {
@@ -196,13 +248,13 @@ impl Resident {
 impl Drop for Resident {
     fn drop(&mut self) {
         let pid = self.run.join("link.pid");
-        if fs::read_to_string(&pid).is_ok_and(|pid| pid == self.record.pid.to_string()) {
+        if files::read_process::<u32>(&pid).ok().flatten() == Some(self.record.pid) {
             let _ = fs::remove_file(pid);
         }
         let path = self.run.join("serve.json");
-        if fs::read(&path)
+        if files::read_process::<ServeRecord>(&path)
             .ok()
-            .and_then(|bytes| serde_json::from_slice::<ServeRecord>(&bytes).ok())
+            .flatten()
             .is_some_and(|record| {
                 record.pid == self.record.pid && record.generation == self.record.generation
             })

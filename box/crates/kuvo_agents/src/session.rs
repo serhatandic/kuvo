@@ -943,6 +943,7 @@ pub enum Preflight {
     NoOverride,
     Ask,
     Deny,
+    PathRefused,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

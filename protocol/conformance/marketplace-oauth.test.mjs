@@ -273,7 +273,7 @@ test("a provider without dynamic registration asks for a key; the header then wo
   const body = {input:new URL("/github-mcp/",provider.url).href, title:"GitHub fixture", check:false, codemode:true};
   const needs = await call("POST",base+"/custom",body,header);
   assert.equal(needs.status,409,needs.text);
-  assert.deepEqual(needs.json,{message:"This service needs a key.",needsKey:true,host:"localhost"});
+  assert.deepEqual(needs.json,{message:"This service needs a key.",needsKey:true,host:new URL(provider.url).host});
   assert.equal((await call("GET",base+"/github-fixture",undefined,header)).status,404);
   const added = await call("POST",base+"/custom",{
     ...body,headers:{Authorization:"Bearer {env:KUVO_TEST_MCP_TOKEN}"},

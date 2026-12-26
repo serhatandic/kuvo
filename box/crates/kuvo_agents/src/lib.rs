@@ -18,6 +18,7 @@ mod foreground;
 pub mod generate;
 pub mod hold;
 pub mod hooks;
+pub mod http_body;
 pub mod inbox;
 pub mod live_asks;
 pub mod login_path;

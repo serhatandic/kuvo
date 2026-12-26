@@ -282,7 +282,10 @@ pub fn take(
             patch["botName"] = serde_json::json!(line.name);
             patch["botOwn"] = serde_json::json!(line.own.then_some(true));
         }
-        let patch = serde_json::to_string(&patch)?;
+        // (A record of the same bot keeps the name it was written with: the views ask the bots.)
+        let mut unnamed = patch.clone();
+        unnamed.as_object_mut().expect("object").shift_remove("botName");
+        let (patch, unnamed) = (serde_json::to_string(&patch)?, serde_json::to_string(&unnamed)?);
         // (And into its rollups, #5599.)
         super::rollup::relabel(
             db,
@@ -315,6 +318,7 @@ pub fn take(
         )?;
         for (key, before, stored, mut mirror) in rows {
             let whole = super::slim::full(&stored, &mirror);
+            let patch = if line.bot.is_some() && mirror.bot() == line.bot.as_deref() { &unnamed } else { &patch };
             use rusqlite::types::Value as Sql;
             let (body, bot, bot_name) = patched.query_row(params![whole, patch], |r| {
                 Ok((r.get::<_, String>(0)?, r.get::<_, Sql>(1)?, r.get::<_, Sql>(2)?))

@@ -314,7 +314,7 @@ impl FormSheet {
             }
             // Opens empty, its placeholder showing; hidden as it's typed (a note's lines aren't).
             FieldKind::Secret => {
-                let entity = self.text_field_set(field.placeholder.clone().unwrap_or_default(), field.multi, !field.multi, field.mono, String::new(), is_locked(field), cx);
+                let entity = self.text_field_set(field.placeholder.clone().unwrap_or_default(), field.multi, true, field.mono, String::new(), is_locked(field), cx);
                 self.texts.insert(field.id.clone(), entity);
             }
             FieldKind::Pairs => {
@@ -422,7 +422,7 @@ impl FormSheet {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn text_field_set(&mut self, placeholder: String, multi: bool, masked: bool, mono: bool, text: String, disabled: bool, cx: &mut Context<Self>) -> Entity<TextField> {
+    fn text_field_set(&mut self, placeholder: String, multi: bool, secret: bool, mono: bool, text: String, disabled: bool, cx: &mut Context<Self>) -> Entity<TextField> {
         let entity = cx.new(|cx| {
             let mut field = TextField::new(cx).in_frame().placeholder(placeholder);
             if mono {
@@ -431,8 +431,8 @@ impl FormSheet {
             if multi {
                 field = field.multi_line(2, 6).submits_on_enter(false);
             }
-            if masked {
-                field = field.masked();
+            if secret {
+                field = field.secret(!multi);
             }
             field.set_text(text, cx);
             field.set_disabled(disabled, cx);

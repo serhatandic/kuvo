@@ -1,4 +1,4 @@
-use super::{LINK, new_setup, update_link};
+use super::{new_setup, update_link};
 use crate::{
     Error, checkpoint,
     lease::{Action, Client},
@@ -16,65 +16,12 @@ pub(super) async fn convert(
     overlay: &Overlay,
     test_clock: bool,
 ) -> Result<(), Error> {
-    let Some(mut link) = files.read::<Link>(LINK)? else {
+    let Some(before) = files.link::<Link>()? else {
         return Ok(());
     };
-    let Some(prior) = link.setup.as_ref() else {
+    let Some((mut link, own, previous)) = inspect(&before, overlay)? else {
         return Ok(());
     };
-    if prior.aside || prior.role != Role::Primary || !prior.managed || !prior.checkpointed {
-        return Ok(());
-    }
-    let Some(tip) = link.leadership.get(&prior.position.epoch) else {
-        return Ok(());
-    };
-    let tip = documents::verify(tip.clone())?;
-    if tip.kind != documents::Kind::Leadership
-        || (tip.body.get("relayTerm").is_some()
-            && tip.body.get("standby").is_none()
-            && tip.body.get("successorChain").is_none())
-    {
-        return Ok(());
-    }
-
-    let previous = prior.position.clone();
-    let sign = prior.sign.clone();
-    let signed_position = tip
-        .body
-        .get("setup")
-        .cloned()
-        .and_then(|value| serde_json::from_value::<Position>(value).ok());
-    if tip.n != previous.epoch
-        || encode(&tip.origin) != sign
-        || signed_position.as_ref() != Some(&previous)
-        || link.extra.contains_key("setupMerge")
-        || link.value(SharedKind::SetupDeparture).is_some()
-    {
-        return Err(Error::Invalid("predecessor setup authority"));
-    }
-    let before = link.clone();
-    overlay.apply(&mut link);
-    let own = Identity::read(&link)?;
-    if own.public != previous.primary || own.sign != sign {
-        return Err(Error::Invalid("predecessor Mac identity"));
-    }
-    validate_position(&previous)?;
-    link.member_list()?;
-    let current_members = link
-        .shared
-        .get_mut(&SharedKind::MembershipAndAccess)
-        .and_then(|membership| membership.value.as_object_mut())
-        .ok_or(Error::Invalid("predecessor setup roster"))?;
-    for field in [
-        "standby",
-        "successorOrder",
-        "successorPin",
-        "successorChain",
-        "ranks",
-    ] {
-        current_members.shift_remove(field);
-    }
-
     let mut lease = Client::new(files, &link, test_clock)?;
     let old = lease
         .request(files, &link, &own, Action::Read, 0, None)
@@ -107,4 +54,65 @@ pub(super) async fn convert(
     link.leadership.insert(next.epoch, certificate.envelope);
     link.setup = Some(new_setup(next, own.sign, Role::Primary));
     update_link(files, &before, &mut link, ComputerKind::Mac)
+}
+
+/// All local checks for this particular earlier authority format. The
+/// lease and checkpoint write belong to the confirmed release alone.
+pub(super) fn inspect(saved: &Link, overlay: &Overlay) -> Result<Option<(Link, Identity, Position)>, Error> {
+    let Some(prior) = saved.setup.as_ref() else {
+        return Ok(None);
+    };
+    if prior.aside || prior.role != Role::Primary || !prior.managed || !prior.checkpointed {
+        return Ok(None);
+    }
+    let Some(tip) = saved.leadership.get(&prior.position.epoch) else {
+        return Ok(None);
+    };
+    let tip = documents::verify(tip.clone())?;
+    if tip.kind != documents::Kind::Leadership
+        || (tip.body.get("relayTerm").is_some()
+            && tip.body.get("standby").is_none()
+            && tip.body.get("successorChain").is_none())
+    {
+        return Ok(None);
+    }
+
+    let previous = prior.position.clone();
+    let sign = prior.sign.clone();
+    let signed_position = tip
+        .body
+        .get("setup")
+        .cloned()
+        .and_then(|value| serde_json::from_value::<Position>(value).ok());
+    if tip.n != previous.epoch
+        || encode(&tip.origin) != sign
+        || signed_position.as_ref() != Some(&previous)
+        || saved.extra.contains_key("setupMerge")
+        || saved.value(SharedKind::SetupDeparture).is_some()
+    {
+        return Err(Error::Invalid("predecessor setup authority"));
+    }
+    let mut link = saved.clone();
+    overlay.apply(&mut link);
+    let own = Identity::read(&link)?;
+    if own.public != previous.primary || own.sign != sign {
+        return Err(Error::Invalid("predecessor Mac identity"));
+    }
+    validate_position(&previous)?;
+    link.member_list()?;
+    let current_members = link
+        .shared
+        .get_mut(&SharedKind::MembershipAndAccess)
+        .and_then(|membership| membership.value.as_object_mut())
+        .ok_or(Error::Invalid("predecessor setup roster"))?;
+    for field in [
+        "standby",
+        "successorOrder",
+        "successorPin",
+        "successorChain",
+        "ranks",
+    ] {
+        current_members.shift_remove(field);
+    }
+    Ok(Some((link, own, previous)))
 }

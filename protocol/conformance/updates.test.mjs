@@ -11,12 +11,12 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
-import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, openLine, readJSON, relayAddress, request, scratch, startBox, staysAt, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
-import { announcedBy } from "./paired.mjs";
+import { queueReady, boxBinary, boxCommand, helperFixtureKeeper, isolatedEnv, launch, openLine, readJSON, request, scratch, startBox, staysAt, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { announcedBy, mailBetween } from "./paired.mjs";
 import { bench } from "./bench.mjs";
 import { boxPack } from "./installed-app.mjs";
 import { askFirst, canUse, claudeEnvironment, headers, heldClaude, result, seedSession, stopFixtureHolders, stopPids, transcript } from "./claude.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { digest, encode, engineFeed, envelope as signEnvelope, keypair, releaseProgram, target, targets } from "./install-media.mjs";
 import { saveItems } from "./queue-store.mjs";
@@ -261,10 +261,11 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable", ends
   const laterBytes = endsAtOnce && packed(laterTree, later);
   const engine = await engineFeed(t, path.join(release, "engine"), undefined, { damageFirst: false });
   const key = keypair();
-  let offered = false, signed, checks = 0;
+  let offered = false, signed, checks = 0, checkedAfterTrial = false;
   const feed = createServer((req, res) => {
     if (req.url === "/boxes.json") {
       checks++;
+      if (!fs.existsSync(path.join(run, "previous"))) checkedAfterTrial = true;
       return offered ? res.end(signed) : res.writeHead(404).end();
     }
     if (req.url === "/next.tar.gz" && offered) return res.end(packBytes);
@@ -476,10 +477,11 @@ else exec /bin/date "$@"; fi
     await until(() => !fs.existsSync(path.join(run, "previous")), () => "the separate shell guard must confirm\n" + diagnostics(), keeperTrialMs);
     assert.equal(readJSON(serve).pid, before.pid);
     const state = path.join(run, "update.json");
-    // (The updater still says it's checking for a moment after it saves the outcome.)
-    await until(async () => checks > 0 && fs.existsSync(state) && readJSON(state).round &&
+    // Confirming a trial triggers another check. The earlier round can
+    // already be saved and the updater idle in between the two.
+    await until(async () => checkedAfterTrial && fs.existsSync(state) && readJSON(state).round &&
       (await request(before, "GET", "kuvo/update")).json.updating === null,
-      "the first automatic 404 check should finish after trial confirmation");
+      "the automatic 404 check for the confirmed release should finish");
     if (keys === "refused") {
       // It looks now (it writes this again as it does), so the switch has the time till its next.
       const noted = path.join(run, "permissions.json");
@@ -708,17 +710,29 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
     const [question] = await until(async () => { const open = await forms(first); return open.length && open; }, "the turn should be waiting on its question");
     const held = await until(() => heldClaude(home, session), "Claude's holder should be recorded");
     const state = path.join(run, "update.json");
-    let item, bot, setup;
+    const queue = path.join(run, "work-queue");
+    let item, bot, setup, oldFiles;
     if (predecessor) {
       setup = (await request(first, "GET", "kuvo/setup")).json;
       const added = await request(first, "POST", "kuvo/work-queue/items", { title: "Rehearsal work", operation: "rehearsal-work" }, headers);
       assert.equal(added.status, 200, added.text);
       item = added.json.item.id;
+      const saved = await request(first, "GET", "kuvo/work-queue/items/" + item);
+      assert.equal(saved.status, 200, saved.text);
+      assert.equal(saved.json.item.title, "Rehearsal work");
       const made = await request(first, "POST", "kuvo/bots", { name: "Rehearsal bot", request: "rehearsal-bot", model: { providerID: "claude-code", id: "opus" } }, headers);
       assert.equal(made.status, 201, made.text);
       bot = made.json.id ?? made.json.bot?.id;
       assert.ok(bot, made.text);
       await until(() => pending.length, "the released resident checks for updates without being asked");
+      // Through beta.103 the list lived in files. The public update leaves
+      // those files alone and starts an empty database.
+      if (!fs.existsSync(path.join(queue, "queue.db"))) {
+        oldFiles = fs.readdirSync(queue, { recursive: true })
+          .map(name => path.join(queue, name)).filter(file => fs.statSync(file).isFile())
+          .map(file => [file, fs.readFileSync(file)]);
+        assert.ok(oldFiles.some(([, bytes]) => bytes.includes(item)), "the previous release saved the item");
+      }
     } else {
       await until(async () => checks > 0 && fs.existsSync(state) && readJSON(state).round &&
         (await request(first, "GET", "kuvo/update")).json.updating === null, "its first automatic check should finish");
@@ -762,8 +776,16 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
     if (predecessor) {
       await until(() => !fs.existsSync(path.join(run, "previous")), "the released keeper confirms its trial", keeperTrialMs);
       t.diagnostic("released resident confirmed in " + Math.round(performance.now() - began) + " ms");
+      const list = await queueReady((method, route) => request(second, method, route, undefined, headers), "kuvo/work-queue?owner=all");
       const saved = await request(second, "GET", "kuvo/work-queue/items/" + item);
-      assert.equal(saved.json?.item?.title, "Rehearsal work", saved.text);
+      if (oldFiles) {
+        assert.deepEqual(list.json.items, []);
+        assert.equal(saved.status, 404, saved.text);
+        for (const [file, bytes] of oldFiles) assert.deepEqual(fs.readFileSync(file), bytes, path.relative(queue, file));
+      } else {
+        assert.equal(saved.status, 200, saved.text);
+        assert.equal(saved.json.item.title, "Rehearsal work");
+      }
       const bots = await request(second, "GET", "kuvo/bots");
       assert.ok(bots.json.bots.some(row => row.id === bot && row.name === "Rehearsal bot"), bots.text);
       assert.equal((await request(second, "GET", "kuvo/setup")).json.setup, setup.setup);
@@ -1088,7 +1110,7 @@ test("the update status reports the installed release and a keeper's failed tria
     last: {
       at: 1740000000000, result: "failed", to: "0.8.0", message: "0.8.0 didn't start here",
     },
-    updating: null, blocked: "Only a machine's own Kuvo Code folder updates itself.",
+    updating: null, blocked: "Kuvo updates automatically only in its usual folder on this computer.",
   });
   const refused = await request(ready, "POST", "kuvo/update", { now: true });
   assert.equal(refused.status, 409, refused.text);
@@ -1227,11 +1249,11 @@ test("the live update status reports checks, downloading and their actual saved 
     assert.deepEqual(busy.json, { message: "It's updating already." });
     const at = Date.now();
     checks[0].writeHead(404).end();
-    const empty = await waitStatus(s => s.last?.result === "current" && s.updating === null, "404 is the current release, not a failure");
-    assert.deepEqual(empty, { ...expectedBase, last: { at: empty.last.at, result: "current", version }, updating: null });
+    const empty = await waitStatus(s => s.last?.result === "failed" && s.updating === null, "the installed release counts on the first check");
+    assert.deepEqual(empty, { ...expectedBase, last: { at: empty.last.at, result: "failed", message: "The update list wasn’t found (404)." }, updating: null });
     assert.ok(empty.last.at >= at && empty.last.at <= Date.now());
     const round = readJSON(state).round;
-    assert.deepEqual(await look(), { check: "nothing-newer", at: empty.last.at, problem: undefined }, "nothing to prepare, and it says so");
+    assert.deepEqual(await look(), { check: "failed", at: empty.last.at, problem: undefined });
     await begin(true);
     await until(() => checks.length === 2, "the manual check is in flight");
     checks[1].end(encode(envelope(body, keypair())));
@@ -1242,19 +1264,34 @@ test("the live update status reports checks, downloading and their actual saved 
     assert.equal(readJSON(state).round, round);
     await begin(true);
     await until(() => checks.length === 3, "the next manual check is in flight");
-    checks[2].end(encode(envelope({ ...body, version: older }, key)));
-    const current = await waitStatus(s => s.latest === older && s.last?.result === "current" && s.updating === null, "older signed release does not update");
-    assert.deepEqual(current.last, { at: current.last.at, result: "current", version });
-    assert.equal((await look()).check, "nothing-newer", "an older release on the feed is nothing newer");
+    checks[2].end(encode(envelope({ ...body, version }, key)));
+    const equal = await waitStatus(s => s.updating === null, "the installed release is checked");
+    assert.equal(equal.last.result, "current");
+    assert.equal(equal.latest, version);
     await begin(true);
-    await until(() => checks.length === 4, "fresh signed check is in flight");
-    checks[3].end(encode(envelope(body, key)));
+    await until(() => checks.length === 4, "a second check of the same channel");
+    checks[3].end(encode(envelope({ ...body, version: older }, key)));
+    const stale = await waitStatus(s => s.updating === null, "older signed release is checked");
+    assert.equal(stale.last.result, "failed");
+    assert.match(stale.last.message, /older/);
+    assert.equal(stale.latest, version);
+    assert.equal((await look()).check, "failed");
+    await begin(true);
+    await until(() => checks.length === 5, "the signed list goes missing");
+    checks[4].writeHead(404).end();
+    const missing = await waitStatus(s => s.updating === null, "missing list is checked");
+    assert.equal(missing.last.result, "failed");
+    assert.equal(missing.latest, version);
+    assert.equal((await look()).check, "failed");
+    await begin(true);
+    await until(() => checks.length === 6, "fresh signed check is in flight");
+    checks[5].end(encode(envelope(body, key)));
     await until(() => packs.length === 1, "pack response is held open");
     const downloading = await waitStatus(s => s.updating === "downloading", "actual pack download is underway");
     assert.equal(downloading.latest, fresh);
     assert.equal((await look()).check, "found");
     assert.equal((await sendNow()).status, 409);
-    assert.equal(checks.length, 4);
+    assert.equal(checks.length, 6);
     assert.equal(packs.length, 1);
     packs[0].end("different bytes from the signed digest");
     const failed = await waitStatus(s => s.last?.result === "failed" && s.updating === null, "damaged signed pack failure is settled");
@@ -1263,11 +1300,11 @@ test("the live update status reports checks, downloading and their actual saved 
     await child.stop();
     child = start();
     resident = await child.ready();
-    await until(() => checks.length === 5, "the restarted keeper checks immediately");
+    await until(() => checks.length === 7, "the restarted keeper checks immediately");
     const checking = await status();
     assert.deepEqual(checking.last, failed.last);
     assert.equal(checking.updating, "checking");
-    checks[4].writeHead(404).end();
+    checks[6].writeHead(404).end();
     await waitStatus(current => current.updating === null, "the restarted keeper settles its check");
   } finally { await child.stop(); }
 });
@@ -1595,7 +1632,7 @@ test("a member preparing a release prompts the main to check its own signed feed
   const first = main.start(binary, { KUVO_TEST_RELEASE_FEED: `http://127.0.0.1:${channel.address().port}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key });
   await first.ready();
   const run = name => path.join(main.home, "run", name);
-  await until(() => fs.existsSync(run("update.json")) && readJSON(run("update.json")).last?.result === "current", () => first.log());
+  await until(() => fs.existsSync(run("update.json")) && readJSON(run("update.json")).last?.result === "failed", () => first.log());
   assert.equal(checks, 1);
   const second = member.start(binary, offer.updateEnv);
   await second.ready();
@@ -1688,7 +1725,6 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     write(path.join(peer.home, selected, "boxes.json"), signed);
   }
   write(path.join(member.home, previous, "boxes.json"), bridge);
-  write(trial, previous + "/bin");
   const sender = "ses_confirmedWork", recipient = "ses_returningWork";
   const mainChild = "ses_childOfReturning", memberChild = "ses_childOfConfirmed";
   const mainToolChild = "ses_toolChildOfReturning", memberToolChild = "ses_toolChildOfConfirmed";
@@ -1702,13 +1738,17 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   }
   const updateEnv = { KUVO_TEST_RELEASE_FEED: `${url}/boxes.json`, KUVO_TEST_RELEASE_KEY: key.key };
   const [observer, returning] = await Promise.all([main.start(binary, updateEnv).ready(), member.start(binary, updateEnv).ready()]);
+  // A running writer can see a switch begin. New candidates do not connect
+  // at all before confirmation (updates-trial), but a peer that is already
+  // connected must still be kept out of work placement during the switch.
+  write(trial, previous + "/bin");
   // The children are at work, so a stop that reaches one ends its turn.
   for (const [computer, children] of [[main, [mainChild, mainToolChild]], [member, [memberChild, memberToolChild]]]) {
     for (const child of children) await computer.agents.holdTurn(child);
   }
   const peerKey = (await request(returning, "GET", "kuvo/setup")).json.you.key;
   const announced = path.join(main.home, "run/peer-agents.json");
-  const facts = () => fs.existsSync(announced) && readJSON(announced)[peerKey]?.computer;
+  const facts = () => fs.existsSync(announced) && announcedAgents(main.home)[peerKey]?.computer;
   await until(() => {
     const said = facts();
     return said?.kuvo === bridgeVersion && said.releaseTarget === target &&
@@ -1722,19 +1762,18 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   assert.deepEqual([waiting.away, waiting.updating], [true, true]);
   const mainKey = (await request(observer, "GET", "kuvo/setup")).json.you.key;
   await until(() => {
-    try { return readJSON(path.join(member.home, "run/peer-agents.json"))[mainKey]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(member.home)[mainKey]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "the returning resident should know the confirmed main");
   const codec = await referenceMailCodec(t);
-  const mail = (from, to, peer, fields) => {
-    const source = readJSON(path.join(from.home, "run/link.json"));
-    const destination = readJSON(path.join(to.home, "run/link.json"));
-    const secret = Buffer.from(source.key, "base64url"), key = Buffer.from(peer, "base64url");
-    const payload = codec.frame(codec.Frame.mail, 0, codec.sealOneWay(encode({ at: Date.now(), ...fields }), secret, key).message);
-    const packet = { from: relayAddress(Buffer.from(source.secret, "base64url")),
-      to: relayAddress(Buffer.from(destination.secret, "base64url")), payload };
-    relay.replay(packet);
-    return { packet, secret, key };
+  const fromMain = mailBetween(relay, codec, main, member);
+  const fromMember = mailBetween(relay, codec, member, main);
+  const mail = from => from === main ? fromMain : fromMember;
+  const sendAndCheck = async (from, to, fields, why) => {
+    const id = (fields.call ?? fields.rows).id;
+    const before = relay.delivered.length;
+    mail(from).send(fields);
+    await until(() => mail(to).sent(before).some(({ delivered }) => delivered?.id === id && delivered.ok === true), why);
   };
   const calls = [];
   for (const [from, to, lead, child, peer, callerKey] of [
@@ -1749,8 +1788,9 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     const saved = { call, from: lead, to: "", peer, at, wait: false, quiet: true };
     write(file, encode(saved));
     // An already in-flight authenticated request must be ignored during the trial too.
-    const inFlight = mail(from, to, peer, { call: { id, from: lead, made: at, at, ...call } });
-    calls.push({ id, file, to, child, inFlight, result: () => doneRow(to.home, "call", id)?.at });
+    const inFlight = { call: { id, from: lead, made: at, at, ...call } };
+    mail(from).send(inFlight);
+    calls.push({ id, file, from, to, child, inFlight, result: () => doneRow(to.home, "call", id)?.at });
   }
   // A real caller, not a prebuilt outbox record, also keeps its work call through the trial.
   const requested = [];
@@ -1801,18 +1841,11 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   // A work-row receipt is handled by the same resident actor as calls. Two receipts
   // per direction prove that it processed the in-flight call and ran another outbox
   // round after the saved calls were written, without opening the trial to work.
-  for (const [from, to, peer] of [[main, member, peerKey], [member, main, mainKey]]) {
+  for (const [from, to] of [[main, member], [member, main]]) {
     for (const suffix of ["First", "Second"]) {
       const id = `rws_trialBarrier${suffix}`;
-      const before = relay.delivered.length;
-      const probe = mail(from, to, peer, { rows: { id, at: Date.now(), leads: {} } });
-      await until(() => relay.delivered.slice(before).some(({ from, to, payload }) => {
-        if (!from.equals(probe.packet.to) || !to.equals(probe.packet.from)) return false;
-        const packet = codec.readFrame(payload);
-        if (packet?.kind !== codec.Frame.mail) return false;
-        const value = JSON.parse(codec.openOneWay(packet.body, probe.secret, probe.key).payload);
-        return value.delivered?.id === id && value.delivered.ok === true;
-      }), "the remote-work actor should acknowledge the row snapshot during the trial");
+      await sendAndCheck(from, to, { rows: { id, at: Date.now(), leads: {} } },
+        "the remote-work actor should acknowledge the row snapshot during the trial");
     }
   }
   for (const { saved, to, child } of requested) {
@@ -1828,14 +1861,7 @@ test("the returning bridge stays out of work placement during its Rust trial", {
   // The returning computer must tell its peer that the trial is over before sending work.
   // The relay delivers these packets in order, but their resident actors run independently.
   const returningCall = calls.find(({ to }) => to === main);
-  const mainSecret = Buffer.from(readJSON(path.join(main.home, "run/link.json")).key, "base64url");
-  const memberPublic = codec.publicOf(returningCall.inFlight.secret);
-  const fromReturning = () => relay.delivered.flatMap(({ from, to, payload }) => {
-    if (!from.equals(returningCall.inFlight.packet.from) || !to.equals(returningCall.inFlight.packet.to)) return [];
-    const packet = codec.readFrame(payload);
-    if (packet?.kind !== codec.Frame.mail) return [];
-    return [JSON.parse(codec.openOneWay(packet.body, mainSecret, memberPublic).payload)];
-  });
+  const fromReturning = fromMember.sent;
   // The keeper owns confirmation. Publish its saved result and let the resident observe it.
   const sentBefore = fromReturning().length;
   fs.unlinkSync(trial);
@@ -1860,17 +1886,9 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     () => "the saved work calls should reach the actual resident adapter after confirmation: " + JSON.stringify(calls.map(({ id, file, result }) => ({
       id, completed: result(), pending: fs.existsSync(file) ? readJSON(file) : null,
     }))), 20000);
-  for (const { id, to, child, inFlight } of calls) {
-    // The exact packet held on trial is valid, not just an unrecognized wire shape.
-    const before = relay.delivered.length;
-    relay.replay(inFlight.packet);
-    await until(() => relay.delivered.slice(before).some(({ from, to, payload }) => {
-      if (!from.equals(inFlight.packet.to) || !to.equals(inFlight.packet.from)) return false;
-      const packet = codec.readFrame(payload);
-      if (packet?.kind !== codec.Frame.mail) return false;
-      const value = JSON.parse(codec.openOneWay(packet.body, inFlight.secret, inFlight.key).payload);
-      return value.delivered?.id === id && value.delivered.ok === true;
-    }), "the receiver should acknowledge a replay of the previously held call");
+  for (const { from, to, child, inFlight } of calls) {
+    // A caller retries the same call in fresh mail. The original packet already counted on trial.
+    await sendAndCheck(from, to, inFlight, "the receiver should acknowledge the previously held call");
     await until(() => to.agents.cancels(child) > 0, "the real stop call must take effect after confirmation");
     assert.equal(to.agents.cancels(child), 1, "the real stop call must take effect once");
   }
@@ -1882,22 +1900,9 @@ test("the returning bridge stays out of work placement during its Rust trial", {
     assert.equal(to.agents.cancels(child), 1);
     const id = path.basename(saved, ".json");
     assert.ok(doneRow(to.home, "call", id)?.at);
-    const source = readJSON(path.join(from.home, "run/link.json")), destination = readJSON(path.join(to.home, "run/link.json"));
-    const sourceSecret = Buffer.from(source.key, "base64url"), destinationSecret = Buffer.from(destination.key, "base64url");
-    const sourceAddress = relayAddress(Buffer.from(source.secret, "base64url")), destinationAddress = relayAddress(Buffer.from(destination.secret, "base64url"));
-    const original = relay.delivered.find(({ from, to, payload }) => {
-      if (!from.equals(sourceAddress) || !to.equals(destinationAddress)) return false;
-      const packet = codec.readFrame(payload);
-      return packet?.kind === codec.Frame.mail && JSON.parse(codec.openOneWay(packet.body, destinationSecret, codec.publicOf(sourceSecret)).payload).call?.id === id;
-    });
+    const original = mail(from).sent().find(value => value.call?.id === id);
     assert.ok(original, "the real caller's packet was delivered");
-    const before = relay.delivered.length;
-    relay.replay(original);
-    await until(() => relay.delivered.slice(before).some(({ from, to, payload }) => {
-      if (!from.equals(destinationAddress) || !to.equals(sourceAddress)) return false;
-      const packet = codec.readFrame(payload);
-      return packet?.kind === codec.Frame.mail && JSON.parse(codec.openOneWay(packet.body, sourceSecret, codec.publicOf(destinationSecret)).payload).delivered?.id === id;
-    }), "a repeated actual call receives its saved receipt");
+    await sendAndCheck(from, to, { call: original.call }, "a repeated actual call receives its saved receipt");
     assert.equal(to.agents.cancels(child), 1);
     assert.equal(heard().length, 1);
   }
@@ -2842,11 +2847,12 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
 });
 
 test("the Helper menu projects account rings and follows readings and sign-out", { timeout: 60000 }, async t => {
-  if (process.env.KUVO_CONFORMANCE_AGENT_FIXTURE !== "1") {
+  const fixture = process.env.KUVO_CONFORMANCE_AGENT_FIXTURE_BIN;
+  if (!fixture && process.env.KUVO_CONFORMANCE_AGENT_FIXTURE !== "1") {
     return t.skip("Use the agent-runtime-fixture build for the plan-limit source stand-in.");
   }
   const { computer, relay } = await bench(t);
-  const here = await computer("Helper account rings");
+  const here = await computer("Helper account rings", fixture ? boxBinary(fixture) : undefined);
   const { main, member } = seedPeerSetup(here.home, relay.url);
   const claude = { service: "claude", title: "Claude", boxes: [{ here: true }, { key: member.key }, { key: member.key }] };
   const other = { service: "codex", title: "Codex · Work", boxes: [{ key: main.key }], rings: { short: { used: 1.4, level: "over" }, long: { used: "bad", level: "calm" } } };

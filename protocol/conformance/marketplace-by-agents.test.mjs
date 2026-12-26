@@ -428,3 +428,28 @@ test("a service without a sign-in is added by its address with the person's yes,
   await undo(d, (await changed(d)).at(-1).id);
   assert.match(ok((await d.agent([["service_read", {}]]))[0]), /Tide Tables, localhost, works on Studio/);
 });
+
+for (const [session, mode] of [[SESSION, "fullAccess"], [CAREFUL, "askFirst"]]) {
+  test(`Marketplace rechecks the source when a proposal is accepted in ${mode}`, async t => {
+    const {saveSettings} = await import("./settings-store.mjs");
+    const d = await desk(t, offline);
+    const folder = path.join(d.box.home, "..", "work", "tidy-notes");
+    const file = path.join(folder, "SKILL.md");
+    write(file, skill("tidy-notes", "Notes are a mess", "Sort them."));
+    const command = "node /nowhere/notes-mcp.mjs";
+    const calls = [["skill_add", {from:folder}], ["service_add", {from:command, name:"notes"}]];
+    for (const reply of await d.agent(calls, session)) assert.match(ok(reply), /^Asked the user/);
+    const cards = await d.cards(session);
+    assert.equal(cards.length, 2);
+    saveSettings(d.box.home, {...settingsOf(d.box.home), permissions:[
+      {action:"read", resource:file, effect:"deny"},
+      {action:"shell", resource:command, effect:"deny"}
+    ]});
+    for (const card of cards) await t.test(card.proposal.kind, async () => {
+      const reply = await d.call("POST", `kuvo/sessions/${session}/asks/${card.id}`, yes(card), app);
+      assert.match(reply.text, /Settings › Permissions/);
+      assert.equal(fs.existsSync(d.folder("tidy-notes")), false);
+      assert.deepEqual(servers(d.box), {});
+    });
+  });
+}

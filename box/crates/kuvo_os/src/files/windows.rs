@@ -166,9 +166,8 @@ pub fn restrict_folder(folder: &Path) -> io::Result<()> {
     crate::windows::private_folder(folder)
 }
 
-/// Nothing to do: Windows exposes no equivalent of fsync on a directory. A name is kept by the
-/// move that makes it (`move_file`, `MOVEFILE_WRITE_THROUGH`, which returns once it's on the disk),
-/// of a file whose own bytes were flushed before (`sync_all`, `FlushFileBuffers`).
+/// No directory fsync here. We flush file contents and request MOVEFILE_WRITE_THROUGH.
+/// Its explicit flush guarantee covers copy-and-delete moves. We rename on one volume.
 pub fn sync_dir(_: &Path) -> io::Result<()> {
     Ok(())
 }
@@ -182,7 +181,12 @@ pub fn write_out(path: &Path, folder: bool) -> io::Result<()> {
     if folder {
         return Ok(());
     }
-    open_for_sync(path)?.sync_all()
+    write_out_file(&open_for_sync(path)?, || {})
+}
+
+/// Like `write_out`, retaining the writer's handle for delayed write errors.
+pub fn write_out_file(file: &File, flushed: impl FnOnce()) -> io::Result<()> {
+    file.sync_all().map(|()| flushed())
 }
 
 /// Nothing left to wait for, as with `sync_dir`.
@@ -667,13 +671,14 @@ impl super::PinnedDirectory {
         self.check_child(name)?;
         let mut draft = tempfile::NamedTempFile::new_in(&self.path)?;
         draft.write_all(bytes)?;
+        super::note_wait(&self.path);
         draft.as_file().sync_all()?;
         let draft = draft.into_temp_path();
         self.check()?;
         check()?;
         let target = self.path.join(name);
         if replace_existing {
-            replace(&draft, &target)
+            super::replace(&draft, &target)
         } else {
             publish_new(&draft, &target)
         }

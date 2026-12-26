@@ -241,7 +241,7 @@ impl ArtifactStore {
         inner.catch_up(&options.shown)?;
         inner.resolve_files()?;
         if let Some((prev, checkpoints)) = citations && prev != checkpoints {
-            super::prepare::save_citation_checkpoints(&d.root, &checkpoints);
+            super::prepare::save_citation_checkpoints(&d.root, &prev, &checkpoints);
         }
         Ok(d.inner.get_or_init(|| Arc::new(Mutex::new(inner))))
     }

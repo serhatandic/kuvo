@@ -48,7 +48,10 @@ export const CURRENT_BOXES = "boxes-current.json";
 /** A release's own signed record on its own tag, from 0.8.0 on. */
 export const RECORD = "boxes-release.json";
 /** The installers on a channel, beside its feeds; the scripts that install them go last. */
-const INSTALLERS = ["KuvoCode.dmg", "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe"];
+export const MAC_DMG = "Kuvo.dmg";
+// Earlier betas build the manual download URL themselves. Old Latest links use this name too.
+export const OLD_MAC_DMG = "KuvoCode.dmg";
+const INSTALLERS = [MAC_DMG, OLD_MAC_DMG, "KuvoSetup-x64.exe", "KuvoSetup-arm64.exe"];
 const SCRIPTS = ["install.ps1", "install.sh"];
 
 const valid = version => /^\d+\.\d+\.\d+(-beta\.\d+)?$/.test(version);
@@ -84,7 +87,9 @@ export function staged(version) {
 
 /** What's staged besides: 0.8.0 carries its feed and record under both names. */
 export function stagedCopies(version) {
-  return lane(version) === "stone" ? [[CURRENT_APPCAST, "appcast.xml"], [RECORD, "boxes.json"]] : [];
+  const copies = [[OLD_MAC_DMG, MAC_DMG]];
+  if (lane(version) === "stone") copies.push([CURRENT_APPCAST, "appcast.xml"], [RECORD, "boxes.json"]);
+  return copies;
 }
 
 /**
@@ -188,7 +193,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(im
       const missing = faults(version);
       if (missing.length) throw new Error(missing.join("\n"));
       const at = `https://github.com/serhatandic/kuvo/releases/download/v${version}`;
-      console.log(`Kuvo ${version}${isStable(version) ? "" : ", a beta"}.\n\n${section(version)}\n\n### Download\n\nMac users can download KuvoCode.dmg. Windows users can choose KuvoSetup-x64.exe or KuvoSetup-arm64.exe.\n\nTo install from a terminal, run \`curl -fsSL ${at}/install.sh | sh\` on Linux or a Mac, or \`irm ${at}/install.ps1 | iex\` in PowerShell on Windows.`);
+      console.log(`Kuvo ${version}${isStable(version) ? "" : ", a beta"}.\n\n${section(version)}\n\n### Download\n\nMac users can download ${MAC_DMG}. Windows users can choose KuvoSetup-x64.exe or KuvoSetup-arm64.exe.\n\nTo install from a terminal, run \`curl -fsSL ${at}/install.sh | sh\` on Linux or a Mac, or \`irm ${at}/install.ps1 | iex\` in PowerShell on Windows.`);
     }
     else if (what === "staged" && rest.length === 2 && ["appcast", "boxes"].includes(rest[1])) console.log(staged(rest[0])[rest[1]]);
     else if (what === "copies" && rest.length === 1) for (const [copy, of] of stagedCopies(rest[0])) console.log(`${copy} ${of}`);

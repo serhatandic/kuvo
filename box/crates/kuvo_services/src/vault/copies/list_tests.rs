@@ -226,6 +226,54 @@ fn a_new_computer_gets_the_whole_list_in_pages_from_whoever_has_it() {
 }
 
 #[test]
+fn an_oversize_answer_is_reported_once_and_waits_for_a_new_list() {
+    let now = Instant::now();
+    let mut setup = Setup::of(2);
+    setup.add(0..30);
+    let around = setup.around(1);
+    setup.computers[1].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
+    let (from, ask) = setup.computers[1].list.asks(&around, later(now, 20)).unwrap().remove(0);
+    let ask: Ask = serde_json::from_value(ask["ask"].clone()).unwrap();
+    let mut answer = setup.computers[0].list.answers(&ask).unwrap().remove(0);
+    answer["page"]["of"] = json!(MOST_PAGES + 1);
+    let page = || serde_json::from_value(answer["page"].clone()).unwrap();
+    let list = &mut setup.computers[1].list;
+    assert!(list.given(from, page()).is_err());
+    assert!(!list.given(from, page()).unwrap());
+    assert!(list.asks(&around, later(now, 60)).unwrap().is_empty());
+    assert!(list.closed(&around, later(now, 60)).unwrap().is_some());
+    setup.add(30..31);
+    setup.share(later(now, 120));
+    assert_eq!(setup.has(1).len(), 31);
+}
+
+#[test]
+fn an_oversize_answer_leaves_the_other_computers_to_ask() {
+    let now = Instant::now();
+    let mut setup = Setup::of(3);
+    setup.away.insert(2);
+    setup.add(0..30);
+    setup.share(later(now, 20));
+    assert_eq!(setup.has(1).len(), 30);
+    setup.away.clear();
+    let around = setup.around(2);
+    setup.computers[2].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
+    let (from, ask) = setup.computers[2].list.asks(&around, later(now, 20)).unwrap().remove(0);
+    assert_eq!(from, setup.computers[0].key);
+    let ask: Ask = serde_json::from_value(ask["ask"].clone()).unwrap();
+    let mut answer = setup.computers[0].list.answers(&ask).unwrap().remove(0);
+    answer["page"]["of"] = json!(MOST_PAGES + 1);
+    let page = serde_json::from_value(answer["page"].clone()).unwrap();
+    assert!(setup.computers[2].list.given(from, page).is_err());
+    assert!(setup.computers[2].list.closed(&around, later(now, 21)).unwrap().is_some());
+    let next = setup.computers[2].list.asks(&around, later(now, 21)).unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].0, setup.computers[1].key);
+    setup.answer(2, next[0].0, &next[0].1);
+    assert_eq!(setup.has(2).len(), 30);
+}
+
+#[test]
 fn rows_a_member_made_up_or_left_out_are_never_taken() {
     let now = Instant::now();
     let mut setup = Setup::of(3);
@@ -625,16 +673,27 @@ fn put_back(told: bool, since: usize, more: usize) {
 
 #[test]
 fn a_large_change_isnt_asked_for_while_its_on_its_way_though_the_one_before_was_missing_too() {
-    let start = Instant::now();
     let mut setup = Setup::of(2);
     let around = setup.around(1);
-    let first = setup.add(0..5_000);
-    setup.computers[1].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
-    assert!(first.is_some() && setup.computers[1].list.asks(&around, start).unwrap().is_empty());
-    std::thread::sleep(Duration::from_millis(300));
+    assert!(setup.add(0..5_000).is_some());
+    let earlier = Signed::read(&setup.signed).unwrap();
     setup.add(5_000..10_000);
-    setup.computers[1].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
-    let asks = |setup: &mut Setup, after: Duration| setup.computers[1].list.asks(&around, start + after).unwrap().len();
-    assert_eq!(asks(&mut setup, ASKING_AGAIN + Duration::from_millis(200)), 0, "this one was only just signed");
-    assert_eq!(asks(&mut setup, ASKING_AGAIN + Duration::from_secs(5)), 1);
+    let latest = Signed::read(&setup.signed).unwrap();
+
+    let list = &mut setup.computers[1].list;
+    list.follow(earlier).unwrap();
+    // Age only the first signature. The second must start its own wait.
+    let first = list.behind.as_mut().unwrap();
+    let start = first.signed - Duration::from_secs(1);
+    first.signed = start;
+    first.since = start;
+    assert!(list.asks(&around, start).unwrap().is_empty());
+
+    list.follow(latest).unwrap();
+    let behind = list.behind.as_ref().unwrap();
+    assert_eq!(behind.since, start, "the first change is still missing");
+    assert!(behind.signed > start);
+    let retry = behind.signed + ASKING_AGAIN;
+    assert!(list.asks(&around, retry - Duration::from_millis(1)).unwrap().is_empty(), "this one was only just signed");
+    assert_eq!(list.asks(&around, retry).unwrap().len(), 1);
 }

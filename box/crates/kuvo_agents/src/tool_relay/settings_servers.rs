@@ -1,7 +1,7 @@
 //! The computer's MCP servers for a conversation's folder (Settings › MCP
 //! Servers and Marketplace, a project's own), read from the same
 //! settings files OpenCode reads, in its order, with the box's own sign-ins
-//! (`mcp_oauth`): OpenCode isn't started to list them. Kuvo Code's own tools aren't
+//! (`mcp_oauth`): OpenCode isn't started to list them. Kuvo's own tools aren't
 //! among them (each agent is given those anyway), nor those turned off, nor a
 //! marketplace app the folder's scope leaves out.
 

@@ -159,8 +159,17 @@ fn word<'a>(args: &'a serde_json::Map<String, Value>, field: &str) -> Option<&'a
 
 impl MarketplaceService {
     /// `skill_add`: what `from` leads to, on a card.
-    pub async fn add_skills(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
+    pub async fn add_skills(&self, args: &serde_json::Map<String, Value>, access: crate::tool_access::ToolAccess) -> Result<Came, String> {
+        crate::skills::look::SOURCE.scope(access, self.from_source(args)).await
+    }
+
+    async fn from_source(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
         let from = word(args, "from").filter(|from| from.len() <= TEXT).ok_or("Give from: a link, a repository like owner/name, a folder on this computer, or the name of one of Kuvo's own skills.")?;
+        // A pasted file or tree URL can become a repository lookup.
+        // Weigh the exact address first, before that conversion.
+        if let Ok(url) = url::Url::parse(from) && matches!(url.scheme(), "http" | "https") {
+            crate::skills::look::check_link(url.as_str()).await.map_err(|why| why.message)?;
+        }
         let chosen: Vec<&str> = args.get("skills").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::trim).filter(|name| !name.is_empty()).collect();
         self.refresh_installations().await.map_err(message)?;
         let why = word(args, "why").map(str::to_owned);
@@ -236,7 +245,11 @@ impl MarketplaceService {
     }
 
     /// `skill_change`: what gives agents more is asked on a card, and the rest is done at once.
-    pub async fn change_skill(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
+    pub async fn change_skill(&self, args: &serde_json::Map<String, Value>, access: crate::tool_access::ToolAccess) -> Result<Came, String> {
+        crate::skills::look::SOURCE.scope(access, self.change_skill_from_source(args)).await
+    }
+
+    async fn change_skill_from_source(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
         let named = word(args, "skill").ok_or("Give skill: its name, as skill_read lists it.")?;
         self.refresh_installations().await.map_err(message)?;
         let act = word(args, "do").unwrap_or_default();

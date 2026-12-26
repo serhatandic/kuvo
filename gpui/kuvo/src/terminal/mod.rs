@@ -143,7 +143,7 @@ impl TerminalView {
     /// is answered at once (tests and shots, against the stand-in), and nothing waits on a clock.
     pub fn new(client: BoxClient, live: bool, directory: Option<String>, cx: &mut Context<Self>) -> TerminalView {
         let asked = Asked::default();
-        let config = Config { scrolling_history: SCROLLBACK, ..Config::default() };
+        let config = Config { osc52: alacritty_terminal::term::Osc52::OnlyCopy, scrolling_history: SCROLLBACK, ..Config::default() };
         let term = Term::new(config, &Cells { rows: 24, cols: 80 }, asked.clone());
         let mut view = TerminalView {
             client,
@@ -294,7 +294,15 @@ impl TerminalView {
         for event in asked {
             match event {
                 Event::PtyWrite(text) => self.send(&text),
-                Event::ClipboardStore(_, text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+                Event::ClipboardStore(_, text) if self.shown => {
+                    if let Some(active) = cx.active_window() {
+                        let _ = active.update(cx, |_, window, cx| {
+                            if window.is_window_active() && self.focus.is_focused(window) {
+                                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                            }
+                        });
+                    }
+                }
                 Event::ColorRequest(index, format) => {
                     let rgb = Palette::of(cx.theme()).rgb_of(index, self.term.colors());
                     self.send(&format(rgb));

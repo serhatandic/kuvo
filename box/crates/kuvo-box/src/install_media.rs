@@ -114,7 +114,7 @@ fn move_app(
         (true, Verdict::App07 | Verdict::AppBox) => Some((
             1,
             "refused",
-            "Kuvo Code has your sessions and settings on this Mac already: they move into their new place instead.",
+            "This Mac already has your Kuvo sessions and settings. Move them to their new folder instead.",
         )),
         (false, Verdict::Fresh) => Some((
             1,
@@ -124,7 +124,7 @@ fn move_app(
         (_, Verdict::Back) => Some((
             1,
             "refused",
-            "Kuvo Code's sessions on this Mac were moved back: they move again when you ask.",
+            "Your sessions on this Mac were moved back. You can move them to Kuvo again when you’re ready.",
         )),
         (true, Verdict::Moving) => Some((
             1,

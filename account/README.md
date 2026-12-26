@@ -292,6 +292,22 @@ docker network connect edge-kuvoaccount <the edge proxy's container>   # or add 
 ```
 
 The edge project provisions the `edge-kuvoaccount` network in `scripts/create-networks.sh`.
+Roll out the edge changes in this order.
+
+1. Check the edge's `cloudflare-aop.conf`. Enable Cloudflare's client certificates for
+   Authenticated Origin Pulls on `link.kuvo.run` and `sandbox-broker.kuvo.run`, then on
+   `kuvolink.porigam.com.tr` in its separate zone. Verify that `api.kuvo.run` already has
+   them enabled and leave that setting in place.
+2. Back up the account database, then deploy the account service.
+3. Install all five nginx files together. They are `01-kuvo-common.conf`, `kuvo-link.conf`,
+   `kuvo-link-proxy.conf`, `kuvo-account.conf` and `kuvo-sandbox-broker.conf`.
+   Run `nginx -t`, then reload nginx once it passes. Check both relay names and the broker.
+
+Rolling back nginx alone is safe. Before turning off Authenticated Origin Pulls for the
+three names, remove the `cloudflare-aop.conf` includes from `kuvo-link-proxy.conf` and
+`kuvo-sandbox-broker.conf`. Run `nginx -t` and reload nginx after it passes. Only then
+turn off the Cloudflare settings. Leave the account host's setting in place.
+
 The server blocks in `nginx/kuvo-account.conf` use the shared http-level settings in
 `../relay/nginx/01-kuvo-common.conf`, the edge listen and TLS includes, and Let’s Encrypt
 certificates (the edge mounts `data/letsencrypt` at `/etc/letsencrypt`). HTTP serves ACME
@@ -725,8 +741,10 @@ service's admin or other routes, or port 25. What enforces it:
   key does nothing for another (`test/isolation.test.ts`, which fails without the host rule; the
   nginx blocks are checked by the same test). nginx limits the broker per rental, with a loose cap
   per address, in case many machines leave boat from one address.
-- **The owner's main computer**: it enrolls only rentals whose hold it took itself, and removes only
-  computers it invited as rentals, so the service alone can't add or remove someone's computers.
+- **The owner's main computer**: it enrolls only rentals whose hold it took itself, as many as were
+  chosen there and within 30 days, and removes only computers it invited as rentals, so the service
+  alone can't add or remove someone's computers. What it could still do is in
+  `docs/architecture/security.md` (Rented computers).
 - **Public anyway**: `api.kuvo.run` and boat's API are on the open web, so their own checks
   (Cloudflare, nginx, sessions, the admin key; boat's key, which no rental has) protect them.
 

@@ -329,6 +329,13 @@ fn at_home(command: AtHome<'_>) -> Outcome {
     {
         return Ok(ExitCode::SUCCESS);
     }
+    // Commands that still change this home directly, outside the resident.
+    // The keeper, its probe and administrative stop and repair must still run.
+    if matches!(command, AtHome::Settings(_) | AtHome::Seed | AtHome::Join | AtHome::RentalJoin
+        | AtHome::Recovery { apply: true })
+    {
+        kuvo_keeper::Admission::require_open(home.root())?;
+    }
     // An enrollment's code is read, and on Windows checked, before the home is made.
     let joining = matches!(command, AtHome::Join);
     let code = joining
@@ -381,7 +388,7 @@ fn at_home(command: AtHome<'_>) -> Outcome {
             Ok(ExitCode::SUCCESS)
         }
         AtHome::Route(route) => {
-            open_moved(&home)?;
+            open_moved(&home, kuvo_store::kuvo_updates::switching(home.root()))?;
             block_on(async {
                 tokio::select! {
                     result = ssh::pipe(home.root(), route, tokio::io::stdin(), tokio::io::stdout()) => result?,
@@ -412,12 +419,14 @@ fn at_home(command: AtHome<'_>) -> Outcome {
             use std::io::Read as _;
             let mut input = Vec::new();
             io::stdin().lock().read_to_end(&mut input)?;
+            kuvo_keeper::Admission::require_open(home.root())?;
             let answer = kuvo_setup::seed::take(&home, &input).await;
             println!("{}", serde_json::to_string(&answer)?);
             Ok(())
         }),
         AtHome::Recovery { apply: true } => block_on(async {
             let receipt = read_installer_input(514)?;
+            kuvo_keeper::Admission::require_open(home.root())?;
             let message = kuvo_setup::installer::apply_cancellation(&home, &receipt).await?;
             println!("{message}");
             Ok(())
@@ -431,6 +440,7 @@ fn at_home(command: AtHome<'_>) -> Outcome {
         AtHome::RentalJoin => block_on(serve::rental::bootstrap(&home)),
         AtHome::Join => block_on(async {
             let name = hostname::get()?.to_string_lossy().into_owned();
+            kuvo_keeper::Admission::require_open(home.root())?;
             let joined = kuvo_setup::installer::join_resolved(&home, name, &code).await?;
             println!("{}", serde_json::to_string(&joined)?);
             Ok(())
@@ -469,7 +479,14 @@ pub(crate) fn runtime() -> io::Result<tokio::runtime::Runtime> {
 }
 
 /// A finished move is picked up before the resident or an SSH exchange reads the home.
-fn open_moved(home: &Home) -> Result<(), Box<dyn std::error::Error>> {
+fn open_moved(home: &Home, switching: bool) -> Result<(), Box<dyn std::error::Error>> {
+    // Installed updates start on the current layout. Only a stopped,
+    // standalone installation may rewrite the layout (including the link,
+    // kit and old outbox). An incomplete move can't pass a release trial.
+    if switching && kuvo_store::layout::inspect(home)? != kuvo_store::layout::Layout::Current
+    {
+        return Err(io::Error::other("A home move must finish before the update can start.").into());
+    }
     let platform = Platform::current();
     let account_home = Account::current()?.home_folder(platform, &env::vars_os().collect())?;
     kuvo_move::open(home, platform, Some(&account_home), |_| {})?;
@@ -512,10 +529,10 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
     if kuvo_setup::wipe::finish(home.root())? && !home.root().exists() {
         return Ok(ExitCode::SUCCESS);
     }
-    open_moved(home)?;
-    // (A removal that was cut short before this Kuvo was set up here: nothing waits for it.)
-    let root = home.root().to_owned();
-    std::thread::Builder::new().name("earlier-removal".into()).spawn(move || finish_earlier_removal(kuvo_setup::leaving::finish_left(&root)))?;
+    // Capture the selection before anything (including a delayed Helper
+    // launch) can outlive a failed first trial with Rust still selected.
+    let admission = kuvo_keeper::Admission::at_start(home)?;
+    open_moved(home, admission.is_some())?;
     let mut owner = serve::ResidentHome::default();
     let runtime = runtime()?;
     let result = runtime.block_on(async {
@@ -550,6 +567,7 @@ fn serve(home: &Home, helper: bool, supervised: bool) -> Outcome {
         let resident = serve::run(
             home.root(),
             &mut owner,
+            admission,
             launch,
             helper_ended,
             resident_shutdown(home.root(), supervised),
@@ -685,7 +703,7 @@ fn wsl_startup(home: &Home, distro: &str) -> Outcome {
     #[cfg(not(target_os = "linux"))]
     let _ = (home, distro);
     eprintln!(
-        "Kuvo Code couldn’t set up Windows sign-in startup. Sign in to Windows, check that WSL interop is enabled, then try again."
+        "Kuvo couldn’t set up Windows sign-in startup. Sign in to Windows, check that WSL interop is enabled, then try again."
     );
     Ok(ExitCode::FAILURE)
 }

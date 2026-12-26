@@ -400,7 +400,7 @@ impl Handle {
                         )}),
                     },
                 };
-                let _ = handle.send_reply(key.0, &setup, &key.1, answer).await;
+                let _ = handle.send_reply(key.0, &setup, &key.1, answer, mutating).await;
                 (key, mutating)
             });
         }
@@ -412,12 +412,15 @@ impl Handle {
         setup: &str,
         id: &str,
         answer: Answer,
+        changes: bool,
     ) -> Result<(), Error> {
         let relay = self.relay.as_ref().ok_or(Error::Offline)?;
         let host = self.destination(peer, setup)?;
-        let payload = json!({"acted": Acted { id: id.to_owned(), answer }});
-        let mails = crate::parts::memory_work_queue_mails(payload, self.reader.now())
-            .ok_or(Error::TooLarge)?;
+        let view = self.reader.view();
+        let answered = crate::Answered { status: answer.status, value: answer.value, changes, here: &view.roster.name };
+        let mails = crate::parts::memory_answer_mails(answered, self.reader.now(), |status, value| {
+            json!({"acted": Acted { id: id.to_owned(), answer: Answer { status, value } }})
+        });
         relay.sender.memory_mail(host, mails, None).await?;
         Ok(())
     }

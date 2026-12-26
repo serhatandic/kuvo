@@ -48,7 +48,7 @@ else
     # Through security's own command input, so the key is never on a command line.
     KEY=$(base64 < "$TMP/key.pem" | tr -d '\n')
     printf 'add-generic-password -s "%s" -a %s -l "%s" -j "%s" -w %s\n' "$SERVICE" "$ACCOUNT" "$SERVICE" \
-        "Signs what Kuvo Code's remote machines run (box releases)." "$KEY" | security -i >/dev/null
+        "Signs what Kuvo's remote machines run (box releases)." "$KEY" | security -i >/dev/null
     if ! security find-generic-password -s "$SERVICE" -a "$ACCOUNT" >/dev/null 2>&1; then
         echo "The key couldn't be kept in your keychain." >&2
         exit 1

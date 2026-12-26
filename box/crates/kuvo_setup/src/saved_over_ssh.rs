@@ -23,7 +23,7 @@ const PHONE_LINK: &str = "phone-link.json";
 pub(crate) fn saved_connections(
     files: &Files,
 ) -> Option<std::collections::BTreeMap<String, kuvo_peers::manage::SavedSsh>> {
-    let link = files.read::<crate::model::Link>("run/link.json").ok().flatten()?;
+    let link = files.link::<crate::model::Link>().ok().flatten()?;
     let saved = saved_machines(files).ok()?;
     let roster = link.member_list().ok()?;
     Some(

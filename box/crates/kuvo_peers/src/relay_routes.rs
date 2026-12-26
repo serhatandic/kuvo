@@ -8,6 +8,7 @@ use std::future::Future;
 use http::StatusCode;
 use http::{HeaderMap, HeaderName, HeaderValue, Method};
 use http_body_util::BodyExt;
+use kuvo_protocol::version::{ROUTE_VERSION, ROUTE_VERSION_HEADER};
 use kuvo_server::socket::{Message as Ws, Socket};
 use kuvo_server::{
     Caller, DispatchRequest, Dispatcher, Pairing, Refusal, Reply, Transport, ssh::Pairings,
@@ -26,7 +27,6 @@ use crate::{
 };
 
 const MAX_REQUESTS: usize = 64;
-const MAX_BODY: usize = 16 * 1024 * 1024;
 const CHUNK: usize = 48_000;
 const TOO_MANY: &str =
     "Too much is open on this computer from here. Close something and try again.";
@@ -98,6 +98,25 @@ enum Input {
         end: Option<bool>,
     },
     Cancel,
+}
+
+/// Why a request isn't taken, whatever it asks.
+fn refused(head: &Input, starting: bool, full: bool) -> Option<Refusal> {
+    let Input::Req { method, headers, .. } = head else { return None };
+    let busy = |why| Some(Refusal::new(StatusCode::SERVICE_UNAVAILABLE, why));
+    if starting {
+        return busy("Kuvo is still starting. Try again in a moment.");
+    }
+    if full {
+        return busy(TOO_MANY);
+    }
+    let readable = Method::from_bytes(method.as_bytes()).is_ok()
+        && headers.iter().all(|(name, value)| HeaderName::from_bytes(name.as_bytes()).is_ok() && HeaderValue::from_str(value).is_ok());
+    (!readable).then(unreadable)
+}
+
+fn unreadable() -> Refusal {
+    Refusal::new(StatusCode::BAD_REQUEST, "This computer can’t read that request.")
 }
 
 /// Whether a request asks for a socket (`upgrade: websocket`).
@@ -180,7 +199,18 @@ impl Routes {
             return;
         };
         session.requests.retain(|_, request| !request.ended());
+        let (starts, asked) = (message.head["t"] == "req", message.head["id"].as_u64());
         let Ok(head) = serde_json::from_value::<Head>(message.head) else {
+            // (One that's running, or not known here, has its own answer or none to give.)
+            if let Some(request) = asked
+                && match session.requests.get(&request) {
+                    Some(Request::Reading(_)) => session.requests.remove(&request).is_some(),
+                    Some(_) => false,
+                    None => starts,
+                }
+            {
+                refuse(&mut self.jobs, session, id, request, unreadable(), relay);
+            }
             return;
         };
         if matches!(head.request, Input::Cancel) {
@@ -198,19 +228,8 @@ impl Routes {
             if session.requests.contains_key(&head.id) {
                 return;
             }
-            let refusal = if dispatcher.is_none() {
-                Some("Kuvo Code is still starting. Try again in a moment.")
-            } else if session.requests.len() >= MAX_REQUESTS {
-                Some(TOO_MANY)
-            } else {
-                None
-            };
-            if let Some(reason) = refusal {
-                let busy = Refusal::new(StatusCode::SERVICE_UNAVAILABLE, reason).reply();
-                let relay = relay.clone();
-                spawn(&mut self.jobs, session.cancel.child_token(), async move {
-                    answer(id, head.id, busy, &relay).await;
-                });
+            if let Some(refusal) = refused(&head.request, dispatcher.is_none(), session.requests.len() >= MAX_REQUESTS) {
+                refuse(&mut self.jobs, session, id, head.id, refusal, relay);
                 return;
             }
         }
@@ -301,7 +320,11 @@ impl Routes {
                 let Some(Request::Reading(mut request)) = session.requests.remove(&head.id) else {
                     return;
                 };
-                if request.body.len() + message.body.len() > MAX_BODY {
+                // (The rest of it finds no request here, and is let go.)
+                if request.body.len() + message.body.len() > frames::MAX_REQUEST {
+                    let files = (frames::MAX_REQUEST / 4 * 3) >> 20;
+                    let refusal = Refusal::new(StatusCode::PAYLOAD_TOO_LARGE, format!("This is too big to send to another computer at once (about {files} MB of files at most). Attach fewer or smaller files."));
+                    refuse(&mut self.jobs, session, id, head.id, refusal, relay);
                     return;
                 }
                 request.body.extend_from_slice(&message.body);
@@ -349,6 +372,17 @@ fn spawn(
             () = job => {}
             () = cancel.cancelled() => {}
         }
+    });
+}
+
+/// Answers a request that isn't taken. One left without an answer would be waited for as long as
+/// this computer is there.
+fn refuse(jobs: &mut JoinSet<()>, session: &Session, id: Id, request: u64, refusal: Refusal, relay: &relay::Sender) {
+    let relay = relay.clone();
+    let mut reply = refusal.reply();
+    reply.headers.insert(ROUTE_VERSION_HEADER, HeaderValue::from_static(ROUTE_VERSION));
+    spawn(jobs, session.cancel.child_token(), async move {
+        answer(id, request, reply, &relay).await;
     });
 }
 

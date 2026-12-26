@@ -73,6 +73,12 @@ pub struct Row {
     pub made: Vec<String>,
 }
 
+impl kuvo_peers::copies::PageRow for Row {
+    fn bytes(&self) -> usize {
+        serde_json::to_vec(self).map_or(usize::MAX, |json| json.len())
+    }
+}
+
 impl Row {
     pub fn new(owner: impl Into<String>, item: Value) -> Self {
         Self { owner: owner.into(), item, made: Vec::new() }

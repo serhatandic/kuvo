@@ -706,7 +706,8 @@ fn write_place(
     if let Some(folder) = file.parent() {
         std::fs::create_dir_all(folder)?;
     }
-    kuvo_store::files::write_atomic(file, &serde_json::to_vec(&all)?)
+    // (True only while this computer is up: a power cut ends what runs, and it's said anew at the start.)
+    kuvo_store::files::write_atomic_unflushed(file, &serde_json::to_vec(&all)?)
 }
 
 #[cfg(test)]

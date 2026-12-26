@@ -235,7 +235,7 @@ impl Projection {
         if self.listed > self.told {
             let diff = self.listed - self.told;
             events.push(TurnEvent::Notice(format!(
-                "Grok Build used {diff} more {} than it reports to Kuvo Code.",
+                "Grok Build used {diff} more {} than it reports to Kuvo.",
                 if diff == 1 { "tool" } else { "tools" }
             )));
         }

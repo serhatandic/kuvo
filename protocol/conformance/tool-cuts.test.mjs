@@ -142,7 +142,7 @@ for (const step of ["old-files-read", "old-files-in", "old-files-going"])
 
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 test("an update that goes back finds its files, and what was done meanwhile isn't done again by either", { timeout: 180000, skip: !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to a released kuvo-box from before the database." }, async t => {
-  const lab = await labWith(t), older = boxBinary(previous), mark = path.join(lab.home, "run/previous");
+  const lab = await labWith(t), older = boxBinary(previous), mark = path.join(lab.home, "run/test-storage-trial");
   const send = nonce => ["send_message", { to: "ses_target", text: `Look at ${nonce}.` }, nonce];
   const said = {};
   const run = async (binary, ...calls) => {

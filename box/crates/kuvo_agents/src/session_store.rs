@@ -900,7 +900,7 @@ impl SessionStore {
         .await
     }
 
-    /// Kuvo Code's instructions for the conversation (its worktree, the
+    /// Kuvo's instructions for the conversation (its worktree, the
     /// computer it moved to, its project's folders), as its agent is told
     /// them: each entry in order, a paragraph apart. For a bot's, with its own skills as they are
     /// in its folder now.
@@ -992,13 +992,13 @@ impl SessionStore {
         .map(|_| ())
     }
 
-    /// Kuvo Code's instructions for the conversation (`kuvoInstructions`); none for one not here.
+    /// Kuvo's instructions for the conversation (`kuvoInstructions`); none for one not here.
     pub async fn kuvo_instructions(&self, id: &str) -> io::Result<Option<Map<String, Value>>> {
         let session = id.to_owned();
         self.mutate_existing_with(id, move |folder| instruction_entries(folder, &session)).await
     }
 
-    /// One of Kuvo Code's instructions for the conversation (`kuvoInstructions`), set or taken
+    /// One of Kuvo's instructions for the conversation (`kuvoInstructions`), set or taken
     /// away (`None`). False for one not here.
     pub async fn set_instruction(
         &self,
@@ -1977,6 +1977,14 @@ fn visit_legacy_retention(
     folder: &Path,
     visit: &mut impl FnMut(&[Value]),
 ) -> io::Result<()> {
+    match fs::File::open(folder.join("messages.json")) {
+        Ok(file) => visit_legacy_rows(file, visit),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+fn visit_legacy_rows(file: fs::File, visit: &mut impl FnMut(&[Value])) -> io::Result<()> {
     use serde::de::{SeqAccess, Visitor};
     use std::fmt;
 
@@ -2006,16 +2014,12 @@ fn visit_legacy_retention(
             Ok(())
         }
     }
-    let file = match fs::File::open(folder.join("messages.json")) {
-        Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error),
-    };
     let mut reader = serde_json::Deserializer::from_reader(io::BufReader::new(file));
     serde::de::Deserializer::deserialize_seq(
         &mut reader,
         Stream { visit, batch: Vec::new() },
     )
+    .and_then(|()| reader.end())
     .map_err(|error| io::Error::new(ErrorKind::InvalidData, error.to_string()))
 }
 
@@ -2074,27 +2078,28 @@ fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
 /// How long a write to a transcript waits for a database another holds, unless its writer says.
 const WRITE_BUSY: Duration = Duration::from_secs(1);
 
+fn transcript_schema(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS message(
+            position INTEGER PRIMARY KEY, id TEXT, body TEXT NOT NULL,
+            insight TEXT, artifacts TEXT
+        );
+        CREATE INDEX IF NOT EXISTS message_id ON message(id);",
+    )
+}
+
 fn open_transcript_for_write(
     file: &Path,
     progress: Option<&sqlite::WalBatch>,
     busy: Duration,
 ) -> io::Result<rusqlite::Connection> {
-    let mut db = sqlite::open_wal_in_batch(
-        file,
-        busy,
-        "Coding-agent transcript",
-        &[|db| {
-            db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS message(
-                    position INTEGER PRIMARY KEY, id TEXT, body TEXT NOT NULL,
-                    insight TEXT, artifacts TEXT
-                );
-                CREATE INDEX IF NOT EXISTS message_id ON message(id);",
-            )
-        }],
-        progress,
-    )
-    .map_err(io::Error::other)?;
+    let mut db = sqlite::open_wal_in_batch(file, busy, "Coding-agent transcript", &[transcript_schema], progress)
+        .map_err(io::Error::other)?;
+    transcript_indexes(&mut db)?;
+    Ok(db)
+}
+
+fn transcript_indexes(db: &mut rusqlite::Connection) -> io::Result<()> {
     // An additive index understood by newer readers. Keep the transcript format at v1:
     // older Rust and TypeScript writers can still read/update message, and SQLite records
     // their changes too. One current revision a position, not a growing write journal.
@@ -2123,8 +2128,8 @@ fn open_transcript_for_write(
         ).map_err(io::Error::other)?;
         tx.commit().map_err(io::Error::other)?;
     }
-    aliases::advance(&mut db).map_err(io::Error::other)?;
-    Ok(db)
+    aliases::advance(db).map_err(io::Error::other)?;
+    Ok(())
 }
 
 fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {

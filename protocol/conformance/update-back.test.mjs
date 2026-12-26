@@ -66,7 +66,7 @@ async function run(t, plan, step, time, stays = false) {
   const here = await computer(`update-back-${plan}-${step}-${time}${stays ? "-stays" : ""}`);
   here.agents.seed(session, { directory: here.home });
   here.agents.script(words.msg_work, [{ update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Working." } } }, { until: "worked" }]);
-  const mark = path.join(here.home, "run/previous");
+  const mark = path.join(here.home, "run/test-storage-trial");
   const direct = text => here.agents.inputs().filter(prompt => prompt.includes(text)).length;
   let interrupted = [];
   // A stopped message may first reach the agent as context for the next one. Quoting
@@ -222,7 +222,7 @@ for (const step of [undefined, "line-filed#1", "line-filed#2", "line-saved#1", "
       assert.deepEqual(await old.waits(), ["msg_b", "msg_c", "msg_d"].map(waits));
       await old.stop();
 
-      const mark = path.join(here.home, "run/previous");
+      const mark = path.join(here.home, "run/test-storage-trial");
       const started = async env => {
         const child = here.start(undefined, env);
         const record = await child.ready();

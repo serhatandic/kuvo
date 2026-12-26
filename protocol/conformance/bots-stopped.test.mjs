@@ -121,7 +121,7 @@ test("a bot shows it stopped only where its own conversation did, never while it
 
 // Your other computer shows the bot as its own computer says it (`elsewhere` in `kuvo/bots`): a
 // session it started that failed doesn't make it stopped there either, and at work beats stopped,
-// even where its own computer is from before that (Kuvo Code beta.61, as KUVO_LEAD_BIN): Studio runs
+// even where its own computer is from before that (Kuvo beta.61, as KUVO_LEAD_BIN): Studio runs
 // KUVO_LEAD_BIN (this build by default), Lab this build.
 const leadFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
 const lead = fs.existsSync(leadFile ?? "") ? boxBinary(leadFile) : null;

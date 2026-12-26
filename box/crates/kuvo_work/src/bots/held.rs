@@ -301,7 +301,7 @@ impl Bots {
     }
 
     fn link(&self) -> Option<HeldLink> {
-        let link = kuvo_store::link::read::<kuvo_store::link::Link>(&self.inner.run.join("link.json"))
+        let link = kuvo_store::link::read::<kuvo_store::link::Link>(&self.inner.run.join(kuvo_store::link::NAME))
             .map_err(|error| eprintln!("{error}")).ok()?.unwrap_or_default();
         Some(link_of(&link, self.inner.is_mac, self.inner.setup.as_ref()))
     }
@@ -458,7 +458,7 @@ impl Bots {
         }
         let missing = missing_feature(held.change.as_ref(), &features)?;
         Some(format!(
-            "{computer} needs an update before it takes {missing}: this goes once Kuvo Code is updated on {computer}."
+            "{computer} needs an update before it takes {missing}: this goes once Kuvo is updated on {computer}."
         ))
     }
 
@@ -553,7 +553,7 @@ impl Bots {
         let paired = caller.pairing().is_some();
         let Some(submitter) = submitter_of(caller).filter(|_| !paired || link.setup.is_some())
         else {
-            return no(403, "Use a paired Kuvo Code client to hold this change.");
+            return no(403, "Use a paired Kuvo client to hold this change.");
         };
         let scope = link
             .setup
@@ -809,7 +809,7 @@ impl Bots {
             let Some(mut events) = events else { return; };
             let mut changes = std::pin::pin!(changes);
             let mut files = kuvo_os::watch::FileSet::new(kuvo_os::watch::WatchHub::default());
-            files.set_targets(vec![bots.inner.run.join("link.json")], vec![(bots.held_dir(), false)]);
+            files.set_targets(vec![bots.inner.run.join(kuvo_store::link::NAME)], vec![(bots.held_dir(), false)]);
             let mut readers = bots.inner.peers.clone();
             let mut view = readers.view();
             let (mut pending, mut next) = bots.send_held(now_ms()).await;

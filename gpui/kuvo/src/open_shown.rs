@@ -10,6 +10,9 @@ use kuvo_box::{BoxClient, Error};
 
 mod cache;
 
+#[path = "../../../box/crates/kuvo_os/src/open_file.rs"]
+mod open_file;
+
 #[derive(Debug)]
 pub enum OpenShownError {
     Box(Error),
@@ -339,7 +342,7 @@ fn should_reveal(
     metadata: &fs::Metadata,
     source_requires_reveal: bool,
 ) -> io::Result<bool> {
-    if source_requires_reveal || runnable_extension(path) || runnable_extension(resolved) {
+    if source_requires_reveal || open_file::runnable(path, resolved) {
         return Ok(true);
     }
     #[cfg(unix)]
@@ -355,6 +358,10 @@ fn should_reveal(
     }
     if !metadata.is_file() {
         return Ok(false);
+    }
+    #[cfg(target_os = "linux")]
+    if open_file::linux_runnable_type(resolved) {
+        return Ok(true);
     }
     // Detect native binaries and shebang scripts even when their name and permissions don't
     // indicate it (for example, a downloaded file has no executable bit).
@@ -402,6 +409,16 @@ mod tests {
     fn reveal(path: &Path) -> bool {
         let resolved = path.canonicalize().unwrap();
         should_reveal(path, &resolved, &resolved.metadata().unwrap(), false).unwrap()
+    }
+
+    #[test]
+    fn scripts_are_revealed_and_unfamiliar_documents_still_open() {
+        let folder = tempfile::tempdir().unwrap();
+        for ext in ["pyz", "PYZW", "pyc", "rbw", "ahk", "psd", "blend", "kuvodoc"] {
+            let path = folder.path().join(format!("example.{ext}"));
+            fs::write(&path, b"sample").unwrap();
+            assert_eq!(reveal(&path), !matches!(ext, "psd" | "blend" | "kuvodoc"), "{ext}");
+        }
     }
 
     #[test]
@@ -633,135 +650,6 @@ mod tests {
         assert_eq!(there_to_open(&client, &shown).unwrap(), source);
         assert_eq!(asked(&stand_in), 2);
     }
-}
-
-fn runnable_extension(path: &Path) -> bool {
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .map(str::to_ascii_lowercase);
-    matches!(
-        extension.as_deref(),
-        Some(
-            "app"
-                | "bundle"
-                | "dmg"
-                | "iso"
-                | "pkg"
-                | "mpkg"
-                | "exe"
-                | "msi"
-                | "com"
-                | "scr"
-                | "appimage"
-                | "command"
-                | "tool"
-                | "sh"
-                | "bash"
-                | "zsh"
-                | "fish"
-                | "csh"
-                | "ksh"
-                | "py"
-                | "pyw"
-                | "rb"
-                | "pl"
-                | "php"
-                | "lua"
-                | "js"
-                | "mjs"
-                | "cjs"
-                | "scpt"
-                | "scptd"
-                | "applescript"
-                | "bat"
-                | "cmd"
-                | "ps1"
-                | "vbs"
-                | "vbe"
-                | "wsf"
-                | "jar"
-                | "jnlp"
-                // Windows' own that run something, or install or change it.
-                | "hta"
-                | "cpl"
-                | "msc"
-                | "msp"
-                | "mst"
-                | "reg"
-                | "pif"
-                | "psm1"
-                | "psd1"
-                | "jse"
-                | "ws"
-                | "wsh"
-                | "inf"
-                | "scf"
-                | "chm"
-                | "appx"
-                | "appxbundle"
-                | "msix"
-                | "msixbundle"
-                | "appref-ms"
-                | "application"
-                | "gadget"
-                | "settingcontent-ms"
-                | "library-ms"
-                | "search-ms"
-                | "diagcab"
-                | "xbap"
-                | "sct"
-                | "wsc"
-                | "vhd"
-                | "vhdx"
-                | "img"
-                | "website"
-                | "theme"
-                | "themepack"
-                | "rdp"
-                | "xll"
-                | "appinstaller"
-                | "ps1xml"
-                | "psc1"
-                | "msh"
-                | "msh1"
-                | "msh2"
-                | "mshxml"
-                | "ins"
-                | "isp"
-                | "shb"
-                | "shs"
-                | "job"
-                | "ade"
-                | "adp"
-                | "mde"
-                // Terminal, Automator, Shortcuts and CoreTypes declarations include runnable
-                // types that don't inherit from UTTypeExecutable or UTTypeScript.
-                | "term"
-                | "terminal"
-                | "mobileconfig"
-                | "configprofile"
-                | "workflow"
-                | "wflow"
-                | "shortcut"
-                | "action"
-                | "caction"
-                | "definition"
-                | "dist"
-                | "distz"
-                | "webloc"
-                | "inetloc"
-                | "fileloc"
-                | "vncloc"
-                | "mailloc"
-                | "afploc"
-                | "ftploc"
-                | "newsloc"
-                | "url"
-                | "lnk"
-                | "desktop"
-        )
-    )
 }
 
 #[cfg(target_os = "macos")]

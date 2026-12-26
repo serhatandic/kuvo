@@ -218,7 +218,7 @@ impl Engine {
     /// running.
     pub(crate) async fn control(&self, _action: Control) -> Result<(), &'static str> {
         if self.opencode_server.is_none() {
-            return Err("Kuvo Code hasn't set this computer up yet.");
+            return Err("Kuvo hasn't set this computer up yet.");
         }
         match fs::remove_file(self.home.join("run/stopped")).await {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
