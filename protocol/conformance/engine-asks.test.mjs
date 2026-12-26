@@ -33,7 +33,9 @@ async function asking(t, name, conversations) {
     here.agents.seed(id, { directory: here.home, permissions: askFirst, ...options });
     if (steps) here.agents.script(`go ${id}`, steps);
   }
-  const record = await here.start().ready();
+  // (Its threads have three quarters of the usual stack: what a conversation does in one go, like
+  // sending the message, starting its turn and settling the last one, leaves room to spare.)
+  const record = await here.start(undefined, { RUST_MIN_STACK: String(1536 * 1024) }).ready();
   const go = async id => {
     const sent = await request(record, "POST", `kuvo/sessions/${id}/send`, { id: `msg_go${id.slice(4)}`, words: `go ${id}`, delivery: "steer" }, headers);
     assert.equal(sent.status, 200, sent.text);
