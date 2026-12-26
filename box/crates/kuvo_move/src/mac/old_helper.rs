@@ -92,7 +92,9 @@ fn in_a_release(home: &Home, bundle: &Path) -> io::Result<bool> {
         Err(error) => return Err(error),
     };
     for version in versions {
-        if leads_there(&version?.path().join("bin"))? {
+        let version = version?;
+        // (Finder leaves a file of its own in a folder it showed.)
+        if version.file_type()?.is_dir() && leads_there(&version.path().join("bin"))? {
             return Ok(true);
         }
     }
@@ -133,6 +135,8 @@ mod tests {
             bundle(&root.join("versions").join(version).join("bin").join(BUNDLE), "run.kuvo.code.oldhelper-test.box");
         }
         symlink("versions/0.8.0-beta.105-bbbbbbbbbbbb/bin", root.join("bin")).unwrap();
+        // (As Finder leaves one in a folder it showed.)
+        fs::write(root.join("versions/.DS_Store"), "").unwrap();
         let old = root.join("helper").join(BUNDLE);
         bundle(&old, id);
         (account, Home::new(root).unwrap(), old)
