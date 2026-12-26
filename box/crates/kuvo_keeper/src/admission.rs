@@ -79,7 +79,7 @@ impl Admission {
             return Err(lost());
         }
         let generation = resident.record().generation;
-        files::write_atomic_unflushed(&self.install.run.join("link.version"), build.as_bytes())?;
+        files::write_atomic_unflushed_if_changed(&self.install.run.join("link.version"), build.as_bytes())?;
         resident
             .wait_for_commit(build, self.committed(generation))
             .await

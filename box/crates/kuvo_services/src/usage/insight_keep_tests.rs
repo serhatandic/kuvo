@@ -370,8 +370,8 @@ fn every_view_reads_the_same_once_usage_older_than_a_year_is_let_go() {
         )
         .unwrap();
     assert_eq!(fixture.views(), before);
-    // A settled turn still takes what the turn itself says now: renamed, its call's record is too,
-    // and counts the same.
+    // A settled turn still takes what the turn itself says now: said to be another agent's, its
+    // call's record is too, and counts the same.
     let (portable, created) = {
         let db = fixture.db();
         db.query_row(
@@ -386,7 +386,7 @@ fn every_view_reads_the_same_once_usage_older_than_a_year_is_let_go() {
         fixture
             .db()
             .query_row(
-                "SELECT key,at,cost,tokens,title FROM event WHERE supersedes='step-open'",
+                "SELECT key,at,cost,tokens,agent FROM event WHERE supersedes='step-open'",
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
@@ -396,15 +396,15 @@ fn every_view_reads_the_same_once_usage_older_than_a_year_is_let_go() {
     {
         let mut db = fixture.db();
         let tx = db.transaction().unwrap();
-        let mut renamed: Value = serde_json::from_str(&portable).unwrap();
-        renamed["title"] = json!("Renamed");
+        let mut settled: Value = serde_json::from_str(&portable).unwrap();
+        settled["agent"] = json!("plan");
         let mut seq = get(&tx, "sequence").unwrap().and_then(|v| v.as_u64()).unwrap();
         let pricing = fixture.service.pricing().unwrap();
-        reconcile_native_step(&tx, &mut seq, fixture.now, &pricing, &renamed, "claude-code", Some("thread-open"), created).unwrap();
+        reconcile_native_step(&tx, &mut seq, fixture.now, &pricing, &settled, "claude-code", Some("thread-open"), created).unwrap();
         tx.commit().unwrap();
     }
     assert_eq!(fixture.count("SELECT COUNT(*) FROM event WHERE supersedes='step-open'"), 1);
-    assert_eq!(numbers(), (read.0, read.1, read.2, read.3, Some("Renamed".into())));
+    assert_eq!(numbers(), (read.0, read.1, read.2, read.3, Some("plan".into())));
     // A second pass finds nothing more to do.
     let rows = fixture.rows();
     fixture.keep(Bounds::default());
@@ -413,10 +413,10 @@ fn every_view_reads_the_same_once_usage_older_than_a_year_is_let_go() {
     // same: all but the three from the last 40 days. The settled turns' own records are hidden by
     // their calls' records, which count in their place (and, older than a year, go with their
     // rollups: no view reads that far, and the turns' records stay hidden, their keys kept).
-    let renamed = fixture.views();
+    let settled = fixture.views();
     std::fs::remove_file(&trial).unwrap();
     fixture.keep(Bounds::default());
-    assert_eq!(fixture.views(), renamed);
+    assert_eq!(fixture.views(), settled);
     fixture.whole();
     assert_eq!(fixture.count("SELECT COUNT(*) FROM event"), 3);
     assert_eq!(
@@ -441,19 +441,18 @@ fn every_view_reads_the_same_once_usage_older_than_a_year_is_let_go() {
     // (Nor where the period reaches back no further than its calls are listed.)
     assert_eq!(detail("ses_year", "30")["older"], Value::Null);
     // Read again (a peer's page, a transcript), a folded record isn't taken in again, and a
-    // conversation renamed since is renamed in its rollups too, as in its records.
+    // conversation renamed since has its new title from its rollups, as from its records.
     {
         let db = fixture.db();
         let mut seq = 100;
-        usage(&db, &mut seq, fixture.now - 300 * DAY, "year", "ses_year", "first", json!({"title":"Renamed too"}));
+        usage(&db, &mut seq, fixture.now - 300 * DAY, "year", "ses_year", "first", json!({"title":"A new title"}));
+        newest::rename(&db, &mut seq, "ses_year", "A new title").unwrap();
         usage(&db, &mut seq, fixture.now - 300 * DAY, "step-open", "ses_native_open", "first", json!({}));
         usage(&db, &mut seq, fixture.now - 300 * DAY, "late-call", "ses_native_open", "first", json!({"supersedes":"step-open"}));
     }
     assert_eq!(fixture.count("SELECT COUNT(*) FROM event"), 4, "only the late call of a turn whose calls count");
-    assert_eq!(
-        fixture.count("SELECT COUNT(*) FROM insight_rollup WHERE session='ses_year' AND title='Renamed too'"),
-        fixture.count("SELECT COUNT(*) FROM insight_rollup WHERE session='ses_year'"),
-    );
+    let titles = newest::titles(&fixture.db(), ["ses_year"].into_iter(), &["first".into()], true).unwrap();
+    assert_eq!(titles.get("ses_year").map(String::as_str), Some("A new title"));
     // A second pass folds the late call, and then finds nothing more to do.
     fixture.keep(Bounds::default());
     assert_eq!(fixture.count("SELECT SUM(n) FROM insight_rollup"), 4);

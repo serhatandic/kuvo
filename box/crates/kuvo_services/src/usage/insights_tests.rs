@@ -941,6 +941,37 @@ fn native_opencode_usage_does_not_publish_terminal_conversation_history() {
     assert!(!events[0].contains("Unrelated terminal conversation"));
 }
 
+/// The engine reads only what changed lately in its database: a renamed conversation's older
+/// calls aren't read again, and it's called what it's called now all the same.
+#[test]
+fn an_opencode_conversation_renamed_long_after_its_calls_has_its_new_title() {
+    let temp = tempfile::tempdir().unwrap();
+    let service = Service::new(temp.path().join("box"), "Fixture".into(), "fixture".into(), "fixture");
+    let maker = temp.path().join("opencode.db");
+    let db = Connection::open(&maker).unwrap();
+    db.execute_batch("CREATE TABLE session_v2(id TEXT PRIMARY KEY,title TEXT,parent_id TEXT,metadata TEXT); CREATE TABLE session_message(id TEXT,session_id TEXT,time_created INTEGER,time_updated INTEGER,type TEXT,data TEXT);").unwrap();
+    db.execute("INSERT INTO session_v2 VALUES('ses_one','Zebra',NULL,'{}')", []).unwrap();
+    let now = Timestamp::now().as_millisecond();
+    let say = |id: &str, session: &str, at: i64| {
+        let body = json!({"role":"assistant","model":{"providerID":"opencode-go","id":"fixture"},
+            "time":{"completed":at},"cost":0.02,"tokens":{"input":10,"output":5,"cache":{"read":0,"write":0}},"content":[]}).to_string();
+        db.execute("INSERT INTO session_message VALUES(?,?,?,?,'assistant',?)", params![id, session, at, at, body]).unwrap();
+    };
+    for n in 0..5 {
+        say(&format!("msg_{n}"), "ses_one", now - (10 - n) * DAY);
+    }
+    let maker = maker.canonicalize().unwrap();
+    service.fold_engine(vec![maker.clone()], false).unwrap();
+    db.execute("UPDATE session_v2 SET title='Apple'", []).unwrap();
+    db.execute("INSERT INTO session_v2 VALUES('ses_two','Other',NULL,'{}')", []).unwrap();
+    say("msg_other", "ses_two", now - 1000);
+    service.fold_engine(vec![maker], false).unwrap();
+    let ask = [("period", "30"), ("zone", "UTC")].map(|(k, v)| (k.to_string(), v.to_string()));
+    let seen = service.view(ask.into_iter().collect(), View::Sessions).unwrap();
+    let titles = seen["data"]["sessions"].as_array().unwrap().iter().map(|row| row["title"].clone()).collect::<Vec<_>>();
+    assert_eq!(titles, [json!("Other"), json!("Apple")]);
+}
+
 #[tokio::test]
 async fn rail_orders_account_ids_by_recent_turns_across_computers() {
     use crate::usage::{insight_mail::Scope, limits, readings::{Source, Window}, settings};
@@ -1677,6 +1708,85 @@ mod transcripts_opened {
 
         computer.restart();
         assert_eq!(computer.look(None), 0, "a restart remembers");
+    }
+
+    impl Computer {
+        fn called(&self, id: &str, title: &str) {
+            let header = json!({"id": id, "title": title, "time": {"created": self.now, "updated": self.now}});
+            std::fs::write(self.folder(id).join("session.json"), header.to_string()).unwrap();
+        }
+        fn bot(&self, session: &str, name: &str) {
+            let folder = self.temp.path().join("bots/bot_helper");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("bot.json"), json!({"kuvo": 1, "id": "bot_helper", "name": name}).to_string()).unwrap();
+            std::fs::write(folder.join("session"), session).unwrap();
+        }
+        fn sequence(&self) -> u64 {
+            get(&self.service.open().unwrap(), "sequence").unwrap().and_then(|v| v.as_u64()).unwrap()
+        }
+        fn asked(&self, view: View) -> Value {
+            let ask = [("period", "30"), ("zone", "UTC")].map(|(k, v)| (k.to_string(), v.to_string()));
+            self.service.view(ask.into_iter().collect(), view).unwrap()["data"].clone()
+        }
+    }
+
+    /// A long conversation renamed writes its newest record alone, which is all the other computers
+    /// get, and is called that in every view, whichever title comes first in the alphabet.
+    #[tokio::test]
+    async fn a_rename_writes_one_record_however_long_the_conversation_is() {
+        let computer = Computer::with(1).await;
+        let steps = (0..60).map(|n| step(&format!("msg_{n}"), computer.now - (60 - n) * 3_600_000)).collect();
+        computer.write(&id(0), steps).await;
+        computer.called(&id(0), "Zebra");
+        computer.look(None);
+        let calls = computer.calls(&id(0));
+        assert!(calls >= 60);
+        for title in ["Apple", "Yak", "Bear"] {
+            let before = computer.sequence();
+            computer.called(&id(0), title);
+            computer.look(Some(&BTreeSet::from([id(0)])));
+            assert_eq!(computer.sequence(), before + 1, "one record is written again");
+            assert_eq!(computer.asked(View::Sessions)["sessions"][0]["title"], title);
+            let summary = computer.service.summary([("period", "30"), ("zone", "UTC")].map(|(k, v)| (k.into(), v.into())).into()).unwrap();
+            assert_eq!(summary["data"]["lists"][0]["rows"][0]["name"], title);
+        }
+        assert_eq!(computer.calls(&id(0)), calls);
+        // Read again whole, as after a restore, the older ones stay as they are.
+        let before = computer.sequence();
+        let db = computer.service.open().unwrap();
+        db.execute("DELETE FROM state WHERE key LIKE 'scan/rust-transcript-v1/%'", []).unwrap();
+        computer.look(None);
+        assert_eq!(computer.sequence(), before);
+        // What's said next has the title, and the conversation keeps it.
+        computer.write(&id(0), vec![step("msg_next", computer.now - 1000)]).await;
+        computer.look(None);
+        assert_eq!(computer.sequence(), before + 1);
+        assert_eq!(computer.asked(View::Sessions)["sessions"][0]["title"], "Bear");
+    }
+
+    /// A bot's name is the bot's: renamed, none of its records is written again.
+    #[tokio::test]
+    async fn a_bot_renamed_writes_none_of_its_records_again() {
+        let computer = Computer::with(1).await;
+        let steps = (0..60).map(|n| step(&format!("msg_{n}"), computer.now - (60 - n) * 3_600_000)).collect();
+        computer.write(&id(0), steps).await;
+        computer.bot(&id(0), "Zoe");
+        computer.look(None);
+        let before = computer.sequence();
+        computer.bot(&id(0), "Ada");
+        assert_eq!(computer.look(None), 1, "its conversation is looked at");
+        assert_eq!(computer.sequence(), before);
+        let named = || {
+            let seen = computer.asked(View::Overview);
+            let agents = seen["breakdowns"]["agent"].as_array().unwrap().iter().map(|row| row["name"].clone()).collect::<Vec<_>>();
+            (seen["bots"].clone(), agents)
+        };
+        assert_eq!(named(), (json!([{"key":"bot_helper","name":"Ada"}]), vec![json!("Ada")]));
+        // Gone, it's called what its newest record has.
+        computer.write(&id(0), vec![step("msg_next", computer.now - 1000)]).await;
+        computer.look(None);
+        std::fs::remove_dir_all(computer.temp.path().join("bots")).unwrap();
+        assert_eq!(named(), (json!([{"key":"bot_helper","name":"Ada"}]), vec![json!("Ada")]));
     }
 
     #[tokio::test]

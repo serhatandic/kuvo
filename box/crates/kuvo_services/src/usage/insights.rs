@@ -54,6 +54,8 @@ mod index;
 use index::Index;
 #[path = "insight_keep.rs"]
 mod keep;
+#[path = "insight_newest.rs"]
+mod newest;
 #[path = "insight_slim.rs"]
 mod slim;
 #[path = "insight_rollup.rs"]
@@ -176,6 +178,12 @@ struct TranscriptCheckpoint {
     header: String,
     cursor: Option<TranscriptRevision>,
     decoded: u64,
+    /// The conversation's title and its bot's name in `header`: with only these changed, no
+    /// record is read again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, rename = "botName", skip_serializing_if = "Option::is_none")]
+    bot_name: Option<String>,
 }
 #[derive(Clone)]
 pub struct Service {
@@ -831,12 +839,8 @@ fn save_event(
 ) -> Result<()> {
     let field = |name: &str| body[name].as_str();
     let key = field("key").ok_or("missing usage event key")?;
-    // (Folded into a rollup, it stays there, #5599: only its conversation's title is taken, as
-    // every record of it would take it.)
+    // (Folded into a rollup, it stays there, #5599.)
     if rollup::folded(db, key, field("supersedes"))? {
-        if let (Some(session), Some(title)) = (field("session"), field("title")) {
-            rollup::retitle(db, session, title)?;
-        }
         return Ok(());
     }
     let encoded = serde_json::to_string(&body)?;
@@ -862,7 +866,11 @@ fn save_event(
         .optional()?;
     if previous
         .as_ref()
-        .is_some_and(|(body, sender, seq)| body == &encoded && sender.is_none() && seq.is_some())
+        .is_some_and(|(before, sender, seq)| {
+            sender.is_none()
+                && seq.is_some()
+                && (before == &encoded || newest::same_but_names(before, &body))
+        })
     {
         return Ok(());
     }

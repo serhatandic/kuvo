@@ -175,6 +175,14 @@ pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic(path, bytes)
 }
 
+/// `write_atomic_unflushed` for a small restart record that often stays the same.
+pub fn write_atomic_unflushed_if_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|kept| kept == bytes) {
+        return Ok(());
+    }
+    write_atomic_unflushed(path, bytes)
+}
+
 /// `write_atomic` without flushing to the disk, for what matters only while the computer stays
 /// up: a restart of the box keeps it, a power cut may not.
 pub fn write_atomic_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
@@ -1447,6 +1455,22 @@ mod durability_scenarios {
         assert!(third.contains(&power::Step::Names(root.clone())));
         power::check(&third, &file, Some(b"2"), Some(b"3")).unwrap();
         assert!(save(b"4").contains(&power::Step::Kept(root)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_restart_publishes_only_a_changed_build_without_waiting_for_the_disk() {
+        use std::os::unix::fs::MetadataExt;
+        let run = tempfile::tempdir().unwrap();
+        let path = run.path().join("link.version");
+        let publish = |build: &[u8]| {
+            assert!(power::record(|| write_atomic_unflushed_if_changed(&path, build).unwrap()).is_empty());
+            assert_eq!(fs::read(&path).unwrap(), build);
+            fs::metadata(&path).unwrap().ino()
+        };
+        let first = publish(b"first");
+        assert_eq!(publish(b"first"), first);
+        assert_ne!(publish(b"next"), first);
     }
 
     /// A save that waits for nothing may be lost, and even leave half a file.
