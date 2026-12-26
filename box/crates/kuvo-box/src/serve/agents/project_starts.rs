@@ -153,7 +153,7 @@ fn standing(view: &View) -> Map<String, Value> {
 fn whole(view: &View) -> Value {
     let mut told = standing(view);
     let entries: Vec<_> = view.entries().map(|(entry, state): (_, State)| json!({
-        "digest": entry.digest, "kind": entry.kind.name(), "name": entry.name, "what": entry.what, "file": entry.file, "covers": entry.covers,
+        "digest": entry.digest, "kind": entry.kind.name(), "name": entry.name, "what": entry.what, "connects": entry.connects, "file": entry.file, "covers": entry.covers,
         "agents": entry.agents.iter().map(|agent| agent.name()).collect::<Vec<_>>(),
         "state": state.name(), "asks": entry.asks, "new": view.is_new(state),
     })).collect();

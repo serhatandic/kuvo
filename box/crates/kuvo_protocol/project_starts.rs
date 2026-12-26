@@ -16,6 +16,8 @@ fn entry() -> Value {
         // The command, address or rule as the file has it; nothing in it is filled in. For
         // `unreadable`, why.
         "what": "string",
+        // For a server: it's an address the agent connects to. Otherwise it's a program that's started.
+        "connects": "bool",
         // From the project's folder on.
         "file": "string",
         // The files whose content is part of it: when one changes, it's asked about again.

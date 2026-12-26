@@ -23,7 +23,7 @@ fn project(rev: &str) -> Value {
         .map(|i| {
             json!({
                 "digest":format!("{rev}-{i}"), "kind":"server","name":format!("preview-{i}"),
-                "what":format!("node tools/{i}.mjs"),"file":"opencode.json","covers":[],
+                "what":format!("node tools/{i}.mjs"),"connects":false,"file":"opencode.json","covers":[],
                 "agents":["opencode"],"state":"undecided","asks":true,"new":false
             })
         })
@@ -87,6 +87,8 @@ fn a_mixed_project_names_both_risks_in_the_conversation_and_in_review(cx: &mut T
     }
     setup.entries[1].kind = "server".into();
     setup.entries[1].what = "https://issues.example.org/tools".into();
+    assert!(setup.question().contains("run"), "a program's name can look like an address");
+    setup.entries[1].connects = true;
     assert!(!setup.question().contains("run"));
     assert!(setup.mixed_warning().is_none());
     assert!(setup.note().contains("sign-in") && !setup.note().contains("change your files"));
@@ -103,6 +105,9 @@ fn every_command_goes_in_one_answer_and_a_late_click_never_answers_the_replaceme
     mac.project_starts(project("first"), None);
     let (card, cx) = open(BoxClient::new(mac.clone()), FOLDER, "ses_first", cx);
     assert!(cx.debug_bounds("ask-waits").is_none());
+    // Those further down are counted where they can't be seen.
+    let line = card.read_with(cx, |card, _| card.shown().unwrap().shown().line.clone().unwrap());
+    assert!(line.contains("9 entries"), "{line}");
     let before = card.read_with(cx, |card, _| card.place().shown().unwrap().to_owned());
     mac.project_starts(project("new"), None);
     click(cx, "project-allow");

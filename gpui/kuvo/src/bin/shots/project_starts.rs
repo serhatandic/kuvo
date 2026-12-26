@@ -119,7 +119,7 @@ fn sample(scene: &str) -> Project {
         .enumerate()
         .map(|(i, (kind, name, what))| {
             let new = changed && i < 2;
-            json!({"digest": format!("sample-{scene}-{i}"),"kind":kind,"name":name,"what":what,"file":"opencode.json",
+            json!({"digest": format!("sample-{scene}-{i}"),"kind":kind,"name":name,"what":what,"connects":*kind == "server" && what.starts_with("https://"),"file":"opencode.json",
             "new":new,"agents":["opencode"],"asks":true,"covers":[],"state":if changed && !new {"yes"} else {"undecided"}})
         })
         .collect();
@@ -228,7 +228,7 @@ fn review(w: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let page = w.area_view(w.area()).unwrap().read(cx).settings().unwrap().clone();
     let project = serde_json::from_value(json!({
         "folder":"~/Projects/newsletter", "held":true, "asks":false, "agents":[],
-        "entries":[{"kind":"server","name":"issues","digest":"sample","what":"https://issues.example.org/tools",
+        "entries":[{"kind":"server","name":"issues","digest":"sample","what":"https://issues.example.org/tools","connects":true,
             "agents":["opencode"], "file":"opencode.json","state":"no","new":false}]
     }))
     .unwrap();

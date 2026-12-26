@@ -8,6 +8,8 @@ pub struct Entry {
     pub kind: String,
     pub name: String,
     pub what: String,
+    /// Whether a server is an address to connect to. (Its text alone could look like one.)
+    pub connects: bool,
     pub file: String,
     pub state: String,
     pub new: bool,
@@ -37,7 +39,7 @@ pub fn title(folder: &str) -> String {
 }
 
 fn remote(entry: &Entry) -> bool {
-    entry.kind == "server" && (entry.what.starts_with("https://") || entry.what.starts_with("http://"))
+    entry.kind == "server" && entry.connects
 }
 
 impl Entry {
@@ -97,6 +99,11 @@ impl Project {
             (true, false) => format!("Let {name} run this program?"),
             (false, false) => format!("Let {name} run its own programs?"),
         }
+    }
+
+    /// How many there are, where it's more than one: a long one can push the next out of sight.
+    pub fn count(&self) -> Option<String> {
+        (self.entries.len() > 1).then(|| format!("{} entries", self.entries.len()))
     }
 
     /// Put both risks before a mixed list, where they are visible even if the list scrolls.
@@ -165,6 +172,7 @@ mod tests {
             kind: "server".into(),
             name: "tickets".into(),
             what: "https://tickets.example.org".into(),
+            connects: true,
             file: "opencode.json".into(),
             state: "undecided".into(),
             new: false,
@@ -176,5 +184,17 @@ mod tests {
         assert!(entry.label().contains("OpenCode"));
         entry.agents = vec!["claude".into()];
         assert!(entry.label().contains("Claude Code"));
+    }
+
+    /// A program can have a name that looks like an address.
+    #[test]
+    fn a_program_is_one_however_its_command_begins() {
+        let entry = Entry {
+            digest: "first".into(), kind: "server".into(), name: "docs".into(), what: "https://docs.example.org".into(), connects: false,
+            file: "opencode.json".into(), state: "undecided".into(), new: false, agents: vec!["opencode".into()],
+        };
+        assert_eq!(entry.label(), "Program");
+        let project = Project { folder: "/work/shop".into(), entries: vec![entry], ..Project::default() };
+        assert_eq!(project.question(), "Let Shop run this program?");
     }
 }

@@ -108,7 +108,8 @@ impl AskCard {
         } else {
             folder.to_owned()
         };
-        let line = Some(format!("{} · {location}", self.computer.as_deref().unwrap_or("This computer")));
+        let count = now.count().map(|count| format!(" · {count}")).unwrap_or_default();
+        let line = Some(format!("{}{count} · {location}", self.computer.as_deref().unwrap_or("This computer")));
         let mut hash = Sha256::new();
         hash.update(folder);
         for entry in &now.entries {
