@@ -211,7 +211,7 @@ struct Journal {
 }
 
 fn app_source(app: &Path) -> Result<Option<install::Verdict>, Error> {
-    for file in ["setup-card.json", "link.json", "serve.json", "keeper.json"] {
+    for file in ["setup-card.json", kuvo_store::link::NAME, "serve.json", "keeper.json"] {
         if metadata(&app.join("box/run").join(file))?.is_some() {
             return Ok(Some(install::Verdict::AppBox));
         }

@@ -32,7 +32,7 @@ async fn fixture() -> Fixture {
     let home = root.path().join("box");
     SetupRuntime::prepare(&home, "Studio".into(), false, None).await.unwrap();
     let files = Files::new(home);
-    let mut both: Link = files.read("run/link.json").unwrap().unwrap();
+    let mut both: Link = files.link().unwrap().unwrap();
     let (own, attic_own) = (Identity::read(&both).unwrap(), identity(1));
     let peer = attic_own.self_peer(ComputerKind::Machine, "Attic");
     members(&mut both).value["boxes"].as_array_mut().unwrap().push(json!(peer));

@@ -53,11 +53,12 @@ it("the broker host answers a rental's claim and heartbeat and nothing else", as
     ["GET", `/v1/rentals/${sandboxId}`, token], ["POST", `/v1/rentals/${sandboxId}/wake`, token], ["GET", `/v1/rentals/${sandboxId}/export`, token],
     ["POST", `/v1/rentals/${sandboxId}/bind`, token], ["POST", "/v1/rentals/wake-from-relay", "test-wake-secret-0123456789abcdefgh"],
     ["POST", "/v1/webhooks/creem", undefined], ["GET", "/v1/availability", undefined], ["POST", "/analytics/v1/batch", undefined],
-    ["GET", "/health", undefined], ["GET", `/v1/rentals/${sandboxId}/claim`, undefined], ["POST", `/v1/rentals/${sandboxId}/claim/..%2F..%2Fadmin%2Foverview`, undefined],
+    ["GET", "/health", undefined], ["GET", `/v1/rentals/${sandboxId}/claim`, undefined],
   ] as const) {
     const answer = await onBroker(method, path, {}, credential);
     assert.equal(answer.status, 404, `${method} ${path} on the broker host: ${answer.text}`);
   }
+  assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/claim/..%2F..%2Fadmin%2Foverview`)).status, 400);
   // Its own two routes reach the service (and its checks).
   assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/claim`, { claim, computerKey: key() })).status, 200);
   assert.equal((await onBroker("POST", `/v1/rentals/${sandboxId}/heartbeat`, { nonce: 1 })).status, 400);

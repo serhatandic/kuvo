@@ -538,6 +538,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_feed_must_reach_the_version_already_seen_on_either_address() {
+        let at = |v| has(&signed(&release(v, "https://example.invalid/p.tar.gz", b"pack"), &key(7)));
+        let (old, _) = stand_in(at("0.8.0"));
+        let empty = Answers::Files(Vec::new());
+        assert_eq!(newest(&old, empty.clone()).await.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        let (missing, _) = stand_in(empty.clone());
+        assert_eq!(newest(&missing, at("0.8.0")).await.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(newest(&nobody(), at("0.8.0")).await.unwrap_err().kind(), std::io::ErrorKind::InvalidData);
+        for version in ["0.8.1", "0.8.2"] {
+            let (first, _) = stand_in(at(version));
+            assert_eq!(newest(&first, empty.clone()).await.unwrap().as_deref(), Some(version));
+        }
+        // A first lookup without any version still admits an empty channel.
+        assert!(fetcher(&missing, &missing).check(&format!("{missing}/{FEED}"), &keys()).await.unwrap().is_none());
+        let gateway = "latest/download/boxes.json";
+        let (frozen, _) = stand_in(Answers::Files(vec![(gateway, signed(&release("0.8.0", "https://example.invalid/p.tar.gz", b"pack"), &key(7)))]));
+        for version in ["0.7.2", "0.8.0"] {
+            assert_eq!(fetcher(&frozen, &missing).check_newest(&format!("{frozen}/{gateway}"), &keys(), Some(version)).await.unwrap().unwrap().version(), "0.8.0");
+        }
+    }
+
+    #[tokio::test]
     async fn only_a_signed_release_no_older_than_whats_known_counts_from_the_second_address() {
         let at = |version: &str, by: u8| has(&signed(&release(version, "https://example.invalid/p.tar.gz", b"pack"), &key(by)));
         let (empty, _) = stand_in(Answers::Files(Vec::new()));
@@ -546,7 +568,7 @@ mod tests {
             assert_eq!(newest(&empty, at(version, 7)).await.unwrap().as_deref(), Some(version));
             assert_eq!(newest(&gone, at(version, 7)).await.unwrap().as_deref(), Some(version));
         }
-        for wrong in [at("0.8.0", 7), at("0.8.2", 9), has(b"{}"), has(b"<html>")] {
+        for wrong in [at("0.8.2", 9), has(b"{}"), has(b"<html>")] {
             assert_eq!(newest(&empty, wrong.clone()).await.unwrap(), None);
             // Never "up to date", as the first can't be reached.
             assert!(newest(&gone, wrong).await.unwrap_err().get_ref().unwrap().is::<reqwest::Error>());

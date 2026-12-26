@@ -73,6 +73,11 @@ impl Files {
         kuvo_store::files::read_json(&path).map_err(|error| file_error(&path, "read", error))
     }
 
+    pub fn link<T: DeserializeOwned>(&self) -> Result<Option<T>, Error> {
+        let path = self.path(kuvo_store::link::PATH);
+        kuvo_store::link::read(&path).map_err(|error| file_error(&path, "read", error))
+    }
+
     pub fn lock_link(&self) -> Result<kuvo_store::locks::OwnedLock, Error> {
         let path = self.path(kuvo_store::link::PATH);
         kuvo_store::link::lock(&path).map_err(|error| file_error(&path, "lock", error))

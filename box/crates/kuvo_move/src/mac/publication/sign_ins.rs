@@ -90,9 +90,30 @@ pub fn set_sign_ins_dismissed(home: &Home, account: &Path, dismissed: bool) -> R
     Ok(())
 }
 
-/// This verb is invoked on purpose. Ordinary startup never calls kuvo-keys
-/// for saved passwords, which can each require a macOS authorization prompt.
+/// The command asks the resident to start the same local move as the app. Only the
+/// resident holds the unlocked Vault. The command never handles a password.
 pub fn sign_ins(home: &Home, account: &Path) -> Result<Outcome, Error> {
+    if !owns_sign_ins_home(home, account) || !owed(&rehome_status(home)) {
+        return Ok(Outcome { result: "nothing", status: rehome_status(home), started: None, message: None });
+    }
+    let asked = Vault::wait(home.root()).ok_or(FAILED).and_then(|vault| {
+        vault.ask(reqwest::Method::POST, "box/rehome", Some(SecretJson::encode(json!({"signIns":true}))?))
+    });
+    match asked {
+        Ok((code @ (200 | 202), status)) => Ok(Outcome {
+            result: "started", status, started: Some(code == 202), message: None,
+        }),
+        _ => Ok(Outcome { result: "failed", status: rehome_status(home), started: None, message: Some(FAILED.into()) }),
+    }
+}
+
+/// Only the intentional local handover supplies this check. An unavailable Vault
+/// stops the move before any unverified original could be removed.
+pub fn sign_ins_with(
+    home: &Home,
+    account: &Path,
+    verify: impl Fn(&str, &str) -> Option<bool>,
+) -> Result<Outcome, Error> {
     let outcome = |result, message| Outcome {
         result,
         status: rehome_status(home),
@@ -150,7 +171,7 @@ pub fn sign_ins(home: &Home, account: &Path) -> Result<Outcome, Error> {
                 return Ok(());
             }
             let vault = Vault::wait(home.root()).ok_or(FAILED)?;
-            transfer(&vault, keys, logins, &Value::Object(prefs), &mut counts)
+            transfer(&vault, keys, logins, &Value::Object(prefs), &mut counts, verify)
         });
     let (result, message) = if let Err(message) = answer {
         record["signInsLast"] = counts.receipt("failed");
@@ -467,7 +488,7 @@ impl Vault {
             .client
             .request(
                 method,
-                format!("http://127.0.0.1:{}/kuvo/vault{route}", self.record.port),
+                format!("http://127.0.0.1:{}/kuvo/{route}", self.record.port),
             )
             .basic_auth("opencode", Some(self.record.password.as_str()))
             .header("x-kuvo-from", "app")
@@ -506,9 +527,10 @@ fn transfer(
     logins: Vec<Login>,
     prefs: &Value,
     tally: &mut Counts,
+    verify: impl Fn(&str, &str) -> Option<bool>,
 ) -> Result<(), &'static str> {
     use reqwest::Method;
-    let (code, listing) = vault.ask(Method::GET, "", None)?;
+    let (code, listing) = vault.ask(Method::GET, "vault", None)?;
     if code != 200 {
         return Err(FAILED);
     }
@@ -595,7 +617,7 @@ fn transfer(
             };
             let (code, mut made) = vault.ask(
                 Method::POST,
-                "/items",
+                "vault/items",
                 Some(SecretJson::encode(login_body)?),
             )?;
             if code == 400 {
@@ -617,22 +639,7 @@ fn transfer(
                 id.starts_with("v_") && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
             })
             .ok_or(FAILED)?;
-        #[derive(Serialize)]
-        struct Compare<'a> {
-            values: Password<'a>,
-        }
-        let password = || Password {
-            password: login.password.as_str(),
-        };
-        let (code, result) = vault.ask(
-            Method::POST,
-            &format!("/items/{id}/same"),
-            Some(SecretJson::encode(Compare { values: password() })?),
-        )?;
-        if code != 200 {
-            return Err(FAILED);
-        }
-        if !result["same"].as_bool().ok_or(FAILED)? {
+        if !verify(id, &login.password).ok_or(FAILED)? {
             tally.kept += 1;
             tally.skip(
                 login,
@@ -650,7 +657,7 @@ fn transfer(
         {
             let grant = json!({"item":id,"who":{"everyone":true},"how":"own"});
             if vault
-                .ask(Method::POST, "/grants", Some(SecretJson::encode(grant)?))?
+                .ask(Method::POST, "vault/grants", Some(SecretJson::encode(grant)?))?
                 .0
                 != 200
             {
@@ -661,7 +668,7 @@ fn transfer(
         let (removed, reply) = keys.run(
             "delete-originals",
             &["--password", &login.host, "--account", &login.account],
-            Some(SecretJson::encode(password())?),
+            Some(SecretJson::encode(Password { password: &login.password })?),
             Duration::from_secs(180),
             1 << 20,
         )?;

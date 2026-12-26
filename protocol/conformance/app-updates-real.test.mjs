@@ -21,7 +21,9 @@ import { digest } from "./install-media.mjs";
 import { appFiles, computer, exe, program, settled, tar, updaterFiles, windows } from "./installed-app.mjs";
 
 const [released, first, second, badUpdater, badBox, badApp, newest] = [61, 62, 63, 64, 65, 66, 67].map(beta => `0.8.0-beta.${beta}`);
-const skip = process.env.KUVO_CONFORMANCE_APPS ? false : "Supply built apps in KUVO_CONFORMANCE_APPS.";
+const skip = !windows && process.platform !== "linux"
+  ? "These installed apps use the Linux or Windows updater. The Mac has its own app-updates-mac scenarios."
+  : !process.env.KUVO_CONFORMANCE_APPS && "Supply built apps in KUVO_CONFORMANCE_APPS.";
 const powershell = (script, env = {}) => execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { encoding: "utf8", env: { ...process.env, ...env } });
 
 /** The app's processes: [{ pid, version, helper }]. */

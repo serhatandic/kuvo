@@ -9,10 +9,33 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - After a backup restore or a change of main computer, the Work Queue combines edits and comments, keeps the other version of conflicting edits in the item’s history, and remembers permanent deletions. Items that need new numbers keep their original links.
 - Work Queue imports keep their numbers after an interruption. Linked issues get a replacement number after a clash, slow connections avoid repeat transfers, and a worker stopping or another computer’s clock running ahead no longer overrides your choice of status.
+- Kuvo offers older saved logins on the same host and asks before using one on a different port. A login saved for that port takes priority.
+- Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.
+- Kuvo keeps updating when it can’t read or save the last update check.
+- Kuvo can open and update while macOS asks about moving saved sign-ins.
+- When a Work Queue or Vault list is too large, Kuvo tells you once and waits for a change before asking that computer again. The Vault can still get the list from another computer.
+- Project copies explain the size limit and how to fit. Bring Back uses the available disk space if your work has grown past that limit.
+- Bringing over saved sign-ins from Kuvo 0.7 continues past conflicting passwords and leaves the originals in Keychain.
+- Grok Build can still use an earlier copy of the same SDK while its update is unavailable.
+- After turning betas off, Kuvo says you’re up to date while your beta is ahead of the stable release.
+- Quitting Kuvo clears a value you just copied from the Vault if it’s still on the clipboard.
+- If macOS can’t verify an installed Kuvo, the terminal installer explains how to replace it and keep your work.
+- Removing a computer clears its cached lists and conversation pages from the other computers.
+- The Vault pauses comparisons for a minute after repeated mismatches.
+- Kuvo reports a failed check if the update list goes missing or falls behind a known release on that channel, including the installed version on the first check.
+- Kuvo limits the memory used while a Work Queue or Vault list arrives in pages.
+- Grok Build refreshes an earlier install once on next use and then uses the package versions shipped with Kuvo.
+- Each computer can follow up to 64 conversation streams from another computer, leaving room for the rest of your setup.
+- The 4 GiB limit for a project copy now applies to the unpacked files as well as the download.
+- Kuvo stops reading an unusually large sign-in reply from a connected service.
+- Kuvo asks clipboard histories to skip values copied from the Vault where supported. It clears its copy after a minute if you haven’t copied anything else.
+- Windows Setup and Kuvo’s launcher use the system’s libraries and include the runtime they need.
+- The terminal installer on a Mac checks Kuvo’s signature before it opens a copy you already have.
 - Kuvo writes much less to your disk while agents work: a file that says the same as before isn't saved again, and more changes save only what changed.
 - A computer that was off or restarted gets only what changed meanwhile. Before, it could be sent every archived conversation again, more than once.
 - After an interrupted move, an empty folder left on the receiving computer no longer blocks another attempt.
 - Moving a conversation with many subagents takes fewer disk writes on the receiving computer.
+- Moving a conversation waits on fewer disk writes while keeping the original safe through the handoff.
 - Restarting Kuvo skips disk writes for unchanged bot files and an up-to-date conversation list.
 
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.
