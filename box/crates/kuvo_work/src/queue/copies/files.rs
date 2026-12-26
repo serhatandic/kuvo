@@ -203,7 +203,8 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
     let mut kept = Vec::new();
     for diff in diffs {
         let before = applying.check.clone();
-        if !applying.take(diff) { return Ok(Took::Not(own)); }
+        let mut diff = diff.clone();
+        if !applying.take_and_keep(&mut diff) { return Ok(Took::Not(own)); }
         kept.push((before, diff));
     }
     let (at, check) = (applying.at, applying.check.clone());
@@ -218,7 +219,7 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
             store.put_made(&id, Made { item, answer: None, at: kuvo_store::now_ms() })?;
         }
         store.save_items(Place::Copy, done.rows, done.gone.clone())?;
-        for (before, diff) in kept { store.put_step(before, diff)?; }
+        for (before, diff) in kept { store.put_step(before, &diff)?; }
         store.put_state(state::COPY, &Mark { setup: setup.into(), main: main.into(), term: at.0, seq: at.1, check })?;
         settle_merges(store, setup, &done.gone)
     })?;
@@ -504,7 +505,8 @@ pub(super) fn returning(store: &Store, setup: &str, patches: bool) -> Result<Vec
             if patches {
                 let before = steps::document(&base.owner, &base.saved);
                 let after = steps::document(&row.owner, row.item.as_object().expect("saved item"));
-                if let Some(change) = patch::between(&before, &after) {
+                if let Some(mut change) = patch::between(&before, &after) {
+                    steps::shorten(&before, &after, &mut change);
                     rows.push(json!([
                         base.id,
                         kuvo_wire::keys::encode(&base.digest()[..8]),
@@ -546,7 +548,7 @@ pub(super) fn returned(store: &Store, rows: Vec<Value>) -> Result<Vec<RetiredMer
             continue;
         };
         let before = steps::document(&base.owner, &base.saved);
-        let item = kuvo_peers::copies::patch::apply(Some(&before), &patch)
+        let item = steps::expand(&before, &patch)
             .filter(|item| item["id"] == id)
             .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
         let owner = item["owner"].as_str().unwrap_or_default().to_owned();
@@ -819,7 +821,7 @@ mod tests {
         assert_eq!(read_mark(&peer), Some(Mark { setup: "lab".into(), main: "next".into(), term: 2, seq: 8, check: main.check }));
         // The old one, back as a member, is where the others were.
         write_main(&peer, &MainMark { setup: "lab".into(), term: 1, seq: 7, ready: true, check: "checked".into() }).unwrap();
-        let taken = take_steps(&peer, "lab", "next", &[Diff { at: None, items: Vec::new(), check: "other".into() }]).unwrap();
+        let taken = take_steps(&peer, "lab", "next", &[Diff { check: "other".into(), ..Default::default() }]).unwrap();
         assert!(matches!(taken, Took::Not(_)));
     }
 
@@ -895,7 +897,7 @@ mod tests {
         write_main(&store, &MainMark { setup: "lab".into(), term: 2, seq: 7, ready: true, check: String::new() }).unwrap();
         step_down(&store, "lab".into(), "own".into(), (2, 7)).unwrap();
         let theirs = Mark { setup: "lab".into(), main: "theirs".into(), term: 2, seq: 8, check: "theirs".into() };
-        let changed = [Diff { at: None, items: Vec::new(), check: "theirs".into() }];
+        let changed = [Diff { check: "theirs".into(), ..Default::default() }];
         assert!(matches!(take_steps(&store, "lab", "theirs", &changed).unwrap(), Took::Not(_)), "nothing of its own leads there");
         replace_marked(&store, theirs.clone(), vec![row("usr_you", "a", 3, "Before"), row("usr_you", "c", 6, "Theirs")]).unwrap();
         assert_eq!(titles(&pending_merges(&store, "lab").unwrap()), [("usr_you".into(), "Added alone".into()), ("usr_you".into(), "Edited alone".into())]);

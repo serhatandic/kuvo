@@ -140,7 +140,7 @@ impl Copies {
             let before = main.older.sent.insert(key, now.clone());
             if before.as_ref() == Some(&now) && !every { continue; }
             let change = match before.filter(|before| *before != now) {
-                Some((base, was)) => self.changes(setup, was).await?.filter(|(_, last)| *last == check).map(|(steps, _)| {
+                Some((base, was)) => self.changes(setup, was, false).await?.filter(|(_, last)| *last == check).map(|(steps, _)| {
                     let changed: HashSet<&str> = steps.iter().flat_map(|step| step["items"].as_array().into_iter().flatten())
                         .filter_map(|part| part[0].as_str()).collect();
                     let there: Vec<_> = items.iter().filter(|item| changed.contains(item.id.as_str())).cloned().collect();

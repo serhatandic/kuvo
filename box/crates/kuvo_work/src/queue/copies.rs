@@ -704,7 +704,7 @@ impl Copies {
         online.sort_by_key(|(key, _)| Some(*key) != main.holder);
         let answering: HashSet<ComputerKey> = self.0.answering.lock().unwrap_or_else(PoisonError::into_inner).keys().copied().collect();
         let mut holds = not.is_none() && answering.is_empty();
-        let mut lacking = HashMap::<String, Option<(Value, String)>>::new();
+        let mut lacking = HashMap::<(String, bool), Option<(Value, String)>>::new();
         for (key, host) in online {
             if Some(key) == not || answering.contains(&key) {
                 continue;
@@ -713,14 +713,15 @@ impl Copies {
             if before.as_ref() == Some(&check) {
                 continue;
             }
+            let compact = self.0.peers.view().advertises(&key, kuvo_peers::WORK_QUEUE_RECOVERY);
             let steps = match before {
                 None => None,
-                Some(before) => match lacking.get(&before) {
+                Some(before) => match lacking.get(&(before.clone(), compact)) {
                     Some(steps) => steps.clone(),
                     None => {
-                        let steps = self.changes(setup, before.clone()).await?.map(|(steps, last)| (json!({"steps":steps}), last))
+                        let steps = self.changes(setup, before.clone(), compact).await?.map(|(steps, last)| (json!({"steps":steps}), last))
                             .filter(|(value, _)| self.0.outbox.fits(value));
-                        lacking.insert(before, steps.clone());
+                        lacking.insert((before, compact), steps.clone());
                         steps
                     }
                 },
@@ -743,9 +744,10 @@ impl Copies {
 
     /// The changes since the queue held here was at `check`, and the check they end at. None: that's
     /// not known any more.
-    async fn changes(&self, setup: &str, check: String) -> Result<Option<(Vec<Value>, String)>, Error> {
+    async fn changes(&self, setup: &str, check: String, compact: bool) -> Result<Option<(Vec<Value>, String)>, Error> {
         let setup = setup.to_owned();
-        self.blocking(move |store| files::changes_since(store, &setup, &check)).await
+        self.blocking(move |store| Ok(files::changes_since(store, &setup, &check)?
+            .map(|(steps, last)| (steps::for_peer(steps, compact), last)))).await
     }
 
     /// Where the main is in its count of changes, once it's sent them on.
@@ -831,7 +833,8 @@ impl Copies {
             && let Ok(check) = self.publish(&mut main, &setup, term, Some(to)).await
         {
             let lacks = match main.sent.insert(to, check.clone()) {
-                Some(before) if before != check => self.changes(&setup, before).await.ok().flatten(),
+                Some(before) if before != check => self.changes(&setup, before,
+                    self.0.peers.view().advertises(&to, kuvo_peers::WORK_QUEUE_RECOVERY)).await.ok().flatten(),
                 _ => None,
             };
             let with = lacks.and_then(|(steps, last)| {
@@ -1233,7 +1236,8 @@ impl Copies {
             self.send(to, answer);
             return Ok(());
         }
-        let steps = if at.is_empty() { None } else { self.changes(setup, at.into()).await? };
+        let compact = self.0.peers.view().advertises(&from, kuvo_peers::WORK_QUEUE_RECOVERY);
+        let steps = if at.is_empty() { None } else { self.changes(setup, at.into(), compact).await? };
         let (mark, now, items) = self.counted(setup, term).await?;
         if let Some((steps, last)) = steps {
             let mut value = json!({"steps":steps,"from":at});
@@ -1273,7 +1277,8 @@ impl Copies {
     async fn give(&self, setup: &str, to: &ComputerKey, asked: &Value) -> Result<(), Error> {
         let term = &asked["term"];
         if let Some(from) = asked["from"].as_str().filter(|from| !from.is_empty())
-            && let Some((steps, _)) = self.changes(setup, from.into()).await?
+            && let Some((steps, _)) = self.changes(setup, from.into(),
+                self.0.peers.view().advertises(to, kuvo_peers::WORK_QUEUE_RECOVERY)).await?
         {
             let value = json!({"copyGiven":{"setup":setup,"term":term,"from":from,"steps":steps}});
             if self.0.outbox.fits(&value) {

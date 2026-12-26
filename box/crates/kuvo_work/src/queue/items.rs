@@ -10,7 +10,7 @@ pub(super) mod notes;
 pub(in crate::queue) use main_writes::AREA as MAIN_AREA;
 pub(in crate::queue) mod moving;
 pub(in crate::queue) use moving::FEATURE as MOVE_FEATURE;
-mod offline;
+pub(super) mod offline;
 mod peer_actions;
 mod replace;
 #[cfg(test)]

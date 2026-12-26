@@ -17,6 +17,18 @@ use outbox::{Outbox as OwnedOutbox, Staged as StageResult};
 use std::collections::{HashMap, HashSet};
 use types::{Edit, Envelope as Draft, Submitter, Target};
 
+/// Apply the same observation as an ordinary edit. Only the version chain is
+/// needed here. Decisions and proposals have their own changes in the step.
+pub(in crate::queue) fn next_versions(before: &Value, now: &Value) -> Option<Value> {
+    static REVISIONS: std::sync::LazyLock<Revisions> = std::sync::LazyLock::new(Revisions::new);
+    let id = now["id"].as_str()?;
+    let mut row = now.clone();
+    row["offlineEdits"] = json!({
+        "versions":before["offlineEdits"]["versions"].as_array()?,
+        "choices":[], "receipts":[], "additions":{}
+    });
+    Some(json!(REVISIONS.observe_item(&mut row, id, None))["versions"].take())
+}
 
 pub(super) struct Routes(pub(super) Writer);
 
