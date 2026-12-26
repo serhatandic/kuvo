@@ -403,3 +403,23 @@ fn an_offline_choice_and_its_receipt_survive_an_unrelated_edit_and_resolution() 
     assert_eq!(after.item["offlineEdits"]["choices"], json!([]));
     assert_eq!(after.item["offlineEdits"]["receipts"].as_array().unwrap().len(), 2);
 }
+
+#[test]
+fn promotion_preserves_the_local_observation_of_a_future_hold() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path());
+    let mark = Mark { setup: "lab".into(), main: "fast".into(), term: 1, seq: 1, check: "first".into() };
+    let mut row = base();
+    let future = kuvo_store::now_ms() + 3_600_000;
+    row.item["sessions"] = json!([{"session":"ses_lab","since":1,"onIt":true,"held":future}]);
+    replace_marked(&store, mark, vec![row]).unwrap();
+    let seen = store.copy_items().unwrap()[0].hold_seen("ses_lab");
+    assert!(seen > 0 && seen < future);
+    take_over(&store, &next(), None).unwrap();
+    let promoted = store.shared_items().unwrap();
+    assert_eq!(promoted[0].hold_seen("ses_lab"), seen);
+    let mut edited = own_rows(&store).unwrap();
+    edited[0].item["priority"] = "high".into();
+    put_own(&store, edited);
+    assert_eq!(store.shared_items().unwrap()[0].hold_seen("ses_lab"), seen);
+}

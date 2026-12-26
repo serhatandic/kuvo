@@ -179,7 +179,8 @@ fn items_of(tables: &Tables<'_>, place: &Place) -> Result<Items, Error> {
 /// What saves these items in a place that has `kept`: what others asked for in them, and those that
 /// aren't there as they are already. Every item goes through here, so none is kept with what an
 /// earlier version kept in it.
-fn items_steps(kept: &Items, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<Vec<Step>, Error> {
+fn items_steps(view: &View, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<Vec<Step>, Error> {
+    let kept = view.items(&place);
     let put: Vec<_> = put.into_iter().map(older::read).collect();
     let now = kuvo_store::now_ms();
     let mut steps: Vec<_> = put.iter().flat_map(|row| {
@@ -190,18 +191,19 @@ fn items_steps(kept: &Items, place: Place, put: Vec<Row>, gone: Vec<String>) -> 
     let same = |row: &Row| found(row).is_some_and(|item| row.item.as_object() == Some(&*item.saved));
     let put = put.into_iter().filter(|row| !same(row)).map(|row| {
         Item::read(&row.owner, &row.item).filter(|_| store::owner_id(&row.owner)).map(|mut item| {
-            // The main's clock can be ahead or behind. Compare a local turn only to when this
-            // computer learned of the choice. Editing an unrelated field doesn't renew it.
-            if place != Place::Own {
-                let old = found(&row);
-                for link in &item.sessions {
-                    let Some(session) = link["session"].as_str() else { continue };
-                    let Some(at) = link["held"].as_i64() else { continue };
-                    let seen = old.filter(|old| old.sessions.iter().any(|prior|
-                        prior["session"] == session && prior["held"] == at))
-                        .map_or(now, |old| old.hold_seen(session));
-                    item.seen_holds.push((session.into(), seen));
-                }
+            // Follow the same hold across promotion and demotion. The remote
+            // timestamp identifies the choice. Only local time orders turns.
+            for link in &item.sessions {
+                let Some(session) = link["session"].as_str() else { continue };
+                let Some(at) = link["held"].as_i64() else { continue };
+                let seen = [&view.copy, &view.own, &kept].into_iter().filter_map(|items| {
+                    let index = items.binary_search_by(|old|
+                        (&old.owner, &old.id).cmp(&(&item.owner, &item.id))).ok()?;
+                    let old = &items[index];
+                    old.sessions.iter().any(|prior| prior["session"] == session && prior["held"] == at)
+                        .then(|| old.hold_seen(session))
+                }).min().unwrap_or(now);
+                item.seen_holds.push((session.into(), seen));
             }
             Arc::new(shown_at(&place, item))
         })
@@ -542,7 +544,7 @@ impl Store {
         for place in places {
             let kept: Vec<_> = view.items(&place).iter().filter(|item| older::kept_more(&item.saved))
                 .map(|item| Row::new(item.owner.clone(), Value::Object((*item.saved).clone()))).collect();
-            if !kept.is_empty() { self.saved.commit(items_steps(&view.items(&place), place, kept, Vec::new())?)?; }
+            if !kept.is_empty() { self.saved.commit(items_steps(&view, place, kept, Vec::new())?)?; }
         }
         if left {
             eprintln!("Work Queue: the list an earlier version kept in files here was never moved into queue.db, so this computer starts with an empty one. The files in {} are as they were.", self.root.display());
@@ -585,7 +587,7 @@ impl Store {
 
     /// A copy or a merge carries its own stamps. Receiving it isn't an edit.
     pub(super) fn adopt(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
-        let steps = items_steps(&self.view()?.items(&place), place, put, gone)?;
+        let steps = items_steps(&*self.view()?, place, put, gone)?;
         self.change(|| {
             for step in steps {
                 if let Step::Items { place: Place::Merge(setup), gone, .. } = &step {

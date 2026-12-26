@@ -402,7 +402,7 @@ pub(super) struct Item {
     pub saved: Arc<Fields>,
     /// A read copy of the main computer's item: changed through the main (`copies`).
     pub on_main: bool,
-    /// Local arrival time of each remote hold. What was here on opening predates every new turn.
+    /// Local arrival time of each hold. What was here on opening predates every new turn.
     pub seen_holds: Vec<(String, i64)>,
     /// A change made here waits for the main to take it (`copies::waiting`).
     pub waiting: bool,

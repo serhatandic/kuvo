@@ -289,7 +289,7 @@ impl StartLink {
                 item.sessions.iter().filter_map(move |link| {
                     let session = link["session"].as_str()?.to_owned();
                     let at = held(item, link)?;
-                    let seen = if item.on_main { item.hold_seen(&session) } else { at };
+                    let seen = item.hold_seen(&session);
                     Some(Held { item: item.id.clone(), session, at, seen })
                 })
             }).collect())
