@@ -343,15 +343,23 @@ Install `nginx/kuvo-account.conf` and the `$kuvoaccount_log_limited` map from
 the access log. Validate the edge configuration and reload as usual. Publishing the list
 needs no reload or account service rebuild.
 
-**The key.** Its owner makes it once, in Terminal on a Mac: `scripts/make-marketplace-key.sh`. The
-private half goes from the clipboard into the owner's Vault, as the API key `KUVO_MARKETPLACE_KEY`;
+**The key.** Its owner makes it once, in Terminal on the Mac they sit at, with one command that needs
+no checkout (`<commit>` is a reviewed one on main):
+
+```sh
+bash <(curl -fsSL https://raw.githubusercontent.com/serhatandic/kuvo/<commit>/scripts/make-marketplace-key.sh)
+```
+
+The private half goes from the clipboard into the owner's Vault, as the API key `KUVO_MARKETPLACE_KEY`;
 the command prints the public half, which is pinned as `MARKETPLACE_KEY` in
 `box/crates/kuvo_keeper/src/marketplace_key.rs`. The pin counts only once
 `node scripts/marketplace-list.mjs check-key` passed through `vault_run`: that shows the Vault holds
 the other half. While a test key is pinned, or the pinned key hasn't signed the list in
-`~/.kuvo-code-build/marketplace/signed.json`, no release can be built, signed or published.
+`~/.kuvo-code-build/marketplace/signed.json`, no release can be built, signed or published. Once the
+public half is handed over, the command isn't run again and the Vault's item isn't deleted.
 
-**Signing.** On a computer that has the Vault item, from a checkout with the list to publish, run
+**Signing.** Only from reviewed main: what's signed is offered on every computer. On a computer that
+has the Vault item, from a clean checkout of main as it was reviewed, run
 through Kuvo's `vault_run` with `variables: { KUVO_MARKETPLACE_KEY: "KUVO_MARKETPLACE_KEY" }`:
 
 ```sh
@@ -359,7 +367,11 @@ node scripts/marketplace-list.mjs sign   # catalog/index.json, into ~/.kuvo-code
 ```
 
 It refuses a key that isn't pinned, changes that aren't committed, a snapshot `catalog/build.ts`
-wouldn't make, an ID listed twice, and a revision that isn't above the published one. It adds the day
+wouldn't make, an ID listed twice, and a revision that isn't above the published one or is more than
+100 above it. The published list says its revision only with a good signature by a pinned key (while
+the test key is pinned: the offline key); a 404 means none is published yet, and counts as 0. After
+replacing the Marketplace key, publish a list signed with the offline key first, then pin the new
+one. It adds the day
 it was signed to the list (`signed`): no Kuvo judges it yet, but one can later. The key is never on
 the VPS: copy `signed.json` there. On another computer that makes a release, put the published file
 in that same place.

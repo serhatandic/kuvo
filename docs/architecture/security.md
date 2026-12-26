@@ -130,9 +130,9 @@ release key, and the offline key lets a newer release replace it without a reins
 `MARKETPLACE_KEY` (`box/crates/kuvo_keeper/src/marketplace_key.rs`) signs the Marketplace list and
 nothing else; the release key signs no list. The offline update key is taken too, so a lost or leaked
 one is replaced as above: a release pins the new one, and until then lists are signed with the
-offline key. Its private half is an API key in the owner's Vault, made with
-`scripts/make-marketplace-key.sh` and used by `scripts/marketplace-list.mjs` through `vault_run`;
-the server only holds signed files ([publishing](../../account/README.md#marketplace-list)).
+offline key ([in which order](../../account/README.md#marketplace-list)). The key's private half is an
+API key in the owner's Vault, made with `scripts/make-marketplace-key.sh` and used by
+`scripts/marketplace-list.mjs` through `vault_run`; the server only holds signed files ([publishing](../../account/README.md#marketplace-list)).
 
 - Until the owner makes it, a test key without a private half is pinned, and no release can be made:
   `scripts/release.sh` and `scripts/rust-release.sh` stop, the box doesn't compile with a version,

@@ -8,7 +8,9 @@
 //                                                     Marketplace key itself, so someone has it
 //
 // It signs only what's committed, as catalog/build.ts makes it, with each ID once and a revision above
-// the published one. The day it's signed goes in the list (`signed`): no Kuvo judges it yet.
+// the published one, by 100 at most: a Kuvo never goes back to a lower one. The published list says its
+// revision only signed with a key this checkout pins (the test key signs nothing, so while that's
+// pinned: the offline key). With nothing published yet (404), it counts from 0. The day it's signed goes in the list (`signed`): no Kuvo judges it yet.
 //
 // The key comes in KUVO_MARKETPLACE_KEY alone (its private half as scripts/make-marketplace-key.sh
 // makes it, or PEM), or in the file KUVO_MARKETPLACE_KEY_FILE names. It's never printed or written.
@@ -23,6 +25,7 @@ import path from "node:path";
 const root = path.resolve(import.meta.dirname, "..");
 const DOMAIN = Buffer.from("kuvo-marketplace v1\n");
 const LARGEST = 2 * 1024 * 1024;
+const FURTHEST = 100;
 const PUBLISHED = "https://api.kuvo.run/v1/marketplace/signed";
 const SIGNED = path.join(os.homedir(), ".kuvo-code-build/marketplace/signed.json");
 
@@ -77,13 +80,35 @@ function described(bytes) {
   return `revision ${list.revision}, signed ${list.signed}, ${counts.join(", ")}, SHA-256 ${crypto.createHash("sha256").update(bytes).digest("hex")}`;
 }
 
-function verified(file, keys = pinned().keys) {
-  const signed = JSON.parse(fs.readFileSync(file, "utf8"));
+/** The list in a signed file, once its signature by one of `keys` holds. */
+function opened(text, file, keys, whose = "a key") {
+  const signed = JSON.parse(text);
   const raw = Buffer.from(signed.key ?? "", "base64url"), bytes = Buffer.from(signed.list ?? "", "base64");
-  if (!keys.includes(raw.toString("base64"))) die(`${file} isn't signed with ${keys.length === 1 ? "the Marketplace key" : "a key"} this checkout pins.`);
+  if (!keys.includes(raw.toString("base64"))) die(`${file} isn't signed with ${whose} this checkout pins.`);
   const key = crypto.createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: raw.toString("base64url") }, format: "jwk" });
   if (!crypto.verify(null, Buffer.concat([DOMAIN, bytes]), key, Buffer.from(signed.signature ?? "", "base64"))) die(`${file}'s signature doesn't match.`);
-  return described(bytes);
+  return bytes;
+}
+const verified = (file, keys = pinned().keys, whose) => described(opened(fs.readFileSync(file, "utf8"), file, keys, whose));
+
+/** The revision that's published, 0 before the first. */
+async function publishedRevision() {
+  const unread = why => die(`the published list couldn't be read from ${PUBLISHED} (${why}), so nothing says this one is newer.`);
+  let status, text;
+  try {
+    const answer = await fetch(PUBLISHED, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15_000) });
+    [status, text] = [answer.status, await answer.text()];
+  } catch (error) { unread(error.message); }
+  if (status === 404) {
+    console.log("Nothing is published yet (404): this is the first list.");
+    return 0;
+  }
+  if (status !== 200) unread(`it answered ${status}`);
+  const { keys, test } = pinned();
+  let revision;
+  try { JSON.parse(text); } catch { unread("it isn't JSON"); }
+  ({ revision } = JSON.parse(opened(text, "the published list", test ? keys.slice(1) : keys)));
+  return Number.isSafeInteger(revision) && revision > 0 ? revision : unread("it has no revision");
 }
 
 /** The list to sign: what's committed here, as its sources make it, and newer than the published one. */
@@ -97,14 +122,9 @@ async function toSign() {
   described(bytes);
   const built = spawnSync(process.execPath, ["--experimental-strip-types", path.join(root, "catalog/build.ts"), "--check"], { encoding: "utf8" });
   if (built.status !== 0) die("catalog/index.json isn't what catalog/build.ts makes of its sources: build it again.");
-  // (Only a floor, so who signed it doesn't matter. Nothing is published before the first one.)
-  let published;
-  try {
-    const answer = await fetch(PUBLISHED, { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15_000) });
-    published = answer.status === 404 ? 0 : answer.ok ? JSON.parse(Buffer.from((await answer.json()).list, "base64")).revision : undefined;
-  } catch {}
-  if (!Number.isSafeInteger(published)) die(`the published list couldn't be read from ${PUBLISHED}, so nothing says this one is newer.`);
+  const published = await publishedRevision();
   if (list.revision <= published) die(`revision ${published} is published: raise ${list.revision} in catalog/build.ts above it.`);
+  if (list.revision > published + FURTHEST) die(`revision ${list.revision} is more than ${FURTHEST} above the published ${published}: no Kuvo would take a lower one again.`);
   return bytes;
 }
 
@@ -136,7 +156,7 @@ switch (command) {
   case "release": {
     const at = path.resolve(file ?? SIGNED);
     if (!fs.existsSync(at)) die(`there's no list signed with the pinned key at ${at}. Sign it (account/README.md), or put the published one there: ${PUBLISHED}`);
-    console.log(verified(at, [ownKey()]));
+    console.log(verified(at, [ownKey()], "the Marketplace key"));
     break;
   }
   default:
