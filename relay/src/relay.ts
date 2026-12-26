@@ -202,6 +202,12 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     }
   });
   const sockets = new WebSocketServer({ server, maxPayload: MAX_PAYLOAD + ADDRESS_LENGTH + 1 });
+  // The server's own errors come here too. Not being able to listen ends it, as ever; one
+  // connection it couldn't take in (the host is short of something) is only that connection.
+  sockets.on('error', error => {
+    if (!server.listening) throw error;
+    refused.connections += 1;
+  });
 
   // Whole WebSocket messages across the server, including hellos and relay replies.
   let bytesIn = 0;
@@ -340,7 +346,17 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     device.held = setTimeout(check, 20);
   }
 
+  // Told why, but no longer read, so its answer to the close never comes: it's dropped a moment
+  // after, rather than keeping its place for ws's 30 seconds.
+  function turnAway(socket: WebSocket, code: number, why: string) {
+    socket.close(code, why);
+    socket.pause();
+    setTimeout(() => socket.terminate(), 1000).unref();
+  }
+
   sockets.on('connection', (socket, request) => {
+    // Before anything else: also one that's refused can still break off or send what isn't a frame.
+    socket.on('error', () => socket.terminate());
     const client = addressGroup(clientAddress(request, options.trustProxy ?? false));
     const count = (fromAddress.get(client) ?? 0) + 1;
     fromAddress.set(client, count);
@@ -354,7 +370,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     if (count > perAddress || sockets.clients.size > connectionsAtMost) {
       uncount();
       refused.connections += 1;
-      return socket.close(Close.TooMany, 'too many connections');
+      return turnAway(socket, Close.TooMany, 'too many connections');
     }
     lines.set(socket, { heard: pingClock(), sent: 0, out: -Infinity, stuck: 0, renewed: -Infinity });
     joinShare(socket);
@@ -398,11 +414,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
       refill(device);
       device.tokens -= 1;
       if (device.tokens < -rate) {
-        // Held back, it isn't read, so its answer to the close never comes: it's dropped a
-        // moment after being told why, rather than keeping its place for ws's 30 seconds.
-        socket.close(Close.TooFast, 'too fast');
-        setTimeout(() => socket.terminate(), 1000).unref();
-        return;
+        return turnAway(socket, Close.TooFast, 'too fast');
       }
       if (device.tokens < 1) holdBack(device);
       const from = device;
@@ -458,7 +470,6 @@ export function createRelay(options: RelayOptions): { server: Server; connection
         leave(device, Left.Gone);
       }
     });
-    socket.on('error', () => socket.terminate());
   });
 
   return {

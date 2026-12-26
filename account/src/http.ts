@@ -42,7 +42,7 @@ async function send(res: ServerResponse, response: Response): Promise<void> {
 }
 
 export function createHttpServer(service: Service, options: HttpOptions): Server {
-  return createServer(async (req, res) => {
+  const server = createServer(async (req, res) => {
     try {
       const method = req.method ?? "GET";
       const body = method === "GET" || method === "HEAD" ? null : await readBody(req);
@@ -70,4 +70,11 @@ export function createHttpServer(service: Service, options: HttpOptions): Server
       res.end(JSON.stringify({ error: "internal" }));
     }
   });
+  // Not being able to listen ends the service, as ever; one connection it couldn't take in (the host
+  // is short of something) is only that connection.
+  server.on("error", (error) => {
+    if (!server.listening) throw error;
+    console.error("a connection couldn't be taken in");
+  });
+  return server;
 }
