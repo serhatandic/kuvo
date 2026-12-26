@@ -7,7 +7,7 @@
 //! never on both. What's harmless of each project is in a file here for its folder, which this
 //! plugin of Kuvo's gives OpenCode where it opens that folder.
 
-use std::{fs, io, path::Path, time::Duration};
+use std::{fs, io, path::{Path, PathBuf}, time::{Duration, SystemTime}};
 
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -112,16 +112,26 @@ pub(super) fn forget(home: &Path) {
 
 /// What `directory` has of its project (`OpenCodeStart::parts`), for the server to find.
 pub(super) fn hand_over(home: &Path, directory: &Path, parts: &Value) -> io::Result<()> {
-    let folder = home.join(FOLDER).join(PROJECTS);
-    kuvo_store::files::create_private_dirs(&folder)?;
+    write_for(&home.join(FOLDER).join(PROJECTS), directory, parts)
+}
+
+/// The files in `folder` for `directory`: by its name as it's asked with, and as the disk has it.
+/// OpenCode may use either.
+fn files_for(folder: &Path, directory: &Path) -> Vec<PathBuf> {
+    let mut names = vec![directory.to_owned(), kuvo_store::folders::real(directory)];
+    names.dedup();
+    names.iter().map(|name| folder.join(hex::encode(Sha256::digest(name.to_string_lossy().as_bytes())) + ".json")).collect()
+}
+
+pub(super) fn handed_over(folder: &Path, directory: &Path) -> bool {
+    files_for(folder, directory).iter().any(|file| file.exists())
+}
+
+/// Writes what a plugin of Kuvo's finds in `folder` for `directory`.
+pub(super) fn write_for(folder: &Path, directory: &Path, parts: &Value) -> io::Result<()> {
+    kuvo_store::files::create_private_dirs(folder)?;
     let bytes = serde_json::to_vec(parts)?;
-    let real = kuvo_store::folders::real(directory);
-    // (By its name as it's asked with, and as the disk has it: OpenCode may use either.)
-    for name in [directory, &real].iter().take(if real == directory { 1 } else { 2 }) {
-        let name = hex::encode(Sha256::digest(name.to_string_lossy().as_bytes()));
-        write_changed(&folder.join(format!("{name}.json")), &bytes)?;
-    }
-    Ok(())
+    files_for(folder, directory).iter().try_for_each(|file| write_changed(file, &bytes))
 }
 
 /// As a turn of `native` in `directory` ends on the shared server: its folder is closed there if
@@ -166,6 +176,8 @@ pub(super) async fn close(used: &Use, native: &str, directory: &Path) {
 
 fn write_changed(file: &Path, bytes: &[u8]) -> io::Result<()> {
     if fs::read(file).ok().as_deref() == Some(bytes) {
+        // (Its time says when it was last said.)
+        let _ = fs::File::options().append(true).open(file).and_then(|file| file.set_modified(SystemTime::now()));
         return Ok(());
     }
     kuvo_store::files::write_atomic(file, bytes)

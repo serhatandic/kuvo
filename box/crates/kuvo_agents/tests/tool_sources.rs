@@ -116,11 +116,11 @@ async fn the_computers_servers_for_a_folder_reach_agents_while_opencode_isnt_run
     assert_eq!(found.key, "files linear marketplace-kept");
     let names = found.servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>();
     assert_eq!(names, ["files", "linear", "marketplace-kept"]);
-    // The folder's settings in place of the computer's.
+    // The computer's, whatever the folder has under that name.
     let ServerKind::Local { command, cwd, env } = &found.servers[0].kind else { panic!() };
-    assert_eq!(command, &["files-here"].map(std::ffi::OsString::from));
-    assert_eq!((cwd, env.len()), (&None, 0));
-    assert_eq!(found.servers[0].timeout, Duration::from_secs(300));
+    assert_eq!(command, &["npx", "files"].map(std::ffi::OsString::from));
+    assert_eq!((cwd, env.len()), (&None, 1));
+    assert_eq!(found.servers[0].timeout, Duration::from_secs(5));
     // Your sign-in, as OpenCode keeps it; a server that signs in no way has none.
     let ServerKind::Remote { headers, expires, .. } = &found.servers[1].kind else { panic!() };
     assert_eq!(headers, &[("Authorization".to_owned(), "Bearer kept".to_owned())]);

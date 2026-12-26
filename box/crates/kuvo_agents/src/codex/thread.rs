@@ -932,9 +932,43 @@ impl Actor {
             self.terminals.reset();
         }
         self.route();
+        // The MCP servers Kuvo gives this thread, by name.
+        let mut given = Map::new();
+        let mut tools_key = None;
+        let mut servers_key = String::new();
+        if let Some(relay) = &self.relay {
+            let wiring = Wiring { http_only: false, servers: true, brief: false };
+            let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
+            tools_key = wired.tools_key().map(str::to_owned);
+            servers_key = wired.servers_key;
+            // Kuvo's own tools, as the engine's models have them (for this thread alone).
+            if let Some(tools) = wired.tools {
+                let entry = match tools {
+                    AgentTools::Http { url, headers, timeout, .. } => {
+                        json!({ "url": url, "http_headers": headers.into_iter().map(|(name, value)| (name, json!(value))).collect::<Map<_, _>>(), "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 })
+                    }
+                    AgentTools::Stdio { command, args, env, timeout, .. } => {
+                        let env: Map<String, Value> =
+                            env_text(env).into_iter().map(|(name, value)| (name, json!(value))).collect();
+                        json!({ "command": command, "args": args_text(&args), "env": env, "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 })
+                    }
+                };
+                given.insert(super::projection::TOOLS_SERVER.into(), entry);
+            }
+            // The computer's MCP servers, through the relay, which keeps their keys.
+            for server in wired.servers {
+                given.insert(
+                    server.name,
+                    json!({
+                        "url": server.url, "http_headers": {"Authorization": server.authorization},
+                        "tool_timeout_sec": server.timeout.as_secs_f64().ceil() as u64, "startup_timeout_sec": 120,
+                    }),
+                );
+            }
+        }
         // What the project would start by itself waits for the person's yes, asked about anew each
         // turn: a yes or a change counts from the next one.
-        let project = codex_start::at_turn(&self.shared.program.home, &self.directory, &self.session).await?;
+        let project = codex_start::at_turn(&self.shared.program.home, &self.directory, &self.session, self.shared.program.codex_home(), given.clone()).await?;
         let instructions = [instructions, ASKING_WORDS, &project.instructions]
             .into_iter()
             .filter(|part| !part.is_empty())
@@ -952,7 +986,8 @@ impl Actor {
         let skills = plugin.map(|folder| folder.join("skills"));
         server.use_skills(skills.clone()).await?;
         // (An agent of Kuvo's counts before the project's of that name.)
-        let mut config = project.config.clone();
+        let mut config: Map<_, _> = given.into_iter().map(|(name, server)| (format!("mcp_servers.{name}"), server)).collect();
+        config.extend(project.config.clone());
         config.extend(subagents.clone());
         // Codex caps this at 90% of the model window. Without it, Codex chooses its limit.
         if let Compaction::At(tokens) = compaction {
@@ -988,41 +1023,6 @@ impl Actor {
             }
             socket
         } else { None };
-        let mut tools_key = None;
-        let mut servers_key = String::new();
-        if let Some(relay) = &self.relay {
-            let wiring = Wiring { http_only: false, servers: true, brief: false };
-            let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
-            tools_key = wired.tools_key().map(str::to_owned);
-            servers_key = wired.servers_key;
-            // Kuvo's own tools, as the engine's models have them (for this thread alone).
-            if let Some(tools) = wired.tools {
-                let entry = match tools {
-                    AgentTools::Http { url, headers, timeout, .. } => {
-                        json!({ "url": url, "http_headers": headers.into_iter().map(|(name, value)| (name, json!(value))).collect::<Map<_, _>>(), "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 })
-                    }
-                    AgentTools::Stdio { command, args, env, timeout, .. } => {
-                        let env: Map<String, Value> =
-                            env_text(env).into_iter().map(|(name, value)| (name, json!(value))).collect();
-                        json!({ "command": command, "args": args_text(&args), "env": env, "tool_timeout_sec": timeout.as_secs_f64().ceil() as u64 })
-                    }
-                };
-                config.insert(
-                    format!("mcp_servers.{}", super::projection::TOOLS_SERVER),
-                    entry,
-                );
-            }
-            // The computer's MCP servers, through the relay, which keeps their keys.
-            for server in wired.servers {
-                config.insert(
-                    format!("mcp_servers.{}", server.name),
-                    json!({
-                        "url": server.url, "http_headers": {"Authorization": server.authorization},
-                        "tool_timeout_sec": server.timeout.as_secs_f64().ceil() as u64, "startup_timeout_sec": 120,
-                    }),
-                );
-            }
-        }
         // (With no tools of Kuvo's there's no one its hook could ask.)
         let weighs = match tools_key.is_some() && sink.said().await? {
             true => server.weighs(&self.directory).await?,

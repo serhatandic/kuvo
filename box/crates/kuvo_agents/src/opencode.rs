@@ -14,6 +14,7 @@ mod native_sign_ins;
 mod migration;
 mod old_store;
 pub use migration::migrate;
+mod own;
 mod own_runs;
 mod rewind;
 mod shell_output;

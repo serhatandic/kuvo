@@ -28,14 +28,20 @@ pub(crate) struct CodexStart {
     pub instructions: String,
 }
 
-/// For the next turn in `folder`: a yes or a change counts from that one.
-pub(crate) async fn at_turn(home: &Home, folder: &Path, session: &str) -> io::Result<CodexStart> {
+/// For the next turn in `folder`: a yes or a change counts from that one. `own`: Codex's folder with
+/// the person's settings; `given`: the servers Kuvo gives the thread, by name.
+pub(crate) async fn at_turn(home: &Home, folder: &Path, session: &str, own: Option<PathBuf>, given: Map<String, Value>) -> io::Result<CodexStart> {
     let view = view_at_turn(home, folder, session).await?;
     if !view.concerns(AgentKind::Codex) {
         return Ok(CodexStart::default());
     }
     let (home, folder) = (home.root().to_owned(), folder.to_owned());
-    tokio::task::spawn_blocking(move || codex_start(&home, &folder, &view.found, !view.held())).await?
+    tokio::task::spawn_blocking(move || {
+        let servers = if view.held() { None } else { super::own_servers::codex(&view.found, own.as_deref(), &given) };
+        let mut start = codex_start(&home, &folder, &view.found, servers.is_some())?;
+        start.config.extend(servers.unwrap_or_default());
+        Ok(start)
+    }).await?
 }
 
 pub(super) fn codex_start(home: &Path, folder: &Path, found: &Found, trusted: bool) -> io::Result<CodexStart> {

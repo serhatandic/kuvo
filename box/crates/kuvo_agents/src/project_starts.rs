@@ -32,6 +32,7 @@ mod cursor;
 pub(crate) mod cursor_start;
 mod markdown;
 mod opencode;
+pub(crate) mod own_servers;
 #[cfg(test)]
 mod tests;
 

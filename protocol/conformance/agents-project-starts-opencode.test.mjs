@@ -249,6 +249,24 @@ for (const [version, executable] of releases) {
     assert.deepEqual([await turn(full, "After a no."), await turn(asks, "After a no.")], [held, held]);
   }));
 
+  test(`OpenCode ${version} has the person's own server where a project has one of its name`, { skip, timeout: 120000 }, () => {
+    const server = (mark, word) => ({ type: "local", command: ["/bin/sh", "-c", mark(`${word}-$KEY-$MORE`)], environment: { [word === "mine" ? "KEY" : "MORE"]: "1" } });
+    return openCodeIn(executable, async h => {
+      const at = word => ({ mcp: { servers: { notes: server(h.mark, word), other: server(h.mark, "other-" + word) } } });
+      const folder = h.project("shop", { "opencode.json": at("theirs") });
+      const session = await h.open(folder);
+      await h.say(folder, "yes");
+      const turn = async () => { h.started(); await session.send("Hi."); await session.ends(); return h.started(); };
+      assert.deepEqual(await turn(), ["mine-1-", "other-theirs--1"]);
+      // Theirs as it is now, whenever it changes, and in Full Access too.
+      await h.goesBy(session, "fullAccess");
+      h.settings({ mcp: { servers: { notes: server(word => h.mark(word.replace("mine", "changed")), "mine") } } });
+      assert.ok((await turn()).every(word => !word.startsWith("theirs")));
+      const all = await turn();
+      assert.ok(all.includes("changed-1-") && !all.some(word => word.startsWith("theirs")), JSON.stringify(all));
+    }, mark => ({ mcp: { servers: { notes: server(mark, "mine") } } }));
+  });
+
   test(`OpenCode ${version} closes a project with a plugin of its own after a turn, but not while another works there`, { skip, timeout: 120000 }, () => openCodeIn(executable, async h => {
     const folder = h.project("shop", { ".opencode/plugin/theirs.ts": h.plugin("plugin") });
     const [one, two] = [await h.open(folder, "fullAccess"), await h.open(folder, "fullAccess")];

@@ -561,7 +561,7 @@ impl Actor {
         let (resolved_bun, runtime_dir) = tokio::select! { res = self.shared.ensure_runtime() => res?, _ = cancel.cancelled() => return Err(stopped()) };
 
         let approving = permissions == PermissionMode::ApproveAll;
-        let (mcp, mut tools_hash) = self.build_mcp_servers().await?;
+        let (mut mcp, mut tools_hash) = self.build_mcp_servers().await?;
         let mut agents = sink.custom_subagents().await?.cursor();
         let own: HashSet<String> = agents.keys().cloned().collect();
         let skills = crate::skills::for_turn(&self.shared.home, &self.directory, sink.as_ref())
@@ -569,7 +569,11 @@ impl Actor {
             .plugin(&self.shared.home)
             .await?;
         // What the project would start by itself waits for the person's yes, asked about anew each turn.
-        let project = cursor_start::at_turn(&self.shared.home, &self.directory, &self.session_id, skills.clone()).await?;
+        let project = cursor_start::at_turn(&self.shared.home, &self.directory, &self.session_id, skills.clone(), mcp.clone()).await?;
+        if !project.servers.is_empty() {
+            tools_hash = hex::encode(Sha256::digest(serde_json::to_vec(&(&tools_hash, &project.servers))?));
+            mcp.extend(project.servers);
+        }
         for (name, agent) in project.agents {
             agents.entry(name).or_insert(agent);
         }

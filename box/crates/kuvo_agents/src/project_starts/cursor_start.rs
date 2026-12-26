@@ -23,16 +23,24 @@ pub(crate) struct CursorStart {
     pub instructions: String,
     /// The project's agents by name, for the SDK's `agents`.
     pub agents: Map<String, Value>,
+    /// The person's own servers whose names the project has too, for the SDK to have first.
+    pub servers: Map<String, Value>,
 }
 
 /// For the next turn in `folder`: a yes or a change counts from that one. `skills`: the folder Kuvo's
-/// are in.
-pub(crate) async fn at_turn(home: &Home, folder: &Path, session: &str, skills: Option<PathBuf>) -> io::Result<CursorStart> {
+/// are in; `given`: the servers Kuvo gives it, by name.
+pub(crate) async fn at_turn(home: &Home, folder: &Path, session: &str, skills: Option<PathBuf>, given: Map<String, Value>) -> io::Result<CursorStart> {
     let view = view_at_turn(home, folder, session).await?;
-    if !view.holds(AgentKind::Cursor) {
+    if !view.concerns(AgentKind::Cursor) {
         return Ok(CursorStart::default());
     }
-    Ok(tokio::task::spawn_blocking(move || cursor_start(&view.found, skills.as_deref())).await?)
+    Ok(tokio::task::spawn_blocking(move || {
+        let servers = if view.held() { None } else { super::own_servers::cursor(&view.found, super::person().as_deref(), &given) };
+        match servers {
+            Some(servers) => CursorStart { servers, ..CursorStart::default() },
+            None => cursor_start(&view.found, skills.as_deref()),
+        }
+    }).await?)
 }
 
 pub(super) fn cursor_start(found: &Found, skills: Option<&Path>) -> CursorStart {

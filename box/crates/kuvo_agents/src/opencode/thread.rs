@@ -334,7 +334,10 @@ impl Inner {
         }
         let start = match Arc::ptr_eq(&at, held) {
             true => tokio::task::spawn_blocking(move || opencode_start(&view.found)).await?,
-            false => OpenCodeStart::default(),
+            false => {
+                self.shared.place.server.opens(&self.directory, view).await?;
+                OpenCodeStart::default()
+            }
         };
         Ok((at, start))
     }

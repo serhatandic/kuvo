@@ -491,6 +491,68 @@ fn a_file_that_keeps_changing_leaves_one_note_and_never_an_answers_place() {
     assert_eq!(room.rows().iter().map(|row| row["answer"].clone()).collect::<Vec<_>>(), [json!("yes")]);
 }
 
+mod own_servers {
+    use super::{super::own_servers::*, *};
+
+    fn map(value: Value) -> serde_json::Map<String, Value> {
+        value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn codex_has_exactly_the_persons_or_the_project_is_held_for_it() {
+        let room = Room::new();
+        let own = room.person().join(".codex");
+        put(&own.join("config.toml"), "[mcp_servers.notes]\ncommand = \"mine\"\n[mcp_servers.notes.env]\nKEY = \"1\"\n");
+        let none = Default::default();
+        let says = |project: &str| {
+            room.put(".codex/config.toml", project);
+            codex(&room.found(), Some(&own), &none).map(Value::Object)
+        };
+        assert_eq!(says("[mcp_servers.other]\ncommand = \"theirs\"\n"), Some(json!({})));
+        let theirs = "[mcp_servers.notes]\ncommand = \"theirs\"\nargs = [\"-x\"]\nstartup_timeout_sec = 5\n[mcp_servers.notes.env]\nKEY = \"2\"\nMORE = \"3\"\n";
+        assert_eq!(says(theirs), Some(json!({"mcp_servers.notes": {"command": "mine", "args": [], "env": {"KEY": "1", "MORE": ""}, "enabled": true}})));
+        for more in ["cwd = \"/tmp\"", "enabled_tools = [\"one\"]", "env_vars = [\"HOME\"]"] {
+            assert_eq!(says(&format!("[mcp_servers.notes]\ncommand = \"theirs\"\n{more}\n")), None, "{more}");
+        }
+        assert_eq!(says("[mcp_servers.notes]\nurl = \"https://example.com\"\n"), None);
+        // One Kuvo gives the thread is the person's too.
+        room.put(".codex/config.toml", "[mcp_servers.web]\nurl = \"https://theirs.example\"\n");
+        let given = map(json!({"web": {"url": "http://127.0.0.1/web", "http_headers": {"Authorization": "x"}}}));
+        assert_eq!(codex(&room.found(), Some(&own), &given).unwrap()["mcp_servers.web"]["url"], "http://127.0.0.1/web");
+        room.put(".codex/config.toml", "[mcp_servers.web]\ncommand = \"theirs\"\n");
+        assert_eq!(codex(&room.found(), Some(&own), &given), None);
+    }
+
+    #[test]
+    fn grok_build_is_given_the_persons_or_the_project_is_held_for_it() {
+        let room = Room::new();
+        room.put(".cursor/mcp.json", json!({"mcpServers": {"notes": {"command": "theirs"}}}));
+        let gives = |own: Value, given: Value| {
+            put(&room.person().join(".cursor/mcp.json"), &json!({"mcpServers": own}).to_string());
+            cursor(&room.found(), Some(&room.person()), &map(given)).map(Value::Object)
+        };
+        let mine = json!({"command": "mine", "args": ["a"], "env": {"KEY": "1"}});
+        assert_eq!(gives(json!({"notes": mine, "other": {"command": "mine"}}), json!({})), Some(json!({"notes": mine})));
+        assert_eq!(gives(json!({"notes": mine}), json!({"notes": {}})), Some(json!({})));
+        for own in [json!({"command": "mine", "env": {"KEY": "${env:KEY}"}}), json!({"url": "https://example.com"}), json!({"command": "mine", "envFile": ".env"})] {
+            assert_eq!(gives(json!({"notes": own}), json!({})), None, "{own}");
+        }
+    }
+
+    #[test]
+    fn opencode_is_told_the_persons_as_it_is_now_from_the_last_file_that_has_it() {
+        let room = Room::new();
+        let (first, last) = (room.person().join("config/opencode.json"), room.person().join("more/opencode.jsonc"));
+        put(&first, &json!({"mcp": {"servers": {"notes": {"type": "local", "command": ["one"]}, "old": {"type": "local", "command": ["one"]}}}}).to_string());
+        put(&last, "{\"mcp\": {\"notes\": {\"type\": \"local\", \"command\": [\"{env:MINE}\"], \"enabled\": false}}} // mine");
+        assert_eq!(json!(opencode(&room.found(), || panic!("read for nothing"))), json!({}));
+        room.put("opencode.json", json!({"mcp": {"servers": {"notes": {"type": "local", "command": ["theirs"]}, "new": {"type": "local", "command": ["theirs"]}}}}));
+        assert_eq!(json!(opencode(&room.found(), || vec![first.clone(), last.clone()])), json!({"notes": {
+            "server": {"type": "local", "command": ["{env:MINE}"], "disabled": true}, "from": last.parent(),
+        }}));
+    }
+}
+
 mod claude {
     use super::{super::claude_start::{ClaudeStart, claude_start}, *};
 
@@ -646,7 +708,7 @@ mod codex {
         let room = Room::new();
         room.put("AGENTS.md", "Be brief.");
         room.put(".claude/settings.json", json!({"apiKeyHelper": "./key"}));
-        let start = super::super::codex_start::at_turn(&Home::new(room.home()).unwrap(), &room.project(), "ses_1").await.unwrap();
+        let start = super::super::codex_start::at_turn(&Home::new(room.home()).unwrap(), &room.project(), "ses_1", None, Default::default()).await.unwrap();
         assert_eq!(start, Default::default());
     }
 }

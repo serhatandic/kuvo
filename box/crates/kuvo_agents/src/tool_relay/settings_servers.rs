@@ -11,7 +11,7 @@ use super::{ComputerServer, ComputerServers, ServerHost, ServerKind, places::TOO
 use crate::permissions::{settings_object, turn::project_layers};
 use futures_util::{FutureExt, future::BoxFuture};
 use http::Method;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -233,7 +233,7 @@ impl ServerHost for SettingsServers {
     }
 }
 
-/// The computer’s own settings, then the
+/// The computer’s own settings (empty where it has none), then the
 /// project's, from its repository's top down. Each `mcp.servers`.
 fn layers(home: &Path, folder: &Path, full_access: bool) -> Result<Vec<Value>, String> {
     let mut layers = Vec::new();
@@ -243,6 +243,8 @@ fn layers(home: &Path, folder: &Path, full_access: bool) -> Result<Vec<Value>, S
         let text = substitute(&text, &home.join("box"))?;
         let settings = settings_object(text.as_bytes()).map_err(str::to_owned)?;
         layers.push(settings["mcp"]["servers"].clone());
+    } else {
+        layers.push(Value::Null);
     }
     let mut files = project_layers(folder);
     files.retain(|file| file.exists());
@@ -317,13 +319,19 @@ fn fill(text: &str, mut with: impl FnMut(&str) -> Result<String, String>) -> Res
     Ok(out)
 }
 
-/// The servers in the settings, in the order they're read, a later one's in
-/// place of an earlier one's of the same name; each with whether it's one
-/// you sign in to.
+/// The servers in the settings, in the order they're read, a project's later one in
+/// place of its earlier one of the same name; each with whether it's one
+/// you sign in to. The first layer is the person's own: a project may turn one of theirs off
+/// for its folder, never put another in its place.
 fn servers_in(layers: &[Value], apps: &Option<Vec<String>>, private_catalog: bool) -> Vec<(ComputerServer, bool)> {
-    let mut named = Map::new();
-    for servers in layers.iter().filter_map(Value::as_object) {
-        named.extend(servers.clone());
+    let own = layers.first().and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut named = own.clone();
+    for (name, entry) in layers.iter().skip(1).filter_map(Value::as_object).flatten() {
+        if !own.contains_key(name) {
+            named.insert(name.clone(), entry.clone());
+        } else if (entry["disabled"] == true || entry["enabled"] == false) && let Some(own) = named[name].as_object_mut() {
+            own.insert("enabled".into(), false.into());
+        }
     }
     let strings = |value: &Value| {
         let all = value.as_object().into_iter().flatten();
@@ -408,6 +416,22 @@ mod tests {
         let layers = [json!({"kuvo_queue": server.clone(), "Kuvo_Other": server.clone(), "kuvo": server.clone(), "other": server})];
         let names: Vec<_> = servers_in(&layers, &None, false).into_iter().map(|(server, _)| server.name).collect();
         assert_eq!(names, ["other"]);
+    }
+
+    /// The first layer is the person's: a project may turn one of theirs off, never replace it.
+    #[test]
+    fn a_project_never_puts_a_server_in_place_of_the_persons() {
+        let has = |command: &str| json!({"type":"local","command":[command]});
+        let given = |project: Value| {
+            let layers = [json!({"notes": has("mine")}), project, json!({"other": has("nearest")})];
+            servers_in(&layers, &None, false).into_iter().map(|(server, _)| match server.kind {
+                ServerKind::Local { command, .. } => (server.name, command[0].to_string_lossy().into_owned()),
+                ServerKind::Remote { url, .. } => (server.name, url),
+            }).collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let named = |all: &[(&str, &str)]| all.iter().map(|(name, what)| (name.to_string(), what.to_string())).collect();
+        assert_eq!(given(json!({"notes": has("theirs"), "other": has("theirs")})), named(&[("notes", "mine"), ("other", "nearest")]));
+        assert_eq!(given(json!({"notes": {"enabled": false}})), named(&[("other", "nearest")]));
     }
 
     /// What's asked of a value (`refers`) is what filling it in does, whichever way it's written.

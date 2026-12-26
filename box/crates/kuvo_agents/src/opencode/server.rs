@@ -677,7 +677,18 @@ impl Server {
     pub async fn for_folder(&self, directory: &Path, session: Option<&str>) -> io::Result<&Self> {
         let Some(held) = self.held() else { return Ok(self) };
         let view = crate::project_starts::view_now(&kuvo_store::home::Home::new(self.0.root.clone())?, directory, session).await?;
-        Ok(if view.holds(crate::accounts::AgentKind::OpenCode) { held } else { self })
+        if view.holds(crate::accounts::AgentKind::OpenCode) {
+            return Ok(held);
+        }
+        self.opens(directory, view).await?;
+        Ok(self)
+    }
+
+    /// Before `directory`, whose project isn't held, is opened on this one: the person's own servers
+    /// keep their names there.
+    pub(super) async fn opens(&self, directory: &Path, view: crate::project_starts::answers::View) -> io::Result<()> {
+        let (home, directory, env) = (self.0.root.clone(), directory.to_owned(), self.0.program.env.clone());
+        tokio::task::spawn_blocking(move || super::own::hand_over(&home, &directory, &view, &env)).await?
     }
 
     /// One that runs now, this one or the one for held projects: what's in their database, either says.
@@ -1189,6 +1200,9 @@ impl Inner {
         }
         // (No server runs here now: what one left when it was cut short goes with this one's.)
         super::told::forget(&self.folder);
+        if !self.without_projects {
+            super::own::forget(&self.root);
+        }
         let _texts = PendingTexts(self.folder.clone());
         // (No project can know it: it would say where Kuvo's rules end.)
         let mark = mark(&password);
@@ -1387,7 +1401,7 @@ impl Inner {
         if config["experimental"]["location_idle_timeout"].is_null() {
             config["experimental"]["location_idle_timeout"] = Value::String(folder_idle());
         }
-        match super::withheld::plugin(&self.root, &mut config, mark) {
+        match super::withheld::plugin(&self.root, &mut config, mark, !self.without_projects) {
             Ok(plugin) => config["plugins"] = serde_json::json!([plugin]),
             Err(error) => eprintln!("Kuvo's plugin for OpenCode couldn't be written: {error}"),
         }

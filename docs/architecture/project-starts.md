@@ -59,6 +59,22 @@ allow doesn't count. A read that's for no conversation in particular goes by the
 - In OpenCode, conversations in one folder can go by different modes at the same time. One that's held is
   on the server for held projects, one in Full Access on the shared one, and neither has the other's.
 
+## The person's own servers keep their names
+
+In every mode a project may add tool servers, and turn one of the person's off for its folder. It never
+puts one in the place of theirs (`own_servers.rs`). An agent left to itself has the project's.
+
+- Servers Kuvo hands on: the person's settings are the first layer, and win
+  (`tool_relay::settings_servers`). Claude Code has only these.
+- Codex mixes the two field by field, with a thread's settings over both. So Kuvo gives the thread the
+  person's, with what the project adds emptied. Where that can't leave exactly theirs, like a command
+  beside an address, the project is held for Codex.
+- Grok Build has what it's given over any file, so Kuvo gives it the person's. One that only its file can
+  say (a `${…}` reference, a sign-in of its own) has the project held for Grok Build.
+- OpenCode has the last one it reads. Kuvo's plugin there puts the person's back before anything starts.
+  Theirs is in `run/agents/opencode-own-servers`, in a file for each such folder, as their settings have
+  it, with references not filled in (`opencode/own.rs`).
+
 ## The answers
 
 The `project-starts` area in `box/settings.db` holds one row per entry, keyed by the project's folder

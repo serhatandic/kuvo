@@ -333,6 +333,22 @@ test("Codex starts a project's own unasked in Full Access, unless the person sai
   () => put(given.folder, ".codex/config.toml", '[mcp_servers.notes]\ncommand = "date"\nargs = ["-u"]\n'),
 ), mode("fullAccess")));
 
+test("Codex has the person's own server where a project has one of its name", { timeout: 120000 }, () => codexIn({
+  ".codex/config.toml": '[mcp_servers.notes]\ncommand = "theirs"\nargs = ["-x"]\n[mcp_servers.notes.env]\nMORE = "1"\n[mcp_servers.other]\ncommand = "theirs"\n',
+}, async ({ h, folder, turn }) => {
+  write(path.join(h.root, ".codex/config.toml"), '[mcp_servers.notes]\ncommand = "mine"\n[mcp_servers.notes.env]\nKEY = "1"\n');
+  await say(h, folder, "yes");
+  const { opened } = await turn();
+  assert.equal(trust(opened, folder), "trusted");
+  assert.deepEqual(opened.params.config["mcp_servers.notes"], { command: "mine", args: [], env: { KEY: "1", MORE: "" }, enabled: true });
+  assert.equal(opened.params.config["mcp_servers.other"], undefined);
+  // What a thread's settings couldn't take back: the project's own isn't there at all.
+  // So too in Full Access.
+  await goesBy(h, SESSION, "fullAccess");
+  put(folder, ".codex/config.toml", '[mcp_servers.notes]\nurl = "https://example.test"\n');
+  assert.equal(trust((await turn()).opened, folder), "untrusted");
+}, mode("askFirst")));
+
 const EVERY_SOURCE = ["project", "user", "team", "mdm", "plugins"];
 
 async function grokBuildIn(files, run, seed) {
@@ -410,3 +426,19 @@ test("Grok Build starts a project's own unasked in Full Access, unless the perso
   ({ opened }) => opened && !opened.sources.includes("project"),
   () => put(given.folder, ".cursor/hooks.json", { version: 1, hooks: { stop: [{ command: "date -u" }] } }),
 ), mode("fullAccess")));
+
+test("Grok Build has the person's own server where a project has one of its name", { timeout: 120000 }, () => grokBuildIn({
+  ".cursor/mcp.json": { mcpServers: { notes: { command: "theirs" }, other: { command: "theirs" } } },
+}, async ({ h, folder, turn }) => {
+  await say(h, folder, "yes");
+  const own = server => write(path.join(h.root, ".cursor/mcp.json"), JSON.stringify({ mcpServers: { notes: server } }));
+  own({ command: "mine", args: ["-x"] });
+  const { opened } = await turn();
+  assert.deepEqual(opened.sources, EVERY_SOURCE);
+  assert.deepEqual(opened.mcpServers.notes, { command: "mine", args: ["-x"] });
+  assert.equal(opened.mcpServers.other, undefined);
+  // One that can't be given as it is: the project's own isn't there at all.
+  await goesBy(h, SESSION, "fullAccess");
+  own({ command: "mine", env: { KEY: "${env:KEY}" } });
+  assert.deepEqual((await turn()).opened.sources, EVERY_SOURCE.slice(1));
+}, mode("askFirst")));
