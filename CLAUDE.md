@@ -43,7 +43,7 @@ Before changing one of these, read its page in `docs/architecture/`:
 - **Stored files and messages:** `stored-formats.md` (every format's version rule; a test reads it), `kept-files.md` (how each file grows and what ends it, from `kuvo_store/src/declarations/kept/places.rs`: a test build refuses a file or a table that isn't there). Routes: their definition in `box/crates/kuvo_protocol/schema`, and `protocol/PROTOCOL.md`.
 - **Box and relay:** `rust-box.md`, `message-delivery.md`, `one-client-process.md`, `small-computer.md`, `relay-traffic.md`
 - **Computers and updates:** `updates-unstoppable.md`, `membership-lifecycle.md`, `verified-removal-and-recovery.md`, `windows-app.md`, `linux-app.md`, `mac-permissions.md`
-- **Agents and bots:** `agent-accounts.md`, `opencode-agent.md`, `usage-readings.md`, `bot-memory.md`, `bot-import.md`, `bots-by-agents.md`, `skills.md`, `session-prs.md`, `undo-snapshots.md`
+- **Agents and bots:** `agent-accounts.md`, `opencode-agent.md`, `usage-readings.md`, `bot-memory.md`, `bot-import.md`, `bots-by-agents.md`, `skills.md`, `session-prs.md`, `project-starts.md`, `undo-snapshots.md`
 - **Security and Vault:** `security.md`, `vault-08.md`
 - **Services:** `integrations-relay.md`, `marketplace-sign-in.md`, `sandboxes-boat.md`, `account-plans.md`, `telemetry.md`; the account service: `account/README.md`
 

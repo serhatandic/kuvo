@@ -20,7 +20,10 @@ const SETTINGS: [&str; 6] = [
 
 /// `directory` where OpenCode has to be asked in it, else its own folder (none named).
 pub(super) async fn asked_in<'a>(engine: &Engine, lease: &Lease, directory: &'a str) -> &'a str {
-    if directory.is_empty() || differs(engine, directory).await {
+    if directory.is_empty() || !lease.opens(&api::folder_header(directory)).await {
+        return "";
+    }
+    if differs(engine, directory).await {
         return directory;
     }
     match engine.catalogs.get(engine, lease, "", false).await {

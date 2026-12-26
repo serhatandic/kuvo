@@ -10,6 +10,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - On a Mac that several people use, Kuvo Helper is in the lists in System Settings from the first permission you allow, also right after moving from Kuvo Code 0.7. Before, it could be missing there.
 - On a Mac that had an early beta, Kuvo takes away the old Kuvo Helper that beta left behind.
 - If Kuvo Helper is on in System Settings and Kuvo still waits, the row says how to put that right.
+- One question in the conversation shows what a project wants to run and where it would send requests. If a project can both run programs and redirect requests, the question explains both. Keep Off and Allow take effect from the next turn. You can change your mind in Settings › Permissions › Project Tools.
+- What a project's own files would start by themselves, like hooks, tool servers and sign-in helpers, waits until you've said yes to it, in Claude Code, OpenCode, Codex and Grok Build. Until then the agent works there without it, and still has the project's instructions, skills, commands and agents. When any of it changes, you're asked again. A file agents could read in different ways waits for your answer too.
+- In Full Access a project's own programs start without asking, unless you turned them off. Settings › Permissions › Project Tools lists what started, with Turn Off. In every mode a project's tool server no longer takes the place of your own server with the same name. If your answers were lost, or a project you turned off was moved or renamed, Kuvo asks again, in Full Access too.
+- A session keeps its own rules, for what it asks about and what it never does, when you pick another mode for it or move it to another computer.
 - Kuvo keeps its normal priority when an agent updates or restarts it, so it stays quick while the computer is busy. On Windows it no longer runs below normal priority.
 - When a command an agent runs on a Mac wants to control another app, macOS asks you once for each app. Before, it could refuse without asking.
 - Grok Build’s limits in Kuvo’s menu bar show Grok’s mark again, not a letter C.
@@ -96,6 +100,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Kuvo asks clipboard histories to skip values copied from the Vault where supported. It clears its copy after a minute if you haven’t copied anything else.
 - Windows Setup and Kuvo’s launcher use the system’s libraries and include the runtime they need.
 - The terminal installer on a Mac checks Kuvo’s signature before it opens a copy you already have.
+- A session you move to another computer works there with what that computer allows, from its first message. One set to Full Access asks first where you haven’t confirmed Full Access, and has it back once you do. One from before Kuvo had these modes starts there like a new session. The mode you see is always the one it works in.
+- An agent's watch goes by its session's mode each time it checks. Where the session asks first, as after a move to a computer without Full Access or once you turn Full Access off, the watch waits, the session is told, and it goes on by itself when it may.
+- Turning Full Access off on a computer also holds for sessions from before Kuvo had modes: they ask first, and their watches wait. A branch of such a session starts like a new one.
+- When you remove a computer, the Kuvo app on it loses its access to your other computers at the same moment. After this update each app is let in again by its own computer, by itself, whichever computer updates first.
 - Changing a shared setting, a label or a Vault item writes less to disk on each computer in your setup.
 
 - A restart between attempts, or just as an answer finishes, keeps the conversation’s token and cost totals.
