@@ -833,6 +833,14 @@ pub(super) fn take(
 mod tests {
     use super::*;
 
+    #[allow(clippy::too_many_arguments)]
+    fn take_copy(
+        run: &Path, key: ComputerKey, file: &str, value: Option<Value>, seen: Millis,
+        parts: &mut BTreeMap<ComputerKey, Parts>, copies: &mut BTreeMap<ComputerKey, Arc<Copy<Lists>>>,
+    ) -> io::Result<Option<Millis>> {
+        super::super::take_copy(key, value, seen, parts, copies, |copy| copy.keep(&copy_path(run, &key, file)))
+    }
+
     fn inventory() -> Lists {
         let local = json!({
             "epoch":"fixture","seq":1,"gone":{},"projects":{},
