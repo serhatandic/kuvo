@@ -268,7 +268,9 @@ pub fn open_wal_in_batch(
 ) -> Result<Connection, Error> {
     // (Where a disk keeps no access of its own, or the file is another's, it's opened as it is.)
     let _ = restrict(path);
-    let mut connection = if let Some(db) = batch.and_then(|batch| batch.take_writer(path)) {
+    let writer = batch.and_then(|batch| batch.take_writer(path));
+    let reused = writer.is_some();
+    let mut connection = if let Some(db) = writer {
         db.busy_timeout(busy)?;
         db
     } else {
@@ -308,6 +310,9 @@ pub fn open_wal_in_batch(
         return Err(io::Error::other("SQLite writer is not synchronous FULL").into());
     }
     match batch {
+        // The same open file under its reader lease, with unchanged database,
+        // WAL and shared memory stamps. A sibling's rename needs no new seal here.
+        Some(_) if reused => {}
         Some(batch) => batch.sync_parent(path)?,
         None => crate::files::sync_parent(path)?,
     }

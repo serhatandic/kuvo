@@ -180,6 +180,8 @@ pub struct SessionStore {
     >,
     /// The headers as last listed: a listing reads again only those whose files moved.
     listed: listed::Listed,
+    /// Recoverable model hints for the next outcome. A read never publishes a header.
+    listed_windows: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<metadata::ListedWindow>>>,
     told_rows: told::ToldRows,
     /// Counts each saved change to any conversation's line, for those listing what waits there.
     lines: tokio::sync::watch::Sender<u64>,
@@ -216,6 +218,7 @@ impl SessionStore {
             reads: Default::default(),
             unrepaired: Default::default(),
             listed: Default::default(),
+            listed_windows: Default::default(),
             told_rows: Default::default(),
             lines: tokio::sync::watch::channel(0).0,
             messages: tokio::sync::watch::channel(0).0,
@@ -2205,7 +2208,7 @@ fn write_messages_waiting(
     let file = staging
         .as_ref()
         .map_or_else(|| destination.clone(), |dir| dir.path().join(TRANSCRIPT));
-    let progress = progress.filter(|_| staging.is_none() && settled.is_none());
+    let progress = progress.filter(|_| staging.is_none());
     let mut db = if staging.is_some() {
         // No reader opens this private copy. A cut leaves the original array in charge.
         files::create_empty_unflushed(&file)?;
@@ -2224,7 +2227,7 @@ fn write_messages_waiting(
     // retire it on last close once it reaches 384 KiB (about 96 4 KiB pages).
     const PROGRESS_WAL_BYTES: u64 = 384 * 1024;
     let keep = progress.filter(|_| {
-        fs::metadata(folder.join(format!("{TRANSCRIPT}-wal")))
+        settled.is_none() && fs::metadata(folder.join(format!("{TRANSCRIPT}-wal")))
             .is_ok_and(|wal| wal.len() < PROGRESS_WAL_BYTES)
     });
     db.set_db_config(

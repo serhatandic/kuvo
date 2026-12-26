@@ -1213,6 +1213,28 @@ mod durability_scenarios {
     }
 
     #[test]
+    fn one_open_transcript_keeps_its_seal_when_a_sibling_is_published() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path().join("ses_live");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("messages.sqlite");
+        let batch = crate::sqlite::WalBatch::default();
+        let open = || crate::sqlite::open_wal_in_batch(
+            &path, std::time::Duration::ZERO, "transcript",
+            &[|db| db.execute_batch("CREATE TABLE messages(id INTEGER PRIMARY KEY)")],
+            Some(&batch),
+        ).unwrap();
+        let db = open();
+        db.execute("INSERT INTO messages VALUES (1)", []).unwrap();
+        batch.keep_progress(&path, db);
+        write_atomic(&folder.join("agent.json"), b"{}").unwrap();
+        DIRECTORY_SYNCS.set(0);
+        let db = open();
+        assert_eq!(db.total_changes(), 1, "the conversation still owns the open file");
+        assert_eq!(DIRECTORY_SYNCS.get(), 0);
+    }
+
+    #[test]
     fn streaming_reopens_seal_the_session_once_and_again_when_its_files_change() {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().canonicalize().unwrap().join("agents/sessions/ses_stream");

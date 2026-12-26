@@ -594,18 +594,14 @@ impl Projection {
         let mut saved = true;
         // (Once its wait has ended, a save its turn waits for is tried for `WRITE_TRY` more.)
         let mut last: Option<tokio::time::Instant> = None;
-        if held == Held::Finished {
-            self.progress.finish();
-        }
         let written = rows.is_empty() || loop {
             let began = tokio::time::Instant::now();
             let trying = if self.child || self.waits.is_some() { rows.clone() } else { std::mem::take(&mut rows) };
             let busy = if self.waits.is_some() { HELD_TRY } else { WRITE_TRY };
-            let result = if held == Held::Finished {
-                self.store.write_messages_waiting(&self.session, trying, busy).await
-            } else {
-                self.store.write_turn_progress(&self.session, trying, streaming.as_ref().unwrap_or(&self.progress), busy).await
-            };
+            // The idle row uses the same open writer for one final FULL commit.
+            // The store closes it with checkpointing enabled.
+            let batch = streaming.as_ref().unwrap_or(&self.progress);
+            let result = self.store.write_turn_progress(&self.session, trying, batch, busy).await;
             let error = match result {
                 Ok(written) => {
                     self.held_since = None;
@@ -645,6 +641,9 @@ impl Projection {
                 break true;
             }
         };
+        if held == Held::Finished {
+            self.progress.finish();
+        }
         if written {
             self.tell();
             Ok(saved)
@@ -1886,6 +1885,11 @@ impl Projection {
         let model = model(&self.model);
         let spent = self.spent.clone();
         let summary = self.summary;
+        let listed = if matches!(event, TurnEvent::Finished(_)) {
+            self.store.take_listed_window(&self.session)
+        } else {
+            None
+        };
         let (tell, told) = std::sync::mpsc::channel();
         let kept = self
             .store
@@ -1921,6 +1925,9 @@ impl Projection {
                     }
                 }
                 TurnEvent::Finished(result) => {
+                    if let Some(hint) = listed {
+                        hint.apply(header);
+                    }
                     let outcome = match result.outcome {
                         Outcome::Succeeded => "succeeded",
                         Outcome::Failed(_) => "failed",
@@ -2588,6 +2595,29 @@ mod tests {
         projection.apply(&words("Before ")).await.unwrap();
         projection.save().await.unwrap();
         (store, projection, stop)
+    }
+
+    #[tokio::test]
+    async fn a_listed_window_waits_for_the_outcome_and_never_overrides_the_agent() {
+        for reported in [None, Some(4096)] {
+            let home = tempfile::tempdir().unwrap();
+            let id = "ses_window";
+            let (store, mut projection, _stop) = under_way(home.path(), id).await;
+            let read = || kuvo_store::files::file_stamp(&home.path().join(id).join("session.json")).unwrap();
+            let before = read();
+            let fields = store.read(id).await.unwrap().unwrap().into_fields();
+            store.remember_listed_window(id, &fields, 8192);
+            assert_eq!(before, read(), "listing a model should not publish a header");
+            if reported.is_some() {
+                projection.apply(&live(TurnEvent::Context { used: Some(4), window: reported })).await.unwrap();
+            }
+            projection.apply(&live(TurnEvent::Finished(TurnResult {
+                outcome: Outcome::Succeeded, took_prompt: true, missed: Vec::new(),
+            }))).await.unwrap();
+            let header = store.read(id).await.unwrap().unwrap().into_fields();
+            assert_eq!(header["outcome"], "succeeded");
+            assert_eq!(header["contextWindow"], reported.unwrap_or(8192));
+        }
     }
 
     #[tokio::test]

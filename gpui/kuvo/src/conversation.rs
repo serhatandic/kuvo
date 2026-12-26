@@ -2946,7 +2946,7 @@ impl ConversationView {
             let go_label = SharedString::from(offered.go.as_ref().map(|go| go.title.clone()).unwrap_or_default());
             let go = offered.go.clone().map(|go_action| {
                 let go_selector = format!("go-{}", item.id);
-                div().debug_selector(move || go_selector).child(
+                div().flex_none().debug_selector(move || go_selector).child(
                     Button::new(SharedString::from(format!("go-{}", item.id)), go_label.clone())
                         .ghost()
                         .quiet()
@@ -2958,7 +2958,7 @@ impl ConversationView {
             });
             let next_step = offered.line.clone().map(|line| {
                 let selector = format!("next-step-{}", item.id);
-                div().debug_selector(move || selector).flex_none().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line)
+                div().debug_selector(move || selector).min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(line)
             });
             // A right-click offers what its box offers (as 0.7's did: Steer while it runs, Send
             // Now, Edit on yours, and Remove, apart).
@@ -3024,10 +3024,12 @@ impl ConversationView {
                     }))
                 .when(dragging_here, |d| d.opacity(0.))
                 .child(lead)
-                .child(div().flex_1().min_w_0().truncate().text_ui(TypeSize::Small).text_color(c.text).child(item.words.lines().next().unwrap_or("").to_owned()))
+                // Keep a readable start of the message alongside the actions. The reason
+                // and any file name can give up space in a narrow composer.
+                .child(div().flex_1().min_w_0().when(next_step.is_some() && !item.words.is_empty(), |d| d.min_w(px(80.))).truncate().text_ui(TypeSize::Small).text_color(c.text).child(item.words.lines().next().unwrap_or("").to_owned()))
                 .children((!item.files.is_empty()).then(|| {
                     let files = if item.files.len() == 1 { item.files[0].clone() } else { format!("{} files", item.files.len()) };
-                    div().flex().flex_none().items_center().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(Icon::new(IconName::Paperclip).size(IconSize::Nav).color(c.text_faint)).child(div().max_w(px(90.)).truncate().child(files))
+                    div().flex().min_w_0().items_center().gap(space::S1).text_ui(TypeSize::Caption).text_color(c.text_muted).child(Icon::new(IconName::Paperclip).size(IconSize::Nav).color(c.text_faint)).child(div().min_w_0().max_w(px(90.)).truncate().child(files))
                 }))
                 // In the composer to change in place: it says so, and nothing else is done with it meanwhile.
                 .children(editing_here.then(|| {

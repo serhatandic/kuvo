@@ -151,11 +151,18 @@ retention and it can carry handoff state.
 
 Between commits the turn can keep its connection for three seconds. Each process keeps at most
 eight idle writers, each with the database, WAL, shared memory and the usual reader lease.
-No transaction stays open. The next write takes the conversation lock, checks the files again
-and runs the same schema and durability checks. A failed write releases the writer. Finishing,
+No transaction stays open. The next write takes the conversation lock and checks the files
+again. The same open database, WAL and shared memory under the lease keep their directory
+barrier across a sibling's rename. A changed file takes the normal open and recovery path.
+The idle row can use the open connection for its last FULL commit and checkpoint on close.
+A failed write releases the writer. Finishing,
 branching, exporting, editing or retiring closes it too. Retirement waits for other processes'
 leases before it removes the directory. The last write and the WAL size limit still allow the
 usual checkpoint on close.
+
+Reading a model's context window for display does not publish a session header. Up to 64
+recent hints can wait for a turn's outcome. An agent's own measurement wins, and a different
+conversation or model cannot inherit the hint.
 
 ### The messages' database
 
