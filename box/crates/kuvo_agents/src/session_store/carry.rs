@@ -735,6 +735,7 @@ fn read(
         // Its agents' places before each prompt go along, as every version reads them. What's noted of
         // the files doesn't: the files themselves are kept on this computer.
         super::undo_rows::Old::remove(&mut agent);
+        agent.shift_remove(super::undo_rows::MOVING);
         super::undo_rows::read(&folder, |undo| super::undo_rows::Old::write_places(undo, &mut agent))?;
         if let Some(line) = store.kept_lines.read(id)? {
             line.put_in_to_move(&mut agent)?;
@@ -1270,7 +1271,7 @@ fn place_now(
         kuvo_store::session_rules::arrive(&mut header, here);
         let mut agent = read_agent(&source)?;
         // (An earlier Kuvo sends its notes of the files along.)
-        for key in [super::undo_rows::FILES, super::undo_rows::MEMORY, super::native_earlier::KEY].into_iter().chain(super::snapshot_notes::REVERT) {
+        for key in [super::undo_rows::FILES, super::undo_rows::MEMORY, super::undo_rows::MOVING, super::native_earlier::KEY].into_iter().chain(super::snapshot_notes::REVERT) {
             agent.remove(key);
         }
         let threads = agent
