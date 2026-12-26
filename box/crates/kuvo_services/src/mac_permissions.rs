@@ -107,7 +107,7 @@ impl Permission {
             settings: self.settings().into(),
             allowed: nullable(allowed),
             asks: allowed == Some(false) && !put_off,
-            // COMPAT(0.8.0): an app from before `waitingLine` has nothing asked of macOS: it shows a tile
+            // COMPAT(0.8.0): [review 2027-03-26] an app from before `waitingLine` has nothing asked of macOS: it shows a tile
             // to drag, with this line. Both go once no app is from before 0.8.0.
             by_hand: true,
             by_hand_line: HAND.into(),

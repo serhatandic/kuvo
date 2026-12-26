@@ -256,7 +256,7 @@ impl HeadsUp {
         let c = cx.theme().colors.clone();
         let allowed = permission.allowed == Some(true);
         let waits = !allowed && self.asking() == Some(permission.id.as_str());
-        // COMPAT(0.8.0): a box from before `waiting_line` has nothing asked of macOS.
+        // COMPAT(0.8.0): [review 2027-03-26] a box from before `waiting_line` has nothing asked of macOS.
         let by_hand = permission.by_hand_line.as_ref().filter(|_| permission.waiting_line.is_none());
         let (detail, color) = match (permission.allowed, permission.waiting_line.as_ref().or(by_hand)) {
             (Some(_) | None, Some(waiting)) if waits => (waiting.clone(), c.text),
