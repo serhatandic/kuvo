@@ -1,7 +1,7 @@
 ---
 title: Bots
 description: Agents with a name and one job, that remember what they learn, wake themselves up and talk it through in group chats.
-updated: 2026-12-25
+updated: 2026-12-26
 ---
 
 A bot is an agent with a name, a look and one job, like keeping a build green or sending a morning summary. It lives on one of your computers and works there by itself, telling you when it needs you.
@@ -10,9 +10,9 @@ A bot is an agent with a name, a look and one job, like keeping a build green or
 
 Click **+** at the top of the sidebar, then **New Bot**. Say what the bot should do, when to work and what to report, then press Return. The bot is made, its chat opens and it starts right away. Files you add go with your first message.
 
-Nothing else is needed. A bot without a name gives itself one. Its face is random: click **Shuffle** for another, or click the face to pick a color and a shape. The model and, when you have more than one, the computer are under the message box.
+Nothing else is needed. A bot without a name gives itself one. Its face is random: click **Shuffle** for another, or click the face to pick a color and a shape. The model and, when you have more than one, the computer are under the message field.
 
-For a ready-made bot, pick one under the message box when there are any. You can change its words before you press Return.
+For a ready-made bot, pick one under the message field when there are any. You can change its words before you press Return.
 
 If the bot couldn't be made, what you wrote stays there. Press Return to try again.
 
@@ -55,20 +55,34 @@ Tell a bot when to work, like "every weekday at 9", and it schedules its own wak
 
 On the bot's page, the **Work** tab lists them: click **⋯** beside one to cancel it. You can do it from its chat too: click **Activity**. When there's a schedule, **Wake-ups** says what's next: click it to see them all. You can cancel a wake-up or stop a check there. If it's hidden, click **Customize** at the foot of that card and turn it on. Times follow the **Time zone** in **Settings › General**.
 
+### What has to be on
+
+The computer a bot lives on must be on and awake when it's time to work. The Kuvo window can be closed.
+
+Kuvo doesn't wake a computer that's asleep. On a Mac, **Keep awake while agents work**, in **Settings** under the computer's **Overview**, stops it from falling asleep during work, not before it.
+
+For work at night, let the bot live on a computer that's always on, like a server or a desktop that doesn't sleep. It keeps working while your laptop is closed.
+
+A wake-up that came due while the computer slept runs when it wakes. A repeating one that was missed several times runs once.
+
 ## A bot's sessions
 
 To give a bot a new task, click it in the sidebar and send a message in its conversation. If you're on the bot's page, click **Open Chat** first. To see its work, click **Bot Settings** in its chat: the **Work** tab lists what waits for you, what it's doing and its latest sessions, and **Show all** lists every one.
 
 ## Group chats
 
-A group chat brings a few bots together to talk something through. Sessions can take part too.
+Agents from different makers can work together and check each other's work in one group chat. Claude Code can write a change and Codex can review it, for example, or any other pair you use.
+
+Members can be bots or sessions, each on its own agent and model. They all read the same chat, earlier messages too, so you don't copy messages between them.
 
 1. Click **+** at the top of the sidebar, then **New Group Chat**.
 2. Under **Leader**, choose the bot that leads. To choose who else takes part, click **Add Members**. The leader can also invite bots and sessions, or start new sessions, as needed.
 3. Click **Create Group Chat**, then write in the chat. Your first message starts the discussion.
 
-Members can read all messages in the chat, including earlier ones. Type `@` and a name to ask one directly.
+Type `@` and a name to ask one directly. To have work checked, say who does what in your first message: "@Builder fix the login bug, @Reviewer check the change and say what's wrong."
 
-The leader writes the result. If it leaves something to you, a card above the message field asks. Work you haven't asked for yet is handed out only after you say yes on a card that shows who does what. Each member does its part in its own conversation. You can write again after a result, and the chat goes on.
+Work you ask for in your first message starts right away. Work you haven't asked for yet waits for your yes, on a card that shows who does what. The leader writes the result. If it leaves something to you, a card above the message field asks. Each member does its part in its own conversation. You can write again after a result, and the chat goes on.
+
+Each member uses its own plan, so a chat with more members uses more.
 
 When a bot needs you while it answers in the chat (to run a command, an answer to a question, or something from the Vault), its card shows in the chat above the message field, under its name, as it does in its own conversation. Answer it in either place, or from the bell: it's answered everywhere, on all your computers. The chat keeps one line saying what you chose, never what you typed.

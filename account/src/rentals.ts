@@ -1,6 +1,6 @@
 // The lifecycle broker owns provider state, never conversation contents or account credentials on guests.
 import { createPrivateKey, createPublicKey, diffieHellman, randomBytes } from "node:crypto";
-import { paidSalesOpen, paidAudience } from "./owner-settings.ts";
+import { promisedMode, salesOpen, salesAudience } from "./owner-settings.ts";
 import { DAY, HOUR, MINUTE } from "./clock.ts";
 import { hmacHex, secretsEqual, sha256Hex } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
@@ -65,7 +65,7 @@ const X25519_PUBLIC = Buffer.from("302a300506032b656e032100", "hex");
 
 type Row = {
   provider: string; id: string; account_id: string; hold_id: string; plan: PlanId; state: string; ended_reason: string | null;
-  billing_end: number | null; period_end: number | null; sub_status: string | null; grant_id: string | null;
+  billing_end: number | null; period_end: number | null; sub_status: string | null; grant_id: string | null; offered_in: string | null;
   machine_id: string | null; create_body: string | null; create_started: number; claim_hash: string | null; claim_until: number | null;
   guest_key: string | null; guest_nonce: number; joined_at: number | null; setup_id: string | null; invitation: string | null; invitation_until: number | null;
   phase: string; stopped_at: number | null; demand: number; demand_revision: number; ready_to_stop: number; heart_at: number | null;
@@ -80,7 +80,7 @@ type Row = {
 type Failure = "refused" | "machine_failed";
 type Body = Record<string, unknown>;
 const SELECT = `SELECT s.id, s.account_id, s.hold_id, s.plan, s.state, s.ended_reason, s.ended_at AS billing_end,
-  sub.period_end, sub.status AS sub_status, sub.grant_id, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id
+  sub.period_end, sub.status AS sub_status, sub.grant_id, h.offered_in, r.* FROM rentals r JOIN sandboxes s ON s.id=r.sandbox_id JOIN holds h ON h.id=s.hold_id
   LEFT JOIN subscriptions sub ON sub.id=s.subscription_id`;
 
 function integer(value: unknown): number {
@@ -184,14 +184,15 @@ export class Rentals {
     return hmacHex(this.deps.config.rentals!.brokerSecret, `rental-claim-v1:${row.id}:${row.claim_until}${attempt ? `:${attempt}` : ""}`);
   }
   private canStart(row: Row): boolean {
-    return row.grant_id !== null || paidSalesOpen(this.deps, row.account_id);
+    // (With the switch off, only what was already being bought.)
+    return row.grant_id !== null || salesOpen(this.deps, "rentals", row.account_id) || (row.offered_in !== null && row.offered_in === promisedMode(this.deps));
   }
   private syncRows() {
-    const audience = paidAudience(this.deps);
+    const audience = salesAudience(this.deps, "rentals");
     this.deps.db.run(`INSERT OR IGNORE INTO rentals(sandbox_id,setup_id,provider,making_since) SELECT s.id,h.rental_setup,COALESCE(h.provider,?1),?2
       FROM sandboxes s JOIN holds h ON h.id=s.hold_id WHERE s.subscription_id IS NOT NULL
-        AND (h.grant_id IS NOT NULL OR ?3 = 'all' OR s.account_id = ?3)`,
-      this.providers.all()[0]!.id, this.deps.clock.now(), audience);
+        AND (h.grant_id IS NOT NULL OR ?3 = 'all' OR s.account_id = ?3 OR h.offered_in = ?4)`,
+      this.providers.all()[0]!.id, this.deps.clock.now(), audience, promisedMode(this.deps));
   }
   view(who: Signedin, id: string) {
     this.syncRows();

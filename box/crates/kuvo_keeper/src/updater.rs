@@ -139,6 +139,51 @@ pub(crate) fn start_updater(
     launch.spawn()
 }
 
+/// An updater at the ordinary priority, cron's, asks for the updates of one that an agent's start of Kuvo
+/// left at low priority, which leaves between two rounds. So updates never stop where cron doesn't run.
+const GIVE_WAY: &str = "updater.gives-way";
+
+async fn after_a_low_one(home: &Home) -> io::Result<Option<crate::lease::Lease>> {
+    #[cfg(unix)]
+    if !kuvo_os::process::lowered()
+        && !fleet::stopped(home)
+        && files::read_state::<kuvo_os::process::ProcessIdentity>(&home.run().join("keeper-updater-owner"))?
+            .is_some_and(|owner| owner.state() == kuvo_os::process::ProcessState::Live && kuvo_os::process::runs_lowered(owner.pid))
+    {
+        files::write_secret(&home.run().join(GIVE_WAY), b"")?;
+        // (One in the middle of an update goes on: cron comes round again.)
+        for _ in 0..10 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            match crate::lease::Lease::take(home, crate::lease::UPDATER) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                taken => return taken.map(Some),
+            }
+        }
+    }
+    let _ = home;
+    Ok(None)
+}
+
+fn gives_way(home: &Home) -> bool {
+    #[cfg(unix)]
+    return kuvo_os::process::lowered() && home.run().join(GIVE_WAY).exists();
+    #[cfg(not(unix))]
+    {
+        let _ = home;
+        false
+    }
+}
+
+async fn starts_keepers(home: &Home) {
+    #[cfg(unix)]
+    crate::shell_kept::start_when_asked(home).await;
+    #[cfg(not(unix))]
+    {
+        let _ = home;
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Recovery is authorized only by a verified, due release, never merely by a
 /// process having opened the staging lock. A scheduled rescue tick can do this
 /// even when the update thread itself has stalled in staging.
@@ -1033,9 +1078,13 @@ impl Updater {
         };
         let lock = match crate::lease::Lease::take(home, crate::lease::UPDATER) {
             Ok(lock) => lock,
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => match after_a_low_one(home).await? {
+                Some(lock) => lock,
+                None => return Ok(()),
+            },
             Err(error) => return Err(error),
         };
+        files::remove_file_synced(&home.run().join(GIVE_WAY))?;
         if rescuing {
             if !crate::rescue::allowed(home) {
                 return Ok(());
@@ -1051,8 +1100,12 @@ impl Updater {
         tokio::select! {
             () = updater.run(lock, env.clone()) => {},
             () = crate::silence::watch_shell_kept(home) => {},
+            () = starts_keepers(home) => {},
         }
-        release_ownership(home)
+        release_ownership(home)?;
+        #[cfg(unix)]
+        crate::shell_kept::start_after_an_agents_stop(home).await;
+        Ok(())
     }
 
     /// Check and update until stopped, holding the updater lock. A newer keeper adopted for the
@@ -1307,6 +1360,7 @@ impl Updater {
         files.set_files(vec![
             home.run().join(FEED),
             home.run().join("test-keeper-clock.json"),
+            home.run().join(GIVE_WAY),
             home.run().join("previous"),
             home.run().join(FAILED),
             home.run().join("off"),
@@ -1317,7 +1371,7 @@ impl Updater {
             home.root().join("backup/restoring"),
         ]);
         loop {
-            if self.finished() {
+            if self.finished() || gives_way(home) {
                 return false;
             }
             let settles = self.settles();

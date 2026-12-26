@@ -14,6 +14,8 @@ use super::{Choice, PlansView};
 use crate::plans::Held;
 
 const HEADLINE: [&str; 2] = ["A second computer for", "always-on bots and heavy work."];
+/// While only the work licence is on sale.
+const LICENCE_HEADLINE: [&str; 2] = ["Use Kuvo for work, on the", "computers you already have."];
 
 fn stack() -> gpui::Div {
     div().flex().flex_col().min_w_0()
@@ -69,21 +71,32 @@ impl PlansView {
             .into_any_element()
     }
 
-    /// What the box refused, in its words.
+    /// What the box refused, in its words; or that a checkout cancelled here is still open in the browser.
     fn problem_line(&self) -> Option<gpui::Div> {
-        self.problem.clone().map(|problem| div().w_full().child(Notice::said("plans-problem", Tone::Error, problem)))
+        let said = match &self.problem {
+            Some(problem) => Notice::said("plans-problem", Tone::Error, problem.clone()),
+            None if self.left_open => Notice::inline("plans-left-open", Tone::Info, "Checkout cancelled").detail("Close its page in your browser too: it can still be paid.").callout(),
+            None => return None,
+        };
+        Some(div().w_full().child(said))
     }
 
     /// A sandbox's new plan: its name, the sizes with its own marked, and a button on each other
     /// one on sale.
     pub(super) fn change_page(&mut self, availability: &Availability, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let open = availability.open();
         let account = self.account.read(cx);
         let sandbox = self.changing.as_deref().and_then(|id| account.subscription(id)).and_then(|subscription| subscription.sandbox.clone());
         let name = sandbox.as_ref().and_then(|sandbox| sandbox.name.clone()).unwrap_or_else(|| "this sandbox".into());
-        let hint = if open { "Pick its new plan. It keeps its sessions, bots and files." } else { "Plans can’t be changed while they’re not on sale." };
         let current = self.current_plan(cx);
+        let hint = change_hint(availability, current.as_deref());
+        let includes = current.as_deref().is_some_and(|id| account.includes_licence(id));
+        let licence = if includes {
+            let without = licensed(availability).1;
+            (!without.is_empty()).then(|| format!("{} doesn’t include the work licence: the one with this plan ends when it changes.", without.join(" and ")))
+        } else {
+            account.own_licence().and_then(|own| including(availability).map(|which| format!("{which} the work licence. Pick one and {}", stops_renewing(own))))
+        };
         let columns = self.columns(availability, current.as_deref(), false, cx);
         div()
             .relative()
@@ -108,7 +121,8 @@ impl PlansView {
                             .flex_col()
                             .gap(space::S1)
                             .child(div().debug_selector(|| "plans-headline".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(format!("Change {name}’s plan")))
-                            .child(div().debug_selector(|| "plans-summary".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(hint)),
+                            .child(div().debug_selector({ let hint = hint.clone(); move || format!("plans-summary-{hint}") }).text_ui(TypeSize::Small).text_color(c.text_muted).child(hint))
+                            .children(licence.map(|words| div().debug_selector({ let words = words.clone(); move || format!("plans-change-licence-{words}") }).text_ui(TypeSize::Small).text_color(c.text_muted).child(words))),
                     )
                     .child(self.billing_pill(availability.saving.clone(), cx)),
             )
@@ -176,12 +190,17 @@ impl PlansView {
         let account = self.account.read(cx);
         let licence = account.me.is_some() && (!account.signed_in() || account.licence.is_some()) && account.licence_now() == Held::None;
         let rented = account.sandboxes().len();
+        // (Said before anything is bought: nobody pays for two without knowing.)
+        let own = account.own_licence().filter(|_| offers.open()).and_then(|own| including(offers).map(|which| format!("{which} the work licence. Buy one and {}", stops_renewing(own))));
         let narrow = self.narrow();
-        let headline = stack().debug_selector(|| "plans-headline".into()).text_display(Display::Headline).text_color(c.text).children(HEADLINE.map(|line| div().child(line)));
+        // Sandboxes aren't on sale and the licence is: it comes first, and they follow with their waitlist.
+        let paused = !offers.open();
+        let first = paused && licence && offers.licence_available();
+        let words = if first { LICENCE_HEADLINE } else { HEADLINE };
+        let headline = stack().debug_selector(|| "plans-headline".into()).text_display(Display::Headline).text_color(c.text).children(words.map(|line| div().child(line)));
         let header = div().flex().gap(space::S4).flex_wrap().justify_between().items_end().child(headline).child(self.billing_pill(offers.saving.clone(), cx));
         // Use the gap below the headline for the sales note. Measure both messages in
         // the same cell even when neither is shown, so wrapping can't move the sizes.
-        let paused = !offers.open();
         let full = !paused && offers.room == Some(0);
         let note = |show: bool, id: &'static str| {
             let line = div().col_start(1).row_start(1);
@@ -195,17 +214,15 @@ impl PlansView {
             .py(space::S2)
             .text_ui(TypeSize::Body)
             .text_color(c.text_muted)
-            .child(note(paused, "plans-not-on-sale").child("Sales are paused. Choose a plan to get an email when it’s available."))
+            .child(note(paused, "plans-not-on-sale").child("Sandboxes aren’t on sale right now. Choose a size to get an email when they are."))
             .child(note(full, "plans-full").child(format!("You have the most sandboxes an account can rent ({rented}).")));
         // Show common terms once. Annual equivalents still sit with their own rate.
         let shared = one_under(offers, self.billing).filter(|words| !words.is_empty());
-        let launch = offers.plans.iter().any(|plan| plan.price.launch_price);
-        let terms = if launch { "Launch prices stay yours while you’re subscribed. Prices before tax." } else { "Prices before tax." };
+        let terms = "Prices before tax.";
         // Keep the licence in place when the shared terms wrap onto a second line.
         let terms = div()
             .grid()
             .grid_cols(1)
-            .when(launch, |d| d.debug_selector(|| "plans-launch-line".into()))
             .text_ui(TypeSize::Small)
             .text_color(c.text_muted)
             .child(div().col_start(1).row_start(1).when(!paused && shared.is_some(), |d| d.invisible()).child(terms))
@@ -216,15 +233,21 @@ impl PlansView {
             .pt(if narrow { space::S6 } else { space::S10 })
             .child(self.measure())
             .child(header)
+            .when(first, |d| {
+                d.child(div().pt(space::S8).child(self.licence_line(offers, true, cx)))
+                    .children(self.problem_line().map(|line| line.pt(space::S3)))
+                    .child(div().debug_selector(|| "plans-sandboxes".into()).pt(space::S10).text_ui(TypeSize::Title).medium().text_color(c.text).child(HEADLINE.join(" ")))
+            })
             .child(status)
             .child(
                 stack()
                     .gap(if narrow { space::S3 } else { space::S5 })
                     .child(self.columns(offers, None, shared.is_some(), cx))
-                    .children(self.problem_line())
+                    .children((!first).then(|| self.problem_line()).flatten())
                     .child(terms),
             )
-            .children(licence.then(|| div().pt(if narrow { space::S4 } else { space::S10 }).child(self.licence_line(offers, cx))))
+            .children((licence && !first).then(|| div().pt(if narrow { space::S4 } else { space::S10 }).child(self.licence_line(offers, false, cx))))
+            .children(own.map(|words| div().debug_selector(|| "plans-own-licence".into()).pt(space::S2).text_ui(TypeSize::Small).text_color(c.text_muted).child(words)))
             .into_any_element()
     }
 
@@ -380,7 +403,8 @@ impl PlansView {
     fn buy_now(&self, plan: &PlanOffer, availability: &Availability, room: Option<u32>, current: Option<&str>) -> Buy {
         match () {
             _ if current == Some(plan.id.as_str()) => Buy::Current,
-            _ if self.changing.is_some() && availability.open() && plan.available => Buy::Switch,
+            // (A smaller plan gives room back, so it can be picked whatever is on sale.)
+            _ if self.changing.is_some() && (availability.open() && plan.available || smaller(plan, availability, current)) => Buy::Switch,
             _ if self.changing.is_some() => Buy::Nothing,
             _ if !availability.open() || !plan.available => Buy::Notify { told: self.waitlisted.contains(&plan.id) },
             _ if room == Some(0) => Buy::Full,
@@ -394,7 +418,9 @@ impl PlansView {
         let id = plan.id.clone();
         let most = plan.most.or(room).unwrap_or(1).max(1);
         let count = self.count_of(&id).min(most);
-        let style = ButtonStyle::Primary;
+        // (The licence is what can be bought: its button is the one that stands out.)
+        let licence_first = !availability.open() && self.account.read(cx).licence_on_sale();
+        let style = if licence_first { ButtonStyle::Secondary } else { ButtonStyle::Primary };
         let busy = self.changing_busy;
         let action = self.buy_now(plan, availability, room, current);
         let billed = plan.shown.as_ref().map(|shown| shown.billed(self.billing));
@@ -479,18 +505,19 @@ impl PlansView {
         (summary, button)
     }
 
-    /// The work licence alone: a quiet row, never a fourth card.
-    fn licence_line(&mut self, availability: &Availability, cx: &mut Context<Self>) -> AnyElement {
+    /// The work licence alone: a quiet row, never a fourth card. `first`: it's what's on sale.
+    fn licence_line(&mut self, availability: &Availability, first: bool, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
         let can = availability.licence_available();
         let price = availability.licence_shown.as_ref().map(|shown| shown.short(self.billing).to_owned());
-        // Older account services may still exclude the smallest size.
-        let description = if !availability.plans.is_empty() && availability.plans.iter().all(|p| p.includes_licence) {
-            "Use Kuvo for work on computers you already have. Every sandbox includes it."
-        } else {
-            "Use Kuvo for work on computers you already have."
-        };
-        ListRow::new("plans-licence", "Just the work licence")
+        // (An account service from before Small went without it includes it with every plan.)
+        let description = including(availability).map_or_else(String::new, |which| {
+            let without = licensed(availability).1;
+            let not = if without.is_empty() { String::new() } else { format!(", {} doesn’t", without.join(" and ")) };
+            format!(" {which} it{not}.")
+        });
+        let description = format!("Use Kuvo for work, on any computer.{description}");
+        ListRow::new("plans-licence", if first { "Work licence" } else { "Just the work licence" })
             .selector("plans-licence")
             .description(description)
             .end_slot(
@@ -502,7 +529,7 @@ impl PlansView {
                     .map(|d| if can {
                         d.child(
                             Button::new("plans-licence-get", "Get Work Licence")
-                                .outlined()
+                                .style(if first { ButtonStyle::Primary } else { ButtonStyle::Outlined })
                                 .size(ButtonSize::Row)
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.buy_licence(cx))),
                         )
@@ -515,4 +542,49 @@ impl PlansView {
             .in_card(true, true)
             .into_any_element()
     }
+}
+
+/// The plans that include the work licence, and those that don't, by name.
+fn licensed(availability: &Availability) -> (Vec<&str>, Vec<&str>) {
+    let names = |includes: bool| availability.plans.iter().filter(move |plan| plan.includes_licence == includes).map(|plan| plan.price.name.as_str()).collect();
+    (names(true), names(false))
+}
+
+/// What becomes of a licence of their own once a plan includes one.
+fn stops_renewing(own: &kuvo_box::plans::Subscription) -> String {
+    let day = own.period_end.as_deref().and_then(super::super::long_day).unwrap_or_else(|| "the end of what you paid for".into());
+    format!("yours stops renewing: it stays valid until {day} and isn’t refunded.")
+}
+
+/// Which plans include it, as a sentence starts: "Medium and Large include".
+fn including(availability: &Availability) -> Option<String> {
+    let (with, without) = licensed(availability);
+    match with.as_slice() {
+        [] => None,
+        _ if without.is_empty() => Some("Every sandbox includes".into()),
+        [one] => Some(format!("{one} includes")),
+        _ => Some(format!("{} include", with.join(" and "))),
+    }
+}
+
+/// Whether `plan` takes no more room than the sandbox's `current` one.
+fn smaller(plan: &PlanOffer, availability: &Availability, current: Option<&str>) -> bool {
+    current.and_then(|id| availability.plan(id)).is_some_and(|now| plan.id != now.id && plan.units > 0. && plan.units <= now.units)
+}
+
+/// Under a sandbox's change of plan: what can be picked, and why a bigger plan can't.
+fn change_hint(availability: &Availability, current: Option<&str>) -> String {
+    let others = || availability.plans.iter().filter(|plan| Some(plan.id.as_str()) != current);
+    let bigger = || others().filter(|plan| !smaller(plan, availability, current));
+    let off: Vec<&PlanOffer> = bigger().filter(|plan| !availability.open() || !plan.available).collect();
+    if off.is_empty() {
+        return "Pick its new plan. It keeps its sessions, bots and files.".into();
+    }
+    let paused = !availability.open() || off.iter().all(|plan| plan.paused);
+    if off.len() < bigger().count() {
+        let names = off.iter().map(|plan| plan.price.name.as_str()).collect::<Vec<_>>().join(" and ");
+        return if paused { format!("{names} isn’t on sale right now.") } else { format!("There isn’t room for {names} right now.") };
+    }
+    let why = if paused { "Bigger plans aren’t on sale right now." } else { "There isn’t room for a bigger plan right now." };
+    if others().any(|plan| smaller(plan, availability, current)) { format!("{why} You can still pick a smaller one.") } else { why.into() }
 }

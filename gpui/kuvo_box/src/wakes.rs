@@ -28,7 +28,8 @@ impl Schedule {
         self.line.clone().unwrap_or_else(|| {
             let wakes: Vec<(f64, &str)> = self.wakes.iter().map(|wake| (wake.due * 1000., wake.summary.as_str())).collect();
             let watches: Vec<&str> = self.watches.iter().map(|watch| watch.summary.as_str()).collect();
-            section_lines::wakes(&wakes, &watches, self.paused, now).0
+            let waiting = self.watches.iter().filter(|watch| watch.allow().is_some()).count();
+            section_lines::wakes(&wakes, &watches, waiting, self.paused, now).0
         })
     }
 }
@@ -56,6 +57,34 @@ pub struct Watch {
     pub next_words: Option<String>,
     pub every: String,
     pub summary: String,
+    /// Why its check doesn't run now.
+    #[serde(default)]
+    pub waits: Option<Waiting>,
+}
+
+impl Watch {
+    /// What the person is asked, where it waits for them.
+    pub fn allow(&self) -> Option<&Allow> {
+        self.waits.as_ref()?.allow.as_ref()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Waiting {
+    pub words: String,
+    /// The person can let it run.
+    #[serde(default)]
+    pub allow: Option<Allow>,
+}
+
+/// What the person is asked before they let a check run, as its box words it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Allow {
+    pub question: String,
+    /// What it's for, and why they're asked.
+    pub about: String,
+    /// The whole command.
+    pub check: String,
 }
 
 /// Stable keys from the schedule, including when a repeating wake moves to its next time.
@@ -82,6 +111,14 @@ impl BoxClient {
         let path = route(session);
         // (Also where its box can't read them yet: they aren't none.)
         follow_lines_saying_unready(self, format!("{path}/events"))
+    }
+
+    /// Lets the watch `letters` run `check`, as the person was shown it.
+    pub fn allow_watch(&self, session: &str, letters: &str, check: &str) -> Result<()> {
+        self.done(&Request::post(
+            format!("{}/allow", route(session)),
+            serde_json::json!({ "watch": letters, "check": check }),
+        ))
     }
 
     pub fn cancel_wake(&self, session: &str, cancel: &Cancel) -> Result<()> {

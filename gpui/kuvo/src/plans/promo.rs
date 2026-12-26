@@ -1,6 +1,6 @@
 //! Where Kuvo offers its computers outside Plans: a card at the foot of the column, shown while
-//! sales are open and nothing's rented, gone for good on × or the first rental; and a line in the
-//! column's menu of other places, which stays.
+//! sales are open and nothing's rented, gone for good on × or the first rental; and a button of its
+//! own beside the rings, which stays.
 //!
 //! Whether each shows is read from what's certain: the box answers the account's routes, its
 //! sales are read and open, and the list of your computers is read. Nothing's offered on a guess.
@@ -27,7 +27,7 @@ fn none_rented(account: &Account, computers: &Reading<Vec<Computer>>) -> bool {
     account.supported && any_rented(computers) == Some(false) && matches!(account.availability, Reading::Ready(_)) && account.sandboxes().is_empty()
 }
 
-/// Whether the menu of other places has them: where the box rents computers, once something's
+/// Whether the column's foot has the way to them: where the box rents computers, once something's
 /// rented, or once the account is read and nothing is (Plans still says what's coming while sales
 /// are paused).
 pub fn rents(account: &Account, computers: &Reading<Vec<Computer>>) -> bool {

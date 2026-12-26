@@ -232,9 +232,11 @@ pub struct SummaryEntry {
     lead: Option<AnyElement>,
     lines: usize,
     detail: Option<(SharedString, bool)>,
+    waits: bool,
     value: Option<(SharedString, Voice)>,
     dot: Option<Hsla>,
     action: Option<AnyElement>,
+    offer: Option<AnyElement>,
     ended: bool,
     away: bool,
     pointed: bool,
@@ -243,7 +245,7 @@ pub struct SummaryEntry {
 
 impl SummaryEntry {
     pub fn new(id: impl Into<SharedString>, title: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), title: title.into(), lead: None, lines: 1, detail: None, value: None, dot: None, action: None, ended: false, away: false, pointed: false, on_click: None }
+        Self { id: id.into(), title: title.into(), lead: None, lines: 1, detail: None, waits: false, value: None, dot: None, action: None, offer: None, ended: false, away: false, pointed: false, on_click: None }
     }
 
     /// Its mark, in a slot as wide as every other entry's.
@@ -260,6 +262,12 @@ impl SummaryEntry {
 
     pub fn detail(mut self, detail: Option<impl Into<SharedString>>) -> Self {
         self.detail = detail.map(|detail| (detail.into(), false));
+        self
+    }
+
+    /// The detail: why it waits on the person.
+    pub fn waits(mut self, why: impl Into<SharedString>) -> Self {
+        (self.detail, self.waits) = (Some((why.into(), false)), true);
         self
     }
 
@@ -283,6 +291,13 @@ impl SummaryEntry {
     /// Shown in the value's place under the pointer.
     pub fn action(mut self, action: Option<impl IntoElement>) -> Self {
         self.action = action.map(IntoElement::into_any_element);
+        self
+    }
+
+    /// What it needs of the person, always shown, in the value's place. Its action has room beside it,
+    /// so nothing moves under the pointer.
+    pub fn offer(mut self, offer: Option<impl IntoElement>) -> Self {
+        self.offer = offer.map(IntoElement::into_any_element);
         self
     }
 
@@ -311,7 +326,7 @@ impl SummaryEntry {
 }
 
 impl RenderOnce for SummaryEntry {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = cx.theme().colors.clone();
         let id = self.id;
         let (on, tell) = over(&id, window, cx);
@@ -322,7 +337,15 @@ impl RenderOnce for SummaryEntry {
         let (selector, title_at) = (id.to_string(), named("title"));
         let value_at = self.value.as_ref().map(|(value, _)| named(&format!("value-{value}")));
         let acting = on && self.action.is_some();
-        let end = match self.action.filter(|_| on) {
+        let (action, offer) = match self.offer {
+            Some(offer) => {
+                let beside = self.action.take().map(|action| div().when(!on, |d| d.invisible()).child(action));
+                (None, Some(div().flex_none().flex().items_center().gap(space::S0_5).children(beside).child(offer).into_any_element()))
+            }
+            None => (self.action, None),
+        };
+        let end = match action.filter(|_| on) {
+            _ if offer.is_some() => offer.expect("what's offered"),
             // (No taller than the line it's on, so nothing moves.)
             Some(action) => div().flex_none().h(TITLE_LINE).mr(-space::S1).flex().items_center().child(action).into_any_element(),
             None => div()
@@ -366,20 +389,24 @@ impl RenderOnce for SummaryEntry {
                 div().flex_none().w(space::S5).h(TITLE_LINE).flex().items_center().justify_center().when(self.away, |d| d.opacity(0.5)).child(lead)
             }))
             .child(div().flex_1().min_w_0().flex().flex_col().child(title).children(self.detail.map(|(detail, typed)| {
-                div().w_full().min_w_0().truncate().text_color(c.text_muted)
+                let dot = self.waits.then(|| crate::marks::status_dot(c.warning).size(crate::marks::DotSize::Small));
+                div().w_full().min_w_0().flex().items_center().gap(space::S1_5).children(dot).child(div().flex_1().min_w_0().truncate()
+                    .text_color(if self.waits { c.warning_text } else { c.text_muted })
                     .map(|d| if typed { d.text_mono(TypeSize::Caption) } else { d.text_ui(TypeSize::Caption) })
-                    .child(detail)
+                    .child(detail))
             })))
             .child(end)
     }
 }
 
-/// A question about an entry, asked in its place and as tall as it, so the list doesn't move.
+/// A question about an entry, asked in its place: as tall as it, so the list doesn't move, or with
+/// the whole command the person is to allow.
 #[derive(IntoElement)]
 pub struct SummaryQuestion {
     id: SharedString,
     question: SharedString,
     about: SharedString,
+    command: Option<SharedString>,
     keep: SharedString,
     go: SharedString,
     on_keep: Option<OnAnswer>,
@@ -389,7 +416,12 @@ pub struct SummaryQuestion {
 impl SummaryQuestion {
     /// `about`: what it's asked of. Its buttons are found by tests as `{id}-keep` and `{id}-go`.
     pub fn new(id: impl Into<SharedString>, question: impl Into<SharedString>, about: impl Into<SharedString>, go: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), question: question.into(), about: about.into(), keep: "Keep".into(), go: go.into(), on_keep: None, on_go: None }
+        Self { id: id.into(), question: question.into(), about: about.into(), command: None, keep: "Keep".into(), go: go.into(), on_keep: None, on_go: None }
+    }
+
+    /// Whether `command` may run, which is shown whole: nobody allows what they can't see.
+    pub fn allows(id: impl Into<SharedString>, question: impl Into<SharedString>, about: impl Into<SharedString>, command: impl Into<SharedString>) -> Self {
+        Self { command: Some(command.into()), keep: "Not Now".into(), ..Self::new(id, question, about, "Allow") }
     }
 
     pub fn on_keep(mut self, keep: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -406,7 +438,11 @@ impl SummaryQuestion {
 impl RenderOnce for SummaryQuestion {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let c = &cx.theme().colors;
-        let (selector, keep_id, go_id) = (self.id.to_string(), format!("{}-keep", self.id), format!("{}-go", self.id));
+        let (selector, keep_id, go_id, command_at) = (self.id.to_string(), format!("{}-keep", self.id), format!("{}-go", self.id), format!("{}-command", self.id));
+        let whole = self.command.is_some();
+        let said = |d: gpui::Div| if whole { d } else { d.truncate() };
+        let keep = Button::new(SharedString::from(keep_id), self.keep).ghost().size(ButtonSize::Small).when_some(self.on_keep, |b, keep| b.on_click(move |_, window, cx| keep(window, cx)));
+        let go = Button::new(SharedString::from(go_id), self.go).size(ButtonSize::Small).when_some(self.on_go, |b, go| b.on_click(move |_, window, cx| go(window, cx)));
         div()
             .debug_selector(move || selector)
             .flex_none()
@@ -417,17 +453,20 @@ impl RenderOnce for SummaryQuestion {
             .rounded(radius::NAV)
             .bg(c.hover)
             .flex()
-            .items_center()
-            .gap(space::S1)
+            .map(|d| if whole { d.flex_col().gap(space::S2) } else { d.items_center().gap(space::S1) })
             .text_ui(TypeSize::Small)
             .text_color(c.text)
             .child(
-                div().flex_1().min_w_0().flex().flex_col()
-                    .child(div().w_full().min_w_0().truncate().line_height(TITLE_LINE).child(self.question))
-                    .child(div().w_full().min_w_0().truncate().text_ui(TypeSize::Caption).text_color(c.text_muted).child(self.about)),
+                div().when(!whole, |d| d.flex_1()).min_w_0().flex().flex_col()
+                    .child(said(div().w_full().min_w_0().line_height(TITLE_LINE)).child(self.question))
+                    .child(said(div().w_full().min_w_0().text_ui(TypeSize::Caption).text_color(c.text_muted)).child(self.about)),
             )
-            .child(Button::new(SharedString::from(keep_id), self.keep).ghost().size(ButtonSize::Small).when_some(self.on_keep, |b, keep| b.on_click(move |_, window, cx| keep(window, cx))))
-            .child(Button::new(SharedString::from(go_id), self.go).destructive().size(ButtonSize::Small).when_some(self.on_go, |b, go| b.on_click(move |_, window, cx| go(window, cx))))
+            .children(self.command.map(|command| {
+                div().debug_selector(move || command_at).w_full().min_w_0().px(space::S2).py(space::S1_5)
+                    .rounded(radius::SMALL).border_1().border_color(c.border).bg(c.sunken)
+                    .text_mono(TypeSize::Caption).child(command)
+            }))
+            .map(|d| if whole { d.child(div().flex().justify_end().gap(space::S1).child(keep).child(go.primary())) } else { d.child(keep).child(go.destructive()) })
     }
 }
 

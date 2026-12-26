@@ -100,6 +100,15 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             ])?;
         }
     }
+    // A sandbox checkout's spot while it's paid for, as the account service says it: held with the
+    // time left, over, or never kept, and whether what it's for still fits.
+    for (name, status) in [("POST kuvo/account/holds", 201), ("GET kuvo/account/holds/:id", 200)] {
+        let mismatch = || format!("{name}: the checkout's shape has changed");
+        let route = answers.routes.iter_mut().find(|route| route.route == name).ok_or_else(mismatch)?;
+        let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&status) else { return Err(mismatch().into()) };
+        add(fields, &[("reservation", serde_json::json!({"object":{
+            "state":{"oneOf":[{"literal":"held"},{"literal":"ended"},{"literal":"none"}]},"secondsLeft?":"number","room":"bool"}}))])?;
+    }
     // A plan off sale only because sales are paused (not full), and the most of it one rent takes
     // now (said by the account service where a grant puts it on sale; the box adds the account's
     // room).
@@ -110,6 +119,9 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
         let Some(Shape::Compound(Compound::Object(fields))) = route.answers.get_mut(&200) else { return Err(mismatch().into()) };
         let plans = list_in(fields.0.to_mut(), "plans").ok_or_else(mismatch)?;
         add_fields(plans, &[("paused", serde_json::json!("bool")), ("most", serde_json::json!("number"))])?;
+        // Whether the licence is sold now, apart from `sales`. (An app that knows only `available`
+        // can't sell it while sandboxes aren't on sale.)
+        add(object_in(fields.0.to_mut(), "licence").ok_or_else(mismatch)?, &[("onSale", serde_json::json!("bool"))])?;
     }
     Ok(())
 }

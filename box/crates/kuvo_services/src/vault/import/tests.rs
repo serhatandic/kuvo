@@ -748,6 +748,14 @@ async fn routes_handle_partial_failures_duplicates_grants_concurrent_reads_and_n
     assert_eq!(s_old, 410);
     assert_eq!(old_body["code"], "token_expired");
 
+    // A bot no computer has gets nothing, and what was read stays to pick again.
+    let gone = json!({ "token": r1["token"], "ids": ["i_2"], "who": [{ "bot": "bot_alpha" }] });
+    let (status, refused, _) = call_checked(&dispatcher, app_request(Method::POST, "kuvo/vault/import/add", gone)).await;
+    assert_eq!((status, &refused["code"]), (400, &json!("bot_gone")));
+    std::fs::create_dir_all(dir.path().join("bots/bot_alpha")).unwrap();
+    std::fs::write(dir.path().join("bots/bot_alpha/bot.json"), r#"{"kuvo":1,"id":"bot_alpha","name":"Alpha"}"#).unwrap();
+    std::fs::write(dir.path().join("bots/bot_alpha/session"), "ses_alpha").unwrap();
+
     // Add a mix of valid, invalid, duplicate, and colliding-name items with scoped ask-first grant.
     let (sa, add_body, add_text) = call_checked(
         &dispatcher,

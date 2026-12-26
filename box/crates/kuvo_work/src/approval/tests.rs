@@ -120,7 +120,7 @@ fn your_own_rules_hold_in_every_mode() {
         assert_eq!(says("webfetch", "https://example.com"), Some("deny"), "{mode:?}");
         // And the mode is still told by its own rules.
         let notes = json!({ "kuvo": { "approval": mode, "applied": mode } });
-        assert!(approvals.of(&json!({ "permissions": made, "metadata": notes }), false, 0., Approval::AskFirst).stored, "{mode:?}");
+        assert!(approvals.of(&json!({ "permissions": made, "metadata": notes }), false, &approvals.here()).stored, "{mode:?}");
         // Made again from what's there, they're the same: a rule taken out of Settings leaves nothing.
         assert_eq!(approvals.rules(mode, &made, &[]), made, "{mode:?}");
     }
@@ -177,7 +177,7 @@ fn a_new_bot_has_full_access_and_your_own_sessions_start_as_before() {
 
 #[test]
 fn an_unkept_bot_gets_this_computers_default_and_auto_asks_first_without_the_sandbox() {
-    let (home, approvals) = machine(Some(json!({})));
+    let (_home, approvals) = machine(Some(json!({})));
     let rules = [rule("external_directory", "/bots/bot_a/*", "allow")];
     let kept = approvals.of_bot(&rules, None);
     assert!(!kept.stored);
@@ -186,8 +186,6 @@ fn an_unkept_bot_gets_this_computers_default_and_auto_asks_first_without_the_san
     let made = approvals.rules(kept.effective, &rules, &[]);
     assert_eq!(made[0], rule("edit", "*", "ask"));
     assert_eq!(made.last(), Some(&rules[0]));
-    // (When approvals were first kept here is kept, as it's read.)
-    assert!(kuvo_store::new_sessions::approvals(home.path())["since"].is_number());
 }
 
 #[test]
@@ -230,6 +228,44 @@ fn a_kept_approval_holds_while_its_rules_are_those_made_for_it() {
     // (Changed by a client since: as its rules say.)
     let kept = approvals.of_bot(&[], Some(&notes));
     assert!(!kept.stored);
+}
+
+/// The update's first start: a conversation from before approvals goes on as it ran, one from another
+/// computer or a bot's starts as a new one here, and nothing is written into any of them.
+#[test]
+fn older_conversations_are_told_without_a_note_in_them() {
+    let (home, approvals) = machine(Some(json!({})));
+    kuvo_store::new_sessions::change_approvals(home.path(), |kept| kept.insert("since".into(), json!(1000))).unwrap();
+    fs::create_dir_all(home.path().join("run/moves")).unwrap();
+    fs::write(home.path().join("run/moves/moved.json"), json!([{"session": "ses_came", "key": "k", "at": 1, "arrived": true}]).to_string()).unwrap();
+    let kept = |id: &str, created: u64, bot: bool| {
+        let shown = approvals.of(&json!({"id": id, "time": {"created": created}, "metadata": {"kuvoAgent": "codex"}}), bot, &approvals.here());
+        (shown.approval, shown.effective, shown.stored, shown.pending)
+    };
+    assert_eq!(kept("ses_here", 5, false), (Approval::FullAccess, Approval::FullAccess, false, false));
+    assert_eq!(kept("ses_came", 5, false), (Approval::AskFirst, Approval::AskFirst, false, true));
+    assert_eq!(kept("ses_new", 2000, false), (Approval::AskFirst, Approval::AskFirst, false, true));
+    assert_eq!(kept("ses_bot", 5, true), (Approval::AskFirst, Approval::AskFirst, false, false));
+    // Turned off, it says why.
+    approvals.change_access(Some(false), None).unwrap();
+    let shown = approvals.of(&json!({"id": "ses_here", "time": {"created": 5}}), false, &approvals.here());
+    assert_eq!((shown.approval, shown.effective, shown.held.map(|held| held.reason)), (Approval::FullAccess, Approval::AskFirst, Some("fullAccessOff")));
+}
+
+/// Telling thousands of older ones apart: once for all of them.
+#[test]
+fn ten_thousand_older_conversations_are_told_in_moments() {
+    let (home, approvals) = machine(Some(json!({})));
+    kuvo_store::new_sessions::change_approvals(home.path(), |kept| kept.insert("since".into(), json!(1000))).unwrap();
+    fs::create_dir_all(home.path().join("run/moves")).unwrap();
+    let moved: Vec<_> = (0..10_000).step_by(2).map(|at| json!({"session": format!("ses_old{at}"), "key": "k", "at": 1, "arrived": true})).collect();
+    fs::write(home.path().join("run/moves/moved.json"), json!(moved).to_string()).unwrap();
+    let from = std::time::Instant::now();
+    approvals.since().unwrap();
+    let here = approvals.here();
+    let free = (0..10_000).filter(|at| approvals.of(&json!({"id": format!("ses_old{at}"), "time": {"created": 5}}), false, &here).effective == Approval::FullAccess).count();
+    assert_eq!(free, 5_000);
+    println!("10,000 older conversations told in {:?}", from.elapsed());
 }
 
 #[test]

@@ -384,7 +384,7 @@ mod tests {
             resubscribe: if resubscribe { can } else { &|_| false },
             plan_name: &|plan| match plan { "pro" => Some("Medium".into()), "max" => Some("Large".into()), _ => None },
             price: &|plan, billing| (plan == "pro").then(|| if billing == "yearly" { "$490/yr".into() } else { "$49/mo".into() }),
-            includes_licence: &|plan| matches!(plan, "starter" | "pro" | "max"),
+            includes_licence: &|plan| matches!(plan, "pro" | "max"),
             export: &|_| None,
         }
     }
@@ -445,7 +445,7 @@ mod tests {
     #[test]
     fn plans_say_their_prices_counts_and_room() {
         let mut offer = serde_json::json!({"sales":"open","sandboxLimit":3,"plans":[
-            {"id":"starter","name":"Small","currency":"USD","monthlyCents":1900,"yearlyCents":19000,"units":1,"available":true,"includesLicence":true,"most":1},
+            {"id":"starter","name":"Small","currency":"USD","monthlyCents":1900,"yearlyCents":19000,"units":1,"available":true,"includesLicence":false,"most":1},
             {"id":"pro","name":"Medium","currency":"USD","monthlyCents":4900,"yearlyCents":49000,"units":2,"available":true,"includesLicence":true,"cpus":4,"memoryGb":8}
         ],"licence":{"name":"","currency":"USD","monthlyCents":900,"yearlyCents":9000}});
         say_plans(&mut offer, Some(1));

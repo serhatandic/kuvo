@@ -1,7 +1,7 @@
 //! What must hold of `vault.db` whatever happens: stopped or refused at any step, a full disk, a
 //! Keychain that won't, a file that's lost, damaged or old, and the way there from the files.
 use super::*;
-use crate::vault::{cut_at, helper::Launch};
+use crate::vault::{copies::{Catalogue, Returned}, cut_at, helper::Launch};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use kuvo_store::vault_rows::VaultRows;
 use serde_json::json;
@@ -543,6 +543,10 @@ fn a_missing_damaged_or_changed_database_is_refused_and_left_as_it_is() {
         assert!(vault.grants().unwrap().is_empty() && vault.state(false).unwrap().tampered, "{what}");
         let id = vault.items().unwrap()[0].id.clone();
         assert_eq!(vault.set_grant(&id, Who::Everyone { everyone: true }, Some(How::Own), 9, Vec::new()).err().unwrap().status, 409, "{what}");
+        let entry = Entry::client(Action::Paused, None, Some("bot_one".into()), None, "mac".into(), 9).unwrap();
+        vault.set_paused(true, Some("bot_one"), "Wait", entry).unwrap();
+        assert!(vault.state(false).unwrap().paused_bots.contains_key("bot_one"), "{what}: the person can still pause");
+        assert!(vault.grants().unwrap().is_empty() && vault.state(false).unwrap().tampered, "{what}: and it stays refused");
     }
     // Put back to what they were a change ago, while Kuvo runs.
     let home = copy_of(made.path());

@@ -133,6 +133,7 @@
   "transport.rs:put PUT path.into()": "-",
   "wakes.rs:wake_schedule GET &route(session)": "kuvo/wakes/:session",
   "wakes.rs:follow_wake_schedule GET format!(\"{path}/events\")": "kuvo/wakes/:session/events",
+  "wakes.rs:allow_watch POST format!(\"{}/allow\", route(session))": "kuvo/wakes/:session/allow",
   "wakes.rs:cancel_wake POST format!(\"{}/cancel\", route(session))": "kuvo/wakes/:session/cancel",
   "work_queue.rs:queue_view GET path": "kuvo/work-queue",
   "work_queue.rs:work_item GET item_route(item)": "kuvo/work-queue/items/:item",

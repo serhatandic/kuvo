@@ -18,6 +18,7 @@ import { providers, seedAcpSession } from "./acp.mjs";
 import { saveSettings } from "./settings-store.mjs";
 import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 import { copyRows, foldRows, vaultFile, vaultRows } from "./vault-rows.mjs";
+import { withBots } from "./vault-page.mjs";
 
 const run = promisify(execFile);
 const vault = "kuvo/vault";
@@ -279,16 +280,21 @@ test("a vault goes back and forth with the release before while an update is on 
   await during(undefined, async ({ add }) => { await add("Confirmed"); });
   assert.deepEqual(vaultRows(box.home, "items").map(item => item.name), ["First, on trial", "Second, on trial", "Gone back", "Older", "Confirmed"]);
 
-  // Somebody puts the older one over it by hand: it doesn't start with this setup. Where it has one of
-  // its own, it finds a vault it can't read. It touches nothing either way.
+  // Somebody puts the older one over it by hand: it doesn't start once the setup was saved the new way.
+  // Where it wasn't yet, or it has one of its own, it finds a vault it can't read. It touches nothing.
   const files = ["items.json", "grants.json", "vault.db"].map(name => path.join(folder, name));
   const before = files.map(file => fs.readFileSync(file)), values = fs.readdirSync(path.join(folder, "values")).sort();
-  await assert.rejects(box.start(older).ready(), /unsupported link state format/);
+  let proc = box.start(older);
+  let ready = await proc.ready().catch(error => assert.match(error.message, /unsupported link state format/));
   assert.deepEqual(files.map(file => fs.readFileSync(file)), before);
-  const link = path.join(box.home, "run/link.json");
-  seedEarlierSetup(link, readSetup(link));
-  const proc = box.start(older);
-  const ask = box.connect(await proc.ready());
+  if (!ready) {
+    const link = path.join(box.home, "run/link.json");
+    seedEarlierSetup(link, readSetup(link));
+    proc = box.start(older);
+    ready = await proc.ready();
+  }
+  t.diagnostic("the release before met a vault it can't read");
+  const ask = box.connect(ready);
   const shown = await ask("GET", vault, undefined, header);
   assert.ok(shown.status === 503 || shown.json.state.tampered, shown.text);
   const refused = await ask("POST", vault + "/items", { kind: "login", name: "Lost", sites: ["example.test"], values: { password: value() } }, header);
@@ -516,6 +522,7 @@ test("asks wait for the user, a grant is used once, and command output is masked
   const { computer } = await bench(t);
   const box = await computer("Vault", boxBinary(), () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
   const secret = value();
+  confirmFullAccess(box);
   const { ask, proc, key, item } = await create(box, secret);
   const project = path.join(box.home, "project");
   fs.mkdirSync(project);
@@ -579,6 +586,7 @@ for (const step of ["vault-claimed", "vault-done"])
     const { computer } = await bench(t);
     const box = await computer("Vault", boxBinary(), () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
     const secret = value();
+    confirmFullAccess(box);
     const { ask, proc, key, item } = await create(box, secret);
     const session = fullAccess(sessionOf({ id: "ses_cut", title: "Release", directory: box.home }));
     box.engine.sessions.push(session);
@@ -608,6 +616,7 @@ const previous = process.env.KUVO_CONFORMANCE_BETA103_BOX_BIN;
 test("an update that goes back knows each vault command that ran, and so does the next one", { timeout: 120000, skip: !previous && "Set KUVO_CONFORMANCE_BETA103_BOX_BIN to beta.103's kuvo-box, the last from before the database." }, async t => {
   const older = boxBinary(previous), { computer } = await bench(t);
   const box = await computer("Vault", older, () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
+  confirmFullAccess(box);
   const secret = value(), { ask, proc, key, item } = await create(box, secret);
   const session = fullAccess(sessionOf({ id: "ses_back", title: "Release", directory: box.home }));
   box.engine.sessions.push(session);
@@ -1155,7 +1164,13 @@ function fullAccess(session) {
   return { ...session, metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } };
 }
 
+/** The person confirmed Full Access on this computer, before it first starts. */
+function confirmFullAccess(box) {
+  write(path.join(box.home, "box/approval.json"), JSON.stringify({ fullAccess: true, last: "askFirst", since: 10 }));
+}
+
 function runnerBox(box, mode = fullAccess) {
+  confirmFullAccess(box);
   const project = path.join(box.home, "work");
   fs.mkdirSync(project, { recursive: true });
   const [bot, id] = ["bot_runner", "ses_runner"];
@@ -1281,7 +1296,7 @@ test("the Vault page's Add… adds for only the bots picked, and Give… on a bo
   write(path.join(box.home, "bots", "bot_other", "session"), "ses_other");
   const { ask } = await create(box, value());
   const page = async () => (await ask("GET", "kuvo/settings/vault", undefined, header)).json;
-  const rows = async () => (await page()).groups.flatMap(group => group.rows.flatMap(row => [row, ...(row.items ?? [])]));
+  const rows = async () => withBots(await page()).groups.flatMap(group => group.rows.flatMap(row => [row, ...(row.items ?? [])]));
   const grants = async item => (await ask("GET", vault + "/grants", undefined, header)).json.grants.filter(grant => grant.item === item).map(grant => grant.who);
   const items = async () => (await ask("GET", vault, undefined, header)).json.items;
 
@@ -1443,24 +1458,45 @@ test("a command follows its conversation's mode: Ask First asks once on one card
   }
   session.metadata = { kuvo: { approval: "askFirst", applied: "askFirst" } };
 
-  // An Allow rule of the conversation's for that command: the mode doesn't ask.
-  session.permissions = [{ action: "shell", resource: "printf *", effect: "allow" }];
+  // An Allow of yours in Settings › Permissions for that command: the mode doesn't ask.
+  saveSettings(box.home, { permissions: [{ action: "shell", resource: "printf *", effect: "allow" }] });
   const allowed = (await run(key, "call_allowed")).json;
   assert.equal(allowed.isError, false, allowed.text);
-  session.permissions = [];
+  saveSettings(box.home, {});
+
+  // Set to Full Access where the person hasn't confirmed it: it asks as Ask First does.
+  session.metadata = { kuvo: { approval: "fullAccess", applied: "fullAccess" } };
+  const allowsFull = async on =>
+    assert.equal((await ask("PATCH", "kuvo/approval", { fullAccess: on }, { "x-kuvo-from": "app" })).status, 200);
+  await allowsFull(false);
+  const unconfirmed = run(key, "call_unconfirmed");
+  const unconfirmedCard = await until(async () => (await asks())[0], "a card while Full Access isn't confirmed here");
+  assert.deepEqual([unconfirmedCard.command, unconfirmedCard.always], [key.command, false]);
+  assert.equal((await answer(unconfirmedCard.id, { answer: "no" })).status, 200);
+  assert.equal((await unconfirmed).json.text, "The user didn't let this command run.");
+  await allowsFull(true);
 
   // Full Access: only the item's own rules decide.
-  session.metadata = { kuvo: { approval: "fullAccess", applied: "fullAccess" } };
   const full = (await run(key, "call_full")).json;
   assert.equal(full.isError, false, full.text);
 
-  // A rule of the conversation's that asks before that command asks, in Full Access too.
-  session.permissions = [{ action: "shell", resource: "printf *", effect: "ask" }];
+  // One from before there were modes goes on as it ran, and still asks about the Vault.
+  const { time } = session;
+  Object.assign(session, { time: { ...time, created: 1 }, metadata: {} });
+  const older = run(key, "call_older");
+  const olderCard = await until(async () => (await asks())[0], "a card in one from before the modes");
+  assert.deepEqual([olderCard.command, olderCard.always], [key.command, false]);
+  assert.equal((await answer(olderCard.id, { answer: "once" })).status, 200);
+  assert.equal((await older).json.isError, false);
+  Object.assign(session, { time, metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } });
+
+  // One that asks before that command asks, in Full Access too.
+  saveSettings(box.home, { permissions: [{ action: "shell", resource: "printf *", effect: "ask" }] });
   const ruled = run(key, "call_ruled");
   const ruleCard = await until(async () => (await asks())[0], "the rule's card");
   assert.equal((await answer(ruleCard.id, { answer: "once" })).status, 200);
   assert.equal((await ruled).json.isError, false);
-  session.permissions = [];
+  saveSettings(box.home, {});
 
   // A Block that comes while the card is open still refuses it; a command the card couldn't show
   // whole is refused before anyone is asked.

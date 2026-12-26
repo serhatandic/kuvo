@@ -36,7 +36,9 @@ for (const [where, mac, told] of [
       write(path.join(home, "folder-version.json"), '{"version":23}\n');
       installOpenCode(root, home, pinned);
       model = await standInModel(script);
-      write(openCodeConfig(root), JSON.stringify(standInSettings(model.url)));
+      const settings = standInSettings(model.url);
+      settings.provider[STAND_IN.providerID].models.other.variants = { low: {}, high: {} };
+      write(openCodeConfig(root), JSON.stringify(settings));
       write(path.join(home, "box", "opencode.json"), "{}\n");
       write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
       seedCatalog(home);
@@ -148,6 +150,28 @@ for (const [where, mac, told] of [
       const system = JSON.stringify(heard.messages).replaceAll("\\u2019", "'").replaceAll("’", "'");
       assert.ok(system.includes(`You are ${fixtureAgent.title}, one of the user's bots in Kuvo`), system.slice(0, 1500));
       assert.ok(system.includes(told), `It wasn't told "${told}": ${system.slice(0, 1500)}`);
+    });
+
+    test("a bot is made, changed and proposed at one of its model's own efforts", { timeout: 90000 }, async () => {
+      const other = variant => ({ providerID: STAND_IN.providerID, id: "other", variant });
+      const made = await call("POST", "kuvo/bots", { name: "Mira", job: "Keep watch.", model: other("low"), request: "effort-made" });
+      assert.equal(made.status, 201, made.text);
+      assert.deepEqual(made.json.bot.model, other("low"));
+      const changed = await call("PATCH", `kuvo/bots/${made.json.bot.id}`, { effort: "high" });
+      assert.equal(changed.status, 200, changed.text);
+      assert.deepEqual(changed.json.bot.model, other("high"));
+      const refused = await call("PATCH", `kuvo/bots/${made.json.bot.id}`, { effort: "max" });
+      assert.equal(refused.status, 400, refused.text);
+
+      const session = made.json.bot.session;
+      const proposed = await call("POST", "kuvo/agent-tools", { name: "bot_propose", session,
+        arguments: { name: "Wren", job: "Write the notes.", model: `${STAND_IN.providerID}/other`, effort: "low" } });
+      assert.equal(proposed.json?.isError, false, proposed.text);
+      const card = (await call("GET", `kuvo/sessions/${session}/asks`)).json.asks.find(ask => ask.proposal);
+      const answered = await call("POST", `kuvo/sessions/${session}/asks/${card.id}`, { answer: "once", version: card.proposal.version });
+      assert.equal(answered.status, 200, answered.text);
+      const wren = await until(async () => (await call("GET", "kuvo/bots")).json.bots.find(each => each.name === "Wren"), "Wren was never made.", 30000);
+      assert.deepEqual(wren.model, other("low"));
     });
   });
 }
