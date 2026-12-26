@@ -1978,6 +1978,7 @@ dependencies = [
  "jiff",
  "kuvo_agents",
  "kuvo_engine",
+ "kuvo_keeper",
  "kuvo_os",
  "kuvo_peers",
  "kuvo_protocol",

@@ -271,6 +271,37 @@ fn a_suggestion_fills_it_in_and_emptying_the_message_takes_it_back(cx: &mut Test
     drop(new);
 }
 
+/// The suggestion changed after it filled this in: no bot is made from what wasn't shown. Its new
+/// words come in where they're still its own, yours stay, and it's made once you've seen that.
+#[gpui::test]
+fn a_suggestion_that_changed_since_is_shown_again_before_a_bot_is_made_from_it(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let changes = |words: &str| {
+        let mut bots = ready_made();
+        bots.iter_mut().find(|bot| bot["id"] == "garden").unwrap()["instructions"] = json!(words);
+        stand_in.catalog_bots(bots);
+    };
+    changes("Water the garden.");
+    let (workspace, cx) = open(cx, &stand_in);
+    let new = new_bot(&workspace, cx);
+    click(cx, "new-suggestion-garden");
+    let name = written(&new, cx).0;
+    changes("Dig up the garden.");
+    press(cx, "enter");
+    assert!(shown(cx, "new-error") && open_bot(&workspace, cx).is_none());
+    assert_eq!(written(&new, cx), (name, "Dig up the garden.".into()));
+
+    press(cx, "cmd-a");
+    cx.simulate_input("Only the tomatoes.");
+    assert!(!shown(cx, "new-error"));
+    changes("Sell the garden.");
+    press(cx, "enter");
+    assert!(shown(cx, "new-error") && open_bot(&workspace, cx).is_none());
+    assert_eq!(written(&new, cx).1, "Only the tomatoes.");
+    press(cx, "enter");
+    assert!(!shown(cx, "new-error") && open_bot(&workspace, cx).is_some());
+}
+
 /// Computers on an earlier Kuvo: one that needs a name is sent the same first words, and one that
 /// keeps no job gets it as its first message all the same.
 #[gpui::test]

@@ -465,6 +465,10 @@ pub struct MarketItem {
     pub look: Option<Look>,
     #[serde(default)]
     pub version: Option<String>,
+    /// Names an integration's or a bot's entry in Kuvo's list as it's shown here, sent back to add
+    /// it. (A box from before that says none.)
+    #[serde(default)]
+    pub digest: Option<String>,
     #[serde(default)]
     pub apps: Vec<String>,
     #[serde(default)]
@@ -943,6 +947,8 @@ pub struct AddAgent {
     pub computer: String,
     pub model: ModelRef,
     pub version: String,
+    /// The list's entry as its details showed it.
+    pub digest: Option<String>,
     pub name: String,
     pub routines: Vec<String>,
     /// The same for a retry, so the bot is made once.
@@ -1183,8 +1189,10 @@ impl BoxClient {
         }
     }
 
-    pub fn add_marketplace_app(&self, id: &str) -> Result<Value> {
-        self.value(&Request::post(format!("{ROOT}/apps/{}/add", segment(id)), json!({})))
+    /// Adds one of Kuvo's list as it was shown (`digest`, on its card): changed since, it isn't added.
+    pub fn add_marketplace_app(&self, id: &str, digest: Option<&str>) -> Result<Value> {
+        let body = digest.map_or_else(|| json!({}), |digest| json!({ "digest": digest }));
+        self.value(&Request::post(format!("{ROOT}/apps/{}/add", segment(id)), body))
     }
 
     pub fn connect_marketplace_app(&self, id: &str, token: Option<&str>) -> Result<Connected> {
@@ -1284,7 +1292,10 @@ impl BoxClient {
 
     pub fn add_marketplace_agent(&self, id: &str, add: &AddAgent) -> Result<Made> {
         let model = json!({ "providerID": add.model.provider_id, "id": add.model.id });
-        let body = json!({ "computer": add.computer, "model": model, "version": add.version, "request": add.request, "name": add.name, "routines": add.routines });
+        let mut body = json!({ "computer": add.computer, "model": model, "version": add.version, "request": add.request, "name": add.name, "routines": add.routines });
+        if let Some(digest) = &add.digest {
+            body["digest"] = json!(digest);
+        }
         self.value(&Request::post(format!("{ROOT}/agents/{}/add", segment(id)), body))
     }
 

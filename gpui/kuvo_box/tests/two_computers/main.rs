@@ -2236,19 +2236,19 @@ fn new_bot_and_marketplace_read_one_catalog_on_the_selected_computer() {
     let two = TwoComputers::start();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let read = |file: &str| serde_json::from_slice::<serde_json::Value>(&fs::read(root.join(file)).unwrap()).unwrap();
-    let mut catalog = read("catalog/index.json");
     let fixture = read("box/test/fixtures/marketplace/agent.json");
-    catalog["revision"] = json!(catalog["revision"].as_u64().unwrap() + 1);
-    catalog["agents"] = json!([fixture]);
 
     two.stop_box("B");
     for home in [&two.a.home, &two.b.home] {
         fs::create_dir_all(home.join("bin")).unwrap();
         fs::copy(root.join("box/resources/shared/bot-words.json"), home.join("bin/bot-words.json")).unwrap();
     }
-    let cache = two.b.home.join("box/marketplace");
-    fs::create_dir_all(&cache).unwrap();
-    fs::write(cache.join("catalog-v1.json"), catalog.to_string()).unwrap();
+    // B has a newer list with that bot, signed as the scenarios' lists are.
+    let seeded = std::process::Command::new("node").arg("--input-type=module").arg("-e")
+        .arg("const { seedCatalog } = await import(process.argv[1]); seedCatalog(process.argv[2]);")
+        .arg(root.join("protocol/conformance/marketplace-fixture.mjs").canonicalize().unwrap()).arg(&two.b.home)
+        .status().unwrap();
+    assert!(seeded.success());
 
     let local = two.app();
     let market = local.marketplace(&Default::default()).unwrap();

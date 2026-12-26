@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Marketplace takes Kuvo’s list only when it’s signed by Kuvo. If the list can’t be checked, Marketplace says so and shows the last good one.
+- An integration, a bot or a skill that changed after you were shown it isn’t added until you’ve looked at it again, also on another computer and when an agent asks.
 - Kuvo offers older saved logins on the same host and asks before using one on a different port. A login saved for that port takes priority.
 - Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.
 - Kuvo keeps updating when it can’t read or save the last update check.

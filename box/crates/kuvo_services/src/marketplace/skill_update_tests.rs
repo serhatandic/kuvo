@@ -577,7 +577,7 @@ async fn a_newer_catalog_version_is_marked_and_installs_with_its_checked_revisio
         skill["files"] = json!([newer]);
     }
     std::fs::create_dir_all(home.join("box/marketplace")).unwrap();
-    std::fs::write(home.join("box/marketplace/catalog-v1.json"), catalog.to_string()).unwrap();
+    std::fs::write(home.join("box/marketplace/catalog-signed-v1.json"), crate::marketplace::catalog::fixture::sign(&catalog.to_string())).unwrap();
     let next = boxes_in(Some((&home, &account)), None).await;
     let (_, page) = call(&next.dispatcher, Method::GET, "kuvo/marketplace", None).await;
     assert!(row_update(&page, "bugfix"), "{page}");

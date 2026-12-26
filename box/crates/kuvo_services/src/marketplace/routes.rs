@@ -32,7 +32,7 @@ use super::{
         local_agent_bots, marketplace_scope, missing_apps, offered_includes, project_bot_scope,
         seed_routines, valid_request_id,
     },
-    catalog::{CatalogAgent, CatalogCheck, CatalogSkill, CatalogStore, DOWNLOAD_FAILED, is_endpoint},
+    catalog::{CatalogAgent, CatalogCheck, CatalogSkill, CatalogStore, DOWNLOAD_FAILED, NOT_REFRESHED, as_shown, is_endpoint},
     connections::{ConnectionError, Connections},
     installations::{
         Installations, InstallationsStore, InstalledApp, InstalledSkill, RemovedManaged, RemovedSkill,
@@ -85,6 +85,9 @@ pub(super) mod list_state;
 const ROOT: &str = "kuvo/marketplace";
 const YOUR_SKILLS: &str = "Your skills";
 const MISSING: &str = "There’s no Marketplace item here.";
+/// An entry that isn’t what was shown when it was asked for.
+const APP_CHANGED: &str = "This integration changed. Look at it again before adding it.";
+const BOT_CHANGED: &str = "This bot changed. Open its details and review the new version.";
 
 #[derive(Debug, Clone)]
 pub struct MarketplaceComputer {
@@ -494,10 +497,23 @@ impl MarketplaceService {
         true
     }
 
-    fn catalog_app(&self, id: &str) -> Option<InstalledApp> {
-        self.catalog.offered_apps().into_iter().find(|a| a.id == id).map(|e| InstalledApp {
+    fn catalog_app(&self, id: &str) -> Option<InstalledApp> { self.listed_app(id).map(|(app, _)| app) }
+
+    /// One the list offers, and the digest naming it as it is there.
+    fn listed_app(&self, id: &str) -> Option<(InstalledApp, String)> {
+        self.catalog.offered_apps().into_iter().find(|a| a.id == id).map(|e| (InstalledApp {
             id: e.id, title: e.title, category: e.category, summary: e.summary, url: e.url, auth: e.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, vault_header: None, installation: None,
-        })
+        }, e.digest))
+    }
+
+    /// The bot of `id` this computer's list offers. Where another computer was shown a different
+    /// one, the list is checked once first: this one may be behind.
+    async fn agent_asked_for(&self, id: &str, body: &Value) -> Option<CatalogAgent> {
+        let find = || self.catalog.offered_agents().into_iter().find(|a| a.id == id);
+        let found = find();
+        if found.as_ref().is_some_and(|agent| as_shown(body, &agent.digest)) || body.get("digest").is_none() { return found; }
+        let _ = self.catalog.refresh().await;
+        find()
     }
 
     /// Where an integration's picture is read, where it has one.
@@ -506,7 +522,8 @@ impl MarketplaceService {
             .then(|| format!("{ROOT}/apps/{}/logo", app.id))
     }
 
-    async fn app_card(&self, app: &InstalledApp, installed: bool, details: bool) -> Value {
+    /// `listed`: the digest of the list's entry `app` was read from, where it isn't added.
+    async fn app_card(&self, app: &InstalledApp, installed: bool, details: bool, listed: Option<&str>) -> Value {
         let conn = if installed { Some(self.connections.connection_state(app).await) } else { None };
         let logo = self.logo_route(app);
         let status = match (installed, conn) {
@@ -542,6 +559,7 @@ impl MarketplaceService {
             "kind": "web", "origin": app.origin, "installed": installed, "added": installed, "actions": actions,
         });
         let m = out.as_object_mut().unwrap();
+        if let Some(digest) = listed.filter(|_| !installed) { m.insert("digest".into(), json!(digest)); }
         if app.origin == "custom" && let Some(address) = super::integrations::display_address(&app.url) {
             m.insert("address".into(), json!(address));
             if let Ok(url) = url::Url::parse(&app.url) {
@@ -663,10 +681,12 @@ impl MarketplaceService {
                 app_list.push(InstalledApp { id: a.id, title: a.title, category: a.category, summary: a.summary, url: a.url, auth: a.auth, origin: "catalog".into(), logo: None, headers: Default::default(), codemode: None, vault_header: None, installation: None });
             }
         }
+        let listed_apps = &cat.apps;
         let mut apps: Vec<Value> = futures_util::stream::iter(app_list.into_iter().map(|app| {
             let installed = state.apps.iter().any(|x| x.id == app.id);
             async move {
-                let mut card = self.app_card(&app, installed, false).await;
+                let listed = listed_apps.iter().find(|a| a.id == app.id).map(|a| a.digest.as_str());
+                let mut card = self.app_card(&app, installed, false, listed).await;
                 if installed { self.checklist_card(&app, &mut card, None, None).await; }
                 // (Not in this computer's list, which isn't confirmed: it may be added elsewhere.)
                 else if !known { card["actions"] = json!([]); }
@@ -779,7 +799,7 @@ impl MarketplaceService {
             parts.push(plural(a.skills.len(), "skill"));
             if bot_count > 0 { parts.push(format!("{} added", plural(bot_count, "bot"))); }
             let mut card = json!({
-                "id": a.id, "title": a.title, "category": a.category, "summary": a.summary, "version": a.version,
+                "id": a.id, "title": a.title, "category": a.category, "summary": a.summary, "version": a.version, "digest": a.digest,
                 "apps": a.apps, "skills": a.skills, "suggestedModel": a.suggested_model, "routines": a.routines,
                 "botCount": bot_count, "detail": parts.join(" · "), "actions": [{ "id": "add", "title": "Add" }],
             });
@@ -787,7 +807,8 @@ impl MarketplaceService {
             card
         }).collect();
 
-        let page = page::page(&apps, &skill_cards, &list, self.waits.rows());
+        let mut page = page::page(&apps, &skill_cards, &list, self.waits.rows());
+        if check == CatalogCheck::Failed { page["catalogLate"] = json!(NOT_REFRESHED); }
         let mut skills_area = build_area("skills", "Skills", skill_cards, query, json!([
             { "id": "preview", "title": "Add from Link or Folder", "form": preview_form() },
             { "id": "create", "title": "New Skill", "form": create_form() },
@@ -893,8 +914,8 @@ impl MarketplaceService {
             "agent-skills" => {
                 let (id, ver) = (str_at(body, "id"), str_at(body, "version"));
                 let cat = self.catalog.catalog();
-                let Some(agent) = cat.offered_agents().find(|a| a.id == id && a.version == ver) else {
-                    return Err(no(409, "This bot changed. Read it again before adding it."));
+                let Some(agent) = cat.offered_agents().find(|a| a.id == id && a.version == ver && as_shown(body, &a.digest)) else {
+                    return Err(no(409, BOT_CHANGED));
                 };
                 let add: Vec<InstalledSkill> = agent.skills.iter().filter(|sid| !state.skills.iter().any(|s| s.name == **sid))
                     .filter_map(|sid| cat.skills.iter().find(|s| s.id == *sid).map(Self::offer_skill)).collect();
@@ -1157,6 +1178,7 @@ impl MarketplaceService {
             let files = if act.item == "restore-skill" { act.body.get_mut("files") }
                 else { act.body.get_mut("skill").and_then(|s| s.get_mut("files")) };
             if let Some(files) = files && let Err(answer) = self.expand_files(files) { return answer; }
+            if act.item == "agent-skills" { self.agent_asked_for(str_at(&act.body, "id"), &act.body).await; }
             let mut result = self.shared_mutation(&act.item, &act.body).await;
             if result.0 == 200 && act.body["wantSnapshot"] == true && matches!(act.item.as_str(), "save-app" | "replace-app" | "rename-app" | "remove-app" | "edit-skill" | "adopt-skill")
                 && let Ok(snapshot) = self.installations.snapshot_for(None, &act.body["skillFiles"]).await
@@ -1172,7 +1194,7 @@ impl MarketplaceService {
             return match found { Some(options) => options.await, None => no(404, MISSING) };
         }
         if let Some(id) = act.item.strip_prefix("add-agent/") && act.method == "POST" {
-            return match self.catalog.offered_agents().into_iter().find(|a| a.id == id) {
+            return match self.agent_asked_for(id, &act.body).await {
                 Some(a) => self.add_agent_local(&a, &act.body, false).await,
                 None => no(404, MISSING),
             };
@@ -1239,14 +1261,18 @@ impl MarketplaceService {
     }
 
     /// The one path for installing a catalog bot, independent of which screen started it.
-    async fn add_agent(&self, agent: &CatalogAgent, comp: &MarketplaceComputer, body: Value, start_job: bool) -> (u16, Value) {
+    async fn add_agent(&self, agent: &CatalogAgent, comp: &MarketplaceComputer, mut body: Value, start_job: bool) -> (u16, Value) {
+        if !as_shown(&body, &agent.digest) { return no(409, BOT_CHANGED); }
         if opt(&body, "version") != Some(agent.version.as_str()) { return no(409, "Review the current version before adding this bot."); }
         // Marketplace scopes are private to a bot's workspace, never another project's files.
         if body.get("project").is_some_and(|p| !p.is_null()) {
             return no(400, "A Marketplace bot starts in its own folder.");
         }
-        let saved = self.save("agent-skills", json!({ "id": agent.id, "version": agent.version }), &[]).await;
+        let saved = self.save("agent-skills", json!({ "id": agent.id, "version": agent.version, "digest": agent.digest }), &[]).await;
+        // (The main computer's list is another one: this computer's is checked, to be read again.)
+        if saved.0 == 409 { self.catalog.page_read(); }
         if saved.0 != 200 { return saved; }
+        body["digest"] = json!(agent.digest);
         if comp.here {
             self.add_agent_local(agent, &body, start_job).await
         } else {
@@ -1267,8 +1293,8 @@ impl MarketplaceService {
         if !valid_request_id(request) || !model_ok || !body.get("routine").is_none_or(Value::is_boolean) || !routines_ok {
             return no(400, "Choose a model and account, and send the original Add request ID.");
         }
-        if opt(body, "version") != Some(agent.version.as_str()) {
-            return no(409, "This bot changed. Open its details and review the new version.");
+        if opt(body, "version") != Some(agent.version.as_str()) || !as_shown(body, &agent.digest) {
+            return no(409, BOT_CHANGED);
         }
         let Some(bots) = self.agent_bots.get() else {
             return no(503, "This computer’s bots aren’t ready yet. Try again in a moment.");
@@ -1969,7 +1995,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
     reg!(routes, svc, get_kuvo_marketplace::Spec, |s, q, _b| s.catalog_view(&q).await);
     reg!(routes, svc, post_kuvo_marketplace_refresh::Spec, |s, _q, _b| match s.catalog.refresh().await {
         Ok(refreshed) => (200, json!({ "refreshed": refreshed })),
-        Err(_) => (200, json!({ "refreshed": false, "message": "The catalog couldn’t be refreshed. Showing the last available copy." })),
+        Err(_) => (200, json!({ "refreshed": false, "message": NOT_REFRESHED })),
     });
     let chats = svc.clone();
     routes.register::<post_kuvo_marketplace_skill_chat::Spec, _, _>(Access::DesktopOrPaired, move |call| {
@@ -2036,14 +2062,14 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
                 s.wait_for_setup().await;
                 let (st, list) = s.settled_list().await.map_err(pair_refusal)?;
                 let inst = st.apps.iter().find(|a| a.id == id);
-                let Some(a) = inst.cloned().or_else(|| s.catalog_app(&id)) else {
+                let Some((a, listed)) = inst.cloned().map(|a| (a, None)).or_else(|| s.listed_app(&id).map(|(a, digest)| (a, Some(digest)))) else {
                     return reply(match list.not_known() {
                         Some(known) => (503, json!({"message": known["words"]})),
                         None => no(404, "This integration is no longer installed. Refresh Marketplace."),
                     });
                 };
                 if inst.is_some() { return reply((200, s.installed_card(&a, query.get("computer").map(String::as_str), None).await)); }
-                let mut card = s.app_card(&a, false, true).await;
+                let mut card = s.app_card(&a, false, true, listed.as_deref()).await;
                 // (Not in a list that isn't confirmed: it may be added elsewhere, so it's said and
                 // adding waits for the main.)
                 if let Some(status) = list.not_known() {
@@ -2060,16 +2086,19 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
         s.refresh_installations().await.map_err(pair_refusal)?;
         match s.read_state() {
         Err(e) => e,
-        Ok(st) => match st.apps.iter().find(|a| a.id == id).cloned().or_else(|| s.catalog_app(&id)) {
+        Ok(st) => match st.apps.iter().find(|a| a.id == id).cloned().map(|a| (a, None)).or_else(|| s.listed_app(&id).map(|(a, digest)| (a, Some(digest)))) {
             // Added already (the main's list, or this computer's where the main is away): opened
             // as it is, never added or signed in again.
             // (A decision about its duplicates is still carried out.)
-            Some(a) if st.apps.iter().any(|x| x.id == a.id) && !s.installations.removed_here(&a) && b.get("duplicateAction").is_none() =>
+            // Not as it was shown: said, with what it is now, and nothing is added.
+            Some((a, Some(digest))) if !as_shown(&b, &digest) =>
+                (409, json!({ "message": APP_CHANGED, "app": s.app_card(&a, false, true, Some(&digest)).await })),
+            Some((a, None)) if !s.installations.removed_here(&a) && b.get("duplicateAction").is_none() =>
                 (200, json!({"id": a.id, "installed": true, "alreadyAdded": true})),
             // Local removal leaves the installation and its approval intact.
-            Some(a) if a.vault_header.is_some() && s.installations.removed_here(&a) && b.get("duplicateAction").is_none() =>
+            Some((a, _)) if a.vault_header.is_some() && s.installations.removed_here(&a) && b.get("duplicateAction").is_none() =>
                 s.connections.enable_here(&a).await.map_or_else(conn_pair, |problems| (200, json!({"id":a.id,"installed":true,"problems":problems}))),
-            Some(a) => {
+            Some((a, _)) => {
                 let result = s.add_catalog_app(&a, &b).await;
                 if result.0 == 200 && a.auth == "open" {
                     if let Ok(kept) = s.require_app(&a.id) {
@@ -2180,6 +2209,7 @@ pub fn register(routes: &mut Registry, svc: Arc<MarketplaceService>) {
             val["bots"] = json!(s.all_agent_bots().remove(&id).unwrap_or_default());
             val["actions"] = json!([{ "id": "add", "title": "Add Bot" }]);
             val["computers"] = Value::Array(s.computers_json());
+            val["digest"] = json!(agent.digest);
             val["labels"] = labels;
             (200, val)
         }

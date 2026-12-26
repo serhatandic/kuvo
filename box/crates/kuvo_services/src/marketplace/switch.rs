@@ -195,7 +195,7 @@ impl MarketplaceService {
 
     /// An installed integration's page.
     pub(super) async fn installed_card(&self, app: &InstalledApp, focus: Option<&str>, just: Option<&(String, Connection)>) -> Value {
-        let mut card = self.app_card(app, true, true).await;
+        let mut card = self.app_card(app, true, true, None).await;
         if app.auth == "open" { self.open_computers(app, &mut card, just).await; } else { self.checklist_card(app, &mut card, focus, just).await; }
         // (A computer being checked, or still receiving the integration: read again for it.)
         if checklist::settling(&card) { card["readAgainIn"] = json!(1000); }

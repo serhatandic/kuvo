@@ -586,6 +586,9 @@ impl Bots {
         let template = match body["template"].as_str() {
             None => None,
             Some(id) => match all["templates"].as_array().and_then(|list| list.iter().find(|template| template["id"] == json!(id))) {
+                Some(template) if body.get("digest").is_some_and(|shown| *shown != template["digest"]) => {
+                    return (409, json!({ "message": "This bot changed. Open its details and review the new version." }));
+                }
                 Some(template) => Some(template.clone()),
                 None => return (400, json!({ "message": format!("There’s no template “{id}”.") })),
             },
@@ -889,6 +892,7 @@ fn templates(projects: &[(String, String)], market: &super::marketplace::Market)
                 template[key] = value.clone();
             }
         }
+        template["digest"] = json!(super::marketplace::Market::digest(&agent));
         template
     }).collect();
     json!({
