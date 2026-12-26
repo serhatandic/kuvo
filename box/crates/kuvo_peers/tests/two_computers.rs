@@ -108,7 +108,7 @@ impl Two {
                 let (_, _, body) = frames::read_frame(&bytes[17..]).unwrap();
                 let mail = Envelope::open(body, &KEYS[other], &public(KEYS[side])).unwrap();
                 let lost = (link.lose.lock().unwrap())(side, &mail);
-                if mail.0.contains_key("activity") || mail.0.contains_key("ask") {
+                if ["activity", "still", "ask"].iter().any(|field| mail.0.contains_key(*field)) {
                     link.beats.lock().unwrap()[side] = mail.0["at"].as_i64().unwrap();
                 }
                 link.sent.lock().unwrap().push(Sent { from: side, mail, bytes: bytes.len(), arrives: !lost, at: std::time::Instant::now() });
@@ -474,8 +474,11 @@ async fn a_lost_change_is_made_good_within_minutes_and_a_quiet_hour_sends_nothin
     let minutes = began.elapsed().as_secs() as usize / 60;
     assert_eq!(whole(&quiet), 0, "{quiet:?}");
     // Each says one thing a minute.
-    let messages = quiet.iter().filter(|(by, about, _)| *by == 0 && about == "activity").count();
+    let messages = quiet.iter().filter(|(by, about, _)| *by == 0 && (about == "activity" || about == "still")).count();
     assert!((minutes - 1..=minutes + 1).contains(&messages), "{messages} in {minutes} minutes");
+    // It says that nothing changed, in as few words.
+    let still = kinds(&quiet, 0, "still");
+    assert!(still.len() >= messages - 3 && still.iter().all(|(.., bytes)| *bytes < 200), "{quiet:?}");
 
     // A change costs what changed.
     let studio = lists("studio", 2, &[(5, Some("At work"))]);

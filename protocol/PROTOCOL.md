@@ -259,6 +259,9 @@ With `line.activity-revisions`, the minute heartbeat can also confirm unchanged 
 (`noticeMarksAt`). A receiver missing a revision asks for copies. The same heartbeat can
 check a signed document inventory (`docs.same`) and the main computer’s Work Queue
 (`workQueue.check`). Older readers keep their separate exchanges.
+With `line.still`, a heartbeat marked `still: true` is one to remember, by its `at`. While the next
+ones say the same, they have only `at` and that time in `still`. A box that doesn't have it asks for
+copies with `missing: []`, and is told all of it.
 Client topics are unchanged.
 
 With `models.told`, a computer's models travel apart from its lists, whose `catalog` stays empty.

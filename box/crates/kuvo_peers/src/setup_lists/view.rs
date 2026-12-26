@@ -728,6 +728,7 @@ impl View {
         features.push(delta::FIELDS);
         features.push(AGENTS_REVISION);
         features.push(AGENTS_DELTA);
+        features.push(relay::still::FEATURE);
         features.push(ARCHIVE_REVISION);
         features.push(ACTIVITY_REVISIONS);
         features.push(crate::copy_delta::FEATURE);

@@ -452,6 +452,7 @@ async fn publish_round(
     let mut projected = OlderLists::new();
     previous.copies.retain(|(key, _), _| view.roster.member(key).is_some());
     previous.activity.retain(|key, _| view.roster.member(key).is_some());
+    previous.minutes.retain(|key| view.roster.member(key).is_some());
     previous.models.retain(|key, _| view.roster.member(key).is_some());
     let activity = activity::local(&view.local);
     let activity_digest: [u8; 32] =
@@ -857,7 +858,13 @@ async fn publish_round(
             }
             if let Some((_, at, _)) = before.filter(|_| !changed) {
                 fields["activity"] = json!({"same":at});
-                let _ = relay.mail(host, envelope(fields)).await;
+                let mut mail = envelope(fields);
+                if forced {
+                    previous.minutes.forget(&peer.key); // (It may have started again.)
+                } else if refresh.heartbeat && known.supports(relay::still::FEATURE) {
+                    previous.minutes.shorten(peer.key, &mut mail);
+                }
+                if relay.mail(host, mail).await.is_err() { previous.minutes.forget(&peer.key); }
             } else {
                 send_activity(relay, &host, &activity, activity_digest, revisions, now, fields, previous).await;
             }
@@ -987,6 +994,7 @@ struct Sent {
     copies: BTreeMap<(ComputerKey, &'static str), (Arc<[u8]>, Millis)>,
     /// The fingerprint of the models each was last told, and when.
     models: BTreeMap<ComputerKey, (String, Millis)>,
+    minutes: relay::still::Said,
 }
 
 async fn send_activity(
