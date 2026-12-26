@@ -482,7 +482,7 @@ mod tests {
                     requests: Arc::new(move |method, path| {
                         client.request(method, format!("http://127.0.0.1:{port}/{path}"))
                     }),
-                    opens: Arc::new(|_| Box::pin(async { true })),
+                    opens: Arc::new(|_, _| Box::pin(async { true })),
                     held: Box::new(()),
                 })
             })

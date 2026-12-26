@@ -14,9 +14,9 @@ use crate::{Engine, State, lifetime::Demand};
 /// Requests to its routes, made as it makes every one (its address and password).
 pub type Requests = Arc<dyn Fn(Method, &str) -> reqwest::RequestBuilder + Send + Sync>;
 
-/// Whether a folder may be opened on it: not a project whose own things wait for the person's yes
-/// (`kuvo_agents::project_starts`), which it would start.
-pub type Opens = Arc<dyn Fn(String) -> BoxFuture<'static, bool> + Send + Sync>;
+/// Whether a folder may be opened on it, for a conversation or for none: not a project whose own
+/// things wait for the person's yes (`kuvo_agents::project_starts`), which it would start.
+pub type Opens = Arc<dyn Fn(String, Option<String>) -> BoxFuture<'static, bool> + Send + Sync>;
 
 /// A use of the server: which run of it, its requests, held until dropped.
 pub struct ServerUse {
@@ -51,7 +51,11 @@ impl Lease {
     /// Whether the folder `headers` name may be opened on it (or they name none).
     pub(crate) async fn opens(&self, headers: &HeaderMap) -> bool {
         let folder = headers.get(crate::proxy::DIRECTORY).and_then(|value| value.to_str().ok()).unwrap_or_default();
-        folder.is_empty() || (self.opens)(percent_encoding::percent_decode_str(folder).decode_utf8_lossy().into_owned()).await
+        folder.is_empty() || self.opens_folder(percent_encoding::percent_decode_str(folder).decode_utf8_lossy().into_owned(), None).await
+    }
+
+    pub(crate) async fn opens_folder(&self, folder: String, session: Option<String>) -> bool {
+        (self.opens)(folder, session).await
     }
 
     /// The same without a folder that mustn't be opened: OpenCode's own answers for it.

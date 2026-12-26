@@ -388,8 +388,10 @@ impl Engine {
         wait: Duration,
         headers: HeaderMap,
     ) -> Result<Value, Error> {
-        let mut request = lease.request(method, path)
-            .headers(lease.placed(headers).await)
+        let way = lease.way(&method, path, &headers, body).await
+            .ok_or_else(|| Error::Status(http::StatusCode::CONFLICT, crate::opening::REFUSED.to_owned()))?;
+        let mut request = lease.request(method, &way.path)
+            .headers(way.headers)
             .timeout(wait);
         if let Some(body) = body {
             request = request.json(body);

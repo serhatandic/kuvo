@@ -170,11 +170,11 @@ impl OpenCodePort {
             port: used.record.port,
             version: used.record.version.clone(),
             requests: Arc::new(move |method, path| caller.request(method, path)),
-            opens: Arc::new(move |folder| {
+            opens: Arc::new(move |folder, session| {
                 let server = server.clone();
                 Box::pin(async move {
                     // (One that can't be told is left closed.)
-                    server.for_folder(std::path::Path::new(&folder), None).await.is_ok_and(|there| there.held().is_some())
+                    server.for_folder(std::path::Path::new(&folder), session.as_deref()).await.is_ok_and(|there| there.held().is_some())
                 })
             }),
             held: Box::new(used),

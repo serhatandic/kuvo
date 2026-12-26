@@ -35,6 +35,7 @@ pub mod old_seat;
 pub mod preview;
 mod open_sessions;
 mod opencode_server;
+mod opening;
 mod ownership;
 mod parts;
 pub use parts::parts_metadata;
