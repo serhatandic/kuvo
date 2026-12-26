@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Undo can still put the files back if Kuvo stops while a session is being moved to a project, and also in the moment an update takes in what earlier versions kept for it.
 - A computer that’s alone after you erased another ends its connection ten minutes later, instead of keeping it until something else happens.
 - Making the computer you’re at the main computer no longer says that the old one isn’t answering when the change went through.
 - When another agent gives a bot something to do, the bot no longer notifies you of what it’s about to do. You hear from it for a result, a problem or a question of yours, and once it has started sessions or handed out work.

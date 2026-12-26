@@ -213,6 +213,10 @@ removes the messages.
 - `undo_unread (name, kept)`: what an earlier `agent.json` had in their place that isn't of that form,
   as it came. Nothing reads it.
 
+As a conversation moves to another folder on this computer, `movingTo` in its `agent.json` names that
+folder until its notes are gone. It's written before the header with the new place. Cut off in between,
+the notes stay where the header still has the old place, and count for nothing where it has the new one.
+
 Version 1 is the messages alone. A Kuvo that knows only that refuses to write to a database at 2, as it
 would leave the notes behind, and still reads its messages. A newer version is refused the same way.
 
