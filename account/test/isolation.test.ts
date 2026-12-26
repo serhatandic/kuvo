@@ -180,9 +180,9 @@ it("the broker host serves a published pack from disk, GET only, cached for good
   assert.match(pack.body, /add_header Cache-Control "public, max-age=31536000, immutable";/);
   assert.match(pack.body, /add_header Strict-Transport-Security "max-age=31536000" always;/, "said again, as a location's add_header replaces the server's");
   assert.equal(/proxy_pass|limit_req/.test(pack.body), false, "never reaches the service; not a request rate");
-  assert.match(pack.body, /^\s*limit_conn kuvobroker_pack 20;$/m);
+  assert.match(pack.body, /^\s*limit_conn kuvobroker_pack_net 20;$/m);
   const common = readFileSync(new URL("../../relay/nginx/01-kuvo-common.conf", import.meta.url), "utf8");
-  assert.match(common, /^limit_conn_zone \$binary_remote_addr zone=kuvobroker_pack:10m;$/m);
+  assert.match(common, /^limit_conn_zone \$kuvo_network zone=kuvobroker_pack_net:10m;$/m);
   // Everything else on the host stays not found.
   assert.ok(locations.some((l) => l.match === "/" && /return 404/.test(l.body)));
   assert.equal(locations.length, 3, "the guest routes, the pack, and not found");

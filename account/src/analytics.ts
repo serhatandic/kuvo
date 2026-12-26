@@ -1,4 +1,5 @@
 // The anonymous ingest boundary. No account lookups, disk writes or client headers leave here.
+import { addressGroup } from "../../relay/src/address.ts";
 import { createHmac, randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { catalog, isId } from "./analytics-catalog.ts";
@@ -211,7 +212,7 @@ export class Analytics {
     if (this.#inFlight >= MAX_IN_FLIGHT) refuse(1);
     const now = this.#clock.now();
     // No raw addresses even in the maps (the key is random and lives only in this process).
-    const address = createHmac("sha256", this.#key).update(ip).digest("hex");
+    const address = createHmac("sha256", this.#key).update(addressGroup(ip)).digest("hex");
     const before = this.#addresses.get(address);
     if (!before && this.#addresses.size >= MAX_IPS) refuse(60);
     const source = { ...refill(before, now, 6000, 50000), ids: before?.ids ?? new Map<string, number>() };
