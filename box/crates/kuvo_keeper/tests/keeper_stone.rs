@@ -591,6 +591,52 @@ fn a_release_and_its_stop_come_from_the_second_address_where_the_first_has_them_
     }
 }
 
+fn takes_release_with_bad_status(problem: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("state");
+    on(&home, "0.8.1", "ab", &requiring("0.8.1", "ab", "0.8.0"));
+    let next = made_ready(&home, "0.9.0", "cd");
+    let path = home.join("run/update.json");
+    match problem {
+        "damaged" => fs::write(&path, "{").unwrap(),
+        "newer" => fs::write(&path, r#"{"formatVersion":999}"#).unwrap(),
+        "unreadable" => {
+            fs::write(&path, "{}").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0)).unwrap();
+        }
+        // Reads still work. Only saving this record fails.
+        "cannot save" => fs::create_dir(home.join("run/.update-state.lock")).unwrap(),
+        _ => unreachable!(),
+    }
+    let (address, _asked) = releases(HashMap::from([
+        ("/releases/latest/download/boxes-current.json".into(), requiring("0.9.0", "cd", "0.8.0")),
+    ]));
+    let log = dir.path().join("updater.log");
+    let keeper = updater(Path::new(env!("CARGO_BIN_EXE_kuvo-keeper")), dir.path(), &home, &address)
+        .stderr(fs::File::create(&log).unwrap()).spawn().unwrap();
+    let selected = until("the release was selected", || fs::read_to_string(home.join(kuvo_keeper::SELECTOR)).unwrap() == next);
+    stop(keeper, &home);
+    let said = fs::read_to_string(log).unwrap();
+    selected.unwrap_or_else(|why| panic!("{why}: {said}"));
+    // Only failed release checks get the longer retry interval.
+    assert!(!said.contains("Checking Kuvo's release:"), "{said}");
+    if problem != "cannot save" {
+        let state: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(state["formatVersion"], 1);
+        assert_eq!(state["seen"]["stable"], "0.9.0");
+    }
+}
+
+#[test]
+fn update_status_damaged() { takes_release_with_bad_status("damaged"); }
+#[test]
+fn update_status_newer_format() { takes_release_with_bad_status("newer"); }
+#[test]
+fn update_status_unreadable() { takes_release_with_bad_status("unreadable"); }
+#[test]
+fn update_status_cannot_save() { takes_release_with_bad_status("cannot save"); }
+
 #[test]
 fn a_signed_feed_counts_even_if_the_required_stop_cannot_be_used() {
     let dir = tempfile::tempdir().unwrap();

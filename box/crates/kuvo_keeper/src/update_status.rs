@@ -16,6 +16,13 @@ use crate::{Release, SELECTOR, fleet, prepare_command::version_order};
 const BLOCKED: &str = "Kuvo updates automatically only in its usual folder on this computer.";
 const STATE: ObjectFormat = ObjectFormat::additive("Box update state");
 
+// This record reports progress. The installed release and the signed offer are
+// independent of it. Rebuild an unreadable record on the next ordinary write.
+fn status(home: &Home) -> Fields {
+    STATE.read(&home.run().join("update.json")).ok().flatten()
+        .map_or_else(Fields::new, |state| state.fields)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Step {
     Checking,
@@ -72,7 +79,7 @@ struct LastUpdate {
 /// When this computer last looked for a release (Unix milliseconds), by itself or asked to, whatever
 /// it found.
 pub fn checked(home: &Home) -> Option<i64> {
-    let fields = STATE.read(&home.run().join("update.json")).ok()??.fields;
+    let fields = status(home);
     let by_itself = fields.get("round").and_then(Value::as_str).and_then(|at| at.parse().ok());
     let found = fields.get("checked").and_then(Value::as_i64);
     let came_out = fields.get("last").and_then(|last| last["at"].as_i64());
@@ -95,10 +102,7 @@ pub enum Found {
 /// What came of the last look, and when it was (Unix milliseconds). A release that was found and
 /// then failed here is told by its own failure (`fleet-cannot.json`, `update-cannot`), not by this.
 pub fn last_look(home: &Home) -> io::Result<(Found, Option<i64>)> {
-    let fields = STATE
-        .read(&home.run().join("update.json"))
-        .map_err(io::Error::other)?
-        .map_or_else(Default::default, |state| state.fields);
+    let fields = status(home);
     let last = fields.get("last").unwrap_or(&Value::Null);
     let word = |name: &str| last[name].as_str();
     // (A switch and a rollback are written there too: they name the release they went to, and
@@ -130,13 +134,10 @@ pub fn last_look(home: &Home) -> io::Result<(Found, Option<i64>)> {
     Ok((found, at))
 }
 
-/// The installed version and the unlabelled 'latest' may belong to the other channel.
-pub(crate) fn seen(home: &Home, channel: &str) -> io::Result<Option<String>> {
-    let Some(state) = STATE.read(&home.run().join("update.json")).map_err(io::Error::other)? else {
-        return Ok(None);
-    };
-    Ok(state.fields.get("seen").and_then(|seen| seen[channel].as_str())
-        .filter(|version| version_order(version).is_some()).map(str::to_owned))
+/// Only the labelled versions record which channel was checked.
+pub(crate) fn seen(home: &Home, channel: &str) -> Option<String> {
+    status(home).get("seen").and_then(|seen| seen[channel].as_str())
+        .filter(|version| version_order(version).is_some()).map(str::to_owned)
 }
 
 /// The list itself was verified. Looking up a required stop can still fail.
@@ -152,16 +153,7 @@ pub(crate) fn remember(home: &Home, channel: &str, version: &str) -> io::Result<
 }
 
 pub fn checked_round(home: &Home) -> io::Result<Option<String>> {
-    Ok(STATE
-        .read(&home.run().join("update.json"))
-        .map_err(io::Error::other)?
-        .and_then(|state| {
-            state
-                .fields
-                .get("round")
-                .and_then(Value::as_str)
-                .map(str::to_owned)
-        }))
+    Ok(status(home).get("round").and_then(Value::as_str).map(str::to_owned))
 }
 
 pub fn note_check(
@@ -244,10 +236,7 @@ fn change<T>(home: &Home, apply: impl FnOnce(&mut Fields) -> io::Result<T>) -> i
             }
         }
     }
-    let mut fields = STATE
-        .read(&path)
-        .map_err(io::Error::other)?
-        .map_or_else(Default::default, |state| state.fields);
+    let mut fields = status(home);
     let result = apply(&mut fields)?;
     files::write_secret(&path, &serde_json::to_vec(&STATE.encode(fields))?)?;
     Ok(result)
@@ -332,10 +321,7 @@ pub(crate) fn mark_shell_trial(home: &Home, from: &Release, to: &Release) -> io:
 
 pub fn settle_shell_trial(home: &Home) -> io::Result<()> {
     if home.run().join("previous").try_exists()?
-        || !STATE
-            .read(&home.run().join("update.json"))
-            .map_err(io::Error::other)?
-            .is_some_and(|state| state.fields.contains_key("shellTrial"))
+        || !status(home).contains_key("shellTrial")
     {
         return Ok(());
     }
@@ -547,10 +533,7 @@ fn legacy_trial_busy(home: &Home) -> bool {
 /// updater never restores that data itself; it reports what the old keeper left.
 pub fn settle_legacy_trial(home: &Home) -> io::Result<()> {
     if legacy_trial_busy(home)
-        || !STATE
-            .read(&home.run().join("update.json"))
-            .map_err(io::Error::other)?
-            .is_some_and(|state| state.fields.contains_key("trial"))
+        || !status(home).contains_key("trial")
     {
         return Ok(());
     }
@@ -681,10 +664,7 @@ pub fn read(home: &Home, profile: &Path) -> io::Result<Value> {
     let blocked = (home.root() != profile.join(".kuvo-code")).then_some(BLOCKED);
     let run = home.run();
     let version = version(home)?;
-    let state = STATE
-        .read(&run.join("update.json"))
-        .map_err(io::Error::other)?
-        .map_or_else(Default::default, |state| state.fields);
+    let state = status(home);
     let engine = files::text_of(&run.join("engine.json"))
         .and_then(|text| serde_json::from_str::<Value>(&text).ok())
         .and_then(|entry| entry["version"].as_str().map(str::to_owned));
