@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A bot that moves to another computer no longer jumps back to its old one for a moment in your other computers’ lists.
+- A chat that moves to another computer stays in the list the whole time.
 - Opening, closing or resizing a side panel keeps your place in the chat, even halfway through a long paragraph.
 - A long bot job scrolls beside the chat without its paragraphs overlapping.
 - In Settings › Sessions, “Archive sessions nobody used” shows just the title and your choice.

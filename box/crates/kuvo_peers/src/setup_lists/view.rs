@@ -47,12 +47,19 @@ pub struct PeerTurn {
     pub asked: Option<i64>,
 }
 
+/// How long a conversation that moved stays listed here for its new computer to list it (ms): that
+/// one may be deleted there at once, or that computer gone.
+const LEFT_AT_MOST: Millis = 30_000;
+
 #[derive(Clone)]
 pub struct View {
     pub roster: Arc<Roster>,
     pub local: Arc<Local>,
     pub(crate) queue_waiting: Option<Arc<lists::QueueWaiting>>,
     pub(crate) local_lists: Option<Arc<Lists>>,
+    /// The rows of conversations that moved away and left this computer's list, each with when,
+    /// until the computer it went to is heard listing it.
+    pub(crate) left: Arc<BTreeMap<String, (Arc<lists::LocalSession>, Millis)>>,
     pub(crate) reach: Arc<Reach>,
     pub(crate) announced: Arc<Announcements>,
     pub(crate) lists: BTreeMap<ComputerKey, Arc<Copy<Lists>>>,
@@ -110,14 +117,14 @@ impl View {
                 && now.iter().zip(then).all(|((key, now), (other, then))| key == other && Arc::ptr_eq(now, then))
         }
         let Self {
-            roster, local, queue_waiting, local_lists, reach, announced, lists, models, earlier_accounts, notice_copies, local_archives, rental_plans,
+            roster, local, queue_waiting, local_lists, left, reach, announced, lists, models, earlier_accounts, notice_copies, local_archives, rental_plans,
             archive_copies, notices, bell_marks, live_requests, awaiting_live_requests, move_notices, move_waiting, activities, relay_connected, bridge,
             update, work_calls, transfers, agent_moves, submission_recovery, conversation_search,
             served, endpoint, system, versions, legacy_macs, reaching,
         } = self;
         same(roster, &before.roster) && same(local, &before.local)
             && same_maybe(queue_waiting, &before.queue_waiting)
-            && same_maybe(local_lists, &before.local_lists) && same(reach, &before.reach)
+            && same_maybe(local_lists, &before.local_lists) && same(left, &before.left) && same(reach, &before.reach)
             && same(announced, &before.announced) && same_each(lists, &before.lists)
             && same_each(models, &before.models)
             && same_each(earlier_accounts, &before.earlier_accounts)
@@ -962,6 +969,38 @@ impl View {
                 .collect();
         }
         agents
+    }
+
+    /// The conversations in `before` that aren't in this computer's list any more because they moved.
+    pub(crate) fn note_left(&mut self, before: &lists::Local, now: Millis) {
+        let (Some(was), Some(list)) = (&before.list, &self.local.list) else { return };
+        let (_, gone) = list.sessions.changed_since(&was.sessions, Arc::ptr_eq);
+        let left: Vec<_> = gone.into_iter()
+            .filter(|id| self.moved(id, now).is_some_and(|to| self.roster.here.is_none_or(|here| encode(&here) != to)))
+            .filter_map(|id| Some((id.clone(), (Arc::clone(was.sessions.get(id)?), now))))
+            .collect();
+        if !left.is_empty() {
+            Arc::make_mut(&mut self.left).extend(left);
+        }
+    }
+
+    /// Those of `left` still to be listed here.
+    pub(crate) fn still_left(&self, now: Millis) -> impl Iterator<Item = (&String, &Arc<lists::LocalSession>)> {
+        self.left.iter()
+            .filter(move |(id, (_, at))| now.saturating_sub(*at) < LEFT_AT_MOST
+                && self.local.list.as_ref().is_none_or(|list| !list.sessions.contains_key(*id))
+                && !self.lists.values().any(|copy| copy.value.sessions.iter().any(|row| row.id == **id)))
+            .map(|(id, (row, _))| (id, row))
+    }
+
+    pub(crate) fn forget_left(&mut self, now: Millis) {
+        if self.left.is_empty() {
+            return;
+        }
+        let still: std::collections::BTreeSet<String> = self.still_left(now).map(|(id, _)| id.clone()).collect();
+        if still.len() < self.left.len() {
+            Arc::make_mut(&mut self.left).retain(|id, _| still.contains(id));
+        }
     }
 
     /// Whether it's the conversation of a bot listed here that a move holds.
