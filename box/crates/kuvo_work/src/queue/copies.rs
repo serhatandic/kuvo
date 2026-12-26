@@ -189,6 +189,15 @@ impl CatchUp {
             && (held.check.is_empty() || (held.check != own.check && !self.taken.contains(&held.check))))
     }
 
+    fn discover<T>(&mut self, online: Vec<(ComputerKey, T)>) -> Vec<T> {
+        // Recheck just the position when a refused giver comes back. Keep its
+        // previous answer and request until a changed position is advertised.
+        for key in self.refused.keys() {
+            if !online.iter().any(|(peer, _)| peer == key) { self.asked.remove(key); }
+        }
+        online.into_iter().filter_map(|(key, host)| self.asked.insert(key).then_some(host)).collect()
+    }
+
     fn offered(&mut self, from: ComputerKey, held: Holds) {
         if self.refused.get(&from).is_some_and(|previous| *previous != held) {
             self.refused.remove(&from);
@@ -235,13 +244,19 @@ fn a_new_main_waits_for_a_changed_copy_after_a_refusal() {
     let own = Holds { at: (2, 1), check: "old".into() };
     let larger = Holds { at: (2, 2), check: "large".into() };
     let peer = [2; 32];
+    assert_eq!(catching.discover(vec![(peer, 1)]), [1]);
     catching.offered(peer, larger.clone());
     assert_eq!(catching.next_giver(&own), Some(peer));
     catching.refused.insert(peer, larger.clone());
     catching.giver = None;
+    assert!(catching.discover(vec![(peer, 1)]).is_empty());
+    assert!(catching.discover::<usize>(vec![]).is_empty());
+    assert_eq!(catching.discover(vec![(peer, 2)]), [2]);
     catching.offered(peer, larger);
     assert_eq!(catching.next_giver(&own), None);
     assert!(catching.missing_refused(&own));
+    assert!(catching.discover::<usize>(vec![]).is_empty());
+    assert_eq!(catching.discover(vec![(peer, 3)]), [3]);
     catching.offered(peer, Holds { at: (2, 3), check: "shorter".into() });
     assert_eq!(catching.next_giver(&own), Some(peer));
 }
@@ -440,7 +455,7 @@ impl Copies {
         if let Ok(main) = self.0.main.try_lock()
             && main.catching.as_ref().is_some_and(|catching| !catching.refused.is_empty())
         {
-            return Some("The Work Queue is too large to sync. Shorten it on the computer that last held it, then try again.".into());
+            return Some("The Work Queue is too large to sync. Make the computer with the complete list the main one, then shorten the list there.".into());
         }
         let here = self.0.peers.view().roster.name.clone();
         Some(format!(
@@ -825,10 +840,8 @@ impl Copies {
         }
         // (One that comes online meanwhile is asked too.)
         let catching = main.catching.as_mut().expect("catching up");
-        for (key, host) in self.online().into_iter().chain(self.older()) {
-            if catching.asked.insert(key) {
-                self.send(host, json!({"copyState":{"setup":setup,"term":term}}));
-            }
+        for host in catching.discover(self.online().into_iter().chain(self.older()).collect()) {
+            self.send(host, json!({"copyState":{"setup":setup,"term":term}}));
         }
         if let Some((giver, since)) = catching.giver {
             if since.elapsed() < GIVING && !self.0.peers.view().away(&giver) {
@@ -1223,7 +1236,8 @@ impl Copies {
                     // The giver stays in requested. Don't retry it or treat missing rows as a copy.
                     catching.giver = None;
                     catching.refused.insert(from, catching.answers[&from].clone());
-                    return Err(self.list_limit(error));
+                    let reason = format!("{error} If needed, first make the computer with the complete list the main one.");
+                    return Err(self.list_limit(io::Error::new(error.kind(), reason)));
                 }
             };
             let check = given["check"].as_str().unwrap_or_default().to_owned();
