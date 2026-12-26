@@ -2453,3 +2453,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
 - An item number like #234 in a group chat is a link again, as in any conversation: hover for the item, click to open it.
 - Something too large to send to another of your computers, like files over 12 MB together saved with a Work Queue item there, says so at once. Before, it could go on saying it was saving.
+
+- Kuvo saves only what changed in its lists of conversations, worktrees, running commands and what your other computers have. Before, one change could save a whole list again, up to several MB.
+- Kuvo’s logs start again at 1 MB and keep the end of the one before. Records of past messages, removals and moves go after a while instead of staying forever.
+- What Kuvo knows of a file an agent made goes 30 days after the file does, unless you pinned it, have it in your Library or a conversation names it.
+- Any number of messages and Work Queue changes can wait for a computer that’s away. Kuvo refused more than 200.

@@ -46,8 +46,6 @@ use crate::{
 pub(crate) mod files;
 mod owner_queue;
 
-/// The most that wait for one computer.
-const MAX_PENDING: usize = 200;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "lowercase")]
@@ -1370,12 +1368,6 @@ impl Delivery {
             ));
         }
         let rows = pending(&self.store).await.map_err(store_error)?;
-        if rows.iter().filter(|(_, op)| op.owner == owner).count() >= MAX_PENDING {
-            return Err(Refusal::new(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "Too many messages are waiting for that computer.",
-            ));
-        }
         let at = rows.last().map_or(disk::now(), |(prior, _)| {
             disk::now().max(prior.at.saturating_add(1))
         });
