@@ -111,6 +111,11 @@ An app open here or there changes none of this, nor does an agent at work that n
 - **What changed, never the whole.** Lists and the announcement go as changes. After a restart the two
   compare digests first (`setupListsCheck`). A change is cut at each field, and of a long text only
   the place that changed goes (`copy_delta.rs`). Of the bots and projects, only those that changed.
+- **A computer that comes back gets what it lacks.** What it asks for names what it has
+  (`has`, in `setup_lists.rs`), so a list that is the same there only gets its new revision, and one that
+  changed goes as the change. It asks once, and mail is packed from the first one. Before, the main's
+  archive went whole, twice and unpacked, after each restart: 544 KB of the 634 KB a computer with 500
+  archived conversations was sent. `computer-back.test.mjs` holds this.
 - **What changes together goes together.** A turn that begins changes its session, its bot, what's
   at work and the announcement one after another. They wait a quarter of a second for each other and
   go as one message (`publish.rs`, `GATHERS`). A group chat's changes wait the same way (`news.rs`).

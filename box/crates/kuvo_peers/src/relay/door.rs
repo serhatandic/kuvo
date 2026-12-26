@@ -102,6 +102,10 @@ fn correction(value: &Value, last: u64, now: u64) -> Option<u64> {
     (heard > last && room >= heard.saturating_sub(now).max(1)).then_some(heard)
 }
 
+pub(super) fn is_numbered(envelope: &Envelope) -> bool {
+    envelope.0.get(NUMBER).is_some_and(Value::is_u64)
+}
+
 /// A piece of an update: signed by itself, and beta 103 takes it only with exactly these fields, so
 /// it has no number.
 pub(super) fn is_release_part(envelope: &Envelope) -> bool {

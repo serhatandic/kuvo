@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- A computer that was off or restarted gets only what changed meanwhile. Before, it could be sent every archived conversation again, more than once.
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.
 - Storage can put away a worktree while checking what deleting its session would remove. That check could make Git say the worktree was busy or had changed.
 - Opening the model picker no longer starts Codex a second time to check a version Kuvo already knows.

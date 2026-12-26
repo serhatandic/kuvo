@@ -24,11 +24,18 @@ pub(super) struct Received {
     pub(super) ask: bool,
     /// Asks for all of the announcement, having one of this revision (0: none said).
     pub(super) full_directory: Option<Millis>,
-    pub(super) missing: Vec<&'static str>,
+    pub(super) missing: Vec<Missing>,
     pub(super) reply: Option<(Host, Envelope)>,
     pub(super) list_reply: Option<(Host, Envelope)>,
     pub(super) list_ack: Option<(ComputerKey, Millis)>,
     pub(super) list_has: Option<(ComputerKey, delta::Has)>,
+}
+
+/// A copy another computer asks for: which, and the digest of the one it has, where it says.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Missing {
+    pub(super) field: &'static str,
+    pub(super) has: Option<String>,
 }
 
 pub(super) enum Refresh {
@@ -37,7 +44,7 @@ pub(super) enum Refresh {
     Ack,
     Moves,
     All,
-    Peer { key: ComputerKey, ask: bool, full_directory: Option<Millis>, missing: Vec<&'static str> },
+    Peer { key: ComputerKey, ask: bool, full_directory: Option<Millis>, missing: Vec<Missing> },
     /// Connect: tell this peer alone, and ask for its agents.
     Reach { key: ComputerKey },
 }
@@ -55,7 +62,7 @@ pub(super) struct RefreshBatch {
     pub(super) peers: BTreeMap<ComputerKey, bool>,
     pub(super) reach: BTreeSet<ComputerKey>,
     full_directories: BTreeMap<ComputerKey, Millis>,
-    missing: BTreeSet<(ComputerKey, &'static str)>,
+    missing: BTreeMap<(ComputerKey, &'static str), Option<String>>,
 }
 
 impl RefreshBatch {
@@ -70,7 +77,7 @@ impl RefreshBatch {
             Refresh::Moves => self.moves = true,
             Refresh::All => self.all = true,
             Refresh::Peer { key, ask, full_directory, missing } => {
-                self.missing.extend(missing.into_iter().map(|field| (key, field)));
+                self.missing.extend(missing.into_iter().map(|missing| ((key, missing.field), missing.has)));
                 if let Some(has) = full_directory { self.full_directories.insert(key, has); }
                 self.peers.entry(key).and_modify(|before| *before |= ask).or_insert(ask);
             }
@@ -584,7 +591,8 @@ async fn publish_round(
         let by_delta = known.is_some_and(|entry| entry.supports(AGENTS_DELTA));
         // Reconnection calls for an immediate check. Only a negative
         // receipt (or a legacy reader) calls for an identical body.
-        let needs = |field| refresh.missing.contains(&(peer.key, field));
+        let needs = |field| refresh.missing.contains_key(&(peer.key, field));
+        let has = |field| refresh.missing.get(&(peer.key, field)).and_then(Option::as_deref);
         let revisions = view.supports_activity_revisions(&peer.key);
         // An activity sent before we learned the receiver's capabilities
         // isn't a revisioned base. Start that exchange with a full activity.
@@ -756,7 +764,7 @@ async fn publish_round(
         if known.supports(ARCHIVE_FEATURE)
             && let Some(archives) = &archives
             && let Some(at) = publish_copy(relay, &host, "archiveCopy", archives,
-                now, needs("archiveCopy") || forced && !archives_checked, archives_checked, deltas, long, previous).await
+                now, needs("archiveCopy") || forced && !archives_checked, has("archiveCopy"), archives_checked, deltas, long, previous).await
         {
             if revisions {
                 fields["archiveAt"] = json!(at);
@@ -767,13 +775,13 @@ async fn publish_round(
         // Never confirm a history from before live requests have been restored.
         if known.supports(notices::FEATURE) && !view.awaiting_live_requests
             && let Some(at) = publish_copy(relay, &host, "noticeCopy", &notice,
-                now, needs("noticeCopy") || forced && !revisions, revisions, deltas, long, previous).await
+                now, needs("noticeCopy") || forced && !revisions, has("noticeCopy"), revisions, deltas, long, previous).await
         {
             fields["noticeAt"] = json!(at);
         }
         if known.supports("notices.retained")
             && let Some(at) = publish_copy(relay, &host, "noticeMarks", &bell,
-                now, needs("noticeMarks") || forced && !revisions, revisions, deltas, long, previous).await
+                now, needs("noticeMarks") || forced && !revisions, None, revisions, deltas, long, previous).await
         {
             fields["noticeMarksAt"] = json!(at);
         }
@@ -945,27 +953,31 @@ async fn send_activity(
 }
 
 /// Reuse the revision only for identical content. The receiver
-/// requests a full copy when a revision or delta doesn't match.
+/// requests a full copy when a revision or delta doesn't match, and names the
+/// one it has: only what that one lacks goes then.
 async fn publish_copy(
     relay: &relay::Sender, host: &Host, field: &'static str, copy: &Publication,
-    now: Millis, full: bool, revisions: bool, deltas: bool, long: bool, previous: &mut Sent,
+    now: Millis, full: bool, has: Option<&str>, revisions: bool, deltas: bool, long: bool, previous: &mut Sent,
 ) -> Option<Millis> {
     let key = (host.key, field);
     let before = previous.copies.get(&key);
-    if !full && let Some((old, at)) = before && old == &copy.bytes {
+    let hash = |bytes: &[u8]| encode(&Sha256::digest(bytes));
+    let same = deltas && has.is_some_and(|has| has == hash(&copy.bytes));
+    let full = full && !same && !(deltas && has.zip(before).is_some_and(|(has, (old, _))| has == hash(old)));
+    if !same && !full && let Some((old, at)) = before && old == &copy.bytes {
         if revisions { return Some(*at); }
         if now.saturating_sub(*at) < 60_000 { return None; }
     }
     // After a publisher restart the other computer may still have
     // the whole file. Offer its content hash with the new revision.
-    if !full && deltas && before.is_none() && copy.bytes.len() > 4096
+    if same || !full && deltas && before.is_none() && copy.bytes.len() > 4096
         && matches!(field, "archiveCopy" | "noticeCopy")
     {
         let revision = if field == "archiveCopy" { "archiveAt" } else { "noticeAt" };
-        let hash = encode(&Sha256::digest(&copy.bytes));
-        let check = envelope(json!({"at":now, revision:now, "copyDigest":hash}));
+        let at = before.map_or(now, |(_, at)| now.max(at.saturating_add(1)));
+        let check = envelope(json!({"at":now, revision:at, "copyDigest":hash(&copy.bytes)}));
         if relay.mail(host.clone(), check).await.is_ok() {
-            previous.copies.insert(key, (copy.bytes.clone(), now));
+            previous.copies.insert(key, (copy.bytes.clone(), at));
         }
         return None;
     }
