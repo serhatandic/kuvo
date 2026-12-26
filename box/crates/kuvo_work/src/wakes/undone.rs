@@ -184,7 +184,7 @@ mod tests {
         let once = wakes.add_wake("ses_a", due, None, None, "Once.", || Ok(())).await.unwrap();
         let hourly = wakes.add_wake("ses_a", due, Some("1h"), None, "Hourly.", || Ok(())).await.unwrap();
         let theirs = wakes.add_wake("ses_a", due, None, None, "Theirs.", || Ok(())).await.unwrap();
-        let watch = wakes.add_watch("ses_a", "5m", "date", None, "Say so.", crate::wakes::By::Shell).await.unwrap();
+        let watch = wakes.add_watch("ses_a", "5m", "date", None, "Say so.", crate::wakes::By::Tool("ses_a", &Default::default())).await.unwrap();
         for wanted in [&once.letters, &hourly.name, &watch] { wakes.cancel_own("ses_a", wanted).await.unwrap().unwrap(); }
         wakes.cancel("ses_a", &theirs.name, true, false, || Ok(())).await.unwrap().unwrap();
         let did = wakes.did_in("ses_a").unwrap();
@@ -233,7 +233,7 @@ mod tests {
         let (_home, wakes) = mira();
         let due = fire::now() + 86_400;
         let daily = wakes.add_wake("ses_a", due, Some("1d"), Some("CI".into()), "Look at CI.", || Ok(())).await.unwrap();
-        wakes.add_watch("ses_a", "5m", "date", None, "Say so.", crate::wakes::By::Shell).await.unwrap();
+        wakes.add_watch("ses_a", "5m", "date", None, "Say so.", crate::wakes::By::Tool("ses_a", &Default::default())).await.unwrap();
         wakes.add_for_return("ses_a", None, "Ask which.").await.unwrap();
         let all = || wakes.places().read(|tables| tables.all("bot_a")).unwrap().unwrap();
         let before = all();

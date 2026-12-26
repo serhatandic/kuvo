@@ -1,5 +1,5 @@
-//! What an agent does with its own wake-ups and watches (add, watch, list, cancel), by its tools or
-//! by `kuvo-wake`: the checks and the words of both.
+//! What an agent does with its own wake-ups and watches (add, watch, list, cancel), by its tools or,
+//! but for a watch, by `kuvo-wake`: the checks and the words of both.
 
 use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
@@ -323,9 +323,9 @@ mod tests {
     #[tokio::test]
     async fn each_verb_says_what_it_did_and_why_not() {
         let (_home, wakes) = home();
-        let ids = regex::Regex::new(r"(?m)([0-9]{10}-|\(|cancel |^)[A-Za-z0-9]{6}\b( for|\)|$|-|  )").unwrap();
+        let ids = regex::Regex::new(r"(?m)([0-9]{10}-|\(|cancel |wake_up |^)[A-Za-z0-9]{6}\b( for|\)|$|-|  )").unwrap();
         let said = async |names: &Names, verb: Verb| {
-            let said = wakes.run_verb("ses_a", verb, names, &mut WakeResult::default(), By::Shell).await;
+            let said = wakes.run_verb("ses_a", verb, names, &mut WakeResult::default(), By::Tool("ses_a", &Default::default())).await;
             let plain = |text: String| ids.replace_all(&text, "${1}ID$2").replace(|c: char| c == '\n', " | ");
             said.map(plain).map_err(plain)
         };
@@ -350,14 +350,14 @@ mod tests {
             let expected = expected.map(|made| format!("Scheduled {made}")).map_err(str::to_owned);
             assert_eq!(said(&typed, verb).await, expected);
         }
-        assert!(said(&typed, watch("10m", "git log -1")).await.unwrap().ends_with("Cancel it with: kuvo-wake cancel ID"));
+        assert!(said(&tools, watch("10m", "git log -1")).await.unwrap().ends_with("Cancel it with: cancel_wake_up ID"));
         assert_eq!(
             said(&typed, Verb::List).await.unwrap(),
             "1893996000-ID  Mon Jan 7, 09:00  Check CI. | 1894608000-ID-weekdays@1100  Mon Jan 14, 11:00 (every weekdays)  Weekdays. | ID  watch every 10m: git log -1  ->  Say what changed."
         );
         let id = wakes.places().database.read(|tables| tables.wakes("bot_a")).unwrap()[0].letters.clone();
         let mut result = WakeResult::default();
-        assert_eq!(wakes.run_verb("ses_a", Verb::Cancel { id: id.clone() }, &tools, &mut result, By::Shell).await.unwrap(), format!("Canceled {id} (CI)."));
+        assert_eq!(wakes.run_verb("ses_a", Verb::Cancel { id: id.clone() }, &tools, &mut result, By::Other).await.unwrap(), format!("Canceled {id} (CI)."));
         assert_eq!((result.cancel_summary.as_deref(), result.canceled), (Some("CI"), Some(id)));
         let gone = async |names| said(names, Verb::Cancel { id: "nope".into() }).await.unwrap_err();
         assert_eq!(gone(&typed).await, "No wake-up \"nope\". See kuvo-wake list.");
