@@ -677,7 +677,7 @@ async fn a_watch_the_person_was_asked_about_runs_where_they_were() {
     assert_eq!(home.watch("ses_ada").reading.waits, Some(Waits::Refused));
 
     let (carried, all) = (tempfile::tempdir().unwrap(), home.places.database.read(|tables| tables.all("ses_ada")).unwrap().unwrap());
-    all.save(carried.path()).unwrap();
+    all.for_another_computer().save(carried.path()).unwrap();
     let there = kept::Contents::carried(carried.path(), "ses_ada").unwrap().unwrap();
     assert_eq!((there.watches[0].check.as_str(), there.watches[0].reading.consent.clone(), there.watches[0].reading.waits), ("echo same", None, None));
 }

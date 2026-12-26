@@ -229,6 +229,16 @@ impl Contents {
         files::write_atomic_through(&folder.join(CARRIED), &serde_json::to_vec(&CARRIED_FORMAT.encode(fields))?, folder)
     }
 
+    /// As it goes to another computer: nobody was asked there about a watch's check, and its rules
+    /// are its own.
+    #[must_use]
+    pub fn for_another_computer(mut self) -> Self {
+        for watch in &mut self.watches {
+            (watch.reading.consent, watch.reading.waits) = (None, None);
+        }
+        self
+    }
+
     /// What `folder` brings for `id`; none where it brings none.
     pub fn carried(folder: &Path, id: &str) -> io::Result<Option<Self>> {
         Self::saved_in(folder, id)?.map_or_else(|| from_files::read(folder, id, !id.starts_with("ses_")), |all| Ok(Some(all)))
