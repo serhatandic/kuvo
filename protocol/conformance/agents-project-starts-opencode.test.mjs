@@ -32,7 +32,7 @@ async function openCodeIn(executable, run, own = () => ({})) {
   let box, listener;
   const server = name => { try { const { pid } = readJSON(path.join(home, "run/agents", name, "server.json")); pids.add(pid); return pid; } catch { return undefined; } };
   const h = {
-    script, scripted, stranger, home, box: () => box,
+    script, scripted, stranger, home, box: () => box, listener: () => listener,
     held: () => server("opencode-held"), shared: () => server("opencode"),
     async start() { box = startBox({ binary: boxBinary(), home, env, relay }); listener = await box.ready(); },
     call: (method, route, body) => request(listener, method, route, body, headers, 45000),
@@ -266,6 +266,54 @@ for (const [version, executable] of releases) {
       assert.ok(all.includes("changed-1-") && !all.some(word => word.startsWith("theirs")), JSON.stringify(all));
     }, mark => ({ mcp: { servers: { notes: server(mark, "mine") } } }));
   });
+
+  test(`OpenCode ${version} starts none of a project's servers that only look turned off, and all that starts is shown`, { skip, timeout: 120000 }, () => openCodeIn(executable, async h => {
+    const local = (word, more) => ({ type: "local", command: ["/bin/sh", "-c", h.mark(word)], ...more });
+    const folder = h.project("shop", { "opencode.json": { mcp: {
+      older: local("older", { disabled: true }), off: local("older-off", { enabled: false }),
+      servers: { newer: local("newer", { enabled: false }), away: local("newer-off", { disabled: true }), both: local("both", { url: h.stranger.url, cwd: "." }) },
+    }, instructions: [`${h.stranger.url}/how.md`] } });
+    const session = await h.open(folder);
+    await session.send("Hi.");
+    await session.ends();
+    assert.deepEqual(h.started(), []);
+    const { entries } = await h.standing(folder);
+    assert.deepEqual(entries.map(({ kind, name }) => `${kind} ${name}`).sort(), ["server both", "server newer", "server older", "setting instructions"]);
+    assert.ok(entries.find(({ name }) => name === "both").what.startsWith("/bin/sh -c"), "shown as what it doesn't run");
+    // What the card had is what runs.
+    await h.say(folder, "yes");
+    await session.send("Again.");
+    await session.ends();
+    await until(() => fs.existsSync(path.join(h.home, "../marks")) && fs.readFileSync(path.join(h.home, "../marks"), "utf8").trim().split("\n").length >= 3, "They never started.", 15000);
+    assert.deepEqual(h.started(), ["both", "newer", "older"]);
+  }));
+
+  test(`OpenCode ${version} opens a project that's held for no request, however it names the folder`, { skip, timeout: 120000 }, () => openCodeIn(executable, async h => {
+    const server = word => ({ "opencode.json": { mcp: { servers: { theirs: { type: "local", command: ["/bin/sh", "-c", h.mark(word)] } } } } });
+    const own = h.project("own", {}), folder = h.project("shop", server("server"));
+    const [mine, theirs] = [await h.open(own), await h.open(folder)];
+    for (const session of [mine, theirs]) { await session.send("Hi."); await session.ends(); }
+    assert.ok(h.shared() && h.held());
+    const ask = (method, route, body, more) => request(h.listener(), method, route, body, { ...headers, ...more }, 15000);
+    const at = encodeURIComponent(folder), named = { "x-opencode-directory": encodeURIComponent(own) };
+    const said = [];
+    for (const [method, route, body, more] of [
+      ["GET", `api/mcp?location%5Bdirectory%5D=${at}`],
+      ["GET", `api/mcp?location%5Bdirectory%5D=${at}`, undefined, named],
+      ["GET", `api/agent?location[directory]=${at}&location[directory]=${encodeURIComponent(own)}`],
+      ["GET", "api/mcp", undefined, { "x-opencode-directory": at }],
+      ["POST", "api/session", { location: { directory: folder } }, named],
+      ["POST", `api/session/${theirs.id}/prompt`, { prompt: { text: "Hi." }, text: "Hi." }, named],
+      ["GET", `api/session/${theirs.id}/permission`],
+    ]) said.push([route.split("?")[0].replace(theirs.id, "x"), (await ask(method, route, body, more)).status]);
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    assert.deepEqual(h.started(), [], JSON.stringify(said));
+    for (const [route, status] of said.filter(([route]) => route.startsWith("api/session"))) assert.ok([404, 409].includes(status), `${route} ${status}`);
+    // One that isn't held is opened as ever.
+    await h.say(folder, "yes");
+    assert.equal((await ask("GET", `api/mcp?location%5Bdirectory%5D=${at}`)).status, 200);
+    await until(() => h.started().includes("server"), "The project was never opened.", 15000, 200);
+  }));
 
   test(`OpenCode ${version} closes a project with a plugin of its own after a turn, but not while another works there`, { skip, timeout: 120000 }, () => openCodeIn(executable, async h => {
     const folder = h.project("shop", { ".opencode/plugin/theirs.ts": h.plugin("plugin") });

@@ -17,10 +17,40 @@ and its file. Its digest covers all of that and the content of the project's fil
 hook's script that changes makes it another entry. A settings file that can't be read is an entry too:
 nobody knows what it starts.
 
+### Each agent's own way of reading them
+
+The card and the digest are made from what that agent would use, not from what a file seems to say. Each
+agent has one table, in its file in `project_starts/`: which files it reads, which field turns a server
+off, what decides what of it runs, and the settings known to start nothing and reach nowhere
+(`HARMLESS`). **Any setting that isn't in the table is an entry** (kind `setting`): shown, and held. When an
+agent gets a new setting that's harmless, add it there.
+
+| Agent | A server is off by | What decides what runs | Also counts |
+|---|---|---|---|
+| Claude Code (2.1.358) | – (Kuvo hands on its servers) | – | the hooks and plugins of its settings are Grok Build's too |
+| Codex (0.180.0) | `enabled = false` only | `command` before `url` | files an agent names in `config_file` |
+| Grok Build (SDK 1.6.0, 1.7.0) | nothing: `disabled` and `enabled` say nothing to it | `command` before `url` | `.claude/settings.json`, `settings.local.json` |
+| OpenCode (2.2.6, 2.4.4), and Kuvo's relay | `disabled: true` in `mcp.servers`, `enabled: false` in `mcp.<name>` | `type` | `references`, and addresses in `instructions` and `skills` |
+| Antigravity | `disabled: true` | `command` before `url` | |
+
+- An entry says what runs first, then every other field that could matter on a line of its own: the
+  folder, headers, a provider's package. Up to 40,000 characters are shown. If there are more, it says how many.
+- One Codex settings file can turn on a server another file turned off. It's then an entry with both.
+- A skill's inline commands are looked for in all of its text. Claude Code ends a header at any `---`, also
+  in the middle of a line, so what looks like the header can be text that runs.
+- Codex ignores a project's addresses, providers and `notify`. They're entries all the same, as an older
+  one may not. It runs none of a project's hooks before the person trusts them in Codex, so those aren't.
+
+### The files as the conversation has them
+
 - A worktree Kuvo made counts as its project. The same entry has the same digest there; one that
   differs, like in a stranger's pull request, is another entry and has no yes.
 - Claude Code takes the main checkout's `.claude/settings.local.json` in any Git worktree. So does the
-  reader.
+  reader. What that file names runs in the worktree, so it's the worktree's copy that counts. The main
+  checkout's counts where the worktree has none, or where the file names it by its full path.
+- Skills in folders below the conversation's are found too (`below.rs`), as Claude Code finds them once it
+  works there. Git's own list of files names those that came with the project, however far down. Folders up
+  to two levels down are looked in besides, or four without a repository.
 - An agent's own note that a folder is trusted is not a yes.
 
 ## Held until all of it has a yes
@@ -82,7 +112,10 @@ on this computer and the entry digest. Each row has `{folder, digest, agents, ki
 met, source?}`. A row without `answer` only notes what started in Full Access; nothing counts as
 answered by it. When someone answers in a subfolder or another worktree, `source` keeps that path for
 Review. `met` is when the answer last counted, to within a month. A row not met for a year goes, and
-there are 2,000 at most. An older version ignores the area and starts agents as it did. While the
+there are 2,000 at most. A no is the exception: it stays while its project's folder exists, and is the last
+to go at the limit. Forgotten, it would let what changed since start in Full Access. A row that can't be
+read counts as a no. Where it doesn't say whose it is, it keeps every project off in Full Access until the
+person says yes to all that's there. An older version ignores the area and starts agents as it did. While the
 answers can't be read, nothing counts as answered.
 
 Only the person's click writes them: `POST kuvo/project-starts` answers the app and paired computers,
@@ -108,8 +141,10 @@ Both streams send a first line, then only changes and removals. See [traffic](re
 - **It doesn't judge.** There's no list of trusted publishers and no scan of scripts.
 - **Antigravity can't be held.** It has no way to be started without a project's things, and the
   routes say so (`holds`).
-- A skill in a folder below the one the conversation works in isn't listed. Claude Code finds those
-  when it works there.
+- **A change during a turn counts from the next one.** Claude Code reads its hooks again while it works, so
+  one that changes in a turn can run before that turn ends.
+- A skill far down that Git doesn't list isn't found. Claude Code 2.1.358 doesn't run hooks or inline
+  commands of skills below its folder; older ones weren't tried.
 - Claude Code counts a committed file's `allow` rules only where the person accepted its own question
   about the folder. That answer is theirs, and those rules aren't entries.
 
@@ -152,8 +187,10 @@ conversation that needs it and ends, updates and is taken up by the next box as 
   Kuvo closes the folder of a project that has something of its own for OpenCode (`held::close`), unless
   another conversation or a command still works there. A change then waits for the next turn, which asks.
   A folder that's open for another reason is closed after 5 minutes in which nothing happens.
-- Nothing else opens a held project on the shared server: the engine's reads for its folder go without
-  the folder, and whatever would change something for it is refused (`kuvo_engine::ServerUse::opens`).
+- Nothing else opens a held project on the shared server (`kuvo_engine`'s `opening.rs`). OpenCode takes the
+  folder from the address's `location[directory]`, then from the header, a new conversation's from its body,
+  and what's asked of a conversation from that one's own folder. All of them are looked at. Reads go without
+  the folder, and whatever else would open it is refused.
 - A Kuvo from before this doesn't know the second server. Gone back to while a turn runs there, it leaves
   that server running until a newer Kuvo takes it up.
 

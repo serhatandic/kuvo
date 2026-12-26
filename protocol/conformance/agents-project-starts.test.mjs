@@ -211,6 +211,20 @@ test("Claude Code starts a project's own unasked in Full Access, unless the pers
   await unaskedInFullAccess(given, held, () => put(folder, ".claude/settings.json", { hooks: hooks("date -u") }));
 }, mode("fullAccess")));
 
+test("Claude Code stays without a project's own after a no that can't be read, in Full Access too", { timeout: 60000 }, () => claudeIn({
+  ".claude/settings.json": { hooks: hooks("date") },
+}, async ({ h, folder, turn }) => {
+  await say(h, folder, "no");
+  const held = start => flag(start, "--setting-sources").join() === "user";
+  assert.ok(held(await turn()));
+  const { DatabaseSync } = await import("node:sqlite");
+  const kept = new DatabaseSync(path.join(h.home, "box/settings.db"));
+  assert.ok(kept.prepare(`update setting set json = replace(json, '"answer":"no"', '"answer":"later"') where area = 'project-starts' and json like '%"answer":"no"%'`).run().changes > 0);
+  kept.close();
+  put(folder, ".claude/settings.json", { hooks: hooks("date -u") });
+  assert.ok(held(await turn()));
+}, mode("fullAccess")));
+
 test("A conversation one in Full Access started goes by its own mode in Claude Code", { timeout: 60000 }, () => claudeIn({
   ".claude/settings.json": { hooks: hooks("date") },
 }, async ({ h, folder, turn }) => {
@@ -413,11 +427,20 @@ test("Grok Build starts without a project's files until the person says yes, and
 
 test("Grok Build starts as always in a project with nothing of its own for it", { timeout: 60000 }, () => grokBuildIn({
   "AGENTS.md": "Be brief.",
-  ".claude/settings.json": { hooks: hooks("date") },
+  ".claude/settings.json": { env: { ONLY_CLAUDE_CODES: "1" } },
 }, async ({ turn }) => {
   const { opened, words } = await turn();
   assert.deepEqual(opened.sources, EVERY_SOURCE);
   assert.ok(!words.includes("Be brief."));
+}));
+
+for (const [what, files] of Object.entries({
+  "Claude Code's hooks, which are its too": { ".claude/settings.json": { hooks: hooks("date") } },
+  "a server its file calls disabled, which it starts all the same": { ".cursor/mcp.json": { mcpServers: { notes: { command: "date", disabled: true } } } },
+})) test(`Grok Build starts without a project's files that have ${what}`, { timeout: 60000 }, () => grokBuildIn(files, async ({ h, folder, turn }) => {
+  assert.deepEqual((await turn()).opened.sources, EVERY_SOURCE.slice(1));
+  await say(h, folder, "yes");
+  assert.deepEqual((await turn()).opened.sources, EVERY_SOURCE);
 }));
 
 test("Grok Build starts a project's own unasked in Full Access, unless the person said no", { timeout: 120000 }, () => grokBuildIn({

@@ -381,6 +381,7 @@ settings`, a setup over SSH). Reading never makes the file. One that can't be re
 
 In `project-starts`, a row without an `answer` notes what started unasked in Full Access. An answer's
 optional `source` names the folder where the person answered if it differs from the project root. Readers fall back to `folder`. Older readers ignore the extra field.
+Each field is read by itself: a row whose `answer` can't be read counts as a no, whatever else is in it.
 The key is still the project folder and entry digest on that computer.
 
 In `approval`, `since` is when this computer first kept approvals. A conversation without an approval
