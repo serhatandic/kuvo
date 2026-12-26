@@ -260,11 +260,11 @@ test("a computer that was off follows a main added since, by what the mains it k
   const adds = async (box, start = true) => {
     let offer;
     await until(async () => (offer = await main("POST", "kuvo/computers/add/code", {}, fromMac)).status === 201, () => offer.text, 60_000, 500);
+    await until(() => leases.leaseFor(id), "Studio never held the lease");
     const joined = await box.join(offer.json.code);
     assert.equal(joined.code, 0, joined.log);
     return start ? box.start() : undefined;
   };
-  await until(() => leases.leaseFor(id), "Studio never held the lease");
   await adds(lab, false);
   const leads = async (box, process, epoch) => {
     const ask = box.connect(await process.ready());
