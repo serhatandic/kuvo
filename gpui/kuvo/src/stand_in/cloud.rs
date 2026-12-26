@@ -105,6 +105,11 @@ pub struct Cloud {
     pub granted: Option<&'static str>,
     /// How every checkout stands when it's read (`pending` until a test moves it on).
     pub checkout: &'static str,
+    /// A sandbox checkout's spot, as the service says it (none: a service before reservations):
+    /// `held` with the seconds left, `ended` or `none`, and whether there's room.
+    pub reservation: Option<(&'static str, Option<u32>, bool)>,
+    /// How a checkout stands can't be read (this computer offline).
+    pub refuse_state: bool,
     /// The checkouts asked for, by plan (or `licence`), and those let go.
     pub holds: Vec<String>,
     /// How many each checkout asked for (one where it said none).
@@ -176,6 +181,17 @@ fn say_plans(availability: &mut Value, rented: u64) {
 }
 
 impl Cloud {
+    /// A checkout's answer with its spot, where the service says one.
+    fn with_spot(&self, mut answer: Value) -> Value {
+        if let Some((state, left, room)) = self.reservation {
+            answer["reservation"] = json!({ "state": state, "room": room });
+            if let Some(left) = left {
+                answer["reservation"]["secondsLeft"] = json!(left);
+            }
+        }
+        answer
+    }
+
     /// Signed in, with `sandboxes` and the licence held as `licence`.
     pub fn signed_in(sandboxes: Vec<Sandbox>, licence: Licence) -> Cloud {
         Cloud { signed_in: true, licence, sandboxes, checkout: "pending", ..Cloud::default() }
@@ -383,15 +399,17 @@ impl Cloud {
                 self.holds.push(plan.clone());
                 self.counts.push(body["count"].as_u64().unwrap_or(1));
                 self.resubscribed.extend(body["resubscribe"].as_str().map(str::to_owned));
-                ((201, json!({ "id": format!("hold_{}", self.holds.len()), "plan": plan, "billing": body["billing"], "units": 1, "expiresAt": "2026-12-03T12:30:00.000Z", "checkoutUrl": format!("https://checkout.example/hold_{}", self.holds.len()) })), false)
+                ((201, self.with_spot(json!({ "id": format!("hold_{}", self.holds.len()), "plan": plan, "billing": body["billing"], "units": 1, "expiresAt": "2026-12-03T12:30:00.000Z", "checkoutUrl": format!("https://checkout.example/hold_{}", self.holds.len()) }))), false)
             }
             ("POST", "licence/checkout") => {
                 self.holds.push("licence".into());
                 ((201, json!({ "requestId": format!("lic_{}", self.holds.len()), "checkoutUrl": format!("https://checkout.example/lic_{}", self.holds.len()) })), false)
             }
+            ("GET", hold) if hold.starts_with("holds/") && self.refuse_state => ((503, json!({ "reason": "account_unavailable", "message": "Kuvo Account isn’t available right now." })), false),
             ("GET", hold) if hold.starts_with("holds/") => {
                 let id = hold.trim_start_matches("holds/");
-                ((200, json!({ "id": id, "state": self.checkout })), false)
+                let answer = json!({ "id": id, "state": self.checkout });
+                ((200, if self.checkout == "pending" && id.starts_with("hold_") { self.with_spot(answer) } else { answer }), false)
             }
             ("DELETE", hold) if hold.starts_with("holds/") => {
                 self.released.push(hold.trim_start_matches("holds/").to_owned());

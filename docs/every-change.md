@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- While you pay for a sandbox it’s reserved for five minutes: Kuvo shows the time left, and what you can do when it ends. Cancel or quit, and the spot is free again. Others on your network never stop you from buying.
+- If Kuvo can’t check your payment for a moment, it says so and keeps trying.
 - The work licence can be on sale while sandboxes aren’t. Plans then shows it first, and you can still ask for an email when sandboxes are back.
 - After an update, a resumed agent’s new answer can replace its unfinished draft, even when it starts with different words.
 - After a restart, several messages sent during one answer stay beside the right words. Kuvo counts finished steps and Claude Code charges once, even if the turn was interrupted.

@@ -43,7 +43,7 @@ import { availability, expireHolds, overview, releaseHold, setCapacity } from ".
 import { authenticate, listSessions, revokeSession, WEB_LIFETIME, type Signedin } from "./sessions.ts";
 import { checkIdempotencyKey, normalizeEmail, pruneSignIn, startSignIn, verifySignIn } from "./signin.ts";
 import { endFlag, pruneSpikeData } from "./spikes.ts";
-import { joinWaitlist, leaveWaitlist } from "./waitlist.ts";
+import { joinWaitlist, leaveWaitlist, notifyWaitlist } from "./waitlist.ts";
 import { createGrant, grantedPlans, listGrants, renewGrants, revokeGrant } from "./grants.ts";
 
 type Body = Record<string, unknown>;
@@ -580,7 +580,8 @@ export async function createService(deps: Deps): Promise<Service> {
     },
     async everyMinute() {
       analytics?.prune();
-      await expireHolds(deps);
+      expireHolds(deps);
+      await notifyWaitlist(deps);
       await renewGrants(deps);
       await reconcileSubscriptions(deps);
       await rentals?.tick();

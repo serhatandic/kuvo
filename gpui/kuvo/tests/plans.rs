@@ -1348,3 +1348,111 @@ fn sandboxes_and_the_licence_are_each_sold_by_their_own_switch(cx: &mut TestAppC
     assert_eq!(stand_in.cloud_now().unwrap().holds, vec!["licence".to_owned()]);
     assert!(!shown(cx, "checkout-spot"), "nothing of it runs out");
 }
+
+/// Medium being paid for, its spot as `reservation` says.
+fn paying<'a>(cx: &'a mut TestAppContext, reservation: Option<(&'static str, Option<u32>, bool)>) -> (StandIn, Entity<ComputersView>, &'a mut VisualTestContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { reservation, ..Cloud::signed_in(Vec::new(), Licence::None) });
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    click(cx, "plans-buy-pro");
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    (stand_in, page, cx)
+}
+
+fn spot(stand_in: &StandIn, change: impl FnOnce(&mut Cloud)) {
+    let mut cloud = stand_in.cloud_now().unwrap();
+    change(&mut cloud);
+    stand_in.cloud(cloud);
+}
+
+fn pass(cx: &mut VisualTestContext, seconds: u64) {
+    cx.executor().advance_clock(std::time::Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+/// The five minutes a sandbox is reserved count down where the person waits, by the service's time;
+/// at the end it's said what holds then, and paying late still brings the sandbox.
+#[gpui::test]
+fn a_reservation_counts_down_ends_and_can_still_be_paid(cx: &mut TestAppContext) {
+    let (stand_in, page, cx) = paying(cx, Some(("held", Some(300), true)));
+    assert!(shown(cx, "checkout-time-5:00"));
+    pass(cx, 48);
+    assert!(shown(cx, "checkout-time-4:12"));
+    pass(cx, 192);
+    assert!(shown(cx, "checkout-last-1:00"), "the last minute stands out");
+    // The computer slept: the service's time holds as soon as it's read.
+    spot(&stand_in, |cloud| cloud.reservation = Some(("held", Some(20), true)));
+    check_payment(&page, cx);
+    assert!(shown(cx, "checkout-last-0:20"));
+    // At its end how it stands is read at once.
+    spot(&stand_in, |cloud| cloud.reservation = Some(("ended", None, true)));
+    pass(cx, 20);
+    assert!(shown(cx, "checkout-spot-There’s still room. Pay in your browser and the sandbox is yours."));
+    assert!(shown(cx, "plans-paying-again") && shown(cx, "plans-paying-cancel"), "it can still be paid");
+    stand_in.checkout_becomes("paid");
+    check_payment(&page, cx);
+    assert!(shown(cx, "plans-paying-Payment received"));
+}
+
+/// Sold out once the reservation ended: it's said, whoever paid still gets theirs, and the one
+/// button joins the waitlist and lets this checkout go.
+#[gpui::test]
+fn a_spot_taken_after_the_reservation_offers_to_say_when_its_back(cx: &mut TestAppContext) {
+    let (stand_in, page, cx) = paying(cx, Some(("held", Some(2), true)));
+    spot(&stand_in, |cloud| cloud.reservation = Some(("ended", None, false)));
+    pass(cx, 2);
+    assert!(shown(cx, "plans-paying-Someone else took the last spot"));
+    assert!(!shown(cx, "plans-paying-again"), "it isn't offered for payment again");
+    click(cx, "plans-paying-tell");
+    let now = stand_in.cloud_now().unwrap();
+    assert_eq!((now.waitlisted, now.released), (vec!["pro".to_owned()], vec!["hold_1".to_owned()]));
+    assert_eq!(sheet(&page, cx), None);
+}
+
+/// Nothing reserved is said as that, with no time, and never stops the payment. A service from
+/// before reservations says nothing of one, and nor does Kuvo.
+#[gpui::test]
+fn a_checkout_with_nothing_reserved_can_be_paid(cx: &mut TestAppContext) {
+    let (stand_in, page, cx) = paying(cx, Some(("none", None, true)));
+    assert!(shown(cx, "checkout-spot") && shown(cx, "plans-paying-again") && !shown(cx, "checkout-time-5:00"));
+    spot(&stand_in, |cloud| cloud.reservation = None);
+    check_payment(&page, cx);
+    assert!(!shown(cx, "checkout-spot") && shown(cx, "plans-paying-Finish checkout in your browser"));
+    stand_in.checkout_becomes("paid");
+    check_payment(&page, cx);
+    assert!(shown(cx, "plans-paying-Payment received"));
+}
+
+/// Offline while it's paid: said, with the time still counting and nothing claimed about payment;
+/// at the end the room isn't known, so nothing is said of it. Heard again, it goes on.
+#[gpui::test]
+fn a_reservation_goes_on_while_payment_cant_be_checked(cx: &mut TestAppContext) {
+    let (stand_in, page, cx) = paying(cx, Some(("held", Some(10), true)));
+    spot(&stand_in, |cloud| cloud.refuse_state = true);
+    pass(cx, 4);
+    check_payment(&page, cx);
+    assert!(shown(cx, "checkout-unheard") && shown(cx, "checkout-last-0:06"));
+    pass(cx, 6);
+    assert!(shown(cx, "checkout-spot-You can still pay in your browser.") && shown(cx, "plans-paying-again"));
+    spot(&stand_in, |cloud| {
+        cloud.refuse_state = false;
+        cloud.checkout = "paid";
+    });
+    check_payment(&page, cx);
+    assert!(shown(cx, "plans-paying-Payment received") && !shown(cx, "checkout-unheard"));
+}
+
+/// Cancel and quitting each give the spot back at once; a checkout already paid isn't let go.
+#[gpui::test]
+fn cancel_and_quitting_give_the_spot_back(cx: &mut TestAppContext) {
+    let (stand_in, page, cx) = paying(cx, Some(("held", Some(300), true)));
+    click(cx, "plans-paying-cancel");
+    assert_eq!(stand_in.cloud_now().unwrap().released, vec!["hold_1".to_owned()]);
+    click(cx, "plans-buy-pro");
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    // (The app's own quitting. The test's `quit` frees this window's context first.)
+    TestAppContext::update(cx, |cx| cx.shutdown());
+    assert_eq!(stand_in.cloud_now().unwrap().released, vec!["hold_1".to_owned(), "hold_2".to_owned()]);
+}

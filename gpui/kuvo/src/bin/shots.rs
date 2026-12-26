@@ -1613,7 +1613,16 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "p1-sold-licence-plans-narrow", width: 760., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-sold-licence-plans-signed-out", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_plans) },
     Screen { slug: "p1-sold-licence-account-signed-out", width: 1280., height: 640., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1_account) },
-    // A checkout Kuvo Account refuses: one already open, and the hourly limit, each said in the bar.
+    // A sandbox reserved while it's paid for: each way its spot can stand.
+    Screen { slug: "p1-spot-waiting", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-last-minute", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-ended", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-sold-out", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    Screen { slug: "p1-spot-offline", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
+    Screen { slug: "p1-spot-paid-late", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_declined) },
+    Screen { slug: "p1-spot-waiting-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
+    // A checkout Kuvo Account refuses: one already open (a service before reservations), and too many in a short time, each said in the bar.
     Screen { slug: "p1b-hold-open", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-too-many-holds", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_buy) },
     Screen { slug: "p1b-change", width: 1280., height: 1000., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(p1b_change) },
@@ -8131,13 +8140,27 @@ fn main() -> anyhow::Result<()> {
                     "p1b-waiting" | "p1b-declined" | "p1b-plans-picked" | "p1b-hold-open" | "p1b-too-many-holds" => Cloud::signed_in(Vec::new(), Licence::None),
                     _ => Cloud::signed_in(three(), Licence::Included),
                 };
+                if let Some(spot) = screen.slug.strip_prefix("p1-spot-") {
+                    cloud = Cloud::signed_in(Vec::new(), Licence::None);
+                    cloud.reservation = Some(match spot {
+                        "last-minute" => ("held", Some(48), true),
+                        "ended" => ("ended", None, true),
+                        "none" => ("none", None, true),
+                        "sold-out" => ("ended", None, false),
+                        _ => ("held", Some(252), true),
+                    });
+                    cloud.refuse_state = spot == "offline";
+                    if spot == "paid-late" {
+                        cloud.checkout = "paid";
+                    }
+                }
                 if screen.slug == "p1b-declined" {
                     cloud.checkout = "declined";
                 }
                 // (The box's words for these refusals, as `account_message` in the box says them.)
                 cloud.refuse_hold = match screen.slug {
                     "p1b-hold-open" => Some((409, "hold_open", "You already have a checkout open. Finish it in your browser, or try again in an hour.")),
-                    "p1b-too-many-holds" => Some((429, "too_many_holds", "You’ve started too many checkouts in the last hour. Try again later.")),
+                    "p1b-too-many-holds" => Some((429, "too_many_holds", "You’ve started too many checkouts in a short time. Try again later.")),
                     _ => None,
                 };
                 let sold = screen.slug.strip_prefix("p1-sold-").and_then(|slug| slug.split('-').next());

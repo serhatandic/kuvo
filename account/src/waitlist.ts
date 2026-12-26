@@ -3,10 +3,17 @@
 // next people whose plan fits get a mail; nothing is reserved, the first to pay gets the room.
 
 import { salesOpen } from "./owner-settings.ts";
+import { HOUR } from "./clock.ts";
 import type { Deps } from "./deps.ts";
 import { roomOnWaitlistMail } from "./mail.ts";
 import { PLANS, SMALLEST_PLAN_UNITS, type PlanId } from "./plans.ts";
 import { salesState } from "./sales.ts";
+
+/**
+ * How long whoever was mailed has the room to themselves before the next in line hears of it. Unpaid
+ * checkouts give back the same spot every few minutes, and each time isn't news to someone else.
+ */
+export const HEAD_START = HOUR;
 
 /** How far down the list one round of mail looks. */
 const LOOK_AHEAD = 200;
@@ -46,16 +53,27 @@ export interface NotifyResult {
   failed: number;
 }
 
+/** The units people were mailed about within their head start and haven't used yet. */
+function offeredUnits(deps: Deps): number {
+  const now = deps.clock.now();
+  return deps.db.all<{ plan: PlanId }>(
+    `SELECT plan FROM waitlist w WHERE notified_at > ?1 AND NOT EXISTS (
+       SELECT 1 FROM holds h JOIN accounts a ON a.id = h.account_id
+       WHERE a.email = w.email AND h.created_at >= w.notified_at AND (h.state = 'sold' OR (h.state = 'open' AND h.expires_at > ?2)))`,
+    now - HEAD_START, now,
+  ).reduce((sum, { plan }) => sum + PLANS[plan].units, 0);
+}
+
 /**
- * Called whenever units may have freed up or capacity rose: mails the next people in
- * order whose plan fits the free units, counting each one's plan against them so one free unit
- * doesn't mail everyone.
+ * Called whenever units may have freed up or capacity rose, and every minute: mails the next people
+ * in order whose plan fits the free units, counting each one's plan against them (for their head
+ * start, whatever happens meanwhile) so one free unit doesn't mail everyone.
  */
 export async function notifyWaitlist(deps: Deps): Promise<NotifyResult> {
   const result: NotifyResult = { notified: 0, failed: 0 };
   const state = salesState(deps);
   if (!salesOpen(deps, "rentals", null) || state.paused || state.providersPaused) return result;
-  let free = state.freeUnits;
+  let free = state.freeUnits - offeredUnits(deps);
   if (free < SMALLEST_PLAN_UNITS) return result;
 
   const entries = deps.db.all<{ position: number; email: string; plan: PlanId }>(

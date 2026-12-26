@@ -59,8 +59,8 @@ still a 503.
 | GET me | — | 200: account {id,email} and sessionId; both null if signed out |
 | GET sessions | — | 200: sessions[] {id,label,createdAt,lastUsedAt,current} |
 | DELETE sessions/:id | — | 204; revoking current session signs the setup out |
-| POST holds | plan, billing | 201: id, plan, billing, units, expiresAt, checkoutUrl, optional state |
-| GET holds/:id | sandbox hold id or licence requestId | 200: id, state (pending / paid / declined / cancelled / expired) |
+| POST holds | plan, billing | 201: id, plan, billing, units, expiresAt, checkoutUrl, optional state, reservation {state (held / ended / none), secondsLeft?, room} |
+| GET holds/:id | sandbox hold id or licence requestId | 200: id, state (pending / paid / declined / cancelled / expired), optional reservation (as above; while pending). Count down from `secondsLeft` with a clock that only runs forward, never from `expiresAt`: the computer's date may be off |
 | DELETE holds/:id | hold id or licence requestId | 204 |
 | GET subscriptions | — | 200: subscriptions[] (see below) |
 | POST subscriptions/:id/change | billing and plan for a sandbox; omit plan for a licence | 200: updated subscription |

@@ -6,10 +6,10 @@
 
 use gpui::{
     AnyElement, App, Context, Entity, EventEmitter, FocusHandle, InteractiveElement, IntoElement, ParentElement, Render, StatefulInteractiveElement, Styled, Subscription,
-    Task, Window, div, px,
+    Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use kuvo_box::accounts::said;
-use kuvo_box::plans::{Billing, Checkout, CheckoutState};
+use kuvo_box::plans::{Billing, Checkout, CheckoutRead, CheckoutState};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StatusMark,
     button::Button,
@@ -18,10 +18,11 @@ use kuvo_ui::{
 };
 
 use super::{Account, sign_in::{Outcome, Sheet}};
+use reservation::Kept;
 use crate::areas::Reading;
 
+mod reservation;
 mod storefront;
-
 
 /// What's picked: a sandbox's plan (by id), or only the licence.
 #[derive(Clone, Debug, PartialEq)]
@@ -43,8 +44,9 @@ enum Step {
     SignIn(Sheet),
     /// Asking the box for a checkout.
     Opening,
-    /// How checkout stands, as the box last said. Only reopening and payment show timed feedback.
-    Paying { checkout: Checkout, state: CheckoutState, feedback: Option<Task<()>> },
+    /// How checkout stands, as the box last said, and its spot. Only reopening and payment show timed
+    /// feedback. `unheard`: the last look got no answer.
+    Paying { checkout: Checkout, state: CheckoutState, kept: Option<Kept>, unheard: bool, feedback: Option<Task<()>> },
     /// The box refused to read the checkout. Payment might have succeeded.
     Unconfirmed(String),
 }
@@ -84,6 +86,8 @@ pub struct PlansView {
     /// A checkout let go, on its own so nothing asked next drops it.
     release: Option<Task<()>>,
     poll: Option<Task<()>>,
+    /// Draws the time left again each second while a spot is reserved.
+    ticks: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -92,6 +96,16 @@ impl EventEmitter<PlansEvent> for PlansView {}
 impl PlansView {
     pub fn new(account: Entity<Account>, cx: &mut Context<Self>) -> PlansView {
         let observed = cx.observe(&account, |_, _, cx| cx.notify());
+        // (Kuvo quits: a spot nobody waits for any more is given back. Paid all the same, the sandbox comes.)
+        let quits = cx.on_app_quit(|this, cx| {
+            let (client, _) = this.client(cx);
+            let release = this.unpaid().map(|id| cx.background_executor().spawn(async move { client.release_checkout(&id).ok(); }));
+            async move {
+                if let Some(release) = release {
+                    release.await;
+                }
+            }
+        });
         PlansView {
             account,
             billing: Billing::Monthly,
@@ -110,7 +124,8 @@ impl PlansView {
             work: None,
             release: None,
             poll: None,
-            _subscriptions: vec![observed],
+            ticks: None,
+            _subscriptions: vec![observed, quits],
         }
     }
 
@@ -269,8 +284,10 @@ impl PlansView {
                 Ok(checkout) if checkout.paid => this.finish_paid(cx),
                 Ok(checkout) => {
                     this.open(&checkout.url, cx);
-                    this.step = Step::Paying { checkout, state: CheckoutState::Pending, feedback: None };
+                    let kept = checkout.reservation.map(|reservation| Kept::read(reservation, None, cx.background_executor().now()));
+                    this.step = Step::Paying { checkout, state: CheckoutState::Pending, kept, unheard: false, feedback: None };
                     this.watch(cx);
+                    this.tick(cx);
                 }
                 Err(error) => {
                     this.step = Step::Choosing;
@@ -309,6 +326,29 @@ impl PlansView {
         }));
     }
 
+    /// Counts the reservation down. At its end the checkout is read at once: whether there's room.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        self.ticks = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let now = cx.background_executor().now();
+                let next = this.update(cx, |this, cx| {
+                    let Step::Paying { state: CheckoutState::Pending, kept: Some(kept @ Kept::Until(_)), .. } = &mut this.step else { return None };
+                    let left = kept.left(now);
+                    if left.is_none() {
+                        *kept = Kept::Ended { room: None };
+                        this.check_now(cx);
+                    }
+                    cx.notify();
+                    left
+                });
+                let Ok(Some(left)) = next else { break };
+                // (To where the next second begins.)
+                let part = left.subsec_nanos();
+                cx.background_executor().timer(std::time::Duration::from_nanos(if part == 0 { 1_000_000_000 } else { part.into() })).await;
+            }
+        }));
+    }
+
     /// Reads how the checkout stands now (the app's return from the browser, tests).
     pub fn check_now(&mut self, cx: &mut Context<Self>) {
         let Step::Paying { checkout, state: CheckoutState::Pending, .. } = &self.step else { return };
@@ -316,11 +356,12 @@ impl PlansView {
         self.run(move |client| client.checkout_state(&id), |this, state, cx| this.take_state(state, cx), cx);
     }
 
-    fn take_state(&mut self, read: kuvo_box::Result<CheckoutState>, cx: &mut Context<Self>) {
-        let Step::Paying { state, feedback, .. } = &mut self.step else { return };
+    fn take_state(&mut self, read: kuvo_box::Result<CheckoutRead>, cx: &mut Context<Self>) {
+        let Step::Paying { state, kept, unheard, feedback, .. } = &mut self.step else { return };
         if *state != CheckoutState::Pending { return; }
         let now = match read {
-            Err(kuvo_box::Error::Refused(refusal)) => {
+            // (Refused for good. A service that can't be reached now is asked again.)
+            Err(kuvo_box::Error::Refused(refusal)) if refusal.status < 500 => {
                 let message = match refusal.reason.as_deref() {
                     Some("signed_out") => "You’re signed out. Sign in to check your plan.".to_owned(),
                     _ => refusal.message.clone(),
@@ -330,8 +371,17 @@ impl PlansView {
                 return cx.notify();
             }
             // A missed check, or still waiting. Keep the same browser link and any reopen feedback.
-            Err(_) | Ok(CheckoutState::Pending) => return,
-            Ok(now) => now,
+            Err(_) => {
+                *unheard = true;
+                return cx.notify();
+            }
+            Ok(CheckoutRead { state: CheckoutState::Pending, reservation }) => {
+                *unheard = false;
+                let was = *kept;
+                *kept = reservation.map(|reservation| Kept::read(reservation, was, cx.background_executor().now()));
+                return cx.notify();
+            }
+            Ok(CheckoutRead { state: now, .. }) => now,
         };
         self.poll = None;
         *state = now;
@@ -364,12 +414,17 @@ impl PlansView {
         cx.notify();
     }
 
+    /// The checkout that's still to be paid, if one is under way.
+    fn unpaid(&self) -> Option<String> {
+        let Step::Paying { checkout, state: CheckoutState::Pending, .. } = &self.step else { return None };
+        Some(checkout.id.clone())
+    }
+
     /// Cancel: a checkout under way is let go (nothing was paid), and the sheet closes.
     fn close(&mut self, cx: &mut Context<Self>) {
         // (What was asked meanwhile is let go: a sign-in or checkout still on its way opens nothing.)
         self.work = None;
-        if let Step::Paying { checkout, state: CheckoutState::Pending, .. } = &self.step {
-            let id = checkout.id.clone();
+        if let Some(id) = self.unpaid() {
             let (client, live) = self.client(cx);
             if live {
                 self.release = Some(cx.background_executor().spawn(async move { client.release_checkout(&id).ok(); }));
@@ -379,7 +434,16 @@ impl PlansView {
         }
         self.step = Step::Choosing;
         self.poll = None;
+        self.ticks = None;
         cx.notify();
+    }
+
+    /// Sold out while paying: this checkout is let go, and the account hears when there's room.
+    fn wait_for_room(&mut self, cx: &mut Context<Self>) {
+        let Some(Choice::Plan(plan)) = self.choice.clone() else { return };
+        self.close(cx);
+        self.account.update(cx, |account, cx| account.refresh(cx));
+        self.join_waitlist(plan, cx);
     }
 
     fn waitlist(&mut self, plan: String, cx: &mut Context<Self>) {
@@ -403,7 +467,7 @@ impl PlansView {
 
     /// The sheet over the page: signing in, or the handoff to browser checkout.
     fn sheet_view(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use super::checkout::{handoff, privacy};
+        use super::checkout::{handoff, privacy, unheard_line};
         use CheckoutState::*;
 
         let c = &cx.theme().colors;
@@ -419,19 +483,35 @@ impl PlansView {
             Step::Opening => handoff("Opening checkout…", "It opens in your browser.", wait(), self.order(cx), cx),
             Step::Unconfirmed(reason) => handoff("Kuvo can’t confirm payment", reason.clone(), StatusMark::failed(), self.order(cx), cx)
                 .button(close("Close")),
-            Step::Paying { state: Pending, feedback, .. } => {
+            Step::Paying { state: Pending, kept: Some(kept), unheard, .. } if kept.sold_out() => {
+                let (title, line) = if self.count > 1 {
+                    ("Someone else took the room", "If you’ve paid, your sandboxes are on their way. If not, you weren’t charged.")
+                } else {
+                    ("Someone else took the last spot", "If you’ve paid, your sandbox is on its way. If not, you weren’t charged.")
+                };
+                handoff(title, line, wait(), self.order(cx), cx)
+                    .children(unheard.then(|| unheard_line(cx)))
+                    .child(privacy(cx))
+                    .button(close("Cancel"))
+                    .button(Button::new("plans-paying-tell", "Tell Me When It’s Back").primary().on_click(cx.listener(|this, _, _, cx| this.wait_for_room(cx))))
+            }
+            Step::Paying { state: Pending, kept, unheard, feedback, .. } => {
                 let title = if feedback.is_some() { "Reopening checkout…" } else { "Finish checkout in your browser" };
                 let line = match self.choice {
                     Some(Choice::Licence) => "After you pay, Kuvo will activate your work licence automatically.",
                     _ if self.count > 1 => "After you pay, Kuvo will add your sandboxes automatically.",
                     _ => "After you pay, Kuvo will add your sandbox automatically.",
                 };
+                let several = self.count > 1;
+                let now = cx.background_executor().now();
                 handoff(title, line, wait(), self.order(cx), cx)
+                    .when_some(*kept, |modal, kept| modal.child(reservation::row(kept, now, several, cx)).child(kuvo_ui::Divider::horizontal()))
+                    .children(unheard.then(|| unheard_line(cx)))
                     .child(privacy(cx))
                     .button(close("Cancel"))
                     .button(Button::new("plans-paying-again", "Reopen checkout").outlined().away()
                         .on_click(cx.listener(|this, _, _, cx| {
-                            let Step::Paying { checkout, state: Pending, feedback } = &mut this.step else { return };
+                            let Step::Paying { checkout, state: Pending, feedback, .. } = &mut this.step else { return };
                             let url = checkout.url.clone();
                             *feedback = Some(Self::feedback(cx));
                             this.open(&url, cx);

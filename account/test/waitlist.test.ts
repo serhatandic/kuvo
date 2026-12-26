@@ -61,6 +61,28 @@ describe("the waitlist", () => {
     assert.deepEqual(roomMails(), ["w1@example.com", "w2@example.com", "w3@example.com"]);
   });
 
+  it("short reservations ending again and again mail one person for the spot, and the next only an hour later", async () => {
+    await setCapacity(1);
+    for (const name of ["w1", "w2", "w3"]) await join(`${name}@example.com`, "starter");
+    // (There's room as they join: the first in line hears of it, once.)
+    await minuteJob();
+    assert.deepEqual(roomMails(), ["w1@example.com"]);
+    const buyers = [];
+    for (let i = 0; i < 5; i++) buyers.push(await signIn(`buyer${i}@example.com`));
+    for (const buyer of buyers) {
+      assert.equal((await hold(buyer, "starter")).json.reservation.state, "held");
+      clock.advance(5 * MINUTE);
+      await minuteJob();
+      assert.deepEqual(roomMails(), ["w1@example.com"]);
+    }
+    clock.advance(35 * MINUTE);
+    await minuteJob();
+    assert.deepEqual(roomMails(), ["w1@example.com", "w2@example.com"]);
+    // Room that is news still goes on down the list at once.
+    await setCapacity(2);
+    assert.deepEqual(roomMails(), ["w1@example.com", "w2@example.com", "w3@example.com"]);
+  });
+
   it("no mail while sales are paused; ending the pause lets the list move", async () => {
     await setCapacity(0);
     await join("pia@example.com", "starter");
@@ -100,12 +122,11 @@ describe("the waitlist", () => {
     await setCapacity(1);
     assert.deepEqual(roomMails(), ["sam@example.com"]);
     // Joining from the website while there's room mails nothing then (so the answer takes as long
-    // as for an address already waiting): the entry hears the next time room opens.
+    // as for an address already waiting): the entry hears within the minute.
     await setCapacity(3);
     await join("uma@example.com", "starter");
-    await minuteJob();
     assert.deepEqual(roomMails(), ["sam@example.com", "tia@example.com"]);
-    await setCapacity(4);
+    await minuteJob();
     assert.deepEqual(roomMails(), ["sam@example.com", "tia@example.com", "uma@example.com"]);
   });
 

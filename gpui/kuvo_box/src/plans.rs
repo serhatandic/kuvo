@@ -327,6 +327,38 @@ pub struct Checkout {
     pub url: String,
     /// Paid already (a grant): nothing to pay in the browser.
     pub paid: bool,
+    /// How its spot stands (none for the licence, or from a box or service before reservations).
+    pub reservation: Option<Reservation>,
+}
+
+/// Whether a sandbox's checkout still keeps its spot. It can be paid in every one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Spot {
+    Held,
+    Ended,
+    /// This checkout never kept one.
+    None,
+}
+
+/// A sandbox checkout's spot, as the account service says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Reservation {
+    pub state: Spot,
+    /// While held: the time left by the service's clock, never this computer's date.
+    #[serde(default)]
+    pub seconds_left: Option<u32>,
+    /// Whether what's being bought still fits.
+    pub room: bool,
+}
+
+/// A checkout as it was just read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+pub struct CheckoutRead {
+    pub state: CheckoutState,
+    #[serde(default)]
+    pub reservation: Option<Reservation>,
 }
 
 /// How a checkout stands (`GET kuvo/account/holds/:id`).
@@ -667,6 +699,8 @@ impl BoxClient {
             checkout_url: String,
             #[serde(default)]
             state: Option<CheckoutState>,
+            #[serde(default)]
+            reservation: Option<Reservation>,
         }
         let mut body = json!({ "plan": plan, "billing": billing.id() });
         if count > 1 {
@@ -677,7 +711,7 @@ impl BoxClient {
             body["resubscribe"] = json!(sandbox);
         }
         let answer: Answer = self.value(&Request::post("kuvo/account/holds", body))?;
-        Ok(Checkout { id: answer.id, url: answer.checkout_url, paid: answer.state == Some(CheckoutState::Paid) })
+        Ok(Checkout { id: answer.id, url: answer.checkout_url, paid: answer.state == Some(CheckoutState::Paid), reservation: answer.reservation })
     }
 
     /// The licence's own checkout.
@@ -689,15 +723,11 @@ impl BoxClient {
             checkout_url: String,
         }
         let answer: Answer = self.value(&Request::post("kuvo/account/licence/checkout", json!({ "billing": billing.id() })))?;
-        Ok(Checkout { id: answer.request_id, url: answer.checkout_url, paid: false })
+        Ok(Checkout { id: answer.request_id, url: answer.checkout_url, paid: false, reservation: None })
     }
 
-    pub fn checkout_state(&self, id: &str) -> Result<CheckoutState> {
-        #[derive(Deserialize)]
-        struct Answer {
-            state: CheckoutState,
-        }
-        Ok(self.get::<Answer>(&format!("kuvo/account/holds/{id}"))?.state)
+    pub fn checkout_state(&self, id: &str) -> Result<CheckoutRead> {
+        self.get(&format!("kuvo/account/holds/{id}"))
     }
 
     /// Lets a checkout go (not a subscription's cancellation).

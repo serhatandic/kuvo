@@ -119,9 +119,9 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `POST /webhooks/creem` | Creem | Its events, `creem-signature` checked |
 | `GET /me` | signed in | The account. An optional `Kuvo-Account-Holder: <setupId> <holder>` registers an older session or refreshes its hint after handover. |
 | `GET /sessions`, `DELETE /sessions/:id` | signed in | The account's sessions; ending one (the current one signs out) |
-| `POST /holds` | signed in | `{plan, billing, setupId?, resubscribe?, count?}`: holds the plan's units for 60 minutes and opens its Creem checkout (`checkoutUrl`). `count` (1–10, default 1) buys that many of the plan in one checkout: the hold takes count × the plan's units (refused with `sandbox_limit` past ten live, `sold_out` past capacity), Creem bills one subscription with `units: count`, and paying it makes that many sandboxes; a grant with that many left covers them whole. With a grant for the plan: the sandbox is made at once, `state: "paid"`, and `checkoutUrl` is `CHECKOUT_SUCCESS_URL`. `resubscribe` names the account's ended sandbox: once paid (or on its own grant, if that still stands) that same sandbox comes back, with its machine, data and computer, instead of a new one. Refused with `not_resumable` once its machine is gone (past the export window, erased or charged back), while it's live, or while its old subscription isn't cancelled (an unpaid or paused one can still be collected and bring it back itself), and with `plan_change_unsupported` for another plan where the provider can't resize |
-| `GET /holds/:id` | signed in | `{id, state}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` |
-| `DELETE /holds/:id` | signed in | Releases a hold |
+| `POST /holds` | signed in | `{plan, billing, setupId?, resubscribe?, count?}`: opens the plan's Creem checkout (`checkoutUrl`) and reserves its units for 5 minutes, until `expiresAt` (`reservation`, as below; after two that ran out unpaid it reserves none and `expiresAt` is now). A new one gives up the reservation the account had open. Over 10 in 15 minutes: `too_many_holds`. `count` (1–10, default 1) buys that many of the plan in one checkout: the hold takes count × the plan's units (refused with `sandbox_limit` past ten live, `sold_out` past capacity), Creem bills one subscription with `units: count`, and paying it makes that many sandboxes; a grant with that many left covers them whole. With a grant for the plan: the sandbox is made at once, `state: "paid"`, and `checkoutUrl` is `CHECKOUT_SUCCESS_URL`. `resubscribe` names the account's ended sandbox: once paid (or on its own grant, if that still stands) that same sandbox comes back, with its machine, data and computer, instead of a new one. Refused with `not_resumable` once its machine is gone (past the export window, erased or charged back), while it's live, or while its old subscription isn't cancelled (an unpaid or paused one can still be collected and bring it back itself), and with `plan_change_unsupported` for another plan where the provider can't resize |
+| `GET /holds/:id` | signed in | `{id, state, reservation?}`: how the account's own checkout stands (a hold's id, or a licence's `requestId`): `pending`, `paid`, `cancelled` or `expired` (unpaid for an hour). A pending sandbox checkout's `reservation` is `{state, secondsLeft?, room}`: `held` with the seconds left by this server's clock, `ended`, or `none` (it never had one), and whether what it's for still fits. Without a reservation it stays `pending` and can be paid |
+| `DELETE /holds/:id` | signed in | Cancels: its reservation ends at once |
 | `DELETE /waitlist` | signed in | Leaves it |
 | `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes: `sandboxes` lists every one a subscription bills (several when one checkout bought several); `sandbox` is the first, as before. A sandbox's `state` is `starting`, `ready`, `failed` (it couldn't be made; boxes since the route's start know it) or `ended`, and one starting for longer than it should has `slow: true` |
 | `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period (a granted plan's too) |
@@ -161,10 +161,16 @@ Installed boxes read these answers and drop fields they don't know, so add field
   have separate allowances and timers, with a hard maximum of 30 codes per inbox across both
   in a rolling 24 hours. At 1,000 sends in a UTC day the service logs one warning and keeps sending.
 - **Holds** (`src/sales.ts`): one SQL statement takes a hold only if used + new units ≤ capacity,
-  no pause is open, and neither the account nor its IP is blocked or flagged. Per account: one
-  open hold, three an hour, ten live sandboxes. The decision and the insert are one statement in a
+  no pause is open and the account isn't blocked. Per account: one reservation at a time (the newest
+  checkout's), ten checkouts in 15 minutes, ten live sandboxes. The decision and the insert are one statement in a
   transaction, and SQLite runs one at a time, so two buyers can't both take the last units (the
   parallel-holds test checks it).
+- **Reservations** (`RESERVATION` in `src/sales.ts`): an unpaid checkout keeps its units for 5 minutes.
+  Once two of an account's or a network's ran out unpaid within a day (counted as reserved time, so
+  cancelling just before the end counts too), neither gets another that day: checkouts open with
+  nothing reserved. A network can be an office or a mobile carrier, so this never stops anyone from
+  buying: a checkout can be paid with its reservation over or without one, and paid it always gets its
+  sandboxes, over capacity if need be.
 - **Payments** (`src/billing.ts`, `src/creem.ts`): the hold's id is the checkout's `request_id`
   and in its metadata. A webhook is checked and then only names what to read back from Creem; a
   repeat (same event id) is ignored. Read-backs of one subscription run one at a time, so events
@@ -195,8 +201,8 @@ Installed boxes read these answers and drop fields they don't know, so add field
   sold only to the owner. A full quota, a provider's trouble and a run of failed rentals never stop
   the licence; a pause of all sales (disputes, the admin's) stops both.
 - **Spikes and pauses** (`src/spikes.ts`, `src/pauses.ts`): only checkouts created at Creem count.
-  3 accounts checking out from one network in a day flag that network and those accounts for a day (their
-  holds and licence checkouts are refused; nobody else is). Over 10 checkouts, or over 20 new
+  3 accounts reserving from one network in a day without paying flag that network and those accounts for
+  a day: their checkouts reserve nothing, and all of them can still buy. Over 10 checkouts, or over 20 new
   accounts checking out, in an hour only alert the admin (mail at most once an hour, and on the
   overview). 3 disputes in 24 hours pause all new sales, and so does the admin's switch. A
   provider's alarms (boat: refused starts, funds under a week of compute, starts near its limits)
@@ -256,9 +262,10 @@ Installed boxes read these answers and drop fields they don't know, so add field
 - **Waitlist** (`src/waitlist.ts`): single opt-in. Website joins pass Turnstile (when
   `TURNSTILE_SECRET` is set) and count at once. A website join only adds an address that isn't on
   the list (even one already mailed stays as it is: only the signed-in app changes a plan or joins
-  again) and mails nothing, so every address gets the same answer as fast; it hears of room the
-  next time some opens. When room opens, entries are mailed in order, counting each one's plan
-  against the free units; a signed-in join while there's room is mailed at once.
+  again) and mails nothing, so every address gets the same answer as fast; it hears of room
+  within the minute. When there's room, entries are mailed in order, counting each one's plan
+  against the free units for an hour (`HEAD_START`), so a spot that short reservations take and give
+  back again and again is mailed about once, and to the next in line an hour later; a signed-in join while there's room is mailed at once.
 - **Answers** (`src/release-lists.ts`, `waitlist_answers`): after a launch-list join the website
   asks which system the person uses and whether sandboxes interest them too, both optional. The
   join's answer token says whose answers they are, so they need no second human check; only a join
@@ -273,7 +280,7 @@ Installed boxes read these answers and drop fields they don't know, so add field
   that secret ends old links; nginx keeps no log of it), and opening it takes the address off at once: each list gets one mail, so a mail scanner
   opening it after delivery takes off nothing still to come.
 - **The minute job** (`everyMinute` in `src/app.ts`, on a timer in `src/server.ts`): holds that
-  ran out, subscriptions to read back, boat's alarms, and old rows.
+  ran out, the waitlist, subscriptions to read back, boat's alarms, and old rows.
 - **Storage** (`src/db.ts`): one SQLite file (`DATA_DIR/account.sqlite`) through Node's
   `node:sqlite`, WAL mode, `migrations/` applied in order at start.
 

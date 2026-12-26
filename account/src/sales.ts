@@ -2,6 +2,10 @@
 // under the capacity while sales aren't paused and some provider can take it, decided in one SQL
 // statement so buyers at the same moment can't both take the last units. The hold names that
 // provider, and its rental is made there.
+//
+// A hold is a checkout, and keeps its spot only for its first minutes (RESERVATION). Everything after
+// that is the same without a spot: it can be paid as long as Creem takes it, and paid it always gets
+// its sandboxes. So nothing here that limits spots ever stops anyone from buying.
 
 import { salesOpen } from "./owner-settings.ts";
 import { runs } from "./billing.ts";
@@ -19,12 +23,21 @@ import { activeAlerts, listFlags, type AlertView, type FlagView } from "./spikes
 import { answerCounts, releaseListCounts, type AnswerCounts, type ReleaseListCounts } from "./release-lists.ts";
 import { notifyWaitlist, waitlistCounts } from "./waitlist.ts";
 
-export const HOLD_RULES = {
-  lifetimeMs: 60 * 60_000,
-  openPerAccount: 1,
-  perAccountPerHour: 3,
-  sandboxesPerAccount: 10,
+/** How long an unpaid checkout keeps its spot, and how much of that one buyer gets. */
+export const RESERVATION = {
+  lifetimeMs: 5 * MINUTE,
+  /**
+   * After this many that ran out unpaid within a day, from one account or one network, neither gets
+   * another until that day is over: their checkouts open with nothing reserved. Counted as time, so
+   * one cancelled uses only what it took and cancelling just before the end gains nothing.
+   */
+  unpaidPerDay: 2,
 } as const;
+
+/** How long a checkout reads as pending. Paid later still, it counts all the same. */
+export const CHECKOUT_WAIT = HOUR;
+
+export const SANDBOXES_PER_ACCOUNT = 10;
 
 // The SQL pieces every capacity decision shares. `now` is the parameter holding the time now.
 const CAPACITY = "(SELECT capacity_units FROM sales_settings WHERE id = 1)";
@@ -82,34 +95,59 @@ export interface HoldView {
   expiresAt: string;
 }
 
-/** Refusals of anything bought (sandbox or licence) that come from the account itself. ?2 the account, ?1 now, ?5 the IP's hash. */
-const BUYER_REFUSAL = `
-      WHEN (SELECT blocked_at FROM accounts WHERE id = ?2) IS NOT NULL THEN 'account_blocked'
-      WHEN EXISTS (SELECT 1 FROM flags WHERE ended_at IS NULL AND expires_at > ?1
-                   AND ((subject_kind = 'account' AND subject = ?2) OR (subject_kind = 'ip' AND subject = ?5)))
-        THEN 'flagged'`;
-
 /**
  * Why a hold would be refused right now, or NULL when it may be taken. ?1 now, ?2 the account,
- * ?3 the plan's units, ?4 an hour ago, ?5 the buyer's IP hash, ?6 the admin's grant it uses (or
- * NULL): a grant skips only the pauses. ?12 is 0 when no provider can take it, ?15 how many
- * sandboxes it's for. The insert and the explanation both run exactly this.
+ * ?3 the plan's units, ?4 the admin's grant it uses (or NULL): a grant skips only the pauses. ?5 is
+ * 0 when no provider can take it, ?6 how many sandboxes it's for. The insert and the explanation
+ * both run exactly this.
  */
 const HOLD_VERDICT = `
   WITH verdict AS (
     SELECT CASE
-      ${BUYER_REFUSAL}
-      WHEN ?6 IS NULL AND (${PAUSED} OR ${FAILURE_RUN}) THEN 'sales_paused'
-      WHEN ?12 = 0 THEN 'sales_paused'
-      WHEN (SELECT COUNT(*) FROM holds WHERE account_id = ?2 AND ${openHold("?1")}) >= ${HOLD_RULES.openPerAccount}
-        THEN 'hold_open'
-      WHEN (SELECT COUNT(*) FROM sandboxes WHERE account_id = ?2 AND state = 'live') + ?15 > ${HOLD_RULES.sandboxesPerAccount}
+      WHEN (SELECT blocked_at FROM accounts WHERE id = ?2) IS NOT NULL THEN 'account_blocked'
+      WHEN ?4 IS NULL AND (${PAUSED} OR ${FAILURE_RUN}) THEN 'sales_paused'
+      WHEN ?5 = 0 THEN 'sales_paused'
+      WHEN (SELECT COUNT(*) FROM sandboxes WHERE account_id = ?2 AND state = 'live') + ?6 > ${SANDBOXES_PER_ACCOUNT}
         THEN 'sandbox_limit'
-      WHEN (SELECT COUNT(*) FROM holds WHERE account_id = ?2 AND created_at > ?4) >= ${HOLD_RULES.perAccountPerHour}
-        THEN 'too_many_holds'
       WHEN ${LIVE_UNITS} + ${heldUnits("?1")} + ?3 > ${CAPACITY} THEN 'sold_out'
     END AS refusal
   )`;
+
+/**
+ * Whether a new checkout may keep a spot: not once this account's or this network's unpaid ones have
+ * used up their day (RESERVATION), nor while either is flagged (spikes.ts). A network can be an
+ * office or a mobile carrier, so this decides only that, never whether someone may buy.
+ */
+function mayReserve(deps: Deps, accountId: string, ipHash: string, now: number): boolean {
+  const kept = `COALESCE(SUM(MIN(COALESCE(h.ended_at, ?1), h.expires_at, h.created_at + ${RESERVATION.lifetimeMs}) - h.created_at), 0)`;
+  const unpaid = "h.state <> 'sold' AND h.created_at > ?2";
+  return deps.db.get<{ ok: number }>(
+    `SELECT (SELECT ${kept} FROM holds h WHERE h.account_id = ?3 AND ${unpaid}) < ?5
+        AND (SELECT ${kept} FROM holds h JOIN checkouts c ON c.hold_id = h.id WHERE c.ip_hash = ?4 AND c.created_at > ?2 AND ${unpaid}) < ?5
+        AND NOT EXISTS (SELECT 1 FROM flags WHERE ended_at IS NULL AND expires_at > ?1
+          AND ((subject_kind = 'account' AND subject = ?3) OR (subject_kind = 'ip' AND subject = ?4))) AS ok`,
+    now, now - DAY, accountId, ipHash, RESERVATION.unpaidPerDay * RESERVATION.lifetimeMs,
+  )!.ok === 1;
+}
+
+/** A checkout's spot, as its buyer sees it while they pay. */
+export interface ReservationView {
+  /** `held` until it runs out, then `ended`. `none`: this checkout never kept one. Each can be paid. */
+  state: "held" | "ended" | "none";
+  /** While held: what's left by the service's clock, whatever the buyer's own says. */
+  secondsLeft?: number;
+  /** Whether what it's for still fits: false once others took the room. */
+  room: boolean;
+}
+
+export function reservationOf(deps: Deps, hold: { units: number; state: string; created_at: number; expires_at: number }): ReservationView {
+  const now = deps.clock.now();
+  if (hold.state === "open" && hold.expires_at > now) {
+    return { state: "held", secondsLeft: Math.floor((hold.expires_at - now) / 1000), room: true };
+  }
+  // (One that kept nothing ends as it starts.)
+  return { state: hold.expires_at > hold.created_at ? "ended" : "none", room: hold.units <= salesState(deps).freeUnits };
+}
 
 /** An ended sandbox a hold brings back: the sandbox, and the provider its machine is at. */
 export interface Resume { sandboxId: string; provider: string; grantId: string | null }
@@ -143,45 +181,34 @@ export function resumable(deps: Deps, accountId: string, sandboxId: string, plan
 export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ipHash: string, rentalSetup: string | null = null,
   grantId: string | null = null, resumes: Resume | null = null, quantity = 1): HoldView {
   // One sandbox comes back at a time.
-  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > HOLD_RULES.sandboxesPerAccount || (resumes && quantity !== 1)) throw new ApiError("invalid_request");
+  if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > SANDBOXES_PER_ACCOUNT || (resumes && quantity !== 1)) throw new ApiError("invalid_request");
   const units = PLANS[plan].units * quantity;
   const now = deps.clock.now();
   // Deciding and inserting are one statement; its explanation runs in the same transaction, so it
   // sees the state the refusal saw (the provider's pauses included).
   return deps.db.transaction(() => {
+    // One spot at a time: a new checkout gives up the one this account had open (perhaps on another
+    // computer, or from before the app closed). Refused, it gives up nothing.
+    deps.db.run(`UPDATE holds SET state = 'released', ended_at = ?1 WHERE account_id = ?2 AND ${openHold("?1")}`, now, who.accountId);
     // Where its rental will be made: undefined without providers, null when none can take it.
     // A sandbox coming back stays where its machine is.
     const provider = resumes ? resumes.provider : deps.providers.place(deps.db, plan, grantId !== null);
     // A grant needs a configured provider even when paid sales are closed.
     const placeable = provider !== null && (provider !== undefined || grantId === null);
-    const params = [now, who.accountId, units, now - HOUR, ipHash, grantId,
-      randomId("hld"), plan, billing, now + HOLD_RULES.lifetimeMs, rentalSetup, placeable ? 1 : 0, provider ?? null, resumes?.sandboxId ?? null, quantity] as const;
+    const verdict = [now, who.accountId, units, grantId, placeable ? 1 : 0, quantity] as const;
+    const expiresAt = now + (mayReserve(deps, who.accountId, ipHash, now) ? RESERVATION.lifetimeMs : 0);
     const hold = deps.db.get<{ id: string; expires_at: number }>(
       `${HOLD_VERDICT}
        INSERT INTO holds (id, account_id, plan, billing, units, created_at, expires_at, rental_setup, grant_id, provider, resumes, quantity)
-       SELECT ?7, ?2, ?8, ?9, ?3, ?1, ?10, ?11, ?6, ?13, ?14, ?15 FROM verdict WHERE refusal IS NULL
+       SELECT ?7, ?2, ?8, ?9, ?3, ?1, ?10, ?11, ?4, ?12, ?13, ?6 FROM verdict WHERE refusal IS NULL
        RETURNING id, expires_at`,
-      ...params,
+      ...verdict, randomId("hld"), plan, billing, expiresAt, rentalSetup, provider ?? null, resumes?.sandboxId ?? null,
     );
     if (hold) return { id: hold.id, plan, billing, quantity, units, expiresAt: iso(hold.expires_at) };
-    // The verdict names ?15, the last, so it takes every parameter the insert does.
-    const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, ...params);
+    const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, ...verdict);
     if (!why?.refusal) throw new Error("a hold was refused without a reason");
     throw new ApiError(parseErrorCode(why.refusal));
   });
-}
-
-/** Why the account can't buy anything right now (a licence has no capacity, only these). */
-export function buyerRefusal(deps: Deps, accountId: string, ipHash: string): void {
-  const why = deps.db.get<{ refusal: string | null }>(
-    `SELECT CASE ${BUYER_REFUSAL} END AS refusal`,
-    deps.clock.now(),
-    accountId,
-    null,
-    null,
-    ipHash,
-  );
-  if (why?.refusal) throw new ApiError(parseErrorCode(why.refusal));
 }
 
 /** The buyer cancels in the app: the units are free at once. */
@@ -200,20 +227,18 @@ export async function releaseHold(deps: Deps, who: Signedin, holdId: string): Pr
   await notifyWaitlist(deps);
 }
 
-/** Every minute: holds that ran out are marked so, and the waitlist hears of the room. */
-export async function expireHolds(deps: Deps): Promise<number> {
-  const changed = deps.db.run(
+/** Every minute: holds that ran out are marked so. (The minute's waitlist round tells of the room.) */
+export function expireHolds(deps: Deps): number {
+  return deps.db.run(
     "UPDATE holds SET state = 'expired', ended_at = expires_at WHERE state = 'open' AND expires_at <= ?1",
     deps.clock.now(),
   );
-  if (changed > 0) await notifyWaitlist(deps);
-  return changed;
 }
 
 export interface Sale {
   /** The hold's sandboxes: as many as it was for, or the one it brought back. Empty if it could no longer be restored. */
   sandboxIds: string[];
-  /** Paid after its hold had ended while sales were full: it still gets its sandboxes. */
+  /** Paid with no spot kept for it while sales were full: it still gets its sandboxes. */
   overCapacity: boolean;
 }
 

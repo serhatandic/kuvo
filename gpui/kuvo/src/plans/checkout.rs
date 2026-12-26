@@ -69,3 +69,13 @@ pub(super) fn privacy(cx: &App) -> Div {
         .child(div().debug_selector(|| "checkout-privacy".into()).flex_1().min_w_0()
             .child("Creem handles payment. Kuvo never sees your card."))
 }
+
+/// While the account can't be reached: nothing's lost by it.
+pub(super) fn unheard_line(cx: &App) -> Div {
+    let c = &cx.theme().colors;
+    div()
+        .flex().items_start().gap(space::S1_5).text_ui(TypeSize::Small).text_color(c.warning_text)
+        .child(Icon::new(IconName::Warning).size(IconSize::XSmall).color(c.warning))
+        .child(div().debug_selector(|| "checkout-unheard".into()).flex_1().min_w_0()
+            .child("Kuvo can’t check your payment right now and keeps trying. If you pay, it counts."))
+}

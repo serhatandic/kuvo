@@ -63,6 +63,9 @@ const LENIENT: &[kuvo_protocol::Lenient] = {
                 (".subscriptions[].sandboxes[].pendingBilling", None),
             ],
         },
+        // (A spot in a state it doesn't know isn't one to count on. Its checkout goes on.)
+        Lenient { route: "POST kuvo/account/holds", left_out: &[], neutral: &[(".reservation.state", Some("ended"))] },
+        Lenient { route: "GET kuvo/account/holds/:id", left_out: &[], neutral: &[(".reservation.state", Some("ended"))] },
         Lenient { route: "POST kuvo/account/subscriptions/:id/change", left_out: &[], neutral: SANDBOX },
         Lenient { route: "POST kuvo/account/subscriptions/:id/cancel", left_out: &[], neutral: SANDBOX },
     ]
@@ -1263,10 +1266,6 @@ impl Account {
             let _ = std::fs::remove_file(&file);
             self.signed_out(&scope);
         }
-        // Hold status is a small stable contract, not the service's full checkout record.
-        if call.method == "GET" && path.starts_with("holds/") {
-            value = json!({"id":value["id"],"state":value["state"]});
-        }
         // The service may add fields: drop those the route doesn't list, keep checking the rest.
         if !payment_link(&call.path, status, &mut value)
             || kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value, LENIENT).is_err() {
@@ -1674,8 +1673,9 @@ fn account_message(path: &str, reason: &str) -> &'static str {
         "licence_active" => "You already have a work licence.",
         "payments_unavailable" => "Payment isn't available right now. Try again later.",
         "sandbox_limit" => "You’ve reached your sandbox limit.",
+        // (From a service before reservations: a new checkout takes the open one's place since.)
         "hold_open" => "You already have a checkout open. Finish it in your browser, or try again in an hour.",
-        "too_many_holds" => "You’ve started too many checkouts in the last hour. Try again later.",
+        "too_many_holds" => "You’ve started too many checkouts in a short time. Try again later.",
         _ => "Kuvo Account couldn’t complete that request. Try again.",
     }
 }
@@ -1787,13 +1787,14 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
             let remote_change = is_plan_change(R::ROUTE.method, &call.request.path)
                 && owner != account.peers.view().roster.here;
             let revision = remote_change.then(|| account.cache(&scope).revision);
-            let answer = account
-                .call(Call {
-                    method: R::ROUTE.method.into(),
-                    path: call.request.path.clone(),
-                    body,
-                })
-                .await;
+            let asked = Call { method: R::ROUTE.method.into(), path: call.request.path.clone(), body };
+            let answer = if asked.method == "DELETE" && asked.path.starts_with("kuvo/account/holds/") {
+                // (An app that quits lets its checkout go and doesn't wait: its spot is given back all the same.)
+                let account = account.clone();
+                tokio::spawn(async move { account.call(asked).await }).await.unwrap_or_else(|_| Answer::unavailable())
+            } else {
+                account.call(asked).await
+            };
             if (account.setup)() == scope
                 && answer.status < 400
                 && matches!(
@@ -2006,6 +2007,23 @@ mod tests {
         json!({"id":id,"kind":"sandbox","status":"active","billing":"monthly","periodEnd":null,"sandbox":sandbox})
     }
 
+    /// A checkout's spot reaches the app; one from a service before reservations, or with a state
+    /// added later, never stops its checkout from being read.
+    #[test]
+    fn a_checkouts_spot_reaches_the_app_and_never_stops_the_checkout() {
+        let read = |spot: serde_json::Value| conform("GET", "kuvo/account/holds/hld_1", json!({"id":"hld_1","state":"pending","reservation":spot}));
+        for spot in [json!({"state":"held","secondsLeft":252,"room":true}), json!({"state":"ended","room":false}), json!({"state":"none","room":true})] {
+            assert_eq!(read(spot.clone()).expect("read")["reservation"], spot);
+        }
+        assert_eq!(read(json!({"state":"queued","room":true})).expect("read")["reservation"], json!({"state":"ended","room":true}));
+        let before = json!({"id":"hld_1","state":"pending"});
+        assert_eq!(conform("GET", "kuvo/account/holds/hld_1", before.clone()), Some(before));
+        let mut started = json!({"id":"hld_1","plan":"pro","billing":"monthly","units":2,"expiresAt":"2026-12-03T12:05:00.000Z","checkoutUrl":"https://checkout.creem.io/ch_1","reservation":{"state":"held","secondsLeft":299,"room":true}});
+        let sent = started.clone();
+        assert!(kuvo_protocol::conform_answer("POST", "kuvo/account/holds", 201, &mut started, super::LENIENT).is_ok());
+        assert_eq!(started, sent);
+    }
+
     #[test]
     fn a_plan_the_service_adds_later_is_left_out_and_the_others_show() {
         let licence = json!({"name":"Work licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000});
@@ -2120,7 +2138,7 @@ mod tests {
         assert_eq!(open.value["message"], "You already have a checkout open. Finish it in your browser, or try again in an hour.");
         let hourly = super::refusal("holds", 429, &json!({"error":"too_many_holds"}));
         assert_eq!((hourly.status, &hourly.value["reason"]), (429, &json!("too_many_holds")));
-        assert_eq!(hourly.value["message"], "You’ve started too many checkouts in the last hour. Try again later.");
+        assert_eq!(hourly.value["message"], "You’ve started too many checkouts in a short time. Try again later.");
 
         let sold_out = super::refusal("holds", 409, &json!({"error":"sold_out"}));
         assert_eq!(sold_out.value, json!({"reason":"sold_out","message":"That plan is sold out. You can join the waitlist."}));
@@ -2140,7 +2158,7 @@ mod tests {
             let (method, path) = rule.route.split_once(' ').expect("METHOD path");
             let route = kuvo_protocol::route(method, path).unwrap_or_else(|| panic!("{}", rule.route));
             assert_eq!((route.method, route.path), (method, path));
-            assert!(route.answer(200).is_some(), "{}", rule.route);
+            assert!(route.answer(200).or(route.answer(201)).is_some(), "{}", rule.route);
         }
     }
 

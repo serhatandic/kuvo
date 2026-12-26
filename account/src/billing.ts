@@ -17,7 +17,7 @@ import { ApiError } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
 import { PLANS, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
-import { buyerRefusal, createHold, endSandbox, licenceOnSale, planFits, recordSale, requestErase, resumable, salesState, type HoldView } from "./sales.ts";
+import { CHECKOUT_WAIT, createHold, endSandbox, licenceOnSale, planFits, recordSale, requestErase, reservationOf, resumable, salesState, type HoldView, type ReservationView } from "./sales.ts";
 import { requireActiveSession, type Signedin } from "./sessions.ts";
 import { cancelGrantedSubscription, grantStands, isGranted, takeGrant } from "./grants.ts";
 import { EXPORT_WINDOW, MAIN_HOLD, SLOW_AFTER } from "./rentals.ts";
@@ -66,10 +66,13 @@ export interface SandboxCheckout extends HoldView {
   checkoutUrl: string;
   /** `paid` already: a granted plan, with no checkout to finish. */
   state?: "paid";
+  /** Its spot while it's being paid. */
+  reservation?: ReservationView;
 }
 
 /**
- * Holds the plan's units and opens a Creem checkout for them, the hold's id as its request_id.
+ * Holds the plan's units for a few minutes (or, by RESERVATION's rule, not at all) and opens a Creem
+ * checkout for them, the hold's id as its request_id.
  * `resubscribe` names the account's ended sandbox to bring back instead of making a new one.
  */
 export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: PlanId, billing: Billing, ip: string, rentalSetup: string | null = null,
@@ -80,6 +83,7 @@ export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: Plan
   if (granted) return granted;
   // Only a grant covering the whole request can bypass the paid sales switch.
   if (!salesOpen(deps, "rentals", who.accountId)) throw new ApiError("sales_paused");
+  spend(deps, "sandbox_checkout_account", who.accountId, "too_many_holds");
   const ipHash = ipHashOf(deps, ip);
   const hold = createHold(deps, who, plan, billing, ipHash, rentalSetup, null, resumes, quantity);
   let checkout: { id: string; url: string };
@@ -112,13 +116,15 @@ export async function startSandboxCheckout(deps: Deps, who: Signedin, plan: Plan
   });
   await afterCheckout(deps, ipHash);
   if (!salesOpen(deps, "rentals", who.accountId)) throw new ApiError("sales_paused");
-  return { ...hold, checkoutUrl: checkout.url };
+  // Said last: opening the checkout took some of its time.
+  const reservation = reservationOf(deps, deps.db.get<HoldRow>(HOLD_ROW, hold.id, who.accountId)!);
+  return { ...hold, checkoutUrl: checkout.url, reservation };
 }
 
 /** Opens a Creem checkout for the work licence. Refused while the account already has one (bought or with its plan). */
 export async function startLicenceCheckout(deps: Deps, who: Signedin, billing: Billing, ip: string): Promise<{ requestId: string; checkoutUrl: string }> {
   const ipHash = ipHashOf(deps, ip);
-  buyerRefusal(deps, who.accountId, ipHash);
+  if (deps.db.get("SELECT 1 FROM accounts WHERE id = ?1 AND blocked_at IS NOT NULL", who.accountId)) throw new ApiError("account_blocked");
   if (!licenceOnSale(deps, who.accountId)) throw new ApiError("sales_paused");
   if (licenceStatus(deps, who.accountId).active) throw new ApiError("licence_active");
   spend(deps, "licence_checkout_account", who.accountId);
@@ -144,24 +150,23 @@ export async function startLicenceCheckout(deps: Deps, who: Signedin, billing: B
 
 export type CheckoutState = "pending" | "paid" | "declined" | "cancelled" | "expired";
 
+interface HoldRow { state: string; units: number; created_at: number; expires_at: number }
+const HOLD_ROW = "SELECT state, units, created_at, expires_at FROM holds WHERE id = ?1 AND account_id = ?2";
+
 /**
  * How one of the buyer's checkouts stands, by a sandbox's hold id or a licence's request id. Only
- * its owner reads it; anyone else's (or none) is not_found.
+ * its owner reads it; anyone else's (or none) is not_found. One whose spot ran out is still pending:
+ * it can be paid, and older apps go on waiting for it. `reservation` says how its spot stands.
  */
-export function checkoutState(deps: Deps, who: Signedin, id: string): { id: string; state: CheckoutState } {
-  const now = deps.clock.now();
-  const held = deps.db.get<{ state: string; expires_at: number }>(
-    "SELECT state, expires_at FROM holds WHERE id = ?1 AND account_id = ?2",
-    id,
-    who.accountId,
-  );
+export function checkoutState(deps: Deps, who: Signedin, id: string): { id: string; state: CheckoutState; reservation?: ReservationView } {
+  const held = deps.db.get<HoldRow>(HOLD_ROW, id, who.accountId);
   if (held) {
     const state: CheckoutState =
       held.state === "sold" ? "paid"
       : held.state === "released" ? "cancelled"
-      : held.state === "expired" || held.expires_at <= now ? "expired"
+      : held.created_at + CHECKOUT_WAIT <= deps.clock.now() ? "expired"
       : "pending";
-    return { id, state };
+    return { id, state, ...(state === "pending" ? { reservation: reservationOf(deps, held) } : {}) };
   }
   const licence = deps.db.get<{ paid: number }>(
     `SELECT EXISTS (SELECT 1 FROM subscriptions s WHERE s.request_id = c.request_id) AS paid
