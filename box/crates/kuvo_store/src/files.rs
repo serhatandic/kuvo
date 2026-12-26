@@ -881,12 +881,13 @@ fn settle<'a>(paths: impl IntoIterator<Item = &'a Path>) -> io::Result<()> {
 }
 
 /// A file's own whole flush: its disk keeps its bytes.
-fn settle_file(file: &fs::File, _path: &Path) -> io::Result<()> {
+fn settle_file(file: &fs::File, path: &Path) -> io::Result<()> {
+    platform::note_wait(path);
     file.sync_all()?;
     #[cfg(test)]
     {
-        power::note(|| power::Step::Bytes(_path.to_owned(), fs::read(_path).unwrap()));
-        power::note(|| power::Step::Settled(vec![parent(_path).unwrap().to_owned()]));
+        power::note(|| power::Step::Bytes(path.to_owned(), fs::read(path).unwrap()));
+        power::note(|| power::Step::Settled(vec![parent(path).unwrap().to_owned()]));
     }
     Ok(())
 }
@@ -1051,6 +1052,7 @@ pub fn append_staged_line(path: &Path, complete_length: u64, line: &[u8]) -> io:
         }
         file.seek(SeekFrom::Start(complete_length))?;
         file.write_all(line)?;
+        platform::note_added(path, line.len());
         cut("file", path)?;
         settle_file(&file, path)?;
         sync_parent(path)
@@ -1075,6 +1077,7 @@ pub fn append_unflushed(path: &Path, complete_length: u64, line: &[u8]) -> io::R
             file.set_len(complete_length)?;
         }
         file.seek(SeekFrom::Start(complete_length))?;
+        platform::note_added(path, line.len());
         file.write_all(line)
     };
     write().map_err(|error| at("adding a journal entry to", path, error))

@@ -667,13 +667,14 @@ impl super::PinnedDirectory {
         self.check_child(name)?;
         let mut draft = tempfile::NamedTempFile::new_in(&self.path)?;
         draft.write_all(bytes)?;
+        super::note_wait(&self.path);
         draft.as_file().sync_all()?;
         let draft = draft.into_temp_path();
         self.check()?;
         check()?;
         let target = self.path.join(name);
         if replace_existing {
-            replace(&draft, &target)
+            super::replace(&draft, &target)
         } else {
             publish_new(&draft, &target)
         }
