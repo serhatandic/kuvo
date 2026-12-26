@@ -109,16 +109,38 @@ impl RowDetails {
     }
 }
 
+/// What an empty native history means for this attempt. An interrupted
+/// write can still arrive after the lookup. Only a positive reply settles it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum IfAbsent {
+    #[default]
+    Retry,
+    Carry,
+    Wait,
+}
+
+impl IfAbsent {
+    fn retries(&self) -> bool {
+        *self == Self::Retry
+    }
+}
+
 /// How far a message that begins a turn has come.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 pub struct Start {
     /// The agent it goes to, once known.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub agent: String,
-    /// The IDs its words went to the agent under: its own, and one for each time the agent was
-    /// started again for it. From the first on, the agent may have it.
+    /// The current native message ID. Older lines can name several
+    /// attempts of the same agent.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub handed: Vec<String>,
+    /// Which native conversation can answer for this attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread: Option<String>,
+    #[serde(default, rename = "ifAbsent", skip_serializing_if = "IfAbsent::retries")]
+    pub if_absent: IfAbsent,
     /// The agent showed that it has it, and it's about to leave the line.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub heard: bool,
@@ -733,7 +755,7 @@ pub fn next_in_line(
     next
 }
 
-fn prompt_file(file: &Value) -> Option<PromptFile> {
+pub(crate) fn prompt_file(file: &Value) -> Option<PromptFile> {
     let uri = file.get("uri")?.as_str()?.to_owned();
     let name = file.get("name").and_then(Value::as_str).map(str::to_owned);
     match kuvo_store::message_files::inline_bytes(file) {

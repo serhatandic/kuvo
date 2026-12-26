@@ -443,6 +443,8 @@ pub struct Handover {
     pub has_prompt: bool,
     pub(crate) process_recovery: bool,
     pub(crate) carries: bool,
+    pub(crate) files: Vec<PromptFile>,
+    pub(crate) native: Option<String>,
 }
 impl Handover {
     pub fn apply(self, prompt: &mut Prompt) {
@@ -454,6 +456,7 @@ impl Handover {
             }.into();
             prompt.files.clear();
         }
+        prompt.files.extend(self.files);
         if let Some(history) = self.history {
             prompt.text = format!("{history}\n\nUser message:\n{}", prompt.text);
         }
@@ -648,6 +651,7 @@ pub(crate) enum PromptDelivery {
     AgentStarted,
     Unsent,
     Sent,
+    Unconfirmed,
 }
 
 #[derive(Clone, Debug)]

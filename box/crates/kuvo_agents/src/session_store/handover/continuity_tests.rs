@@ -714,7 +714,7 @@ async fn a_second_start_waiting_for_confirmation_holds_the_first_request_with_it
         store.edit_line(ID, |line| {
             let mut input = Input::new("b".into(), "Second".into(), Vec::new(), Delivery::Steer);
             input.start_state = Some(StartState::Handing);
-            input.starts = Some(Start { agent: "cursor".into(), handed: vec!["b".into()], heard: false });
+            input.starts = Some(Start { agent: "cursor".into(), handed: vec!["b".into()], ..Start::default() });
             line.inputs.push(input);
             ((), true)
         }).await.unwrap();
@@ -726,10 +726,101 @@ async fn a_second_start_waiting_for_confirmation_holds_the_first_request_with_it
         store.note_seen(ID, "cursor", "c", "c", &heard, None, PromptDelivery::Sent).await.unwrap();
         if confirmed {
             store.confirm_start(ID, "cursor", "b").await.unwrap();
+            assert!(store.start_proven(ID, "b").await.unwrap());
         }
         store.edit_line(ID, |line| ((), line.take("b").is_some())).await.unwrap();
         let after = store.handover(ID, "cursor", "d", false, None).await.unwrap().history.unwrap_or_default();
         assert_eq!(after.contains("First"), !confirmed);
         assert!(!after.contains("Third"));
     }
+}
+
+#[tokio::test]
+async fn receipt_survives_a_fresh_grok_build_retry_stopped_before_send() {
+    let home = tempfile::tempdir().unwrap();
+    let store = seen_by_grok_build(home.path(), 1).await;
+    store.handover(ID, "cursor", "now", false, None).await.unwrap();
+    store.write_messages(ID, vec![
+        json!({"type":"assistant","id":"worked","content":[{"type":"text","text":"Done with part one."}]}),
+    ]).await.unwrap();
+    let loss = TurnResult { outcome: Outcome::AgentExited(None), took_prompt: true, missed: vec![] };
+    store.note_seen(ID, "cursor", "now", "worked", &loss, None, PromptDelivery::Sent).await.unwrap();
+    store.write_messages(ID, vec![json!({"type":"synthetic","id":"boundary","metadata":{"kuvo":{"nativeAttempt":true}}})]).await.unwrap();
+    store.save_fresh_state(ID, "cursor", json!({"cursorAgent":"replacement"}).as_object().unwrap().clone()).await.unwrap();
+    store.handover(ID, "cursor", "now", true, None).await.unwrap();
+    let stop = TurnResult { outcome: Outcome::Interrupted, took_prompt: false, missed: vec![] };
+    store.note_seen(ID, "cursor", "now", "end", &stop, Some("boundary"), PromptDelivery::Unsent).await.unwrap();
+    let restarted = SessionStore::new(home.path().to_owned());
+    let next = restarted.handover(ID, "cursor", "later", false, None).await.unwrap();
+    assert!(!next.carries, "an earlier answer must still count: {:?}", next.history);
+}
+
+#[tokio::test]
+async fn receipt_for_undo_survives_an_intervening_cut_and_new_thread() {
+    use super::super::{CutRows, cut_threads};
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    let paste = "A long instruction ".repeat(1700);
+    store.write_messages(ID, vec![
+        json!({"type":"user","id":"a","text":paste}),
+        json!({"type":"user","id":"b","text":"Second"}),
+    ]).await.unwrap();
+    let stop = TurnResult { outcome: Outcome::Interrupted, took_prompt: false, missed: vec![] };
+    store.note_seen(ID, "cursor", "a", "a", &stop, None, PromptDelivery::Unsent).await.unwrap();
+    let heard = TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] };
+    let folder = home.path().join(ID);
+    let header = read_header(&folder, ID).unwrap().unwrap();
+    let cut = |ids: &[&str], kept: &str| {
+        let mut agent = read_agent(&folder).unwrap();
+        let cut = CutRows {
+            removed: ids.iter().map(|id| json!({"id":id,"type":"user"})).collect(),
+            kept_last: Some(kept.into()), legacy_provider: None,
+        };
+        cut_threads(&folder, &header, &mut agent, &cut, None).unwrap();
+        files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent).unwrap()).unwrap();
+    };
+    for id in ["b", "c", "d"] {
+        if id != "b" {
+            store.write_messages(ID, vec![json!({"type":"user","id":id,"text":"Next"})]).await.unwrap();
+        }
+        let sent = store.handover(ID, "cursor", id, id != "c", None).await.unwrap();
+        assert_eq!(sent.carries, id == "b");
+        store.note_seen(ID, "cursor", id, id, &heard, None, PromptDelivery::Sent).await.unwrap();
+        if id == "c" {
+            cut(&["c"], "b");
+            store.remove_messages(ID, vec!["c".into()]).await.unwrap();
+        }
+    }
+    cut(&["b","d"], "a");
+    store.remove_messages(ID, vec!["b".into(),"d".into()]).await.unwrap();
+    let next = store.handover(ID, "cursor", "e", true, None).await.unwrap();
+    assert_eq!(next.history.unwrap().matches(&paste).count(), 1);
+    cut(&["a"], "done");
+    store.remove_messages(ID, vec!["a".into()]).await.unwrap();
+    let after = store.handover(ID, "cursor", "f", true, None).await.unwrap();
+    assert!(!after.history.unwrap_or_default().contains("A long instruction"));
+}
+
+#[tokio::test]
+async fn late_receipts_follow_transcript_order_and_drop_deleted_requests() {
+    let home = tempfile::tempdir().unwrap();
+    let store = conversation(home.path()).await;
+    store.write_messages(ID, vec![
+        json!({"type":"user","id":"first","text":"Read report","metadata":{"kuvo":{"person":false}}}),
+        json!({"type":"user","id":"removed","text":"Discarded"}),
+        json!({"type":"user","id":"last","text":"Answer the question"}),
+        json!({"type":"user","id":"newer","text":"Intervening turn"}),
+    ]).await.unwrap();
+    let heard = TurnResult { outcome: Outcome::Succeeded, took_prompt: true, missed: vec![] };
+    store.note_seen(ID, "cursor", "newer", "newer", &heard, None, PromptDelivery::Sent).await.unwrap();
+    let stopped = TurnResult { outcome: Outcome::Interrupted, took_prompt: false, missed: vec![] };
+    for id in ["last", "removed", "first"] {
+        store.note_seen(ID, "claude-code", id, id, &stopped, None, PromptDelivery::Unsent).await.unwrap();
+    }
+    store.remove_messages(ID, vec!["removed".to_owned()]).await.unwrap();
+    let after = store.handover(ID, "cursor", "again", false, None).await.unwrap().history.unwrap();
+    assert!(!after.contains("Discarded"));
+    assert!(after.find("[From Kuvo]\nRead report").unwrap() < after.find("[You]\nAnswer the question").unwrap());
+    let saved = read_agent(&home.path().join(ID)).unwrap();
+    assert!(!saved["missedPrompts"].as_array().unwrap().contains(&json!("removed")));
 }

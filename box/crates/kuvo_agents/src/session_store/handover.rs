@@ -1,6 +1,7 @@
 //! The part of a conversation not yet seen by the agent taking the next turn.
 
 pub(super) mod summary;
+pub(super) mod receipts;
 mod switch;
 
 use super::{SessionStore, TRANSCRIPT, read_agent, read_header, slots};
@@ -408,6 +409,28 @@ fn saw_prompt(folder: &Path, seen: &str, prompt: &str) -> io::Result<bool> {
         .is_some_and(|(prompt, seen)| prompt <= seen))
 }
 
+// Undo and late receipts can restore requests behind the cursor in a
+// different order. Look up just their positions, even on a long thread.
+fn order_requests(folder: &Path, rows: &mut [Value]) -> io::Result<()> {
+    if rows.len() < 2 {
+        return Ok(());
+    }
+    let transcript = folder.join(TRANSCRIPT);
+    if transcript.try_exists()? {
+        let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1)).map_err(io::Error::other)?;
+        let mut order = HashMap::new();
+        for row in rows.iter() {
+            let id = text(&row["id"]);
+            order.insert(id.to_owned(), summary::position(&db, id).map_err(io::Error::other)?);
+        }
+        rows.sort_by_key(|row| order[text(&row["id"])]);
+    } else {
+        let transcript = after(folder, None)?;
+        rows.sort_by_key(|row| transcript.iter().position(|other| other["id"] == row["id"]));
+    }
+    Ok(())
+}
+
 // The next agent can be a different one. Keep only the IDs, until a prompt carries
 // these requests through. A steer can be reported missed before its row arrives.
 pub(super) fn remember(agent: &mut serde_json::Map<String, Value>, id: &str) {
@@ -415,32 +438,6 @@ pub(super) fn remember(agent: &mut serde_json::Map<String, Value>, id: &str) {
     if let Some(ids) = ids.as_array_mut() && !ids.iter().any(|kept| kept == id) {
         ids.push(json!(id));
     }
-}
-
-// Retire only the requests this particular prompt included. A missed steer
-// may be recorded later, or a different message may still be in the line.
-fn received(agent: &mut serde_json::Map<String, Value>, provider: &str, turn: &str) -> bool {
-    let Some(mut pending) = agent.remove("missedPrompts") else { return false };
-    let ids = pending.as_array_mut().expect("validated list of message IDs");
-    let before = ids.len();
-    let carried = agent.get("threads").and_then(|threads| threads.get(provider))
-        .and_then(|slot| slot["beforePrompts"][turn]["carried"].as_array());
-    ids.retain(|id| id != turn && !carried.is_some_and(|carried| carried.contains(id)));
-    let changed = ids.len() != before;
-    if !ids.is_empty() {
-        agent.insert("missedPrompts".into(), pending);
-    }
-    changed
-}
-
-// A Stop between attempts must not turn an earlier acceptance into a new request.
-fn already_received(folder: &Path, agent: &serde_json::Map<String, Value>, turn: &str) -> io::Result<bool> {
-    for slot in agent["threads"].as_object().into_iter().flat_map(|slots| slots.values()) {
-        if let Some(seen) = slot["seen"].as_str() && saw_prompt(folder, seen, turn)? {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 impl SessionStore {
@@ -463,34 +460,36 @@ impl SessionStore {
             if input.id == prompt || input.starts.is_none() && input.start_state.is_none() {
                 continue;
             }
-            if let Some(start) = input.starts.filter(|start| !start.handed.is_empty()) {
-                checking.push((Provider::slot(&start.agent), input.id.clone()));
+            if input.starts.is_some_and(|start| !start.handed.is_empty()) || input.start_state == Some(crate::inbox::StartState::Handing) {
+                checking.push(input.id.clone());
             }
             waiting.push(input.id);
         }
-        let Some((rows, at, has_prompt, prefix, requests, carries)) = self
+        let Some((rows, at, has_prompt, prefix, requests, carries, native)) = self
             .mutate_existing_with(id, move |folder| {
                 let header = read_header(folder, &session)?.ok_or(io::ErrorKind::NotFound)?;
                 let mut agent = read_agent(folder)?;
                 let had_slots = agent.get("threads").is_some_and(Value::is_object);
-                let missed = agent.get("missedPrompts").and_then(Value::as_array).cloned().unwrap_or_default();
-                let mut changed = !had_slots;
-                let threads = slots(folder, &header, &mut agent)?;
-                // An earlier prompt waiting on a native receipt may already
-                // have delivered its whole handover. Keep them together.
-                for (name, id) in checking {
-                    if let Some(slot) = threads.get(&name) {
-                        waiting.extend(list(&slot["beforePrompts"][&id]["carried"])
-                            .filter_map(Value::as_str).map(str::to_owned));
-                    }
+                let retired = receipts::reconcile(folder, &mut agent, &prompt, &waiting)?;
+                let mut changed = !had_slots || retired;
+                // A pending native receipt covers the complete send, even
+                // if its original thread has since been replaced.
+                for id in checking {
+                    waiting.extend(receipts::carried(&agent, &id));
                 }
+                changed |= receipts::legacy_handover(folder, &mut agent, &waiting)?;
+                let missed = agent.get("missedPrompts").and_then(Value::as_array).cloned().unwrap_or_default();
+                let threads = slots(folder, &header, &mut agent)?;
                 let slot = threads
-                    .entry(provider)
+                    .entry(provider.clone())
                     .or_insert_with(|| json!({"state":{}}));
                 if !slot.is_object() {
                     *slot = json!({"state":{}});
                 }
                 let slot = slot.as_object_mut().expect("slot is an object");
+                let native = Provider::of_model(&provider).and_then(|provider| {
+                    super::native_delete::identity(provider.kind, slot.get("state")?.as_object()?).map(str::to_owned)
+                });
                 let (seen, steers) = if fresh {
                     changed |= slot.remove("seen").is_some();
                     changed |= slot.remove("seenSteers").is_some();
@@ -513,7 +512,7 @@ impl SessionStore {
                         if !checkpoints.contains_key(&prompt) {
                             checkpoints.insert(
                                 prompt.clone(),
-                                json!({"seen": seen, "seenSteers": steers}),
+                                json!({"seen": seen, "seenSteers": steers, "tracksDelivery": true}),
                             );
                             changed = true;
                         }
@@ -521,7 +520,9 @@ impl SessionStore {
                 }
                 let prefix = if steers.is_empty() {
                     // Never let a cached summary swallow a request no agent received.
-                    summary::prefix(folder, seen.as_deref(), &prompt, &missed)
+                    let mut excluded = missed.clone();
+                    excluded.extend(waiting.iter().map(|id| json!(id)));
+                    summary::prefix(folder, seen.as_deref(), &prompt, &excluded)
                 } else {
                     None
                 };
@@ -558,25 +559,21 @@ impl SessionStore {
                     }
                 }
                 if !earlier.is_empty() {
+                    order_requests(folder, &mut earlier)?;
                     earlier.append(&mut requests);
                     requests = earlier;
                 }
                 let at = rows.iter().position(|row| row["id"] == prompt);
                 let carries = !requests.is_empty() || missed.iter().any(|id| id == &prompt);
-                if !requests.is_empty()
-                    && let Some(checkpoint) = slot.get_mut("beforePrompts")
-                        .and_then(|saved| saved.get_mut(&prompt))
-                {
-                    let ids = Value::Array(requests.iter().map(|row| row["id"].clone()).collect());
-                    if checkpoint["carried"] != ids {
-                        checkpoint["carried"] = ids;
-                        changed = true;
-                    }
+                if carries {
+                    changed |= receipts::prepare(&mut agent, &provider, native.clone(), &prompt, &requests);
                 }
                 if changed {
                     files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
                 }
-                let has_prompt = if !fresh && at.is_none() {
+                // A later reply can put this start behind the cursor while
+                // its receipt is still unknown. Send Again needs its words.
+                let has_prompt = if !fresh && at.is_none() && !missed.iter().any(|id| id == &prompt) {
                     seen.as_deref()
                         .map(|seen| saw_prompt(folder, seen, &prompt))
                         .transpose()?
@@ -584,7 +581,7 @@ impl SessionStore {
                 } else {
                     false
                 };
-                Ok((rows, at, has_prompt, prefix, requests, carries))
+                Ok((rows, at, has_prompt, prefix, requests, carries, native))
             })
             .await?
         else {
@@ -597,11 +594,26 @@ impl SessionStore {
         };
         let names = names(&rows, roster).await;
         let mut parts = Vec::new();
+        let mut files = Vec::new();
         parts.extend(prefix.map(|(_, summary)| summary));
         parts.extend(handover(before, rest, &names, &current_agent, fresh));
         if !requests.is_empty() {
             parts.push("Earlier messages that didn't reach an agent, in order. Messages marked [You] are the user's requests:".into());
-            for (row, item) in requests.iter().zip(items(&requests, false, &names)) {
+            for (row, mut item) in requests.iter().zip(items(&requests, false, &names)) {
+                // The transcript keeps the original attachment separate from
+                // its display name. Use the same decoder as a direct send.
+                for file in list(&row["files"]).filter_map(super::sent_file).filter_map(|f| crate::inbox::prompt_file(&f)) {
+                    if let Some(path) = &file.path {
+                        let path = path.to_string_lossy();
+                        if !item.1.contains(path.as_ref()) {
+                            item.1.push_str(&format!("\nAttached file: {path}"));
+                        }
+                    } else {
+                        let (words, others) = crate::inbox::with_text_files(&item.1, vec![file]);
+                        item.1 = words;
+                        files.extend(others);
+                    }
+                }
                 parts.push(if kuvo_store::message_origin::persons_word(row) {
                     item.render()
                 } else {
@@ -611,6 +623,8 @@ impl SessionStore {
         }
         Ok(crate::session::Handover {
             history: (!parts.is_empty()).then(|| parts.join("\n\n")),
+            files,
+            native,
             has_prompt,
             carries,
             ..Default::default()
@@ -639,6 +653,15 @@ impl SessionStore {
             .unwrap_or(false))
     }
 
+    /// The agent answered but the resident may have ended before the
+    /// corresponding line edit. A replacement thread cannot undo that answer.
+    pub(crate) async fn start_proven(&self, id: &str, turn: &str) -> io::Result<bool> {
+        let turn = turn.to_owned();
+        Ok(self.mutate_existing_with(id, move |folder| {
+            Ok(receipts::proven(&read_agent(folder)?, &turn))
+        }).await?.unwrap_or(false))
+    }
+
     /// A first reply or a native receipt after restart proves this prompt
     /// arrived. Record its carried messages before retiring the start, even
     /// if the resident won't be here to write the end of the turn.
@@ -647,12 +670,7 @@ impl SessionStore {
         let turn = turn.to_owned();
         self.mutate_existing_with(id, move |folder| {
             let mut agent = read_agent(folder)?;
-            if received(&mut agent, &provider, &turn) {
-                if let Some(slot) = agent.get_mut("threads").and_then(|threads| threads.get_mut(&provider))
-                    && !slot["seen"].as_str().map(|seen| saw_prompt(folder, seen, &turn)).transpose()?.unwrap_or(false)
-                {
-                    slot["seen"] = json!(turn);
-                }
+            if receipts::confirm(folder, &mut agent, &provider, &turn)? {
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
             }
             Ok(())
@@ -685,7 +703,8 @@ impl SessionStore {
                 return Ok(());
             };
             let began_itself = delivery == PromptDelivery::AgentStarted;
-            let needs_evidence = !result.took_prompt && match result.outcome {
+            let uncertain = delivery == PromptDelivery::Unconfirmed;
+            let needs_evidence = uncertain || !result.took_prompt && match result.outcome {
                 Outcome::Failed(_) | Outcome::AgentExited(_) => true,
                 // The undo checkpoint may predate this attempt. Only its own send
                 // counts, even when the agent is silent (e.g. OpenCode's inbox).
@@ -726,12 +745,11 @@ impl SessionStore {
                                     && !text(&part["text"]).trim().is_empty())
                         })
                 });
-                if needs_evidence && !worked {
-                    let missed = !began_itself
-                        && (replay_from.is_none() || !already_received(folder, &agent, &turn)?)
+                if uncertain || needs_evidence && !worked {
+                    let missed = !began_itself && !uncertain
                         && super::read_row(folder, &turn)?.is_some_and(|row| row["type"] == "user");
                     if missed {
-                        remember(&mut agent, &turn);
+                        receipts::missed(&mut agent, &turn);
                     }
                     for id in &result.missed {
                         remember(&mut agent, id);
@@ -765,7 +783,8 @@ impl SessionStore {
             }
             if seen.is_some() || had_missed || !result.missed.is_empty() {
                 if seen.is_some() && !began_itself {
-                    received(&mut agent, &provider, &turn);
+                    let partial = matches!(result.outcome, Outcome::AgentExited(_) | Outcome::Interrupted);
+                    receipts::received(&mut agent, &provider, &turn, partial);
                 }
                 for id in &result.missed {
                     remember(&mut agent, id);
