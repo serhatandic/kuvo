@@ -51,30 +51,56 @@ impl Offer {
     }
 }
 
+// A whole list can span many normal mail frames. Bound both tiny pages and large ones,
+// including the allocations for rows that are nearly empty on the wire.
+const MAX_PAGES: usize = 128;
+const MAX_LIST_BYTES: usize = 128 << 20;
+
+pub trait PageRow {
+    fn bytes(&self) -> usize;
+}
+
+impl PageRow for kuvo_store::vault_list::Row {
+    fn bytes(&self) -> usize { self.id.len() + self.json.len() }
+}
+
 /// The pages of a whole list as they come in.
 pub struct Pages<R> {
     of: usize,
     at: (u64, u64),
-    got: BTreeMap<usize, Vec<R>>,
+    got: BTreeMap<usize, (usize, Vec<R>)>,
+    bytes: usize,
 }
 
 impl<R> Default for Pages<R> {
     fn default() -> Self {
-        Self { of: 0, at: (0, 0), got: BTreeMap::new() }
+        Self { of: 0, at: (0, 0), got: BTreeMap::new(), bytes: 0 }
     }
 }
 
-impl<R> Pages<R> {
+impl<R: PageRow> Pages<R> {
     /// Adds a page of `at`; all of them, once each is in.
     pub fn add(&mut self, at: (u64, u64), page: usize, of: usize, rows: Vec<R>) -> Option<Vec<R>> {
-        if page >= of {
+        if page >= of || of > MAX_PAGES {
             return None;
         }
+        let size = rows.iter().try_fold(std::mem::size_of_val(rows.as_slice()), |sum, row| {
+            sum.checked_add(row.bytes()).filter(|n| *n <= MAX_LIST_BYTES)
+        })?;
         if self.at != at || self.of != of {
-            *self = Pages { of, at, got: BTreeMap::new() };
+            *self = Pages { of, at, ..Self::default() };
         }
-        self.got.insert(page, rows);
-        (self.got.len() == of).then(|| std::mem::take(&mut self.got).into_values().flatten().collect())
+        let old = self.got.get(&page).map_or(0, |(bytes, _)| *bytes);
+        let total = self.bytes - old + size;
+        if total > MAX_LIST_BYTES {
+            *self = Self::default();
+            return None;
+        }
+        self.bytes = total;
+        self.got.insert(page, (size, rows));
+        (self.got.len() == of).then(|| {
+            std::mem::take(self).got.into_values().flat_map(|(_, rows)| rows).collect()
+        })
     }
 }
 
@@ -162,6 +188,33 @@ mod tests {
         assert_eq!(member.due(next, after(21)), Some(Duration::ZERO), "another computer is the main");
         member.gone();
         assert_eq!(member.due(main, after(22)), Some(Duration::ZERO));
+    }
+
+    impl PageRow for &str {
+        fn bytes(&self) -> usize { self.len() }
+    }
+
+    impl PageRow for usize {
+        fn bytes(&self) -> usize { *self }
+    }
+
+    #[test]
+    fn a_large_list_counts_each_page_once_and_releases_an_incomplete_copy() {
+        let mut pages = Pages::default();
+        let large = MAX_LIST_BYTES / 2;
+        assert_eq!(pages.add((1, 1), 0, 2, vec![large]), None);
+        assert_eq!(pages.add((1, 1), 1, 2, vec![large]), None);
+        assert_eq!(pages.add((1, 1), 0, 2, vec![large]), None);
+        assert_eq!(pages.add((1, 1), 0, 2, vec![large]), None);
+        assert_eq!(pages.add((1, 1), 1, 2, vec![1]), Some(vec![large, 1]));
+    }
+
+    #[test]
+    fn an_unreasonable_page_count_cannot_displace_an_arriving_list() {
+        let mut pages = Pages::default();
+        assert_eq!(pages.add((1, 4), 0, 2, vec!["first"]), None);
+        assert_eq!(pages.add((1, 5), 0, usize::MAX, vec!["other"]), None);
+        assert_eq!(pages.add((1, 4), 1, 2, vec!["last"]), Some(vec!["first", "last"]));
     }
 
     #[test]
