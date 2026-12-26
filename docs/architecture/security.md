@@ -15,6 +15,7 @@ the way. Paths are from the repo root; limits and constants live in the code nam
 | **The server** (one VPS, shared with other production apps) | Anyone: floods, scans; anyone who breaks into one container | The other apps; every service's data | SSH only over the VPN. Each Kuvo service in its own container: no capabilities, no new privileges, read-only root, capped CPU, memory and processes, no host port. Account database backed up daily, age-encrypted, off the machine. |
 | **Each computer's box** (`box/crates/`) | Someone with a join code or a pairing link; someone on the network path of a 0.7.2 computer's update over SSH; someone who controls the update feed; a local process | Everything on that computer, and the setup | Join codes: 192-bit, only the hash kept, short life (`kuvo_setup/src/installer.rs`). Pairing: a box answers only keys it paired, and paired devices reach routes only under a pairing still current (`kuvo_peers/src/session.rs`). A 0.7.2 computer's update over SSH: only a host key already trusted, a new or changed one refused (`kuvo_setup/src/saved_over_ssh/transport.rs`). Updates: Ed25519 over the manifest with pinned keys, every file by SHA-256, only a newer version taken, from the feed or a peer (`kuvo_keeper`, `kuvo-box/src/updates.rs`). The app's line: loopback only, a constant-time token in a private file, 64 MB bodies (`kuvo_server`). Computers' ordinary mail requires the roster address and its matching key (`kuvo_peers/src/relay.rs`). |
 | **Links pasted in Marketplace** (`kuvo_services/src/skills/{web,look,archive}.rs`) | Whoever wrote the page, repository or ZIP behind a link: reaching the person's own network through the box, filling its memory or disk, writing outside a skill's folder, passing a skill off as another | That computer, its network, the skills every agent gets | Nothing on a page is ever run; from a page only links to repositories are followed (3 steps, 6 repositories, 45 s in all). HTTPS only, private and local addresses refused at each connection and each of at most 5 redirects; pages up to 3 MB, ZIPs up to 40 MB and 20,000 entries, unpacked in memory with paths out of the folder and links refused. Adding is always the person's press, fetches the commit or the ZIP digest they saw, and never replaces a skill. |
+| **The Marketplace list** (`api.kuvo.run/v1/marketplace/signed`, `kuvo_services/src/marketplace/catalog.rs`) | Someone who can change what that address answers, or what a computer kept of it | The integrations, bots and skills offered on every computer | Signed with a key of its own ([below](#the-marketplace-lists-key)), checked before anything in it is read and again at each start; never an older revision. An add names the digest of the entry as it was shown, also from another computer and on an agent's card: one that changed isn't added until it's looked at again. |
 | **Website and downloads** (`www.kuvo.run` on Vercel; downloads from GitHub Releases) | Someone who takes over the GitHub or Vercel account, or the domain | Everyone who installs | Account security of those three; the box's own updates are separately signed (above). |
 
 ## Mail between computers
@@ -123,6 +124,25 @@ release key, and the offline key lets a newer release replace it without a reins
   a feed of its own and the same rule.
 - **Limit:** a leaked release key still works on a computer until the rotation reaches it, so a
   rotation ships at once.
+
+## The Marketplace list's key
+
+`MARKETPLACE_KEY` (`box/crates/kuvo_keeper/src/marketplace_key.rs`) signs the Marketplace list and
+nothing else; the release key signs no list. The offline update key is taken too, so a lost or leaked
+one is replaced as above: a release pins the new one, and until then lists are signed with the
+offline key ([in which order](../../account/README.md#marketplace-list)). The key's private half is an
+API key in the owner's Vault, made with `scripts/make-marketplace-key.sh` and used by
+`scripts/marketplace-list.mjs` through `vault_run`; the server only holds signed files ([publishing](../../account/README.md#marketplace-list)).
+
+- Until the owner makes it, a test key without a private half is pinned, and no release can be made:
+  `scripts/release.sh` and `scripts/rust-release.sh` stop, the box doesn't compile with a version,
+  and a built program that holds the test key isn't packaged. Nor is there one until the pinned key
+  has signed a list (`scripts/marketplace-pin.sh`), so a key nobody has is never released.
+- **What's signed** is what's committed, as its sources make it, with a revision above the published
+  one, and the day it was signed. Whoever controls the address can still hold a list back; the day
+  is there for a later version to say so.
+- **Without a digest** an add is still taken from an app or computer from before digests, as this
+  computer's list has the entry (`as_shown`, COMPAT). The list it comes from is signed either way.
 
 ## Short setup codes
 

@@ -338,6 +338,7 @@ impl Market {
         match self.list_state {
             Some("checking") => page["late"] = json!(format!("Checking with {}…", self.main_name())),
             Some("unanswered") => page["late"] = json!(format!("{} isn’t answering. Something added elsewhere may be missing here.", self.main_name())),
+            Some("catalog") => page["catalogLate"] = json!("The catalog couldn’t be refreshed. Showing the last available copy."),
             _ => {}
         }
         page

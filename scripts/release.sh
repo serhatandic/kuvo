@@ -1170,6 +1170,11 @@ status_of() {
 status() { release_of "$@"; status_of; }
 
 SHIPPING=0
+# No release with the Marketplace list's test key, from its first step to its last. (The box doesn't
+# build with it either: box/crates/kuvo_keeper/src/marketplace_key.rs.)
+case "${1:-}" in
+    ship|build|sign|publish) ./scripts/marketplace-pin.sh >/dev/null || die "nothing was done." ;;
+esac
 phase() {
     PHASE=$1
     say "→ $PHASE"

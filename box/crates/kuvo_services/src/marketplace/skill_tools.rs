@@ -317,7 +317,9 @@ impl MarketplaceService {
             self.skill_restore(&json!({ "id": entry["id"] })).await
         } else {
             let state = self.read_state()?;
-            let seen = match self.catalog.catalog().skills.into_iter().find(|own| own.id == skill) {
+            // (From the list only in the version that was deleted: a later one was never looked at.)
+            let had = removal_for(&state, skill).and_then(|removed| removed.managed.as_ref()?.version.clone());
+            let seen = match self.catalog.catalog().skills.into_iter().find(|own| own.id == skill && had.as_ref() == Some(&own.version)) {
                 Some(own) => json!({ "version": own.version, "revision": skill_revision(&Self::offer_skill(&own)) }),
                 None => removal_for(&state, skill).and_then(|removed| removed.builtin.as_ref()).map(builtin_available)
                     .ok_or_else(|| no(409, "This skill can't be restored any more."))?,

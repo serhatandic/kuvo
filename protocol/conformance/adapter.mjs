@@ -160,6 +160,8 @@ export function isolatedEnv(root) {
     ...(process.platform === "win32" ? { APPDATA: appdata, LOCALAPPDATA: localappdata } : {}),
     GIT_CONFIG_GLOBAL: gitConfig, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0",
     KUVO_TEST_NO_POWER_ASSERTIONS: "1", KUVO_TEST_VAULT_STORE: "1",
+    // (The Marketplace lists made up here are signed with a key of their own: marketplace-fixture.mjs.)
+    KUVO_TEST_MARKETPLACE_KEY: "6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw=",
     // (Storage names what's worth clearing: here, a few bytes are.)
     KUVO_TEST_WORTH_A_ROW: "1",
     // The resident's inbox tests use its real 45-second window with a virtual clock.

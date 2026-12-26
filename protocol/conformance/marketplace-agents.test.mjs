@@ -9,7 +9,7 @@ import test from "node:test";
 import { request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { offShape } from "./match.mjs";
-import { fixtureAgent, fixtureCatalog, fixtureRevision, seedCatalog } from "./marketplace-fixture.mjs";
+import { fixtureAgent, fixtureCatalog, fixtureRevision, keptCatalog, seedCatalog, signedCatalog } from "./marketplace-fixture.mjs";
 import { wakesOf } from "./wakes.mjs";
 import { settingsOf } from "./settings-store.mjs";
 
@@ -43,7 +43,9 @@ test("New Bot and Marketplace both use the newest catalog, with no bundled agent
         id: fixtureAgent.id, name: fixtureAgent.title, job: fixtureAgent.summary,
         instructions: fixtureAgent.instructions, look: fixtureAgent.look,
         personality: fixtureAgent.personality, wantsProject: fixtureAgent.wantsProject,
+        digest: area.items[0].digest,
       }]);
+      assert.match(area.items[0].digest, /^[0-9a-f]{64}$/);
       assert.equal(offShape("GET", "kuvo/bots/templates", templates), null);
       const filtered = await ask(`kuvo/marketplace?category=${encodeURIComponent(fixtureAgent.category)}`);
       assert.equal(filtered.status, 200, filtered.text);
@@ -65,7 +67,7 @@ async function catalogServer(t, serve) {
     server.close(resolve);
     server.closeAllConnections();
   }));
-  return { KUVO_TEST_MARKETPLACE_CATALOG: `http://127.0.0.1:${server.address().port}/v1/marketplace` };
+  return { KUVO_TEST_MARKETPLACE_CATALOG: `http://127.0.0.1:${server.address().port}/v1/marketplace/signed` };
 }
 
 test("Startup and opening Marketplace fetch privately, keeping the latest usable catalog offline", { timeout: 90000 }, async t => {
@@ -73,7 +75,7 @@ test("Startup and opening Marketplace fetch privately, keeping the latest usable
   const { look, personality, wantsProject, ...bare } = fixtureAgent;
   const calls = [];
   const tag = 'W/"first"';
-  let serve = res => res.writeHead(200, { ETag: tag }).end(JSON.stringify(fixtureCatalog(fixtureRevision, [bare])));
+  let serve = res => res.writeHead(200, { ETag: tag }).end(signedCatalog(fixtureCatalog(fixtureRevision, [bare])));
   const env = await catalogServer(t, (req, res) => {
     calls.push([req.method, req.url, req.headers]);
     serve(res);
@@ -88,11 +90,14 @@ test("Startup and opening Marketplace fetch privately, keeping the latest usable
     assert.equal(offShape(method, route, answer), null);
     return answer.json;
   };
-  const templates = async () => (await ask("GET", "kuvo/bots/templates")).templates;
+  const templates = async () => (await ask("GET", "kuvo/bots/templates")).templates.map(({ digest, ...shown }) => {
+    assert.match(digest, /^[0-9a-f]{64}$/);
+    return shown;
+  });
   const browse = () => ask("GET", "kuvo/marketplace");
   const ids = page => page.areas.find(area => area.id === "agents").items.map(row => row.id);
   const refresh = () => ask("POST", "kuvo/marketplace/refresh");
-  const cache = path.join(lab.home, "box", "marketplace", "catalog-v1.json");
+  const cache = keptCatalog(lab.home);
   await until(() => fs.existsSync(cache), "The resident did not fetch the catalog on its own.");
   const template = { id: bare.id, name: bare.title, job: bare.summary, instructions: bare.instructions };
   assert.deepEqual(await templates(), [template]);
@@ -109,7 +114,7 @@ test("Startup and opening Marketplace fetch privately, keeping the latest usable
   assert.equal(calls[1][2]["if-none-match"], tag);
   for (const [method, url, headers] of calls) {
     assert.equal(method, "GET");
-    assert.equal(url, "/v1/marketplace");
+    assert.equal(url, "/v1/marketplace/signed");
     assert.deepEqual(Object.keys(headers).filter(key => !["host", "accept", "accept-encoding", "if-none-match", "connection"].includes(key)), []);
   }
 
@@ -126,7 +131,7 @@ test("Startup and opening Marketplace fetch privately, keeping the latest usable
     { ...next.apps[0], id: "garden", title: "Garden again", url: "https://garden.invalid/mcp" },
   ];
   next.skills.push({ ...next.skills[0], id: "no-files", files: [] });
-  held.writeHead(200, { ETag: '"next"' }).end(JSON.stringify(next));
+  held.writeHead(200, { ETag: '"next"' }).end(signedCatalog(next));
   const fresh = await until(async () => {
     const page = await browse();
     return !page.readAgainIn && page;
@@ -136,7 +141,7 @@ test("Startup and opening Marketplace fetch privately, keeping the latest usable
   assert.deepEqual(await templates(), [template]);
   assert.equal(calls.length, 2, "reading the result must not start another check");
   const good = fs.readFileSync(cache, "utf8");
-  assert.equal(JSON.parse(good).revision, next.revision);
+  assert.deepEqual(JSON.parse(Buffer.from(JSON.parse(good).list, "base64")), next);
   serve = res => res.writeHead(304).end();
   assert.deepEqual(await refresh(), { refreshed: false });
   const newer = next.revision + 1;
@@ -148,7 +153,7 @@ test("Startup and opening Marketplace fetch privately, keeping the latest usable
     [200, { format: 1, revision: newer, apps: [], skills: [], agents: [] }],
     [200, fixtureCatalog(0, [])], [200, fixtureCatalog(fixtureRevision, [])], [200, fixtureCatalog(next.revision, [])],
   ]) {
-    serve = res => res.writeHead(status, { ETag: '"bad"' }).end(typeof body === "string" ? body : JSON.stringify(body));
+    serve = res => res.writeHead(status, { ETag: '"bad"' }).end(typeof body === "string" ? body : signedCatalog(body));
     assert.equal((await refresh()).refreshed, false);
     assert.equal(calls.at(-1)[2]["if-none-match"], '"next"');
     assert.ok(fs.readFileSync(cache, "utf8") === good);
@@ -164,7 +169,7 @@ test("Startup and opening Marketplace fetch privately, keeping the latest usable
   }, "The offline page did not finish checking.");
   assert.deepEqual(ids(offline), [bare.id]);
   assert.deepEqual(offline.areas.find(area => area.id === "apps").items.map(row => row.id), ["garden"]);
-  serve = res => res.end(JSON.stringify(fixtureCatalog(newer, [])));
+  serve = res => res.end(signedCatalog(fixtureCatalog(newer, [])));
   assert.equal((await refresh()).refreshed, true);
   assert.deepEqual(await templates(), []);
   assert.deepEqual(ids(await browse()), []);
@@ -195,7 +200,7 @@ test("Bots are loading while the catalog is checked, then empty, unread or liste
     assert.equal(area(page, "agents"), undefined, "no bots are known, and the catalog has not answered");
     assert.ok(page.readAgainIn > 0);
   }
-  held.end(JSON.stringify(fixtureCatalog(fixtureRevision, [])));
+  held.end(signedCatalog(fixtureCatalog(fixtureRevision, [])));
   const empty = await until(async () => area(await ask("GET", "kuvo/marketplace"), "agents"), "The check did not finish.");
   assert.equal(empty.count, 0);
   assert.equal(empty.empty, "No ready-made bots yet.");
@@ -203,11 +208,13 @@ test("Bots are loading while the catalog is checked, then empty, unread or liste
 
   serve = res => res.writeHead(503).end();
   assert.equal(await refresh(), false);
-  const unread = area(await ask("GET", "kuvo/marketplace"), "agents");
+  const behind = await ask("GET", "kuvo/marketplace");
+  assert.equal(behind.page.catalogLate, "The catalog couldn’t be refreshed. Showing the last available copy.");
+  const unread = area(behind, "agents");
   assert.equal(unread.here.problem, "The catalog download failed.");
   assert.equal(unread.empty, unread.here.problem);
 
-  serve = res => res.end(JSON.stringify(fixtureCatalog(fixtureRevision + 1)));
+  serve = res => res.end(signedCatalog(fixtureCatalog(fixtureRevision + 1)));
   assert.equal(await refresh(), true);
   const looks = listed => listed.items.map(row => [row.id, row.look]);
   const known = [[fixtureAgent.id, fixtureAgent.look]];
@@ -233,7 +240,7 @@ test("Catalog edits and removals leave the added integration, skill and bot inta
   original.apps = [app];
   original.skills = original.skills.filter(skill => fixtureAgent.skills.includes(skill.id));
   let published = original;
-  const env = await catalogServer(t, (_req, res) => res.end(JSON.stringify(published)));
+  const env = await catalogServer(t, (_req, res) => res.end(signedCatalog(published)));
   const lab = await computer("Lab", undefined, () => env);
   const { home } = lab;
   write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
@@ -244,7 +251,7 @@ test("Catalog edits and removals leave the added integration, skill and bot inta
     assert.equal(answer.status, status, answer.text);
     return answer.json;
   };
-  await until(() => fs.existsSync(path.join(home, "box", "marketplace", "catalog-v1.json")), "No catalog received.");
+  await until(() => fs.existsSync(keptCatalog(home)), "No catalog received.");
   const integration = "marketplace/apps/garden";
   await ask(`${integration}/add`, {});
   const agent = `marketplace/agents/${fixtureAgent.id}`;
@@ -403,7 +410,7 @@ test("Marketplace can add an agent on another computer", { timeout: 120000 }, as
   seedCatalog(studio.home);
   const newer = fixtureCatalog(fixtureRevision + 1);
   newer.apps = [{ ...newer.apps[0], id: "lab-only", url: "https://lab.invalid/mcp" }];
-  write(path.join(lab.home, "box", "marketplace", "catalog-v1.json"), JSON.stringify(newer));
+  write(keptCatalog(lab.home), signedCatalog(newer));
   for (const { home } of [studio, lab]) {
     write(path.join(home, "bin", "bot-words.json"), fs.readFileSync(words));
     write(path.join(home, "box", "opencode.json"), "{}\n");
