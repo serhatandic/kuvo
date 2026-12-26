@@ -49,6 +49,7 @@ pub struct Before {
     from: Value,
     to: Value,
     /// Each field it says differently: what it was, or nothing where it wasn't there.
+    /// (Of an item that's gone, only where a change kept before this one needs them: `forget`.)
     fields: BTreeMap<String, Vec<Value>>,
     /// Whether the change says the version it became.
     said: bool,
@@ -87,6 +88,16 @@ impl Before {
 }
 
 impl Diff {
+    /// The items that are gone with it, with what they said.
+    pub fn gone(&self) -> impl Iterator<Item = &str> {
+        self.was.iter().filter(|(_, was)| was.to.is_null() && !was.fields.is_empty()).map(|(id, _)| id.as_str())
+    }
+
+    /// Lets go of what an item that's gone said.
+    pub fn forget(&mut self, id: &str) {
+        if let Some(was) = self.was.get_mut(id) { was.fields.clear(); }
+    }
+
     /// As it's saved.
     pub fn kept(&self) -> Result<Value, Error> {
         let mut kept = serde_json::to_value(self).map_err(io::Error::other)?;
@@ -103,14 +114,14 @@ impl Diff {
     }
 }
 
-/// The most that changes say once they're put together: a computer that lacks more gets the whole queue.
+/// The most that changes say once they're put together, in characters: as much as is kept of them.
 const MOST: usize = 4_000_000;
 
 /// Changes as they were made, from how they're saved: `now` has the items as they are after the last
 /// of them. None: they lead somewhere else, or are too much.
 pub fn told(mut steps: Vec<Value>, now: &[&Items]) -> Result<Option<Vec<Value>>, Error> {
     let mut versions = HashMap::<String, (Value, Fields)>::new();
-    let mut bytes = 0;
+    let mut length = 0;
     for step in steps.iter_mut().rev() {
         let Some(was) = step.as_object_mut().and_then(|step| step.shift_remove("was")) else { continue };
         let was: BTreeMap<String, Before> = serde_json::from_value(was).map_err(io::Error::other)?;
@@ -126,8 +137,8 @@ pub fn told(mut steps: Vec<Value>, now: &[&Items]) -> Result<Option<Vec<Value>>,
                 let part = step["items"].as_array_mut().into_iter().flatten().find(|part| part[0] == *id);
                 let Some(version) = part.and_then(|part| said(&mut part[1])) else { return Ok(None) };
                 version["fields"] = fields.clone().into();
-                bytes += version.to_string().len();
-                if bytes > MOST { return Ok(None); }
+                length += version.to_string().chars().count();
+                if length > MOST { return Ok(None); }
             }
             for (name, mut value) in was.fields {
                 match value.pop() {
@@ -480,6 +491,15 @@ mod tests {
         }
         let now = items(states.last().unwrap());
         for from in 0..=sent.len() {
+            assert_eq!(told(kept[from..].to_vec(), &[&now]).unwrap().unwrap(), sent[from..], "{from}");
+        }
+        // One that's gone is kept without what it said, where the changes before it don't need that.
+        let id = last["id"].as_str().unwrap();
+        let gone = kept.iter().position(|step| step["items"] == json!([[id, null]])).unwrap();
+        let needing = kept[..gone].iter().rposition(|step| step["was"][id]["said"] == true).unwrap();
+        assert_ne!(kept[gone]["was"][id]["fields"], json!({}));
+        kept[gone]["was"][id]["fields"] = json!({});
+        for from in needing + 1..=sent.len() {
             assert_eq!(told(kept[from..].to_vec(), &[&now]).unwrap().unwrap(), sent[from..], "{from}");
         }
         let (long, short) = (sent[10].to_string().len(), kept[10].to_string().len());

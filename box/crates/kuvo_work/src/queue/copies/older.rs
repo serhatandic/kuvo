@@ -149,7 +149,7 @@ impl Copies {
                 }),
                 None => None,
             };
-            self.send(host, change.filter(|change| self.0.outbox.fits(change))
+            self.send(host, change.filter(|change| self.0.outbox.fits(&key, change))
                 .unwrap_or_else(|| at_words(setup, mark.position())));
         }
         Ok(())

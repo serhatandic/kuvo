@@ -2496,4 +2496,5 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A bot being moved to another computer stays in its place in the sidebar, among your pins and in its open conversation the whole time, on every computer, and its row says where it’s going. Before, it was gone from the lists until the move was over. Bots are now in the order you made them, Chief first, whichever computer each is on.
 - After a bot moved to another computer, what it’s told about its memory there comes with the memory itself. Before, it could read as if its memory were empty. Its watches run in its own folder there at once.
 - A change in the Work Queue saves only what changed. A new note on a long item is one short entry on the disk; before, the whole item was written again, with all its notes and history.
-- A Work Queue of any size reaches your other computers. Before, a list over 128 MB stopped syncing until it was shortened.
+- A Work Queue item with very many long notes, over about 6 MB together, now reaches your other computers too. Before, it never did, and nothing said so.
+- A computer that becomes the main one waits for a long Work Queue to arrive over a slow line. Before, after half a minute it went on from its own older copy.

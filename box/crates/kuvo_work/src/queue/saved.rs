@@ -15,6 +15,7 @@ use kuvo_store::{
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use std::{
+    borrow::Cow,
     cell::RefCell,
     collections::{BTreeMap, HashMap, HashSet},
     io,
@@ -250,7 +251,15 @@ impl Step {
                 tables.remove_receipts_before(ADDED, *at)?;
                 tables.remove_made_before(*at)
             }
-            Self::Counted { before, diff } => tables.put_step(before, &diff.check, &diff.kept().map_err(io::Error::other)?),
+            Self::Counted { before, diff } => {
+                let mut kept = Cow::Borrowed(diff);
+                if diff.gone().next().is_some() {
+                    // (What's deleted for good isn't written once more, unless an earlier change needs it.)
+                    let needed = tables.steps_need()?;
+                    for id in diff.gone().filter(|id| !needed.contains(*id)) { kept.to_mut().forget(id); }
+                }
+                tables.put_step(before, &diff.check, &kept.kept().map_err(io::Error::other)?)
+            }
             Self::ActsUntil(now) => tables.remove_receipts_before(ACT, *now),
             Self::AnswersBefore(at) => tables.let_answers_go(TOOL, *at),
         }

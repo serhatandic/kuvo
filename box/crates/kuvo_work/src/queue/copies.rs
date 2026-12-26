@@ -128,6 +128,7 @@ struct CatchUp {
     // Once discovery ends, retry only the local transition. A failed
     // attempt leaves its input intact.
     retry: Option<(Instant, Duration)>,
+    /// Who was asked for its copy, and when it was asked or last sent a page of it.
     giver: Option<(ComputerKey, Instant)>,
     pages: Pages<Row>,
 }
@@ -178,6 +179,16 @@ impl CatchUp {
         self.giver = Some((key, Instant::now()));
         self.pages = Pages::default();
         Some(key)
+    }
+
+    /// (A long copy over a slow line takes longer than `GIVING`: its giver has as long for each page.)
+    fn page(&mut self, now: Instant, at: Position, page: usize, of: usize, rows: Vec<Row>) -> Option<Vec<Row>> {
+        if let Some((_, heard)) = &mut self.giver { *heard = now; }
+        self.pages.add(at, page, of, rows)
+    }
+
+    fn waits(&self, now: Instant) -> bool {
+        self.giver.is_some_and(|(_, heard)| now - heard < GIVING)
     }
 
     fn discover<T>(&mut self, online: Vec<(ComputerKey, T)>) -> Vec<T> {
@@ -284,8 +295,8 @@ impl Copies {
         Self(Arc::new(Inner {
             store,
             setup,
+            outbox: Outbox::new(relay, "Work Queue copy", peers.clone()),
             peers,
-            outbox: Outbox::new(relay, "Work Queue copy", kuvo_peers::queue_copy_mails),
             lock: Box::new(lock),
             main: Default::default(),
             member: Default::default(),
@@ -562,7 +573,7 @@ impl Copies {
                     Some(steps) => steps.clone(),
                     None => {
                         let steps = self.changes(setup, before.clone()).await?.map(|(steps, last)| (json!({"steps":steps}), last))
-                            .filter(|(value, _)| self.0.outbox.fits(value));
+                            .filter(|(value, _)| self.0.outbox.fits(&key, value));
                         lacking.insert(before, steps.clone());
                         steps
                     }
@@ -680,7 +691,7 @@ impl Copies {
             let with = lacks.and_then(|(steps, last)| {
                 let mut value = acted(answer.status, &answer.value);
                 value["steps"] = steps.into();
-                self.0.outbox.fits(&value).then_some((value, last))
+                self.0.outbox.fits(&to, &value).then_some((value, last))
             });
             match with {
                 Some((with, last)) => {
@@ -742,8 +753,8 @@ impl Copies {
         for host in catching.discover(self.online().into_iter().chain(self.older()).collect()) {
             self.send(host, json!({"copyState":{"setup":setup,"term":term}}));
         }
-        if let Some((giver, since)) = catching.giver {
-            if since.elapsed() < GIVING && !self.0.peers.view().away(&giver) {
+        if let Some((giver, _)) = catching.giver {
+            if catching.waits(Instant::now()) && !self.0.peers.view().away(&giver) {
                 return Ok(Some(now + 1_000));
             }
             eprintln!("Work Queue: one of the furthest copies didn't arrive.");
@@ -1044,7 +1055,7 @@ impl Copies {
             let value = json!({"steps":steps,"from":at});
             let size = value.to_string().len();
             let whole = || items.iter().map(|item| serde_json::to_string(&*item.saved).map_or(0, |text| text.len())).sum::<usize>();
-            if self.0.outbox.fits(&value) && (size < SMALL || size < whole()) {
+            if self.0.outbox.fits(&from, &value) && (size < SMALL || size < whole()) {
                 main.sent.insert(from, last);
                 self.send(to, value);
                 return Ok(());
@@ -1077,7 +1088,7 @@ impl Copies {
             && let Some((steps, _)) = self.changes(setup, from.into()).await?
         {
             let value = json!({"copyGiven":{"setup":setup,"term":term,"from":from,"steps":steps}});
-            if self.0.outbox.fits(&value) {
+            if self.0.outbox.fits(to, &value) {
                 self.send_to(to, value);
                 return Ok(());
             }
@@ -1124,7 +1135,7 @@ impl Copies {
                 return Ok(());
             }
             let (page, of) = (given["page"].as_u64().unwrap_or(0) as usize, given["of"].as_u64().unwrap_or(1) as usize);
-            let Some(rows) = catching.pages.add(at, page, of, rows_of(&given["rows"])?) else { return Ok(()) };
+            let Some(rows) = catching.page(Instant::now(), at, page, of, rows_of(&given["rows"])?) else { return Ok(()) };
             let check = given["check"].as_str().unwrap_or_default().to_owned();
             let copy = files::Replica::new(at, rows)?;
             let own = { let held = held.clone(); self.blocking(move |store| files::held(store, &held)).await? };

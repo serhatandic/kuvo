@@ -875,6 +875,23 @@ mod tests {
         assert_eq!(own_rows(&next).unwrap()[0].item["title"], "Confirmed");
     }
 
+    /// A new main took the queue over from its own older copy when the furthest one took longer than
+    /// half a minute to arrive.
+    #[test]
+    fn a_long_copy_on_a_slow_line_is_waited_for() {
+        let mut catching = CatchUp::new("lab", 2);
+        catching.answers.insert([2; 32], holds((1, 7), "theirs"));
+        assert_eq!(catching.next_giver(&holds((1, 6), "own")), Some([2; 32]));
+        let mut now = catching.giver.unwrap().1;
+        for page in 0..200 {
+            now += std::time::Duration::from_secs(29);
+            assert!(catching.waits(now), "page {page}");
+            let rows = vec![row("usr_you", &format!("wqi_{page}"), 9, "Theirs")];
+            assert_eq!(catching.page(now, (1, 7), page, 200, rows).map(|rows| rows.len()), (page == 199).then_some(200));
+        }
+        assert!(!catching.waits(now + std::time::Duration::from_secs(30)), "one that stopped sending isn't");
+    }
+
     #[test]
     fn a_failed_takeover_reuses_the_complete_copy_once_it_can_be_saved() {
         let home = tempfile::tempdir().unwrap();

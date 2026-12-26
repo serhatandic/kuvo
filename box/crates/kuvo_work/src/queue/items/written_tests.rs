@@ -165,6 +165,23 @@ async fn a_change_writes_the_same_however_much_the_item_has() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Items deleted a month ago go for good, and none of their text is written again for it.
+#[tokio::test]
+async fn an_item_that_goes_for_good_isnt_written_once_more() {
+    let folder = tempfile::tempdir().unwrap();
+    let home = folder.path();
+    let mut old = with_offline_history(item(BUSY, 1, 190, 45), 2);
+    let now = kuvo_store::now_ms();
+    old["removed"] = json!({"at":now,"by":{"user":true}});
+    let (queue, _routes, _kept) = queue(home, vec![old, item(OTHER, 2, 0, 0)]).await;
+    let link = queue.start_link();
+    let counted = Counted::of(home);
+    assert!(link.0.expire_deleted(now + 31 * 24 * 60 * 60 * 1_000).is_ok());
+    let written = counted.take();
+    assert!(written.contains_key("step"), "{written:?}");
+    assert!(bytes(&written) < 2_000, "{written:?}");
+}
+
 /// A new note is one row, a change of status one line of history, and the notes and history that were
 /// there aren't written again.
 #[tokio::test]

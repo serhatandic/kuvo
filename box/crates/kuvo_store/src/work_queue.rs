@@ -11,7 +11,7 @@ use crate::{attachment_changes, sqlite};
 pub use sqlite::Error;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
-use std::{io, path::Path, sync::LazyLock};
+use std::{collections::HashSet, io, path::Path, sync::LazyLock};
 
 pub const FILE: &str = "run/work-queue/queue.db";
 pub const FAMILY: &str = "Work Queue";
@@ -279,6 +279,12 @@ impl Tables<'_> {
         let mut query = self.0.prepare_cached("SELECT json FROM step WHERE n > ?1 ORDER BY n")?;
         let steps = query.query_map([n], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
         steps.iter().map(|json| parsed(json, "change")).collect::<Result<_, _>>().map(Some)
+    }
+
+    /// The items whose texts a change kept here leaves out: they're put together from a later one.
+    pub fn steps_need(&self) -> Result<HashSet<String>, sqlite::Error> {
+        self.0.prepare_cached("SELECT DISTINCT was.key FROM step, json_each(step.json, '$.was') AS was
+            WHERE json_extract(was.value, '$.said')")?.query_map([], |row| row.get(0))?.collect::<Result<_, _>>().map_err(Into::into)
     }
 
     /// Whether changes kept here lead from one place to another.

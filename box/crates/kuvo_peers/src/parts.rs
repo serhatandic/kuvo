@@ -138,11 +138,11 @@ pub fn work_queue_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
     queue_mails(payload, at, false, MAX_PARTS)
 }
 
-/// For the copies of the queue: an item with as many long notes as it can have, and an offline
-/// client's history of them, is more than `MAX_PARTS`. (A release before `LONG_FEATURE` takes in no
-/// more of it than when it wasn't sent.)
-pub fn queue_copy_mails(payload: Value, at: i64) -> Option<Vec<Envelope>> {
-    queue_mails(payload, at, false, LONG_PARTS)
+/// The same for a list's mail (`copies`). An item with as many long notes as it can have, and an
+/// offline client's history of them, is more than `MAX_PARTS`: `long`, for a computer with
+/// `LONG_FEATURE`.
+pub(crate) fn list_mails(payload: Value, at: i64, long: bool) -> Option<Vec<Envelope>> {
+    queue_mails(payload, at, false, if long { LONG_PARTS } else { MAX_PARTS })
 }
 
 /// Quiet Work Queue reads mark every frame, including a one-frame reply.
@@ -368,8 +368,8 @@ mod tests {
     fn the_largest_item_goes_to_the_other_computers() {
         let item = json!({"notes":vec!["\u{8a9e}".repeat(20_000); 200],"offlineEdits":vec!["\u{8a9e}".repeat(20_000); 200]});
         let queue = json!({"queue":{"page":0,"of":1,"rows":[item]}});
-        let mails = queue_copy_mails(queue.clone(), 42).unwrap();
-        assert!(work_queue_mails(queue.clone(), 42).is_none());
+        let mails = list_mails(queue.clone(), 42, true).unwrap();
+        assert!(list_mails(queue.clone(), 42, false).is_none(), "a release before takes no more than 200 parts");
         let mut receiver = WorkQueueParts::default();
         let mut taken = None;
         for mut mail in mails {
