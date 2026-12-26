@@ -57,6 +57,10 @@ mod live_line;
 #[path = "shots/group_rows.rs"]
 mod group_rows;
 
+/// The picture on the GitHub page (`readme`).
+#[path = "shots/readme.rs"]
+mod readme;
+
 /// A turn's steps opened above its line, in every state (`steps-*`).
 #[path = "shots/turn_steps.rs"]
 mod turn_steps;
@@ -9957,6 +9961,7 @@ fn main() -> anyhow::Result<()> {
     dots_shots(&mut cx, &only, &out)?;
     pieces::shots(&mut cx, &only, &out)?;
     group_rows::shots(&mut cx, &only, &out)?;
+    readme::shots(&mut cx, &only, &out)?;
     live_line::shots(&mut cx, &only, &out)?;
     bot_chat::shots(&mut cx, &only, &out)?;
     usage_card::shots(&mut cx, &only, &out)?;

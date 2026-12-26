@@ -35,7 +35,7 @@ fn yours(id: &str, at: f64, words: &str) -> Value {
 }
 
 /// The agent's turn, finished (`completed`) or still going (none).
-fn turn(id: &str, at: f64, completed: Option<f64>, content: Vec<Value>) -> Value {
+pub(super) fn turn(id: &str, at: f64, completed: Option<f64>, content: Vec<Value>) -> Value {
     let mut turn = json!({ "type": "assistant", "id": id, "time": { "created": at }, "agent": "build", "content": content });
     if let Some(completed) = completed {
         turn["time"]["completed"] = json!(completed);
@@ -44,11 +44,11 @@ fn turn(id: &str, at: f64, completed: Option<f64>, content: Vec<Value>) -> Value
     turn
 }
 
-fn idle(id: &str, at: f64) -> Value {
+pub(super) fn idle(id: &str, at: f64) -> Value {
     json!({ "type": "idle", "id": id, "time": { "created": at }, "outcome": "succeeded" })
 }
 
-fn text(words: &str) -> Value {
+pub(super) fn text(words: &str) -> Value {
     json!({ "type": "text", "text": words })
 }
 
@@ -130,7 +130,7 @@ fn bots(now: f64) -> Vec<Value> {
 
 /// Your computers as `kuvo/computers` lists them, each with what's at work on it (`studio_away`:
 /// studio-mini is asleep).
-fn computers(at_work: &[(&str, Vec<(&str, &str, &str)>)], studio_away: bool) -> Vec<Value> {
+pub(super) fn computers(at_work: &[(&str, Vec<(&str, &str, &str)>)], studio_away: bool) -> Vec<Value> {
     let computer = |key: &str, name: &str, kind: &str, system: &str| {
         let work: Vec<Value> = at_work
             .iter()
@@ -165,7 +165,7 @@ fn computers(at_work: &[(&str, Vec<(&str, &str, &str)>)], studio_away: bool) -> 
 }
 
 /// A session as a box lists it.
-fn session_facts(folder: &str, title: &str, created: f64, updated: f64, running: bool, branch: Option<&str>) -> Value {
+pub(super) fn session_facts(folder: &str, title: &str, created: f64, updated: f64, running: bool, branch: Option<&str>) -> Value {
     let mut facts = json!({ "kind": "project", "directory": folder, "project": folder, "title": title, "created": created, "updated": updated });
     if running {
         facts["running"] = json!(true);
@@ -189,7 +189,7 @@ impl StandIn {
     }
 
     /// What every scene shares: this computer, the repo, the bots, the other computers.
-    fn landing_world(&self, scene: &str, now: f64) {
+    pub(super) fn landing_world(&self, scene: &str, now: f64) {
         let mut state = self.state();
         state.name = Some("MacBook Pro".into());
         state.projects.clear();

@@ -1,142 +1,90 @@
-<p align="center"><img src="docs/images/icon.png" alt="" width="128" height="128"></p>
+<p align="center"><img src="docs/images/icon.png" alt="Kuvo" width="96" height="96"></p>
 
-<h1 align="center">Kuvo</h1>
-
-<p align="center"><strong>Your bots. Your computers. Any model.</strong></p>
+<h1 align="center">All your agents.<br>All your machines.<br>One app.</h1>
 
 <p align="center">
-  <a href="https://github.com/serhatandic/kuvo/releases"><img src="https://img.shields.io/github/v/release/serhatandic/kuvo?label=release" alt="Release"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg" alt="License: PolyForm Noncommercial 1.0.0"></a>
+  Kuvo runs coding agents and bots on every computer you own, and brings them together in one desktop app.<br>
+  Use the plans you already pay for, an API key, or free models without an account.
+</p>
+
+<p align="center">
+  <a href="#get-kuvo"><strong>Get Kuvo</strong></a> ·
+  <a href="https://www.kuvo.run">Website</a> ·
+  <a href="https://www.kuvo.run/docs/">Docs</a> ·
+  <a href="https://github.com/serhatandic/kuvo/issues/new/choose">Report a bug</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/serhatandic/kuvo/releases/latest"><img src="https://img.shields.io/github/v/release/serhatandic/kuvo?label=stable" alt="Newest stable release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-PolyForm%20Noncommercial-blue" alt="License: PolyForm Noncommercial 1.0.0"></a>
 </p>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshot-dark.webp">
-  <img src="docs/images/screenshot-light.webp" alt="Kuvo with bots, a group chat, chats and a project in the sidebar, and a finished session beside the changes it made" width="100%">
+  <img src="docs/images/screenshot-light.webp" alt="Kuvo: bots, group chats and projects from three computers in the sidebar, a chat with the bot that leads a plant shop's code, and beside it the three sessions it has at work on three different agents" width="100%">
 </picture>
 
-Kuvo is a native harness for coding agents that works with any
-model, on macOS, Linux and Windows. [opencode](https://github.com/anomalyco/opencode),
-unmodified, is one of its coding agents. The GPUI desktop app in `gpui/` brings together sessions by
-project, Git changes you can inspect, and a side
-panel with files, terminals and a browser the agent can use too.
+## What you get
 
-Use any model. Sign in with a subscription you already have, add an API key,
-or start with free models that need no account.
+- **Bots with one job each.** A bot keeps the build green or answers the support mail. It remembers what it learns, wakes itself up on a schedule, and tells you when it needs you.
+- **Group chats.** Put bots and sessions in one chat, each on its own agent and computer. They argue it out, and one of them brings you the result.
+- **The agents you already use.** Claude Code, Codex, Grok Build, Antigravity and OpenCode, as their makers built them. Pick the agent and model for each session, and see how much of each plan is left.
+- **All your computers in one app.** Your Mac, your Windows PC, your Linux server. You add one with a code and approve it, and its work goes on while the others sleep.
+- **One Work Queue.** You and your agents keep what's to do in one list, and you hand an item to a bot or a session.
+- **Everything beside the chat.** Changes to review and commit, files, terminals, and a browser the agent uses while you watch.
+- **A Vault for sign-ins and keys.** You choose which bot may use what. Website passwords and SSH keys can be used without the bot ever seeing them.
+- **A Marketplace.** Connect the services you work with, and add skills and ready-made bots.
 
-[Releases](https://github.com/serhatandic/kuvo/releases)
-· [Docs](https://kuvo.run/code/docs/)
-· [Report a bug](https://github.com/serhatandic/kuvo/issues/new/choose)
-· [Contact](mailto:info@kuvo.run)
-· [Build from source](#build-from-source)
+## Get Kuvo
 
-## Features
+What you see above is Kuvo 0.8. It's in beta on Mac, Windows and Linux, and you can use it today. The newest stable version is 0.7.2, for Mac only.
 
-- **Bots.** AI teammates with a name, a look and one job each, like keeping
-  the build green or sending a morning standup. They remember what they
-  learn, wake themselves up on a schedule, and talk things through in group
-  chats. Put one on your own server or another Mac and it keeps working while your Mac
-  is off: a free, self-hosted
-  [alternative to Grok Bot](https://kuvo.run/code/grok-bot-alternative/).
-- **Any model.** Claude, GPT, Gemini, open models through OpenRouter,
-  and the rest of opencode's providers. Pick the model and effort for
-  each message.
-- **Changes.** See changed lines under each file in the Changes tab. Stage,
-  unstage, discard or commit changes through the box.
-- **Files, terminals and a browser.** The side panel holds them as tabs: the
-  project's files with code highlighted and Markdown rendered, your shell in
-  the project folder, and a web browser.
-- **Browsing for the agent, with any model.** The agent opens pages in the
-  panel's browser, reads them, clicks, types and scrolls, and you see every
-  step.
-- **Sessions on your computers.** Add another Mac, Windows or Linux
-  computer by approving a setup code request. Switch to its sessions, bots and settings from the
-  desktop. Files and Changes follow the conversation's computer. The browser
-  view and interactive terminals need a socket-capable connection.
-- **Attach anything.** Drop, paste or pick files of any kind.
-- **Plans and spend in the menu bar.** Limits with pace and reset times, and
-  spend, for the accounts you connect: GitHub Copilot, ChatGPT (Codex),
-  OpenCode, OpenRouter and Z.ai.
-- **A native app.** A Rust interface built with GPUI.
+| Your computer | Beta (0.8) | Stable (0.7.2) |
+| --- | --- | --- |
+| **Mac** with Apple silicon, macOS 26 or later | [Download](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoCode.dmg) | [Download](https://github.com/serhatandic/kuvo/releases/latest/download/KuvoCode.dmg) |
+| **Windows 11** | [Intel or AMD](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoSetup-x64.exe) · [Arm](https://github.com/serhatandic/kuvo/releases/download/beta/KuvoSetup-arm64.exe) | |
+| **Linux** on x86-64 or Arm64 | [install.sh](https://github.com/serhatandic/kuvo/releases/download/beta/install.sh) | |
 
-## Getting started
+On Linux, run `sh install.sh` in the folder you saved it in, without `sudo`. On a server without a screen, run `sh install.sh --server`.
 
-On a Mac, Kuvo needs Apple silicon and macOS 26 or later. Linux and Windows
-have their own installers ([Linux](docs/architecture/linux-app.md),
-[Windows](docs/architecture/windows-app.md)).
+Then:
 
-1. Use the current maintainer build or [build from source](#build-from-source).
-   The first GPUI release is still in [release verification](docs/releases.md).
-2. Open the packaged app. It installs the local box.
-3. Open **Accounts** (⇧⌘K) to sign in or add an API key, or start with the
-   free models.
-4. Open a project folder (⌘O) and tell the agent what to build. It can read,
-   edit and run things there. To approve each edit and command first, choose
-   **Ask First** in the composer's mode menu.
+1. Open Kuvo and sign in to an agent you use, or skip that and start with a free model.
+2. Tell your first bot what to do, or open a project folder and start a session.
+3. To add another computer, choose **Settings › Add a Computer…** and type the code it shows on the other one.
 
-The [docs](https://kuvo.run/code/docs/) cover sessions, reviewing changes, the
-side panel and the usage menu.
+[Get started](https://www.kuvo.run/docs/get-started/) has the details.
 
 ## How it works
 
-- **opencode is one coding agent**, unmodified: the computer's own install,
-  which the box runs through its server when a conversation needs it.
-- **A box runs in the background** on every computer. On a Mac, Kuvo Helper
-  starts it; its keeper runs the coding agents even when the app is closed. The
-  desktop app connects to the box and follows its event stream to show live
-  transcripts.
-- **Every computer runs the same box.** Its sessions,
-  settings, agents and browser live in `~/.kuvo-code`. On macOS, Kuvo
-  Helper provides Keychain access. Linux keeps vault secrets encrypted in
-  the box home. The legacy Application Support box is a 0.7 import source.
-- **Claude Code, Codex, Grok Build and Antigravity** run beside opencode,
-  each as its maker built it. Sign in on the computer where they run.
-  A conversation can hand over to another agent.
-- **Remote access** uses the paired relay; SSH is only for adding a computer. Boxes exchange
-  end-to-end encrypted peer messages without the desktop. Their sessions,
-  scheduled wake-ups and group chats keep running with the desktop closed.
-- **The agent's browser** is Chrome for Testing on its box. The box installs
-  and verifies the browser and its dependencies. Agents can read and interact
-  with pages using its tools. The panel can show the live page over local or
-  paired-relay connections.
-- **Updates.** Sparkle updates the installed desktop app. The main computer
-  selects a signed box release for the setup. The boxes stage it while you
-  work, then follow the main's running release. A failed switch can roll back.
-- **The usage menu** shows what the box reads from the accounts you connect. Codex usage
-  comes from the Codex app’s sign-in on your Mac. The box renews sign-ins when they expire, as those tools would.
+Every computer runs its own Kuvo in the background. It runs the agents installed there, keeps their conversations, and goes on when the app is closed. The app shows you all of them.
+
+Your computers reach each other through Kuvo's relay. What they send is end-to-end encrypted, so the relay can't read it. Kuvo keeps its files in `~/.kuvo-code` on each computer.
+
+[How Kuvo works](docs/architecture/how-kuvo-works.md) explains the parts, and [docs/architecture](docs/architecture) goes into each one. Both the app and what runs behind it are written in Rust.
+
+## Build on Kuvo
+
+Four things are meant for others to use: [skills](docs/architecture/skills.md) (a folder with a `SKILL.md`), the [bot import file](docs/architecture/bot-import.md) (`kuvo-import.json`), `kuvo-code://` links that open a session, and the `kuvo-wake` command that wakes an agent later. Everything else, the [protocol](protocol/PROTOCOL.md) included, is internal and changes without notice.
 
 ## Build from source
 
-Local builds are for self-use and maintainer work.
-
-You need Rust and Xcode 27 or later.
+On a Mac with Apple silicon, Xcode 27 or later and Rust:
 
 ```sh
 git clone https://github.com/serhatandic/kuvo.git
-cd kuvo
-cd gpui
+cd kuvo/gpui
 ../scripts/cargo-locked.sh run -p kuvo
 ```
 
-See [gpui/README.md](gpui/README.md) for Rust setup and desktop app builds,
-and [box/README.md](box/README.md) for the box. See
-[CONTRIBUTING.md](CONTRIBUTING.md) for maintainer build and test instructions.
-See [How Kuvo works](docs/architecture/how-kuvo-works.md) for the architecture.
+[gpui/README.md](gpui/README.md) covers Rust setup, Windows and Linux, and [box/README.md](box/README.md) the part that runs in the background.
 
 ## Contributing and security
 
-Kuvo does not accept outside pull requests or code contributions.
-Bug reports and ideas are welcome as [GitHub issues](https://github.com/serhatandic/kuvo/issues).
-Report vulnerabilities privately as described in the [security policy](SECURITY.md).
+Bug reports and ideas are welcome as [issues](https://github.com/serhatandic/kuvo/issues). Kuvo doesn't accept outside pull requests or code contributions. Report vulnerabilities privately, as the [security policy](SECURITY.md) describes.
 
 ## License
 
-Kuvo is source-available under the
-[PolyForm Noncommercial License 1.0.0](LICENSE). You may use, study, modify,
-and redistribute it for permitted noncommercial purposes. Commercial use,
-including monetizing a fork or derivative, requires a separate written license
-from the copyright holder: write to [info@kuvo.run](mailto:info@kuvo.run). See [NOTICE](NOTICE) for the required copyright
-notice and [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) for the
-licenses of included dependencies.
+Kuvo is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE). You may use, study, modify and redistribute it for permitted noncommercial purposes. Commercial use, including monetizing a fork or derivative, requires a separate written license from the copyright holder: write to [info@kuvo.run](mailto:info@kuvo.run). See [NOTICE](NOTICE) for the required copyright notice and [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt) for the licenses of included dependencies.
 
-Kuvo is an independent project. It isn't affiliated with opencode or with
-the companies whose models and tools it works with.
+Kuvo is an independent project. It isn't affiliated with the companies and projects whose agents, models and tools it works with.
