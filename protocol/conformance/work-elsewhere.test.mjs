@@ -367,11 +367,7 @@ test("a lead on another computer starts a session here as if it lived here, then
   assert.deepEqual(await until(async () => {
     const stopped = await tool("stop_session", { session: made.id });
     return !stopped.isError && stopped;
-  }, "The lead never stopped it.", 30000, 500), {
-    // The agent heard the task but has not answered. Lab cannot confirm delivery to its lead.
-    text: 'Stopped "Sign-in". The message it was just given may not have arrived. If read_conversation shows no answer to it, send it again.',
-    isError: false,
-  });
+  }, "The lead never stopped it.", 30000, 500), { text: "Stopped \"Sign-in\".", isError: false });
   await until(() => lab.agents.sent("session/cancel").length === 1, "stopped on Lab");
 
   // A model it names that Lab has no account for: refused, saying so; nothing made.
