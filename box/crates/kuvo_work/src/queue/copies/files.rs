@@ -203,7 +203,7 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
     for diff in diffs {
         let before = applying.check.clone();
         if !applying.take(diff) { return Ok(Took::Not(own)); }
-        kept.push((before, diff));
+        kept.push((before, Diff { was: std::mem::take(&mut applying.was), ..diff.clone() }));
     }
     let (at, check) = (applying.at, applying.check.clone());
     let done = applying.done(diffs)?;
@@ -245,7 +245,7 @@ pub fn has_check(store: &Store, setup: &str, check: &str) -> Result<bool, Error>
 /// Whether the changes kept here lead from `check` to `own`. (They can lead somewhere else: this
 /// computer took a whole queue since that didn't come of them.)
 fn went_on(store: &Store, check: &str, own: &str) -> Result<bool, Error> {
-    Ok(store.steps_since(check)?.is_some_and(|steps| steps.last().is_some_and(|last| last["check"] == own)))
+    store.steps_lead(check, own)
 }
 
 /// The main says its queue is at `check`: the same, and kept that it's this main's.
@@ -678,7 +678,7 @@ mod tests {
         assert_eq!(read_mark(&peer), Some(Mark { setup: "lab".into(), main: "next".into(), term: 2, seq: 8, check: main.check }));
         // The old one, back as a member, is where the others were.
         write_main(&peer, &MainMark { setup: "lab".into(), term: 1, seq: 7, ready: true, check: "checked".into() }).unwrap();
-        let taken = take_steps(&peer, "lab", "next", &[Diff { at: None, items: Vec::new(), check: "other".into() }]).unwrap();
+        let taken = take_steps(&peer, "lab", "next", &[Diff { check: "other".into(), ..Diff::default() }]).unwrap();
         assert!(matches!(taken, Took::Not(_)));
     }
 
@@ -754,7 +754,7 @@ mod tests {
         write_main(&store, &MainMark { setup: "lab".into(), term: 2, seq: 7, ready: true, check: String::new() }).unwrap();
         step_down(&store, "lab".into(), "own".into(), (2, 7)).unwrap();
         let theirs = Mark { setup: "lab".into(), main: "theirs".into(), term: 2, seq: 8, check: "theirs".into() };
-        let changed = [Diff { at: None, items: Vec::new(), check: "theirs".into() }];
+        let changed = [Diff { check: "theirs".into(), ..Diff::default() }];
         assert!(matches!(take_steps(&store, "lab", "theirs", &changed).unwrap(), Took::Not(_)), "nothing of its own leads there");
         replace_marked(&store, theirs.clone(), vec![row("usr_you", "a", 3, "Before"), row("usr_you", "c", 6, "Theirs")]).unwrap();
         assert_eq!(titles(&pending_merges(&store, "lab").unwrap()), [("usr_you".into(), "Added alone".into()), ("usr_you".into(), "Edited alone".into())]);

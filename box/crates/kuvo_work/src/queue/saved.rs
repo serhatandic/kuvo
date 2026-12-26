@@ -250,7 +250,7 @@ impl Step {
                 tables.remove_receipts_before(ADDED, *at)?;
                 tables.remove_made_before(*at)
             }
-            Self::Counted { before, diff } => tables.put_step(before, &diff.check, &serde_json::to_value(diff).map_err(io::Error::other)?),
+            Self::Counted { before, diff } => tables.put_step(before, &diff.check, &diff.kept().map_err(io::Error::other)?),
             Self::ActsUntil(now) => tables.remove_receipts_before(ACT, *now),
             Self::AnswersBefore(at) => tables.let_answers_go(TOOL, *at),
         }
@@ -639,22 +639,30 @@ impl Store {
     }
 
     /// Keeps a change of the main's that this computer took in, for whichever is the main later.
-    pub(super) fn put_step(&self, before: String, diff: &Diff) -> Result<(), Error> {
-        self.step(Step::Counted { before, diff: diff.clone() })
+    pub(super) fn put_step(&self, before: String, diff: Diff) -> Result<(), Error> {
+        self.step(Step::Counted { before, diff })
     }
 
-    /// The main's changes since its queue was at `check`, oldest first. None: that's not known here.
-    pub(super) fn steps_since(&self, check: &str) -> Result<Option<Vec<Value>>, Error> {
+    /// Whether the changes kept here lead from one check to another.
+    pub(super) fn steps_lead(&self, from: &str, to: &str) -> Result<bool, Error> {
         self.check_ready()?;
-        Ok(self.saved.database.read(|tables| tables.steps_since(check))?)
+        Ok(self.saved.database.read(|tables| tables.steps_lead(from, to))?)
     }
 
-    /// The queue and those changes, of one moment. (Not within a change.)
+    #[cfg(test)]
+    pub(super) fn steps_since(&self, check: &str) -> Result<Option<Vec<Value>>, Error> {
+        Ok(self.view_and_steps(check)?.1)
+    }
+
+    /// The queue and the main's changes since it was at `check`, oldest first, of one moment. (Not
+    /// within a change.) None: that's not known here.
     pub(super) fn view_and_steps(&self, check: &str) -> Result<(Arc<View>, Option<Vec<Value>>), Error> {
         self.view()?;
         let _saving = self.saved.saving.lock().unwrap_or_else(PoisonError::into_inner);
         let view = self.saved.view.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Error::Busy)?;
-        Ok((view, self.saved.database.read(|tables| tables.steps_since(check))?))
+        let steps = self.saved.database.read(|tables| tables.steps_since(check))?;
+        let steps = steps.map(|kept| steps::told(kept, &[&view.own, &view.copy])).transpose()?.flatten();
+        Ok((view, steps))
     }
 
     pub(super) fn forget_made_before(&self, at: i64) -> Result<(), Error> {
