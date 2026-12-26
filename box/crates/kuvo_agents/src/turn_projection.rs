@@ -453,7 +453,7 @@ impl Projection {
     /// saw, but not an idle row, a second user row, or a second repository snapshot. The next maker
     /// continues this writer.
     pub(crate) async fn finish_attempt(&mut self, result: &TurnResult, why: Again) -> io::Result<()> {
-        let result = &self.record_unread(result).await?;
+        self.finish_steers(result).await?;
         // A process can die even while replaying a held turn. Preserve the
         // rows already shown by the previous resident before starting afresh.
         let mut preserved = Vec::new();
@@ -1354,8 +1354,10 @@ impl TurnWriter for Projection {
                 }
                 #[cfg(debug_assertions)]
                 kuvo_store::test_stop::at("start-heard");
-                if self.delivery == PromptDelivery::Sent && self.submission.as_ref()
-                    .is_some_and(|start| start.carries.load(std::sync::atomic::Ordering::Acquire))
+                // A staged start predates the native write. Save the actual
+                // receipt before removing it, even before the first answer row.
+                if self.delivery == PromptDelivery::Sent && !self.child && !self.summary && self.submission.as_ref()
+                    .is_some_and(|start| start.sent.load(std::sync::atomic::Ordering::Acquire))
                 {
                     self.store.confirm_start(&self.session, &self.model.provider, &self.turn).await?;
                 }
@@ -1363,16 +1365,13 @@ impl TurnWriter for Projection {
                 #[cfg(debug_assertions)]
                 kuvo_store::test_stop::at("start-settled");
             }
-            let mut ended = None;
             if let TurnEvent::Finished(result) = &event.event {
                 if self.delivery == PromptDelivery::Unconfirmed {
                     self.store.unconfirmed_start(&self.session, &self.turn).await?;
                 }
                 self.drop_unreplayed().await?;
-                let result = self.record_unread(result).await?;
-                ended = Some(EventEnvelope { event: TurnEvent::Finished(result), ..event.clone() });
+                self.finish_steers(result).await?;
             }
-            let event = ended.as_ref().unwrap_or(event);
             let rows = self.rows(&event.event);
             if matches!(
                 &event.event,
@@ -1589,7 +1588,7 @@ impl Projection {
         let mut rows: Vec<Value> = self.finish_step(None, None, None).into_iter().collect();
         for input in read {
             let row = input.row();
-            self.recorded.push((input.id, row.clone(), crate::inbox::Left::Read(self.model.provider.clone())));
+            self.recorded.push((input.id, row.clone(), crate::inbox::Left::Accepted(self.model.provider.clone())));
             rows.push(row);
         }
         if self.child && let Err(error) = self.store.child_read(&self.session, &ids).await {
@@ -1682,7 +1681,7 @@ impl Projection {
     /// The messages it may have answered (`before_an_answer`) stand above that, and so do those
     /// sent before them: messages keep the order they were sent in. `left` are all that are left,
     /// in that order. The rest of them.
-    async fn stand_before_answers(&mut self, left: Vec<crate::inbox::Input>, unread: &[Unread], result: &mut TurnResult) -> io::Result<Vec<crate::inbox::Input>> {
+    async fn stand_before_answers(&mut self, left: Vec<crate::inbox::Input>, unread: &[Unread], result: &TurnResult) -> io::Result<Vec<crate::inbox::Input>> {
         let mut places: BTreeMap<(usize, usize), Vec<crate::inbox::Input>> = BTreeMap::new();
         let mut rest = Vec::new();
         let mut next: Option<(usize, usize)> = None;
@@ -1703,7 +1702,7 @@ impl Projection {
             let changed_since = self.steps.last().is_some_and(|step| step.parts.iter().skip(part).any(|part| matches!(part, Part::Tool { .. })));
             self.keep_files(&messages, self.live && !changed_since).await;
             let mut rows = vec![self.split_step(part, from)];
-            rows.extend(messages.into_iter().map(|input| self.left_unread(input, result)));
+            rows.extend(messages.into_iter().map(|input| self.steer_row(input, result)));
             let rest = self.steps.last().expect("just split");
             let (row, ended) = (rest.render(&self.agent), rest.completed.is_some());
             let mut told = vec![Told::StepStarted {
@@ -1721,16 +1720,16 @@ impl Projection {
         Ok(rest)
     }
 
-    /// The row of one its agent never said it read, to be told to the next turn: `result` has it as
-    /// missed, unless its agent keeps it for that turn itself.
-    fn left_unread(&mut self, input: crate::inbox::Input, result: &mut TurnResult) -> Value {
+    /// A read event chooses the position of a steer. Its absence
+    /// cannot retract the agent's acceptance.
+    fn steer_row(&mut self, input: crate::inbox::Input, result: &TurnResult) -> Value {
+        use crate::inbox::Left;
         let row = input.row();
-        let missed = result.missed.contains(&input.id);
-        let kept = !missed && self.kept.contains(&input.id);
-        if !kept && !missed {
-            result.missed.push(input.id.clone());
-        }
-        let how = if kept { crate::inbox::Left::Read(self.model.provider.clone()) } else { crate::inbox::Left::Unread };
+        let how = if result.missed.contains(&input.id) {
+            Left::Refused
+        } else {
+            Left::Accepted(self.model.provider.clone())
+        };
         self.recorded.push((input.id, row.clone(), how));
         row
     }
@@ -1738,23 +1737,22 @@ impl Projection {
     /// Project only steers the adapter accounted for. A pending write without
     /// a receipt stays in the line. A steer the agent explicitly keeps for
     /// its next turn needs no further delivery from Kuvo.
-    async fn record_unread(&mut self, result: &TurnResult) -> io::Result<TurnResult> {
-        let mut result = result.clone();
+    async fn finish_steers(&mut self, result: &TurnResult) -> io::Result<()> {
         let unread = std::mem::take(&mut self.unread);
         let left = self.handed_over(|input| {
             input.steer_receipt.as_ref().is_some_and(|receipt| receipt.taken)
                 || unread.iter().any(|unread| unread.id == input.id) || self.kept.contains(&input.id) || result.missed.contains(&input.id)
         }).await?;
-        let left = self.stand_before_answers(left, &unread, &mut result).await?;
+        let left = self.stand_before_answers(left, &unread, result).await?;
         if !left.is_empty() {
             self.keep_files(&left, self.live).await;
-            let rows = left.into_iter().map(|input| self.left_unread(input, &mut result)).collect();
+            let rows = left.into_iter().map(|input| self.steer_row(input, result)).collect();
             // (On disk before the cursor of what the agent saw looks for them.)
             self.write_saved(rows).await?;
             self.leave_recorded().await;
         }
         self.kept.clear();
-        Ok(result)
+        Ok(())
     }
 
     /// What was read leaves the line once its row is on disk. (A stop between the two leaves it

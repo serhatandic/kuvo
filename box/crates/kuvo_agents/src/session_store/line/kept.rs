@@ -218,12 +218,7 @@ impl Line {
             }
             return Ok(false);
         }
-        let seen = slot.entry("seenSteers").or_insert_with(|| Value::Array(Vec::new()));
-        if let Value::Array(seen) = seen
-            && !seen.iter().any(|id| id == input)
-        {
-            seen.push(Value::String(input.to_owned()));
-        }
+        receipts::seen_steer(slot, input);
         Ok(true)
     }
 }

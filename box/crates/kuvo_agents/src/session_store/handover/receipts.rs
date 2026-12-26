@@ -206,24 +206,46 @@ fn received(agent: &mut Agent, mut saved: Vec<Receipt>, provider: &str, turn: &s
     put(agent, turn, saved) || changed
 }
 
+/// An accepted steer can come after the last prompt the agent saw.
+/// Keep its ID until the conversation cursor catches up.
+pub(in crate::session_store) fn seen_steer(slot: &mut Map<String, Value>, id: &str) -> bool {
+    let seen = slot.entry("seenSteers").or_insert_with(|| json!([]));
+    if let Some(ids) = seen.as_array_mut() && !ids.iter().any(|prior| prior == id) {
+        ids.push(json!(id));
+        return true;
+    }
+    false
+}
+
 pub(super) fn confirm(
     folder: &Path,
     agent: &mut Agent,
     provider: &str,
     turn: &str,
 ) -> io::Result<bool> {
+    let batch = carried(agent, turn).collect::<Vec<_>>();
     let mut changed = settle(agent, turn, &Resolution::Received { provider: provider.to_owned(), partial: true });
     if let Some(slot) = agent
         .get_mut("threads")
         .and_then(|threads| threads.get_mut(provider))
-        && !slot["seen"]
-            .as_str()
+        .and_then(Value::as_object_mut)
+    {
+        if !slot
+            .get("seen")
+            .and_then(Value::as_str)
             .map(|seen| saw_prompt(folder, seen, turn))
             .transpose()?
             .unwrap_or(false)
-    {
-        slot["seen"] = json!(turn);
-        changed = true;
+        {
+            slot.insert("seen".into(), json!(turn));
+            changed = true;
+        }
+        // A resumed turn can carry a steer from *after* its original
+        // prompt. Advancing to that prompt alone would repeat the steer.
+        for id in batch {
+            changed |= seen_steer(slot, &id);
+        }
+        changed |= super::prune_steers(folder, slot)?;
     }
     Ok(changed)
 }

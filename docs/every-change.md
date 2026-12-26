@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Restarting Kuvo no longer gives an agent the same message twice if it had already accepted it. If the agent says it missed a message while resuming work, the next turn gets it in full.
+
 - Stopping while Kuvo saves an Undo snapshot keeps the whole message. If a connection breaks during a steer or a resumed turn, Kuvo checks for delivery before offering Send Again.
 
 - If an agent may have received a message before the connection broke, Kuvo checks with that agent. If delivery is still uncertain, the message stays in the queue so you can send it again.

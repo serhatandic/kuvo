@@ -10,6 +10,7 @@ import test from "node:test";
 import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
 import { headers, result, scriptedClaude, stopFixtureHolders, streams, texts, toolCalls, toolResult } from "./claude.mjs";
 import { scriptedCodex } from "./codex.mjs";
+import { savedLine } from "./line.mjs";
 import { scriptedCursor } from "./cursor.mjs";
 import { openCodeEnv, openCodeProgram } from "./opencode-model.mjs";
 
@@ -30,6 +31,12 @@ const queued = async fixture => (await request(fixture.listener, "GET", `kuvo/se
 const says = (fixture, words) => until(async () => texts(await fixture.rows(id)).join("").includes(words), `It never said ${words}`, 20000);
 /** Nothing takes it back any more. */
 const given = item => item.on === "engine" && item.actions && !item.actions.running.go && !item.actions.running.menu?.length;
+// Controls lock while the call is in flight. For a cut after acceptance,
+// wait for the durable acknowledgement as well.
+const accepted = (fixture, session) => until(
+  () => savedLine(fixture.home, session).some(input => input.id === sent && input.steerReceipt?.taken),
+  "Kuvo never saved the agent's acknowledgement",
+);
 /** Its agent has it and hasn't read it: drawn in the conversation, with nothing to press. */
 async function waits(fixture) {
   let items;
@@ -128,12 +135,11 @@ for (const restarts of [false, true]) {
   });
 }
 
-test("Codex: a message its turn never read is told to the next, once", { timeout: 120000 }, async t => {
+test("Codex: an accepted steer survives restart without a second delivery", { timeout: 120000 }, async t => {
   const codex = await scriptedCodex();
   t.after(() => codex.close());
   codex.seed(id, folder(codex));
   const said = (item, text) => ["item/completed", { item: { type: "agentMessage", id: item, text } }];
-  // (First: the next turn is told the one before too.)
   codex.script("Go on", [said("answer", answer)]);
   codex.script("Build it", [{ names: true }, said("working", "Working."), { until: "never" }]);
   await codex.start();
@@ -141,6 +147,7 @@ test("Codex: a message its turn never read is told to the next, once", { timeout
   await says(codex, "Working.");
   await send(codex);
   await waits(codex);
+  await accepted(codex, id);
   await codex.stop();
   await codex.start();
   // (Its agent can't say any more whether it read it. Above or below the stop, as the turn's end
@@ -154,7 +161,7 @@ test("Codex: a message its turn never read is told to the next, once", { timeout
   assert.deepEqual(shape(all), [...stopped, "> Go on", answer, "succeeded"]);
   assert.equal(all.filter(row => row.id === sent).length, 1);
   const told = codex.sent("turn/start").map(each => JSON.stringify(each.params.input)).filter(input => input.includes(question));
-  assert.equal(told.length, 1, "The next turn is told it, once");
+  assert.equal(told.length, 0, "The next turn repeated an accepted steer");
   await empties(codex);
 });
 
@@ -191,7 +198,7 @@ test("Codex: a message to a subagent stands where the subagent reads it", { time
   assert.equal(all.filter(row => row.id === sent).length, 1);
 });
 
-test("Codex: a message a subagent never read is given to its next turn", { timeout: 90000 }, async t => {
+test("Codex: an accepted steer stays with its subagent after interruption", { timeout: 90000 }, async t => {
   const codex = await scriptedCodex();
   t.after(() => codex.close());
   codex.seed(id, folder(codex));
@@ -206,7 +213,7 @@ test("Codex: a message a subagent never read is given to its next turn", { timeo
     ["item/completed", { item: { ...call, status: "completed" } }],
     ["item/completed", { item: { type: "agentMessage", id: "parent-finished", text: "Reader started." } }],
   ]);
-  codex.script("Go on", [{ names: true }, { untilTold: true }, { reads: true }, ["item/completed", { item: { type: "agentMessage", id: "child-both", text: "Both then." } }]]);
+  codex.script("Go on", [{ names: true }, ["item/completed", { item: { type: "agentMessage", id: "child-both", text: "Both then." } }]]);
   codex.script("Once more", [{ names: true }, ["item/completed", { item: { type: "agentMessage", id: "child-more", text: "Again." } }]]);
   await codex.start();
   await codex.prompt(id, "Delegate it");
@@ -220,18 +227,17 @@ test("Codex: a message a subagent never read is given to its next turn", { timeo
   await until(async () => texts(await codex.rows(child)).join("").includes("Working."), "The subagent never spoke");
   await post(sent, question);
   await until(() => steers().length === 1, "It never went to the subagent");
+  await accepted(codex, child);
   codex.go("stopped");
   const stopped = ["> Read it", "Working.", "> " + question, "interrupted"];
   assert.deepEqual(shape(await codex.idles(child)), stopped);
   await post("msg_goOn", "Go on");
   const all = await codex.idles(child, 2);
   assert.deepEqual(shape(all), [...stopped, "> Go on", "Both then.", "succeeded"]);
-  assert.equal(steers().length, 2, "Its next turn never had it");
-  assert.match(JSON.stringify(steers()[1].params.input), new RegExp(question.replace("?", "\\?")));
-  // It read it then: the one after isn't given it.
+  assert.equal(steers().length, 1, "The next turn repeated the accepted steer");
   await post("msg_onceMore", "Once more");
   assert.deepEqual(shape(await codex.idles(child, 3)), [...stopped, "> Go on", "Both then.", "succeeded", "> Once more", "Again.", "succeeded"]);
-  assert.equal(steers().length, 2);
+  assert.equal(steers().length, 1);
 });
 
 test("Grok Build: a message stands where its turn has it, and one held for a long step goes once", { timeout: 120000 }, async t => {

@@ -526,10 +526,10 @@ impl Input {
 /// How a message leaves its conversation's line.
 #[derive(Clone, Debug)]
 pub(crate) enum Left {
-    /// This agent read it, in a turn it was sent into.
-    Read(String),
-    /// No agent said it read it: the agent's next turn is told it.
-    Unread,
+    /// This agent took the steer. Its read event can come later.
+    Accepted(String),
+    /// Its agent explicitly reported this message as missed.
+    Refused,
     /// It began a turn, or needs no agent.
     Began,
     /// Its turn starts, and this agent doesn't have it yet (`Starting`).

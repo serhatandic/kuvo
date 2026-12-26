@@ -333,6 +333,13 @@ impl Thread for StandThread {
         self.0.lock().unwrap().steering != Steering::Never
     }
 
+    fn has_message<'a>(&'a self, _: &'a str) -> AdapterCall<'a, Option<bool>> {
+        // Only one reply is available, even for a write carrying several requests.
+        let mut script = self.0.lock().unwrap();
+        let answer = if script.receipts { script.resolve.take() } else { None };
+        Box::pin(async move { Ok(answer) })
+    }
+
     fn resolve_steer(&self, _: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
         let answer = self.0.lock().unwrap().resolve;
         Box::pin(async move { Ok(answer) })

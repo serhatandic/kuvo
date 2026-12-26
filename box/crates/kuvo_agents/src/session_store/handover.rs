@@ -411,6 +411,38 @@ fn saw_prompt(folder: &Path, seen: &str, prompt: &str) -> io::Result<bool> {
         .is_some_and(|(prompt, seen)| prompt <= seen))
 }
 
+// A partial attempt ends at its last agent step. A refusal can stop the
+// cursor even earlier. Only retire receipts covered by a durable cursor:
+// the idle row may still be waiting for the next transcript write.
+fn prune_steers(folder: &Path, slot: &mut serde_json::Map<String, Value>) -> io::Result<bool> {
+    let Some(Value::Array(ids)) = slot.get("seenSteers") else { return Ok(false) };
+    let Some(seen) = slot.get("seen").and_then(Value::as_str) else { return Ok(false) };
+    let mut later = Vec::new();
+    let transcript = folder.join(TRANSCRIPT);
+    if transcript.try_exists()? {
+        let db = sqlite::open_agent_index(&transcript, Duration::from_secs(1)).map_err(io::Error::other)?;
+        let position = |id: &str| summary::position(&db, id).map_err(io::Error::other);
+        let Some(at) = position(seen)? else { return Ok(false) };
+        for id in ids {
+            if position(text(id))?.is_some_and(|p| p > at) {
+                later.push(id.clone());
+            }
+        }
+    } else {
+        let rows = after(folder, Some(seen))?;
+        later.extend(ids.iter().filter(|id| rows.iter().any(|row| row["id"] == **id)).cloned());
+    }
+    if later.len() == ids.len() {
+        return Ok(false);
+    }
+    if later.is_empty() {
+        slot.remove("seenSteers");
+    } else {
+        slot.insert("seenSteers".into(), Value::Array(later));
+    }
+    Ok(true)
+}
+
 // Undo and late receipts can restore requests behind the cursor in a
 // different order. Look up just their positions, even on a long thread.
 fn order_requests(folder: &Path, rows: &mut [Value]) -> io::Result<()> {
@@ -778,7 +810,7 @@ impl SessionStore {
                     slot.insert("lastContext".into(), json!({"at":seen, "model":model["id"], "context":context}));
                 }
                 slot.insert("seen".into(), json!(seen));
-                slot.remove("seenSteers");
+                prune_steers(folder, slot)?;
             }
             if seen.is_some() || had_missed || !result.missed.is_empty() {
                 if seen.is_some() && !began_itself {

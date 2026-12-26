@@ -80,13 +80,21 @@ impl Line {
         true
     }
 
-    /// A stopped write known not to have arrived. Do not take a
+    /// A write the native agent has ruled out. Do not take a
     /// replacement start if the person already chose to send it again.
-    pub(crate) fn declined_stop(&mut self, id: &str, start: &Start) -> bool {
+    pub(crate) fn declined_start(&mut self, id: &str, start: &Start) -> bool {
         if self.find(id).is_some_and(|input| input.begins_unanswered() && input.starts.as_ref() == Some(start)) {
-            self.take(id);
-            self.outcomes.push((id.to_owned(), Resolution::NotSent(Proof::Refused)));
-            self.sent.push(id.to_owned());
+            // One native answer covers the whole write. Don't ask again for
+            // each request it carried, as the agent may no longer be there.
+            self.inputs.retain(|input| {
+                if input.id == id || (start.carrier.is_some() && input.begins_unanswered() && input.starts.as_ref() == Some(start)) {
+                    self.sent.push(input.id.clone());
+                    return false;
+                }
+                true
+            });
+            let turn = start.carrier.as_deref().unwrap_or(id);
+            self.outcomes.push((turn.to_owned(), Resolution::NotSent(Proof::Refused)));
             return true;
         }
         false
@@ -143,21 +151,21 @@ impl Line {
     pub(crate) fn leave(&mut self, id: &str, how: &Left) -> bool {
         let Some(input) = self.take(id) else { return false };
         match how {
-            Left::Read(agent) => {
+            Left::Accepted(agent) => {
                 self.note_seen_steer(agent, id);
                 self.sent.push(id.to_owned());
             }
             // (Any other conversation's agent is told what came after its last reply.)
-            Left::Unread if self.child => self.unread.push(input),
+            Left::Refused if self.child => self.unread.push(input),
             // (Unless its turn was stopped meanwhile.)
             Left::Starts(agent) if input.starts.is_some() => {
                 let starts = Some(Start { agent: agent.clone(), ..Start::default() });
                 self.starting = Some(Input { starts, ..input });
             }
-            Left::Starts(_) | Left::Unread => {
+            Left::Starts(_) | Left::Refused => {
                 // A stopped preparation or an explicitly unread steer
                 // cannot be dropped while waiting for the end-of-turn save.
-                let proof = if matches!(how, Left::Unread) { Proof::Refused } else { Proof::BeforeWrite };
+                let proof = if matches!(how, Left::Refused) { Proof::Refused } else { Proof::BeforeWrite };
                 self.outcomes.push((id.to_owned(), Resolution::NotSent(proof)));
                 self.sent.push(id.to_owned());
             }
