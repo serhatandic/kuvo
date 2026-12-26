@@ -45,6 +45,7 @@ pub mod ask;
 pub mod row;
 pub mod segmented;
 pub mod selection;
+pub mod sight;
 pub mod small;
 pub mod state;
 pub mod stepper;
