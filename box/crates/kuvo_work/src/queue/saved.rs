@@ -371,7 +371,7 @@ impl Saved {
 /// it changed, and what others asked for by it that isn't `known` yet. So is another computer taking
 /// the queue over, from what the others hold: its copy, or its own from before.
 fn counted(before: &View, after: &View, steps: &[Step], known: impl Fn(&str) -> Result<bool, Error>) -> Result<Vec<Step>, Error> {
-    let changes = steps.iter().any(|step| matches!(step, Step::Items { place: Place::Own, .. } | Step::Made { .. }));
+    let changes = steps.iter().any(|step| matches!(step, Step::Items { place: Place::Own, .. } | Step::Made { .. } | Step::Fence { kind: Fence::Deleted, .. }));
     let marks = steps.iter().any(|step| matches!(step, Step::State { name, .. } if name == state::MAIN));
     if !changes && !marks {
         return Ok(Vec::new());
@@ -397,6 +397,12 @@ fn counted(before: &View, after: &View, steps: &[Step], known: impl Fn(&str) -> 
     };
     let mut made = BTreeMap::<String, Vec<String>>::new();
     for step in steps {
+        // A permanent removal is distinct from an item moving away. A reserved receipt in
+        // the checked part survives even a beta 104 computer relaying the change.
+        if let Step::Fence { kind: Fence::Deleted, id, value } = step {
+            let at = value["at"].as_f64().unwrap_or_default() as i64;
+            made.entry(id.clone()).or_default().push(steps::deletion(id, at));
+        }
         if let Step::Made { id, made: Made { item, .. } } = step
             && !known(id)? && !made.get(item).is_some_and(|all| all.contains(id))
         {
@@ -519,6 +525,19 @@ impl Store {
     pub(super) fn open(&self) -> Result<(), Error> {
         let left = self.left_in_files();
         let view = self.saved.view()?;
+        // A computer running beta 104 understood the removal and kept its receipt
+        // with ordinary operations. Give it the same lifetime as a local deletion.
+        let markers = self.saved.database.read(|tables| tables.deletion_markers())?;
+        if !markers.is_empty() {
+            let setup = view.state::<Mark>(state::COPY)?.map(|mark| mark.setup)
+                .or(view.state::<MainMark>(state::MAIN)?.map(|mark| mark.setup));
+            let fences: Vec<_> = markers.into_iter().filter_map(|(marker, id)| {
+                let at = steps::deleted_at(&id, &marker)?;
+                let value = serde_json::json!({"id":id,"setup":setup,"at":at});
+                Some(Step::Fence { kind: Fence::Deleted, id, value })
+            }).collect();
+            if !fences.is_empty() { self.saved.commit(fences)?; }
+        }
         let places = [Place::Own, Place::Copy].into_iter().chain(view.merges.keys().map(|setup| Place::Merge(setup.clone())));
         for place in places {
             let kept: Vec<_> = view.items(&place).iter().filter(|item| older::kept_more(&item.saved))
@@ -544,11 +563,46 @@ impl Store {
     /// Items put in a place, each instead of any of its ID there, and IDs taken out of it. (One that's
     /// there as it is already isn't saved again.) With each, what other computers asked for in it.
     pub(super) fn save_items(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
+        let mut put = put;
+        if place == Place::Own && !put.is_empty() {
+            let own = self.view()?.items(&place);
+            let now = kuvo_store::now_ms();
+            for row in &mut put {
+                let id = row.id().unwrap_or_default();
+                let old = own.binary_search_by(|item| (item.owner.as_str(), item.id.as_str()).cmp(&(&row.owner, id)))
+                    .ok().map(|index| &own[index])
+                    .or_else(|| row.item.get("handedBy").and_then(|_| own.iter().find(|item| item.id == id)));
+                if let Some(old) = old {
+                    let old = &old.saved;
+                    if row.item.as_object() != Some(old) {
+                        super::copies::reconcile::record(&Value::Object((**old).clone()), &mut row.item, &self.computer, now);
+                    }
+                }
+            }
+        }
+        self.adopt(place, put, gone)
+    }
+
+    /// A copy or a merge carries its own stamps. Receiving it isn't an edit.
+    pub(super) fn adopt(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
         let steps = items_steps(&self.view()?.items(&place), place, put, gone)?;
-        self.change(|| steps.into_iter().try_for_each(|step| match step {
-            Step::Made { id, made } => self.put_made(&id, made),
-            step => self.step(step),
-        }))
+        self.change(|| {
+            for step in steps {
+                if let Step::Items { place: Place::Merge(setup), gone, .. } = &step {
+                    for id in gone {
+                        let key = format!("{setup} {id}");
+                        if self.kept_change(change::MERGE_MADE, &key)?.is_some() {
+                            self.remove_change(change::MERGE_MADE, &key)?;
+                        }
+                    }
+                }
+                match step {
+                    Step::Made { id, made } => self.put_made(&id, made)?,
+                    step => self.step(step)?,
+                }
+            }
+            Ok(())
+        })
     }
 
     pub(super) fn state<T: DeserializeOwned>(&self, name: &str) -> Result<Option<T>, Error> {
@@ -596,6 +650,14 @@ impl Store {
         self.step(Step::Change { kind, id: id.into(), value: None })
     }
 
+    pub(super) fn deleted(&self, setup: &str) -> Result<Vec<(String, i64)>, Error> {
+        let all = self.saved.database.read(|tables| tables.deleted())?;
+        let mut deleted: Vec<_> = all.into_iter().filter(|(_, v)| v["setup"].as_str().is_none_or(|id| id == setup))
+            .map(|(id, v)| (id, v["at"].as_f64().unwrap_or_default() as i64)).collect();
+        deleted.sort_unstable_by(|a, b| (a.1, &a.0).cmp(&(b.1, &b.0)));
+        Ok(deleted)
+    }
+
     pub(super) fn fence(&self, kind: Fence, id: &str) -> Result<Option<Value>, Error> {
         self.latest(
             |step| match step {
@@ -638,7 +700,9 @@ impl Store {
         let view = self.saved.view.read().unwrap_or_else(PoisonError::into_inner).clone().ok_or(Error::Busy)?;
         let mut by_item = HashMap::<String, Vec<String>>::new();
         for (id, item) in self.saved.database.read(|tables| tables.all_made())? {
-            by_item.entry(item).or_default().push(id);
+            if !id.starts_with('!') {
+                by_item.entry(item).or_default().push(id);
+            }
         }
         Ok((view, by_item))
     }
@@ -764,7 +828,10 @@ mod tests {
         let before = was.state::<MainMark>(state::MAIN).unwrap().unwrap();
         let steps = store.steps_since(&before.check).unwrap().unwrap();
         assert_eq!(steps.len(), 1);
-        assert_eq!(steps[0]["items"][0][1], json!({"title":"Reaped"}));
+        let patch = &steps[0]["items"][0][1];
+        assert_eq!(patch["title"], "Reaped");
+        assert_eq!(patch.as_object().unwrap().len(), 2);
+        assert!(patch["revisions"][1]["title"].is_array());
         let diff = serde_json::from_value(steps[0].clone()).unwrap();
         assert!(steps::Applying::new(&was.items(&Place::Own), before.position(), before.check).take(&diff));
     }

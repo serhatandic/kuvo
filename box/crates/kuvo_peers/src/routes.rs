@@ -57,6 +57,7 @@ pub const FEATURES: &[&str] = &[
     crate::WORK_QUEUE_SNAPSHOTS,
     crate::WORK_QUEUE_MAIN,
     crate::WORK_QUEUE_STEPS,
+    crate::WORK_QUEUE_RECOVERY,
     crate::WORK_QUEUE_MOVE,
     "work-queue.forward",
     "work-queue.attachments",

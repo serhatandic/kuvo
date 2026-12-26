@@ -55,6 +55,8 @@ const STEPS: &[sqlite::Step] = &[|db| {
 pub mod change {
     /// Made here for the main while it's away.
     pub const TO_MAIN: &str = "to-main";
+    /// Receipts absent from a restored main, while that item's return is pending.
+    pub const MERGE_MADE: &str = "merge-made";
     /// What became of an item added under a temporary ID.
     pub const OUTCOME: &str = "outcome";
     /// A request forwarded to another computer, and its answer.
@@ -302,6 +304,28 @@ impl Tables<'_> {
         let mut query = self.0.prepare_cached("SELECT json FROM step WHERE n > ?1 ORDER BY n")?;
         let steps = query.query_map([n], |row| row.get::<_, String>(0))?.collect::<Result<Vec<_>, _>>()?;
         steps.iter().map(|json| parsed(json, "change")).collect::<Result<_, _>>().map(Some)
+    }
+
+    /// A beta 104 member stores a permanent removal in the ordinary receipt table.
+    /// On upgrade, only those markers still without fences need attention.
+    pub fn deletion_markers(&self) -> Result<Vec<(String, String)>, sqlite::Error> {
+        let mut query = self.0.prepare_cached(
+            "SELECT id, item FROM made WHERE id GLOB '!*' AND NOT EXISTS
+             (SELECT 1 FROM fence WHERE kind = 'deleted' AND fence.id = made.item)"
+        )?;
+        let rows = query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
+    /// Permanent item addresses, including those kept before copies carried deletions.
+    pub fn deleted(&self) -> Result<Vec<(String, Value)>, sqlite::Error> {
+        let mut query = self.0.prepare_cached("SELECT id, json FROM fence WHERE kind = 'deleted' ORDER BY id")?;
+        let mut rows = query.query([])?;
+        let mut deleted = Vec::new();
+        while let Some(row) = rows.next()? {
+            deleted.push((row.get(0)?, parsed(&row.get::<_, String>(1)?, "record of a deleted item")?));
+        }
+        Ok(deleted)
     }
 
     pub fn fence(&self, kind: Fence, id: &str) -> Result<Option<Value>, sqlite::Error> {

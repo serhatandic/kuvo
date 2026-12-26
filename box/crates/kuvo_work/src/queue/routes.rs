@@ -53,7 +53,10 @@ pub async fn register(
         memory,
         owners,
     } = network;
-    let store = Store::deferred(home);
+    let mut store = Store::deferred(home);
+    if let Some(key) = peers.view().roster.here {
+        store.computer = kuvo_wire::keys::encode(&key[..8]);
+    }
     let startup = store.clone();
     tokio::task::spawn_blocking(move || {
         github::sign_in::prepare(&startup.root.with_file_name("github-sign-in"))?;

@@ -7,8 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- After a backup restore or a change of main computer, the Work Queue combines edits and comments, keeps the other version of conflicting edits in the item’s history, and remembers permanent deletions. Items that need new numbers keep their original links.
 - Work Queue imports keep their numbers after an interruption. Linked issues get a replacement number after a clash, slow connections avoid repeat transfers, and a worker stopping or another computer’s clock running ahead no longer overrides your choice of status.
-
 - Kuvo writes much less to your disk while agents work: a file that says the same as before isn't saved again, and more changes save only what changed.
 - A computer that was off or restarted gets only what changed meanwhile. Before, it could be sent every archived conversation again, more than once.
 - After an interrupted move, an empty folder left on the receiving computer no longer blocks another attempt.

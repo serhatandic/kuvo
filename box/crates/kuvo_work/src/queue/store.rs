@@ -106,6 +106,7 @@ const OPENS_WITHIN: Duration = Duration::from_secs(10);
 pub(super) struct Store {
     pub root: PathBuf,
     pub(super) saved: Arc<Saved>,
+    pub(super) computer: String,
     /// What the sessions on the items do, once that's followed here (`turns`).
     turns: Option<Arc<super::turns::Turns>>,
     startup: tokio::sync::watch::Sender<Startup>,
@@ -127,7 +128,7 @@ enum Startup {
 impl Store {
     pub fn new(home: &Path) -> Self {
         let root = home.join("run").join("work-queue");
-        Self { saved: Saved::of(&root), root, turns: None, startup: tokio::sync::watch::channel(Startup::Ready).0 }
+        Self { saved: Saved::of(&root), computer: String::new(), root, turns: None, startup: tokio::sync::watch::channel(Startup::Ready).0 }
     }
 
     pub(super) fn deferred(home: &Path) -> Self {
@@ -220,9 +221,7 @@ impl Store {
         let mut positions: HashMap<String, usize> = items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
         for item in pending.iter() {
             if let Some(index) = positions.get(&item.id).copied() {
-                if changed_at(item) > changed_at(&items[index]) {
-                    items[index] = item.clone();
-                }
+                items[index] = combined(&items[index], item);
             } else {
                 positions.insert(item.id.clone(), items.len());
                 items.push(item.clone());
@@ -293,8 +292,7 @@ impl Store {
             let mut all: Vec<Arc<Item>> = Vec::with_capacity(own.len() + copy.len());
             for item in copy.iter().chain(own.iter()) {
                 match positions.get(item.id.as_str()) {
-                    Some(&index) if changed_at(&all[index]) >= changed_at(item) => {}
-                    Some(&index) => all[index] = item.clone(),
+                    Some(&index) => all[index] = combined(&all[index], item),
                     None => {
                         positions.insert(&item.id, all.len());
                         all.push(item.clone());
@@ -307,6 +305,15 @@ impl Store {
         Ok(all)
     }
 
+}
+
+fn combined(copy: &Arc<Item>, item: &Arc<Item>) -> Arc<Item> {
+    let row = super::copies::files::row_of;
+    let joined = super::copies::reconcile::join(&row(copy), &row(item));
+    let mut merged = Item::read(&joined.owner, &joined.item).expect("two valid items");
+    merged.on_main = true;
+    merged.seen_holds = copy.seen_holds.clone();
+    Arc::new(merged)
 }
 
 /// Every item of a view, shared with its other readers: one that's to be changed is copied first.

@@ -154,3 +154,6 @@ export const savedFence = (root, kind, id) => read(root, db => {
   const row = db.prepare("SELECT json FROM fence WHERE kind = ? AND id = ?").get(kind, id);
   return row && JSON.parse(row.json);
 });
+
+/** A backup that predates the final removal of this item. */
+export const forgetDeletion = (root, id) => open(root, db => db.prepare("DELETE FROM fence WHERE kind = 'deleted' AND id = ?").run(id));

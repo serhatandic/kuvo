@@ -20,8 +20,10 @@
 //! Writes from other computers reach the main through `items::main_writes`; what waits while the
 //! main is away is in `waiting`.
 
+mod deletions;
 pub(super) mod files;
 pub(super) mod older;
+pub(super) mod reconcile;
 pub(super) mod steps;
 pub(super) mod waiting;
 
@@ -203,12 +205,12 @@ struct MemberSide {
 /// stays in flight through its last page, however slowly the connection takes it.
 struct Returning {
     setup: String,
-    rows: Vec<Row>,
+    rows: Vec<Value>,
 }
 
 impl Whole for Returning {
     fn ends(&self) -> Vec<usize> {
-        kuvo_peers::copies::page_ends(self.rows.iter().map(|row| row.item.to_string().len() + row.owner.len()), PAGE_BYTES)
+        kuvo_peers::copies::page_ends(self.rows.iter().map(|row| row.to_string().len()), PAGE_BYTES)
     }
 
     fn page(&self, rows: std::ops::Range<usize>, _: usize, _: usize) -> Value {
@@ -509,7 +511,8 @@ impl Copies {
         }
         if waiting_merges && member.merge.is_none() && let Some(to) = self.host(&main) {
             let held = setup.clone();
-            let rows = self.blocking(move |store| files::merges_for_main(store, &held)).await?;
+            let patches = view.advertises(&main, kuvo_peers::WORK_QUEUE_RECOVERY);
+            let rows = self.blocking(move |store| files::returning(store, &held, patches)).await?;
             if !rows.is_empty() {
                 let (offer, sent) = Offer::new(&setup);
                 self.0.outbox.post(to, Post::Whole(Arc::new(Returning { setup: setup.clone(), rows }), sent));
@@ -747,9 +750,15 @@ impl Copies {
         }
         // (One that comes online meanwhile is asked too.)
         let catching = main.catching.as_mut().expect("catching up");
+        let mut deleted = None;
         for (key, host) in self.online().into_iter().chain(self.older()) {
             if catching.asked.insert(key) {
-                self.send(host, json!({"copyState":{"setup":setup,"term":term}}));
+                let mut ask = json!({"setup":setup,"term":term});
+                if self.0.peers.view().advertises(&key, kuvo_peers::WORK_QUEUE_RECOVERY) {
+                    if deleted.is_none() { deleted = Some(self.deletion_check(setup).await?); }
+                    ask["deleted"] = json!(deleted);
+                }
+                self.send(host, json!({"copyState":ask}));
             }
         }
         if let Some((giver, since)) = catching.giver {
@@ -855,7 +864,7 @@ impl Copies {
         }
         if let Some(ask) = queue["ask"].as_str() {
             if let Role::Main { term, .. } = role && self.ready(&setup, term) {
-                self.answer_ask(&setup, term, from, ask).await?;
+                self.answer_ask(&setup, term, from, ask, &queue["deleted"]).await?;
             }
             return Ok(true);
         }
@@ -868,7 +877,12 @@ impl Copies {
             return Ok(true);
         }
         let field = |name: &str| queue.get(name).filter(|value| value["setup"] == setup.as_str());
-        if let Some(asked) = field("copyState") {
+        if let Some(deleted) = field("copyDeletes") {
+            if matches!(role, Role::Main { .. }) || matches!(role, Role::Member { main,.. } if main == from) {
+                self.take_deleted(&setup, from, deleted).await?;
+            }
+        } else if let Some(asked) = field("copyState") {
+            if asked["deleted"].is_string() { self.compare_deleted(&setup, from, &asked["deleted"]).await?; }
             // (Any computer of the setup may ask: one taking over may be known as the main here a
             // little after it asks.)
             let held = setup.clone();
@@ -891,14 +905,14 @@ impl Copies {
             if let Role::Main { term, .. } = role
                 && self.ready(&setup, term)
             {
-                let rows = rows_of(&merge["rows"])?;
+                let rows = merge["rows"].as_array().cloned().ok_or_else(|| io::Error::from(io::ErrorKind::InvalidData))?;
                 let retired = if !rows.is_empty() {
                     let held = setup.clone();
                     let merged = self.in_turn(move |copies| {
                         if copies.role() != (Role::Main { setup: held.clone(), term }) || !copies.ready(&held, term) {
                             return Ok(None);
                         }
-                        files::merge_own(&copies.0.store, rows).map(Some)
+                        files::returned(&copies.0.store, rows).map(Some)
                     }).await?;
                     let Some(retired) = merged else { return Ok(true) };
                     retired
@@ -1034,14 +1048,18 @@ impl Copies {
                 self.blocking(move |store| files::copy_check(store, &setup)).await?
             }
         };
-        self.send_to(&main, json!({"ask":from}));
+        let mut ask = json!({"ask":from});
+        if self.0.peers.view().advertises(&main, kuvo_peers::WORK_QUEUE_RECOVERY) {
+            ask["deleted"] = self.deletion_check(setup).await?.into();
+        }
+        self.send_to(&main, ask);
         Ok(())
     }
 
     /// The main answers a computer whose copy is at `from`: the changes it lacks, or the whole queue.
     /// Either is posted under the main's side, so what's counted later goes after it; nothing waits
     /// for the mail to go.
-    async fn answer_ask(&self, setup: &str, term: u64, from: ComputerKey, at: &str) -> Result<(), Error> {
+    async fn answer_ask(&self, setup: &str, term: u64, from: ComputerKey, at: &str, deleted: &Value) -> Result<(), Error> {
         let mut main = self.0.main.lock().await;
         let check = self.publish(&mut main, setup, term, Some(from)).await?;
         let Some(to) = self.host(&from) else {
@@ -1049,6 +1067,7 @@ impl Copies {
         };
         main.sent.insert(from, check.clone());
         if at == check {
+            if deleted.is_string() { self.compare_deleted(setup, from, deleted).await?; }
             main.held = check.clone();
             self.send(to, json!({"check":check}));
             return Ok(());
@@ -1061,6 +1080,9 @@ impl Copies {
             let whole = || items.iter().map(|item| serde_json::to_string(&*item.saved).map_or(0, |text| text.len())).sum::<usize>();
             if self.0.outbox.fits(&value) && (size < SMALL || size < whole()) {
                 main.sent.insert(from, last);
+                if deleted.is_string() {
+                    self.compare_before_steps(setup, from, deleted, &steps).await?;
+                }
                 self.send(to, value);
                 return Ok(());
             }
@@ -1068,6 +1090,7 @@ impl Copies {
         if main.offers.get(&from).is_some_and(|offer| offer.answers(at)) {
             return Ok(());
         }
+        if deleted.is_string() { self.compare_deleted(setup, from, deleted).await?; }
         // (The queue and what was asked for in it of one moment. Where it has moved on since, the next
         // `publish` sends the change it moved on by.)
         let (mark, now, items, made) = match self.blocking(files::main_queue).await? {

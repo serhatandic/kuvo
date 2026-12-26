@@ -242,9 +242,10 @@ pub(super) fn flag(item: &Item, key: &str) -> bool {
 }
 
 fn note(item: &mut Item, text: String, now: i64) {
-    Arc::make_mut(&mut item.notes)
-        .push(json!({"at":now,"by":{"user":true},"text":text}));
-    Arc::make_mut(&mut item.saved).insert("notes".into(), (*item.notes).clone().into());
+    let mut row = Value::Object(Arc::unwrap_or_clone(std::mem::take(&mut item.saved)));
+    number_note(&mut row, text, now);
+    item.notes = Arc::new(store::array(row.get("notes")).to_vec());
+    item.saved = Arc::new(row.as_object_mut().map(std::mem::take).expect("item"));
 }
 
 fn stays(item: &mut Item, message: String, now: i64) {

@@ -747,7 +747,10 @@ mod tests {
         settle_handing(&store).unwrap();
         let after = store.view().unwrap().items(&Place::Own);
         assert_eq!(after.iter().zip(before.iter()).map(|(after, before)| Arc::ptr_eq(after, before)).collect::<Vec<_>>(), [true, false, true]);
-        assert_eq!(Value::Object((*after[1].saved).clone()), row(2).item);
+        let mut saved = (*after[1].saved).clone();
+        let changed = saved.remove("revisions").unwrap();
+        assert_eq!(changed.as_object().unwrap().keys().collect::<Vec<_>>(), ["handing"]);
+        assert_eq!(Value::Object(saved), row(2).item);
     }
 
     /// The main's answer is about what was sent to it. Items changed while the answer waited for its

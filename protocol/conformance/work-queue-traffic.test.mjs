@@ -13,7 +13,7 @@ import { boxBinary, until } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
-import { forgetActs, forgetSteps, savedChanges, savedRows, savedState, savedSteps, saveItems, saveOlderItems } from "./queue-store.mjs";
+import { forgetActs, forgetSteps, forgetDeletion, savedFence, savedChanges, savedRows, savedState, savedSteps, saveItems, saveOlderItems } from "./queue-store.mjs";
 
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 const root = box => path.join(box.home, "run", "work-queue");
@@ -137,13 +137,16 @@ test("what's said for a change is the change and a little more, whatever the ite
     for (const what of ["nothing", "a read", "the same status again", "the same edit sent again"]) assert.deepEqual([...cost[what]], [], what);
     // (Each of the two computers there is told, and one says that it holds it. The one that's away is sent nothing.)
     for (const [what, own] of [["a status", 0], ["a description of 1,500", 1500], ["a word in it", 9], ["a comment of 600", 600]]) {
-      assert.ok(cost[what].bytes <= 2 * (own + 330) + 130, `${what}: ${cost[what].bytes} bytes, ${cost[what].join(", ")}, for ${cost[what].steps}`);
+      // The change now carries one stamp (three for status, order and completion time).
+      // Allow that cost only on the two deliveries. A receipt has no stamps.
+      const stamps = what === "a status" ? 85 : 40;
+      assert.ok(cost[what].bytes <= 2 * (own + 330 + stamps) + 130, `${what}: ${cost[what].bytes} bytes, ${cost[what].join(", ")}, for ${cost[what].steps}`);
       assert.equal(cost[what].length, 3, `${what}: ${cost[what].join(", ")}`);
     }
     // (Asked, answered with the change, and the third computer is told. The one that asked holds it: nobody has to say so.)
     const asked = cost["a status asked for on another computer"];
     assert.equal(asked.length, 3, asked.join(", "));
-    assert.ok(asked.bytes <= 3 * 330, `${asked.bytes} bytes, ${asked.join(", ")}`);
+    assert.ok(asked.bytes <= 3 * 330 + 2 * 85, `${asked.bytes} bytes, ${asked.join(", ")}`);
   }
   // (Places in a long list and the number of notes have a few digits more, and pack a little worse.)
   for (const [what, said] of Object.entries(large))
@@ -327,6 +330,7 @@ for (const [passedOn, what, spare] of [[true, "a note"], [true, "an agent's new 
     runs.Studio.child.kill("SIGKILL");
     await runs.Studio.exited;
     deaf.forEach(hears => hears());
+    queueSaid.length = 0;
     const claims = leases.disconnect(keys.Lab);  // (Only Spare can take over.)
     leases.advance(125000);
     await until(() => savedState(root(Spare), "main")?.ready, () => "Spare never took over.\n" + logs(), 90000, 50);
@@ -337,6 +341,11 @@ for (const [passedOn, what, spare] of [[true, "a note"], [true, "an agent's new 
     const settled = copies => until(() => !waits(Lab).length && has("Spare") && copies.every(name => isDeepStrictEqual(kept(boxes[name], "copy"), kept(Spare))),
       () => `The computers don't have the same: ${JSON.stringify([has("Spare"), ...copies.map(name => has(name, "copy")), waits(Lab)])}\n${logs()}`, 90000, 100);
     await settled(["Lab"]);
+    const checks = queueSaid.filter(row => row.kind === "copyState");
+    if (!spare) {
+      t.diagnostic("Asking for the copy on takeover " + JSON.stringify(checks));
+      assert.ok(checks.every(row => row.bytes < 250));
+    }
     assert.equal(has("Spare"), 1);
     // Studio comes back with what it had.
     const back = await Studio.start().ready();
@@ -383,6 +392,99 @@ for (const lost of [false, true]) {
     const pages = sent.flatMap((row, index) => row.kind === "copyMerge" ? [index] : []);
     t.diagnostic("One absent item " + (lost ? "lost " : "in flight ") + JSON.stringify(sent));
     assert.equal(pages.length, lost ? 2 : 1);
+    assert.ok(pages.every(index => sent[index].bytes < 20500));
+    assert.ok(sent.filter(row => row.kind === "ask").every(row => row.bytes < 250));
     if (lost) assert.ok(sent.slice(pages[0] + 1, pages[1]).some(row => row.kind === "ask"));
   });
 }
+
+const beta104 = process.env.KUVO_QUEUE_104;
+test("a beta 104 edit on a stamped item survives a restore, merge and rollback", {
+  timeout: 180000, skip: !beta104 && "Supply the beta 104 executable in KUVO_QUEUE_104.",
+}, async t => {
+  const { boxes, ask, runs, level, rows, start, logs } = await setUp(t, [
+    item(1, { sessions: [], ...history(2000) }),
+    ...Array.from({ length: 2999 }, (_, i) => item(i + 2, { sessions: [] })),
+  ]);
+  const edit = async (operation, fields) => {
+    const answer = await ask.Studio("PATCH", "kuvo/work-queue/items/1", { operation, ...fields }, { "x-kuvo-from": "app" });
+    assert.equal(answer.status, 200, answer.text);
+  };
+  await edit("op-stamp", { title: "First title" });
+  await level();
+  const backup = rows();
+  assert.deepEqual(Object.keys(backup[0].revisions), ["title"]);
+  assert.ok(backup.slice(1).every(row => !row.revisions));
+  await runs.Studio.stop();
+  await start("Studio", beta104);
+  await edit("op-on-104", { title: "From 104" });
+  await level();
+  assert.deepEqual(rows()[0].revisions, backup[0].revisions);
+  await Promise.all([runs.Lab.stop(), runs.Studio.stop()]);
+  saveItems(root(boxes.Studio), "usr_you", backup);
+  forgetSteps(root(boxes.Studio));
+  await start("Studio");
+  await edit("op-after-restore", { priority: "high" });
+  queueSaid.length = 0;
+  await start("Lab");
+  await until(() => rows()[0].title === "From 104", () => "The old stamp won. " + logs(), 30000);
+  await level();
+  t.diagnostic("Recovering an edit from beta 104 " + JSON.stringify(queueSaid.filter(row => row.kind !== "part")));
+  const patches = queueSaid.filter(row => row.kind === "copyMerge");
+  assert.equal(patches.length, 1);
+  assert.ok(patches[0].bytes < 520, JSON.stringify(patches));
+  assert.ok(queueSaid.filter(row => row.kind === "ask" || row.kind === "copyState").every(row => row.bytes < 250));
+  await runs.Studio.stop();
+  await start("Studio", beta104);
+  const answer = await ask.Studio("GET", "kuvo/work-queue/items/1");
+  assert.equal(answer.json.item.title, "From 104");
+  assert.equal(answer.json.item.priority, "high");
+});
+
+test("a restored main gets a permanent deletion back even after it forgot the steps", { timeout: 120000 }, async t => {
+  const old = item(2, { sessions: [], ...history(200) });
+  const { boxes, ask, start, runs, rows, level, logs } = await setUp(t, [
+    item(1, { sessions: [] }), { ...old, removed: stamp },
+    ...Array.from({ length: 2000 }, (_, i) => item(i + 3, { sessions: [] })),
+  ]);
+  const main = root(boxes.Studio), copy = root(boxes.Lab);
+  const edit = await ask.Studio("PATCH", "kuvo/work-queue/items/1", { priority: "high" }, { "x-kuvo-from": "app" });
+  assert.equal(edit.status, 200, edit.text);
+  await until(() => savedFence(copy, "deleted", old.id), () => "No deletion on the copy. " + logs(), 30000, 100);
+  await level();
+  await Promise.all([runs.Studio.stop(), runs.Lab.stop()]);
+  forgetSteps(main);
+  forgetDeletion(main, old.id);
+  saveItems(main, "usr_you", [...rows(), old]);
+  queueSaid.length = 0;
+  await start("Studio");
+  await start("Lab");
+  await until(() => savedFence(main, "deleted", old.id), () => "The item came back. " + logs(), 40000, 100);
+  await level();
+  assert.ok(!rows().some(row => row.id === old.id));
+  const returns = queueSaid.filter(row => row.kind === "copyDeletes");
+  t.diagnostic("Recovering one permanent deletion " + JSON.stringify(queueSaid));
+  assert.equal(returns.length, 2);
+  assert.ok(returns.every(row => row.bytes < 300));
+  assert.equal(savedFence(main, "deleted", old.id).title, undefined);
+});
+
+test("a beta 104 member keeps permanent removals when it opens on the next version", {
+  timeout: 100000, skip: !beta104 && "Supply the beta 104 executable in KUVO_QUEUE_104.",
+}, async t => {
+  const expired = [item(2, { removed: stamp }), item(3, { removed: stamp })];
+  const { boxes, ask, runs, level, start, logs } = await setUp(t, [item(1), ...expired]);
+  await runs.Lab.stop();
+  await start("Lab", beta104);
+  const copy = root(boxes.Lab);
+  await until(async () => (await ask.Lab("GET", "kuvo/computers")).json.computers.some(row =>
+    row.name === "Studio" && row.features?.includes("work-queue.steps")), logs, 30000, 100);
+  const edit = await ask.Studio("PATCH", "kuvo/work-queue/items/1", { priority: "high" }, { "x-kuvo-from": "app" });
+  assert.equal(edit.status, 200, edit.text);
+  await level();
+  assert.equal(savedRows(copy, "copy").length, 1);
+  await runs.Studio.stop();
+  await runs.Lab.stop();
+  await start("Lab");
+  await until(() => expired.every(row => savedFence(copy, "deleted", row.id)), logs, 15000, 100);
+});

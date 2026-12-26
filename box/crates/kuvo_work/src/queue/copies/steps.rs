@@ -72,6 +72,17 @@ pub(in crate::queue) fn document(owner: &str, saved: &Fields) -> Value {
     fields.into()
 }
 
+/// This slot accepts a string on beta 104. Receipts on that release are
+/// keyed by the string alone, so simultaneous removals must have distinct keys.
+pub(in crate::queue) fn deletion(id: &str, at: i64) -> String {
+    format!("!{at}.{}", kuvo_wire::keys::encode(&kuvo_wire::json::digest(&json!(id))[..8]))
+}
+
+pub(in crate::queue) fn deleted_at(id: &str, marker: &str) -> Option<i64> {
+    let at = marker.strip_prefix('!')?.split_once('.')?.0.parse().ok()?;
+    (deletion(id, at) == marker).then_some(at)
+}
+
 /// Eight bytes: enough to tell the queue's few thousand kept states apart, and not a secret.
 fn short(hash: Sha256) -> String {
     kuvo_wire::keys::encode(&hash.finalize()[..8])

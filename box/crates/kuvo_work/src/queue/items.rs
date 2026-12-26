@@ -3,6 +3,7 @@
 mod book;
 mod edit;
 mod fences;
+pub(super) use fences::remove_deleted;
 mod importing;
 mod main_writes;
 pub(super) mod notes;
@@ -1424,6 +1425,18 @@ fn key(value: Value) -> String {
 
 fn event(item: &mut Value, now: i64, kind: &str) {
     append_event(item, json!({"at":now,"by":{"user":true},"kind":kind}));
+}
+
+/// A notice about a number isn't a reference to the item now holding it. Keep one
+/// empty slot for it, so existing links still refer to the same items after a clash.
+pub(super) fn number_note(row: &mut Value, text: String, now: i64) {
+    append_note(row, json!({"at":now,"by":{"user":true},"text":text}));
+    let count = store::array(row.get("notes")).len();
+    if let Ok(mut index) = serde_json::from_value::<Index>(row["mentionIndex"].clone()) {
+        index.notes.push(Vec::new());
+        index.notes.drain(..index.notes.len().saturating_sub(count));
+        row["mentionIndex"] = json!(Index::from_ranges(index.body, index.notes));
+    }
 }
 
 /// A note added to an item: its newest 200 are kept.
