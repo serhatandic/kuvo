@@ -14,6 +14,7 @@ use futures_util::TryStreamExt;
 use http_body_util::{BodyExt, Full, Limited, StreamBody, combinators::UnsyncBoxBody};
 use hyper::{body::{Frame, Incoming}, service::service_fn};
 use hyper_util::rt::TokioIo;
+use kuvo_agents::mcp_oauth::sign_in_json;
 use kuvo_setup::marketplace_data::VaultHeader;
 use kuvo_store::locks::OwnedLock;
 use serde::{Deserialize, Serialize};
@@ -837,7 +838,7 @@ impl Connections {
             }
             if let Ok(r) = response
                 && r.status().is_success()
-                && let Ok(v) = r.json::<Value>().await
+                && let Ok(v) = sign_in_json::<Value>(r).await
                 && let Some(server) = v["authorization_servers"].as_array().and_then(|a| a.first()?.as_str())
             {
                 if let Some(resource) = v["resource"].as_str() {
@@ -884,7 +885,7 @@ impl Connections {
             }
             if let Ok(r) = response
                 && r.status().is_success()
-                && let Ok(mut m) = r.json::<OAuthMetadata>().await
+                && let Ok(mut m) = sign_in_json::<OAuthMetadata>(r).await
                 && !m.authorization_endpoint.is_empty() && !m.token_endpoint.is_empty()
                 && m.issuer.as_deref().is_none_or(|said| said.trim_end_matches('/') == issuer.trim_end_matches('/'))
             {
@@ -1020,7 +1021,7 @@ impl Connections {
         if !r.status().is_success() {
             return Err(ConnectionError::new(502, format!("The service did not accept Kuvo as a sign-in client ({}).", r.status().as_u16())));
         }
-        let ci = r.json::<OAuthClient>().await.ok().filter(|c| !c.client_id.is_empty())
+        let ci = sign_in_json::<OAuthClient>(r).await.ok().filter(|c| !c.client_id.is_empty())
             .ok_or_else(|| ConnectionError::new(502, "The service did not provide a sign-in client."))?;
         let mut auth_url = Url::parse(&meta.authorization_endpoint).map_err(|_| ConnectionError::new(502, "The sign-in page must use HTTPS."))?;
         if auth_url.scheme() != "https" || !auth_url.username().is_empty() || auth_url.password().is_some() {
@@ -1140,7 +1141,7 @@ impl Connections {
         if let Some(sec) = &ci.client_secret { form.push(("client_secret", sec.clone())); }
         if let Some(resource) = &meta.resource { form.push(("resource", resource.clone())); }
         let tok: Option<OAuthTokens> = match self.https_fetch(self.client.post(&meta.token_endpoint).form(&form), &meta.token_endpoint).await {
-            Ok(r) if r.status().is_success() => r.json().await.ok(),
+            Ok(r) if r.status().is_success() => sign_in_json(r).await.ok(),
             _ => None,
         };
         let Some(tokens) = tok.filter(|t| !t.access_token.is_empty()) else {
@@ -1257,7 +1258,7 @@ impl Connections {
                 && let Some(t) = &st.tokens { self.set_refused(app, &t.access_token, true).await; }
             return Err(err());
         }
-        let mut tokens: OAuthTokens = r.json().await.map_err(|_| err())?;
+        let mut tokens: OAuthTokens = sign_in_json(r).await.map_err(|_| err())?;
         if tokens.access_token.is_empty() { return Err(err()); }
         // OAuth refresh replies may omit a replacement refresh token.
         if tokens.refresh_token.is_none() {

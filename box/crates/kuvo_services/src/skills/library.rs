@@ -478,14 +478,13 @@ async fn github_json<T: serde::de::DeserializeOwned>(resp: reqwest::Response, li
 }
 
 pub(crate) async fn limited_bytes(resp: reqwest::Response, limit: usize) -> Result<Vec<u8>, SkillFailure> {
-    if resp.content_length().is_some_and(|n| n as usize > limit) { return Err(SkillFailure::new(422, "Response exceeded size limit.")); }
-    let (mut out, mut stream) = (Vec::new(), resp.bytes_stream());
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk.map_err(|e| SkillFailure::new(502, e.to_string()))?;
-        if out.len().saturating_add(chunk.len()) > limit { return Err(SkillFailure::new(422, "Response exceeded size limit.")); }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
+    kuvo_agents::http_body::limited_bytes(resp, limit).await.map_err(|error| {
+        if error.kind() == std::io::ErrorKind::FileTooLarge {
+            SkillFailure::new(422, "Response exceeded size limit.")
+        } else {
+            SkillFailure::new(502, error.to_string())
+        }
+    })
 }
 
 pub fn register(routes: &mut Registry, store: Arc<SkillStore>, library: Arc<SkillLibrary>) {
