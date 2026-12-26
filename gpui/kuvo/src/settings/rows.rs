@@ -110,6 +110,7 @@ impl<T> From<T> for Shared<T> {
 /// What a change asks of the box (or, for the theme, of this window).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Act {
+    Project { on: String, saved: kuvo_box::project_starts::Saved },
     VaultAccess(Box<Act>, String, String),
     PlanNotice(super::plan_notices::Edit),
     /// Anonymous usage on or off, for all your computers.

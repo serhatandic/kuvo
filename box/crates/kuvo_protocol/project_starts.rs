@@ -64,6 +64,13 @@ pub(super) fn extend(answers: &mut Answers) -> Result<(), Box<dyn Error>> {
             "answers": {"200": whole, "400": message, "404": message}}),
         json!({"route": "GET kuvo/project-starts/events", "feature": "projects.starts",
             "answers": {"200": line, "400": message, "404": message}}),
+        // Saved choices for Settings on this computer. No commands or other file contents.
+        json!({"route": "GET kuvo/project-starts/saved/events", "feature": "projects.starts.saved",
+            "answers": {"200": {"object": {
+                "changed": {"list": {"object": {"folder": "string", "project": "string",
+                    "name?": "string", "allowed": "bool", "digests": {"list": "string"}}}},
+                "gone": {"list": "string"}, "unread?": "string"
+            }}}}),
         // All or none. 409: one of them isn't there any more as it was shown.
         json!({"route": "POST kuvo/project-starts", "feature": "projects.starts",
             "body": {"object": {"folder": "string", "answers": {"list": {"object": {

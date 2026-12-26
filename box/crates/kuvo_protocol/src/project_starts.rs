@@ -1,0 +1,156 @@
+//! Shared words for a project's question. Only the box decides whether to ask and which
+//! agents it can hold. Each line quotes the file exactly as the reader supplied it.
+use serde::Deserialize;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Entry {
+    pub digest: String,
+    pub kind: String,
+    pub name: String,
+    pub what: String,
+    pub file: String,
+    pub state: String,
+    pub new: bool,
+    pub agents: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Agent {
+    pub name: String,
+    pub holds: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+pub struct Project {
+    pub folder: String,
+    pub asks: bool,
+    pub held: bool,
+    pub unread: Option<String>,
+    pub agents: Vec<Agent>,
+    pub entries: Vec<Entry>,
+}
+
+pub fn title(folder: &str) -> String {
+    let name = folder.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(folder);
+    let mut chars = name.chars();
+    chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_else(|| folder.to_owned())
+}
+
+fn remote(entry: &Entry) -> bool {
+    entry.kind == "server" && (entry.what.starts_with("https://") || entry.what.starts_with("http://"))
+}
+
+impl Entry {
+    pub fn label(&self) -> String {
+        match self.kind.as_str() {
+            "server" if remote(self) => "Connect to".into(),
+            "server" => "Program".into(),
+            "hook" => format!("Hook · {}", self.name),
+            "helper" => "Sign-in helper".into(),
+            "plugin" => "Plugin".into(),
+            "address" => {
+                let who = self
+                    .agents
+                    .iter()
+                    .map(|agent| match agent.as_str() {
+                        "claude" | "claude-code" => "Claude Code",
+                        "opencode" => "OpenCode",
+                        agent => agent,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!("Send {who} requests to")
+            }
+            "shell" => "Run commands with".into(),
+            "environment" => format!("Set {}", self.name),
+            "formatter" => "Format files with".into(),
+            "rule" => "Allow without asking".into(),
+            "inline" => "Run when used".into(),
+            "unreadable" => format!("Can’t read {}", self.file),
+            _ => self.name.clone(),
+        }
+    }
+}
+
+impl Project {
+    pub fn question(&self) -> String {
+        let name = title(&self.folder);
+        let one = self.entries.len() == 1;
+        if one && remote(&self.entries[0]) {
+            return format!("Let {name} connect to this address?");
+        }
+        let commands = self
+            .entries
+            .iter()
+            .all(|e| matches!(e.kind.as_str(), "hook" | "formatter" | "helper" | "inline" | "plugin" | "server") && !remote(e));
+        match (commands, one, self.entries.iter().any(|e| e.new)) {
+            (true, true, true) => format!("Let {name} run this new command?"),
+            (true, false, true) => format!("Let {name} run these commands?"),
+            (true, true, _) => format!("Let {name} run this program?"),
+            (true, false, _) => format!("Let {name} run its own programs?"),
+            _ => format!("Let agents use {name}’s settings?"),
+        }
+    }
+    pub fn note(&self) -> &'static str {
+        let many = self.entries.len() > 1;
+        if self.entries.iter().any(|e| e.kind == "unreadable") {
+            "Kuvo couldn’t check everything this project can run. Agents can work without it."
+        } else if self.entries.iter().any(|e| e.kind == "address") {
+            "Requests and sign-in details can go to a different address. Agents work without these settings until you allow them."
+        } else if self.entries.iter().any(remote) {
+            if many {
+                "Project data can go to the addresses shown. Agents work without these settings until you allow them."
+            } else {
+                "This service can receive data from your project. Agents work without it until you allow it."
+            }
+        } else if self.entries.len() == 1 && self.entries[0].kind == "rule" {
+            "This lets an agent act without asking. Until you allow it, the usual rules apply."
+        } else if many {
+            "They can change your files and go online. Agents work without them until you allow them."
+        } else {
+            "It can change your files and go online. Agents work without it until you allow it."
+        }
+    }
+    pub fn exceptions(&self) -> impl Iterator<Item = String> + '_ {
+        self.agents.iter().filter(|agent| !agent.holds).map(|agent| format!("Kuvo can’t keep these off in {}.", agent.name))
+    }
+
+    pub fn receipt(&self, ours: bool, changed: bool) -> Option<String> {
+        // This shares one line with the model. Keep the timing visible at narrow widths.
+        let words = if self.entries.is_empty() {
+            if changed { "Project changed · Nothing left to allow" } else { "Nothing left to allow" }
+        } else if self.entries.iter().all(|e| e.state == "yes") {
+            if ours { "Allowed from next turn" } else { "Allowed elsewhere" }
+        } else if self.entries.iter().any(|e| e.state == "no") {
+            if ours { "Kept off from next turn" } else { "Kept off elsewhere" }
+        } else {
+            return None;
+        };
+        Some(words.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_person_can_tell_a_service_from_where_the_agent_will_send_requests() {
+        let mut entry = Entry {
+            digest: "first".into(),
+            kind: "server".into(),
+            name: "tickets".into(),
+            what: "https://tickets.example.org".into(),
+            file: "opencode.json".into(),
+            state: "undecided".into(),
+            new: false,
+            agents: vec!["opencode".into()],
+        };
+        let service = entry.label();
+        entry.kind = "address".into();
+        assert_ne!(service, entry.label());
+        assert!(entry.label().contains("OpenCode"));
+        entry.agents = vec!["claude".into()];
+        assert!(entry.label().contains("Claude Code"));
+    }
+}

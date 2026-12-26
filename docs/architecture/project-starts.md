@@ -40,17 +40,28 @@ A yes or a no counts from each conversation's next turn. The conversation goes o
 
 ## The answers
 
-They're in `box/settings.db`, area `project-starts`: a row for each entry, `{folder, digest, agents,
-kind, name, answer, at, met}`, by the project's folder on this computer. `met` is when it last counted,
-to within a month. A row not met for a year goes, and there are 2,000 at most. An older version ignores
-the area, and starts agents as it did. While the answers can't be read, nothing counts as answered.
+The `project-starts` area in `box/settings.db` holds one row per entry, keyed by the project's folder
+on this computer and the entry digest. Each row has `{folder, digest, agents, kind, name, answer, at,
+met, source?}`. When someone answers in a subfolder or another worktree, `source` keeps that path for
+Review. `met` is when the answer last counted, to within a month. A row not met for a year goes, and
+there are 2,000 at most. An older version ignores the area and starts agents as it did. While the
+answers can't be read, nothing counts as answered.
 
 Only the person's click writes them: `POST kuvo/project-starts` answers the app and paired computers,
 and no agent's tool leads there. An answer names the digests that were shown. If one of them is no
 longer there, the whole answer is refused.
 
-`GET kuvo/project-starts/events` is for a conversation that's open: everything once, then only what
-changed. Nothing is sent to anyone who isn't looking.
+`GET kuvo/project-starts/events?folder=…&session=…` follows an open conversation on the computer
+doing the work. Only the route's `asks` decides whether the conversation shows the question. It
+shares the agent's cards and never marks the session as waiting. The one POST includes every digest
+on the card, including unchanged entries. After a 409 the app reads the list again and lets the
+person review it. Other open sessions there see the answer on their existing streams.
+
+Settings › Permissions follows `GET kuvo/project-starts/saved/events` on each reachable computer
+while the page is open. This lists saved decisions only, grouped by the folder and time of the last
+answer. It reads no project files. Turn Off uses the saved digests. Review opens the same live card
+for that folder. Older computers without the saved choices route still handle conversations as before.
+Both streams send a first line, then only changes and removals. See [traffic](relay-traffic.md#project-questions).
 
 ## What it doesn't do
 

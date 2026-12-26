@@ -1,6 +1,8 @@
 //! `kuvo/project-starts`: what a project's own files would start by themselves, and the person's yes
 //! or no to it. Followed only while a client has a conversation there open, and told only what changed.
 
+mod saved;
+
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -35,6 +37,7 @@ impl Here {
 }
 
 pub(crate) fn register(home: &Path, person: &Path, routes: &mut Registry) {
+    saved::register(home, routes);
     let here = Here { home: home.to_owned(), person: person.to_owned() };
     let service = here.clone();
     routes.register::<read::Spec, _, _>(Access::Any, move |call| {
@@ -181,7 +184,8 @@ mod tests {
         std::fs::write(&settings, json!({"env": env}).to_string()).unwrap();
         let line = changes(Some(&first), &told(&home, &folder)).unwrap();
         assert_eq!((line["changed"][0]["name"].as_str(), line["changed"].as_array().unwrap().len(), line["gone"].as_array().unwrap().len()), (Some("NAME_7"), 1, 1));
-        let bytes = line.to_string().len();
+        let bytes = line.to_string().len() + 1;
+        println!("Conversation with 200 entries: first {} bytes, one change {bytes} bytes, same 0", changes(None, &first).unwrap().to_string().len()+1);
         assert!(bytes < 800, "{bytes} bytes for one change among 200");
     }
 }

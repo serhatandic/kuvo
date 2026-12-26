@@ -17,6 +17,7 @@ mod defaults;
 mod described;
 mod old_sign_ins;
 mod plan_notices;
+mod projects;
 pub mod form;
 pub mod keyboard;
 pub mod layout;
@@ -236,6 +237,7 @@ struct Confirm {
 
 /// The Settings area: its sidebars and its pages.
 pub struct SettingsView {
+    projects: projects::Permissions,
     /// Your computers' view: a computer's Overview is its page, and Add a Computer and Plans are
     /// pages of your own.
     computers_page: Option<Entity<crate::computers::ComputersView>>,
@@ -529,6 +531,7 @@ enum Item {
     /// What a computer's Overview says over its own rows (your computers' view draws it): what
     /// needs you there, and its plan.
     ComputerPage,
+    ProjectReview(gpui::WeakEntity<crate::ask_card::AskCard>),
     /// A computer's own rows, still being asked for: their still shapes, in their places.
     Asking,
     End,
@@ -580,6 +583,7 @@ impl SettingsView {
             TextFieldEvent::Submit(_) => {}
         });
         let mut view = SettingsView {
+            projects: Default::default(),
             computers_page: None,
             drawn_unchecked: (false, false),
             _computers_page_observed: None,
@@ -1634,6 +1638,7 @@ impl SettingsView {
             self.picking = None;
         }
         let picks = self.picking_items();
+        let permissions = open == "permissions" && !searching && picks.is_none();
         let head = (picks.is_none() && self.side == Side::Computer && (self.shows_page() || embed || wake.is_some()) && !searching).then(|| Head {
             name: name.clone(),
             tabs: self.entries(Side::Computer).into_iter().map(|entry| (entry.id, entry.title)).collect(),
@@ -1776,6 +1781,7 @@ impl SettingsView {
                 Item::Row { row: Box::new(row), first: ix == 0, last: ix + 1 == count }
             }));
         }
+        self.project_items(permissions, &mut items, cx);
         items.push(Item::End);
         self.sync_fields(&items, cx);
         for item in &mut items {
@@ -2514,6 +2520,7 @@ impl SettingsView {
 
     pub(crate) fn hidden(&mut self) {
         self.visible = false;
+        self.projects = Default::default();
         // (A tab is followed only while it's on screen.)
         self.stop_tab();
         self.tasks.remove(FOLLOW_ACCOUNTS);
@@ -3311,6 +3318,7 @@ impl SettingsView {
                     }
                 }, cx);
             }
+            Act::Project { on, saved } => self.project_action(on, saved, cx),
             Act::Analytics(enabled) => {
                 let home = self.home.clone();
                 self.set_busy("row-share-usage", if enabled { "Turning on…" } else { "Turning off…" });

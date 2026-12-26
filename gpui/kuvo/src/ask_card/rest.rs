@@ -21,7 +21,9 @@ impl AskCard {
     /// The computer that asks, and why it can't be answered now, if it can't.
     pub fn on_computer(&mut self, name: Option<String>, away: Option<String>, cx: &mut Context<Self>) {
         if (&self.computer, &self.away) != (&name, &away) {
+            let renamed = self.computer != name;
             (self.computer, self.away) = (name, away);
+            if renamed && self.project_folder().is_some() { self.refresh_project(cx); }
             cx.notify();
         }
     }

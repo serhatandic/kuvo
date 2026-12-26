@@ -3,6 +3,7 @@
 // The real OpenCode with a labelled stand-in model; what a project would start only writes a word.
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, isolatedEnv, localRelay, privateHome, readJSON, request, scratch, startBox, until, write } from "./adapter.mjs";
@@ -221,3 +222,36 @@ for (const [version, executable] of releases) {
     assert.deepEqual(h.started(), ["plugin"]);
   }));
 }
+
+// KUVO_TEST_PROJECT_APP is the executable from cargo test -p kuvo --test project_starts --no-run.
+// The test window watches this real folder and clicks the real card. Use distinct folders so
+// both answers start with an undecided project. The only model is the local stand-in above.
+const app = process.env.KUVO_TEST_PROJECT_APP;
+const executable = process.env.KUVO_CONFORMANCE_OPENCODE_NEWEST;
+test("The project card controls what starts on the next OpenCode turn", {
+  skip: !(app && executable) && "Needs the app test executable and OpenCode.", timeout: 180000,
+}, () => openCodeIn(executable, async h => {
+  for (const answer of ["yes", "no"]) {
+    const folder = h.project("sample-" + answer, {
+      "opencode.json": { mcp: { preview: { type: "local", command: ["/bin/sh", "-c", h.mark("preview")] } } },
+      ".opencode/plugin/theirs.ts": h.plugin("plugin"),
+    });
+    const session = await h.open(folder);
+    await session.send("Start without the project tools.");
+    await session.ends();
+    assert.deepEqual(h.started(), []);
+    const waiting = await h.standing(folder);
+    assert.ok(waiting.asks && waiting.held);
+    execFileSync(app, ["--ignored", "--exact", "answer_in_the_app", "--nocapture"], {
+      timeout: 75000, stdio:"inherit",
+      env: { ...process.env, KUVO_TEST_PROJECT_HOME:h.home, KUVO_TEST_PROJECT_FOLDER:folder,
+        KUVO_TEST_PROJECT_SESSION:session.id, KUVO_TEST_PROJECT_ANSWER:answer },
+    });
+    const saved = await h.standing(folder);
+    assert.ok(!saved.asks && saved.entries.length >= 2 && saved.entries.every(entry => entry.state === answer));
+    assert.deepEqual(h.started(), [], "A click alone never starts a program");
+    await session.send("Continue here.");
+    await session.ends();
+    assert.deepEqual(h.started(), answer === "yes" ? ["plugin", "preview"] : []);
+  }
+}));

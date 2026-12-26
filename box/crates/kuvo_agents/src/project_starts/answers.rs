@@ -49,6 +49,9 @@ impl State {
 #[derive(Serialize, Deserialize)]
 struct Row {
     folder: String,
+    /// Where this was shown, for reopening a worktree or subfolder from Permissions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
     digest: String,
     agents: Vec<AgentKind>,
     kind: String,
@@ -163,6 +166,7 @@ pub fn answer(home: &Path, folder: &Path, person: Option<&Path>, answers: &[(Str
         let entry = found.entries.iter().find(|entry| entry.digest == *digest).ok_or(Refused::Changed)?;
         rows.push(Row {
             folder: project.clone(),
+            source: (folder != Path::new(&project)).then(|| folder.to_string_lossy().into_owned()),
             digest: digest.clone(),
             agents: entry.agents.clone(),
             kind: entry.kind.name().to_owned(),

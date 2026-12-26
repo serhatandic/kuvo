@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- One question in the conversation shows what a project wants to run and where it would send requests. Keep Off and Allow take effect from the next turn. You can change your mind in Settings › Permissions › Project Tools.
 - What a project's own files would start by themselves, like hooks, tool servers and sign-in helpers, waits until you've said yes to it, in Claude Code, OpenCode, Codex and Grok Build. Until then the agent works there without it, and still has the project's instructions, skills, commands and agents. When any of it changes, you're asked again.
 - Kuvo writes much less to your disk while agents work: a file that says the same as before isn't saved again, and more changes save only what changed.
 - A computer that was off or restarted gets only what changed meanwhile. Before, it could be sent every archived conversation again, more than once.

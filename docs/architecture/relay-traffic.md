@@ -243,6 +243,18 @@ times for all that: the removal, that it's done, and that both are gone. "A lost
 in a quarter of an hour and then no more, until it's connected anew; before, it asked 30 times a minute for as
 long as it ran.
 
+## Project questions
+
+An open conversation follows one folder on its computer. Permissions follows the saved choices on
+each reachable computer while open. Each answer is one POST with the digests shown. Neither stream
+includes conversation history. Nothing is sent to a closed view. The tests in
+`kuvo-box/src/serve/agents/project_starts` count JSON bytes with the newline, before relay framing.
+
+| Stream | First line | One edit | Unchanged |
+|---|---:|---:|---:|
+| Conversation, 200 entries | 50,469 | 484 | 0 |
+| Permissions, 2,000 saved choices | 350,023 | 198 | 0 |
+
 ## The Vault's list
 
 Two computers, what both sent together (debug boxes over the conformance relay, December 26). Before,
