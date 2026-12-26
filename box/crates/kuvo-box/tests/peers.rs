@@ -70,6 +70,11 @@ fn announced(home: &Path) -> Value {
     serde_json::to_value(kuvo_peers::setup_lists::kept_announcements(&home.join("run"))).unwrap()
 }
 
+/// The setup as `home` has it now.
+fn setup_of(home: &Path) -> Value {
+    kuvo_store::link::read(&home.join("run/link.json")).unwrap().unwrap()
+}
+
 fn read(home: &Path, path: &str) -> Value {
     let bytes = fs::read(home.join(path)).unwrap_or_else(|error| panic!("reading {path}: {error}"));
     serde_json::from_slice(&bytes).unwrap()
@@ -468,7 +473,7 @@ async fn a_member_on_another_relay_name_forwards_device_pairing_and_revocation_t
         while member.paired(&key).is_some() {
             time::sleep(Duration::from_millis(20)).await;
         }
-        let state = read(&a, "run/link.json");
+        let state = setup_of(&a);
         assert_eq!(state["shared"]["membershipAndAccess"]["sequence"], 3);
     })
     .await
@@ -765,7 +770,7 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
         assert_eq!(status, 200);
         assert_eq!(info["name"], "Computer 2");
         assert_eq!(
-            read(&c, "run/link.json")["shared"]["membershipAndAccess"]["sequence"],
+            setup_of(&c)["shared"]["membershipAndAccess"]["sequence"],
             3
         );
         let primary_endpoint = destinations.lock().await[&host(1).address].clone();
@@ -774,7 +779,7 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
 
         let (_reconnected, new) = start(&c).await;
         wait_for_roster(&new, std::slice::from_ref(&admin_key)).await;
-        let accepted = read(&c, "run/link.json");
+        let accepted = setup_of(&c);
         let signed =
             documents::verify(serde_json::from_value(accepted["setupReplica"].clone()).unwrap())
                 .unwrap();
@@ -4759,7 +4764,8 @@ async fn read_marks_opened_subagents_stay_read_across_computers_and_restart() {
         // Older OpenCode subagents are listed from its database until they are opened.
         let path = b.join("data/opencode");
         fs::create_dir_all(&path).unwrap();
-        let db = kuvo_store::sqlite::open_wal(&path.join("opencode.db"), Duration::from_secs(2), "fixture", &[]).unwrap();
+        let db = rusqlite::Connection::open(path.join("opencode.db")).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL;").unwrap();
         db.execute_batch(include_str!("../../../test/fixtures/rehome/engine-2.2.6.sql")).unwrap();
         db.execute_batch("INSERT INTO session_v2 (id, parent_id, project_id, slug, directory, title, version, time_created, time_updated, time_idle)
             VALUES ('ses_oldchild', 'ses_lead', '@ROOT@', 'child', '/scratch/project', 'Old child', '2.2.6', 10, 20, 20)").unwrap();
