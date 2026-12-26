@@ -232,11 +232,11 @@ impl GrantChange {
         };
         target && (!self.replace_scope || !catalogue.grants.iter().any(|grant| grant.item == self.item && grant.who.broad()))
     }
-    /// What's stricter counts whatever the list said as it was asked for: the change then goes on from
-    /// what the list says now.
+    /// What's stricter counts also where the list said something else as it was asked for: the change
+    /// then goes on from what the list says now, unless that was chosen later.
     fn stricter_on(&mut self, catalogue: &Catalogue) -> bool {
         let Some((how, at)) = self.current(catalogue).map(|grant| (grant.how, grant.at)) else { return false };
-        if !(self.how.is_none() || self.how == Some(How::Ask) && how == How::Own) {
+        if at > self.at || !(self.how.is_none() || self.how == Some(How::Ask) && how == How::Own) {
             return false;
         }
         (self.before, self.before_at) = (Some(how), Some(at));
@@ -1698,6 +1698,7 @@ impl Fleet {
             }
             true
         });
+        let unheard = self.unheard(&setup).await?;
         let mut again = later(self.keep_list(resident, &setup).await);
         // (Each may have changed the list.)
         let setup = self.current().ok_or_else(offline)?;
@@ -1725,7 +1726,7 @@ impl Fleet {
             } else if pending.change.accepted(&catalogue) {
                 blocking(resident, move |vault| vault.settle_pending_pause(&pending)).await?;
                 resident.vault_changed();
-            } else if (pending.change.fits(&catalogue) || pending.change.stricter_on(&catalogue)) && pending.change.target.valid(&catalogue) {
+            } else if (pending.change.fits(&catalogue) || pending.change.stricter_on(&catalogue, &unheard)) && pending.change.target.valid(&catalogue) {
                 if !may_ask {
                     again = true;
                     continue;
@@ -1855,7 +1856,8 @@ impl Fleet {
                 return Ok(true);
             } else {
                 // (An item nobody can say anything of any more is kept with what was typed for it.)
-                let kept = setup.list.is_some() && proposal.item.is_some() && catalogue.item(&proposal.id).is_none() && !self.removed(&setup, &proposal.id)?;
+                // (Not a key whose save was cut short: the person was told so.)
+                let kept = setup.list.is_some() && proposal.item.is_some() && !proposal.inline_key && catalogue.item(&proposal.id).is_none() && !self.removed(&setup, &proposal.id)?;
                 let here = here.clone();
                 blocking(resident, move |vault| {
                     if kept {
@@ -2268,7 +2270,30 @@ async fn lend<S: Send + 'static, T: Send + 'static>(
 
 #[cfg(test)]
 mod tests {
-    use super::needs_update;
+    use super::*;
+
+    #[test]
+    fn what_waited_and_is_stricter_goes_on_from_an_older_list_and_never_over_a_later_choice() {
+        let revoked = || -> GrantChange {
+            serde_json::from_value(json!({"setup": "set_1", "sender": "lab", "revision": "r", "item": "v_a", "who": {"bots": true}, "before": "own", "beforeAt": 5, "how": null, "at": 10})).unwrap()
+        };
+        let given = |at: u64| Catalogue { grants: vec![Grant { item: "v_a".into(), who: Who::Bots { bots: true }, how: How::Own, at, computer: None }], ..Default::default() };
+        let mut change = revoked();
+        assert!(!change.fits(&given(3)) && change.stricter_on(&given(3)) && change.fits(&given(3)));
+        assert!(!revoked().stricter_on(&given(11)), "given again since");
+        assert!(!GrantChange { how: Some(How::Own), ..revoked() }.stricter_on(&given(3)), "never wider");
+
+        let pause = |paused: bool| -> PauseChange {
+            serde_json::from_value(json!({"setup": "set_1", "sender": "lab", "revision": "r", "target": PauseTarget::Item("v_a".into()), "paused": paused, "before": "p2"})).unwrap()
+        };
+        let at = |version: Option<&str>| Catalogue { pause_versions: version.into_iter().map(|version| ("item:v_a".to_owned(), version.to_owned())).collect(), ..Default::default() };
+        let (none, unheard) = (BTreeSet::new(), BTreeSet::from(["v_a".to_owned()]));
+        for (list, unheard, counts) in [(at(None), &none, true), (at(Some("p1")), &unheard, true), (at(Some("p3")), &none, false)] {
+            let mut change = pause(true);
+            assert!(!change.fits(&list) && change.stricter_on(&list, unheard) == counts && change.fits(&list) == counts);
+            assert!(!pause(false).stricter_on(&list, unheard));
+        }
+    }
 
     #[test]
     fn a_computer_listed_twice_during_restore_is_named_once() {

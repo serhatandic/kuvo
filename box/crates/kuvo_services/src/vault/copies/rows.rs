@@ -134,7 +134,9 @@ impl Catalogue {
                 Some(json) if old.as_ref() != Some(&json) => change.rows.push(Row { id: id.clone(), json }),
                 Some(_) => {}
                 None if old.as_deref().map_or(self.gone.contains_key(id), |old| removal(old).is_none()) => {
-                    let (made, time) = self.gone.get(id).copied().unwrap_or_else(|| (at, Some(super::super::helper::millis())));
+                    // (Later than its last change, by whichever computer's clock that was.)
+                    let changed = old.as_deref().and_then(login).map_or(0, |(item, ..)| item.changed);
+                    let (made, time) = self.gone.get(id).copied().unwrap_or_else(|| (at, Some(super::super::helper::millis().max(changed.saturating_add(1)))));
                     change.rows.push(Row::late_removal(id, made, at, day).timed(time));
                 }
                 None => {}
@@ -368,6 +370,12 @@ mod tests {
         assert!(change.rows[0].json.contains(r#""at":[1,2]"#), "{}", change.rows[0].json);
         assert_eq!(removal(&change.rows[1].json), Some((At(1, 2), 20_001)));
         assert!(change.gone.is_empty());
+        // Removed is later than changed, also where the computer that changed it has a clock that's ahead.
+        let mut fast = list();
+        fast.items[1].changed = u64::MAX - 5;
+        let fast: BTreeMap<String, String> = rows(&fast).into_iter().map(|row| (row.id, row.json)).collect();
+        let change = next.change(&["v_b".to_owned()].into(), At(1, 2), 20_001, |id| Ok(fast.get(id).cloned())).unwrap();
+        assert_eq!(removal_time(&change.rows[0].json), Some(u64::MAX - 4));
         // Who may use it isn't the item itself.
         let mut open = list();
         open.grants.remove(0);

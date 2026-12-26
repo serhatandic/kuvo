@@ -38,6 +38,14 @@ pub(super) fn apart(here: &Outcomes, there: &Outcomes, kind: SharedKind, epoch: 
     !here.is_empty() && !there.is_empty() && !here.iter().any(|operation| there.contains(operation))
 }
 
+/// Whether the main's list doesn't know of a computer that was removed. (Nothing takes one out of
+/// `left`, so the main was put back to before that, however often it changed the list since.)
+pub(super) fn forgets(known: &Value, main: &Value) -> bool {
+    let left = |of: &Value| of["left"].as_array().cloned().unwrap_or_default();
+    let has = left(main);
+    left(known).iter().any(|key| !has.contains(key))
+}
+
 impl Owner {
     /// What a member has of the main's values, back at the main that signed them. Where one of the two
     /// went on further it counts, and is signed above the other. Who is in the setup is taken from
@@ -65,6 +73,7 @@ impl Owner {
             let order = place(kind, &theirs).cmp(&place(kind, ours));
             if order == Ordering::Equal && ours.value == theirs.value
                 || order == Ordering::Less && !apart(&given.outcomes, &self.link.shared_outcomes, kind, doc.n, theirs.sequence)
+                    && !(kind == SharedKind::MembershipAndAccess && forgets(&theirs.value, &ours.value))
             {
                 continue;
             }
@@ -159,7 +168,7 @@ fn joined(later: &Value, other: &Value) -> Value {
         history["retiredSigns"] = json!(retired);
     }
     let mut boxes = rows(&later["boxes"]);
-    boxes.extend(rows(&other["boxes"]).into_iter().filter(|row| !rows(&later["boxes"]).iter().any(|has| has["key"] == row["key"] || has["sign"] == row["sign"])));
+    boxes.extend(rows(&other["boxes"]).into_iter().filter(|row| !rows(&later["boxes"]).iter().any(|has| has["key"] == row["key"] || has["sign"].is_string() && has["sign"] == row["sign"])));
     boxes.retain(|row| !left.contains(&row["key"]) && !retired.contains(&row["sign"]));
 
     let same = |a: &Value, b: &Value| a["key"] == b["key"] && a["pairing"] == b["pairing"];
@@ -203,5 +212,6 @@ fn whoever_either_list_removed_is_out_and_whoever_either_added_is_in() {
             assert_eq!(all[field], since[field], "{field}");
         }
     }
+    assert!(forgets(&since, &again) && !forgets(&again, &since));
     assert_eq!(joined(&since, &list(&["Studio", "Lab", "Lost"], &[], &["old"], &[])), since, "nothing more in the older one");
 }

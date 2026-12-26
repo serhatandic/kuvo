@@ -12,7 +12,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
-use super::{Owner, installer_pending, new_setup, put_back::{HandedBack, apart}};
+use super::{Owner, installer_pending, new_setup, put_back::{HandedBack, apart, forgets}};
 use crate::{
     Error, checkpoint, document,
     lease::{self, Action},
@@ -886,12 +886,12 @@ impl Owner {
                 self.send(&peer, json!({"docs":{"have":have},"at":lease::wall()})).await;
             }
         }
+        // (The main started again, or connected again: it may be put back, or newer, only now.)
+        if (given.ask || given.have.is_some() && !given.reply) && self.link.setup()?.position.primary == from {
+            self.handed_back = None;
+        }
         if let Some(mut have) = given.have {
             have.truncate(512);
-            // (The main started again, or connected again: it may be put back, or newer, only now.)
-            if !given.reply && self.link.setup()?.position.primary == from {
-                self.handed_back = None;
-            }
             // (It started again, connected again or has something else now, where it says so only then.)
             if !given.reply && self.knows_feature(&key, "line.activity-revisions") {
                 self.tips_told.remove(&key);
@@ -1166,6 +1166,7 @@ impl Owner {
             .filter_map(|(kind, entry)| Some((*kind, self.link.shared.get(kind)?, entry)));
         if known().any(|(kind, old, entry)| {
             place(kind, old) > place(kind, entry) || (place(kind, old) == place(kind, entry) && old.value != entry.value)
+                || kind == SharedKind::MembershipAndAccess && forgets(&old.value, &entry.value) && !self.handed_back.as_ref().is_some_and(HandedBack::in_vain)
         }) {
             return self.hand_back(from).await;
         }
