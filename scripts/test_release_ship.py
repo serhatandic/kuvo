@@ -558,21 +558,26 @@ if (how === "stopped") {
   process.on("SIGTERM", () => { console.error("it was stopped"); process.exit(1); });
   setInterval(() => {}, 1000);
   process.kill(process.ppid, "SIGTERM");
+} else if (how === "hung") {
+  process.on("SIGTERM", () => {});
+  setInterval(() => {}, 1000);
 } else if (how !== "good") { console.error("build.mjs: " + how); process.exit(1); }
 """ % (key, VERSION))
+        # A test release has its own key. The Keychain isn't opened for it.
+        given = home/"keys/boat-key"
+        self.assertRegex(given.read_text(), r"^boat_test_[0-9a-f]{32}\n$")
+        given.write_text(key+"\n")
         security = (home/"bin/security").read_text()
-        def keychain(answer):
-            executable(home/"bin/security", 'if [[ "$*" == *"Kuvo rental image key"* ]]; then %s; fi\n' % answer + security)
-        keychain("echo "+key+"; exit 0")
+        executable(home/"bin/security", 'if [[ "$*" == *"Kuvo rental image key"* ]]; then touch %s; exit 44; fi\n' % (home/"opened") + security)
         made = "The rental image is ready: new rentals start with Kuvo "+VERSION+"."
         kept = "No new rental image (above). Rentals start from the last good one."
-        for how, last in [("the check failed", kept), ("boat couldn't be reached", kept), ("stopped", kept), ("no key", "No new rental image: the login Keychain has no"), ("good", made)]:
+        for how, last in [("the check failed", kept), ("boat couldn't be reached", kept), ("stopped", kept), ("hung", "It isn't certain which image new rentals start from (above)"), ("no key", "No new rental image: the test folder has no boat-key"), ("good", made)]:
             if how == "no key":
-                keychain("exit 44")
+                given.unlink()
             elif how == "good":
-                keychain("echo "+key+"; exit 0")
+                given.write_text(key+"\n")
             (self.stage/"done/publish").unlink(missing_ok=True)
-            said = self.ok(*publish, BOAT_API_BASE="http://127.0.0.1:1", IMAGE=how)
+            said = self.ok(*publish, BOAT_API_BASE="http://127.0.0.1:1", IMAGE=how, **({"KUVO_TEST_IMAGE_SECONDS": "3"} if how == "hung" else {}))
             self.assertTrue((self.stage/"done/publish").exists(), how)
             self.assertLess(said.index(f"Kuvo {VERSION} is published"), said.index("→ image"))
             self.assertTrue(said.strip().splitlines()[-1].startswith(last), said)
@@ -580,6 +585,7 @@ if (how === "stopped") {
             self.assertNotIn("Stopped at", said)
             self.assertEqual(done.exists(), how == "good")
             self.assertEqual(list(self.home.rglob("*.lock")), [], how)
+        self.assertFalse((home/"opened").exists())
         self.published()
         self.assertEqual(self.made(), self.whole_publication())
         self.assertEqual(set((home/"images").read_text().splitlines()),

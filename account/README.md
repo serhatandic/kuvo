@@ -628,11 +628,13 @@ curl -H "Authorization: Bearer $ADMIN_KEY" -H 'content-type: application/json' \
 
 The release script makes it as its last step, once a release is published
 (`scripts/release-image.sh`): for every beta until 0.8.0, then for full releases only. The release
-is out by then, and nothing in this step changes that. It has 45 minutes, and its last line says
-whether new rentals start from the new image or still from the last good one. By itself, or again:
+is out by then, and nothing in this step changes that. It has 45 minutes for everything: up to 35 to
+make the image, the rest to see the last save through and clear up. Its last line says whether new
+rentals start from the new image or still from the last good one, or that this isn't certain. By itself, or again:
 
 ```sh
 scripts/release.sh image <version>
+scripts/release.sh image <version> --clear   # makes none, only deletes what an earlier one left at boat
 ```
 
 `boat-template/build.mjs` does the work:
@@ -649,7 +651,9 @@ scripts/release.sh image <version>
 4. Only then does it save the disk as `kuvo-rental`. boat keeps the image that was there until the
    new one is ready, so the service needs no change, and a failed build leaves the last good one.
 
-However it ends, also with Ctrl-C, it deletes the sandboxes and `kuvo-rental-next`. What a build that was
+However it ends, also with Ctrl-C, it deletes the sandboxes and `kuvo-rental-next`. The builder is the
+exception while boat may still be saving it as `kuvo-rental`: it waits up to five minutes to know,
+and otherwise leaves it and says so. Where anything is left, the last line gives the `--clear` command. What a build that was
 killed left, the next one clears: sandboxes with the label `kuvo-template-build=kuvo-rental`, and that
 image. So make one image at a time. Nothing in a rental reaches a feed at its first start: it
 installs from the image's release, and its keeper checks for updates later.
@@ -658,6 +662,7 @@ installs from the image's release, and its keeper checks for updates later.
 `Kuvo rental image key`, account `boat`. Without it the step says so and the release is as good as
 ever. The key needs these actions and no others: `sandbox.create`, `sandbox.read`, `sandbox.stop`,
 `sandbox.delete-own`, `snapshot.read` and `snapshot.write`. It never goes in the image or the service.
+A test release (`--test`) uses the made-up `boat-key` in its test folder and never opens the Keychain.
 To put it there (it asks for the key, so it's in no command line):
 
 ```sh
@@ -814,14 +819,15 @@ unless it says root):
 
 **The image with each release** (only real boat can show these):
 
-15. Make the image twice with the Keychain's key: the second replaces `kuvo-rental` though the first's
+15. Make the image twice (by hand with a key in `BOAT_BUILD_KEY`, or with the Keychain's): the second replaces `kuvo-rental` though the first's
     builder is deleted, and boat then lists one saved image and no sandbox with the label
     `kuvo-template-build`. A rental started from the image doesn't have that label either.
 16. While the second is at "Saving it as kuvo-rental…", rent one: it starts, from the earlier image
     (`/opt/kuvo-rental/media/boxes.json`).
 17. Stop a build with Ctrl-C at "Starting a sandbox from it…", and one at "Saving it as
     kuvo-rental…": boat lists no sandbox and no `kuvo-rental-next` afterwards, and a rental still starts.
-18. Read how long each step took. All of it has to fit the 45 minutes with room to spare.
+    The second waits for that save first, and what it says last is the image a rental then starts from.
+18. Read how long each step took. Making it has to fit in 35 minutes, and all of it in 45, with room to spare.
 
 Every scenario runs here without boat:
 
