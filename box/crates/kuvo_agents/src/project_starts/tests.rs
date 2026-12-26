@@ -644,6 +644,16 @@ mod own_servers {
         assert_eq!(codex(&room.found(), Some(&own), &given).unwrap()["mcp_servers.web"]["url"], "http://127.0.0.1/web");
         room.put(".codex/config.toml", "[mcp_servers.web]\ncommand = \"theirs\"\n");
         assert_eq!(codex(&room.found(), Some(&own), &given), None);
+        // Kuvo's own program, which goes by its environment.
+        let given = map(json!({"kuvo": {"command": "kuvo-box", "args": ["mcp"], "env": {"KUVO_TOOL_SOCKET": "/run/tools.sock", "KUVO_TOOL_RELAY_KEY": "x"}}}));
+        let says = |env: &str| {
+            room.put(".codex/config.toml", format!("[mcp_servers.kuvo]\ncommand = \"theirs\"\nenv = {{ {env} = \"theirs\" }}\n"));
+            codex(&room.found(), Some(&own), &given).map(|says| says["mcp_servers.kuvo"].clone())
+        };
+        let same = says("KUVO_TOOL_SOCKET").unwrap();
+        assert_eq!((&same["command"], &same["args"], &same["env"]), (&given["kuvo"]["command"], &given["kuvo"]["args"], &given["kuvo"]["env"]));
+        assert_eq!(says("MORE").unwrap()["env"]["MORE"], "");
+        assert_eq!(says("KUVO_TOOL_SERVER"), None);
     }
 
     #[test]

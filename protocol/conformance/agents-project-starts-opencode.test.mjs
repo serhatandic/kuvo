@@ -147,6 +147,12 @@ for (const [version, executable] of releases) {
     const [page] = (await session.rows()).flatMap(row => row.content ?? []).filter(part => part.type === "tool");
     assert.equal(page.state.status, "error");
     assert.match(JSON.stringify(page.state), /denied|not allowed|permission/i);
+    // Kuvo's own tools reach it there as anywhere.
+    h.script.push({ tools: [{ name: "kuvo_queue_list", args: {} }] });
+    await session.send("What's in the queue?");
+    await session.ends();
+    const queue = (await session.rows()).flatMap(row => row.content ?? []).findLast(part => part.type === "tool");
+    assert.deepEqual([queue.name, queue.state.status], ["kuvo_queue_list", "completed"], JSON.stringify(queue));
 
     // A no: still without, in the same place.
     await h.say(folder, "no");

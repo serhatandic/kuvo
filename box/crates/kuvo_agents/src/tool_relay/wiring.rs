@@ -9,11 +9,7 @@ use std::{ffi::OsString, io, path::Path};
 /// How an agent takes what the relay gives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Wiring {
-    /// Kuvo's tools straight from the relay over HTTP, never as a program it starts (an
-    /// agent with one process for every conversation, where a program per conversation would be
-    /// many).
-    pub http_only: bool,
-    /// Whether it takes the computer's servers (over HTTP, through the relay).
+    /// Whether it takes the computer's servers (through the relay).
     pub servers: bool,
     /// It gives up its whole session when one of the computer's servers doesn't start, so their
     /// starts are brief.
@@ -35,21 +31,12 @@ pub struct Wired {
 impl Wired {
     /// What tells Kuvo's tools as given now from those given before.
     pub fn tools_key(&self) -> Option<&str> {
-        self.tools.as_ref().map(AgentTools::key)
+        self.tools.as_ref().map(|tools| tools.key.as_str())
     }
 
     /// What tells this whole set from another.
     pub fn key(&self) -> String {
         format!("{}|{}", self.tools_key().unwrap_or_default(), self.servers_key)
-    }
-}
-
-impl AgentTools {
-    /// What names how they're set up: a change starts them again.
-    pub fn key(&self) -> &str {
-        match self {
-            Self::Http { key, .. } | Self::Stdio { key, .. } => key,
-        }
     }
 }
 
@@ -75,10 +62,7 @@ impl ToolRelay {
         directory: &Path,
         wiring: Wiring,
     ) -> io::Result<Wired> {
-        let tools = match wiring.http_only {
-            true => self.http_tools(session, holder).await?,
-            false => self.agent_tools(session, holder, false).await?,
-        };
+        let tools = self.agent_tools(session, holder, false).await?;
         if !wiring.servers {
             return Ok(Wired { tools, ..Wired::default() });
         }

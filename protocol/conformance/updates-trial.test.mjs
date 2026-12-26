@@ -13,8 +13,9 @@ import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { boxBinary, boxCommand, launch, queueReady, readJSON, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { headers, keptListener, stopPids, twoReleases } from "./claude.mjs";
+import { freePort, headers, keptListener, stopPids, twoReleases } from "./claude.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
+import { toolDoor } from "./tool-door.mjs";
 import { setWakes, wakesOf } from "./wakes.mjs";
 
 const session = "ses_trial", clock = "ses_alarm", composer = "ses_composer";
@@ -395,19 +396,28 @@ for (const matches of [true, false, "committed"]) test(matches === "committed"
   }
 });
 
-for (const rollback of [false, true]) test("a held forwarder keeps its tool connection through " +
-  (rollback ? "rollback" : "confirmation"), { timeout: 120000 }, async t => {
+// Through the tools' own socket, and by the address an agent was given before there was one.
+for (const door of ["socket", "address"]) for (const rollback of [false, true]) test("a held forwarder keeps its tool connection through " +
+  (rollback ? "rollback" : "confirmation") + (door === "address" ? ", at the address of an earlier release" : ""), {
+  timeout: 120000,
+}, async t => {
   const { computer, relay } = await bench(t);
   const here = await computer("Forwarder");
   const { home, env } = here;
   const { old, next } = twoReleases(boxBinary(), home, env, relay, null);
+  // (What the earlier release left: the port and key it told, and its OpenCode's server at work.)
+  const port = door === "address" && await freePort();
+  if (port) {
+    write(path.join(home, "run/agents/relay.json"), JSON.stringify({ port, keys: { "@engine": "earlier-key" } }));
+    write(path.join(home, "run/agents/opencode/server.json"), JSON.stringify({ pid: 999999999, port: 1, password: "p", version: "earlier", startIdentity: "earlier" }));
+  }
   const first = here.start();
   assert.equal((await request(await first.ready(), "GET", "kuvo/info", undefined, headers)).status, 200);
-  const tools = readJSON(path.join(home, "run/agents/relay.json"));
-  assert.ok(tools.keys["@engine"]);
-  const client = launch(boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN || boxBinary().file).file, ["mcp"], {
-    ...env, KUVO_HOME: home, KUVO_TOOL_RELAY: `http://127.0.0.1:${tools.port}/mcp`,
-    KUVO_TOOL_RELAY_KEY: `Bearer ${tools.keys["@engine"]}`, KUVO_TOOL_TIMEOUT: "960000",
+  assert.equal(readJSON(path.join(home, "run/agents/relay.json")).port, port || undefined, "nobody new is told of a port");
+  const told = port ? { KUVO_TOOL_RELAY: `http://127.0.0.1:${port}/mcp`, KUVO_TOOL_RELAY_KEY: "Bearer earlier-key" } : toolDoor(home, "@engine");
+  const program = door === "address" && process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN || boxBinary().file;
+  const client = launch(boxBinary(program).file, ["mcp"], {
+    ...env, KUVO_HOME: home, ...told, KUVO_TOOL_TIMEOUT: "960000",
   }, home, "pipe");
   t.after(() => client.stop());
   const lines = createInterface({ input: client.child.stdout })[Symbol.asyncIterator]();
@@ -431,8 +441,8 @@ for (const rollback of [false, true]) test("a held forwarder keeps its tool conn
   const trial = here.start(boxBinary(path.join(home, next, process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box")));
   await health(here, trial);
   // A refused connection starts the released forwarder's 80 second retry
-  // timer. The old address must already accept connections with no dispatch.
-  const socket = createConnection(tools.port, "127.0.0.1");
+  // timer. The old place must already accept connections with no dispatch.
+  const socket = port ? createConnection(port, "127.0.0.1") : createConnection(told.KUVO_TOOL_SOCKET);
   try { await once(socket, "connect"); } finally { socket.destroy(); }
   let answered = false;
   const call = ask(2, "tools/call", { name: "find_tools", arguments: { query: "schedule_wake_up" } })

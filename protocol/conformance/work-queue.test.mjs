@@ -16,6 +16,7 @@ import { stopFixtureHolders } from "./claude.mjs";
 import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
+import { askToolsAs } from "./tool-door.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 import { editItem, forgetActs, refuseSaves, saveChange, saveItems, saveOlderItems, saveState, savedChanges, savedFence, savedItem, savedItems,
   savedReceipt, savedReceipts, savedRows, savedState, saveReceipt, waitAgain } from "./queue-store.mjs";
@@ -6300,17 +6301,8 @@ test("an agent names the latest GitHub title when adding or editing work that al
 
 // Rust's relay gives a native child its parent's MCP key. Exercise that actual
 // boundary, not a route supplied with the child's already-known session ID.
-let nativeQueueRequest = 0;
-async function nativeQueueMcp(home, session, name, args, claim) {
-  const relay = JSON.parse(readFileSync(path.join(home,"run/agents/relay.json"),"utf8"));
-  assert.ok(relay.keys[session], "The agent did not get a relay key.");
-  const response = await fetch(`http://127.0.0.1:${relay.port}/mcp`, {method:"POST",headers:{
-    Authorization:"Bearer "+relay.keys[session],"Content-Type":"application/json",Accept:"application/json,text/event-stream"
-  },body:JSON.stringify({jsonrpc:"2.0",id:++nativeQueueRequest,method:"tools/call",params:{name,arguments:args,_meta:{"ai.opencode/sessionID":claim}}})});
-  assert.equal(response.status, 200);
-  const words = await response.text();
-  return JSON.parse(words.startsWith("{") ? words : words.split("\n").find(line=>line.startsWith("data:")).slice(5)).result;
-}
+const nativeQueueMcp = (home, session, name, args, claim) =>
+  askToolsAs(home, session, { method: "tools/call", params: { name, arguments: args, _meta: { "ai.opencode/sessionID": claim } } });
 
 test("Kuvo tools refuse unknown parameters before doing work", { timeout: 45000 }, async t => {
   const { computer } = await bench(t, { agents: true });

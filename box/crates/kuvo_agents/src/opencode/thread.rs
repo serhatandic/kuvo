@@ -3190,7 +3190,7 @@ mod tests {
             home,
             super::super::OpenCodeProgram { executable: home.join("unused-opencode"), env: Default::default() },
         );
-        let relay = crate::tool_relay::ToolRelay::new(None, Arc::new(NoProgram)).unwrap();
+        let relay = crate::tool_relay::ToolRelay::new(home.join("run/agents/relay.json"), Arc::new(NoProgram)).unwrap();
         relay.set_native(Arc::new(Bots(&["ses_bot", "ses_newbot"])));
         server.tools_from(relay);
         let used = Use::test_http(server.clone(), port);

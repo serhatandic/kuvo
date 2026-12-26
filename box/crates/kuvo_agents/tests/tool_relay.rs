@@ -4,7 +4,7 @@
 use futures_util::{FutureExt, future::BoxFuture};
 use kuvo_agents::{
     tool_relay::{
-        ComputerServer, ComputerServers, NativeTools, RelayTiming, RelayedServer, RelayedTools,
+        ComputerServer, ComputerServers, NativeTools, RelayTiming,
         ServerHost, ServerKind, ToolRelay, ToolSource, Tools,
     },
 };
@@ -21,6 +21,9 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
 };
+
+mod reach;
+use reach::{Server as RelayedServer, Tools as RelayedTools, bench, run_folder};
 
 /// The stand-in program: `said` answers each call with the conversation it
 /// was for; `holds` holds each call until it's cancelled.
@@ -151,17 +154,13 @@ async fn a_running_stdio_agent_hears_that_its_integrations_changed() {
     let scratch = tempfile::tempdir().unwrap();
     let catalog = scratch.path().join("marketplace.json");
     std::fs::write(&catalog, b"{}").unwrap();
-    let relay = ToolRelay::new(None, program("events", None)).unwrap();
+    let relay = bench(|record| ToolRelay::new(record, program("events", None)));
     relay.watch_tool_catalog(catalog.clone());
-    let tools = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    let tools = reach::tools(&relay, "ses_one", 1).await;
     let (mut send, input) = tokio::io::duplex(1 << 16);
     let (output, recv) = tokio::io::duplex(1 << 16);
     let forwarding = tokio::spawn(kuvo_agents::tool_forwarder::forward(
-        kuvo_agents::tool_forwarder::Relay {
-            url: tools.url.clone(),
-            key: tools.authorization,
-            timeout: tools.timeout,
-        },
+        kuvo_agents::tool_forwarder::Relay::address(&tools.url, tools.authorization, tools.timeout).unwrap(),
         BufReader::new(input),
         output,
     ));
@@ -189,68 +188,366 @@ async fn a_running_stdio_agent_hears_that_its_integrations_changed() {
     relay.shutdown().await;
 }
 
-async fn persisted_relay(record: &Path, range_start: u16) -> (ToolRelay, u16) {
-    // Choose a non-ephemeral port so another test's outbound socket cannot
-    // take it during the intentional gap between residents. Confirm that the
-    // first listener has it before giving any agent a credential.
+/// What a release that told agents a port (up to beta 104) leaves: the port and their keys. A port no
+/// other test's outbound socket takes meanwhile.
+fn older_record(record: &Path, range_start: u16, sessions: &[&str]) -> u16 {
     let start = std::process::id() % 3_000;
-    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
-    for offset in 0..3_000 {
-        let port = range_start + ((start + offset) % 3_000) as u16;
-        let Ok(reservation) = std::net::TcpListener::bind(("127.0.0.1", port)) else {
-            continue;
-        };
-        std::fs::write(record, json!({"port":port}).to_string()).unwrap();
-        drop(reservation);
-        let relay = ToolRelay::new(Some(record.to_owned()), program("said", None)).unwrap();
-        if relay.port().await.unwrap() == port {
-            return (relay, port);
-        }
-        relay.shutdown().await;
-    }
-    panic!("a loopback port for the restart fixture");
+    let port = (0..3_000).map(|offset| range_start + ((start + offset) % 3_000) as u16)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok()).expect("a loopback port");
+    let keys: Value = sessions.iter().map(|session| ((*session).to_owned(), json!(format!("key-of-{session}")))).collect::<serde_json::Map<_, _>>().into();
+    std::fs::write(record, json!({"port":port,"keys":keys}).to_string()).unwrap();
+    port
 }
 
-// "an agent that outlived its bridge (held through an
-// update) reaches its tools at the same address with the same key; a key the
-// new bridge took up no agent for is turned down"
+fn by_port(port: u16, session: &str) -> RelayedTools {
+    RelayedTools { url: format!("http://127.0.0.1:{port}/mcp"), authorization: format!("Bearer key-of-{session}"), timeout: Duration::from_secs(10) }
+}
+
+fn saved(record: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap()
+}
+
+/// An agent an earlier release told a port goes on reaching its tools there, through updates and
+/// rollbacks. Nobody else does: a key given since isn't taken there. The port closes with the last
+/// such agent.
 #[tokio::test]
-async fn an_agent_that_outlived_its_resident_reaches_its_tools_at_the_same_address_and_key() {
+async fn an_agent_told_a_port_keeps_it_until_it_ends_and_nobody_else_is_let_in_there() {
     let scratch = tempfile::tempdir().unwrap();
-    let record = scratch.path().join("run/agents/relay.json");
-    let (first, port) = persisted_relay(&record, 20_000).await;
-    let one = first.relayed_tools("ses_one", 1).await.unwrap().unwrap();
-    assert_eq!(one.url, format!("http://127.0.0.1:{port}/mcp"));
-    let two = first.relayed_tools("ses_two", 1).await.unwrap().unwrap();
-    first.shutdown().await;
-    drop(first);
-    // The next resident took up ses_one's agent; ses_two's was gone by then.
-    // Two replacements (an update trial and rollback): the held client
-    // never receives a new credential or re-registers with either resident.
+    let record = run_folder(scratch.path());
+    let port = older_record(&record, 20_000, &["ses_one", "ses_two"]);
+    let (one, two) = (by_port(port, "ses_one"), by_port(port, "ses_two"));
+    let start = || ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    let mut left = BTreeSet::from(["ses_one".to_owned()]);
     for _ in 0..2 {
-        let next = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
-        assert_eq!(next.port().await.unwrap(), port);
-        next.keep_keys(&BTreeSet::from(["ses_one".to_owned()])).unwrap();
-        let saved = kuvo_store::files::file_stamp(&record).unwrap().unwrap();
-        next.keep_keys(&BTreeSet::from(["ses_one".to_owned()])).unwrap();
-        assert_eq!(kuvo_store::files::file_stamp(&record).unwrap(), Some(saved));
-        let (status, answer) = call(&one, 1, None).await;
-        assert_eq!(status, 200);
-        assert_eq!(said(&answer), "ses_one");
-        assert_eq!(call(&two, 2, None).await.0, 401);
+        let next = start();
+        next.listen(None).await.unwrap();
+        assert_eq!(said(&call(&one, 1, None).await.1), "ses_one");
+        next.keep_told(&left).unwrap();
+        let stamp = kuvo_store::files::file_stamp(&record).unwrap();
+        next.keep_told(&left).unwrap();
+        assert_eq!(kuvo_store::files::file_stamp(&record).unwrap(), stamp);
+        assert_eq!(call(&two, 2, None).await.0, 401, "that agent is gone");
+        // The same conversation's next agent has a key of its own.
+        let new = reach::tools(&next, "ses_one", 1).await;
+        assert_ne!(new.authorization, one.authorization);
+        assert_eq!(said(&call(&new, 3, None).await.1), "ses_one");
+        assert_eq!(call(&RelayedTools { url: one.url.clone(), ..new.clone() }, 4, None).await.0, 401, "a key given since is no use there");
+        assert_eq!(said(&call(&one, 5, None).await.1), "ses_one");
         next.shutdown().await;
     }
+    left.clear();
+    let last = start();
+    last.listen(None).await.unwrap();
+    last.keep_told(&left).unwrap();
+    assert_eq!((last.told_port(), saved(&record)["port"].clone()), (None, Value::Null));
+    let mut open = true;
+    for _ in 0..200 {
+        open = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok();
+        if !open { break; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!open, "nobody listens there any more");
+    last.shutdown().await;
+}
+
+/// Who has the port by the time Kuvo is back may have heard a key: they're worth nothing from then
+/// on, anywhere.
+#[tokio::test]
+async fn keys_told_with_a_port_somebody_else_took_are_worth_nothing() {
+    let scratch = tempfile::tempdir().unwrap();
+    let record = run_folder(scratch.path());
+    let port = older_record(&record, 23_000, &["ses_one"]);
+    let stranger = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let next = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    next.set_timing(RelayTiming { port_taken: Duration::from_millis(300), ..RelayTiming::default() });
+    next.listen(None).await.unwrap();
+    for _ in 0..200 {
+        if next.told_port().is_none() { break; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!((next.told_port(), saved(&record)), (None, json!({"socket":{}})));
+    let heard = RelayedTools { url: reach::address(&next).await, ..by_port(port, "ses_one") };
+    assert_eq!(call(&heard, 1, None).await.0, 401);
+    let new = reach::tools(&next, "ses_one", 1).await;
+    assert_eq!(said(&call(&new, 2, None).await.1), "ses_one");
+    drop(stranger);
+    next.shutdown().await;
+}
+
+/// Something has the port for a moment as Kuvo comes back, as a connection to elsewhere can: the
+/// agents told of it have their tools once it's free.
+#[tokio::test]
+async fn a_port_something_had_for_a_moment_is_answered_again() {
+    let scratch = tempfile::tempdir().unwrap();
+    let record = run_folder(scratch.path());
+    let port = older_record(&record, 17_000, &["ses_one"]);
+    let passing = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let next = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    next.listen(None).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(saved(&record)["keys"], json!({"ses_one":"key-of-ses_one"}));
+    drop(passing);
+    let one = by_port(port, "ses_one");
+    for _ in 0..200 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", port)).await.is_ok() { break; }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(said(&call(&one, 1, None).await.1), "ses_one");
+    next.shutdown().await;
+}
+
+/// A port that can't be had for another reason (here, one that isn't this account's to open) says
+/// nothing about its keys: they stay, for when it can.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_port_that_cant_be_opened_for_another_reason_keeps_its_keys() {
+    let scratch = tempfile::tempdir().unwrap();
+    let record = run_folder(scratch.path());
+    let refused = std::net::TcpListener::bind(("127.0.0.1", 1)).err();
+    if refused.is_none_or(|error| error.kind() != std::io::ErrorKind::PermissionDenied) {
+        eprintln!("This account may open any port.");
+        return;
+    }
+    std::fs::write(&record, json!({"port":1,"keys":{"ses_one":"key-of-ses_one"}}).to_string()).unwrap();
+    let next = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    next.set_timing(RelayTiming { port_taken: Duration::from_millis(100), ..RelayTiming::default() });
+    next.listen(None).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let kept = saved(&record);
+    assert_eq!((&kept["port"], &kept["keys"]), (&json!(1), &json!({"ses_one":"key-of-ses_one"})));
+    assert!(next.told_port().is_some());
+    next.shutdown().await;
+}
+
+/// Agents that started since the update aren't what the port waits for.
+#[tokio::test]
+async fn the_port_waits_for_agents_from_before_the_update_alone() {
+    let scratch = tempfile::tempdir().unwrap();
+    let record = run_folder(scratch.path());
+    let runtime = kuvo_agents::runtime::Runtime::for_home(&kuvo_store::home::Home::new(scratch.path().to_owned()).unwrap());
+    older_record(&record, 29_000, &["ses_one", "@engine"]);
+    let engine = record.with_file_name("opencode").join("server.json");
+    std::fs::create_dir_all(engine.parent().unwrap()).unwrap();
+    std::fs::write(&engine, "{}").unwrap();
+    let identity = kuvo_os::process::ProcessIdentity::read(std::process::id()).unwrap().unwrap();
+    let hold = |started: u64| {
+        let holder = record.with_file_name("hold").join("0123456789ab.json");
+        std::fs::create_dir_all(holder.parent().unwrap()).unwrap();
+        std::fs::write(holder, json!({"proto":"hold/1", "holder":"kuvo-box/1", "id":"0123456789ab", "kind":"jsonrpc", "pid":std::process::id(),
+            "program":"fixture", "started":started, "generation":1, "key":"fixture", "process":identity, "meta":{"session":"ses_one"}}).to_string()).unwrap();
+    };
+    let relay = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    hold(1);
+    runtime.take_up_tools(&relay).await.unwrap();
+    assert_eq!(saved(&record)["keys"], json!({"@engine":"key-of-@engine","ses_one":"key-of-ses_one"}));
+    // Its conversation goes on with another agent.
+    hold(kuvo_store::now_ms_u64() + 60_000);
+    runtime.take_up_tools(&relay).await.unwrap();
+    assert_eq!(saved(&record)["keys"], json!({"@engine":"key-of-@engine"}));
+    // OpenCode's server has started again since.
+    let since = std::time::SystemTime::now() + Duration::from_secs(60);
+    std::fs::File::options().append(true).open(engine).unwrap().set_modified(since).unwrap();
+    runtime.take_up_tools(&relay).await.unwrap();
+    assert_eq!(relay.told_port(), None);
+    relay.shutdown().await;
+}
+
+/// An agent's tools come by a socket of this account's alone, and no port is opened. A call while
+/// Kuvo restarts is answered once it's back. At a home whose path is longer than a socket's
+/// address, too.
+#[tokio::test]
+async fn a_call_during_a_restart_waits_for_kuvo_and_no_port_is_opened() {
+    use kuvo_agents::{tool_forwarder::{Relay, forward}, tool_relay::AgentTools};
+    let scratch = tempfile::tempdir().unwrap();
+    for home in [scratch.path().join("short"), scratch.path().join("long".repeat(30))] {
+        let record = run_folder(&home);
+        let start = || {
+            let relay = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+            relay.set_forwarder(Some("kuvo-box".into()));
+            relay
+        };
+        let first = start();
+        let Some(AgentTools { env, .. }) = first.agent_tools("ses_one", 1, true).await.unwrap() else { panic!("the forwarder") };
+        let given = |name: &str| env.get(std::ffi::OsStr::new(name)).map(|value| value.to_str().unwrap().to_owned());
+        assert_eq!(given("KUVO_TOOL_RELAY"), None, "no address anyone could take");
+        let relay = Relay::socket(Path::new(&given("KUVO_TOOL_SOCKET").unwrap()), given("KUVO_TOOL_RELAY_KEY").unwrap(), Duration::from_secs(5)).unwrap();
+        let (mut send, input) = tokio::io::duplex(1 << 16);
+        let (output, replies) = tokio::io::duplex(1 << 16);
+        let forwarding = tokio::spawn(forward(relay, BufReader::new(input), output));
+        let mut replies = BufReader::new(replies).lines();
+        let mut ask = async |id: u64| send.write_all(format!("{}\n", json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"show_in_panel","arguments":{}}})).as_bytes()).await.unwrap();
+        let mut answer = async || {
+            let line = tokio::time::timeout(Duration::from_secs(20), replies.next_line()).await.expect("no answer").unwrap().unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        ask(1).await;
+        assert_eq!(said(&answer().await), "ses_one");
+
+        first.shutdown().await;
+        drop(first);
+        ask(2).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let next = start();
+        next.listen(None).await.unwrap();
+        assert_eq!((next.told_port(), saved(&record)["port"].clone()), (None, Value::Null));
+        let back = answer().await;
+        assert_eq!((back["id"].as_u64(), said(&back)), (Some(2), "ses_one"));
+        next.shutdown().await;
+        forwarding.abort();
+    }
+}
+
+/// Where the tools' socket can't be made, an agent is told why at once, of Kuvo's tools and of the
+/// computer's servers, and has them once it can be.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_agent_is_told_at_once_why_its_tools_cant_be_reached() {
+    use kuvo_agents::{tool_forwarder::{KEY, PROBLEM, Relay, SOCKET, forward}, tool_relay::AgentTools};
+    let scratch = tempfile::tempdir().unwrap();
+    let record = run_folder(scratch.path());
+    let in_the_way = record.with_file_name("tools.sock");
+    std::fs::write(&in_the_way, "not a socket").unwrap();
+    let relay = ToolRelay::new(record, program("said", None)).unwrap();
+    relay.set_forwarder(Some("kuvo-box".into()));
+    let Some(AgentTools { env, key: unreached, .. }) = relay.agent_tools("ses_one", 1, true).await.unwrap() else { panic!("the forwarder") };
+    let given = |name: &str| env[std::ffi::OsStr::new(name)].to_str().unwrap().to_owned();
+    assert!(given(PROBLEM).contains("private socket"), "{}", given(PROBLEM));
+    let start = || Relay::socket(Path::new(&given(SOCKET)), given(KEY), Duration::from_secs(5)).unwrap().with_problem(given(PROBLEM));
+    let mut agents = Vec::new();
+    for (relay, who) in [(start(), "Kuvo's tools"), (start().for_server("notes".into()), "This server")] {
+        let (mut send, input) = tokio::io::duplex(1 << 16);
+        let (output, replies) = tokio::io::duplex(1 << 16);
+        tokio::spawn(forward(relay, BufReader::new(input), output));
+        let mut replies = BufReader::new(replies).lines();
+        send.write_all(format!("{}\n", initialize()).as_bytes()).await.unwrap();
+        let line = tokio::time::timeout(Duration::from_secs(5), replies.next_line()).await.expect("told at once").unwrap().unwrap();
+        let why = serde_json::from_str::<Value>(&line).unwrap()["error"]["message"].as_str().unwrap().to_owned();
+        assert!(why.starts_with(who) && why.contains(&given(PROBLEM)), "{why}");
+        agents.push((send, replies));
+    }
+    std::fs::remove_file(&in_the_way).unwrap();
+    for _ in 0..500 {
+        if in_the_way.exists() { break; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (send, replies) = &mut agents[0];
+    send.write_all(format!("{}\n", tool_call(1)).as_bytes()).await.unwrap();
+    let line = tokio::time::timeout(Duration::from_secs(20), replies.next_line()).await.expect("no answer").unwrap().unwrap();
+    assert_eq!(said(&serde_json::from_str(&line).unwrap()), "ses_one");
+    let Some(AgentTools { env, key, .. }) = relay.agent_tools("ses_one", 1, true).await.unwrap() else { panic!("the forwarder") };
+    assert!(!env.contains_key(std::ffi::OsStr::new(PROBLEM)));
+    assert_ne!(key, unreached, "its agent is given them again");
+    relay.shutdown().await;
+}
+
+/// What a resident reads of a conversation whose agent was at work when it started.
+struct AtWork(PathBuf, ComputerServers);
+
+impl ServerHost for AtWork {
+    fn servers<'a>(&'a self, session: &'a str, _: &'a Path, _: bool) -> BoxFuture<'a, ComputerServers> {
+        async move { if session == "ses_one" { self.1.clone() } else { ComputerServers::default() } }.boxed()
+    }
+
+    fn integration_directory<'a>(&'a self, _: &'a str, _: bool) -> BoxFuture<'a, Option<PathBuf>> {
+        async { Some(self.0.clone()) }.boxed()
+    }
+}
+
+/// The computer's own servers come by the same socket. An agent at work through a restart goes on
+/// with each: a command's server is started again as the agent had it, a URL's keeps its
+/// connection.
+#[tokio::test]
+async fn an_agents_servers_go_on_after_a_restart() {
+    use kuvo_agents::tool_forwarder::{KEY, Relay, SERVER, SOCKET, TIMEOUT, forward};
+    let scratch = tempfile::tempdir().unwrap();
+    let record = run_folder(scratch.path());
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let heads = heard.clone();
+    let port = http_server(move |head, body| {
+        heads.lock().unwrap().push((head.to_ascii_lowercase(), body["method"].clone()));
+        (200, json!({"jsonrpc":"2.0","id":body["id"],"result":match body["method"].as_str() {
+            Some("initialize") => json!({"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}),
+            _ => json!({"content":[{"type":"text","text":"noted"}]}),
+        }}))
+    })
+    .await;
+    let mut env = kuvo_os::platform::Environment::new();
+    env.insert("RELAY_PROBE".into(), "server".into());
+    env.insert("SERVER_KEY".into(), "k1".into());
+    let found = ComputerServers { servers: vec![command_server("my files", env), remote("notes", port, "t")], key: "my files notes".into() };
+    let start = || {
+        let relay = ToolRelay::with_host(record.clone(), program("said", None), Arc::new(AtWork(scratch.path().to_owned(), found.clone()))).unwrap();
+        relay.set_forwarder(Some("kuvo-box".into()));
+        relay
+    };
+    let first = start();
+    let servers = reach::servers(&first, "ses_one", 1, scratch.path(), &found, false).await;
+    let mut agents = Vec::new();
+    for server in &servers {
+        let program = server.program.as_ref().expect("a program for an agent to start");
+        assert_eq!((program.command.as_path(), program.args.as_slice()), (Path::new("kuvo-box"), &["mcp".to_owned()][..]));
+        assert_eq!(program.env.keys().collect::<Vec<_>>(), [KEY, SERVER, SOCKET, TIMEOUT], "no address, and no key of the server's");
+        let relay = Relay::socket(Path::new(&program.env[SOCKET]), program.env[KEY].clone(), server.timeout).unwrap().for_server(program.env[SERVER].clone());
+        let (send, input) = tokio::io::duplex(1 << 16);
+        let (output, replies) = tokio::io::duplex(1 << 16);
+        tokio::spawn(forward(relay, BufReader::new(input), output));
+        agents.push((send, BufReader::new(replies).lines()));
+    }
+    async fn ask(agent: &mut (tokio::io::DuplexStream, tokio::io::Lines<BufReader<tokio::io::DuplexStream>>), message: Value) {
+        agent.0.write_all(format!("{message}\n").as_bytes()).await.unwrap();
+    }
+    async fn answer(agent: &mut (tokio::io::DuplexStream, tokio::io::Lines<BufReader<tokio::io::DuplexStream>>)) -> Value {
+        let line = tokio::time::timeout(Duration::from_secs(20), agent.1.next_line()).await.expect("no answer").unwrap().unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+    let mut before = Vec::new();
+    for agent in &mut agents {
+        // (As agents do: it says it started, and calls, without waiting between.)
+        ask(agent, initialize()).await;
+        assert_eq!(answer(agent).await["result"]["protocolVersion"], "2025-06-18");
+        ask(agent, json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+        ask(agent, tool_call(1)).await;
+        before.push(said(&answer(agent).await).to_owned());
+    }
+    assert!(before[0].starts_with("ses_one k1 "), "{before:?}");
+    assert_eq!(before[1], "noted");
+
+    first.shutdown().await;
+    drop(first);
+    for agent in &mut agents {
+        ask(agent, tool_call(2)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let next = start();
+    next.listen(None).await.unwrap();
+    for (agent, before) in agents.iter_mut().zip(&before) {
+        let back = answer(agent).await;
+        assert_eq!(back["id"], 2, "{back}");
+        assert_eq!(said(&back).split(' ').take(2).collect::<Vec<_>>(), before.split(' ').take(2).collect::<Vec<_>>());
+    }
+    let heard = heard.lock().unwrap().clone();
+    assert_eq!(heard.iter().filter(|(_, method)| method == "initialize").count(), 1, "its connection went on");
+    assert_eq!(heard.iter().filter(|(_, method)| method == "tools/call").count(), 2);
+    assert!(heard.iter().skip(1).all(|(head, _)| head.contains("mcp-protocol-version: 2025-06-18")), "{heard:?}");
+    // The agent closes its end: its command's server stops.
+    drop(agents);
+    for _ in 0..500 {
+        if next.running_command_servers().is_empty() { break; }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(next.running_command_servers().is_empty());
+    next.shutdown().await;
 }
 
 #[tokio::test]
 async fn a_failed_key_removal_is_still_a_change_on_the_next_save() {
     let scratch = tempfile::tempdir().unwrap();
-    let record = scratch.path().join("relay.json");
-    let first = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
+    let record = run_folder(scratch.path());
+    let first = ToolRelay::new(record.clone(), program("said", None)).unwrap();
     first.hold("ses_gone", 1).await.unwrap();
     first.shutdown().await;
-    let next = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
-    next.port().await.unwrap();
+    let next = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    next.listen(None).await.unwrap();
     let saved = scratch.path().join("saved");
     std::fs::rename(&record, &saved).unwrap();
     std::fs::create_dir(&record).unwrap();
@@ -259,7 +556,7 @@ async fn a_failed_key_removal_is_still_a_change_on_the_next_save() {
     std::fs::rename(saved, &record).unwrap();
     next.keep_keys(&BTreeSet::new()).unwrap();
     let current: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
-    assert_eq!(current["keys"], json!({}));
+    assert_eq!(current["socket"], json!({}));
     next.shutdown().await;
 }
 
@@ -267,22 +564,23 @@ async fn a_failed_key_removal_is_still_a_change_on_the_next_save() {
 #[tokio::test]
 async fn a_replacement_keeps_running_agents_keys_when_holder_inventory_is_incomplete() {
     let scratch = tempfile::tempdir().unwrap();
-    let record = scratch.path().join("run/agents/relay.json");
-    let (first, port) = persisted_relay(&record, 26_000).await;
-    let one = first.relayed_tools("ses_one", 1).await.unwrap().unwrap();
-    let background = first.relayed_tools("ses_background", 2).await.unwrap().unwrap();
-    let idle = first.relayed_tools("ses_idle", 3).await.unwrap().unwrap();
-    let gone = first.relayed_tools("ses_gone", 4).await.unwrap().unwrap();
-    let acp = first.relayed_tools("ses_acp_idle", 5).await.unwrap().unwrap();
+    let record = run_folder(scratch.path());
+    let first = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    let one = reach::tools(&first, "ses_one", 1).await;
+    let background = reach::tools(&first, "ses_background", 2).await;
+    let idle = reach::tools(&first, "ses_idle", 3).await;
+    let gone = reach::tools(&first, "ses_gone", 4).await;
+    let acp = reach::tools(&first, "ses_acp_idle", 5).await;
     first.shutdown().await;
     let home = kuvo_store::home::Home::new(scratch.path().to_owned()).unwrap();
     let runtime = kuvo_agents::runtime::Runtime::for_home(&home);
     let unreadable = home.run().join("agents/hold/0123456789ab.json");
     std::fs::create_dir_all(unreadable.parent().unwrap()).unwrap();
     std::fs::write(&unreadable, b"unreadable holder record").unwrap();
-    let next = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
+    let next = ToolRelay::new(record.clone(), program("said", None)).unwrap();
     let inventory = runtime.take_up_tools(&next).await;
-    assert_eq!(next.port().await.unwrap(), port);
+    let url = reach::address(&next).await;
+    let [one, background, idle, gone, acp] = [one, background, idle, gone, acp].map(|tools| RelayedTools { url: url.clone(), ..tools });
     let (status, answer) = call(&one, 1, None).await;
     assert_eq!(status, 200, "an incomplete inventory must not revoke a running agent’s key");
     assert_eq!(said(&answer), "ses_one");
@@ -319,8 +617,9 @@ async fn a_replacement_keeps_running_agents_keys_when_holder_inventory_is_incomp
     std::fs::rename(&backup, &record).unwrap();
     runtime.take_up_tools(&next).await.unwrap();
     next.shutdown().await;
-    let last = ToolRelay::new(Some(record), program("said", None)).unwrap();
-    assert_eq!(last.port().await.unwrap(), port);
+    let last = ToolRelay::new(record, program("said", None)).unwrap();
+    last.listen(None).await.unwrap();
+    let one = RelayedTools { url: reach::address(&last).await, ..one };
     assert_eq!(call(&one, 5, None).await.0, 401);
     last.shutdown().await;
 }
@@ -329,19 +628,18 @@ async fn a_replacement_keeps_running_agents_keys_when_holder_inventory_is_incomp
 #[tokio::test]
 async fn a_relay_does_not_issue_a_key_it_cannot_keep() {
     let scratch = tempfile::tempdir().unwrap();
-    let record = scratch.path().join("relay.json");
-    let relay = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
-    relay.port().await.unwrap();
-    std::fs::remove_file(&record).unwrap();
+    let record = run_folder(scratch.path());
+    let relay = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    relay.listen(None).await.unwrap();
     std::fs::create_dir(&record).unwrap();
     assert!(relay.relayed_tools("ses_one", 1).await.is_err(),
         "a key that cannot survive a restart must not be issued");
     std::fs::remove_dir(&record).unwrap();
-    let mut one = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    let mut one = reach::tools(&relay, "ses_one", 1).await;
     relay.shutdown().await;
-    let next = ToolRelay::new(Some(record), program("said", None)).unwrap();
-    // Keep the issued key even if the replacement had to bind a different port.
-    one.url = format!("http://127.0.0.1:{}/mcp", next.port().await.unwrap());
+    let next = ToolRelay::new(record, program("said", None)).unwrap();
+    next.listen(None).await.unwrap();
+    one.url = reach::address(&next).await;
     next.keep_keys(&BTreeSet::from(["ses_one".to_owned()])).unwrap();
     let (status, answer) = call(&one, 1, None).await;
     assert_eq!(status, 200);
@@ -353,10 +651,9 @@ async fn a_relay_does_not_issue_a_key_it_cannot_keep() {
 // another, and answers its own request"
 #[tokio::test]
 async fn each_call_reaches_the_program_as_its_own_conversations_even_one_naming_another() {
-    let relay = ToolRelay::new(None, program("said", None)).unwrap();
-    let one = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
-    let two = relay.relayed_tools("ses_two", 1).await.unwrap().unwrap();
-    assert!(one.url.starts_with("http://127.0.0.1:"));
+    let relay = bench(|record| ToolRelay::new(record, program("said", None)));
+    let one = reach::tools(&relay, "ses_one", 1).await;
+    let two = reach::tools(&relay, "ses_two", 1).await;
     let (mine, claimed, theirs) = tokio::join!(
         call(&one, 7, None),
         call(&one, 7, Some("ses_two")),
@@ -374,8 +671,8 @@ async fn each_call_reaches_the_program_as_its_own_conversations_even_one_naming_
 async fn a_cancel_stops_only_its_own_connections_call() {
     let scratch = tempfile::tempdir().unwrap();
     let holding = scratch.path().join("holding.txt");
-    let relay = ToolRelay::new(None, program("holds", Some(&holding))).unwrap();
-    let tools = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    let relay = bench(|record| ToolRelay::new(record, program("holds", Some(&holding))));
+    let tools = reach::tools(&relay, "ses_one", 1).await;
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let post = |body: Value, connection: Option<String>| {
         let mut request = client
@@ -425,8 +722,8 @@ async fn a_cancel_stops_only_its_own_connections_call() {
 // "a key it didn't give, or one whose session is done, reaches nothing"
 #[tokio::test]
 async fn a_key_it_didnt_give_or_one_whose_conversation_is_done_reaches_nothing() {
-    let relay = ToolRelay::new(None, program("said", None)).unwrap();
-    let one = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    let relay = bench(|record| ToolRelay::new(record, program("said", None)));
+    let one = reach::tools(&relay, "ses_one", 1).await;
     assert_eq!(call_with(&one, "Bearer nope", 1, None, &[]).await.0, 401);
     relay.drop_relayed("ses_one", 1);
     assert_eq!(call(&one, 1, None).await.0, 401);
@@ -438,9 +735,9 @@ async fn a_key_it_didnt_give_or_one_whose_conversation_is_done_reaches_nothing()
 // them (an account switched, say)"
 #[tokio::test]
 async fn a_conversations_other_agent_keeps_reaching_its_tools_when_one_is_done() {
-    let relay = ToolRelay::new(None, program("said", None)).unwrap();
-    relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
-    let one = relay.relayed_tools("ses_one", 2).await.unwrap().unwrap();
+    let relay = bench(|record| ToolRelay::new(record, program("said", None)));
+    reach::tools(&relay, "ses_one", 1).await;
+    let one = reach::tools(&relay, "ses_one", 2).await;
     relay.drop_relayed("ses_one", 1);
     assert_eq!(call_with(&one, "Bearer nope", 1, None, &[]).await.0, 401);
     assert_eq!(call(&one, 1, None).await.0, 200);
@@ -556,10 +853,10 @@ impl ServerHost for Host {
 #[tokio::test]
 async fn a_server_that_cant_be_reached_is_a_stand_in_whose_words_say_why() {
     let closed = TcpListener::bind(("127.0.0.1", 0)).await.unwrap().local_addr().unwrap().port();
-    let relay = ToolRelay::new(None, program("said", None)).unwrap();
+    let relay = bench(|record| ToolRelay::new(record, program("said", None)));
     let found = ComputerServers { servers: vec![remote("docs", closed, "t")], key: "docs".into() };
     let scratch = tempfile::tempdir().unwrap();
-    let servers = relay.relayed_servers("ses_one", 1, scratch.path(), &found, true).await.unwrap();
+    let servers = reach::servers(&relay, "ses_one", 1, scratch.path(), &found, true).await;
     assert_eq!(servers.len(), 1);
     assert!(servers[0].url.ends_with("/mcp/docs"), "{}", servers[0].url);
     let (status, connection, started) = post(&servers[0], initialize(), None).await;
@@ -576,7 +873,7 @@ async fn a_server_that_cant_be_reached_is_a_stand_in_whose_words_say_why() {
     let (_, _, called) = post(&servers[0], tool_call(2), Some(&connection)).await;
     assert_eq!(called["result"]["isError"], true);
     // Another conversation's key can't reach this one's servers.
-    let other = relay.relayed_tools("ses_two", 1).await.unwrap().unwrap();
+    let other = reach::tools(&relay, "ses_two", 1).await;
     let theirs = RelayedServer { authorization: other.authorization, ..servers[0].clone() };
     assert_eq!(post(&theirs, initialize(), None).await.0, 404);
     relay.shutdown().await;
@@ -596,10 +893,10 @@ async fn a_server_that_turns_down_its_sign_in_is_asked_again_once_and_reached_on
     })
     .await;
     let host = Arc::new(Host::default());
-    let relay = ToolRelay::with_host(None, program("said", None), host.clone()).unwrap();
+    let relay = bench(|record| ToolRelay::with_host(record, program("said", None), host.clone()));
     let scratch = tempfile::tempdir().unwrap();
     let before = ComputerServers { servers: vec![remote("notes", port, "old")], key: "notes".into() };
-    let servers = relay.relayed_servers("ses_one", 1, scratch.path(), &before, false).await.unwrap();
+    let servers = reach::servers(&relay, "ses_one", 1, scratch.path(), &before, false).await;
     let (status, connection, started) = post(&servers[0], initialize(), None).await;
     assert_eq!(status, 200);
     assert!(connection.unwrap().starts_with("unavailable-"));
@@ -618,7 +915,7 @@ async fn a_server_that_turns_down_its_sign_in_is_asked_again_once_and_reached_on
     // Signed in again: its agent is given it afresh, and reaches it.
     let after = ComputerServers { servers: vec![remote("notes", port, "good")], key: "notes".into() };
     assert_ne!(relay.servers_key("ses_one", &after).await, "notes");
-    let again = relay.relayed_servers("ses_one", 1, scratch.path(), &after, false).await.unwrap();
+    let again = reach::servers(&relay, "ses_one", 1, scratch.path(), &after, false).await;
     assert!(again[0].url.ends_with("/mcp/notes?again=1"), "{}", again[0].url);
     let (status, connection, started) = post(&again[0], initialize(), None).await;
     assert_eq!(status, 200);
@@ -629,7 +926,7 @@ async fn a_server_that_turns_down_its_sign_in_is_asked_again_once_and_reached_on
 
 #[tokio::test]
 async fn a_command_server_starts_for_each_connection_with_its_keys_and_stops_when_left() {
-    let relay = ToolRelay::new(None, program("said", None)).unwrap();
+    let relay = bench(|record| ToolRelay::new(record, program("said", None)));
     let scratch = tempfile::tempdir().unwrap();
     let mut env = kuvo_os::platform::Environment::new();
     env.insert("RELAY_PROBE".into(), "server".into());
@@ -641,7 +938,7 @@ async fn a_command_server_starts_for_each_connection_with_its_keys_and_stops_whe
         servers: vec![local("files", env), local("broken", refusing)],
         key: "files broken".into(),
     };
-    let servers = relay.relayed_servers("ses_one", 1, scratch.path(), &found, false).await.unwrap();
+    let servers = reach::servers(&relay, "ses_one", 1, scratch.path(), &found, false).await;
     let first = started(&servers[0]).await;
     let second = started(&servers[0]).await;
     assert_ne!(first, second);
@@ -673,19 +970,19 @@ async fn a_command_server_starts_for_each_connection_with_its_keys_and_stops_whe
 /// As a project's servers are held again (its conversation leaves Full Access, or a no).
 #[tokio::test]
 async fn a_command_server_a_conversation_is_not_given_any_more_ends_and_no_other() {
-    let relay = ToolRelay::new(None, program("said", None)).unwrap();
+    let relay = bench(|record| ToolRelay::new(record, program("said", None)));
     let scratch = tempfile::tempdir().unwrap();
     let env = |key: &str| [("RELAY_PROBE", "server"), ("SERVER_KEY", key)].into_iter().map(|(name, value)| (name.into(), value.into())).collect();
     let given = |names: &[&str]| ComputerServers { servers: names.iter().map(|name| command_server(name, env(name))).collect(), key: names.join(" ") };
-    let both = relay.relayed_servers("ses_one", 1, scratch.path(), &given(&["mine", "theirs"]), false).await.unwrap();
-    let other = relay.relayed_servers("ses_two", 1, scratch.path(), &given(&["theirs"]), false).await.unwrap();
+    let both = reach::servers(&relay, "ses_one", 1, scratch.path(), &given(&["mine", "theirs"]), false).await;
+    let other = reach::servers(&relay, "ses_two", 1, scratch.path(), &given(&["theirs"]), false).await;
     let (mine, theirs, elsewhere) = (started(&both[0]).await, started(&both[1]).await, started(&other[0]).await);
-    relay.relayed_servers("ses_one", 1, scratch.path(), &given(&["mine"]), false).await.unwrap();
+    reach::servers(&relay, "ses_one", 1, scratch.path(), &given(&["mine"]), false).await;
     assert_eq!(post(&both[0], tool_call(1), Some(&mine)).await.0, 200);
     assert_eq!(post(&both[1], tool_call(1), Some(&theirs)).await.0, 404);
     assert_eq!(post(&other[0], tool_call(1), Some(&elsewhere)).await.0, 200);
     // Given again, it isn't the one from before.
-    let again = relay.relayed_servers("ses_one", 1, scratch.path(), &given(&["mine", "theirs"]), false).await.unwrap();
+    let again = reach::servers(&relay, "ses_one", 1, scratch.path(), &given(&["mine", "theirs"]), false).await;
     assert_eq!(post(&again[1], tool_call(2), Some(&theirs)).await.0, 404);
     relay.shutdown().await;
 }
@@ -732,12 +1029,12 @@ async fn a_server_that_couldnt_be_reached_is_given_afresh_once_it_answers_again(
         }
     })
     .await;
-    let relay = ToolRelay::new(None, program("said", None)).unwrap();
+    let relay = bench(|record| ToolRelay::new(record, program("said", None)));
     // (Checked at each message, not a few minutes on.)
     relay.set_timing(RelayTiming { check_every: Duration::ZERO, ..RelayTiming::default() });
     let scratch = tempfile::tempdir().unwrap();
     let found = ComputerServers { servers: vec![remote("notes", port, "t")], key: "notes".into() };
-    let servers = relay.relayed_servers("ses_one", 1, scratch.path(), &found, false).await.unwrap();
+    let servers = reach::servers(&relay, "ses_one", 1, scratch.path(), &found, false).await;
     let (_, connection, started) = post(&servers[0], initialize(), None).await;
     assert!(connection.unwrap().starts_with("unavailable-"));
     assert!(started["result"]["instructions"].as_str().unwrap().contains("(HTTP 500)"));
@@ -747,7 +1044,7 @@ async fn a_server_that_couldnt_be_reached_is_given_afresh_once_it_answers_again(
     down.store(false, Ordering::SeqCst);
     let key = relay.servers_key("ses_one", &found).await;
     assert_eq!(key, r#"notes [["notes",1]]"#);
-    let again = relay.relayed_servers("ses_one", 1, scratch.path(), &found, false).await.unwrap();
+    let again = reach::servers(&relay, "ses_one", 1, scratch.path(), &found, false).await;
     assert!(again[0].url.ends_with("/mcp/notes?again=1"), "{}", again[0].url);
     let (status, connection, started) = post(&again[0], initialize(), None).await;
     assert_eq!((status, connection), (200, None));
@@ -768,7 +1065,7 @@ async fn a_server_still_not_answering_doesnt_hold_the_next_message_up() {
             held.push(socket);
         }
     });
-    let relay = ToolRelay::new(None, program("said", None)).unwrap();
+    let relay = bench(|record| ToolRelay::new(record, program("said", None)));
     relay.set_timing(RelayTiming {
         starts: Duration::from_secs(60),
         check: Duration::from_millis(100),
@@ -779,7 +1076,7 @@ async fn a_server_still_not_answering_doesnt_hold_the_next_message_up() {
     let mut server = remote("notes", port, "t");
     server.timeout = Duration::from_millis(1500);
     let found = ComputerServers { servers: vec![server], key: "notes".into() };
-    let servers = relay.relayed_servers("ses_one", 1, scratch.path(), &found, false).await.unwrap();
+    let servers = reach::servers(&relay, "ses_one", 1, scratch.path(), &found, false).await;
     let (_, connection, _) = post(&servers[0], initialize(), None).await;
     assert!(connection.unwrap().starts_with("unavailable-"));
     let asked = std::time::Instant::now();
@@ -794,7 +1091,7 @@ async fn a_server_still_not_answering_doesnt_hold_the_next_message_up() {
 async fn a_command_server_that_wont_start_is_checked_later_and_less_often() {
     let scratch = tempfile::tempdir().unwrap();
     let log = scratch.path().join("starts.log");
-    let relay = ToolRelay::new(None, program("said", None)).unwrap();
+    let relay = bench(|record| ToolRelay::new(record, program("said", None)));
     // (A second where it's a few minutes.)
     let second = Duration::from_secs(1);
     relay.set_timing(RelayTiming { check_every: second, ..RelayTiming::default() });
@@ -802,7 +1099,7 @@ async fn a_command_server_that_wont_start_is_checked_later_and_less_often() {
     env.insert("RELAY_PROBE".into(), "refuses".into());
     env.insert("RELAY_STARTS".into(), log.clone().into());
     let found = ComputerServers { servers: vec![command_server("files", env)], key: "files".into() };
-    let servers = relay.relayed_servers("ses_one", 1, scratch.path(), &found, false).await.unwrap();
+    let servers = reach::servers(&relay, "ses_one", 1, scratch.path(), &found, false).await;
     let refused = std::time::Instant::now();
     let (_, connection, _) = post(&servers[0], initialize(), None).await;
     assert!(connection.unwrap().starts_with("unavailable-"));
@@ -847,13 +1144,13 @@ async fn a_command_server_that_wont_start_is_checked_later_and_less_often() {
 
 #[tokio::test]
 async fn a_command_server_no_connection_uses_stops() {
-    let relay = ToolRelay::new(None, program("said", None)).unwrap();
+    let relay = bench(|record| ToolRelay::new(record, program("said", None)));
     relay.set_timing(RelayTiming { idle: Duration::from_millis(600), ..RelayTiming::default() });
     let scratch = tempfile::tempdir().unwrap();
     let mut env = kuvo_os::platform::Environment::new();
     env.insert("RELAY_PROBE".into(), "server".into());
     let found = ComputerServers { servers: vec![command_server("files", env)], key: "files".into() };
-    let servers = relay.relayed_servers("ses_one", 1, scratch.path(), &found, false).await.unwrap();
+    let servers = reach::servers(&relay, "ses_one", 1, scratch.path(), &found, false).await;
     assert!(relay.running_command_servers().is_empty(), "reading does not start a command");
     let connection = started(&servers[0]).await;
     assert_eq!(relay.running_command_servers(), std::collections::HashSet::from(["files".to_owned()]));
@@ -938,8 +1235,8 @@ async fn integration(lists: impl Fn(u32) -> bool + Send + Sync + 'static) -> (Co
 }
 
 /// A relay that asks an integration again after `again`, then after twice as long each time.
-fn integrations_relay(host: &Arc<Connected>, again: Duration) -> ToolRelay {
-    let relay = ToolRelay::with_host(None, program("said", None), host.clone()).unwrap();
+fn integrations_relay(host: &Arc<Connected>, again: Duration) -> reach::Bench {
+    let relay = bench(|record| ToolRelay::with_host(record, program("said", None), host.clone()));
     relay.set_native(Arc::new(NoTools));
     relay.set_timing(RelayTiming { list_again: again, ..RelayTiming::default() });
     relay
@@ -953,7 +1250,7 @@ struct Agent {
 
 impl Agent {
     async fn start(relay: &ToolRelay, session: &str) -> Self {
-        let tools = relay.relayed_tools(session, 1).await.unwrap().unwrap();
+        let tools = reach::tools(&relay, session, 1).await;
         let events = reqwest::Client::builder().no_proxy().build().unwrap()
             .get(&tools.url).header("Authorization", &tools.authorization).send().await.unwrap();
         let mut agent = Self { tools, events };
@@ -968,6 +1265,7 @@ impl Agent {
     }
     async fn ask(&self, method: &str, params: Value) -> Value {
         let server = RelayedServer {
+            program: None,
             name: "kuvo".into(),
             url: self.tools.url.clone(),
             authorization: self.tools.authorization.clone(),
@@ -1125,13 +1423,14 @@ impl NativeTools for Queue {
 }
 
 /// The relay of a box that's starting, and Kuvo's tools in it for one conversation.
-async fn starting_box() -> (ToolRelay, Arc<Queue>, RelayedServer) {
+async fn starting_box() -> (reach::Bench, Arc<Queue>, RelayedServer) {
     let queue = Arc::new(Queue::default());
-    let relay = ToolRelay::with_host(None, program("said", None), Arc::new(Connected::default())).unwrap();
+    let relay = bench(|record| ToolRelay::with_host(record, program("said", None), Arc::new(Connected::default())));
     relay.set_native(queue.clone());
     relay.starting();
-    let tools = relay.relayed_tools("ses_one", 1).await.unwrap().unwrap();
+    let tools = reach::tools(&relay, "ses_one", 1).await;
     let server = RelayedServer {
+        program: None,
         name: "kuvo".into(),
         url: tools.url,
         authorization: tools.authorization,
@@ -1171,11 +1470,7 @@ impl Forwarded {
     fn start(server: &RelayedServer) -> Self {
         let (send, input) = tokio::io::duplex(1 << 16);
         let (output, replies) = tokio::io::duplex(1 << 16);
-        let relay = kuvo_agents::tool_forwarder::Relay {
-            url: server.url.clone(),
-            key: server.authorization.clone(),
-            timeout: server.timeout,
-        };
+        let relay = kuvo_agents::tool_forwarder::Relay::address(&server.url, server.authorization.clone(), server.timeout).unwrap();
         tokio::spawn(kuvo_agents::tool_forwarder::forward(relay, BufReader::new(input), output));
         Self { send, replies: BufReader::new(replies).lines() }
     }
@@ -1282,7 +1577,7 @@ async fn long_integration_results_share_one_budget_and_keep_their_structure() {
         (200, json!({"jsonrpc":"2.0","id":body["id"],"result":result}))
     }).await;
     host.connect("ses_one", &remote("marketplace-notes", port, "t"));
-    let relay = ToolRelay::with_host(Some(root.path().join("relay.json")), program("said", None), host.clone()).unwrap();
+    let relay = ToolRelay::with_host(run_folder(root.path()), program("said", None), host.clone()).unwrap();
     relay.set_native(Arc::new(NoTools));
     let agent = Agent::start(&relay, "ses_one").await;
     let read = |answer: &Value| {
@@ -1303,6 +1598,6 @@ async fn long_integration_results_share_one_budget_and_keep_their_structure() {
     host.blocked.store(true, Ordering::SeqCst);
     let blocked = agent.ask("tools/call", call).await;
     assert_eq!(blocked["isError"], true);
-    assert_eq!(std::fs::read_dir(root.path().join("tool-results/ses_one")).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(root.path().join("run/agents/tool-results/ses_one")).unwrap().count(), 2);
     relay.shutdown().await;
 }

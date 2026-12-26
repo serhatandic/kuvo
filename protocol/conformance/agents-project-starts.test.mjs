@@ -80,6 +80,13 @@ async function unaskedInFullAccess({ h, folder, turn }, held, change) {
   assert.deepEqual([off.held, off.asks], [true, false]);
 }
 
+/** An agent that's held has Kuvo's tools as any other, by the private socket, and none of the project's servers. */
+function hasKuvosTools(servers, ...theirs) {
+  const { command, env } = servers?.kuvo ?? {};
+  assert.ok(command && env.KUVO_TOOL_SOCKET && env.KUVO_TOOL_RELAY_KEY && !env.KUVO_TOOL_RELAY, `${command} ${Object.keys(env ?? {})}`);
+  for (const name of theirs) assert.equal(servers[name], undefined, name);
+}
+
 const starts = harness => harness.heard().filter(row => row.argv && (row.argv.includes("--session-id") || row.argv.includes("--resume")));
 const flag = (start, name) => start.argv.flatMap((arg, at) => arg === name ? [start.argv[at + 1]] : arg.startsWith(name + "=") ? [arg.slice(name.length + 1)] : []);
 const settings = start => { const said = flag(start, "--settings"); assert.ok(said.length < 2, "Claude Code takes only the last --settings"); return JSON.parse(said[0] ?? "{}"); };
@@ -123,6 +130,7 @@ test("Claude Code starts without a project's hooks until the person says yes, an
   assert.ok((await standing(h, folder)).held);
   assert.deepEqual(flag(first, "--setting-sources"), ["user"]);
   assert.deepEqual(flag(first, "--add-dir"), [folder]);
+  hasKuvosTools(h.heard().find(row => row.pid === first.pid && row.request?.subtype === "mcp_set_servers")?.request.servers);
   assert.deepEqual(settings(first).permissions, { deny: [`Read(/${folder}/secret/**)`, "Bash(rm *)"] });
   assert.equal(settings(first).hooks, undefined);
   const plugin = flag(first, "--plugin-dir").find(root => JSON.parse(fs.readFileSync(path.join(root, ".claude-plugin/plugin.json"), "utf8")).name === "project");
@@ -300,6 +308,7 @@ test("Codex has a project's own settings only once the person says yes, whatever
   assert.equal(first.method, "thread/start");
   assert.ok((await standing(h, folder)).held);
   assert.equal(trust(first, folder), "untrusted");
+  hasKuvosTools(Object.fromEntries(Object.entries(first.params.config).map(([name, value]) => [name.replace("mcp_servers.", ""), value])), "notes");
   assert.equal(first.params.sandbox, "read-only");
   assert.ok(first.params.developerInstructions.includes("Be brief."), first.params.developerInstructions);
   assert.equal(first.params.config["agents.tester.description"], "Tests it");
@@ -400,6 +409,7 @@ test("Grok Build starts without a project's files until the person says yes, and
   assert.equal(first.opened.op, "create");
   assert.ok((await standing(h, folder)).held);
   assert.deepEqual(first.opened.sources, THE_PERSONS);
+  hasKuvosTools(first.opened.mcpServers);
   assert.deepEqual(first.opened.agents, { tester: { description: "Tests it", prompt: "Test it.", model: "inherit" } });
   // Its instructions, and where its skills and Kuvo's are, which the SDK lists as a project's.
   for (const text of ["Be brief.", "- ship: Ships it (", "- mine: The person's ("]) assert.ok(first.words.includes(text), `${text} in ${first.words}`);

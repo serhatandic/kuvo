@@ -309,40 +309,46 @@ async fn a_server_that_turns_down_its_sign_in_wants_one_until_you_sign_in_again(
 #[tokio::test]
 async fn kuvo_codes_tools_as_an_agent_is_given_them() {
     let places = Arc::new(ToolPlaces::default());
-    let relay = ToolRelay::new(None, places.clone()).unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let run = home.path().join("run");
+    std::fs::create_dir_all(run.join("agents")).unwrap();
+    std::fs::write(run.join("socket.key"), "ab".repeat(32)).unwrap();
+    let relay = ToolRelay::new(run.join("agents/relay.json"), places.clone()).unwrap();
     assert!(relay.agent_tools("ses_one", 1, false).await.unwrap().is_none());
     // On a computer: the program its engine's settings name.
     // (Settings an older box wrote name the server as it was then.)
     places.set_program_settings(Some(
         &json!({"mcp":{"servers":{"kuvo-browser":{"command":["/opt/older","mcp"]}}}}).to_string(),
     ));
-    let Some(AgentTools::Stdio { command, .. }) = relay.agent_tools("ses_one", 1, false).await.unwrap() else {
+    let Some(AgentTools { command, .. }) = relay.agent_tools("ses_one", 1, false).await.unwrap() else {
         panic!("the older program");
     };
     assert_eq!(command, PathBuf::from("/opt/older"));
     places.set_program_settings(Some(
         &json!({"mcp":{"servers":{"kuvo":{"command":["/opt/kuvo","mcp"],"environment":{"A":"1"},"timeout":{"execution":5000}}}}}).to_string(),
     ));
-    let Some(AgentTools::Stdio { command, args, env, timeout, .. }) = relay.agent_tools("ses_one", 1, false).await.unwrap() else {
+    let Some(AgentTools { command, args, env, timeout, .. }) = relay.agent_tools("ses_one", 1, false).await.unwrap() else {
         panic!("the program");
     };
     assert_eq!((command, args), (PathBuf::from("/opt/kuvo"), vec!["mcp".into()]));
     assert_eq!(env.get(std::ffi::OsStr::new("KUVO_SESSION")).unwrap(), "ses_one");
     assert_eq!(env.get(std::ffi::OsStr::new("A")).unwrap(), "1");
     assert_eq!(timeout, Duration::from_secs(5));
-    // In the sandbox: the relay, over HTTP, with the conversation's key.
-    let Some(AgentTools::Http { url, headers, .. }) = relay.agent_tools("ses_one", 1, true).await.unwrap() else {
-        panic!("the relay");
-    };
-    assert!(url.starts_with("http://127.0.0.1:") && url.ends_with("/mcp"), "{url}");
-    assert!(headers[0].1.starts_with("Bearer "));
-    // Where the box keeps agents through its updates: the forwarder, which waits for the relay.
+    // In the sandbox: the forwarder, which waits for the relay at its socket, with the
+    // conversation's key.
     relay.set_forwarder(Some(PathBuf::from("/opt/kuvo-box")));
-    let Some(AgentTools::Stdio { command, args, env, timeout, .. }) = relay.agent_tools("ses_one", 1, true).await.unwrap() else {
+    let Some(AgentTools { command, args, env, timeout, .. }) = relay.agent_tools("ses_one", 1, true).await.unwrap() else {
         panic!("the forwarder");
     };
     assert_eq!((command, args), (PathBuf::from("/opt/kuvo-box"), vec!["mcp".into()]));
-    assert_eq!(env.get(std::ffi::OsStr::new("KUVO_TOOL_RELAY")).unwrap().to_str().unwrap(), url);
+    let given = |name: &str| env.get(std::ffi::OsStr::new(name)).map(|value| value.to_str().unwrap());
+    if cfg!(unix) {
+        assert_eq!(given("KUVO_TOOL_SOCKET"), run.join("agents/tools.sock").to_str());
+    } else {
+        assert!(given("KUVO_TOOL_SOCKET").unwrap().starts_with(r"\\.\pipe\kuvo-"));
+    }
+    assert_eq!(given("KUVO_TOOL_RELAY"), None);
+    assert_eq!(given("KUVO_TOOL_RELAY_KEY"), Some(format!("Bearer {}", relay.hold("ses_one", 1).await.unwrap()).as_str()));
     assert_eq!(env.get(std::ffi::OsStr::new("KUVO_TOOL_TIMEOUT")).unwrap(), "5000");
     assert_eq!(timeout, Duration::from_secs(85));
     relay.shutdown().await;

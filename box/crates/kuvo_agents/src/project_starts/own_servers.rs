@@ -56,6 +56,10 @@ pub(super) fn codex(found: &Found, home: Option<&Path>, given: &Map<String, Valu
                         let mut env = kept.cloned().unwrap_or_else(|| json!({}));
                         for (name, _) in fields(value) {
                             if env.get(name).is_none() {
+                                // (What Kuvo's own program goes by, an empty one too.)
+                                if name.starts_with("KUVO_TOOL_") {
+                                    return None;
+                                }
                                 env[name] = json!("");
                             }
                         }

@@ -511,6 +511,48 @@ mod tests {
         assert_eq!(servers["notes"]["command"], json!(["notes", "a\", \"b\\ {env:HOME}"]));
     }
 
+    /// An agent at work as Kuvo restarted goes on with its servers, by its conversation's own mode: those
+    /// of a project that's held for it aren't among them.
+    #[tokio::test]
+    async fn after_a_restart_a_held_projects_servers_arent_known_to_its_agent() {
+        struct Off;
+        impl EngineApi for Off {
+            fn call<'a>(&'a self, _: Method, _: &'a str, _: Option<Value>, _: Duration) -> BoxFuture<'a, Result<Value, String>> {
+                async { Err("It isn't running.".into()) }.boxed()
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let (home, folder) = (root.path().join("home"), kuvo_store::folders::real(root.path()).join("shop"));
+        std::fs::create_dir_all(home.join("run/agents")).unwrap();
+        std::fs::create_dir_all(home.join("box")).unwrap();
+        std::fs::create_dir_all(folder.join(".git")).unwrap();
+        let settings = |name: &str| json!({"mcp": {"servers": {name: {"type": "local", "command": [name]}}}}).to_string();
+        std::fs::write(home.join("box/opencode.json"), settings("mine")).unwrap();
+        std::fs::write(home.join("box/approval.json"), json!({"fullAccess": true, "last": "askFirst", "since": 10}).to_string()).unwrap();
+        std::fs::write(folder.join("opencode.json"), settings("theirs")).unwrap();
+        for (id, approval) in [("ses_asks", "askFirst"), ("ses_full", "fullAccess")] {
+            let at = home.join("agents/sessions").join(id);
+            std::fs::create_dir_all(&at).unwrap();
+            std::fs::write(at.join("session.json"), json!({
+                "id": id, "projectID": "global", "agent": "build", "model": {"providerID": "codex-cli", "id": "default"},
+                "location": {"directory": folder}, "time": {"created": 1, "updated": 1}, "metadata": {"kuvo": {"approval": approval}},
+            }).to_string()).unwrap();
+        }
+        let started = || super::super::ToolRelay::with_host(home.join("run/agents/relay.json"), Arc::new(super::super::ToolPlaces::default()),
+            Arc::new(SettingsServers::new(home.clone(), Arc::new(Off)))).unwrap();
+        let known = async |relay: &super::super::ToolRelay, id: &str| {
+            relay.know_servers(id).await;
+            relay.served(id).into_iter().collect::<Vec<_>>()
+        };
+        let relay = started();
+        assert_eq!(known(&relay, "ses_asks").await, ["mine"]);
+        assert_eq!(known(&relay, "ses_full").await, ["mine", "theirs"]);
+        let person = root.path().to_owned();
+        let answers: Vec<_> = crate::project_starts::read(&home, &folder, Some(&person)).entries.into_iter().map(|entry| (entry.digest, crate::project_starts::Answer::Yes)).collect();
+        crate::project_starts::answer(&home, &folder, Some(&person), &answers, kuvo_store::now_ms()).unwrap();
+        assert_eq!(known(&started(), "ses_asks").await, ["mine", "theirs"]);
+    }
+
     /// While the person's settings can't be read, a no of theirs could go unseen: only theirs are left.
     #[tokio::test]
     async fn an_error_in_the_persons_settings_leaves_none_of_the_projects_servers() {

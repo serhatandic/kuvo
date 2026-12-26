@@ -16,7 +16,7 @@ getrandom = "0.4"
 hex = "0.4"
 http = "1"
 http-body-util = "0.1"
-hyper = { version = "1", features = ["http1", "server"] }
+hyper = { version = "1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 jiff = "0.2"
 kuvo_os = { path = "../kuvo_os" }

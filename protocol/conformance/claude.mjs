@@ -241,7 +241,7 @@ export async function settingsEngine(home) {
   return { port: server.address().port, close: () => new Promise(resolve => server.close(resolve)) };
 }
 
-async function freePort() {
+export async function freePort() {
   const server = net.createServer();
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const port = server.address().port;
