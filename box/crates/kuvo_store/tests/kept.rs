@@ -166,7 +166,7 @@ fn what_the_code_names_has_an_entry() {
         for place in spelt.captures_iter(&text).map(|found| found[1].trim_end_matches('/').to_owned()) {
             let file = regex::Regex::new(r"\{[^}]*\}|\*+").unwrap().replace_all(&place, "x").into_owned();
             // (A name that's all in another constant is checked where that's written or read.)
-            if file != "run/x" && !known(&file) {
+            if file != "run/x" && !known(file.trim_end_matches("-wal").trim_end_matches("-shm")) {
                 missing.insert(place, source.clone());
             }
         }

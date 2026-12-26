@@ -9,10 +9,10 @@ kuvo_agents/src/catalog.rs 1
 kuvo_agents/src/claude/model.rs 1
 kuvo_agents/src/cursor/bun.rs 2
 kuvo_agents/src/custom_subagents.rs 1
-kuvo_agents/src/hold/evidence.rs 2
+kuvo_agents/src/hold/evidence.rs 3
 kuvo_agents/src/hold/journal.rs 2
 kuvo_agents/src/hold/worker/next_box.rs 2
-kuvo_agents/src/hold/worker/stand_in.rs 1
+kuvo_agents/src/hold/worker/stand_in.rs 2
 kuvo_agents/src/opencode.rs 1
 kuvo_agents/src/opencode/from_agents.rs 2
 kuvo_agents/src/opencode/migration.rs 1
@@ -96,12 +96,14 @@ kuvo_setup/src/installer/released/sqlite.rs 2
 kuvo_setup/src/leaving.rs 2
 kuvo_setup/src/leaving/app.rs 1
 kuvo_setup/src/leaving/mac_app.rs 1
+kuvo_setup/src/mac_host.rs 1
 kuvo_setup/src/saved_over_ssh/saved_machine.rs 8
 kuvo_setup/src/saved_over_ssh/transport.rs 5
 kuvo_setup/src/seed/source.rs 1
 kuvo_setup/src/uninstall.rs 3
 kuvo_setup/src/wipe/app.rs 1
 kuvo_store/src/declarations/kept.rs 1
+kuvo_store/src/files.rs 4
 kuvo_store/src/files/power.rs 1
 kuvo_store/src/locks.rs 4
 kuvo_store/src/messages.rs 1
@@ -109,6 +111,7 @@ kuvo_store/src/messages/beta_queue.rs 2
 kuvo_store/src/session_seed.rs 1
 kuvo_store/src/settings_store/start_over.rs 1
 kuvo_store/src/sqlite.rs 2
+kuvo_store/src/sqlite/progress.rs 4
 kuvo_store/src/subagents.rs 2
 kuvo_store/src/tidy.rs 1
 kuvo_store/src/vault_list.rs 1

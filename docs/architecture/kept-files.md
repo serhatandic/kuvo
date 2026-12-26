@@ -100,6 +100,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `bots/*/.making` | one each | 4 KB | Its file is in place, or the next start |
 | `bots/*/skills/` | by others | — | Its bot is deleted, and 30 days in the trash are over |
 | `bots/*/workspace/` | by others | — | Its bot is deleted, and 30 days in the trash are over |
+| `bots/*/conversation/` | by others | — | The bot's move is over |
 | `group_chats/group_chats-1.sqlite` | by rows | — | Kuvo's folder: there's one |
 | `group_chats/` | by others | — | The group chat is deleted |
 | `groups/` | by others | — | An earlier version's: it's taken in, or removed once an update from it is over |
@@ -114,8 +115,9 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `box/bot-keys/**` | one each | 64 KB | Its bot is deleted, and 30 days in the trash are over |
 | `box/marketplace/skill-files-v1/*` | one each | 64 MB | No installed skill names it |
 | `box/marketplace/skill-drafts-v1/**` | one each | 64 MB | It's added or closed |
-| `box/marketplace/catalog-v1.json` | whole | 16 MB | Replaced by the next one |
-| `box/marketplace/{mcp-projection-v1,mcp-relay-v1,mcp-tools-v1,removed-skills,standalone-v1}.json` | whole | 4 MB | It's removed from Kuvo |
+| `box/marketplace/catalog-signed-v1.json` | whole | 16 MB | Replaced by the next one |
+| `box/marketplace/catalog-v1.json` | whole | 16 MB | An earlier version's: it's taken in, or removed once an update from it is over |
+| `box/marketplace/{mcp-projection-v1,mcp-relay-v1,mcp-tools-v1,removed-skills,standalone-v1}.json` | whole | 8 MB | It's removed from Kuvo |
 | `box/marketplace/{off-here-v1,removed-here-v1,refusals-v1,restored-skills}/*` | one each | 64 KB | The app is added again or removed everywhere |
 | `box/marketplace/*.lock` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `box/worktrees.json` | whole | 2 MB | An earlier version's: it's taken in, or removed once an update from it is over |
@@ -247,8 +249,9 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/peers/*/library-v1.json` | whole | 4 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/peers/*/lists-v1.json` | whole | 16 MB | The computer is removed |
 | `run/peers/*/{models-v1,notices-v1,outputs-v1}.json` | whole | 2 MB | The computer is removed |
-| `run/peers/*/archives-v1.json` | whole | 16 MB | The computer is removed |
-| `run/peers/*/{lists-deltas-v1,notices-changes-v1,archives-changes-v1,agents-told}.jsonl` | by lines | 8 MB | It's folded into its file |
+| `run/peers/*/archives-v1.json` | whole | 2 MB | An earlier version's: it's taken in, or removed once an update from it is over |
+| `run/peers/*/{lists-deltas-v1,notices-changes-v1,agents-told}.jsonl` | by lines | 8 MB | It's folded into its file |
+| `run/peers/*/archives-changes-v1.jsonl` | by lines | 1 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/peers/*/conversations/*.json` | one each | 4 MB | An earlier version's: it's taken in, or removed once an update from it is over |
 | `run/peers/*/copies.db` | by rows | — | The computer is removed |
 | `run/library/peers/*.json` | one each | 4 MB | The computer is removed |
@@ -261,6 +264,9 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/release-leases/*` | one each | 4 KB | Nothing runs that version any more |
 | `run/replies/*` | one each | 64 KB | It's read, and 60 days for what says it was answered |
 | `run/route/*` | one each | 16 KB | Kuvo's folder: there's one |
+| `run/setup.db` | by rows | — | The computer leaves the setup |
+| `run/setup.head` | whole | 16 KB | Kuvo's folder: there's one |
+| `run/setup-damaged-*/` | by others | — | Never: a setup that couldn't be read, set aside for its person |
 | `run/setup-checkpoints/*.json` | one each | 4 MB | The setup it's of: one for each time another computer became the main one |
 | `run/sign-in-returns/**` | one each | 64 KB | 30 minutes |
 | `run/ssh-agents/**` | one each | 16 KB | Its agent ends |
@@ -291,7 +297,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/agents/grok/**` | one each | 1 MB | Replaced by the next one |
 | `run/agents/commands/*` | one each | 64 KB | Replaced by the next one |
 | `run/agents/hold/*.json` | one each | 64 KB | Its agent ends |
-| `run/agents/hold/*.journal` | by lines | 64 MB | Its agent ends |
+| `run/agents/*/*.journal` | by lines | 64 MB | Its agent ends |
 | `run/agents/hold/evidence/*` | one each | 64 MB | 7 days |
 | `run/agents/hold/lifecycle.log` | by lines | 64 MB | Past 1 MB it starts again, once a day |
 | `run/agents/hold/lifecycle.log.1` | by lines | 2 MB | The next one |
@@ -368,6 +374,15 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/messages-mended/messages.db` | `*` | The next damaged one takes its place |
 | `run/peers/*/copies.db` | `copy` | 64 newer conversations are kept, or the computer is removed |
 | `run/peers/*/copies.db` | `line` | Its copy goes |
+| `run/setup.db` | `field` | Kuvo's folder: there's one |
+| `run/setup.db` | `shared` | Kuvo's folder: there's one |
+| `run/setup.db` | `state` | Kuvo's folder: there's one |
+| `run/setup.db` | `choice` | Kuvo's folder: there's one |
+| `run/setup.db` | `replica` | Kuvo's folder: there's one |
+| `run/setup.db` | `outcome` | The setup's record no longer names it |
+| `run/setup.db` | `edit` | The setup's choices no longer name it |
+| `run/setup.db` | `leader` | The setup it's of: one for each time another computer became the main one |
+| `run/setup.db` | `piece` | Nothing of the signed copy has it any more |
 | `run/work/work.db` | `told` | Its conversation is deleted |
 | `run/work/work.db` | `worktree` | No conversation goes on in it, and what was kept of it a week later |
 | `run/work/work.db` | `taken` | One row a list |
