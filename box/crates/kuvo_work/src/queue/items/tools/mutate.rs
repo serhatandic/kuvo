@@ -1,8 +1,8 @@
 //! Create ordinary queue items and apply the fields that agents can submit.
 use super::*;
-use crate::queue::items::session_links::{
+use crate::queue::{view::on_it, items::session_links::{
     last_word, mark_on_it, named_sessions, put_down, unlink_sessions,
-};
+}};
 
 impl Writer {
     pub(super) async fn remove_words(
@@ -140,11 +140,15 @@ impl Writer {
                 {
                     put_down(row, &caller.root);
                 }
-                // (It stops, and what it did so far leaves the item in progress as it showed.)
-                if args["working"] == false && args.get("status").is_none()
+                // (The one at work on it stops, and what it did so far leaves the item in progress, as it
+                // showed. Another one that wasn't on it says nothing of the item.)
+                if args["working"] == false && args.get("status").is_none() && status != "in-progress"
+                    && item.sessions.iter().any(|link| link["session"] == *caller.root && on_it(item, link))
                     && writer.store.as_shown(item, Some(&caller.root)).status == "in-progress"
                 {
                     row["status"] = "in-progress".into();
+                    row["order"] = json!(place(all, Some(&id), "in-progress", false));
+                    append_event(row, json!({"at":now,"by":actor,"kind":"moved","from":status,"to":"in-progress"}));
                 }
                 unlink_sessions(row, &args, &actor, now);
                 // COMPAT(2027-03-11): Legacy rows can omit the empty lists and default values that
@@ -448,7 +452,7 @@ impl Writer {
         let high = highest(&before);
         let added = self.add_in_turn(role, high, now, move |writer, number| {
             let (all, mut compaction) = writer.changes()?;
-            if let Some(kept) = answered(&writer.store, operation.as_ref())? {
+            if let Some(kept) = answered(&writer.store, operation.as_ref())?.or_else(|| there(&all, row["id"].as_str()?)) {
                 return Ok(kept);
             }
             writer.admit(&owner)?;

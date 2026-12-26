@@ -9,7 +9,7 @@ mod relate;
 
 pub(super) use mutate::{answered, deleted};
 pub(super) use read::item_name;
-pub(super) use receipt::{InFlight, Once};
+pub(super) use receipt::{InFlight, Once, there};
 
 use super::*;
 use kuvo_engine::{ActiveTool, QueueToolOrigin, ToolApproval, ToolApproved};
@@ -234,8 +234,9 @@ impl Writer {
                 }
                 if unlabelled && let Some(text) = answer["text"].as_str().map(str::to_owned) {
                     let (store, kept) = (self.store.clone(), self.setup.queue_setup());
-                    let shown = crate::queue::routes::blocking(move || crate::queue::labels::shown(&store, kept.as_ref())).await?;
-                    if let Some(said) = labels::unlabelled(&shown) {
+                    // (It's added by now: a list of labels that can't be read is no reason to say it isn't.)
+                    let shown = crate::queue::routes::blocking(move || crate::queue::labels::shown(&store, kept.as_ref())).await.ok();
+                    if let Some(said) = shown.and_then(|shown| labels::unlabelled(&shown)) {
                         answer["text"] = format!("{text} {said}").into();
                     }
                 }
@@ -288,10 +289,7 @@ impl Writer {
             }
             "queue_import" => {
                 let owner = self.tool_owner(&caller, true)?;
-                let result = self
-                    .agent_import(owner, args["items"].clone(), actor(&caller), operation)
-                    .await?;
-                Ok(said(result["said"].as_str().unwrap_or_default()))
+                self.agent_import(owner, args["items"].clone(), actor(&caller), operation).await
             }
             "queue_labels" => {
                 self.tool_owner(&caller, false)?;
@@ -392,6 +390,10 @@ impl Writer {
                 return Err(bad(format!("{reference} is Done or Canceled once it's closed on GitHub (or, a pull request, merged): close it there, or let the pull request that fixes it close it.")));
             }
             let id = Once::new_item(operation.as_ref(), 0)?;
+            if let Some(answer) = there(&all, &id) {
+                compaction.finish(writer)?;
+                return Ok(IssueAdd::Replay(answer));
+            }
             let who = actor(&caller);
             let stamp = json!({"at":now,"by":who});
             let title = &issue.title;

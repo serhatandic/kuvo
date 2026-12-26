@@ -67,11 +67,15 @@ impl Operation {
         made(store, &self.id)
     }
 
-    /// Its answer in full, once the call is over.
+    /// Its answer in full, once the call is over. (What failed after its change was saved, with what it
+    /// answers, takes nothing of that back.)
     pub fn finish(&self, store: &Store, answer: Value) -> Result<Value, Refusal> {
         let kept = store.receipt(TOOL, &self.id).map_err(storage_refusal)?;
         if let Some(receipt) = &kept {
             self.check(receipt)?;
+            if answer["isError"] == true && let Some(made) = receipt.answer.as_ref().filter(|made| made["isError"] == false) {
+                return Ok(made.clone());
+            }
         }
         if kept.is_none_or(|receipt| receipt.answer.as_ref() != Some(&answer)) {
             self.put(store, &answer).map_err(storage_refusal)?;
@@ -152,11 +156,15 @@ fn made(store: &Store, operation: &str) -> Result<Option<Value>, Refusal> {
         return Ok(made.answer);
     }
     let view = store.view().map_err(storage_refusal)?;
-    let item = [Place::Own, Place::Copy].iter().find_map(|place| view.items(place).iter().find(|item| item.id == made.item).cloned());
-    Ok(Some(said(match item {
-        Some(item) => format!("This was done already: {} is {}.", read::item_name(&Value::Object((*item.saved).clone())), status_name(&item.status)),
-        None => "This was done already. Its item is gone since.".into(),
-    })))
+    let item = [Place::Own, Place::Copy].iter().find_map(|place| there(&view.items(place), &made.item));
+    Ok(Some(item.unwrap_or_else(|| said("This was done already. Its item is gone since."))))
+}
+
+/// What adding an item under this ID says where the item is here: only that very change makes one
+/// with its ID (`Once::new_item`), so it's never put in the place of what was done with it since.
+pub(in crate::queue::items) fn there(items: &[Arc<Item>], id: &str) -> Option<Value> {
+    let item = items.iter().find(|item| item.id == id)?;
+    Some(said(format!("This was done already: {} is {}.", read::item_name(&Value::Object((*item.saved).clone())), status_name(&item.status))))
 }
 
 #[cfg(test)]
@@ -182,6 +190,18 @@ mod tests {
         store.forget_answers_before(kuvo_store::now_ms() + 1).unwrap();
         assert_eq!(made.claim(&store).err().unwrap().status(), StatusCode::CONFLICT);
         assert!(call("second", "Sow").claim(&store).ok().unwrap().is_none());
+    }
+
+    /// What the call says of its change is kept with it: something that fails after that says nothing else.
+    #[test]
+    fn a_failure_after_the_change_does_not_take_its_answer_back() {
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        let call = call("first", "Sow");
+        Once::Here(call.clone()).record(&store, "wqi_a", Some(&said("Added"))).unwrap();
+        assert_eq!(call.finish(&store, refused("The labels couldn't be read.")).ok().unwrap(), said("Added"));
+        assert_eq!(call.claim(&store).ok().unwrap(), Some(said("Added")));
+        assert_eq!(call.finish(&store, said("Added #1")).ok().unwrap(), said("Added #1"));
     }
 
     /// A call whose change was saved just before this computer went, and one another computer sent

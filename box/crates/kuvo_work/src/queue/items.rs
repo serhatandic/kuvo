@@ -833,7 +833,7 @@ impl Writer {
             if let Some(before) = sync_mentions {
                 book.sync_mentions(writer, &before);
             }
-            book.save(writer).map_err(|error| {
+            book.save(writer, None, None, &Value::Null).map_err(|error| {
                 io::Error::other(format!(
                     "Cannot persist Work Queue numbers (status {}).",
                     error.reply().status
