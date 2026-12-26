@@ -248,23 +248,26 @@ impl Projection {
         replay_from: u64,
         child: bool,
     ) -> io::Result<Self> {
-        let mut prior: BTreeMap<String, Value> = if matches!(input.kind, TurnKind::Recover { .. }) {
-            let prefix = row_prefix(&input.id);
-            store.turn_messages(&session, prefix.clone()).await?
-                .into_iter()
-                .filter_map(|row| {
-                    let id = row["id"].as_str()?.to_owned();
-                    let before = id.strip_prefix(&prefix)?.parse::<u64>().ok().is_some_and(|index| index <= replay_from);
-                    (!before || replay_from == 0).then(|| (id, row))
-                })
-                .collect()
-        } else {
-            BTreeMap::new()
-        };
         // The holder replays only its newest process attempt. Earlier output
         // belongs to the same logical turn, but must not be overwritten by it.
         let prefix = row_prefix(&input.id);
         let index = |id: &str| id.strip_prefix(&prefix)?.parse::<u64>().ok();
+        let mut prior = BTreeMap::new();
+        let mut spent = Usage::default();
+        if matches!(input.kind, TurnKind::Recover { .. }) {
+            for row in store.turn_messages(&session, prefix.clone()).await? {
+                let Some(id) = row["id"].as_str() else { continue };
+                let Some(number) = index(id) else { continue };
+                // The header receives this turn's usage only at its end.
+                // Even a step the replay never reaches already earned its share.
+                if let Some(usage) = saved_usage(&row) {
+                    Self::add(&mut spent, &usage);
+                }
+                if number > replay_from {
+                    prior.insert(id.to_owned(), row);
+                }
+            }
+        }
         let replay_from = prior.iter().filter_map(|(id, row)| {
             (row["metadata"]["kuvo"]["nativeAttempt"] == true).then(|| index(id)).flatten()
         }).max().unwrap_or(0).max(replay_from);
@@ -300,7 +303,7 @@ impl Projection {
             prior,
             replay_from,
             restarts,
-            spent: Usage::default(),
+            spent,
             summary: false,
             summary_reason: "manual",
             child,
@@ -906,8 +909,7 @@ impl Projection {
         step.render(&self.agent)
     }
 
-    fn add(&mut self, usage: &Usage) {
-        let spent = &mut self.spent;
+    fn add(spent: &mut Usage, usage: &Usage) {
         spent.input = spent.input.saturating_add(usage.input);
         spent.output = spent.output.saturating_add(usage.output);
         spent.reasoning = spent.reasoning.saturating_add(usage.reasoning);
@@ -1074,10 +1076,11 @@ impl Projection {
                 finish,
                 error,
             } => {
-                if let Some(usage) = usage {
-                    self.add(usage);
+                let saved = self.current.and_then(|at| self.prior.get(&self.steps[at].id)).and_then(saved_usage);
+                if saved.is_none() && let Some(usage) = usage {
+                    Self::add(&mut self.spent, usage);
                 }
-                self.finish_step(usage.clone(), finish.clone(), error.clone())
+                self.finish_step(saved.or_else(|| usage.clone()), finish.clone(), error.clone())
                     .into_iter()
                     .collect()
             }
@@ -1339,6 +1342,19 @@ fn merge_replay(saved: &Value, row: &mut Value) {
         *row = saved.clone();
         row["content"] = parts;
     }
+}
+
+fn saved_usage(row: &Value) -> Option<Usage> {
+    let tokens = &row["tokens"];
+    (row["type"] == "assistant" && tokens.is_object()).then(|| Usage {
+        input: tokens["input"].as_u64().unwrap_or_default(),
+        output: tokens["output"].as_u64().unwrap_or_default(),
+        reasoning: tokens["reasoning"].as_u64().unwrap_or_default(),
+        cache_read: tokens["cache"]["read"].as_u64().unwrap_or_default(),
+        cache_write: tokens["cache"]["write"].as_u64().unwrap_or_default(),
+        cost: row["cost"].as_f64(),
+        model: None,
+    })
 }
 
 fn saved_time(row: Option<&Value>, kind: &str) -> u64 {
@@ -2873,6 +2889,35 @@ mod tests {
                 }
             }
             assert_eq!(words, ["Go", "Before.", "Check", "After", "result"], "separate {separate}, cut {cut}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cut_replay_counts_each_saved_steps_usage_once() {
+        let events = [2, 3].into_iter().flat_map(|n| [
+            TurnEvent::StepStarted { model: None },
+            TurnEvent::StepEnded { usage: Some(Usage {
+                input:n, output:n*2, reasoning:n, cache_read:n, cache_write:n, cost:Some(0.25), model:None,
+            }), finish:Some("tool".into()), error:None },
+        ]).collect::<Vec<_>>();
+        for cut in 0..=events.len() {
+            let home = tempfile::tempdir().unwrap();
+            let usage = Arc::new(Mutex::new(Vec::new()));
+            let heard = usage.clone();
+            let mut p = recover_steps(home.path(), &events).await.telling(Arc::new(move |event| {
+                if let Told::Usage { tokens, cost } = event {
+                    heard.lock().unwrap().push((tokens, cost));
+                }
+            }));
+            for event in &events[..cut] {
+                p.apply(&replay(event.clone())).await.unwrap();
+            }
+            p.stopped().await.unwrap();
+            let header = p.store.read(&p.session).await.unwrap().unwrap();
+            let tokens = json!({"input":10,"output":10,"reasoning":5,"cache":{"read":5,"write":5}});
+            assert_eq!(header.shared_fields()["tokens"], tokens, "cut at {cut}");
+            assert_eq!(header.shared_fields()["cost"], json!(1.5));
+            assert_eq!(*usage.lock().unwrap(), [(tokens, json!(1.5))]);
         }
     }
 

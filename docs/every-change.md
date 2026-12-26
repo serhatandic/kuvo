@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If Kuvo stops while restoring an answer, the conversation’s totals still include the tokens and cost of every saved step.
 - After an update, a message you sent while Codex was working no longer makes its answer or a tool result appear on both sides of your message.
 - If you choose Stop and Send Now for two messages waiting on the same command, an update during the first answer no longer interrupts it to send the second.
 - Using Stop and Send Now on another computer after the command ends leaves the new turn alone. Older apps show why the message is waiting without offering a stop they can’t send.
