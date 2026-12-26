@@ -134,7 +134,8 @@ export function saveReceipt(root, kind, id, receipt) {
 /** What a running Kuvo can't save from now on: `when` says of which new rows (`NEW.id = 'x'`).
  * Returns what lets it save them again. */
 export function refuseSaves(root, table, when = "1") {
-  open(root, db => db.exec(`CREATE TRIGGER fixture_refuses BEFORE INSERT ON ${table} WHEN ${when} BEGIN SELECT RAISE(ABORT, 'The fixture refuses it'); END`));
+  // Change the condition in the same transaction, with no gap for a waiting write.
+  open(root, db => db.exec(`DROP TRIGGER IF EXISTS fixture_refuses; CREATE TRIGGER fixture_refuses BEFORE INSERT ON ${table} WHEN ${when} BEGIN SELECT RAISE(ABORT, 'The fixture refuses it'); END`));
   return () => open(root, db => db.exec("DROP TRIGGER fixture_refuses"));
 }
 /** Kuvo can't save anything there until what this returns is called. */

@@ -2140,7 +2140,6 @@ test("edits with empty file lists cannot overtake a queued comment", { timeout: 
   // Only the first delivery is blocked. Nine later writes would push it past
   // the receipt cutoff if they reached Studio ahead of it.
   const act = first.id.replace(/^wqm_/, "wqa_");
-  available();
   available = refuseSaves(queueRoot(studio), "receipt", `NEW.id = '${labKey} ${act}'`);
   const later = Array.from({ length: 9 }, (_, index) => String(index + 2));
   for (const text of later) await comment(text, { files: [] });
@@ -5555,11 +5554,15 @@ async function mainOfTwelveHundred(t, { body = unpacked, older = false } = {}) {
     ...older ? {} : { mentionIndex: { body: [], notes: [], targets: [] } } }));
   saveItems(root, "usr_you", items);
   const packets = [];
+  const parts = () => packets.filter(packet => packet.bytes >= 20000);
+  // Stop the transfer at a known part even when the first edit takes longer
+  // than the rest of the transfer. A restart must recover the missing parts.
+  let stopAt = Infinity;
+  const interrupt = after => { stopAt = parts().length + after; };
   relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), ({ payload }) => {
     packets.push({ at: performance.now(), bytes: payload.length });
-    return false;
+    return payload.length >= 20000 && parts().length >= stopAt;
   });
-  const parts = () => packets.filter(packet => packet.bytes >= 20000);
   // (Each request names itself if it fails.)
   const named = (name, call) => async (method, route, ...rest) => {
     const started = performance.now();
@@ -5591,7 +5594,7 @@ async function mainOfTwelveHundred(t, { body = unpacked, older = false } = {}) {
     assert.equal(reply.status, 200, reply.text);
     return { started, answered: performance.now(), took: performance.now() - started };
   };
-  return { studio, lab, items, ask, start, crash, parts, labState, caughtUp, sameQueue, edit };
+  return { studio, lab, items, ask, start, crash, parts, interrupt, labState, caughtUp, sameQueue, edit };
 }
 
 test("a main's Work Queue writes answer while it mails a member its whole queue of 1,200 items, and the member ends with the main's queue", { timeout: 240000 }, async t => {
@@ -5635,19 +5638,22 @@ test("a main or member switched off while the main mails the whole queue still e
   const setting = await mainOfTwelveHundred(t);
   const { studio, lab, items, start, crash, parts, labState, caughtUp, sameQueue, edit } = setting;
   let ask = setting.ask;
+  setting.interrupt(10);
   await start("Lab", lab);
   // Studio is switched off part way through mailing Lab the queue, just after a change.
   await until(() => parts().length >= 10, "Studio never mailed Lab its queue.", 60000, 5);
   await edit(ask, items[0], { title: "Changed before Studio went off" });
   assert.equal(labState(), undefined, "Lab took its copy before Studio went off");
   await crash("Studio");
-  ask = await start("Studio", studio);
-  // Lab asks the restarted Studio again; part way through, Lab is switched off, just after a change.
   const before = parts().length;
+  setting.interrupt(10);
+  ask = await start("Studio", studio);
+  // Lab asks the restarted Studio again. Lab is switched off part way through.
   await until(() => parts().length >= before + 10, "Studio never mailed Lab its queue again.", 90000, 5);
   await edit(ask, items[1], { title: "Changed before Lab went off" });
   assert.equal(labState(), undefined, "Lab took its copy before it went off");
   await crash("Lab");
+  setting.interrupt(Infinity);
   await edit(ask, items[2], { title: "Changed while Lab was off" });
   const far = await start("Lab", lab);
   await edit(ask, items[3], { title: "Changed as Lab came back" });
