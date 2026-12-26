@@ -7,6 +7,8 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- The relay has room for 250,000 setups. Daily limits on new setups from one network leave room for others, and returning computers keep their place.
+
 - Your computers follow, and are removed or erased by, only a computer that your own setup added. Before, they took the word of Kuvo’s relay server for who the main computer is, so someone in control of that server could have taken them over.
 - The Vault holds tens of thousands of logins, and all your computers have them. Each login is saved by itself, so bringing over a whole password manager takes seconds, not minutes, and adding or changing one stays quick.
 - You can bring over a password manager’s export also where you have several computers and the Vault is still empty.
