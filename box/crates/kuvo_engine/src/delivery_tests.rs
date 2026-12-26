@@ -893,9 +893,11 @@ async fn a_conversations_messages_go_in_order_through_its_lane() {
     }
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(other.asked(), ["msg_first", "msg_first", "msg_second", "msg_third"]);
+    // (Its computer has the last one before its receipt is saved here.)
     for operation in operations {
-        let (_, receipt) = request(&dispatcher, Method::GET, &format!("kuvo/data/messages/{operation}"), json!({})).await;
-        assert_eq!(receipt["status"], "committed", "{receipt}");
+        let mut receipt = Followed::open(&dispatcher, &format!("kuvo/data/messages/{operation}/events")).await;
+        let settled = receipt.until("the message settled", |line| line["status"] != "pending").await;
+        assert_eq!(settled["status"], "committed", "{settled}");
     }
 }
 

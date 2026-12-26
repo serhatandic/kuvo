@@ -19,7 +19,10 @@ pub(super) enum HandoverReply {
 }
 
 pub(super) struct Handover {
+    /// Whose answer it waits for.
     target: String,
+    /// Which computer is to lead.
+    primary: String,
     epoch: u64,
     token: String,
     expires: Instant,
@@ -125,7 +128,8 @@ impl Owner {
                     .await;
                 }
             }
-            Some("handover-reply") if setup.role == Role::Member => {
+            // (By now this computer may lead itself, as it was asked to.)
+            Some("handover-reply") => {
                 if self.forwarded_handover.as_ref().is_some_and(|pending| {
                     pending.target == from
                         && value.get("token").and_then(Value::as_str) == Some(&pending.token)
@@ -213,6 +217,17 @@ impl Owner {
         Ok(())
     }
 
+    /// The change this computer asked its main for is there, whether or not that one's answer is
+    /// (it can come later, or be lost).
+    pub(super) async fn answer_changed(&mut self) {
+        let Ok(setup) = self.link.setup() else { return };
+        let (primary, epoch) = (setup.position.primary.clone(), setup.position.epoch);
+        let Some(pending) = self.forwarded_handover
+            .take_if(|pending| pending.primary == primary && pending.epoch + 1 == epoch) else { return };
+        let response = changed(&primary, epoch, pending.unlink.is_some());
+        self.answer_handover(pending.reply, pending.epoch, Ok(response)).await;
+    }
+
     pub(super) async fn expire_handover(&mut self) {
         let now = Instant::now();
         // The chosen computer didn't confirm in time, or (asked on a member) the main didn't answer.
@@ -282,6 +297,7 @@ impl Owner {
                 let expires = Instant::now() + Duration::from_secs(if forwarded { 25 } else { 20 });
                 let pending = Handover {
                     target: peer,
+                    primary: target,
                     epoch,
                     token,
                     expires,
@@ -410,14 +426,18 @@ impl Owner {
             self.refresh();
             let epoch = setup.position.epoch + 1;
             self.announce_lease().await;
-            let mut value = json!({"primary": target, "epoch": epoch});
-            if unlinking {
-                value["unlinking"] = json!(true);
-            }
-            return Ok(Response { status: 202, value });
+            return Ok(changed(target, epoch, unlinking));
         }
         Ok(Refused::RelayRefused.response())
     }
+}
+
+fn changed(primary: &str, epoch: u64, unlinking: bool) -> Response {
+    let mut value = json!({"primary": primary, "epoch": epoch});
+    if unlinking {
+        value["unlinking"] = json!(true);
+    }
+    Response { status: 202, value }
 }
 
 enum HandoverStart {
@@ -558,3 +578,7 @@ impl Owner {
         self.commit(next).await
     }
 }
+
+#[cfg(test)]
+#[path = "handover_tests.rs"]
+mod tests;

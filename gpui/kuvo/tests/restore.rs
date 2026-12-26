@@ -93,6 +93,45 @@ fn a_conversation_and_folded_sidebar_open_again_after_a_restart(cx: &mut TestApp
     assert!(!shown(cx, "restoring") && !shown(cx, "window-restoring"));
 }
 
+fn chief_shown(home: &Entity<Home>, cx: &mut VisualTestContext) -> bool {
+    workspace(home, cx).read_with(cx, |workspace, _| workspace.bot_chat().is_some_and(|(bot, _)| bot == "bot_chief"))
+}
+
+/// Closed before it had been anywhere (right after the first run), or its sessions came from an
+/// earlier Kuvo Code: it opens on Chief. After that, it's where it was left.
+#[gpui::test]
+fn a_window_that_has_not_been_anywhere_opens_on_chief_and_later_where_it_was(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let coming = StandIn::at(Replies::Never, NOW);
+    coming.chief_coming();
+    {
+        let (home, cx) = open_over(cx, &path, coming.clone(), |_, _| {});
+        assert!(shown(cx, "awaiting-chief") && !shown(cx, "composer-card"));
+        workspace(&home, cx).update_in(cx, |workspace, window, cx| workspace.toggle_sidebar(window, cx));
+        cx.run_until_parked();
+    }
+    let with_chief = || {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.with_chief(true);
+        stand_in
+    };
+    {
+        let (home, cx) = open_over(cx, &path, with_chief(), |_, _| {});
+        assert!(chief_shown(&home, cx), "closed while it was awaited, it opens there the next time");
+        workspace(&home, cx).update_in(cx, |workspace, window, cx| workspace.new_session(None, window, cx));
+        cx.run_until_parked();
+    }
+    {
+        let (home, cx) = open_over(cx, &path, with_chief(), |_, _| {});
+        assert!(!chief_shown(&home, cx) && shown(cx, "composer-card"), "a new session was open last");
+        workspace(&home, cx).update_in(cx, |workspace, window, cx| workspace.open_read_at_once("ses_limits", window, cx));
+        cx.run_until_parked();
+    }
+    let (home, cx) = open_over(cx, &path, with_chief(), |_, _| {});
+    assert_eq!(opened(&home, cx).as_deref(), Some("ses_limits"));
+    assert!(!chief_shown(&home, cx));
+}
+
 #[gpui::test]
 fn a_folded_sidebar_stays_folded_after_switching_areas_and_a_restart(cx: &mut TestAppContext) {
     let (_folder, path) = kept();

@@ -437,7 +437,7 @@ impl GroupChats {
                         // It moved after its turn began. The computer that had it says how that
                         // ended, after what it posted. From this one, or one that left, nobody does.
                         if grant.key.computer == self.here() || matches!(self.computer(&grant.key.computer), Err(GroupChatError::Missing)) {
-                            let settled = Command::Settled { key: grant.key, outcome: Settlement::Unavailable, unposted: None };
+                            let settled = Command::Settled { key: grant.key, end: Settlement::Unavailable.into(), unposted: None };
                             self.submit(group_chat.group_chat.clone(), settled).await?;
                         }
                         return Ok(());

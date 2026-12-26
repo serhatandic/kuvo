@@ -139,7 +139,7 @@ async fn undoing_the_turn_that_carried_a_missed_request_restores_it() {
         kept_last: Some("a".into()),
         legacy_provider: None,
     };
-    super::super::cut_threads(&folder, &header, &mut agent, &cut, None).unwrap();
+    super::super::cut_threads(&folder, &header, &mut agent, &cut, None, &Default::default()).unwrap();
     assert_eq!(agent.get("missedPrompts"), Some(&json!(["a"])));
 }
 
@@ -776,7 +776,7 @@ async fn receipt_for_undo_survives_an_intervening_cut_and_new_thread() {
             removed: ids.iter().map(|id| json!({"id":id,"type":"user"})).collect(),
             kept_last: Some(kept.into()), legacy_provider: None,
         };
-        cut_threads(&folder, &header, &mut agent, &cut, None).unwrap();
+        cut_threads(&folder, &header, &mut agent, &cut, None, &Default::default()).unwrap();
         files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent).unwrap()).unwrap();
     };
     for id in ["b", "c", "d"] {

@@ -41,6 +41,7 @@ impl BrowserView {
         };
         tabs.visible = true;
         tabs.previews.clear();
+        self.for_ask = None;
         self.editing = false;
         self.picked = None;
         self.forget_other_pages_picture();
@@ -65,6 +66,7 @@ impl BrowserView {
         if tabs.creating.is_some() {
             return;
         }
+        self.for_ask = None;
         let tab = kuvo_box::ids::browser_tab();
         match connection.ask(&Command::NewPanelTab { panel: String::new(), tab: tab.clone() }) {
             Ok(request) => {

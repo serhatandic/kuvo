@@ -113,7 +113,11 @@ impl AskCard {
         let mut order: Vec<usize> = (0..choices.len()).collect();
         order.sort_by_key(|at| rank(&choices[*at].answer));
         let presentation = self.presentation;
+        // (Going there moves only which button leads, so a second press is never the answer.)
+        let page_first = self.page_first(cx);
+        let mut page = self.page_button(cx).map(|button| if page_first { button.primary() } else { button.outlined() });
         for at in order {
+            if rank(&choices[at].answer) == 3 && let Some(page) = page.take() { frame = frame.action(page); }
             let choice = choices[at].clone();
             let id = choice_id(&choice);
             let words: Vec<&str> = [Some(choice.title.as_str()), choice.named.as_deref(), choice.after.as_deref()].into_iter().flatten().collect();
@@ -128,8 +132,8 @@ impl AskCard {
                 button = button.tooltip(help.clone());
             }
             button = match rank(&choice.answer) {
-                3 => button.primary(),
-                2 => button.outlined(),
+                3 if !page_first => button.primary(),
+                2 | 3 => button.outlined(),
                 _ => button.ghost(),
             };
             let instead = choice.answer == "instead";
@@ -141,7 +145,10 @@ impl AskCard {
             }));
             frame = if instead { frame.aside(button.label_color(cx.theme().colors.text_muted)) } else { frame.action(button) };
         }
-        frame
+        match page {
+            Some(page) => frame.action(page),
+            None => frame,
+        }
     }
 
     pub(super) fn permission(&self, permission: &Permission, window: &Window, cx: &mut Context<Self>) -> AskFrame {
@@ -228,6 +235,9 @@ impl AskCard {
         let (said, trouble) = self.with_trouble(frame);
         frame = if several && !private && !trouble { said.said(None, format!("{answered} of {} answered", question.questions.len())) } else if trouble { said } else { self.with_words(said, &shown) };
         if self.is_taken_back() { return self.closes(frame, cx); }
+        if let Some(page) = self.page_button(cx) {
+            frame = frame.aside(page.ghost().label_color(cx.theme().colors.text_muted));
+        }
         let no = shown.no.unwrap_or_else(|| "Skip".into());
         let skipping = busy && self.pressed.as_deref() == Some("ask-dismiss");
         frame = frame.action(self.button("ask-dismiss", no).ghost().loading(skipping).in_place().disabled(rests || busy && !skipping).on_click(cx.listener(move |this, _, _, cx| {

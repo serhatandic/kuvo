@@ -143,3 +143,21 @@ async fn a_main_added_since_is_known_by_the_lists_that_come_with_the_removal() {
     assert_eq!(f.attic.setup().unwrap().role, Role::Member);
     assert_eq!(f.attic.member_list().unwrap().boxes.len(), 2);
 }
+
+/// A main that's alone has nothing else that wakes it.
+#[tokio::test]
+async fn a_main_alone_wakes_as_the_time_ends_that_it_stays_connected_for_a_removed_computer() {
+    let root = tempfile::tempdir().unwrap();
+    let main = SetupRuntime::prepare(root.path(), "Studio".into(), false, None).await.unwrap();
+    let (mut main, task) = main.owner(None).unwrap();
+    let mut watching = main.watching();
+    let until = lease::wall() + 3_000;
+    main.link.extra.insert(UNHEARD.into(), json!({encode(&[7; 32]): until, encode(&[8; 32]): until - 1_000}));
+    assert_eq!(main.unheard_until(), Some(until));
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while main.unheard_until().is_some() {
+            assert!(main.step(&mut watching).await);
+        }
+    }).await.expect("nothing woke it");
+    task.abort();
+}

@@ -85,6 +85,7 @@ async fn the_next_message_resumes_the_same_codex_thread_after_a_reader_panics() 
                 directory: scratch.path().to_owned(),
                 state: VendorState::from_iter([("codexThread".into(), json!("native"))]),
                 background: Default::default(),
+                person_waits: Default::default(),
                 own_turns: Default::default(),
                 completion_inbox: None,
             })

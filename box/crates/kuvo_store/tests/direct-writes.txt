@@ -25,8 +25,9 @@ kuvo_agents/src/program_updates/store.rs 8
 kuvo_agents/src/runtime_packages.rs 4
 kuvo_agents/src/scratch.rs 1
 kuvo_agents/src/sequence.rs 1
-kuvo_agents/src/session_store/carry.rs 10
+kuvo_agents/src/session_store/carry.rs 12
 kuvo_agents/src/session_store/handover/switch.rs 1
+kuvo_agents/src/session_store/undo_rows.rs 1
 kuvo_agents/src/skills.rs 3
 kuvo_agents/src/skills/antigravity.rs 1
 kuvo_agents/src/snapshots.rs 9
@@ -62,7 +63,7 @@ kuvo_move/src/mac/old_helper.rs 1
 kuvo_move/src/status.rs 3
 kuvo_os/src/files.rs 2
 kuvo_os/src/files/unix.rs 20
-kuvo_os/src/files/windows.rs 11
+kuvo_os/src/files/windows.rs 12
 kuvo_os/src/git.rs 1
 kuvo_os/src/process/there.rs 6
 kuvo_os/src/process/windows.rs 1
@@ -111,6 +112,7 @@ kuvo_setup/src/wipe/app.rs 1
 kuvo_store/src/declarations/kept.rs 1
 kuvo_store/src/files.rs 4
 kuvo_store/src/files/power.rs 1
+kuvo_store/src/link/database.rs 1
 kuvo_store/src/locks.rs 4
 kuvo_store/src/messages.rs 1
 kuvo_store/src/messages/beta_queue.rs 2

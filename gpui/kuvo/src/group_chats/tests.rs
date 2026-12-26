@@ -838,39 +838,70 @@ fn lines_up(cx: &mut VisualTestContext, rows: &[&str]) {
     }
 }
 
-/// A chat's row shows its first two members, a session exactly where a bot would be; the title bar
-/// everyone, with a session's logo as large as a face and most of it in sight.
+/// A chat's row shows its leader large and the others small behind its edge, whoever they are,
+/// all in the room a bot's face has: up to four, then three and how many more. The title bar shows
+/// the same ones in a row.
 #[gpui::test]
-fn a_row_and_the_title_bar_show_a_chats_sessions_too(cx: &mut TestAppContext) {
+fn a_row_and_the_title_bar_show_who_is_in_a_chat(cx: &mut TestAppContext) {
     let host = StandIn::at(Replies::Never, NOW);
-    let session = |id: &str| json!({ "session": id });
-    host.list_group_chats(&[
-        ("late", "Late", json!({ "otherMembers": [session("ses_a"), session("ses_b"), session("ses_c"), { "bot": "bot_docs" }] })),
-        ("bots", "Bots", json!({ "otherMembers": [{ "bot": "bot_docs" }] })),
-    ]);
-    host.group_chat_has(&[("bot_docs", "Docs"), ("bot_inbox", "Inbox")], &[]);
-    let (_workspace, cx) = open(cx, host.clone(), Appearance::Light);
-    let mut at = |id: &str| cx.debug_bounds(Box::leak(id.to_owned().into_boxed_str()));
-    let (leader, session) = (at("group-late-face-bot_mira").unwrap(), at("group-late-face-ses_a").expect("its first session"));
-    let (room, bots) = (at("group-late-faces").unwrap(), at("group-bots-faces").unwrap());
-    let (first, second) = (at("group-bots-face-bot_mira").unwrap(), at("group-bots-face-bot_docs").unwrap());
-    assert_eq!((leader - room.origin, session - room.origin), (first - bots.origin, second - bots.origin), "as two bots stand");
-    assert!(at("group-late-face-ses_b").is_none() && at("group-late-face-bot_docs").is_none(), "there's room for two");
-    click(cx, "group-group_chat_search");
-    let mut at = |id: &str| cx.debug_bounds(Box::leak(format!("group-members-{id}").into_boxed_str()));
-    let (mira, docs) = (at("face-bot_mira").unwrap(), at("face-bot_docs").unwrap());
-    assert!(docs.left() < mira.right(), "bots overlap");
-
-    let host = StandIn::at(Replies::Never, NOW);
-    host.group_chat_has(&[], &[("Neon", Some("codex")), ("Argon", None), ("Xenon", Some("grok-cli"))]);
+    let members = |count: usize| -> Vec<Value> { (1..count).map(|n| if n == 2 { json!({ "bot": "bot_docs" }) } else { json!({ "session": format!("ses_{n}") }) }).collect() };
+    let names: Vec<String> = (1..=8).map(|count| format!("of{count}")).collect();
+    let rows: Vec<(&str, &str, Value)> = names.iter().zip(1..).map(|(id, count)| {
+        (id.as_str(), id.as_str(), json!({ "leader": "bot_mira", "otherMembers": members(count), "sessionProviders": { "ses_1": "codex", "ses_3": "crusoe" } }))
+    }).collect();
+    host.list_group_chats(&rows);
+    host.group_chat_has(&[("bot_docs", "Docs"), ("bot_inbox", "Inbox")], &[("Neon", Some("codex")), ("Argon", None), ("Xenon", Some("grok-cli"))]);
     let (_workspace, cx) = open(cx, host, Appearance::Light);
+    cx.simulate_resize(size(px(1180.), px(1500.)));
+    cx.run_until_parked();
+    let mut at = |id: String| cx.debug_bounds(Box::leak(id.into_boxed_str()));
+    let bot = at("bot-bot_docs-avatar".into()).unwrap();
+    for count in 1..=8 {
+        let room = at(format!("group-of{count}-faces")).unwrap();
+        assert_eq!((room.left(), room.size), (bot.left(), bot.size), "{count}: as a bot's face");
+        let mut shown: Vec<_> = ["bot_mira", "ses_1", "bot_docs", "ses_3", "ses_4"].iter().filter_map(|id| at(format!("group-of{count}-face-{id}"))).collect();
+        assert_eq!(shown.len(), if count > 4 { 3 } else { count }, "of {count}");
+        assert_eq!(at(format!("group-of{count}-more-{}", count.saturating_sub(3))).is_some(), count > 4, "of {count}");
+        shown.extend(at(format!("group-of{count}-more-{}", count.saturating_sub(3))));
+        assert!(shown.iter().all(|face| face.left() >= room.left() && face.top() >= room.top() && face.right() <= room.right() && face.bottom() <= room.bottom() + px(0.5)), "{count}: {shown:?}");
+        let sizes: Vec<f32> = shown.iter().map(|face| face.size.width.as_f32()).collect();
+        let picked: &[f32] = match count { 1 => &[28.], 2 => &[30., 19.], 3 => &[29., 17., 17.], 4 => &[28., 16., 16., 16.], _ => &[28., 16., 16., 14.] };
+        assert_eq!(sizes, picked, "of {count}");
+        assert!(shown[1..].iter().all(|face| face.intersects(&shown[0])), "{count}: tucked in behind the leader: {shown:?}");
+    }
+    assert!(at("group-stack-ses_1-codex".into()).is_some(), "its agent's logo");
+    assert!(at("group-stack-ses_3-bubble".into()).is_some(), "a name written out can't be read so small");
+    assert!(at("group-stack-ses_4-bubble".into()).is_none(), "it's counted");
+
     click(cx, "group-group_chat_search");
     let mut at = |id: &str| cx.debug_bounds(Box::leak(format!("group-members-{id}").into_boxed_str()));
-    let (mira, neon, more) = (at("face-bot_mira").unwrap(), at("face-ses_neon").unwrap(), at("more-2").expect("its other sessions are counted"));
-    assert_eq!(neon.size, mira.size);
-    assert!(neon.left() < mira.right() && mira.right() - neon.left() <= neon.size.width / 4., "most of the logo shows: {mira:?} {neon:?}");
-    assert!(more.left() < neon.right(), "{neon:?} {more:?}");
-    assert_eq!(at("faces").unwrap().right(), more.right());
+    let row = [at("face-bot_mira").unwrap(), at("face-bot_docs").unwrap(), at("face-bot_inbox").unwrap(), at("more-3").expect("the sessions are counted")];
+    assert!(row.windows(2).all(|pair| pair[1].left() < pair[0].right() && pair[1].left() >= pair[0].right() - px(4.5)), "each lies over the edge of the next: {row:?}");
+    assert!(row[1..].iter().all(|face| face.size.width < row[0].size.width), "{row:?}");
+    assert_eq!(at("faces").unwrap().right(), row[3].right());
+}
+
+/// The large place is the leader's: another who leads from now on gets it, a session too, and a
+/// member without a logo has a speech bubble in its own.
+#[gpui::test]
+fn the_large_place_goes_to_whoever_leads(cx: &mut TestAppContext) {
+    let host = StandIn::at(Replies::Never, NOW);
+    let led = |leader: &str, others: [Value; 2]| json!({ "leader": leader, "otherMembers": others, "sessionProviders": { "ses_neon": "codex" } });
+    let (mira, docs, argon) = (json!({ "bot": "bot_mira" }), json!({ "bot": "bot_docs" }), json!({ "session": "ses_argon" }));
+    host.list_group_chats(&[("beta", "Beta", led("bot_mira", [docs.clone(), argon.clone()]))]);
+    let (workspace, cx) = open(cx, host.clone(), Appearance::Light);
+    let size_of = |cx: &mut VisualTestContext, id: &str| cx.debug_bounds(Box::leak(format!("group-beta-face-{id}").into_boxed_str())).unwrap_or_else(|| panic!("{id}")).size.width;
+    let (large, small) = (size_of(cx, "bot_mira"), size_of(cx, "bot_docs"));
+    assert!(large > small && size_of(cx, "ses_argon") == small);
+    assert!(cx.debug_bounds("group-stack-ses_argon-bubble").is_some());
+
+    for (leader, others) in [("bot_docs", [mira.clone(), argon.clone()]), ("ses_neon", [mira, docs])] {
+        host.list_group_chats(&[("beta", "Beta", led(leader, others))]);
+        workspace.update_in(cx, |workspace, _, cx| workspace.read_bots_at_once(cx));
+        cx.run_until_parked();
+        assert_eq!((size_of(cx, leader), size_of(cx, "bot_mira")), (large, small), "{leader} leads");
+    }
+    assert!(cx.debug_bounds("group-stack-ses_neon-codex").is_some());
 }
 
 /// Its time counts from when its line came, however often the group chat is drawn since.

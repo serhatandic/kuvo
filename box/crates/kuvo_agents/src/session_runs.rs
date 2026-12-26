@@ -23,7 +23,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     io::{self, ErrorKind},
     path::PathBuf,
-    sync::{Arc, atomic::AtomicBool},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -156,6 +156,8 @@ enum Command {
         session: String,
         turn: String,
     },
+    /// A call of Kuvo's own began to wait for the person (`Service::waits_for_person`).
+    WaitsForPerson { session: String },
     /// What follows a turn's end (`Service::after_end`), unless a later end's replaced it.
     AfterEnd { session: String, wait: u64 },
     /// An ask that was still open on restart has closed.
@@ -236,6 +238,7 @@ impl Command {
             | Self::RetireIdle { session, .. }
             | Self::RetryAnswer { session, .. }
             | Self::StepBoundary { session, .. }
+            | Self::WaitsForPerson { session }
             | Self::AfterEnd { session, .. }
             | Self::AfterRestart { session, .. }
             | Self::CheckSteers { session }
@@ -405,7 +408,7 @@ struct Conversation {
     cleared: bool,
     /// Messages being handed to the running turn, and whether each was
     /// taken back meanwhile.
-    handing: BTreeMap<String, Arc<AtomicBool>>,
+    handing: BTreeMap<String, Arc<line::Handing>>,
     /// Native child input sent, before the agent acknowledges it and opens its child writer.
     child_inputs: BTreeSet<String>,
     relays: BTreeMap<String, line::Relay>,
@@ -570,6 +573,16 @@ impl SessionRuns {
                     }
                 };
                 if commands.send(command).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let waiting_line = commands.downgrade();
+        let mut waits = store.person_waits().begun();
+        tokio::spawn(async move {
+            while let Some(session) = waits.recv().await {
+                let Some(commands) = waiting_line.upgrade() else { return };
+                if commands.send(Command::WaitsForPerson { session }).await.is_err() {
                     return;
                 }
             }
@@ -2734,6 +2747,7 @@ impl Service {
             Command::StepBoundary { session, turn } => {
                 self.step_boundary(state, &session, &turn).await
             }
+            Command::WaitsForPerson { session } => self.waits_for_person(state, &session).await,
             // (One whose end was since followed, or replaced by a later end's, is let go of.)
             Command::AfterRestart { session } => {
                 if state.conversation(&session).recovery == line::Recovery::Question {

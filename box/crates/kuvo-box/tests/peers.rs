@@ -70,12 +70,10 @@ fn announced(home: &Path) -> Value {
     serde_json::to_value(kuvo_peers::setup_lists::kept_announcements(&home.join("run"))).unwrap()
 }
 
-/// The setup as `home` has it now.
-fn setup_of(home: &Path) -> Value {
-    kuvo_store::link::read(&home.join("run/link.json")).unwrap().unwrap()
-}
-
 fn read(home: &Path, path: &str) -> Value {
+    if path == kuvo_store::link::PATH {
+        return kuvo_store::link::read(&home.join(path)).unwrap().unwrap();
+    }
     let bytes = fs::read(home.join(path)).unwrap_or_else(|error| panic!("reading {path}: {error}"));
     serde_json::from_slice(&bytes).unwrap()
 }
@@ -473,7 +471,7 @@ async fn a_member_on_another_relay_name_forwards_device_pairing_and_revocation_t
         while member.paired(&key).is_some() {
             time::sleep(Duration::from_millis(20)).await;
         }
-        let state = setup_of(&a);
+        let state = read(&a, "run/link.json");
         assert_eq!(state["shared"]["membershipAndAccess"]["sequence"], 3);
     })
     .await
@@ -770,7 +768,7 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
         assert_eq!(status, 200);
         assert_eq!(info["name"], "Computer 2");
         assert_eq!(
-            setup_of(&c)["shared"]["membershipAndAccess"]["sequence"],
+            read(&c, "run/link.json")["shared"]["membershipAndAccess"]["sequence"],
             3
         );
         let primary_endpoint = destinations.lock().await[&host(1).address].clone();
@@ -779,7 +777,7 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
 
         let (_reconnected, new) = start(&c).await;
         wait_for_roster(&new, std::slice::from_ref(&admin_key)).await;
-        let accepted = setup_of(&c);
+        let accepted = read(&c, "run/link.json");
         let signed =
             documents::verify(serde_json::from_value(accepted["setupReplica"].clone()).unwrap())
                 .unwrap();

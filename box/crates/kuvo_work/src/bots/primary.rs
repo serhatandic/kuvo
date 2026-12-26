@@ -291,6 +291,11 @@ impl Bots {
             && messages.next().is_none()
     }
 
+    /// Whether this computer made the Chief with this id (its receipt outlives the bot).
+    pub(super) fn made_primary(&self, id: &str) -> bool {
+        self.inner.run.join("primary-bots").join(format!("{id}.json")).exists()
+    }
+
     /// Seal the initial creation (also before deleting an unfinished welcome bot).
     pub(super) fn seal_primary(&self, id: &str) -> io::Result<()> {
         let receipt = self

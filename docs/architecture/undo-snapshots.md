@@ -2,7 +2,9 @@
 
 A coding-agent message has a before-tree, its capture time in milliseconds and,
 when the turn finishes, the paths its agent changed, those someone else changed meanwhile
-(`others`), and the after-tree with its time (`after`, `until`) in the conversation's `agent.json`.
+(`others`), and the after-tree with its time (`after`, `until`): a row of the conversation's own
+database ([its form](stored-formats.md#what-undo-notes-of-a-conversation)), so a turn saves its own
+note and none of those before it.
 A separately saved before-Undo tree allows Redo until the next prompt commits the
 staged cut. The repository's worktrees use one bare object store in
 `agents/snapshots`, with separate indexes. The real repository's index and refs
@@ -56,8 +58,8 @@ answers it. Three kinds go with the messages:
   the newest first. It goes by the same check as its button, so a later change by the person stays.
   A job changed by a yes on a card keeps such a record too.
 - A bot's memory (`MEMORY.md`, `memory/`), noted around each turn as its repository is
-  (`memoryNotes`), with the same rule for whose each file is. A turn that changed nothing of it keeps
-  no note, as most don't: `since` says from when that's what a missing one means. Messages from before
+  (`undo_note`, about `memory`), with the same rule for whose each file is. A turn that changed nothing of it keeps
+  no note, as most don't: `undo_memory_since` says from when that's what a missing one means. Messages from before
   that stay without: that memory stays as it is.
 - What it did there to its wake-ups and watches: set one, canceled one, or added a note to the one that
   waits for the person. Which is read in the conversation: the tool's result names it (`set`, `canceled`,

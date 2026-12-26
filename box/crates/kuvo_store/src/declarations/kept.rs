@@ -34,18 +34,10 @@ pub enum Grows {
 pub struct Table {
     pub name: &'static str,
     pub ends: &'static str,
-    pub still: Option<u8>,
 }
 
 pub const fn table(name: &'static str, ends: &'static str) -> Table {
-    Table { name, ends, still: None }
-}
-
-impl Table {
-    /// It isn't so yet: the row of the list of what's to change.
-    pub const fn still(self, row: u8) -> Self {
-        Self { still: Some(row), ..self }
-    }
+    Table { name, ends }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -57,13 +49,12 @@ pub struct Kept {
     /// The most bytes one of them has.
     pub most: u64,
     pub ends: &'static str,
-    pub still: Option<u8>,
 }
 
 const KB: u64 = 1024;
 
 const fn kept(place: &'static str, grows: Grows, most: u64, ends: &'static str) -> Kept {
-    Kept { place, grows, most, ends, still: None }
+    Kept { place, grows, most, ends }
 }
 const fn whole(place: &'static str, kb: u64, ends: &'static str) -> Kept {
     kept(place, Grows::Whole, kb * KB, ends)
@@ -82,11 +73,6 @@ const fn theirs(place: &'static str, ends: &'static str) -> Kept {
 }
 
 impl Kept {
-    /// It isn't so yet: the row of the list of what's to change.
-    pub const fn still(self, row: u8) -> Self {
-        Self { still: Some(row), ..self }
-    }
-
     pub fn may_be_written_whole(&self) -> bool {
         !matches!(self.grows, Grows::Lines | Grows::Rows(_))
     }
@@ -277,12 +263,11 @@ pub fn page() -> String {
         bytes if bytes >= KB * KB => format!("{} MB", bytes / KB / KB),
         bytes => format!("{} KB", bytes / KB),
     };
-    let still = |row: Option<u8>| row.map_or(String::new(), |row| format!(" **Not yet: {row}.**"));
     let mut page = "# What Kuvo keeps\n\nEvery kind of file in Kuvo’s home, how it grows, how large one gets and what ends it. \
-        Written from `box/crates/kuvo_store/src/declarations/kept/places.rs` by `KUVO_WRITE_BUILT=1 cargo test -p kuvo_store --test kept`: \
+        Written from `box/crates/kuvo_store/src/declarations/kept/places.rs` by `KUVO_WRITE_KEPT_PAGE=1 scripts/cargo-box.sh test -p kuvo_store --test kept the_page`: \
         change it there. `*` is a part of one name, `{a,b}` one of these, `**` any folders, and a `/` at the end everything in there. \
         What each file holds, and which versions read it, is in [Storage and message version inventory](stored-formats.md).\n\n\
-        Our test builds refuse a file or a table that isn’t here, or one past its size. A released Kuvo never does: nothing fails, waits or is dropped for its size. **Not yet** is what’s still to change, by its row in that list.\n\n\
+        Our test builds refuse a file or a table that isn’t here, or one past its size. A released Kuvo never does: nothing fails, waits or is dropped for its size.\n\n\
         | Place | Written | Largest | What ends it |\n| --- | --- | --- | --- |\n".to_owned();
     for kept in KEPT {
         let written = match kept.grows {
@@ -292,13 +277,13 @@ pub fn page() -> String {
             Grows::Rows(_) => "by rows",
             Grows::Theirs => "by others",
         };
-        page += &format!("| `{}` | {written} | {} | {}{} |\n", kept.place, size(kept.most), kept.ends, still(kept.still));
+        page += &format!("| `{}` | {written} | {} | {} |\n", kept.place, size(kept.most), kept.ends);
     }
     page += "\n## Tables\n\n| Database | Table | What ends a row |\n| --- | --- | --- |\n";
     for kept in KEPT {
         let Grows::Rows(tables) = kept.grows else { continue };
         for table in tables {
-            page += &format!("| `{}` | `{}` | {}{} |\n", kept.place, table.name, table.ends, still(table.still));
+            page += &format!("| `{}` | `{}` | {} |\n", kept.place, table.name, table.ends);
         }
     }
     page

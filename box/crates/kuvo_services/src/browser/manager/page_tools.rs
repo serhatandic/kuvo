@@ -115,6 +115,8 @@ pub(super) async fn perform(
     )
     .await?;
     let result = run_tool(&mut context, server, name, args).await;
+    // (Looking at the page again could ask the person something else first.)
+    if context.left { return result; }
     if context.rights.checks_addresses() {
         drop(context.rights.requests.write().await);
     }
@@ -201,21 +203,11 @@ pub(super) async fn run_tool(
         }
         "browser_snapshot" | "browser_tabs" => say(ctx.snapshot().await),
         "browser_text" => {
-            let value = ctx
-                .live
-                .evaluate(
-                    &ctx.p,
-                    "document.body ? document.body.innerText : ''",
-                    false,
-                    true,
-                )
-                .await
-                .unwrap_or_default();
-            let value = words(&value);
+            let value = ctx.words().await.unwrap_or_default();
             say(if value.is_empty() {
                 "(no text)".into()
             } else {
-                value.to_owned()
+                value
             })
         }
         "browser_click" => {
@@ -361,16 +353,9 @@ pub(super) async fn run_tool(
         "browser_wait" => {
             if let Some(wanted) = named("text").filter(|s| !s.is_empty()) {
                 let deadline = Instant::now() + Duration::from_secs(30);
-                let needle = json!(wanted.to_lowercase());
-                let expression = format!(
-                    "(document.body ? document.body.innerText : '').toLowerCase().includes({needle})"
-                );
+                let needle = wanted.to_lowercase();
                 while Instant::now() < deadline {
-                    if ctx
-                        .live
-                        .evaluate(&ctx.p, &expression, false, true)
-                        .await
-                        .is_ok_and(|v| v == true)
+                    if ctx.words().await.is_ok_and(|words| words.to_lowercase().contains(&needle))
                     {
                         return say(format!(
                             "“{wanted}” is on the page.\n\n{}",
@@ -490,17 +475,15 @@ pub(super) async fn run_tool(
             if let Some(problem) = ctx.same_page(&host, &[(index, "code")]).await? {
                 return say(problem);
             }
-            let result = ctx
-                .fill(index, words(&answer["code"]), "code", &host)
-                .await?;
-            if result != "ok" {
-                return say(result);
-            }
-            sleep(Duration::from_millis(300)).await;
-            say(format!(
-                "Filled the code (you can't see it). Submit it if the page doesn't on its own.\n\n{}",
-                ctx.snapshot().await
-            ))
+            let (said, more) = match ctx.type_code(index, words(&answer["code"]), &host).await? {
+                Typed::Whole => ("Typed the code: all of it is in (you can't see it). Submit it if the page doesn't on its own.".to_owned(), true),
+                Typed::Taken => ("Typed the whole code (you can't see it), and the page took it by itself.".into(), true),
+                Typed::Changed => ("The page changed the code as it was typed. Don't submit it: ask for the code again if it's still needed.".into(), true),
+                Typed::Partly(typed, all) => (format!("Only {typed} of the code's {all} characters went in before the page changed. Don't submit it: ask for the code again if it's still needed."), true),
+                Typed::Unfit(typed, takes) => (format!("The user's code has {typed} characters and the page takes {takes}: nothing was typed. Ask for it again."), false),
+                Typed::Refused(why) => (why, false),
+            };
+            say(if more { format!("{said}\n\n{}", ctx.snapshot().await) } else { said })
         }
         "browser_ask_user" => {
             let Some(instruction) = named("instruction").filter(|s| !s.is_empty()) else {

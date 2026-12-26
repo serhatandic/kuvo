@@ -98,6 +98,17 @@ enum Told {
     Stopped,
 }
 
+struct ForAsk {
+    ask: String,
+    target: String,
+}
+
+/// The page at `url`, which an agent shows. `seen`: the browser was on screen already.
+struct Shows {
+    url: String,
+    seen: bool,
+}
+
 struct PanelBinding {
     group: String,
     id: String,
@@ -125,6 +136,10 @@ pub struct BrowserView {
     viewports: HashMap<String, Viewport>,
     /// The page picked from the pages' menu, until the box says it's the one in use.
     picked: Option<String>,
+    /// The page a card brought the person to, until that card goes.
+    for_ask: Option<ForAsk>,
+    /// The page an agent shows, until the pages are known.
+    shows: Option<Shows>,
     panel: Option<PanelBinding>,
     agent_page: Option<(String, String)>,
     picture: Option<Picture>,
@@ -233,6 +248,8 @@ impl BrowserView {
             pages: Pages::default(),
             viewports: HashMap::new(),
             picked: None,
+            for_ask: None,
+            shows: None,
             panel,
             agent_page,
             picture: None,
@@ -655,11 +672,21 @@ impl BrowserView {
                     }
                 }
                 ViewMessage::Other { method, params } if method == "Kuvo.preview" => self.preview(&params),
-                ViewMessage::Other { method, params } => self.passkeys.receive(&method, &params),
+                ViewMessage::Other { method, params } => {
+                    let gone = |asked: &ForAsk| match method.as_str() {
+                        "Kuvo.askClosed" => params["id"] == asked.ask.as_str(),
+                        // (Read again after a while away.)
+                        "Kuvo.hello" => params["asks"].as_array().is_some_and(|asks| asks.iter().all(|each| each["id"] != asked.ask.as_str())),
+                        _ => false,
+                    };
+                    self.for_ask.take_if(|asked| gone(asked));
+                    self.passkeys.receive(&method, &params);
+                }
                 ViewMessage::Ended(_) | ViewMessage::Frame(_) | ViewMessage::External { .. } => {}
             }
         }
         self.send_initial_address(cx);
+        self.show_named(cx);
         if let Some(path) = preview_failed {
             cx.emit(BrowserEvent::PreviewFailed(path));
         }
@@ -702,6 +729,7 @@ impl BrowserView {
         if self.picked.as_deref().is_some_and(|picked| (self.panel.is_none() && self.pages.active.as_deref() == Some(picked)) || self.pages.page(picked).is_none()) {
             self.picked = None;
         }
+        self.keep_to_ask();
         if self.state == BrowserState::Connecting && self.connection.is_some() {
             self.state = BrowserState::Open;
             if self.reopened.is_some() {
@@ -900,6 +928,7 @@ impl BrowserView {
     /// The New tab field submits before Chrome has necessarily created the tab.
     /// Send its input once this view has its own target; the box resolves addresses and searches.
     pub fn open_address(&mut self, input: String, cx: &mut Context<Self>) {
+        self.for_ask = None;
         if let Some(tabs) = &mut self.overview {
             tabs.visible = true;
         }
@@ -917,6 +946,7 @@ impl BrowserView {
             cx.emit(BrowserEvent::PreviewFailed(path));
             return;
         }
+        self.for_ask = None;
         if let Some(tabs) = &mut self.overview {
             tabs.visible = true;
         }
@@ -996,8 +1026,57 @@ impl BrowserView {
         sent
     }
 
+    /// Shows the page the card `ask` is about, whatever page agents use meanwhile, until that card
+    /// goes or the person picks another.
+    pub fn show_for_ask(&mut self, target: &str, ask: &str, cx: &mut Context<Self>) {
+        self.for_ask = Some(ForAsk { ask: ask.to_owned(), target: target.to_owned() });
+        self.keep_to_ask();
+        self.forget_other_pages_picture();
+        self.editing = false;
+        self.tell_view();
+        self.show_address(cx);
+        cx.emit(BrowserEvent::Changed);
+        cx.notify();
+    }
+
+    /// Shows the open page at `url`, where it's one the conversation has: what's shown here is shared
+    /// with it, so an agent's word alone never brings up a page of the person's or of another
+    /// conversation. (Nor does it make this browser go anywhere: one that isn't open isn't opened.)
+    /// `made`: this browser was made for it.
+    pub fn show_open_page(&mut self, url: &str, made: bool, cx: &mut Context<Self>) {
+        self.shows = Some(Shows { url: url.to_owned(), seen: self.shown && !made });
+        self.show_named(cx);
+    }
+
+    fn show_named(&mut self, cx: &mut Context<Self>) {
+        if self.state != BrowserState::Open || self.connection.is_none() { return; }
+        let Some(Shows { url, seen }) = self.shows.take() else { return };
+        let session = self.overview.as_ref().and_then(|tabs| tabs.session.as_deref());
+        let here = self.page().filter(|_| seen).map(|page| page.target_id.as_str());
+        let its = |page: &&Page| {
+            page.url.trim_end_matches('/') == url.trim_end_matches('/')
+                && (session.is_some() && page.session.as_deref() == session || here == Some(page.target_id.as_str()))
+        };
+        if let Some(target) = self.pages.pages.iter().find(its).map(|page| page.target_id.clone()) {
+            self.pick(target, cx);
+        } else if !seen && self.for_ask.is_none() && let Some(tabs) = &mut self.overview {
+            // Opened for it alone: the person picks what else to show.
+            tabs.visible = true;
+            self.picked = None;
+        }
+    }
+
+    fn keep_to_ask(&mut self) {
+        let Some(asked) = self.for_ask.as_ref().filter(|asked| self.pages.page(&asked.target).is_some()) else { return };
+        self.picked = Some(asked.target.clone());
+        if let Some(tabs) = &mut self.overview {
+            tabs.visible = false;
+        }
+    }
+
     /// Shows a page picked from the pages' menu: the box makes it the one in use.
     fn pick(&mut self, target_id: String, cx: &mut Context<Self>) {
+        self.for_ask = None;
         if self.page().map(|page| page.target_id.as_str()) == Some(target_id.as_str()) {
             return;
         }

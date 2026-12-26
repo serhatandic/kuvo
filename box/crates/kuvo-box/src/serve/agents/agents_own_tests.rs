@@ -92,23 +92,24 @@ impl Setup {
         self.turn_saying(id, message, "Done.").await
     }
 
-    async fn turn_saying(&mut self, id: &str, mut message: Value, said: &str) -> u64 {
+    async fn turn_saying(&mut self, id: &str, message: Value, said: &str) -> u64 {
+        self.turn_of(id, vec![message, wrote(said, false)]).await
+    }
+
+    /// A whole turn of these messages and what's written between them, and where it ended.
+    async fn turn_of(&mut self, id: &str, mut rows: Vec<Value>) -> u64 {
         self.at += 100;
         let at = self.at;
-        message["type"] = json!("user");
-        message["id"] = json!(format!("msg_{at}"));
-        message["time"] = json!({"created": at - 2});
-        assert!(
-            self.store
-                .write_messages(id, vec![
-                    message,
-                    json!({"type":"assistant","id":format!("msg_{at}_said"),"time":{"created":at - 1},
-                        "content":[{"type":"text","text":said}]}),
-                    json!({"type":"idle","id":format!("msg_{at}_end"),"outcome":"succeeded","time":{"created":at}}),
-                ])
-                .await
-                .unwrap()
-        );
+        rows.push(json!({"type": "idle", "outcome": "succeeded"}));
+        let first = at + 1 - rows.len() as u64;
+        for (row, at) in rows.iter_mut().zip(first..) {
+            if row["type"].is_null() {
+                row["type"] = json!("user");
+            }
+            row["id"] = json!(format!("msg_{at}"));
+            row["time"] = json!({"created": at});
+        }
+        assert!(self.store.write_messages(id, rows).await.unwrap());
         let file = self.home.join("agents/sessions").join(id).join("session.json");
         let mut saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         saved["time"]["idle"] = json!(at);
@@ -152,6 +153,15 @@ impl Setup {
     async fn drew(&mut self, id: &str) -> (Option<u64>, bool) {
         (self.unread(id).await, self.notified(id, "session.execution.succeeded").await)
     }
+}
+
+/// What its agent wrote, and a command after it.
+fn wrote(said: &str, works_on: bool) -> Value {
+    let mut content = vec![json!({"type": "text", "text": said})];
+    if works_on {
+        content.push(json!({"type": "tool", "id": "t", "name": "shell", "state": {"status": "completed", "input": {"command": "ps"}}}));
+    }
+    json!({"type": "assistant", "content": content})
 }
 
 fn letter() -> Value {
@@ -262,6 +272,52 @@ async fn a_bot_notifies_of_what_is_for_you() {
     setup.turn("ses_bot", typed()).await;
     assert!(notices.hear(setup.heard("ses_bot", done).await.unwrap()));
     assert!(notices.hear(setup.heard("ses_bot", "session.execution.failed").await.unwrap()), "your turn's failure");
+}
+
+/// What a bot writes as it works for another agent is no news to you, however that agent's words came
+/// and whoever wrote before. What it marks for you still is.
+#[tokio::test]
+async fn a_bots_working_words_for_another_agent_are_no_news() {
+    let scratch = tempfile::tempdir().unwrap();
+    let header = json!({"time": {"created": 1, "updated": 1}, "metadata": {"kuvo": {"bot": "bot_ada"}}});
+    let mut setup = Setup::start(scratch.path().canonicalize().unwrap(), &[("ses_bot", "/scratch/app", header)]).await;
+    let done = "session.execution.succeeded";
+    let working = || wrote("I’ll check what they wait for, and look at the logs.", true);
+    let ended = || wrote("Both wait for memory. I told Lead.", false);
+    // As one from another computer is kept, here since an earlier Kuvo or with its mark.
+    let from_afar = |marked: bool| {
+        let written = kuvo_engine::LetterText::from_agent("Lead", "ses_lead", "Look at this", &json!({}), false, true, false);
+        let mut metadata = written.metadata.unwrap();
+        if marked {
+            metadata["kuvo"]["person"] = json!(false);
+        }
+        json!({"text": written.text, "metadata": metadata})
+    };
+    let steered = |mut message: Value| {
+        message["delivery"] = json!("steer");
+        message
+    };
+    for (why, rows) in [
+        ("from here", vec![letter(), working(), ended()]),
+        ("from another computer", vec![from_afar(true), working(), ended()]),
+        ("from one, before the mark", vec![from_afar(false), working(), ended()]),
+        ("more came as it worked", vec![from_afar(true), working(), steered(from_afar(true)), wrote("Looking at memory too.", true), ended()]),
+        ("more came last", vec![letter(), working(), steered(letter())]),
+        ("nothing after its first words", vec![letter(), wrote("I’ll check what they wait for.", false)]),
+        ("only a command after them", vec![letter(), working()]),
+    ] {
+        // You wrote to it before, and had your answer.
+        setup.turn("ses_bot", typed()).await;
+        assert!(setup.notified("ses_bot", done).await, "{why}: your answer");
+        setup.turn_of("ses_bot", rows).await;
+        assert!(!setup.notified("ses_bot", done).await, "{why}");
+    }
+    // You wrote as it worked: its answer to you, and none of what it said before.
+    setup.turn_of("ses_bot", vec![letter(), working(), steered(typed()), wrote("Only the timer.", false)]).await;
+    assert_eq!(setup.heard("ses_bot", done).await.unwrap().notice.body.as_deref(), Some("Only the timer."));
+    // A mark is the bot's word that it's for you, wherever in the turn it is.
+    setup.turn_of("ses_bot", vec![letter(), wrote("[for you] The disk is full.", true), ended()]).await;
+    assert_eq!(setup.heard("ses_bot", done).await.unwrap().notice.body.as_deref(), Some("The disk is full."));
 }
 
 /// Behind a long stretch of a bot's quiet work its page still leads on to what's before it, and no

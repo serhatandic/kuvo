@@ -48,7 +48,7 @@ test('Insights decodes only changed SQLite transcript projections (Rust writer)'
   const db=new DatabaseSync(transcript,{timeout:10_000});
   let newRevision;
   try{
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version,1);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version,2);
     const rows=db.prepare('SELECT position,insight FROM message WHERE insight IS NOT NULL').all();
     assert.ok(rows.length>=2);
     const row=rows.find(r=>JSON.parse(r.insight).type==='assistant'&&JSON.parse(r.insight).tokens?.input>0);

@@ -276,10 +276,9 @@ fn rest_words(group_chat: &GroupChat) -> Option<String> {
     let name = rest.member.as_ref().and_then(|id| group_chat.member(id)).map(|m| m.name.as_str())
         .filter(|name| !name.is_empty()).unwrap_or("The leader");
     let what = match rest.reason {
-        RestReason::NoAnswer if !group_chat.messages.iter().any(|m| m.kind == MessageKind::Question) => {
-            format!("{name} stopped before it asked anyone.")
-        }
-        RestReason::NoAnswer => format!("{name} stopped without a result."),
+        RestReason::NoAnswer if rest.stopped => format!("{name}’s turn was stopped before it asked anyone."),
+        RestReason::NoAnswer if group_chat.alone >= discussion::ALONE => "Nobody answered several times in a row.".into(),
+        RestReason::NoAnswer => format!("{name} ended its turn without asking anyone."),
         RestReason::Failed => format!("{name} couldn’t go on."),
         RestReason::Unavailable => format!("{name} is unavailable."),
         RestReason::Result | RestReason::Answered | RestReason::Stopped | RestReason::Earlier => return None,

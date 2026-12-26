@@ -26,6 +26,7 @@ mod saved_outputs;
 pub mod opencode;
 pub(crate) mod output_tail;
 pub mod permissions;
+pub mod person_waits;
 mod pictures;
 pub mod program_updates;
 pub mod project_starts;

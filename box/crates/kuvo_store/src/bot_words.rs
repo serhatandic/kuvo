@@ -25,6 +25,6 @@ pub fn who_reads(owed: bool) -> &'static str {
     if owed {
         "[Your last message goes to the user: write it for them.]"
     } else {
-        "[The user doesn't see this or your reply. If something is wrong, is theirs to decide or do, or is the result they're waiting for, or if you start new work, begin that message with [for you]: they get only that. A step that went well is none of these: end in a few words.]"
+        "[The user doesn't see this or your reply. If something is wrong, is theirs to decide or do, or is the result they're waiting for, or if you've started sessions or handed out work, begin that message with [for you]: they get only that. What you're about to do or are doing yourself, and a step that went well, are none of these: end in a few words.]"
     }
 }

@@ -330,12 +330,15 @@ impl Relocation {
             return Ok(());
         };
         let names = names(plan, &self.folder)?;
-        if items.read(&names.from)?.is_none()
-            && let Some(copy) = items.read(&names.to)?.filter(|copy| &copy.account == account)
-        {
-            write_checked(items, &names.from, &copy)?;
+        if items.read(&names.from)?.is_some() {
+            return Ok(());
         }
-        Ok(())
+        match items.read(&names.to)? {
+            Some(copy) if &copy.account == account => write_checked(items, &names.from, &copy),
+            Some(_) => Ok(()),
+            // (macOS says this of a Keychain it can't open as well, so it's looked for again.)
+            None => Err(io::Error::new(io::ErrorKind::NotFound, "it's under neither of its names").into()),
+        }
     }
 }
 

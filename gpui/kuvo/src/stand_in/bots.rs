@@ -75,6 +75,8 @@ pub struct Bots {
     pub job_by: HashMap<String, String>,
     /// Chief, the setup's main bot, where it names one (`bots.primary`).
     pub primary: Option<Primary>,
+    /// The box says Chief is still on its way (`primaryComing`), while it names none.
+    pub primary_coming: bool,
     /// What's pinned, by id; none, nothing was yet, so Chief is.
     pub pins: Option<Vec<String>>,
     /// The main computer that hasn't heard of a pin (`waiting`).
@@ -223,6 +225,7 @@ impl Bots {
             job_changed: HashMap::new(),
             job_by: HashMap::new(),
             primary: None,
+            primary_coming: false,
             pins: None,
             pins_waiting: None,
             pins_down: false,
@@ -401,6 +404,9 @@ impl Bots {
                         said["primaryOnboardingDone"] = json!(primary.onboarding_done());
                         said["primaryGuide"] = primary.guide(&name);
                     }
+                }
+                if self.primary.is_none() && self.primary_coming {
+                    said["primaryComing"] = json!(true);
                 }
                 if !self.pending.is_empty() {
                     if let Some(elsewhere) = said["elsewhere"].as_array_mut() {

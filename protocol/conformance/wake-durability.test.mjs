@@ -1,6 +1,6 @@
 // Crash boundary scenarios: the actual resident, coding agents and saved wake-ups.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
@@ -8,7 +8,7 @@ import { boxBinary, request, until, write } from "./adapter.mjs";
 import { twoReleases } from "./claude.mjs";
 import { bench } from "./bench.mjs";
 import { setWakes, wakesOf } from "./wakes.mjs";
-import { answerSessionAsk, headers as agentHeaders, sessionAsks } from "./claude.mjs";
+import { headers as agentHeaders, sessionAsks } from "./claude.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const opts = { timeout: 45000 };
@@ -276,8 +276,9 @@ test("kuvo-wake asks the running Kuvo, waits through a restart, and does what it
   assert.equal(wakesOf(here.home, session).wakes[0].summary, "The build");
   assert.match((await typed(session, "list")).out, /  Check the build & 100% of its tests$/);
 
-  const watch = await typed(session, "watch", "5m", "echo same", "Say what changed.");
-  assert.match(watch.out, /Cancel it with: kuvo-wake cancel \w{6}$/, watch.err);
+  // (A watch it has, from its tool or typed before only bots set them.)
+  setWakes(here.home, session, {watches: {Watch1: {check: "echo same", note: "Say what changed.", next: Math.floor(Date.now() / 1000) + 3600}}});
+  assert.match((await typed(session, "list")).out, /^Watch1  watch every 5m: echo same  ->  Say what changed\.$/m);
   // Another's, by its name; its folder comes with its first.
   assert.equal((await typed(session, "ses_wakeOther", "list")).out, "No wake-ups scheduled.");
   assert.equal((await typed(session, "ses_wakeOther", "add", "+1d", "Theirs")).code, 0);
@@ -307,6 +308,8 @@ test("kuvo-wake asks the running Kuvo, waits through a restart, and does what it
   assert.deepEqual(listed.map(line => line.split("  ").at(-1).trim()), ["Typed in between", 'With "quotes" & R&D', "Say what changed."]);
   const notes = wakesOf(here.home, session).wakes.map(wake => wake.note);
   assert.ok(notes.includes('With "quotes" & R&D\non two lines'), notes.join());
+  assert.equal((await typed(session, "cancel", "Watch1")).out, "Canceled Watch1 (Say what changed.).");
+  assert.deepEqual(wakesOf(here.home, session).watches, []);
 });
 
 // A conversation from before Kuvo had modes goes on as it ran, but no further than this computer
@@ -375,8 +378,8 @@ test("a watch runs by itself only where its session may, or once the person allo
   await until(() => runs() === 2, () => "The watch didn't go on.\n" + child.log(), 75000);
 });
 
-// Always for a command that starts with `kuvo-wake` says nothing of the checks it's given later.
-test("a watch typed in a session that asks first is asked about by its own check", { timeout: 120000, skip: process.platform === "win32" }, async t => {
+// A watch runs its check later by itself, and a shell can't tell who sets one: only a bot's tool does.
+test("kuvo-wake sets no watch, in the session it's typed in or another", { timeout: 120000 }, async t => {
   const { computer } = await bench(t, { agents: true });
   const here = await computer("watch-typed");
   const session = "ses_watchTyped", free = "ses_watchFree";
@@ -384,36 +387,40 @@ test("a watch typed in a session that asks first is asked about by its own check
   for (const id of [session, free]) here.agents.seed(id, { title: id, directory: here.home, created: 1000, updated: 1000 });
   const typed = commandOf(here.home, here.env);
   const child = here.start(), box = await child.ready();
+  if (process.platform === "win32") await until(() => fs.existsSync(path.join(here.home, "run/agents/commands/kuvo-wake.exe")), "The command isn't there.", 20000);
   const full = await request(box, "PUT", `kuvo/sessions/${free}/approval`, { approval: "fullAccess" }, headers);
   assert.equal(full.status, 200, full.text);
-  // A turn that goes on meanwhile, as one whose agent types the command does.
-  here.agents.script("Watch the build", [
-    { update: { sessionUpdate: "tool_call", toolCallId: "own", kind: "execute", title: "make", status: "pending", rawInput: { CommandLine: "make" } } },
-    { ask: ["session/request_permission", { toolCall: { toolCallId: "own" }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }] }] },
-    { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } },
-  ]);
-  const sent = await request(box, "POST", `kuvo/agents/api/session/${session}/prompt`, { id: "msg_watchTyped", text: "Watch the build" }, agentHeaders, 45000);
-  assert.equal(sent.status, 200, sent.text);
-  await until(async () => (await sessionAsks(box, session)).length === 1, () => "The turn doesn't go on.\n" + child.log(), 45000);
 
-  const check = "echo nobody saw this";
-  const set = async answer => {
-    let said;
-    const command = typed(session, "watch", "1h", check, "Say what changed.").then(done => said = done);
-    const ask = await until(async () => said || (await sessionAsks(box, session)).find(ask => JSON.stringify(ask).includes(check)), () => "It wasn't asked about.\n" + child.log(), 20000);
-    assert.equal(said, undefined, `Nobody was asked: ${said?.out}`);
-    assert.deepEqual(wakesOf(here.home, session).watches, []);
-    await answerSessionAsk(box, session, ask.id, { answer });
-    return command;
+  const refusal = "Only a bot can set a watch, with its watch_for_change tool. Suggest a bot for this.";
+  const watch = ["watch", "1h", "echo nobody saw this", "Say what changed."];
+  const none = async (said, what) => {
+    assert.deepEqual([said.code, said.err], [2, refusal], `${what}: ${said.out}`);
+    for (const id of [session, free]) {
+      assert.deepEqual(wakesOf(here.home, id).watches, [], what);
+      assert.deepEqual(await sessionAsks(box, id), [], what);
+    }
   };
-  assert.equal((await set("reject")).code, 2);
-  assert.deepEqual(wakesOf(here.home, session).watches, []);
-  const allowed = await set("once");
-  assert.equal(allowed.code, 0, allowed.err);
-  const [kept] = wakesOf(here.home, session).watches;
-  assert.deepEqual([kept.checks, Boolean(kept.reading.consent)], [check, true]);
+  await none(await typed(session, ...watch), "in its own");
+  await none(await typed(session, free, ...watch), "in one with Full Access");
+  await none(await typed(free, ...watch), "in its own, with Full Access");
 
-  // One in Full Access isn't asked.
-  assert.equal((await typed(free, "watch", "1h", check, "Say what changed.")).code, 0);
-  assert.deepEqual(await sessionAsks(box, free), []);
+  // A shell can name another session in ways nobody sees in how the command starts.
+  const shell = (program, line) => {
+    const { status, stdout, stderr } = spawnSync(program, ["-c", line], { encoding: "utf8", timeout: 60000,
+      env: { ...here.env, PATH: path.join(here.home, "bin") + path.delimiter + process.env.PATH, OPENCODE_SESSION_ID: session } });
+    return { code: status, out: stdout, err: stderr?.trim() };
+  };
+  await t.test("from a loop over sessions", { skip: process.platform === "win32" }, async () =>
+    none(shell("sh", `for OPENCODE_SESSION_ID in ${free}; do kuvo-wake watch 1h 'echo nobody saw this' note; done`), "a loop"));
+  await t.test("from a zsh whose words name another", { skip: spawnSync("zsh", ["-c", "true"]).status !== 0 && "There's no zsh here." }, async () =>
+    none(shell("zsh", `kuvo-wake list \${OPENCODE_SESSION_ID::=${free}}; kuvo-wake watch 1h 'echo nobody saw this' note`), "an expansion"));
+
+  // The command of a version before, still in a shell, only passes on what was typed.
+  const asked = await here.command(["route", "--internal"], JSON.stringify({ method: "POST", path: "kuvo/wake-command", body: { words: [free, ...watch], session, operation: "typed-before-the-update" } }));
+  const answer = JSON.parse(JSON.parse(asked.text).body);
+  await none({ code: answer.status, err: answer.text }, "a version before");
+
+  await child.stop();
+  const said = await typed(session, ...watch);
+  assert.deepEqual([said.code, said.err], [2, refusal], "also while Kuvo isn't running");
 });

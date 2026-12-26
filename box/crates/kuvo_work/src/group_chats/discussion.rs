@@ -252,6 +252,9 @@ impl GroupChat {
 
     fn cancel_grant(&mut self) -> Option<Grant> {
         let g = self.grant.take()?;
+        if g.key.member == self.leader_id() {
+            self.again = None;
+        }
         if g.work {
             self.work_untold();
         }
@@ -322,7 +325,7 @@ impl GroupChat {
     fn go_on(&mut self, waiting: &str) -> Reply<()> {
         if let Some(g) = self.grant.as_ref().filter(|g| g.key.grant == waiting) {
             require(g.key.member != self.leader_id(), "Choose who leads instead.")?;
-            return self.settle(&g.key.clone(), Settlement::Skipped, None);
+            return self.settle(&g.key.clone(), Settlement::Skipped.into(), None);
         }
         let joining = self.joining()
             .find(|m| m.admission.operation == waiting)
@@ -371,7 +374,7 @@ impl GroupChat {
 
     pub(super) fn settle_down(&mut self, reason: RestReason, member: Option<MemberId>) {
         self.state = GroupChatState::Resting;
-        self.rest = Some(Rest { reason, at: self.updated_at, member });
+        self.rest = Some(Rest { reason, at: self.updated_at, member, stopped: false });
     }
 
     pub(super) fn send(&mut self, host: &dyn Host, text: String, mentions: Vec<MemberId>, files: Vec<SharedFile>) -> Reply<u64> {
@@ -591,6 +594,11 @@ impl GroupChat {
                 let name = self.name_of(&kept.member);
                 question.push_str(&format!("\n{name} answered, and it couldn’t be posted: {} Nobody else has read it. Say what matters of it, or ask {name} again. It wrote:\n{}", kept.why, kept.text));
             }
+            question.push_str(match self.again {
+                Some(Again::Cut) => "\nYour last turn here was cut off before it was done. Go on from there, and don’t repeat what you already said or asked.",
+                Some(Again::Undecided) => "\nYour last turn here ended without asking anyone or writing the result, so the group chat stands still. Do one of them now, or use group_chat_pass if it waits for the person. No other turn comes by itself.",
+                None => "",
+            });
             self.alone += 1;
             if self.alone == ALONE {
                 question.push_str("\nNobody has answered for a while. Write the result now with what there is. You get no other turn until something new comes in.");
@@ -637,6 +645,9 @@ impl GroupChat {
 
     fn take_grant(&mut self) -> Reply<Grant> {
         let g = self.grant.take().ok_or(GroupChatError::Conflict)?;
+        if g.key.member == self.leader_id() {
+            self.again = None;
+        }
         if g.work {
             self.work_heard();
         }
@@ -674,14 +685,33 @@ impl GroupChat {
         self.member(&g.key.member).map_or(0, |m| m.read_through).max(g.through)
     }
 
-    fn settle(&mut self, key: &GrantKey, outcome: Settlement, unposted: Option<Unposted>) -> Reply<()> {
+    /// Nothing else gives the leader a turn after this one: nobody is asked or about to join, nothing
+    /// came in that it hasn't read, and no check runs.
+    fn stands_still(&self, g: &Grant) -> bool {
+        self.asked.iter().all(|a| a.to.is_empty() && a.message <= self.read_by(g)) && self.reserved.is_empty()
+            && self.checks.iter().all(|c| c.outcome.is_some())
+    }
+
+    fn settle(&mut self, key: &GrantKey, end: TurnEnd, unposted: Option<Unposted>) -> Reply<()> {
         if !self.grant.as_ref().is_some_and(|g| g.key == *key) {
             return Ok(());
         }
+        let TurnEnd { outcome, cut } = end;
+        let before = self.again;
+        if cut && self.alone < ALONE && self.grant.as_ref().is_some_and(|g| g.work) {
+            // Its parts aren't given up for that. It's told of them again.
+            self.alone += 1;
+            self.work_untold();
+        }
         let g = self.take_grant()?;
         if key.opens() {
+            if outcome == Settlement::Cancelled && !cut {
+                self.rests_after(key, RestReason::NoAnswer, true);
+                return Ok(());
+            }
             // It opened the chat and didn't plan. It's asked to, once.
             self.leader_due = true;
+            self.again = (outcome == Settlement::NoReply).then_some(Again::Undecided);
             return Ok(());
         }
         if outcome != Settlement::NoReply {
@@ -689,6 +719,7 @@ impl GroupChat {
         }
         if g.work {
             if outcome == Settlement::NoReply {
+                self.alone = 0;
                 self.heard_you(&g);
             }
             self.settle_down(RestReason::Result, Some(key.member.clone()));
@@ -707,7 +738,7 @@ impl GroupChat {
                 Settlement::Unavailable | Settlement::Failed => format!("{name} couldn’t reply."),
             };
             let text_of_it = unposted.and_then(|u| Some(Kept { member: key.member.clone(), text: u.text?, why: u.why }));
-            rules::miss(self, &g.needs, &key.member, outcome, text_of_it.is_some());
+            rules::miss(self, &g.needs, &key.member, outcome, cut || text_of_it.is_some());
             self.unposted.extend(text_of_it);
             self.post(MessageKind::Notice, Some(key.member.clone()), text);
             self.leader_due = true;
@@ -716,23 +747,51 @@ impl GroupChat {
         if let Some(text) = not_posted {
             self.post(MessageKind::Notice, Some(key.member.clone()), text);
         }
-        // The plan and its questions stay. Nobody asks the leader again by itself.
-        self.dealt_with(&g);
-        if outcome == Settlement::NoReply {
-            self.heard_you(&g);
-        }
         let spoke = self.messages.iter().any(|m| {
             m.kind == MessageKind::Speech && m.turn.as_ref().is_some_and(|t| t.prompt == key.prompt)
         });
+        // (What it said of a part of the work is a decision too.)
+        let decided = self.receipts.iter().any(|r| matches!(&r.response, Response::Tool(tool)
+            if tool.revision > key.revision && matches!(tool.outcome, ToolOutcome::Part { .. })));
+        let answered = (spoke || decided) && self.agenda.iter().all(|p| p.recorded.is_some());
+        // Cut off, it goes on in another turn. One that ended and left everything standing still
+        // gets one more by itself, then the person hears of it.
+        let again = match outcome {
+            _ if self.alone >= ALONE => None,
+            Settlement::Cancelled if cut => Some(before.unwrap_or(Again::Cut)),
+            Settlement::NoReply if before != Some(Again::Undecided) && !answered && self.stands_still(&g) => Some(Again::Undecided),
+            _ => None,
+        };
+        // What the person wrote is in the next turn too, unless it was answered.
+        if again.is_none() || spoke && !cut {
+            self.dealt_with(&g);
+            if outcome == Settlement::NoReply {
+                self.heard_you(&g);
+            }
+        }
+        if again.is_some() {
+            self.again = again;
+            self.leader_due = true;
+            return Ok(());
+        }
+        // The plan and its questions stay.
         let reason = match outcome {
-            _ if spoke => RestReason::Answered,
+            _ if answered => RestReason::Answered,
             // (Its agent can stop by itself. Only `stop` is the person stopping the chat.)
             Settlement::NoReply | Settlement::Skipped | Settlement::Cancelled => RestReason::NoAnswer,
             Settlement::Failed => RestReason::Failed,
             Settlement::Unavailable => RestReason::Unavailable,
         };
-        self.settle_down(reason, Some(key.member.clone()));
+        self.rests_after(key, reason, outcome == Settlement::Cancelled);
         Ok(())
+    }
+
+    /// Nothing is due after that turn, which was `stopped` or ended by itself.
+    fn rests_after(&mut self, key: &GrantKey, reason: RestReason, stopped: bool) {
+        self.settle_down(reason, Some(key.member.clone()));
+        if let Some(rest) = &mut self.rest {
+            rest.stopped = stopped;
+        }
     }
 
     fn evidence(&mut self, op: &Evidence, outcome: CheckOutcome) {
@@ -1214,6 +1273,7 @@ impl GroupChat {
         };
         if !matches!(c, ClientCommand::Viewed(_) | ClientCommand::Rename(_)) {
             self.alone = 0;
+            self.again = None;
         }
         let sequence = match c {
             ClientCommand::Create(c) if c.host == group_chat.host && self.revision == 1 => {
@@ -1358,7 +1418,7 @@ impl GroupChat {
                     r.reason = d.reason;
                     self.admitted(r)?;
                 }
-                Effect::Prompt(g) => self.settle(&g.key, Settlement::Failed, None)?,
+                Effect::Prompt(g) => self.settle(&g.key, Settlement::Failed.into(), None)?,
                 Effect::Observe(w) => self.evidence(&w.operation, CheckOutcome::Lost),
                 Effect::Task(id) => {
                     let mut task = self.task(&id).ok_or(GroupChatError::Conflict)?.1.clone();
@@ -1465,7 +1525,7 @@ impl GroupChat {
                 match other {
                     Command::Admitted(r) => self.admitted(r)?,
                     Command::Delivered { key, through } => self.delivered(&key, through)?,
-                    Command::Settled { key, outcome, unposted } => self.settle(&key, outcome, unposted)?,
+                    Command::Settled { key, end, unposted } => self.settle(&key, end, unposted)?,
                     Command::Limited { key, n, limit } => {
                         if self.grant.as_ref().is_some_and(|g| g.key == key)
                             && self.limited.as_ref().is_none_or(|l| l.grant != key.grant || l.n < n)
@@ -1553,6 +1613,7 @@ fn empty(group_chat: GroupChatRef, leader: String, creator: Creator, state: Grou
         reserved: vec![],
         leader_due: false,
         alone: 0,
+        again: None,
         grant: None,
         limited: None,
         requests: vec![],

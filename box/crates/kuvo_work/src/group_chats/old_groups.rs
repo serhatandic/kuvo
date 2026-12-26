@@ -325,7 +325,7 @@ impl OldGroups<'_> {
             // turns and mail are named by it.
             revision: self.now,
             state: if empty { GroupChatState::AwaitingPurpose } else { GroupChatState::Resting },
-            rest: (!empty).then_some(Rest { reason: RestReason::Answered, at: self.now, member: None }),
+            rest: (!empty).then_some(Rest { reason: RestReason::Answered, at: self.now, member: None, stopped: false }),
             members: vec![],
             agenda: vec![],
             messages: vec![],
@@ -339,6 +339,7 @@ impl OldGroups<'_> {
             unposted: vec![],
             leader_due: false,
             alone: 0,
+            again: None,
             grant: None,
             limited: None,
             requests: vec![],
@@ -440,7 +441,7 @@ impl OldGroups<'_> {
         if chat.state == GroupChatState::AwaitingPurpose {
             chat.purpose = Some(old.purpose());
             chat.state = GroupChatState::Resting;
-            chat.rest = Some(Rest { reason: RestReason::Answered, at: self.now, member: None });
+            chat.rest = Some(Rest { reason: RestReason::Answered, at: self.now, member: None, stopped: false });
         }
         let viewed = old.record.group.viewed.as_deref().and_then(millis).unwrap_or(0);
         let mut seen = chat.messages.last().map_or(0, |m| m.sequence) == chat.viewed_through;

@@ -646,6 +646,17 @@ fn follow(cx: &mut Cx) {
     cx.run_until_parked();
 }
 
+/// Sign In goes away as it's pressed: the keyboard is its page's then, so the window's keys work.
+#[gpui::test]
+fn the_windows_keys_go_on_after_sign_in_is_pressed(cx: &mut TestAppContext) {
+    let (_, workspace, cx) = open_fleet(cx, Layout::One);
+    open_integration(cx, "linear");
+    click(cx, "market-page-sign-in");
+    assert!(shown(cx, "market-signin-page") && !shown(cx, "market-page-sign-in"), "it's gone");
+    cx.dispatch_action(kuvo::area::ShowSessions);
+    assert_eq!(workspace.read_with(cx, |workspace, _| workspace.area()), kuvo::area::Area::Sessions);
+}
+
 #[gpui::test]
 fn one_computer_signs_in_from_the_top_of_the_page_which_says_the_integration_once(cx: &mut TestAppContext) {
     let (stand_in, workspace, cx) = open_fleet(cx, Layout::One);

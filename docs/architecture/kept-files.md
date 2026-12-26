@@ -1,8 +1,8 @@
 # What Kuvo keeps
 
-Every kind of file in Kuvo’s home, how it grows, how large one gets and what ends it. Written from `box/crates/kuvo_store/src/declarations/kept/places.rs` by `KUVO_WRITE_BUILT=1 cargo test -p kuvo_store --test kept`: change it there. `*` is a part of one name, `{a,b}` one of these, `**` any folders, and a `/` at the end everything in there. What each file holds, and which versions read it, is in [Storage and message version inventory](stored-formats.md).
+Every kind of file in Kuvo’s home, how it grows, how large one gets and what ends it. Written from `box/crates/kuvo_store/src/declarations/kept/places.rs` by `KUVO_WRITE_KEPT_PAGE=1 scripts/cargo-box.sh test -p kuvo_store --test kept the_page`: change it there. `*` is a part of one name, `{a,b}` one of these, `**` any folders, and a `/` at the end everything in there. What each file holds, and which versions read it, is in [Storage and message version inventory](stored-formats.md).
 
-Our test builds refuse a file or a table that isn’t here, or one past its size. A released Kuvo never does: nothing fails, waits or is dropped for its size. **Not yet** is what’s still to change, by its row in that list.
+Our test builds refuse a file or a table that isn’t here, or one past its size. A released Kuvo never does: nothing fails, waits or is dropped for its size.
 
 | Place | Written | Largest | What ends it |
 | --- | --- | --- | --- |
@@ -49,8 +49,8 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/skills/` | by others | — | The skill is removed |
 | `agents/snapshots/` | by others | — | 7 days |
 | `agents/subagents/**` | one each | 256 KB | No conversation starts with them any more |
-| `agents/sessions/*/session.json` | whole | 256 KB | Its conversation is deleted **Not yet: 2.** |
-| `agents/sessions/*/agent.json` | whole | 8 MB | Its conversation is deleted **Not yet: 1.** |
+| `agents/sessions/*/session.json` | whole | 256 KB | Its conversation is deleted |
+| `agents/sessions/*/agent.json` | whole | 8 MB | Its conversation is deleted |
 | `agents/sessions/*/ask-replies/*.json` | one each | 1 MB | Its conversation is deleted |
 | `agents/sessions/*/ask-times.json` | whole | 64 KB | Its conversation is deleted |
 | `agents/sessions/*/sent-answers-v1/*.json` | one each | 16 KB | The agent has the answer |
@@ -343,6 +343,10 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/sessions/*/messages-v1.sqlite` | `continuity_v1` | Its conversation is deleted |
 | `agents/sessions/*/messages-v1.sqlite` | `insight_change` | Insights has read it |
 | `agents/sessions/*/messages-v1.sqlite` | `insight_revision` | Its conversation is deleted |
+| `agents/sessions/*/messages-v1.sqlite` | `undo_note` | Its message is taken back or its conversation deleted; one of a bot’s memory after 7 days, and one of files keeps only its time after 8 |
+| `agents/sessions/*/messages-v1.sqlite` | `undo_memory_since` | Its conversation is deleted |
+| `agents/sessions/*/messages-v1.sqlite` | `before_prompt` | Its conversation is deleted |
+| `agents/sessions/*/messages-v1.sqlite` | `undo_unread` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `message` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `message_alias` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `message_alias_build` | The new list of aliases is whole, and takes its place |
@@ -350,6 +354,10 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `continuity_v1` | Its conversation is deleted |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `insight_change` | Insights has read it |
 | `agents/sessions/*/.tmp*/messages-v1.sqlite` | `insight_revision` | Its conversation is deleted |
+| `agents/sessions/*/.tmp*/messages-v1.sqlite` | `undo_note` | Its message is taken back or its conversation deleted; one of a bot’s memory after 7 days, and one of files keeps only its time after 8 |
+| `agents/sessions/*/.tmp*/messages-v1.sqlite` | `undo_memory_since` | Its conversation is deleted |
+| `agents/sessions/*/.tmp*/messages-v1.sqlite` | `before_prompt` | Its conversation is deleted |
+| `agents/sessions/*/.tmp*/messages-v1.sqlite` | `undo_unread` | Its conversation is deleted |
 | `agents/usage/insights-2.sqlite` | `cursor_account` | 32 days |
 | `agents/usage/insights-2.sqlite` | `cursor_day` | 32 days |
 | `agents/usage/insights-2.sqlite` | `cursor_use` | 32 days |
@@ -394,6 +402,7 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `run/peers/*/copies.db` | `line` | Its copy goes |
 | `run/setup.db` | `field` | Kuvo's folder: there's one |
 | `run/setup.db` | `shared` | Kuvo's folder: there's one |
+| `run/setup.db` | `separated` | Kuvo's folder: there's one |
 | `run/setup.db` | `state` | Kuvo's folder: there's one |
 | `run/setup.db` | `choice` | Kuvo's folder: there's one |
 | `run/setup.db` | `replica` | Kuvo's folder: there's one |

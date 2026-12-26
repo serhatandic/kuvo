@@ -429,8 +429,8 @@ mod tests {
         let (engine, agents) = super::super::stand_in::engine(home.path());
         let wakes = Wakes::new(home.path(), engine, Taken::No.go_on(home.path()).unwrap());
         let check = format!("make {}", "x".repeat(400));
-        let letters = wakes.add_watch("ses_a", "1h", &check, None, "Say so.", By::Shell).await.unwrap();
-        assert_eq!(*agents.asked.lock().unwrap(), [check.as_str()], "typed in the conversation, they're asked about the check itself");
+        let letters = wakes.add_watch("ses_a", "1h", &check, None, "Say so.", By::Tool("ses_a", &Default::default())).await.unwrap();
+        assert_eq!(*agents.asked.lock().unwrap(), [check.as_str()], "they're asked about the check itself");
         let kept = || wakes.places().database.read(|tables| tables.watch("bot_a", &letters)).unwrap().unwrap();
         let waits = |why: Waits| {
             let mut watch = kept();

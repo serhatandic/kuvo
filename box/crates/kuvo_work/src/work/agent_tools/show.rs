@@ -75,6 +75,13 @@ pub(super) fn answer(
         .unwrap_or_default();
     match name {
         "show_in_panel" => {
+            // (The tool server let it by only as one of this conversation's own pages.)
+            if let Some(url) = args.get("url").and_then(Value::as_str).filter(|_| raw.is_empty()) {
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return refused("Give the page's whole address, as browser_tabs lists it.");
+                }
+                return said(format!("Sent: Kuvo's side panel shows {url} beside this conversation when the user is looking at it. An older Kuvo app doesn't show pages, and this can't tell which one they use: don't say it's open."));
+            }
             if raw.is_empty() {
                 return refused("Missing path.");
             }
@@ -159,6 +166,14 @@ mod tests {
             assert!(reply.refused);
             assert_eq!(reply.text, kuvo_os::given_path::REFUSAL);
         }
+    }
+
+    #[test]
+    fn a_page_shows_by_its_address() {
+        let shown = |url: &str| answer("show_in_panel", &Map::from_iter([("url".into(), Value::from(url))]), None, Some(true));
+        let said = shown("https://bank.example/check");
+        assert!(!said.refused && said.text.contains("https://bank.example/check"), "{}", said.text);
+        assert!(shown("file:///etc/hosts").refused && shown("bank.example").refused);
     }
 
     #[test]

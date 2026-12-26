@@ -21,6 +21,10 @@ const TRANSCRIPT: &[Table] = &[
     table("continuity_v1", CONVERSATION),
     table("insight_change", "Insights has read it"),
     table("insight_revision", CONVERSATION),
+    table("undo_note", "Its message is taken back or its conversation deleted; one of a bot’s memory after 7 days, and one of files keeps only its time after 8"),
+    table("undo_memory_since", CONVERSATION),
+    table("before_prompt", CONVERSATION),
+    table("undo_unread", CONVERSATION),
 ];
 
 const INSIGHTS: &[Table] = &[
@@ -84,8 +88,9 @@ pub const KEPT: &[Kept] = &[
     each("agents/subagents/**", 256, "No conversation starts with them any more"),
 
     // Conversations.
-    whole("agents/sessions/*/session.json", 256, CONVERSATION).still(2),
-    whole("agents/sessions/*/agent.json", 8 * MB, CONVERSATION).still(1),
+    // (Whole at each change, as it's about 2 KB however long the conversation gets, and earlier versions read it.)
+    whole("agents/sessions/*/session.json", 256, CONVERSATION),
+    whole("agents/sessions/*/agent.json", 8 * MB, CONVERSATION),
     each("agents/sessions/*/ask-replies/*.json", 1024, CONVERSATION),
     whole("agents/sessions/*/ask-times.json", 64, CONVERSATION),
     each("agents/sessions/*/sent-answers-v1/*.json", 16, "The agent has the answer"),
@@ -337,7 +342,7 @@ pub const KEPT: &[Kept] = &[
     each("run/release-leases/*", 4, "Nothing runs that version any more"),
     each("run/replies/*", 64, "It's read, and 60 days for what says it was answered"),
     each("run/route/*", 16, ONE),
-    rows("run/setup.db", &[table("field", ONE), table("shared", ONE), table("state", ONE), table("choice", ONE), table("replica", ONE),
+    rows("run/setup.db", &[table("field", ONE), table("shared", ONE), table("separated", ONE), table("state", ONE), table("choice", ONE), table("replica", ONE),
         table("outcome", "The setup's record no longer names it"), table("edit", "The setup's choices no longer name it"),
         table("leader", "The setup it's of: one for each time another computer became the main one"),
         table("piece", "Nothing of the signed copy has it any more")], "The computer leaves the setup"),

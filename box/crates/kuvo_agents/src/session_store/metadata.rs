@@ -142,6 +142,7 @@ impl SessionStore {
     {
         let id = id.to_owned();
         let session = id.to_owned();
+        let place = self.undo_place(&id);
         self.mutate_existing_with(&id, move |folder| {
             let mut header = read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?.into_fields();
             if !can_move_project(&header) {
@@ -160,7 +161,7 @@ impl SessionStore {
                 id: session.clone(), fields: std::sync::Arc::new(header.clone()), listed_model: None,
             }, &mut agent)?;
             threads.clear();
-            for key in ["snapshots", super::own_changes::NOTES].into_iter().chain(super::snapshot_notes::REVERT) {
+            for key in super::snapshot_notes::REVERT {
                 agent.remove(key);
             }
             if let Some(entries) = agent.get_mut("kuvoInstructions").and_then(Value::as_object_mut) {
@@ -202,7 +203,20 @@ impl SessionStore {
                     rules.splice(place..place, adding);
                 }
             }
-            files::write_atomic(&agent_path, &serde_json::to_vec(&agent)?)?;
+            // (With an agent's new conversation its undo notes would be of another one.)
+            super::undo_rows::Old::remove(&mut agent);
+            let gone = match place.clear(folder, || files::write_atomic(&agent_path, &serde_json::to_vec(&agent)?)) {
+                Ok(gone) => gone,
+                Err(error) => {
+                    // (The write can fail after the file was replaced, or the notes' own after it.)
+                    if agent != previous && super::read_agent(folder).is_ok_and(|saved| saved == agent)
+                        && let Err(rollback) = files::write_atomic(&agent_path, &serde_json::to_vec(&previous)?)
+                    {
+                        eprintln!("Couldn't restore the session's native state after a failed move: {rollback}");
+                    }
+                    return Err(error);
+                }
+            };
             if let Err(error) = files::write_atomic(&folder.join("session.json"), &serde_json::to_vec(&FORMAT.encode(header.clone()))?) {
                 // Best effort rollback on an ordinary failed header write; after
                 // a power cut the cleared native state is still safe in the old folder.
@@ -212,6 +226,7 @@ impl SessionStore {
                 if read_header(folder, &session).is_ok_and(|saved|
                     saved.is_some_and(|saved| saved.into_fields() == original))
                     && let Err(rollback) = files::write_atomic(&agent_path, &serde_json::to_vec(&previous)?)
+                        .and_then(|()| place.change(folder, |undo| undo.put_back(&gone)))
                 {
                     eprintln!("Couldn't restore the session's native state after a failed move: {rollback}");
                 }
