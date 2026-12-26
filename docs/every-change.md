@@ -31,6 +31,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Marketplace takes Kuvo’s list only when it’s signed by Kuvo. If the list can’t be checked, Marketplace says so and shows the last good one.
 - In the Vault, you can pick any of your bots for “Only Some” and “Who Can Use It”, whichever computer it lives on. More than eight are a list you can search by name or computer.
 - A deleted bot’s access to a Vault item can be removed.
+- “Who Can Use It” follows changes made on another computer while it’s open, so saving doesn’t give back access that was just taken away.
 - When a Vault item is kept only on one computer, Kuvo says which bots live elsewhere and can’t use it.
 - An integration, a bot or a skill that changed after you were shown it isn’t added until you’ve looked at it again, also on another computer and when an agent asks.
 - A ready-made bot is added only with the skills shown with it: where you have another skill by the same name, Kuvo says so and adds nothing. A suggestion in New Bot that changed after you picked it says that before a bot is made.
