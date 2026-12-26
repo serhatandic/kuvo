@@ -20,7 +20,7 @@ use std::{
     collections::{BTreeMap, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock, Mutex, PoisonError, RwLock, Weak},
+    sync::{Arc, LazyLock, Mutex, PoisonError, RwLock, Weak, atomic::{AtomicBool, Ordering}},
 };
 
 /// Whose items they are.
@@ -82,7 +82,7 @@ impl View {
     pub fn shown(&self) -> Shown {
         let merges = self.merges.iter().map(|(setup, items)| (Some(setup.clone()), Arc::downgrade(items)));
         let shows = |name: &str| name.starts_with(state::PEER)
-            || [state::MOVED, state::TAKEN, state::LABELS, state::GITHUB, state::OPENED].contains(&name);
+            || [state::MOVED, state::TAKEN, state::LABELS, state::GITHUB, state::OPENED, state::KEPT].contains(&name);
         Shown {
             items: [(None, Arc::downgrade(&self.own)), (None, Arc::downgrade(&self.copy))].into_iter().chain(merges).collect(),
             waiting: Arc::downgrade(&self.waiting),
@@ -281,6 +281,12 @@ impl Step {
     }
 }
 
+/// Whether this database is the one the receipt beside it is of.
+fn kept_step(missing: bool) -> Step {
+    let value = if missing { serde_json::json!({"missing":true}) } else { serde_json::json!({}) };
+    Step::State { name: state::KEPT.into(), value: Some(Arc::new(value)) }
+}
+
 /// An agent's call of a queue tool.
 pub(super) const TOOL: &str = "tool";
 /// A request another computer sent here to be made. Kept while it can still come again: one sent
@@ -292,12 +298,17 @@ pub(super) const ADDED: &str = "added";
 pub(super) struct Saved {
     database: Arc<Database>,
     view: RwLock<Option<Arc<View>>>,
+    /// The database was here and isn't any more: what's read is empty, and says nothing of the list.
+    missing: AtomicBool,
     /// Changes go to disk, and then into the view, one after another.
     saving: Mutex<()>,
     removing_labels: tokio::sync::Mutex<()>,
 }
 
 static OPEN: LazyLock<Mutex<HashMap<PathBuf, Weak<Saved>>>> = LazyLock::new(Default::default);
+
+/// Beside the database once there was one: it tells one that went missing from one that never was.
+const RECEIPT: &str = "queue.kept";
 
 /// The change this thread is putting together.
 struct Making {
@@ -323,6 +334,7 @@ impl Saved {
         let saved = Arc::new(Self {
             database: Database::at(root.join("queue.db")),
             view: RwLock::new(None),
+            missing: AtomicBool::new(false),
             saving: Mutex::new(()),
             removing_labels: Default::default(),
         });
@@ -341,9 +353,45 @@ impl Saved {
         if let Some(view) = kept() {
             return Ok(view);
         }
-        let view = Arc::new(self.database.read(View::load)?);
+        let mut view = self.database.read(View::load)?;
+        self.compare(&mut view)?;
+        let view = Arc::new(view);
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(view.clone());
         Ok(view)
+    }
+
+    /// Whether the list went missing, and no other computer gave it back yet (`commit`).
+    pub(super) fn missing(&self) -> bool {
+        self.missing.load(Ordering::Acquire)
+    }
+
+    /// Compares the database with its receipt, as it's first read. An empty one that isn't what the
+    /// receipt is of is a new one in place of what was here, also after a restart.
+    fn compare(&self, view: &mut View) -> Result<(), Error> {
+        let root = self.database.folder();
+        let receipt = root.join(RECEIPT);
+        let had = receipt.try_exists()?;
+        let kept = view.states.get(state::KEPT);
+        let missing = had && kept.map_or_else(
+            || view.own.is_empty() && !view.states.contains_key(state::MAIN) && !view.states.contains_key(state::COPY),
+            |kept| kept["missing"] == true);
+        let says = kept.is_some_and(|kept| (kept["missing"] == true) == missing);
+        if missing {
+            eprintln!("Work Queue: queue.db was in {} and is missing. That isn't an empty list: Kuvo waits for your other computers to give it back. To start an empty one instead, stop Kuvo, delete {RECEIPT} there and start it again.", root.display());
+            self.missing.store(true, Ordering::Release);
+        }
+        // (Where it can't be saved now, the list is as readable as before. The next start does it.)
+        let saved = (|| {
+            if !says {
+                let step = kept_step(missing);
+                self.database.write(|tables| step.save(tables))?;
+                view.apply(&step)?;
+            }
+            if !had { kuvo_store::files::write_atomic(&receipt, b"1")?; }
+            Ok::<_, Error>(())
+        })();
+        if let Err(error) = saved { eprintln!("Work Queue: {RECEIPT} wasn't saved: {error}"); }
+        Ok(())
     }
 
     fn commit(&self, mut steps: Vec<Step>) -> Result<(), Error> {
@@ -372,7 +420,16 @@ impl Saved {
             view.apply(&step)?;
             steps.push(step);
         }
+        // The main's list, or the one another computer gave this one as the main.
+        let given = self.missing() && (view.states.contains_key(state::COPY)
+            || view.state::<MainMark>(state::MAIN)?.is_some_and(|mark| mark.ready));
+        if given {
+            let step = kept_step(false);
+            view.apply(&step)?;
+            steps.push(step);
+        }
         self.database.write(|tables| steps.iter().try_for_each(|step| step.save(tables)))?;
+        if given { self.missing.store(false, Ordering::Release); }
         *self.view.write().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(view));
         if steps.iter().any(Step::told) {
             store::notify_readers();
@@ -842,6 +899,81 @@ mod tests {
         store.open().unwrap();
         assert!(!store.left_in_files());
         assert!(titles(&store).is_empty());
+    }
+
+    fn removed_database(home: &Path) -> Store {
+        // (No other store of the home is open here any more.)
+        let root = home.join("run/work-queue");
+        for name in ["queue.db", "queue.db-wal", "queue.db-shm"] {
+            let _ = std::fs::remove_file(root.join(name));
+        }
+        let store = Store::new(home);
+        store.open().unwrap();
+        store
+    }
+
+    #[test]
+    fn a_missing_database_is_never_an_empty_list() {
+        let home = tempfile::tempdir().unwrap();
+        {
+            let store = Store::new(home.path());
+            store.open().unwrap();
+            store.available().unwrap();
+            store.save_items(Place::Own, vec![row("one")], Vec::new()).unwrap();
+        }
+        {
+            let store = Store::new(home.path());
+            store.open().unwrap();
+            store.available().unwrap();
+            assert_eq!(titles(&store).len(), 1);
+        }
+        assert!(matches!(removed_database(home.path()).available(), Err(Error::Missing)));
+        // Also after another start, with something of its own in the new one.
+        {
+            let store = Store::new(home.path());
+            store.open().unwrap();
+            store.put_state(state::OPENED, &json!({"at":1})).unwrap();
+            assert!(matches!(store.available(), Err(Error::Missing)));
+        }
+        let store = Store::new(home.path());
+        store.open().unwrap();
+        assert!(matches!(store.available(), Err(Error::Missing)));
+        // The main gives its list: it's that one from then on.
+        let mark = Mark { setup: "lab".into(), main: "main".into(), term: 2, seq: 1, check: "given".into() };
+        store.put_state(state::COPY, &mark).unwrap();
+        store.available().unwrap();
+        drop(store);
+        let store = Store::new(home.path());
+        store.open().unwrap();
+        store.available().unwrap();
+        drop(store);
+        // One who wants to begin again takes the receipt away too.
+        std::fs::remove_file(home.path().join("run/work-queue").join(RECEIPT)).unwrap();
+        removed_database(home.path()).available().unwrap();
+    }
+
+    #[test]
+    fn an_empty_list_and_one_an_earlier_version_kept_are_never_called_missing() {
+        let home = tempfile::tempdir().unwrap();
+        for _ in 0..3 {
+            let store = Store::new(home.path());
+            store.open().unwrap();
+            store.available().unwrap();
+        }
+        // Beta 104 saves no receipt, and its list has nothing about one.
+        let home = tempfile::tempdir().unwrap();
+        for receipt in [false, true] {
+            let store = Store::new(home.path());
+            let one = row("one");
+            store.saved.database.write(|tables| {
+                tables.remove_state(state::KEPT)?;
+                tables.put_item(OWN, &one.owner, one.item.as_object().unwrap())
+            }).unwrap();
+            assert_eq!(store.root.join(RECEIPT).exists(), receipt);
+            store.open().unwrap();
+            store.available().unwrap();
+            assert_eq!(titles(&store).len(), 1);
+        }
     }
 
     /// What an earlier version kept in an item is never in one here, whoever it comes from and also

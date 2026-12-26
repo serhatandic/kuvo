@@ -83,7 +83,7 @@ pub(super) struct Kept(pub Store);
 
 impl kuvo_engine::QueueItems for Kept {
     fn ready(&self) -> Result<(), kuvo_server::Refusal> {
-        self.0.check_ready().map_err(super::routes::storage_refusal)
+        self.0.available().map_err(super::routes::storage_refusal)
     }
     fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         super::changes()

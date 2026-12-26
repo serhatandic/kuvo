@@ -29,6 +29,8 @@ pub(super) enum Error {
     Database(sqlite::Error),
     #[error("The Work Queue is still starting.")]
     Starting,
+    #[error("The saved Work Queue database is missing. Turn on your other computers to get the list back, or put run/work-queue/queue.db back from a backup and restart Kuvo.")]
+    Missing,
     #[error("The Work Queue is busy. Try again in a moment.")]
     Busy,
 }
@@ -151,6 +153,12 @@ impl Store {
         }
     }
 
+    /// `check_ready`, for what's shown or changed: the list of a missing database isn't an empty one.
+    pub(super) fn available(&self) -> Result<(), Error> {
+        self.check_ready()?;
+        if self.saved.missing() { Err(Error::Missing) } else { Ok(()) }
+    }
+
     pub(super) async fn wait_ready(&self) -> Result<(), Error> {
         let mut startup = self.startup.subscribe();
         let _ = startup.wait_for(|state| !matches!(state, Startup::Pending | Startup::Opening)).await;
@@ -161,9 +169,10 @@ impl Store {
     /// is said to be still starting, and one that can't be read is said so at once.
     pub(super) async fn opened(&self) -> Result<(), Error> {
         match tokio::time::timeout(OPENS_WITHIN, self.wait_ready()).await {
-            Ok(ready) => ready,
-            Err(_) => self.check_ready(),
+            Ok(ready) => ready?,
+            Err(_) => self.check_ready()?,
         }
+        self.available()
     }
 
     /// Waits until the box answers requests, whether or not the queue can be read by then.

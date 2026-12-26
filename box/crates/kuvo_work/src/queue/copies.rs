@@ -507,6 +507,9 @@ impl Copies {
             return Some("The Work Queue is too large to sync. Make the computer with the complete list the main one, then shorten the list there.".into());
         }
         let here = self.0.peers.view().roster.name.clone();
+        if self.0.store.saved.missing() {
+            return Some(format!("The saved Work Queue database on {here} is missing. Turn on your other computers to get the list back."));
+        }
         Some(format!(
             "{here} has just become the main computer and is catching up on the Work Queue. Try again in a moment."
         ))
@@ -926,7 +929,7 @@ impl Copies {
         // an earlier version's list is here in its files, not moved: the others have what it held.)
         let view = self.0.peers.view();
         let others = view.roster.members.iter().any(|member| Some(member.key) != view.roster.here);
-        let held_before = self.blocking(|store| Ok(files::read_main(store).is_some() || files::read_mark(store).is_some() || store.has_older_files())).await?;
+        let held_before = self.blocking(|store| Ok(files::read_main(store).is_some() || files::read_mark(store).is_some() || store.has_older_files() || store.saved.missing())).await?;
         let answered = (!others || !held_before || !catching.asked.is_empty())
             && catching.asked.iter().all(|key| catching.answers.contains_key(key));
         if !answered && catching.started.elapsed() < ASKING {
@@ -961,6 +964,12 @@ impl Copies {
             return Ok(Some(kuvo_store::now_ms() + 1_000));
         }
         if catching.missing_refused(&own) { return Ok(None); }
+        // Its own list went missing, and nobody gave one: that isn't an empty list. It goes on asking,
+        // also one that was asked already: it may have been starting, or its copy didn't arrive.
+        if catching.given.is_none() && self.0.store.saved.missing() {
+            if catching.started.elapsed() >= GIVING { *catching = CatchUp::new(setup, term); }
+            return Ok(Some(kuvo_store::now_ms() + ASKING.as_millis() as i64));
+        }
         self.commit_takeover(setup, term, main).await
     }
 

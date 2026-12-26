@@ -3,7 +3,7 @@
 // counts what each computer sends to which, and the scripted Antigravity. With
 // KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, also with a computer on that release.
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, rmSync } from "node:fs";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
@@ -646,3 +646,56 @@ for (const [spare, name] of [[undefined, ""], [beta104 ?? "none", ", the second 
     assert.equal(savedRows(root(Studio)).length, 0);
   });
 }
+
+test("a main whose list went missing says so while nobody is online, and gets it back from another computer", { timeout: 200000 }, async t => {
+  const { boxes, runs, start, ask, level, logs, rows, relay, address } = await setUp(t, [item(1, { sessions: [] }), item(2, { sessions: [] })]);
+  const main = root(boxes.Studio), before = rows(), app = { "x-kuvo-from": "app" };
+  assert.equal(before.length, 2);
+  await Promise.all([runs.Studio.stop(), runs.Lab.stop()]);
+  for (const name of readdirSync(main).filter(name => name.startsWith("queue.db"))) rmSync(path.join(main, name));
+  // Also after another start: the new database is there by then.
+  for (let n = 0; n < 2; n++) {
+    await start("Studio");
+    await delay(12000);
+    for (const answer of [await ask.Studio("GET", "kuvo/work-queue?owner=all", undefined, app), await ask.Studio("POST", "kuvo/work-queue/items", { operation: "op-" + n, title: "New" }, app)]) {
+      assert.equal(answer.status, 500, answer.text);
+      assert.match(answer.json.message, /The saved Work Queue database .*is missing/);
+    }
+    assert.ok(!savedState(main, "main"), "It took over with an empty list.\n" + logs());
+    if (!n) await runs.Studio.stop();
+  }
+  // Lab doesn't hear the first question, as where it's still starting: it's asked again. (A mail that
+  // asks what it holds is 187 bytes on the relay.)
+  const lost = [];
+  queueSaid.length = 0;
+  const hears = relay.intercept(address.Studio, address.Lab, packet => {
+    const size = packet.payload.length + 17;
+    if (size < 184 || size > 190) return false;
+    lost.push(size);
+    return true;
+  });
+  const asked = () => queueSaid.filter(row => row.from === "Studio" && row.kind === "copyState");
+  await start("Lab");
+  await until(() => asked().length, logs, 30000, 10);
+  hears();
+  t.diagnostic(JSON.stringify({ asked: asked(), lost }));
+  await until(() => rows().length === 2, () => "The list isn't back.\n" + logs(), 60000);
+  await level();
+  assert.deepEqual(rows().map(row => row.title), before.map(row => row.title));
+  const next = await ask.Studio("PATCH", "kuvo/work-queue/items/1", { title: "Changed after" }, app);
+  assert.equal(next.status, 200, next.text);
+  await level();
+  await runs.Studio.stop();
+  await start("Studio");
+  await until(async () => (await ask.Studio("GET", "kuvo/work-queue?owner=all", undefined, app)).status === 200, logs, 15000);
+});
+
+test("a member whose copy went missing gets it from the main", { timeout: 120000 }, async t => {
+  const { boxes, runs, start, ask, level } = await setUp(t, [item(1, { sessions: [] })]);
+  const copy = root(boxes.Lab);
+  await runs.Lab.stop();
+  for (const name of readdirSync(copy).filter(name => name.startsWith("queue.db"))) rmSync(path.join(copy, name));
+  await start("Lab");
+  await level();
+  await until(async () => (await ask.Lab("GET", "kuvo/work-queue?owner=all", undefined, { "x-kuvo-from": "app" })).status === 200, "Lab still says it's missing.", 15000);
+});

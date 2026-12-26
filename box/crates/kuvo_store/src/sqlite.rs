@@ -449,6 +449,10 @@ impl<S: Schema> Database<S> {
         done
     }
 
+    pub fn folder(&self) -> &Path {
+        self.path.parent().unwrap_or(&self.path)
+    }
+
     /// Told after each change saved here.
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()

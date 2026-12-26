@@ -68,6 +68,8 @@ pub mod change {
 
 /// The names `state` keeps its records under.
 pub mod state {
+    /// This database is the one `RECEIPT` is of.
+    pub const KEPT: &str = "kept";
     pub const LABELS: &str = "labels";
     pub const NUMBERS: &str = "numbers";
     /// How far this computer's copy goes, and of whose list.
