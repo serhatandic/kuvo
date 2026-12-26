@@ -16,10 +16,14 @@ import { closeSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, r
 import { open, rename, writeFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { dirname, join } from 'node:path';
+import { NOTE_BYTES, Removals } from './removals.ts';
 
 const KEY = /^[\w-]{43}$/;
 const SETUP = /^set_[\w-]{22}$/;
 const DOMAIN = 'kuvo-link setup lease v1\0';
+// What a computer's signed documents begin with (`kuvo_wire::documents`).
+const DOCUMENT = 'kuvo-link doc v1\0';
+const OPERATION = /^[\w-]{22,43}$/;
 const LEASE_MS = 60_000;
 const RESTART_GRACE_MS = 120_000;
 const MAX_REQUEST = 24_000;
@@ -91,6 +95,8 @@ export interface SetupLeaseOptions {
   // How many setups it keeps; past that, new ones are refused (each is a small file, kept for
   // good: its roster and number floor matter whenever its computers come back).
   max?: number;
+  // How many setups it keeps something for a removed computer for.
+  maxRemovals?: number;
   // Where it says it's full (once, until it has room again).
   log?: (line: string) => void;
   // How records are saved (the tests make it slow or failing).
@@ -105,7 +111,13 @@ function givePass(passes: Passes, holder: Omit<Pass, 'secret'>): string {
   return secret.toString('base64url');
 }
 
+function signedBy(sign: string, domain: string, bytes: Buffer, signature: string): boolean {
+  const publicKey = createPublicKey({ key: Buffer.concat([ED_SPKI, Buffer.from(sign, 'base64url')]), format: 'der', type: 'spki' });
+  return verify(null, Buffer.concat([Buffer.from(domain), bytes]), publicKey, Buffer.from(signature, 'base64url'));
+}
+
 export class SetupLeases {
+  private readonly removals: Removals;
   private readonly graceUntil: number;
   private readonly disk: Disk;
   // Routine renewals not on disk, the one renewed longest ago first.
@@ -138,6 +150,7 @@ export class SetupLeases {
     this.max = options.max ?? 250_000;
     this.log = options.log ?? (() => {});
     this.disk = options.disk ?? durable;
+    this.removals = new Removals(privateFolder, now, this.disk, work => this.write(work), { max: options.maxRemovals, log: this.log });
     mkdirSync(this.folder, { recursive: true, mode: 0o700 });
     this.kept = readdirSync(this.folder).filter(name => name.endsWith('.json')).length;
     this.warnIfHalfFull();
@@ -203,6 +216,17 @@ export class SetupLeases {
     return this.saving < MAX_SAVES && (this.inDoubt.has(setup) || this.inDoubt.size < MAX_SAVES + MAX_IN_DOUBT);
   }
 
+  // Work on the disk once a writer is free.
+  private async write<T>(work: () => Promise<T>): Promise<T> {
+    if (this.writers > 0) this.writers -= 1;
+    else await new Promise<void>(resolve => this.waitingToWrite.push(resolve));
+    try { return await work(); }
+    finally {
+      const next = this.waitingToWrite.shift();
+      if (next) next(); else this.writers += 1;
+    }
+  }
+
   // Puts a record on disk for certain, or throws. Only within the setup's turn.
   private async save(setup: string, certain: Lease | undefined, updated: Lease) {
     const doubted = this.inDoubt.has(setup);
@@ -212,17 +236,12 @@ export class SetupLeases {
     this.saving += 1;
     let published = false;
     try {
-      if (this.writers > 0) this.writers -= 1;
-      else await new Promise<void>(resolve => this.waitingToWrite.push(resolve));
-      try {
+      await this.write(async () => {
         const file = join(this.folder, setup + '.json');
         await this.disk.stage(file + '.tmp', JSON.stringify(updated));
         published = true;
         await this.disk.publish(file + '.tmp', file);
-      } finally {
-        const next = this.waitingToWrite.shift();
-        if (next) next(); else this.writers += 1;
-      }
+      });
       this.inDoubt.delete(setup);
       this.renewals.delete(setup);
       if (first) this.warnIfHalfFull();
@@ -257,6 +276,10 @@ export class SetupLeases {
   /** Saves the renewals of leases that ended a while ago, a few at a time: only leases in use
       stay in memory, and an earlier relay finds the others as they were. */
   async settle() {
+    try { await this.settleRenewals(); } finally { await this.removals.settle(); }
+  }
+
+  private async settleRenewals() {
     const before = this.now() - 2 * LEASE_MS;
     const ended: string[] = [];
     for (const [setup, renewal] of this.renewals) {
@@ -279,6 +302,7 @@ export class SetupLeases {
         await this.disk.stage(this.left + '.tmp', JSON.stringify({ v: 1, floor: this.floor, renewals }));
         await this.disk.publish(this.left + '.tmp', this.left);
       } catch { this.log('Could not save the setup leases\' renewals: the next start waits for them to end.'); }
+      await this.removals.close();
     })();
   }
 
@@ -327,6 +351,7 @@ export class SetupLeases {
       envelope = JSON.parse(Buffer.concat(chunks).toString());
     } catch { return reply(400, {}); }
 
+    if (object(envelope) && object(envelope.done)) return reply(...await this.finishRemoval(envelope.done));
     if (!object(envelope) || typeof envelope.data !== 'string' || typeof envelope.signature !== 'string') return reply(400, {});
     const bytes = Buffer.from(envelope.data, 'base64url');
     let body: unknown;
@@ -336,11 +361,12 @@ export class SetupLeases {
     const now = this.now();
     if (typeof setup !== 'string' || !SETUP.test(setup) || !key(computer) || !key(sign) ||
         !counter(at) || Math.abs(at - now) > MAX_SKEW_MS ||
-        (action !== 'read' && action !== 'claim' && action !== 'renew' && action !== 'transfer')) return reply(400, {});
-    if (action !== 'read' && (!counter(term) || !counter(high))) return reply(400, {});
-    const publicKey = createPublicKey({ key: Buffer.concat([ED_SPKI, Buffer.from(sign, 'base64url')]), format: 'der', type: 'spki' });
-    if (!verify(null, Buffer.concat([Buffer.from(DOMAIN), bytes]), publicKey, Buffer.from(envelope.signature, 'base64url')))
-      return reply(403, {});
+        (action !== 'read' && action !== 'claim' && action !== 'renew' && action !== 'transfer' && action !== 'remove' && action !== 'removal')) return reply(400, {});
+    const lead = action === 'claim' || action === 'renew' || action === 'transfer';
+    if (lead && (!counter(term) || !counter(high))) return reply(400, {});
+    if (!signedBy(sign, DOMAIN, bytes, envelope.signature)) return reply(403, {});
+    if (action === 'remove') return reply(...await this.leaveRemoval(body, setup, computer, sign, at));
+    if (action === 'removal') return reply(...await this.aboutRemovals(setup, computer, sign));
 
     const { status, lease, made, now: decided = now } = await (action === 'read' ? this.read(setup, computer, sign)
       : this.inTurn(setup, () => this.change(body, { action, setup, computer, sign, at }, { relayHost, mayStart })));
@@ -355,7 +381,55 @@ export class SetupLeases {
       startsIn: Math.max(0, lease.starts - decided),
       takeoverIn: Math.max(0, this.takeoverAt(lease, body.alwaysOn === true) - decided),
       relayHost: lease.relayHost,
+      // (A computer it removed said something: it may ask what.)
+      ...(lease.holder === computer && this.removals.anySaid(setup) ? { done: true } : {}),
     });
+  }
+
+  // The holder leaves something for a computer it took out, which signs with `targetSign`, or takes it
+  // back (`note`: null).
+  private async leaveRemoval({ target, targetSign, operation, note }: ObjectValue, setup: string, computer: string, sign: string, at: number): Promise<[number, object]> {
+    const lease = this.load(setup);
+    if (!lease || lease.roster[computer] !== sign || lease.holder !== computer) return [403, {}];
+    if (!key(target)) return [400, {}];
+    if (note === null) return [200, { gone: await this.removals.leave(setup, target, at) === 'saved' }];
+    if (!key(targetSign) || typeof operation !== 'string' || !OPERATION.test(operation) || typeof note !== 'string' || !/^[\w-]+$/.test(note)) return [400, {}];
+    if (note.length > Math.ceil(NOTE_BYTES * 4 / 3)) return [413, {}];
+    if (lease.roster[target]) return [404, {}];
+    const left = await this.removals.leave(setup, target, at, { sign: targetSign, operation, note });
+    return [200, { kept: left !== undefined, ...(left === 'done' ? { done: true } : {}) }];
+  }
+
+  // What was left for this computer, and who leads the setup or led it last, as it has to come from that
+  // one. Only for a computer that something was left for. For the holder: what those said.
+  private async aboutRemovals(setup: string, computer: string, sign: string): Promise<[number, object]> {
+    const lease = this.load(setup);
+    if (!lease) return [403, {}];
+    if (lease.roster[computer] === sign) {
+      if (lease.holder !== computer) return [403, {}];
+      const rows = await this.removals.of(setup);
+      if (!rows) return [503, {}];
+      const done = Object.entries(rows).flatMap(([computer, row]) => row.done ? [[computer, row.done] as const] : []);
+      return [200, { done: Object.fromEntries(done) }];
+    }
+    const rows = await this.removals.of(setup), row = rows?.[computer];
+    if (!rows) return [503, {}];
+    if (row?.sign !== sign || !row.note) return [403, {}];
+    return [200, { holder: lease.holder, sign: lease.roster[lease.holder], term: lease.term, removal: row.note }];
+  }
+
+  // One that was removed has done what was left for it, or says why it can't. It may have no keys any
+  // more, so it isn't a signed request: only the document it signed for its main before.
+  private async finishRemoval({ d, s }: ObjectValue): Promise<[number, object]> {
+    if (typeof d !== 'string' || typeof s !== 'string' || d.length > 2048 || s.length > 128) return [400, {}];
+    const bytes = Buffer.from(d, 'base64url');
+    let body: unknown;
+    try { body = JSON.parse(bytes.toString()).body; } catch { return [400, {}]; }
+    if (!object(body)) return [400, {}];
+    const { removal, setup, operation, source } = body;
+    if (removal !== 'completed' && removal !== 'review' || typeof setup !== 'string' || !SETUP.test(setup) || !key(source) || typeof operation !== 'string') return [400, {}];
+    const said = await this.removals.finish(setup, source, operation, { d, s }, removal === 'completed', sign => signedBy(sign, DOCUMENT, bytes, s));
+    return said === 'kept' ? [200, { kept: true }] : [said === 'none' ? 404 : said === 'refused' ? 403 : 503, {}];
   }
 
   private takeoverAt(lease: Lease, alwaysOn: boolean): number {
