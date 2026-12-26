@@ -826,6 +826,7 @@ impl AccountRows {
         let defer_versions = versions != Versions::Now;
         // (One removed here isn't read for its version or update.)
         let removed = self.0.agents.removed().has(entry.account.kind);
+        let going = self.0.installs.is_going(entry.account.kind);
         let (reading, maintained) = tokio::join!(
             self.read_account(entry, fresh, defer_versions, names),
             async {
@@ -926,7 +927,11 @@ impl AccountRows {
             "methods": facts.methods,
             "connections": connections,
         });
-        row["metadata"]["programInstall"] = json!(own.then(|| self.0.installs.standing(kind, account.installed)).flatten());
+        row["metadata"]["programInstall"] = json!(own.then(|| {
+            // (One that ended while this was read, as not there yet: what it came to is told right after.)
+            self.0.installs.standing(kind, account.installed)
+                .or_else(|| (going && !account.installed).then(|| json!({ "state": "installing" })))
+        }).flatten());
         // (What it doesn't know it leaves out, as the reference does.)
         row["metadata"] = without_nones(row["metadata"].take());
         row

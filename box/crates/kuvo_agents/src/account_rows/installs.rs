@@ -66,6 +66,10 @@ impl Installs {
         }
     }
 
+    pub(super) fn is_going(&self, kind: AgentKind) -> bool {
+        self.going(kind).is_some()
+    }
+
     fn going(&self, kind: AgentKind) -> Option<(Going, CancellationToken)> {
         match lock(&self.0).get(&kind)? {
             Install::Going { going, cancel, .. } => Some((going.clone(), cancel.clone())),

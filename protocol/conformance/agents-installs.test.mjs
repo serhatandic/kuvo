@@ -272,3 +272,23 @@ test("half a program from before this version, which can't even start, is offere
   assert.equal((await install("antigravity")).version, "1.0.0");
   assert.ok(fs.existsSync(said("agy-runs")));
 });
+
+test("while an install ends, no row says the agent isn't there with nothing under way", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { said, runs, install, row } = await installers(t, () => ({ claude: 'while [ ! -f "$HOME/claude-ends" ]; do sleep 0.02; done' }));
+  const going = install("claude-code");
+  await until(() => runs("claude").length === 1, "It never ran.");
+  let ended = false;
+  const seen = [];
+  const reads = Array.from({ length: 12 }, async (_, n) => {
+    await new Promise(done => setTimeout(done, n * 15));
+    while (!ended) seen.push(await row("claude-code"));
+  });
+  await new Promise(done => setTimeout(done, 300));
+  write(said("claude-ends"), "");
+  assert.equal((await going).installed, true);
+  ended = true;
+  await Promise.all(reads);
+  assert.deepEqual(seen.filter(row => row.state === "notInstalled" && !row.metadata.programInstall).length, 0, `of ${seen.length}`);
+});
