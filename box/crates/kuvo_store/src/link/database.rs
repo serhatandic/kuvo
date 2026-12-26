@@ -189,6 +189,7 @@ struct Saved {
     revision: Option<Digest32>,
     prior: Option<Digest32>,
     brought: Option<Digest32>,
+    damaged_mirror: bool,
 }
 
 impl Saved {
@@ -210,13 +211,24 @@ impl Saved {
             .optional()
             .map_err(sqlite::Error::from)?;
         let mut kept = state.unwrap_or_default();
-        kept.rows = Rows::load(db)?;
-        if let Some(rev) = kept.revision {
-            if rev != kept.rows.revision(kept.prior, kept.confirmed, kept.brought) {
-                return Err(invalid("is damaged"));
+        // Only the unconfirmed import has a source digest and no prior
+        // commit. get also requires no receipt, and earlier requires a
+        // complete file. Never infer a trial from a failure to read state.
+        let mirror = !kept.confirmed && kept.prior.is_none() && kept.brought.is_some();
+        let rows = Rows::load(db).and_then(|rows| {
+            if let Some(rev) = kept.revision {
+                if rev != rows.revision(kept.prior, kept.confirmed, kept.brought) {
+                    return Err(invalid("is damaged"));
+                }
+            } else if rows != Rows::default() {
+                return Err(invalid("has no record of its last change"));
             }
-        } else if kept.rows != Rows::default() {
-            return Err(invalid("has no record of its last change"));
+            Ok(rows)
+        });
+        match rows {
+            Ok(rows) => kept.rows = rows,
+            Err(_) if mirror => kept.damaged_mirror = true,
+            Err(error) => return Err(error),
         }
         Ok(kept)
     }
@@ -296,7 +308,12 @@ impl Saved {
         confirmed: bool,
     ) -> io::Result<Self> {
         let rows = Rows::split(record);
-        if self.rows == rows && self.confirmed == confirmed && self.brought == brought {
+        let brought = if confirmed { None } else { brought };
+        if !self.damaged_mirror
+            && self.rows == rows
+            && self.confirmed == confirmed
+            && self.brought == brought
+        {
             return Ok(self);
         }
         let prior = self.confirmed.then_some(self.revision).flatten();
@@ -309,6 +326,15 @@ impl Saved {
                 .map_err(sqlite::Error::from)?;
             if current != self.revision {
                 return Err(invalid("changed while saving"));
+            }
+            if self.damaged_mirror {
+                // Replace only inside the import transaction. A cut or a
+                // full disk keeps the earlier file and the old mirror.
+                for (table, _, _) in COLUMNS {
+                    db.execute(&format!("DELETE FROM {table}"), [])
+                        .map_err(sqlite::Error::from)?;
+                }
+                replica::replace(db, None).map_err(sqlite::Error::from)?;
             }
             rows.change(db, &self.rows).map_err(sqlite::Error::from)?;
             db.execute(
@@ -326,11 +352,12 @@ impl Saved {
             revision: Some(revision),
             prior,
             brought,
+            damaged_mirror: false,
         })
     }
 }
 
-fn earlier(path: &Path, required: bool) -> io::Result<Option<(Record, Digest32)>> {
+fn earlier(path: &Path, saved: &Saved) -> io::Result<Option<(Record, Digest32)>> {
     let old = files::read_record(path, |bytes| {
         let record: Record = serde_json::from_slice(bytes)?;
         if record
@@ -339,9 +366,12 @@ fn earlier(path: &Path, required: bool) -> io::Result<Option<(Record, Digest32)>
         {
             return Err(invalid("is missing or too old for the saved link"));
         }
+        if saved.damaged_mirror && record.get("formatVersion").and_then(Value::as_u64) != Some(1) {
+            return Err(invalid("has no complete trial file"));
+        }
         Ok((record, Sha256::digest(bytes).into()))
     })?;
-    if required && old.is_none() {
+    if saved.revision.is_some() && old.is_none() {
         return Err(invalid("is missing its trial file"));
     }
     Ok(old)
@@ -353,7 +383,7 @@ pub(super) fn read(path: &Path) -> io::Result<Option<Record>> {
     if saved.confirmed {
         return saved.rows.join(false).map(Some);
     }
-    Ok(earlier(path, saved.revision.is_some())?.map(|(record, _)| record))
+    Ok(earlier(path, &saved)?.map(|(record, _)| record))
 }
 
 /// Finish a confirmed commit before the Mac Helper selects an identity.
@@ -369,10 +399,12 @@ pub fn prepare(home: &Path) -> io::Result<()> {
     if saved.confirmed {
         return saved.publish(home);
     }
-    let Some((record, digest)) = earlier(&home.join(super::PATH), saved.revision.is_some())? else {
+    let Some((record, digest)) = earlier(&home.join(super::PATH), &saved)? else {
         return Ok(());
     };
-    saved.save(home, &record, Some(digest), !kuvo_updates::on_trial(home))?.publish(home)
+    saved
+        .save(home, &record, Some(digest), !kuvo_updates::on_trial(home))?
+        .publish(home)
 }
 
 pub(super) fn write(path: &Path, record: &Record) -> io::Result<()> {
@@ -384,7 +416,7 @@ pub(super) fn write(path: &Path, record: &Record) -> io::Result<()> {
     let publication = if !saved.confirmed {
         // Staged homes still belong to their original layout until the
         // setup owner opens them. A trial file is always authoritative.
-        earlier(path, saved.revision.is_some())?;
+        earlier(path, &saved)?;
         let bytes = serde_json::to_vec(record)?;
         if let Err(error) = files::write_atomic(path, &bytes) {
             // Directory sync may have failed after replacement. Under the

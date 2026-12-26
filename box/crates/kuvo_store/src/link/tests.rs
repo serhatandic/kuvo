@@ -254,7 +254,10 @@ fn a_full_disk_at_each_file_publication_keeps_the_whole_authoritative_change() {
             } else {
                 let saved = result.unwrap();
                 assert_eq!(saved, change(2));
-                assert_eq!(merge(&home.join(PATH), &saved, &change(3), false, |_| {}).unwrap(), change(3));
+                assert_eq!(
+                    merge(&home.join(PATH), &saved, &change(3), false, |_| {}).unwrap(),
+                    change(3)
+                );
             }
             let expected = change(if trial { 1 } else { 3 });
             prepare(home).unwrap();
@@ -262,5 +265,31 @@ fn a_full_disk_at_each_file_publication_keeps_the_whole_authoritative_change() {
             let small: Value = files::read_json(&home.join(PATH)).unwrap().unwrap();
             assert_eq!(small["keyNow"], expected["keyNow"]);
         }
+    }
+}
+
+#[test]
+fn rebuilding_a_damaged_mirror_requires_the_earlier_file_and_no_confirmation() {
+    for trial in [true, false] {
+        let root = fixture(trial);
+        let home = root.path();
+        let path = home.join(PATH);
+        let full = change(1).to_string();
+        let db = rusqlite::Connection::open(home.join(FILE)).unwrap();
+        db.execute("DELETE FROM shared", []).unwrap();
+        for bad in ["{}", r#"{"formatVersion":2}"#] {
+            fs::write(&path, bad).unwrap();
+            assert!(prepare(home).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), bad);
+        }
+        fs::write(&path, &full).unwrap();
+        if trial {
+            prepare(home).unwrap();
+            assert_eq!(read::<Value>(&path).unwrap().unwrap(), change(1));
+        } else {
+            assert!(prepare(home).is_err());
+            assert!(read::<Value>(&path).is_err());
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), full);
     }
 }

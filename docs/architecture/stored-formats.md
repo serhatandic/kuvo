@@ -101,7 +101,9 @@ signature and origin before forwarding it. The accepted values and membership st
 
 While an update from the file format can still go back, writers first replace the **complete** v1
 `run/link.json` under the existing lock. That file counts during the trial. The database records its
-digest so a change in an earlier release is taken in on the next attempt. The first confirmed open or
+digest so a change in an earlier release is taken in on the next attempt. If the imported rows are
+damaged, Kuvo rebuilds them only with a complete v1 file, a readable unconfirmed import record
+and no confirmation receipt. The first confirmed open or
 save makes the database authoritative. A later trial between database versions keeps that format.
 The v2 file supplies the fields needed before startup, including the public key that selects a staged
 Keychain identity. It omits the shared values, receipts, leadership history and forwarding copy. Kuvo
@@ -110,7 +112,8 @@ edits that file, its edits cannot grant membership or make a different computer 
 
 The database records a digest of the accepted rows, import state and previous revision. After commit,
 `run/setup.head` records the new revision. An interrupted publication can leave that receipt one commit
-behind. Kuvo finishes it before the next change. A missing, damaged or older database cannot start a
+behind. The running owner takes the saved change even if publication fails and finishes publication
+before the next change. A missing, damaged or older database cannot start a
 fresh setup in place of a confirmed one. If a restore leaves an older database beside a newer receipt,
 opening stops and keeps the files. A complete restore of both together is a consistent snapshot.
 Backups shared with another computer carry the accepted setup, never the local identity database.

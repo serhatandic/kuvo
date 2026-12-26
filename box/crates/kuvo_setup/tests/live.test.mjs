@@ -1034,3 +1034,28 @@ test("a blocked trial mirror cannot reject a saved label or block the next edit"
   assert.deepEqual([first.status, next.status], [200, 200]);
   assert.deepEqual(next.json.labels.map(row => row.name).sort(), ["First", "Next"]);
 });
+
+test("a damaged trial mirror is rebuilt from the complete earlier file", async t => {
+  const { computer } = await bench(t);
+  const box = computer("Studio"), trial = path.join(box.home, "run/test-storage-trial");
+  write(trial, "earlier");
+  await box.start();
+  assert.equal((await post(box, "kuvo/work-queue/labels", { add: "Saved" })).status, 200);
+  await box.stop();
+  const full = fs.readFileSync(linkPath(box));
+  const db = new DatabaseSync(path.join(box.home, "run/setup.db"));
+  assert.equal(db.prepare("SELECT confirmed FROM state").get().confirmed, 0);
+  db.exec("UPDATE shared SET json='{}' WHERE kind='queueLabels'");
+  db.close();
+  await box.start();
+  await box.stop();
+  assert.deepEqual(fs.readFileSync(linkPath(box)), full);
+  const repaired = new DatabaseSync(path.join(box.home, "run/setup.db"), { readOnly: true });
+  assert.equal(repaired.prepare("SELECT confirmed FROM state").get().confirmed, 0);
+  const row = repaired.prepare("SELECT json FROM shared WHERE kind='queueLabels'").get();
+  repaired.close();
+  assert.deepEqual(JSON.parse(row.json), JSON.parse(full).shared.queueLabels);
+  fs.unlinkSync(trial);
+  await box.start();
+  assert.deepEqual(readSetup(linkPath(box)).shared.queueLabels, JSON.parse(full).shared.queueLabels);
+});
