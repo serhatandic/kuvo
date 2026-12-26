@@ -123,15 +123,16 @@ fn distinct<'a>(mut iter: impl Iterator<Item = &'a str>) -> bool { let mut s = H
 const INVALID: &str = "The catalog contains invalid items.";
 
 /// The entries of a kind this version can read, each ID once. One it can't is left out by itself: a
-/// newer kind of entry, or a mistake in one, never takes the rest of the list with it.
-fn entries<T: serde::de::DeserializeOwned>(raw: &Value, area: &str, valid: impl Fn(&T) -> bool) -> Result<Vec<T>, String> {
+/// newer kind of entry, or a mistake in one, never takes the rest of the list with it. Each comes with
+/// what it was read from, so a digest is of that very entry.
+fn entries<'a, T: serde::de::DeserializeOwned>(raw: &'a Value, area: &str, valid: impl Fn(&T) -> bool) -> Result<Vec<(T, &'a Value)>, String> {
     let rows = raw.get(area).and_then(Value::as_array).ok_or(INVALID)?;
     if rows.len() > MAX_ENTRIES { return Err(INVALID.into()); }
     let mut ids = HashSet::new();
     Ok(rows.iter().filter_map(|row| {
         let id = row.get("id").and_then(Value::as_str).filter(|id| valid_id_63(id))?;
         let entry = T::deserialize(row).ok().filter(&valid)?;
-        ids.insert(id).then_some(entry)
+        ids.insert(id).then_some((entry, row))
     }).collect())
 }
 
@@ -147,11 +148,6 @@ pub(super) fn as_shown(body: &Value, digest: &str) -> bool {
     body.get("digest").is_none_or(|shown| shown.as_str() == Some(digest))
 }
 
-/// The entry of `id` in an area, as the list has it. (The first, as [`entries`] takes it.)
-fn raw_entry<'a>(raw: &'a Value, area: &str, id: &str) -> Option<&'a Value> {
-    raw.get(area)?.as_array()?.iter().find(|row| row.get("id").and_then(Value::as_str) == Some(id))
-}
-
 pub fn parse_catalog(raw: &Value) -> Result<Catalog, String> {
     if raw.get("format").and_then(Value::as_u64) != Some(1) { return Err("The catalog has an unsupported format.".into()); }
     let revision = match raw.get("revision") {
@@ -159,31 +155,30 @@ pub fn parse_catalog(raw: &Value) -> Result<Catalog, String> {
         Some(value) => value.as_u64().ok_or(INVALID)?,
     };
     // A new sign-in can come with different endpoint or icon requirements.
-    let mut apps = entries(raw, "apps", |a: &CatalogApp| {
+    let apps: Vec<CatalogApp> = entries(raw, "apps", |a: &CatalogApp| {
         matches!(a.auth.as_str(), "open" | "oauth" | "token" | "broker")
             && a.id.len() <= 52 && non_empty(&a.title, 100) && non_empty(&a.category, 50)
             && non_empty(&a.summary, 200) && is_endpoint(&a.url) && valid_logo(a.logo.as_deref())
-    })?;
+    })?.into_iter().map(|(mut app, row)| { app.digest = entry_digest(row); app }).collect();
     let skills = entries(raw, "skills", |s: &CatalogSkill| {
         non_empty(&s.title, 100) && non_empty(&s.category, 50) && non_empty(&s.summary, 200) && non_empty(&s.version, 64) && valid_catalog_skill_files(&s.files)
     })?;
     // Never offer a bot without all its dependencies or silently change its routine.
-    let mut agents = entries(raw, "agents", |a: &CatalogAgent| {
+    let agents: Vec<CatalogAgent> = entries(raw, "agents", |a: &CatalogAgent| {
         non_empty(&a.title, 100) && non_empty(&a.category, 50) && non_empty(&a.summary, 200) && non_empty(&a.version, 64)
             && non_empty(&a.instructions, 8000) && non_empty(&a.suggested_model.id, 200) && non_empty(&a.suggested_model.provider_id, 80)
             && distinct(a.apps.iter().map(String::as_str)) && a.apps.iter().all(|id| is_item_id(id) && apps.iter().any(|app| &app.id == id))
-            && distinct(a.skills.iter().map(String::as_str)) && a.skills.iter().all(|id| is_item_id(id) && skills.iter().any(|skill| &skill.id == id))
+            && distinct(a.skills.iter().map(String::as_str)) && a.skills.iter().all(|id| is_item_id(id) && skills.iter().any(|(skill, _)| &skill.id == id))
             && a.personality.as_ref().is_none_or(|id| non_empty(id, 100))
             && a.look.as_ref().is_none_or(CatalogLook::valid)
             && a.routines.len() <= 10 && distinct(a.routines.iter().map(|r| r.id.as_str()))
             && a.routines.iter().all(|r| valid_id_63(&r.id) && non_empty(&r.title, 100) && non_empty(&r.note, 2000) && matches!(r.every.as_str(), "1d" | "1w"))
-    })?;
-    for app in &mut apps { app.digest = raw_entry(raw, "apps", &app.id).map(entry_digest).unwrap_or_default(); }
-    for agent in &mut agents {
-        let with: Vec<&Value> = raw_entry(raw, "agents", &agent.id).into_iter()
-            .chain(agent.skills.iter().filter_map(|id| raw_entry(raw, "skills", id))).collect();
-        agent.digest = entry_digest(&serde_json::json!(with));
-    }
+    })?.into_iter().map(|(mut agent, row)| {
+        let its = agent.skills.iter().filter_map(|id| skills.iter().find(|(skill, _)| &skill.id == id)).map(|(_, row)| *row);
+        agent.digest = entry_digest(&serde_json::json!(std::iter::once(row).chain(its).collect::<Vec<_>>()));
+        agent
+    }).collect();
+    let skills = skills.into_iter().map(|(skill, _)| skill).collect();
     let cat = Catalog { format: 1, revision, apps, skills, agents };
     if cat.apps.iter().all(|a| a.auth == "broker") && cat.skills.is_empty() && cat.offered_agents().next().is_none() {
         return Err("The catalog has no available items.".into());
@@ -352,7 +347,8 @@ impl CatalogStore {
             request = request.header(IF_NONE_MATCH, tag);
         }
         let resp = request.send().await.map_err(|e| SkillFailure::new(502, e.to_string()))?;
-        if resp.status() == reqwest::StatusCode::NOT_MODIFIED { return Ok(false); }
+        // (Only an answer where it was told what's here: otherwise it says nothing about the list.)
+        if resp.status() == reqwest::StatusCode::NOT_MODIFIED && etag.is_some() { return Ok(false); }
         if resp.status() != reqwest::StatusCode::OK { return Err(SkillFailure::new(502, DOWNLOAD_FAILED)); }
         let tag = resp.headers().get(ETAG).cloned();
         let bytes = limited_bytes(resp, MAX_CATALOG).await?;
@@ -545,10 +541,12 @@ mod tests {
         serde_json::to_string(&list).unwrap()
     }
 
-    async fn answered(store: &mut CatalogStore, body: &str) -> Result<bool, SkillFailure> {
+    async fn answered(store: &mut CatalogStore, body: &str) -> Result<bool, SkillFailure> { answered_with(store, "200 OK", body).await }
+
+    async fn answered_with(store: &mut CatalogStore, status: &str, body: &str) -> Result<bool, SkillFailure> {
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         store.refresh_url = format!("http://{}/v1/marketplace/signed", server.local_addr().unwrap());
-        tokio::join!(store.refresh(), serve(&server, "200 OK", body)).0
+        tokio::join!(store.refresh(), serve(&server, status, body)).0
     }
 
     #[tokio::test]
@@ -580,6 +578,9 @@ mod tests {
             assert_eq!(store.catalog().revision, ours, "{what}");
             assert!(!store.cache_file.exists(), "{what}");
         }
+        // "Nothing new" to a check that didn't say what it has.
+        assert!(answered_with(&mut store, "304 Not Modified", "").await.is_err());
+        assert_eq!(store.page_read(), CatalogCheck::Failed);
         assert!(answered(&mut store, &good).await.unwrap());
         assert_eq!(store.catalog().skills[0].version, (ours + 1).to_string());
 
@@ -640,5 +641,15 @@ mod tests {
         assert_ne!(changed(&|l| l["apps"][0]["newer"] = 1.into()).0, was.0);
         assert_ne!(changed(&|l| l["agents"][0]["instructions"] = "Something else.".into()).1, was.1);
         assert_ne!(changed(&|l| l["skills"][0]["files"][0]["content"] = "---\nname: changed\n---\n".into()).1, was.1);
+        // One it can't read before it, by the same ID, names nothing: the digest is of the one that's shown.
+        for (area, digest) in [("apps", 0), ("agents", 1), ("skills", 1)] {
+            let with = |change: &str| changed(&|l| {
+                l[area][0]["newer"] = change.into();
+                let id = l[area][0]["id"].clone();
+                l[area].as_array_mut().unwrap().insert(0, serde_json::json!({ "id": id, "kind": "unreadable" }));
+            });
+            let pick = |(app, agent): (String, String)| if digest == 0 { app } else { agent };
+            assert_ne!(pick(with("one")), pick(with("another")), "{area}");
+        }
     }
 }

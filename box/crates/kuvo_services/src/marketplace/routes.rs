@@ -516,6 +516,17 @@ impl MarketplaceService {
         find()
     }
 
+    /// Why this bot can't be added here: a skill it comes with is already here by that name, with
+    /// other files than the ones shown with the bot.
+    fn another_skill(&self, agent: &CatalogAgent, state: &Installations) -> Option<(u16, Value)> {
+        let cat = self.catalog.catalog();
+        let other = cat.skills.iter().filter(|listed| agent.skills.contains(&listed.id)).find(|listed| {
+            state.skills.iter().find(|own| own.name == listed.id)
+                .is_some_and(|own| own.files.len() != listed.files.len() || !listed.files.iter().all(|file| own.files.contains(file)))
+        })?;
+        Some(no(409, &format!("Your skill “{}” isn’t the one this bot comes with. Update or remove it in Marketplace, then add the bot.", other.title)))
+    }
+
     /// Where an integration's picture is read, where it has one.
     pub(super) fn logo_route(&self, app: &InstalledApp) -> Option<String> {
         (app.logo.is_some() || (app.origin == "catalog" && self.catalog.offered_apps().iter().any(|a| a.id == app.id)))
@@ -917,6 +928,7 @@ impl MarketplaceService {
                 let Some(agent) = cat.offered_agents().find(|a| a.id == id && a.version == ver && as_shown(body, &a.digest)) else {
                     return Err(no(409, BOT_CHANGED));
                 };
+                if let Some(refused) = self.another_skill(agent, &state) { return Err(refused); }
                 let add: Vec<InstalledSkill> = agent.skills.iter().filter(|sid| !state.skills.iter().any(|s| s.name == **sid))
                     .filter_map(|sid| cat.skills.iter().find(|s| s.id == *sid).map(Self::offer_skill)).collect();
                 if add.iter().any(|s| self.files_on_this_box(&s.name)) { return Err(no(409, "A skill required by this bot already exists as a local skill on the main computer.")); }
@@ -1327,6 +1339,8 @@ impl MarketplaceService {
         if agent.skills.iter().any(|id| !state.skills.iter().any(|s| s.name == *id)) {
             return no(409, "This computer is still receiving the required skills. Try again shortly.");
         }
+        // (The main computer checks this too, from the version that names it on.)
+        if let Some(refused) = self.another_skill(agent, &state) { return refused; }
         let model = model.cloned().unwrap_or_default();
         // (The engine started for one of its models; a coding agent's runs without it.)
         let start = !bots.runs_with_agents(&model);

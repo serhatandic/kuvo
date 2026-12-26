@@ -164,6 +164,47 @@ test("an integration, a bot or a skill that changed since it was shown isn't add
   assert.equal(bots(lab.home).length, 2);
 });
 
+test("a bot isn't added with a skill of the same name that isn't the one shown with it", { timeout: 120000 }, async t => {
+  const { computer } = await bench(t, { agents: true });
+  const served = { [SIGNED]: signedCatalog(list(fixtureRevision)) };
+  const at = await service(t, served);
+  const lab = await computer("Lab", undefined, () => ({ KUVO_TEST_MARKETPLACE_CATALOG: at + SIGNED }));
+  homeOf(lab.home);
+  const ready = await lab.start().ready();
+  const ask = async (method, route, body) => {
+    const answer = await request(ready, method, `kuvo/marketplace/${route}`, body, { "x-kuvo-from": "app" });
+    assert.equal(offShape(method, `kuvo/marketplace/${route}`, answer), null);
+    return answer;
+  };
+  await until(() => fs.existsSync(keptCatalog(lab.home)), "The list never came.");
+  const agent = `agents/${fixtureAgent.id}`, skill = `skills/${fixtureAgent.skills[0]}`, title = fixtureCatalog().skills.find(each => each.id === fixtureAgent.skills[0]).title;
+  const old = (await ask("GET", skill)).json;
+  assert.equal((await ask("POST", `${skill}/add`, { version: old.version, revision: old.revision })).status, 200);
+
+  // The list's skill has other files since, and the bot is shown with those.
+  served[SIGNED] = signedCatalog(list(fixtureRevision + 1, made => {
+    const own = made.skills.find(each => each.id === fixtureAgent.skills[0]);
+    own.files = made.skills.find(each => each.id !== own.id).files;
+    own.version = "2.0.0";
+  }));
+  assert.equal((await ask("POST", "refresh")).json.refreshed, true);
+  const shown = (await ask("GET", agent)).json, computerKey = shown.computers[0].key;
+  const offered = (await ask("GET", `${agent}/options?computer=${encodeURIComponent(computerKey)}`)).json.models.find(each => each.providerID === "antigravity");
+  const add = () => ask("POST", `${agent}/add`, { computer: computerKey, version: shown.version, digest: shown.digest, request: "a-request-with-its-skill", model: { providerID: offered.providerID, id: offered.id } });
+  const refused = await add();
+  assert.equal(refused.status, 409, refused.text);
+  assert.equal(refused.json.message, `Your skill “${title}” isn’t the one this bot comes with. Update or remove it in Marketplace, then add the bot.`);
+  assert.deepEqual(bots(lab.home), []);
+  const kept = (await ask("GET", skill)).json;
+  assert.equal(kept.revision, old.revision, "the person's own skill stays as it is");
+
+  // As the sentence says: updated, it's the one shown.
+  assert.equal((await ask("POST", `${skill}/add`, { ...kept.available, was: kept.revision })).status, 200);
+  const made = await add();
+  assert.equal(made.status, 201, made.text);
+  assert.equal(bots(lab.home).length, 1);
+});
+
 test("another computer adds a bot only as it was shown here, and checks its own list once first", { timeout: 150000 }, async t => {
   const { computer, leases } = await bench(t, { agents: true, presenceEvents: true });
   const first = signedCatalog(list(fixtureRevision));
