@@ -105,6 +105,7 @@ impl Vault {
             let mut bot = json!({"id":format!("bot_{at}"),"title":name,"face":{"bot":format!("bot_{at}"),"color":(["sky","mint","amber","pink","indigo"][at%5]),
                 "shape":(["squircle","round","bloom","dome","loaf"][at%5]),"face":"calm"}});
             bot["place"] = json!(["This Mac", "Mac mini", "hetzner"][place]);
+            if place > 0 { bot["elsewhere"] = json!(true); }
             if let Some(line) = line { bot["line"] = json!(line); }
             bot
         }).collect::<Vec<_>>();
@@ -113,7 +114,8 @@ impl Vault {
                 Value::Array(list) => list.iter_mut().for_each(|each| offer(each, bots, missing)),
                 Value::Object(fields) => {
                     if let Some(many) = fields.get_mut("many") {
-                        many["choices"] = json!(bots);
+                        many["choices"] = json!([]);
+                        many["all"] = json!(true);
                         many["value"] = json!([]);
                         if missing { many["line"] = json!("Mac Studio hasn’t said yet which bots it has."); }
                     }
@@ -123,17 +125,19 @@ impl Vault {
             }
         }
         offer(&mut self.page, &bots, missing);
+        self.page["bots"] = json!(bots);
         rows_mut(&mut self.page, &mut |row| {
             for action in row.get_mut("actions").and_then(Value::as_array_mut).into_iter().flatten().filter(|action| action["id"] == "who") {
                 let Some(fields) = action["form"]["fields"].as_array_mut() else { continue };
                 fields.retain(|field| !field["id"].as_str().is_some_and(|id| id.starts_with("bot-")));
                 for (at, bot) in bots.iter().enumerate().rev() {
-                    let value = if bot["title"] == "Foreman" { "own" } else if at == twins + 1 { "ask" } else { "no" };
+                    let value = if bot["title"] == "Foreman" { "own" } else if at == twins + 1 { "ask" } else { continue };
                     let mut field = json!({"id":format!("bot-{}", bot["id"].as_str().unwrap()),"title":bot["title"],"kind":"choice","value":value,"face":bot["face"],
                         "choices":[{"id":"own","title":"Without asking","verified":value!="own"},{"id":"ask","title":"Ask each time","verified":value=="no"},{"id":"no","title":"Remove"}]});
                     field["line"] = bot["place"].clone();
                     fields.insert(0, field);
                 }
+                action["form"]["rest"] = json!({"value":"no","choices":[{"id":"own","title":"Without asking","verified":true},{"id":"ask","title":"Ask each time","verified":true},{"id":"no","title":"Remove"}]});
             }
         });
     }

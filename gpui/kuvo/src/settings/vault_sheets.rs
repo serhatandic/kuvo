@@ -44,6 +44,8 @@ impl Which {
 pub struct Bots {
     /// Each bot, by id and name, with its computer where the add sheets say it.
     pub bots: Vec<(String, String, Option<String>)>,
+    /// Why some may be missing (a computer that hasn't said its bots yet).
+    pub missing: Option<String>,
 }
 
 pub enum VaultSheetEvent {
@@ -255,6 +257,14 @@ impl VaultSheet {
             picking.picked.insert(id.to_owned());
         }
         cx.notify();
+    }
+
+    /// The bots as the page has them now (one heard of or gone since it opened).
+    pub fn bots_are(&mut self, bots: Bots, cx: &mut Context<Self>) {
+        if self.bots != bots && !bots.bots.is_empty() {
+            self.bots = bots;
+            cx.notify();
+        }
     }
 
     /// Who may use what's imported: `bots`, `nobody` or a bot's id.
@@ -656,6 +666,7 @@ impl VaultSheet {
                         }))
                         .into_any_element(),
                 ];
+                body.extend(self.bots.missing.clone().map(|words| div().debug_selector(|| "vault-import-bots-missing".into()).child(muted(words)).into_any_element()));
                 body.extend(left_out.map(|words| div().debug_selector(|| "vault-import-left-out".into()).child(muted(words)).into_any_element()));
                 body.extend(picking.problem.clone().map(|why| Self::problem_drawn("vault-import-problem", why, cx)));
                 body

@@ -1988,6 +1988,11 @@ What a client must know that the routes don't say.
   `value.layout` is `add` is itself the button of its one action. A form's choice with `look: "menu"`
   is picked from a menu, and `deletes` names the row's action that its Delete button runs. A client
   that knows none of these draws the row as any other.
+  The Vault's page has every bot once, in `bots` (`elsewhere`: on another computer). A form with
+  `rest` has a field `bot-<id>` only for the bots that may use its item: a client adds one for each
+  other bot, with `rest`'s `value`, `choices` and `can` (with `here`, only for those not `elsewhere`).
+  A choice field whose `many` has `all` offers all of them, those in its `value` first. A form without
+  `rest` is an older computer's, and has them all.
   A page whose settings file can't be read has one row, `settings-unread`, which names the file and
   has what helps as its actions.
   Accounts' actions specify placement (button or menu); sign-in sheet actions carry

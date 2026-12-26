@@ -652,7 +652,7 @@ fn open_vault<'a>(cx: &'a mut TestAppContext, appearance: Appearance, page: Valu
     let the_box = MovingVault { stand_in: StandIn::at(Replies::Never, NOW), page: Arc::new(Mutex::new(page.clone())), seen: Arc::default() };
     let read: kuvo_box::settings_pages::Page = serde_json::from_value(page).unwrap();
     let (at, found) = read.action(row, action).expect("the action");
-    let form = found.form.clone().expect("its form");
+    let form = read.whole(found.form.as_ref().expect("its form"));
     let target = Target { section: "vault".into(), row: row.into(), was: form.revision.clone().unwrap_or_else(|| at.revision.clone()), action: action.into() };
     let client = BoxClient::new(the_box.clone());
     let window = cx.add_window(move |_, cx| FormSheet::new(client, false, target, form, cx));
@@ -697,12 +697,13 @@ fn some_of_many_bots_are_searched_for_and_picked(cx: &mut TestAppContext) {
         let mut page = vault_page(list, None, 0);
         let who = &mut page["groups"][0]["rows"][0]["add"]["menu"][0]["form"]["fields"][2];
         who["choices"] = json!([{ "id": "bots", "title": "My Bots" }, { "id": "some", "title": "Only Some" }, { "id": "nobody", "title": "Nobody for Now" }]);
-        who["many"] = json!({ "id": "bots", "on": "some", "value": [], "choices": (0..count).map(|at| {
+        who["many"] = json!({ "id": "bots", "on": "some", "value": [], "choices": [], "all": true });
+        page["bots"] = (0..count).map(|at| {
             let mut bot = json!({ "id": format!("bot_{at}"), "title": format!("Helper {at}") });
             bot["place"] = json!(if at % 4 == 0 { "Mac mini" } else { "This Mac" });
             if at % 4 == 0 { bot["line"] = json!("Mac mini"); }
             bot
-        }).collect::<Vec<_>>() });
+        }).collect();
         page
     };
     // A few stand side by side, each with its computer.
@@ -716,7 +717,7 @@ fn some_of_many_bots_are_searched_for_and_picked(cx: &mut TestAppContext) {
     // Another computer's are heard of, and it's checked again: a list now, what's picked still picked.
     // (One of this computer's was deleted meanwhile: it goes. One that's picked stays to be seen.)
     let mut now = page("l2", 32);
-    now["groups"][0]["rows"][0]["add"]["menu"][0]["form"]["fields"][2]["many"]["choices"].as_array_mut().unwrap().retain(|bot| bot["id"] != "bot_4" && bot["id"] != "bot_5");
+    now["bots"].as_array_mut().unwrap().retain(|bot| bot["id"] != "bot_4" && bot["id"] != "bot_5");
     vault.becomes(now);
     type_in(&sheet, cx, "name", "OPENAI_KEY");
     let search = |cx: &mut VisualTestContext, text: &str| {
