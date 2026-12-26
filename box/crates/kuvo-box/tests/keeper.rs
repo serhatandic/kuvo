@@ -156,12 +156,8 @@ impl Computer {
     }
 
     fn ready(&self, after: Option<&ProcessIdentity>) -> ProcessIdentity {
-        self.ready_within(Duration::from_secs(30), after)
-    }
-
-    fn ready_within(&self, limit: Duration, after: Option<&ProcessIdentity>) -> ProcessIdentity {
         until(
-            limit,
+            kuvo_keeper::fleet::keeper_trial_limit(),
             "resident answers authenticated kuvo/info",
             || {
                 let pid = fs::read_to_string(self.home.join("run/link.pid")).ok()?;
@@ -1509,8 +1505,8 @@ fn a_keeper_never_takes_another_homes_resident_for_its_own() {
         );
 
         drop(serving);
-        // (Turned away just before, it's started again only 15 seconds on, the keeper's own pause.)
-        let own = computer.ready_within(Duration::from_secs(15 + 30), None);
+        // The keeper's pause after being turned away counts against the same trial.
+        let own = computer.ready(None);
         assert_ne!(own, foreign, "{case}");
         until(
             Duration::from_secs(30),

@@ -43,7 +43,8 @@ pub fn peer_transfer_limit() -> Duration {
     Duration::from_millis(TIMING.peer_transfer_ms)
 }
 
-pub(crate) fn keeper_trial_limit() -> Duration {
+/// Time from selecting a trial release for its resident to answer.
+pub fn keeper_trial_limit() -> Duration {
     Duration::from_millis(TIMING.keeper_trial_ms)
 }
 
