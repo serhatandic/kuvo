@@ -4845,8 +4845,14 @@ test('OpenCode hosted usage prices the shared billed corpus and keeps known chan
   const fixture=name=>new URL('../../box/test/fixtures/usage/'+name,import.meta.url);const expected=JSON.parse(fs.readFileSync(fixture('opencode-hosted-expected.json'),'utf8'));
   const today=Math.floor(Date.now()/86400000)*86400000,shift=today-2*86400000-Date.parse('2026-11-12T00:00:00Z');
   const folder=path.join(box.home,'data','opencode');fs.mkdirSync(folder,{recursive:true});
+  // OpenCode waits for the reader, including when it creates a new channel while Kuvo runs.
+  const writer=file=>{
+    const db=new DatabaseSync(file);
+    db.exec('PRAGMA busy_timeout=5000');
+    return db;
+  };
   const files=[];for(const [name,sql] of Object.entries(expected.databases)){
-    const file=path.join(folder,name);files.push(file);const db=new DatabaseSync(file);db.exec('PRAGMA journal_mode=WAL;');
+    const file=path.join(folder,name);files.push(file);const db=writer(file);db.exec('PRAGMA journal_mode=WAL;');
     db.exec(fs.readFileSync(fixture(sql),'utf8').replace(/\b1794\d{9}\b/g,s=>String(Number(s)+shift)));db.close();
     assert.ok(!fs.existsSync(file+'-wal'));assert.ok(!fs.existsSync(file+'-shm'));
   }
@@ -4866,14 +4872,13 @@ test('OpenCode hosted usage prices the shared billed corpus and keeps known chan
   await until(async()=> (await read()).rows.some(r=>r.provider==='opencode-go'&&r.id===plan.id&&r.estimated===false),'Go history did not use its plan identity');
   // Both closed WAL databases were read; unrecognized files cannot replace them.
   write(path.join(folder,'opencode-broken.db'),'a database temporarily unreadable');
-  const unrelated=new DatabaseSync(path.join(folder,'opencode-unrelated.db'));unrelated.exec('CREATE TABLE notes(id INTEGER)');unrelated.close();
+  const unrelated=writer(path.join(folder,'opencode-unrelated.db'));unrelated.exec('CREATE TABLE notes(id INTEGER)');unrelated.close();
   await refresh();assert.deepEqual(normalize((await read()).totals.opencode),normalize(first.totals.opencode));
   const bad=files.find(file=>file.endsWith('opencode-next.db')),good=files.find(file=>file.endsWith('opencode.db'));
   const priorBad=fs.readFileSync(bad);await resident.stop();write(bad,'a database unreadable on restart');
   resident=box.start();call=box.connect(await resident.ready());await refresh();
   await until(async()=>JSON.stringify(normalize((await read()).totals.opencode))===JSON.stringify(normalize(first.totals.opencode)),'Kept hosted spend did not survive unreadable channel at restart');
-  // (As OpenCode does, it waits while the box reads.)
-  const db=new DatabaseSync(good);db.exec('PRAGMA busy_timeout=5000');db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run('m-new','s2','assistant',99,today-86400000,today-86400000,JSON.stringify({model:{providerID:'opencode-go',id:'glm-5.2'},cost:1,tokens:{input:10}}));db.close();
+  const db=writer(good);db.prepare('INSERT INTO session_message VALUES (?,?,?,?,?,?,?)').run('m-new','s2','assistant',99,today-86400000,today-86400000,JSON.stringify({model:{providerID:'opencode-go',id:'glm-5.2'},cost:1,tokens:{input:10}}));db.close();
   const sum=data=>data.totals.opencode.reduce((n,d)=>n+d.cost,0);await refresh();await until(async()=>Math.abs(sum(await read())-sum(first)-1)<1e-12,'The readable channel update was blocked by an unreadable one');
   await resident.stop();write(bad,priorBad);resident=box.start();call=box.connect(await resident.ready());await refresh();
   await until(async()=>Math.abs(sum(await read())-sum(first)-1)<1e-12,'Recovered channel changed the total');
@@ -4882,7 +4887,7 @@ test('OpenCode hosted usage prices the shared billed corpus and keeps known chan
   await resident.stop();write(bad,priorBad);write(good,priorGood);resident=box.start();call=box.connect(await resident.ready());await refresh();await until(async()=>Math.abs(sum(await read())-sum(first)-1)<1e-12,'Both channels recovered without changing counts');
   await resident.stop();fs.unlinkSync(bad);fs.unlinkSync(good);resident=box.start();call=box.connect(await resident.ready());await refresh();
   await until(async()=>(await read()).rows.every(r=>r.service!=='opencode'),'Removing hosted databases left stale rows');
-  const only=new DatabaseSync(good);only.exec('CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,time_updated INTEGER,data TEXT)');only.prepare('INSERT INTO message VALUES (?,?,?,?,?)').run('only-go','s1',today+1000,today+1000,JSON.stringify({role:'assistant',time:{completed:today+1000},providerID:'opencode-go',modelID:'glm-5.2',cost:1,tokens:{input:10}}));only.close();
+  const only=writer(good);only.exec('CREATE TABLE message(id TEXT PRIMARY KEY,session_id TEXT,time_created INTEGER,time_updated INTEGER,data TEXT)');only.prepare('INSERT INTO message VALUES (?,?,?,?,?)').run('only-go','s1',today+1000,today+1000,JSON.stringify({role:'assistant',time:{completed:today+1000},providerID:'opencode-go',modelID:'glm-5.2',cost:1,tokens:{input:10}}));only.close();
   await refresh();await until(async()=>{const rows=(await read()).rows.filter(r=>r.service==='opencode');return rows.length===1&&rows[0].provider==='opencode-go'&&rows[0].days.reduce((n,d)=>n+d.tokens,0)===10;},'A provider without usage in this window must not get a history row');
 });
 
