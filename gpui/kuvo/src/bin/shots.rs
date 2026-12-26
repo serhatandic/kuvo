@@ -40,6 +40,8 @@ mod usage_card;
 mod plan_caps;
 
 /// The bots and group chats pinned on top of the list, in every state (`pins-*`).
+#[path = "shots/group_faces.rs"]
+mod group_faces;
 #[path = "shots/pins.rs"]
 mod pins;
 
@@ -10174,7 +10176,7 @@ fn main() -> anyhow::Result<()> {
     usage_card::shots(&mut cx, &only, &out)?;
     plan_caps::shots(&mut cx, &only, &out)?;
     joined::shots(&mut cx, &only, &out)?;
-    group_faces_shots(&mut cx, &only, &out)?;
+    group_faces::shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);
     if !later.is_empty() {
         drifted.push(("first run, launch, home, dots, pieces or group faces", later));
@@ -10195,47 +10197,6 @@ fn stopped_on_drift(drifted: &[(&str, Vec<String>)]) -> anyhow::Result<()> {
         }
     }
     anyhow::bail!("{} drew what the box can't send: the stand-in has drifted from the box", if drifted.len() == 1 { "A screen".to_owned() } else { format!("{} screens", drifted.len()) })
-}
-
-/// Group chats' faces in the Bots sidebar (`faces1128-groups`): chats of 3 bots (unread), 2 and
-/// 5 (one on another computer), in light and dark.
-fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
-    let slug = "faces1128-groups";
-    if !only.is_empty() && !only.iter().any(|wanted| wanted == slug) {
-        return Ok(());
-    }
-    for appearance in [Appearance::Light, Appearance::Dark] {
-        cx.update(|cx| {
-            Theme::set_appearance(appearance, cx);
-            use kuvo::yours::{Change, change};
-            change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
-            change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
-        });
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        stand_in.set_usage_sample(UsageSample::Cards);
-        let client = BoxClient::new(stand_in);
-        let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?;
-        let any = window.into();
-        cx.update_window(any, |root, window, cx| {
-            let workspace = root.downcast::<Workspace>().expect("the workspace");
-            workspace.update(cx, |workspace, cx| {
-                workspace.set_now(NOW, cx);
-                workspace.read_at_once(cx);
-                pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
-            });
-        })?;
-        cx.run_until_parked();
-        cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
-        cx.update_window(any, |_, window, _| window.refresh())?;
-        cx.run_until_parked();
-        let image = cx.capture_screenshot(any)?;
-        let name = format!("{slug}-{}.png", appearance.slug());
-        image.save(out.join(&name))?;
-        println!("{name}: {}x{}", image.width(), image.height());
-        cx.update_window(any, |_, window, _| window.remove_window())?;
-        cx.run_until_parked();
-    }
-    Ok(())
 }
 
 /// The quiet dots (`dots1127-*`): the sidebar's foot with a grey dot, a blue dot and none; the Bots list;
