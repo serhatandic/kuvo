@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import http from "node:http";
+import { createHash } from "node:crypto";
+import { crc32 } from "node:zlib";
 import {
   boxBinary, isolatedEnv, localRelay, privateHome, readJSON, releasedStart, request, scratch, startBox, until, write,
 } from "./adapter.mjs";
@@ -149,7 +152,10 @@ export const Cursor = {
   auth: {
     async login({ openBrowser, store, signal, apiKeyName, onLoginUrl }) {
       log({ op: "login", openBrowser: Boolean(openBrowser), apiKeyName });
-      onLoginUrl?.("https://cursor.example.test/login?kuvo=1");
+      if (!existsSync(join(root, "no-page"))) onLoginUrl?.("https://cursor.example.test/login?kuvo=1");
+      // (A person who takes that many seconds on the page.)
+      const takes = readJson(join(root, "login-takes.json"), undefined);
+      if (takes !== undefined) setTimeout(() => writeFileSync(join(root, "login-complete"), ""), takes * 1000);
       const why = await waitFile("login-complete", signal);
       if (why === "aborted") {
         log({ op: "login-cancelled" });
@@ -373,6 +379,72 @@ export function seedCursorSession(home, id, { directory = home, model = "compose
       JSON.stringify({ threads: { [CURSOR_PROVIDER]: { state } } }),
     );
   }
+}
+
+/** An archive with one file, stored as it is. */
+export function storedZip(entryName, data) {
+  const name = Buffer.from(entryName, "utf8");
+  const crc = crc32(data) >>> 0;
+  const size = data.length;
+  const local = Buffer.alloc(30 + name.length);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(20, 4);
+  local.writeUInt32LE(crc, 14);
+  local.writeUInt32LE(size, 18);
+  local.writeUInt32LE(size, 22);
+  local.writeUInt16LE(name.length, 26);
+  name.copy(local, 30);
+  const cdOffset = local.length + size;
+  const cd = Buffer.alloc(46 + name.length);
+  cd.writeUInt32LE(0x02014b50, 0);
+  cd.writeUInt16LE(20, 4);
+  cd.writeUInt16LE(20, 6);
+  cd.writeUInt32LE(crc, 16);
+  cd.writeUInt32LE(size, 20);
+  cd.writeUInt32LE(size, 24);
+  cd.writeUInt16LE(name.length, 28);
+  name.copy(cd, 46);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(1, 8);
+  eocd.writeUInt16LE(1, 10);
+  eocd.writeUInt32LE(cd.length, 12);
+  eocd.writeUInt32LE(cdOffset, 16);
+  return Buffer.concat([local, data, cd, eocd]);
+}
+
+/**
+ * Bun's archive from a server of the test's, `lasts` seconds long (a slow connection), and the
+ * settings that send a box to it. `cut` ends each answer after that part of it, `stall` leaves it
+ * open there without another byte. `asked`: the ranges asked for so far.
+ */
+export async function slowBun(folder, { lasts = 0 } = {}) {
+  const archive = storedZip("bun-stand-in/bun", Buffer.concat([fs.readFileSync(resolveCursorBun(folder)), Buffer.alloc(200_000, "\n")]));
+  const bun = { asked: [], lasts, cut: undefined, stall: undefined };
+  const server = http.createServer(async (req, res) => {
+    const from = Number(/^bytes=(\d+)-/.exec(req.headers.range ?? "")?.[1] ?? 0);
+    bun.asked.push(from);
+    res.writeHead(from ? 206 : 200, { "content-type": "application/zip", "content-length": String(archive.length - from) });
+    const step = Math.ceil(archive.length / Math.max(1, bun.lasts * 5));
+    for (let at = from; at < archive.length && !res.destroyed; at += step) {
+      if (bun.cut !== undefined && at >= bun.cut * archive.length) return res.destroy();
+      while (bun.stall !== undefined && at >= bun.stall * archive.length && !res.destroyed) await new Promise(done => setTimeout(done, 50));
+      res.write(archive.subarray(at, at + step));
+      if (bun.lasts) await new Promise(done => setTimeout(done, 200));
+    }
+    res.end();
+  });
+  await new Promise(done => server.listen(0, "127.0.0.1", done));
+  return Object.assign(bun, {
+    size: archive.length,
+    env: {
+      KUVO_CURSOR_BUN: "",
+      KUVO_CURSOR_BUN_VERSION: "1.4.5-conformance",
+      KUVO_CURSOR_BUN_URL: `http://127.0.0.1:${server.address().port}/bun.zip`,
+      KUVO_CURSOR_BUN_SHA256: createHash("sha256").update(archive).digest("hex"),
+    },
+    close: () => new Promise(done => { server.close(done); server.closeAllConnections(); }),
+  });
 }
 
 /** One resident running against the stand-in Cursor SDK. */

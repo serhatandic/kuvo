@@ -1170,6 +1170,10 @@ impl SignIn {
             out.extend(Self::reopen_page(attempt).map(|button| div().flex().child(button).into_any_element()));
             return out;
         }
+        // (None yet: its agent is still getting ready.)
+        if !is_page(&attempt.url) {
+            return out;
+        }
         let url = attempt.url.clone();
         out.push(
             div()

@@ -604,7 +604,9 @@ impl BoxClient {
 
     /// How a sign-in goes, as the box says (the engine's status, with its failure in words).
     pub fn sign_in_status(&self, side: Side, account: &str, attempt: &str) -> Result<Status> {
-        let wait = if self.streams() { "" } else { "&wait=20" };
+        // Another computer answers once there's news, instead of being asked each second. (Where this
+        // one waits for the page's return, how that goes is its own news.)
+        let wait = if self.here() || self.awaits_sign_in_return(&account_return_key(side, account, attempt)) { "" } else { "&wait=20" };
         let status = self.value(&sign_in_client(Request::get(format!("kuvo/sign-in/status?integration={}&attempt={}{}{wait}", query_value(account), query_value(attempt), side.agents_query()))));
         if matches!(&status, Err(Error::Refused(refusal)) if refusal.status == 404) {
             self.stop_sign_in_return(&account_return_key(side, account, attempt));

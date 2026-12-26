@@ -482,6 +482,11 @@ impl TwoComputers {
         self.command(on, "relay.carried", json!([]), ANSWERING)["bytes"].as_u64().expect("bytes")
     }
 
+    /// And in how many messages.
+    pub fn carried_messages(&self, on: &str) -> u64 {
+        self.command(on, "relay.carried", json!([]), ANSWERING)["frames"].as_u64().expect("frames")
+    }
+
     /// Stops computer `on`'s box, as one switched off: your other computers stop reaching it.
     pub fn stop_box(&self, on: &str) {
         let _ = self.command(on, "box.stop", json!([]), STOPPING);

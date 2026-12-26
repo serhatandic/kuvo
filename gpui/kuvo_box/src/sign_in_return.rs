@@ -76,6 +76,10 @@ impl BoxClient {
         self.sign_in_returns.0.lock().unwrap_or_else(|e| e.into_inner()).retain(|key, _| !key.starts_with(prefix) || active(key));
     }
 
+    pub(crate) fn awaits_sign_in_return(&self, key: &str) -> bool {
+        self.sign_in_returns.0.lock().unwrap_or_else(|e| e.into_inner()).contains_key(key)
+    }
+
     pub(crate) fn close_sign_in_return(&self, key: &str) {
         if let Some(armed) = self.sign_in_returns.0.lock().unwrap_or_else(|e| e.into_inner()).get(key) { armed.close(); }
     }

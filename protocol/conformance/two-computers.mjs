@@ -12,8 +12,8 @@
 // goes with it all the same (adapter.mjs `tied`), and only its folder under /tmp stays.
 //
 // KUVO_BOX_BIN: the box both run; KUVO_TEST_BOX_A or KUVO_TEST_BOX_B (optional): another for that
-// one (an earlier release's, to see the two work together: both join on KUVO_BOX_BIN, as a
-// released box waits for a person to let another in, then that one starts again on it). `relay.carried` answers what `on` has
+// one (an earlier release's, to see the two work together: both then start joined already, as a
+// released box waits for a person to let another in). `relay.carried` answers what `on` has
 // sent over the relay so far, `{frames, bytes}`. KUVO_TEST_CHROME_BUILD (optional): a Chrome for Testing build, as
 // a box keeps one (its `chromium-version` beside it), given to B as its browser, read only.
 // KUVO_TEST_ANALYTICS_URL (optional): a test's own capture server on this computer, where both
@@ -28,8 +28,11 @@ import { boxBinary, relayAddress, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { claudeEnvironment, seedSession } from "./claude.mjs";
 import { standInCodex } from "./codex.mjs";
+import { slowBun, writeStandInCursorSdk } from "./cursor.mjs";
 import * as artifacts from "./artifacts-db.mjs";
+import { seedPeerSetup } from "./peer-fixture.mjs";
 import * as queue from "./queue-store.mjs";
+import { readSetup } from "./setup-store.mjs";
 
 const cleanups = [];
 let ending;
@@ -66,12 +69,23 @@ try {
   const a = await computer("A", boxA, () => ({ ...shell, ...untracked(boxA) }));
   const search = process.env.KUVO_TEST_BROWSER_SEARCH;
   const b = await computer("B", boxB, () => ({ ...shell, ...untracked(boxB), ...(chrome ? { KUVO_BROWSER_IDLE: "60", KUVO_BROWSER_TAB_IDLE: "3600", ...(search ? { KUVO_SEARCH: search } : {}) } : {}) }));
-  for (const { env, agents } of [a, b]) {
+  for (const { env, agents, home } of [a, b]) {
     env.KUVO_CODEX_ROOT = agents.root;
     // Codex, signed out, whose browser sign-in returns to a page of its own on that computer.
     agents.browserSignIn = () => {
       standInCodex(agents.root, { signedIn: null });
       fs.writeFileSync(path.join(agents.root, "browser-sign-in"), "yes");
+    };
+    // Grok Build not used yet, on a connection that takes `lasts` seconds for what it needs first,
+    // and a person who takes `person` on its page. From the box's next start.
+    agents.grokBuild = async (lasts, person) => {
+      const control = path.join(agents.root, "grok");
+      fs.mkdirSync(control, { recursive: true });
+      writeStandInCursorSdk(home, control);
+      fs.writeFileSync(path.join(control, "login-takes.json"), String(person));
+      const bun = await slowBun(control, { lasts });
+      cleanups.unshift(() => bun.close());
+      Object.assign(env, bun.env);
     };
   }
   if (process.env.KUVO_TEST_CLAUDE_ON_B === "1") {
@@ -106,17 +120,29 @@ try {
     fs.mkdirSync(path.join(b.home, "browser"), { recursive: true });
     fs.symlinkSync(fs.realpathSync(chrome), path.join(b.home, "browser", "current"));
   }
-  const running = { A: a.start(boxBinary()) };
-  const ask = a.connect(await running.A.ready());
-  const setup = (await ask("GET", "kuvo/setup")).json;
-  const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
-  assert.equal(invite.status, 201, invite.text);
-  await until(() => leases.leaseFor(setup.setup), "A never claimed its setup on the relay.");
-  const joined = await b.join(invite.json.code, { joinWith: boxBinary() });
-  assert.equal(joined.code, 0, joined.log);
-  running.B = b.start(boxBinary());
+  const running = {};
+  let ask;
+  if (boxA || boxB) {
+    // (An earlier release can't run on what a newer one saved: both start joined, on a setup either reads.)
+    const [seeded] = [a, b].map((each, index) => seedPeerSetup(each.home, relay.url, index + 1));
+    const { setup } = readSetup(path.join(a.home, "run/link.json"));
+    leases.seed({ id: setup.id, primary: seeded.main.key, sign: seeded.main.sign }, Object.fromEntries(seeded.rows.map(row => [row.key, row.sign])), 1);
+    running.A = a.start();
+    ask = a.connect(await running.A.ready());
+    running.B = b.start();
+  } else {
+    running.A = a.start();
+    ask = a.connect(await running.A.ready());
+    const setup = (await ask("GET", "kuvo/setup")).json;
+    const invite = await ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
+    assert.equal(invite.status, 201, invite.text);
+    await until(() => leases.leaseFor(setup.setup), "A never claimed its setup on the relay.");
+    const joined = await b.join(invite.json.code);
+    assert.equal(joined.code, 0, joined.log);
+    running.B = b.start();
+  }
   const theirs = b.connect(await running.B.ready());
-  const key = { A: setup.you.key, B: (await theirs("GET", "kuvo/setup")).json.you.key };
+  const key = { A: (await ask("GET", "kuvo/setup")).json.you.key, B: (await theirs("GET", "kuvo/setup")).json.you.key };
   const connected = async (...both) => {
     for (const [here, there] of both) {
       await until(async () => (await here("GET", "kuvo/computers")).json?.computers?.some((row) => row.key === there && row.reach === "connected"),
@@ -124,18 +150,6 @@ try {
     }
   };
   await connected([ask, key.B], [theirs, key.A]);
-  let [askA, askB] = [ask, theirs];
-  if (boxA) {
-    await running.A.stop();
-    running.A = a.start();
-    askA = a.connect(await running.A.ready());
-  }
-  if (boxB) {
-    await running.B.stop();
-    running.B = b.start();
-    askB = b.connect(await running.B.ready());
-  }
-  if (boxA || boxB) await connected([askA, key.B], [askB, key.A]);
   clearTimeout(starting);
   const computers = { A: a, B: b };
   const address = computer => relayAddress(Buffer.from(readJSON(path.join(computer.home, "run/link.json")).secret, "base64url"));
