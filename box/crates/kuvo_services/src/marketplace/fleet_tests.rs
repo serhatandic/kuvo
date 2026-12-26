@@ -22,6 +22,8 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio::net::TcpListener;
+#[path = "../../../kuvo_agents/tests/reach/mod.rs"]
+mod reach;
 use tokio_rustls::{
     TlsAcceptor,
     rustls::{
@@ -991,7 +993,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     }
     // A stand-in agent is already connected to Kuvo's MCP before this
     // integration is signed in, and keeps that very same connection.
-    use kuvo_agents::tool_relay::{AgentTools, EngineApi, SettingsServers, ToolPlaces, ToolRelay};
+    use kuvo_agents::tool_relay::{EngineApi, SettingsServers, ToolPlaces, ToolRelay};
     struct Engine;
     impl EngineApi for Engine {
         fn call<'a>(
@@ -1005,10 +1007,8 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
         }
     }
     let home = root.path().join("Studio");
-    std::fs::create_dir_all(home.join("run/agents")).unwrap();
-    std::fs::write(home.join("run/socket.key"), "ab".repeat(32)).unwrap();
     let relay = ToolRelay::with_host(
-        Some(home.join("run/agents/relay.json")),
+        reach::run_folder(&home),
         Arc::new(ToolPlaces::default()),
         Arc::new(SettingsServers::new(home.clone(), Arc::new(Engine))),
     )
@@ -1026,15 +1026,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
             .unwrap()
             .is_empty()
     );
-    let AgentTools::Http { url, headers, .. } = relay
-        .agent_tools(session, holder, false)
-        .await
-        .unwrap()
-        .unwrap()
-    else {
-        panic!("Expected HTTP tools")
-    };
-    let key = headers[0].1.clone();
+    let reach::Tools { url, authorization: key, .. } = reach::tools(&relay, session, holder).await;
     relay.watch_tool_catalog(home.join("box/marketplace/mcp-tools-v1.json"));
     let opened = client.post(&url).header("Authorization", &key)
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"stand-in","version":"1"}}})).send().await.unwrap();
@@ -1135,16 +1127,8 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     }
     drop(events);
     assert!(!listed.to_string().contains(&token));
-    let AgentTools::Stdio { env, .. } = ({
-        relay.set_forwarder(Some(std::env::current_exe().unwrap()));
-        relay
-            .agent_tools(session, holder, false)
-            .await
-            .unwrap()
-            .unwrap()
-    }) else {
-        panic!("Expected stdio tools")
-    };
+    relay.set_forwarder(Some(std::env::current_exe().unwrap()));
+    let env = relay.agent_tools(session, holder, false).await.unwrap().unwrap().env;
     assert!(!format!("{env:?}").contains(&token));
     assert!(!format!("{env:?}").contains("marketplace/mcp"));
     assert!(
@@ -1250,7 +1234,7 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     FileStore::new(&desk).put(&old_id, &Grant {
         server:app.url.clone(), access:"legacy-fixture-credential".into(), signed_at:1, ..Grant::default()
     }).unwrap();
-    let desk_relay = ToolRelay::with_host(None, Arc::new(ToolPlaces::default()),
+    let desk_relay = ToolRelay::with_host(reach::run_folder(&desk), Arc::new(ToolPlaces::default()),
         Arc::new(SettingsServers::new(desk.clone(), Arc::new(Engine)))).unwrap();
     desk_relay.set_native(Arc::new(crate::browser::tools::ToolServer::new(desk.clone(), false).unwrap()));
     kuvo_store::settings::project_opencode(&desk).unwrap();
@@ -1303,19 +1287,20 @@ async fn marketplace_fleet_walks_three_separate_oauth_sign_ins_and_offers_away_c
     assert!(!std::fs::read_to_string(desk.join("config/opencode/opencode.json")).unwrap().contains("Old-Example"));
     assert!(found.servers.iter().any(|s| s.name == "Other"));
     let holder = desk_relay.allocate_holder();
+    desk_relay.set_forwarder(Some("kuvo-box".into()));
     let names = desk_relay.relayed_servers("ses_new", holder, &desk, &found, false).await.unwrap();
     let mut names = names.iter().map(|s| s.name.as_str()).collect::<Vec<_>>();
     names.sort_unstable();
     assert_eq!(names, vec!["OldEditedNative", "OldSignedIn", "Other", "OtherAccount"]);
-    let AgentTools::Http {url, headers, ..} = desk_relay.agent_tools("ses_new", holder, false).await.unwrap().unwrap() else {panic!("Expected HTTP tools")};
-    let answer = client.post(&url).header("Authorization", &headers[0].1)
+    let reach::Tools { url, authorization, .. } = reach::tools(&desk_relay, "ses_new", holder).await;
+    let answer = client.post(&url).header("Authorization", &authorization)
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"stand-in","version":"1"}}})).send().await.unwrap();
     assert_eq!(answer.status(), StatusCode::OK);
     let session_id = answer.headers()["mcp-session-id"].to_str().unwrap().to_owned();
-    let answer = client.post(&url).header("Authorization", &headers[0].1).header("Mcp-Session-Id", &session_id)
+    let answer = client.post(&url).header("Authorization", &authorization).header("Mcp-Session-Id", &session_id)
         .json(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}})).send().await.unwrap().json::<Value>().await.unwrap();
     assert!(named(&answer["result"], "integration_example__lookup"), "{answer}");
-    let answer = client.post(&url).header("Authorization", &headers[0].1).header("Mcp-Session-Id", &session_id)
+    let answer = client.post(&url).header("Authorization", &authorization).header("Mcp-Session-Id", &session_id)
         .json(&json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"integration_example__lookup","arguments":{}}})).send().await.unwrap().json::<Value>().await.unwrap();
     assert_eq!(answer["result"]["content"][0]["text"], "example result");
     desk_relay.shutdown().await;

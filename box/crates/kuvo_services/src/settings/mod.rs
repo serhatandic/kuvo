@@ -220,6 +220,7 @@ impl Settings {
             Section::Storage => vec!["box/projects.json", "run/storage-sizes.json"],
             Section::Computer => vec!["run/permissions.json"],
             Section::Archived => vec!["run/stopped", "run/engine.json"],
+            // (`vault.db` says itself when it changes: `Resident::changes`.)
             Section::Vault => vec![
                 "box/vault/items.json",
                 "box/vault/grants.json",

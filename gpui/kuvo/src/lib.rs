@@ -81,6 +81,7 @@ pub mod start_in;
 #[cfg(feature = "stand-in")]
 pub mod stand_in;
 pub mod terminal;
+pub mod this_app;
 pub mod this_kuvo;
 pub mod time;
 pub mod title_bar;

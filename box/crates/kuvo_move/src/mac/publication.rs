@@ -462,7 +462,7 @@ pub fn settle_started(home: &Home, account: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn is_account_home(home: &Home, account: &Path) -> io::Result<bool> {
+pub(super) fn is_account_home(home: &Home, account: &Path) -> io::Result<bool> {
     let target = home.root().canonicalize()?;
     Ok(account
         .join(".kuvo-code")

@@ -407,7 +407,9 @@ async fn lookup(root: &Path, key: &str) -> io::Result<Option<Saved>> {
     if !valid_key(key) {
         return Ok(None);
     }
-    for family in ["message-receipts", "outbox"] {
+    // (Settling writes its receipt, then takes it out of the outbox: one that did so between these
+    // two reads is in its receipt by now.)
+    for family in ["message-receipts", "outbox", "message-receipts"] {
         if let Some(saved) = disk::read::<Saved>(&file(root, family, key)).await? {
             if saved.format_version > 1 {
                 return Err(io::Error::other("Unsupported message receipt format."));

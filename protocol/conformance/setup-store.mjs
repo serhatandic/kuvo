@@ -49,6 +49,7 @@ export function readSetup(file) {
 // Give a stopped fixture an earlier version's complete setup for its next start.
 export function seedEarlierSetup(file, link) {
   if (link.formatVersion === 2) throw new Error("A small setup file can't seed a complete setup");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(link));
   for (const name of ["setup.db-wal", "setup.db-shm", "setup.db", "setup.head"]) {
     fs.rmSync(path.join(path.dirname(file), name), { force: true });

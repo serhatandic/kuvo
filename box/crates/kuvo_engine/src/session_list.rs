@@ -1372,9 +1372,6 @@ struct Listed {
     /// The provider and time first observed at work, beside public list facts.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "workProvider")]
     work_provider: Option<String>,
-    /// A bot's own conversation's model (`Facts::model`), beside its facts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    model: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "workSince")]
     work_since: Option<u64>,
     /// A pending ask for its starter only, kept out of the public waiting facts.
@@ -1590,7 +1587,8 @@ struct Facts {
     has_run: bool,
     #[serde(skip)]
     work_provider: Option<String>,
-    /// A bot's own conversation's model, for what keeps it with the bot.
+    /// A bot's own conversation's model, for what keeps it with the bot. It isn't saved, so it's
+    /// none after a start until it's read again.
     #[serde(skip)]
     model: Option<Value>,
     #[serde(skip)]
@@ -1918,6 +1916,12 @@ impl Snapshot {
                 }
             }
             let place = "bridge";
+            // (A bot's model is no part of its row, neither shown nor saved: whoever follows it hears
+            // of another, and the row keeps its number.)
+            if self.sessions.get(&id).is_some_and(|row| row.facts.model != facts.model) {
+                self.sessions.update(&id, |row| row.facts.model.clone_from(&facts.model));
+                changed = true;
+            }
             if let Some(row) = self.sessions.get(&id) {
                 if row.facts == facts && row.place.as_deref() == Some(place) {
                     continue;
@@ -1940,7 +1944,6 @@ impl Snapshot {
                     stopped: facts.stopped,
                     has_run: facts.has_run,
                     work_provider: facts.work_provider.clone(),
-                    model: facts.model.clone(),
                     work_since,
                     ask_for_bot: facts.ask_for_bot,
                     asking_message: facts.asking_message.clone(),
@@ -2207,10 +2210,9 @@ async fn load(home: &Path) -> Option<Snapshot> {
             row.facts.work.clone_from(&row.work);
             row.facts.provider.clone_from(&row.provider);
             row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
+            row.facts.stopped = row.stopped;
             row.facts.has_run = row.has_run;
             row.facts.work_provider.clone_from(&row.work_provider);
-            row.facts.model.clone_from(&row.model);
-            row.facts.stopped = row.stopped;
             row.facts.ask_for_bot = row.ask_for_bot;
             row.facts.asking_message.clone_from(&row.asking_message);
             row.facts.waiting_for_ask_news = row.waiting_for_ask_news;

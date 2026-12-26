@@ -1806,6 +1806,11 @@ pub async fn run(
                 let account = kuvo_os::platform::Account::current()?.home;
                 let home = kuvo_store::home::Home::new(home)?;
                 kuvo_move::mac::settle_started(&home, &account)?;
+                match kuvo_move::mac::retire_old_helper(&home, &account)? {
+                    kuvo_move::mac::Old::None => {}
+                    kuvo_move::mac::Old::Gone => println!("kuvo-box: the Kuvo Helper an earlier beta left was taken away."),
+                    kuvo_move::mac::Old::Stays(why) => eprintln!("kuvo-box: the Kuvo Helper an earlier beta left stays: {why}."),
+                }
                 Ok(())
             };
             if let Err(error) = settlement() {

@@ -1525,6 +1525,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "queue-search", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_search) },
     Screen { slug: "queue-item", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item) },
     Screen { slug: "queue-item-long-title", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item) },
+    Screen { slug: "queue-item-long-title-narrow", width: 760., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item) },
     Screen { slug: "queue-item-status", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item_status) },
     Screen { slug: "queue-item-labels", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item_labels) },
     Screen { slug: "queue-item-elsewhere", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(queue_item_elsewhere) },
@@ -2116,6 +2117,8 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "market-page-collections", width: 1280., height: 1500., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-collections-narrow", width: 820., height: 1900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-skill", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-up-hover", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
+    Screen { slug: "market-page-skill-up-pressed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-skill-offer", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-skill-added", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
     Screen { slug: "market-page-skill-checking", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: None },
@@ -2790,6 +2793,7 @@ fn presses(slug: &str) -> &'static [&'static str] {
     match slug {
         "bots-add-menu" | "column-new" => &["new-menu"],
         "column-more" => &["column-more"],
+        "market-page-skill-up-pressed" => &["window-up"],
         "queue-filter-menu" => &["queue-filter"],
         "suggest-settings-places" => &["row-suggestion-model-menu"],
         "column-help" | "help-menu" => &["column-more", "key:up", "key:enter"],
@@ -7313,7 +7317,7 @@ fn main() -> anyhow::Result<()> {
                     "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)
-                    "insights-large-narrowest" => 440.,
+                    "insights-large-narrowest" | "queue-item-long-title-narrow" => 440.,
                     slug if slug.starts_with("column-title-") && slug.contains("-smallest") => 440.,
                     "sidebar-narrow-bots" | "p1-cloud-strip" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
@@ -7357,7 +7361,7 @@ fn main() -> anyhow::Result<()> {
             _ if screen.slug.starts_with("bot-memory") => bot_memory_setup(&stand_in, memory_state(screen.slug)),
             "tooltip-bot-mark" => stand_in.set_bot_now("bot_mira", serde_json::json!({ "working": 1, "asking": 0, "state": "working", "since": NOW - 60_000. })),
             _ if screen.slug.starts_with("queue-sub-items-") => stand_in.work_item_fixture("wqi_231", serde_json::json!({ "relations": [{ "item": "wqi_243", "kind": "parent-of" }, { "item": "wqi_237", "kind": "parent-of" }] }), None),
-            "queue-item-long-title" => stand_in.work_item_fixture("wqi_231", serde_json::json!({ "title": "Keep what was typed when the sign-up email is taken, and say which field to change, without clearing the password or the plan that was picked" }), None),
+            "queue-item-long-title" | "queue-item-long-title-narrow" => stand_in.work_item_fixture("wqi_231", serde_json::json!({ "title": "Keep what was typed when the sign-up email is taken, and say which field to change, without clearing the password or the plan that was picked" }), None),
             _ if screen.slug.starts_with("queue-note-faces") => stand_in.work_item_notes_by_everyone(),
             "queue-item-related" => {
                 stand_in.work_item_fixture("wqi_244", serde_json::json!({ "title": "Switching to Rust stops a computer for a whole-home copy, and the Mini was down for sixteen minutes" }), None);
@@ -9686,10 +9690,11 @@ fn main() -> anyhow::Result<()> {
             }
             // The pointer resting on a row or mark, where the batch's screens say.
             // The pointer on a mark, where the shots kept where it's drawn (batch 2's tooltips).
-            if matches!(screen.slug, "tooltip-bot-mark" | "tooltip-computer-dot" | "projects-menu-read-all" | "projects-header-hover" | "project-menu-read" | "project-menu-elsewhere" | "project-plus-elsewhere") {
+            if matches!(screen.slug, "tooltip-bot-mark" | "tooltip-computer-dot" | "projects-menu-read-all" | "projects-header-hover" | "project-menu-read" | "project-menu-elsewhere" | "project-plus-elsewhere" | "market-page-skill-up-hover") {
                 use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput};
                 let name = match screen.slug {
                     "tooltip-bot-mark" => "bot-bot_mira-mark",
+                    "market-page-skill-up-hover" => "window-up",
                     "tooltip-computer-dot" => "computer-dot-key_studio",
                     "projects-menu-read-all" | "projects-header-hover" => "header-projects",
                     "project-menu-read" => "project-Website",

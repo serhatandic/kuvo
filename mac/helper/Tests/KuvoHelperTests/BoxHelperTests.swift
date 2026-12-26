@@ -1265,20 +1265,74 @@ private final class InTheTests {}
         let (tools, called) = try standInLaunchd(running: [nil], kickstart: 0)
         let copy = HelperInApp.place(in: app)
         let opener = tools.appending(path: "open").path
-        await HelperInApp.ask(in: app, helper: Self.helperID, opener: opener)
-        #expect(text(called) == "open -n -g -a \(copy.path) --args ask\n")
+        #expect(await HelperInApp.ask(in: app, helper: Self.helperID, opener: opener) == .asked)
+        #expect(text(called) == "open -W -n -g -a \(copy.path) --args ask\n")
         // Asked, it asks macOS (here, says so) and ends, with nothing started.
         #expect(try Self.ran(BoxHelperBundle.executable(of: copy).path, ["ask"], environment: ["HOME": home.path, "KUVO_TEST_UNINSTALL_TOOLS": tools.path]).status == 0)
         #expect(text(called).split(separator: "\n").last == "open asked")
         // Kuvo.app where only you can read it, another program in its place, or none: never started.
         try write(called, "")
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shared.path)
-        await HelperInApp.ask(in: app, helper: Self.helperID, opener: opener)
+        #expect(await HelperInApp.ask(in: app, helper: Self.helperID, opener: opener) == .onlyYours)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: shared.path)
-        await HelperInApp.ask(in: app, helper: "run.kuvo.code.other.box", opener: opener)
-        await HelperInApp.ask(in: shared.appending(path: "None.app"), helper: Self.helperID, opener: opener)
+        #expect(await HelperInApp.ask(in: app, helper: "run.kuvo.code.other.box", opener: opener) == .notKuvos)
+        #expect(await HelperInApp.ask(in: shared.appending(path: "None.app"), helper: Self.helperID, opener: opener) == .missing)
         #expect(text(called) == "")
+        // One that doesn't end is given up on.
+        let hangs = tools.appending(path: "hangs")
+        try write(hangs, "#!/bin/sh\nexec sleep 30\n", executable: true)
+        let began = Date()
+        guard case .failed = await HelperInApp.ask(in: app, helper: Self.helperID, opener: hangs.path, limit: .milliseconds(300)) else { Issue.record("it's said to have asked"); return cleanUp() }
+        #expect(Date().timeIntervalSince(began) < 10)
         cleanUp()
+    }
+
+    /// macOS knows the copy only once that has asked, so nothing goes on before it has, and what kept it
+    /// from asking is said to the box.
+    @Test @MainActor func anAskWaitsForTheCopyInTheAppAndSaysWhatBecameOfIt() async throws {
+        let shared = URL(filePath: "/private/tmp/kuvo-trial4-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: shared, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
+        defer { try? FileManager.default.removeItem(at: shared) }
+        let app = shared.appending(path: "Kuvo.app")
+        try FileManager.default.copyItem(at: appBundle, to: app)
+        let host = BoxHelperHost(home: box, keychain: keychain, prefix: Self.helperID, app: Self.app)
+        defer { host.stop(); cleanUp() }
+        let order = folder.appending(path: "order"), opener = folder.appending(path: "open")
+        host.opener = opener.path
+        host.askPermission = { kind in
+            let before = (try? String(contentsOf: order, encoding: .utf8)) ?? ""
+            try? Data("\(before)own \(kind.rawValue)\n".utf8).write(to: order)
+        }
+        try await host.start()
+        func ask(_ app: URL) async throws -> [String: Any]? {
+            try? FileManager.default.removeItem(at: order)
+            let answer = try await post(json(host.file), "/permissions/ask", ["permission": "accessibility", "app": app.path])
+            #expect(answer.status == 200)
+            return answer.json["copy"] as? [String: Any]
+        }
+        // (As `open` is: back once the program is started, or, told to wait (-W), once it has ended.)
+        try write(opener, """
+        #!/bin/sh
+        asks() { sleep 1; echo copy >> '\(order.path)'; }
+        for word in "$@"; do [ "$word" != -W ] || { asks; exit 0; }; done
+        asks > /dev/null 2>&1 &
+        """, executable: true)
+        let asked = try await ask(app)
+        #expect(asked?["state"] as? String == "asked")
+        until { text(order).split(separator: "\n").count == 2 }
+        #expect(text(order) == "copy\nown accessibility\n")
+        // It can't be opened: said, in macOS's words, and Kuvo Helper still asks for itself.
+        try write(opener, "#!/bin/sh\necho 'The application cannot be opened: -10810' >&2\nexit 1\n", executable: true)
+        let failed = try await ask(app)
+        #expect(failed?["state"] as? String == "failed" && (failed?["why"] as? String)?.contains("-10810") == true)
+        #expect(text(order) == "own accessibility\n")
+        // None that macOS could list for everyone: never opened, and said which.
+        let missing = try await ask(shared.appending(path: "None.app"))
+        #expect(missing?["state"] as? String == "missing")
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: shared.path)
+        let mine = try await ask(app)
+        #expect(mine?["state"] as? String == "private")
+        #expect(text(order) == "own accessibility\n")
     }
 
     @Test func itSaysWhatMacOSAllowsItInAProcessOfItsOwn() throws {

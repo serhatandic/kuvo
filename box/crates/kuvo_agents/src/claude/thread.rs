@@ -4364,35 +4364,20 @@ async fn tool_servers(
     directory: &Path,
 ) -> io::Result<(Value, String)> {
     let millis = |timeout: Duration| u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-    let wiring = Wiring { http_only: false, servers: true, brief: false };
+    let wiring = Wiring { servers: true, brief: false };
     let wired = relay.wire(session, holder, directory, wiring).await?;
     let key = wired.key();
     let mut servers = serde_json::Map::new();
-    if let Some(tools) = wired.tools {
-        let entry = match tools {
-            AgentTools::Http { url, headers, timeout, .. } => {
-                let headers: BTreeMap<String, String> = headers.into_iter().collect();
-                json!({ "type":"http", "url":url, "headers":headers, "timeout":millis(timeout) })
-            }
-            AgentTools::Stdio { command, args, env, timeout, .. } => {
-                let env: BTreeMap<String, String> = env_text(env).into_iter().collect();
-                json!({ "type":"stdio", "command":command, "args":args_text(&args), "env":env, "timeout":millis(timeout) })
-            }
-        };
-        servers.insert(crate::tool_relay::TOOL_SERVER_NAME.into(), entry);
+    if let Some(AgentTools { command, args, env, timeout, .. }) = wired.tools {
+        let env: BTreeMap<String, String> = env_text(env).into_iter().collect();
+        servers.insert(crate::tool_relay::TOOL_SERVER_NAME.into(),
+            json!({ "type":"stdio", "command":command, "args":args_text(&args), "env":env, "timeout":millis(timeout) }));
     }
-    for server in wired.servers {
-        let entry = match server.program {
-            Some(program) => json!({
-                "type":"stdio", "command":program.command, "args":program.args, "env":program.env,
-                "timeout":millis(program.timeout),
-            }),
-            None => json!({
-                "type":"http", "url":server.url, "headers":{ "Authorization":server.authorization },
-                "timeout":millis(server.timeout),
-            }),
-        };
-        servers.insert(server.name, entry);
+    for crate::tool_relay::RelayedServer { name, program } in wired.servers {
+        servers.insert(name, json!({
+            "type":"stdio", "command":program.command, "args":program.args, "env":program.env,
+            "timeout":millis(program.timeout),
+        }));
     }
     Ok((Value::Object(servers), key))
 }

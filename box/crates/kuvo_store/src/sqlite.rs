@@ -552,9 +552,10 @@ impl<S: Schema> Database<S> {
 }
 
 /// Ends this process at a named point of a save, as a crash would, where a test asks for it:
-/// `KUVO_TEST_DATABASE_STOP=<file's name>:<point>:<how many times it's reached first>`.
+/// `KUVO_TEST_DATABASE_STOP=<file's name>:<point>:<how many times it's reached first>`. A file
+/// that's written whole stops as `<its folder's name>:draft`, before it has its own name.
 #[cfg(debug_assertions)]
-fn stop_for_test(file: &str, point: &str) {
+pub(crate) fn stop_for_test(file: &str, point: &str) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static ASKED: LazyLock<Option<(String, usize)>> = LazyLock::new(|| {
         let asked = std::env::var("KUVO_TEST_DATABASE_STOP").ok()?;

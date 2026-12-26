@@ -345,7 +345,9 @@ impl QueueView {
             return self.page.walk.clone();
         }
         let Some(item) = self.item(id) else { return Vec::new() };
-        self.view().or(self.queue()).map(|said| said.items.iter().filter(|each| each.status == item.status).map(|each| each.id.clone()).collect()).unwrap_or_default()
+        // (The list under it may be of a label it doesn't wear, as when a link opened it.)
+        let lists = |said: &&kuvo_box::work_queue::QueueSaid| said.items.iter().any(|each| each.id == *id);
+        self.view().filter(lists).or(self.queue()).map(|said| said.items.iter().filter(|each| each.status == item.status).map(|each| each.id.clone()).collect()).unwrap_or_default()
     }
 
     /// Where it is in what the page walks: its place (from 1) and how many there are.
@@ -1021,11 +1023,12 @@ impl QueueView {
             .into_any_element()
     }
 
-    /// The slim bar pinned over the page: where it is ("Work Queue › #231 its title", the way
-    /// back), its ••• menu, and its place in the list it was opened from, with Down and Up.
+    /// The slim bar pinned over the page: its number, its ••• menu, and its place in the list it was
+    /// opened from, with Down and Up. (The way back to that list is the title bar's; to a draft it's
+    /// looked at over, here.)
     fn page_bar(&mut self, item: Option<&Item>, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let back = div()
+        let back = self.return_to_draft.is_some().then(|| div()
             .id("item-back")
             .debug_selector(|| "item-back".into())
             .flex_none()
@@ -1035,7 +1038,7 @@ impl QueueView {
             .hover(|s| s.bg(c.hover))
             .text_color(c.text_muted)
             .on_click(cx.listener(|this, _, _, cx| this.act(Act::Back, cx)))
-            .child(if self.return_to_draft.is_some() { "Back to draft".into() } else { self.scope_name(&self.scope) });
+            .child("Back to draft"));
         // (Its number: its title is right under it. One still waiting for its number is named.)
         let here = item.map(|item| div().debug_selector(|| "item-crumb".into()).min_w_0().truncate().text_color(c.text).child(item.label().unwrap_or_else(|| item.title.clone())));
         let more = item.and_then(|item| self.item_more(item, cx));
@@ -1064,8 +1067,10 @@ impl QueueView {
             .border_color(c.border)
             .bg(c.sidebar)
             .text_ui(TypeSize::Small)
-            .child(back)
-            .when(here.is_some(), |d| d.child(kuvo_ui::OpensMark::new()))
+            .map(|bar| match back {
+                Some(back) => bar.child(back).when(here.is_some(), |bar| bar.child(kuvo_ui::OpensMark::new())),
+                None => bar,
+            })
             .children(here)
             .children(more)
             .child(div().flex_1())

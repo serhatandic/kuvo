@@ -16,6 +16,8 @@ import { allDone, doneRows } from "./done-store.mjs";
 import { sessionOf } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { saveSettings } from "./settings-store.mjs";
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
+import { copyRows, foldRows, vaultFile, vaultRows } from "./vault-rows.mjs";
 import { withBots } from "./vault-page.mjs";
 
 const run = promisify(execFile);
@@ -213,19 +215,97 @@ test("a grant put back from an earlier generation and a deleted pause file count
   const { computer } = await bench(t);
   const box = await computer("Vault");
   const { ask, item } = await create(box, value());
-  const grantsFile = path.join(box.home, "box/vault/grants.json");
   // Isolate the permission generation being replayed from the new default.
   assert.equal((await ask("POST",vault+"/grants",{item:item.id,who:{bots:true},how:null},header)).status,200);
   const grant = { item: item.id, who: { everyone: true }, how: "own" };
   assert.equal((await ask("POST", vault + "/grants", grant, header)).json.grants.length, 1);
-  const older = fs.readFileSync(grantsFile);
+  const older = copyRows(box.home, "grants");
   assert.deepEqual((await ask("POST", vault + "/grants", { ...grant, how: null }, header)).json.grants, []);
-  fs.writeFileSync(grantsFile, older);
+  older.putBack();
   assert.equal((await ask("GET", vault, undefined, header)).json.state.tampered, true);
   assert.deepEqual((await ask("GET", vault + "/grants", undefined, header)).json.grants, []);
   assert.equal((await ask("POST", vault + "/pause", { paused: true }, header)).json.paused, true);
   fs.rmSync(path.join(box.home, "box/vault/paused.json"));
   assert.equal((await ask("GET", vault, undefined, header)).json.state.paused, true);
+});
+
+// (The debug box takes `run/test-storage-trial` for an update that may still go back.)
+test("a vault goes back and forth with the release before while an update is on trial, and never after", {
+  skip: !process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN && "Supply the released kuvo-box in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.", timeout: 180_000,
+}, async t => {
+  const { computer } = await bench(t);
+  const box = await computer("Vault");
+  const older = boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN);
+  const trial = path.join(box.home, "run/test-storage-trial"), folder = path.join(box.home, "box/vault");
+  const secrets = {};
+  /** Starts one of the two, does `act`, and checks it has every login, its password and who may use it. */
+  const during = async (implementation, act) => {
+    const proc = box.start(implementation);
+    const ask = box.connect(await proc.ready());
+    const listed = async () => (await ask("GET", vault, undefined, header)).json;
+    const check = async () => {
+      const { items, state } = await listed();
+      assert.ok(!state.tampered, JSON.stringify(state));
+      assert.deepEqual(items.map(item => item.name).sort(), Object.keys(secrets).sort());
+      const { grants } = (await ask("GET", vault + "/grants", undefined, header)).json;
+      for (const item of items) {
+        assert.deepEqual((await ask("POST", `${vault}/items/${item.id}/same`, { values: { password: secrets[item.name] } }, header)).json, { same: true }, item.name);
+        assert.ok(grants.some(grant => grant.item === item.id), item.name);
+      }
+    };
+    const add = async name => {
+      secrets[name] = value();
+      const added = await ask("POST", vault + "/items", { kind: "login", name, sites: ["example.test"], values: { password: secrets[name] } }, header);
+      assert.equal(added.status, 200, added.text);
+    };
+    const change = async (name, to) => {
+      secrets[to] = value();
+      delete secrets[name];
+      const { id } = (await listed()).items.find(item => item.name === name);
+      const changed = await ask("PATCH", `${vault}/items/${id}`, { name: to, values: { password: secrets[to] } }, header);
+      assert.equal(changed.status, 200, changed.text);
+    };
+    if (Object.keys(secrets).length) await check();
+    await act({ ask, add, change });
+    await check();
+    await proc.stop();
+  };
+  await during(older, async ({ add }) => { await add("First"); await add("Second"); });
+  write(trial, "");
+  await during(undefined, async ({ add, change }) => { await change("First", "First, on trial"); await add("On trial"); });
+  assert.ok(!fs.existsSync(vaultFile(box.home)), "the version it may go back to has all of it");
+  await during(older, async ({ add, change }) => { await change("On trial", "Gone back"); await add("Older"); });
+  await during(undefined, async ({ change }) => { await change("Second", "Second, on trial"); });
+  fs.rmSync(trial);
+  await during(undefined, async ({ add }) => { await add("Confirmed"); });
+  assert.deepEqual(vaultRows(box.home, "items").map(item => item.name), ["First, on trial", "Second, on trial", "Gone back", "Older", "Confirmed"]);
+
+  // Somebody puts the older one over it by hand: it doesn't start once the setup was saved the new way.
+  // Where it wasn't yet, or it has one of its own, it finds a vault it can't read. It touches nothing.
+  const files = ["items.json", "grants.json", "vault.db"].map(name => path.join(folder, name));
+  const before = files.map(file => fs.readFileSync(file)), values = fs.readdirSync(path.join(folder, "values")).sort();
+  const link = path.join(box.home, "run/link.json");
+  let proc = box.start(older);
+  if (JSON.parse(fs.readFileSync(link, "utf8")).formatVersion > 1) {
+    // (It can say it's ready a moment before it ends.)
+    await proc.ready().catch(() => {});
+    await proc.exited;
+    assert.match(proc.log(), /unsupported link state format/);
+    assert.deepEqual(files.map(file => fs.readFileSync(file)), before);
+    t.diagnostic("the release before doesn't start with this setup");
+    seedEarlierSetup(link, readSetup(link));
+    proc = box.start(older);
+  }
+  const ask = box.connect(await proc.ready());
+  t.diagnostic("the release before met a vault it can't read");
+  const shown = await ask("GET", vault, undefined, header);
+  assert.ok(shown.status === 503 || shown.json.state.tampered, shown.text);
+  const refused = await ask("POST", vault + "/items", { kind: "login", name: "Lost", sites: ["example.test"], values: { password: value() } }, header);
+  assert.ok(refused.status >= 400, refused.text);
+  await proc.stop();
+  assert.deepEqual(files.map(file => fs.readFileSync(file)), before);
+  assert.deepEqual(fs.readdirSync(path.join(folder, "values")).sort(), values);
+  await during(undefined, async ({ change }) => { await change("Confirmed", "Still here"); });
 });
 
 test("the other implementation opens and changes the resident's wrapped vault", {
@@ -535,8 +615,9 @@ for (const step of ["vault-claimed", "vault-done"])
     checkNoPlaintext(box.home, [secret, key]);
   });
 
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-test("an update that goes back knows each vault command that ran, and so does the next one", { timeout: 120000, skip: !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to a released kuvo-box from before the database." }, async t => {
+// (0.8.0-beta.103: the last that keeps what was done in files.)
+const previous = process.env.KUVO_CONFORMANCE_BETA103_BOX_BIN;
+test("an update that goes back knows each vault command that ran, and so does the next one", { timeout: 120000, skip: !previous && "Set KUVO_CONFORMANCE_BETA103_BOX_BIN to 0.8.0-beta.103's kuvo-box, from before the database." }, async t => {
   const older = boxBinary(previous), { computer } = await bench(t);
   const box = await computer("Vault", older, () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
   confirmFullAccess(box);
@@ -845,17 +926,17 @@ test("the Mac resident keeps vault values and generations in Helper's disposable
     fs.writeFileSync(hostRecord, authentic);
     await new Promise(resolve => fake.close(resolve));
   }
-  const old = fs.readFileSync(path.join(home, "box/vault/items.json"));
+  const old = copyRows(home, "items");
   assert.equal((await ask("PATCH", itemPath, { name: "Changed credential" })).status, 200);
   await mac.stop();
-  const changed = fs.readFileSync(path.join(home, "box/vault/items.json"));
-  fs.writeFileSync(path.join(home, "box/vault/items.json"), old);
+  const changed = copyRows(home, "items");
+  old.putBack();
   ask = await start();
   const stale = await ask("GET", vault);
   assert.equal(stale.json.state.store, "keychain");
   assert.equal(stale.json.state.tampered, true);
   assert.deepEqual(stale.json.items, []);
-  fs.writeFileSync(path.join(home, "box/vault/items.json"), changed);
+  changed.putBack();
   assert.deepEqual((await ask("POST", itemPath + "/same", { values: { token: secret } })).json, { same: true });
   assert.equal((await ask("DELETE", itemPath)).status, 200);
   checkNoPlaintext(home, [secret]);
@@ -1025,15 +1106,23 @@ test("an unreadable vault item index refuses a new item without replacing the co
   const {computer} = await bench(t);
   const box = await computer("Vault unreadable index");
   const secret = value();
-  const {ask,item} = await create(box,secret);
-  const index = path.join(box.home,"box/vault/items.json");
+  let {proc,ask,item} = await create(box,secret);
+  await proc.stop();
+  foldRows(box.home);
+  const index = vaultFile(box.home);
   const original = fs.readFileSync(index);
   const invalid = Buffer.from("{unreadable");
   fs.writeFileSync(index,invalid);
+  proc = box.start();
+  ask = box.connect(await proc.ready());
+  assert.equal((await ask("GET",vault,undefined,header)).json.state.tampered,true,"it's never shown as an empty vault");
   const refused = await ask("POST",vault+"/items",{kind:"login",name:"Second login",sites:["second.test"],values:{password:value()}},header);
   assert.notEqual(refused.status,200,"an unreadable roster must not be replaced with a new one");
   assert.deepEqual(fs.readFileSync(index),invalid);
+  await proc.stop();
   fs.writeFileSync(index,original);
+  proc = box.start();
+  ask = box.connect(await proc.ready());
   assert.equal((await ask("POST",vault+"/items/"+item.id+"/same",{values:{password:secret}},header)).json.same,true);
   assert.deepEqual((await ask("GET",vault,undefined,header)).json.items.map(row=>row.id),[item.id]);
 });

@@ -8,6 +8,7 @@ const CONVERSATION: &str = "Its conversation is deleted";
 const COMPUTER: &str = "The computer is removed";
 const BOT: &str = "Its bot is deleted, and 30 days in the trash are over";
 const LOCK: &str = "Empty or its holder's line; the lock itself stays";
+const ITEM: &str = "Its item is deleted, and 30 days";
 const DELIVERED: &str = "It's delivered, or can't be any more";
 const DRAFT: &str = "Its file is in place, or the next start";
 const OLD: &str = "An earlier version's: it's taken in, or removed once an update from it is over";
@@ -160,6 +161,9 @@ pub const KEPT: &[Kept] = &[
     // Settings and the setup.
     rows("box/settings.db", &[table("setting", "The setting is taken back")], ONE),
     rows("box/settings-*.db", &[table("setting", "The setting is taken back")], "The next start with a whole one"),
+    rows("box/vault/vault.db", &[
+        table("row", "The item is deleted, or the permission taken back"), table("part", ONE), table("head", ONE), table("pending", "The change is made"),
+    ], ONE),
     lines("box/vault/activity.jsonl", MB, "Its oldest half goes"),
     rows("box/vault/lists/*.db", &[table("*", "Its list is whole, or a newer one takes its place")], "Its list is over"),
     each("box/vault/**", 4 * MB, "Its item is deleted"),
@@ -352,7 +356,8 @@ pub const KEPT: &[Kept] = &[
     each("run/work/notes/**", 256, CONVERSATION),
     each("run/work/.*", 4, LOCK),
     rows("run/work-queue/queue.db", &[
-        table("item", "It's deleted, and 30 days").still(9), table("change", "Every computer has it"), table("fence", "30 days"),
+        table("item", ITEM), table("note", ITEM), table("event", ITEM), table("mention", ITEM), table("part", ITEM),
+        table("version", ITEM), table("said", ITEM), table("change", "Every computer has it"), table("fence", "30 days"),
         table("made", "30 days"), table("receipt", "30 days"), table("state", ONE), table("step", "The newest 2,000"),
     ], ONE),
     theirs("run/work-queue/files/", "Its item is deleted"),

@@ -180,9 +180,9 @@ test("a resident replaced while its agent asks: the next shows the ask once, ref
         "The held stand-in did not ask.");
       assert.deepEqual(asked.resources, ["held.txt"]);
       // On a computer the tools relay listens from the start, and the next
-      // resident listens where it was, for the agents it takes up.
+      // resident has the same keys, for the agents it takes up.
       const relayRecord = path.join(home, "run", "agents", "relay.json");
-      const relayPort = await until(() => existsSync(relayRecord) && readJSON(relayRecord).port,
+      const relayKeys = await until(() => existsSync(relayRecord) && readJSON(relayRecord),
         "The tools relay never listened.");
       const queued = await call("POST", "/prompt", { id: "msg_held_update_2", text: "next", delivery: "queue" });
       assert.equal(queued.status, 200, queued.text);
@@ -191,7 +191,8 @@ test("a resident replaced while its agent asks: the next shows the ask once, ref
       // first read waits for the ask.)
       write(path.join(home, "run", "agent-fixture-slow-replay"), "");
       listener = await restart();
-      await until(() => readJSON(relayRecord).port === relayPort, "The tools relay moved.");
+      assert.equal(readJSON(relayRecord).port, undefined, "No port is opened.");
+      assert.equal(readJSON(relayRecord).socket["@engine"], relayKeys.socket["@engine"]);
       const shown = (await call("GET", "/permission")).json.data;
       assert.deepEqual(shown.map(ask => ask.id), [asked.id]);
       assert.equal((await call("POST", "/permission/per_00_00/reply", { decision: "once" })).status, 404);
