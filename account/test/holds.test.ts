@@ -6,6 +6,7 @@ import {
   admin,
   buy,
   call,
+  checkoutIdOf,
   clock,
   creem,
   db,
@@ -373,6 +374,27 @@ describe("a checkout's state", () => {
     clock.advance(HOUR + MINUTE);
     await minuteJob();
     assert.deepEqual([await state(ana!, waits.json.id), await state(ben!, cancelled.json.id)], ["paid", "paid"]);
+  });
+
+  it("a first payment that failed isn't read as paid, also once Creem cancels it; one paid stays so", async () => {
+    await setCapacity(10);
+    const [ana, ben] = await accounts(2);
+    const licence = async (token: string) => (await call("POST", "/v1/licence/checkout", { token, body: { billing: "monthly" } })).json;
+    const state = async (token: string, id: string) => (await call("GET", `/v1/holds/${id}`, { token })).json.state;
+    const failed = await licence(ana!);
+    const { subscriptionId } = creem().pay(checkoutIdOf(failed.checkoutUrl));
+    for (const status of ["unpaid", "canceled"] as const) {
+      await deliver(creem().setStatus(subscriptionId, status));
+      assert.equal(await state(ana!, failed.requestId), "pending", status);
+    }
+    const good = await licence(ben!);
+    await deliver(creem().setStatus(await pay(good.checkoutUrl), "canceled"));
+    assert.equal(await state(ben!, good.requestId), "paid");
+    // Heard of only once it's over: it may have been charged, so nobody is told it wasn't.
+    const missed = await licence(ana!);
+    const unheard = creem().pay(checkoutIdOf(missed.checkoutUrl)).subscriptionId;
+    await deliver(creem().setStatus(unheard, "canceled"));
+    assert.equal(await state(ana!, missed.requestId), "paid");
   });
 
   it("a licence's checkout reads by its request id: pending, then paid", async () => {

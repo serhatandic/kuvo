@@ -177,9 +177,9 @@ export function checkoutState(deps: Deps, who: Signedin, id: string): { id: stri
   return { id, state: charged(deps, id) ? "paid" : licence.created_at + CHECKOUT_WAIT <= deps.clock.now() ? "expired" : "pending" };
 }
 
-/** Whether a checkout was paid, by its request id (a trial, or a first payment that failed, has paid nothing). */
+/** Whether a checkout was ever paid, by its request id. */
 function charged(deps: Deps, requestId: string): boolean {
-  return !!deps.db.get("SELECT 1 FROM subscriptions WHERE request_id = ?1 AND status NOT IN ('trialing', 'unpaid')", requestId);
+  return !!deps.db.get("SELECT 1 FROM subscriptions WHERE request_id = ?1 AND paid = 1", requestId);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -254,9 +254,9 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
     }
 
     deps.db.run(
-      `INSERT INTO subscriptions (id, account_id, request_id, kind, product_id, status, period_start, period_end, checked_at, created_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)
-       ON CONFLICT (id) DO UPDATE SET product_id = excluded.product_id, status = excluded.status,
+      `INSERT INTO subscriptions (id, account_id, request_id, kind, product_id, status, period_start, period_end, checked_at, created_at, paid)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9, ?10)
+       ON CONFLICT (id) DO UPDATE SET product_id = excluded.product_id, status = excluded.status, paid = MAX(paid, excluded.paid),
          period_start = excluded.period_start, period_end = excluded.period_end, checked_at = excluded.checked_at`,
       sub.id,
       checkout.account_id,
@@ -267,6 +267,9 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
       sub.periodStart,
       sub.periodEnd,
       now,
+      // (Kept once it's so. A trial, or a first payment that failed, has paid nothing, also once it's canceled.
+      // One first heard of as canceled may have been charged, so it counts as paid.)
+      sub.status === "trialing" || sub.status === "unpaid" || (sub.status === "canceled" && known) ? 0 : 1,
     );
     deps.db.run("UPDATE accounts SET creem_customer_id = ?2 WHERE id = ?1 AND creem_customer_id IS NULL", checkout.account_id, sub.customerId);
 
@@ -288,16 +291,18 @@ function applySubscription(deps: Deps, sub: CreemSubscription, requestId: string
         // was waits: commit the subscription and receipt together, and its unsold hold tells the
         // minute job to recheck on reopening. The owner hears of either.
         if (deps.db.get("SELECT 1 FROM disputes WHERE subscription_id = ?", sub.id)) return;
-        if (!salesOpen(deps, "rentals", checkout.account_id)) {
-          const made = hold?.offered_in != null && hold.offered_in === promisedMode(deps);
-          if (made || known?.status !== "active" || known.period_end !== sub.periodEnd) {
-            effects.push({ kind: "late_sale", subscriptionId: sub.id, made });
+        const closed = !salesOpen(deps, "rentals", checkout.account_id);
+        if (closed && (hold?.offered_in == null || hold.offered_in !== promisedMode(deps))) {
+          if (known?.status !== "active" || known.period_end !== sub.periodEnd) {
+            effects.push({ kind: "late_sale", subscriptionId: sub.id, made: false });
           }
-          if (!made) return;
+          return;
         }
         recordSale(deps, checkout.hold_id);
         deps.db.run("UPDATE sandboxes SET subscription_id = ?2 WHERE hold_id = ?1", checkout.hold_id, sub.id);
         sandboxes = holdSandboxes();
+        // (None: what it was to bring back is gone, which the owner hears of below.)
+        if (closed && sandboxes.length) effects.push({ kind: "late_sale", subscriptionId: sub.id, made: true });
       }
       // A sold hold can lose its sandbox to a later subscription, or be paid
       // too late to restore its disk. A renewal after erasure has the same problem.
