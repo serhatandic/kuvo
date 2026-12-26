@@ -212,15 +212,19 @@ test("a beta's list moves out of the setup document as it is, also where the box
     fs.rmSync(path.join(each.computer.home, "box/vault/lists"), { recursive: true });
   }
   // The main dies again and again at any point of it.
+  let waits = false;
   for (let n = 0; n < 6; n++) {
     const each = await starts(all[0].computer);
     const other = await starts(all[1].computer);
     await new Promise(done => setTimeout(done, n * 700));
     each.process.child.kill("SIGKILL");
     await each.process.exited;
-    // (Stopped before its Vault read the list it was sent, it needs the main for it.)
-    if (shared(other).vaultList) await has(other, many, "the other one didn't move it");
+    const moved = Boolean(shared(other).vaultList);
+    if (moved && !waits) await has(other, many, "the other one didn't move it");
     await other.process.stop();
+    // (Stopped just as it took the moved document, before its Vault read the old list: it waits for
+    // the main's then.)
+    waits ||= !moved && Boolean(shared(other).vaultList);
     assert.equal(values(each).length, many.length);
   }
   all = await Promise.all(all.map(each => starts(each.computer)));
