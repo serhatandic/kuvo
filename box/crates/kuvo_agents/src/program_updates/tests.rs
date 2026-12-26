@@ -929,9 +929,37 @@ async fn a_native_download_that_stands_still_ends_with_why() {
     let n = socket.read(&mut buffer).await.unwrap();
     assert!(buffer[..n].starts_with(b"GET /archive "));
     socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\nx").await.unwrap();
+    let part = || std::fs::read_dir(home.path()).unwrap().filter_map(|file| std::fs::read(file.unwrap().path()).ok()).any(|bytes| bytes == b"x");
+    while !part() { tokio::time::sleep(Duration::from_millis(5)).await; }
+    // The clock moves only as it's told to (never while something blocks): the next try's connection
+    // takes real time, and mustn't run out of made-up time.
+    let (held, holds) = std::sync::mpsc::channel::<()>();
+    let _holds = tokio::task::spawn_blocking(move || holds.recv());
     tokio::time::pause();
-    let result = tokio::time::timeout(Duration::from_secs(130), install).await
-        .expect("it ends by itself").unwrap();
+    tokio::time::advance(Duration::from_secs(31)).await;
+    let mut kept = Vec::new();
+    // Two more tries, each going on from what's there, that bring nothing.
+    for _ in 0..2 {
+        let (mut again, _) = loop {
+            tokio::select! {
+                biased;
+                next = server.accept() => break next.unwrap(),
+                () = tokio::task::yield_now() => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    tokio::time::advance(Duration::from_millis(50)).await;
+                }
+            }
+        };
+        let n = again.read(&mut buffer).await.unwrap();
+        assert!(String::from_utf8_lossy(&buffer[..n]).to_lowercase().contains("range: bytes=1-"));
+        kept.push(again);
+        tokio::time::advance(Duration::from_secs(31)).await;
+    }
+    let result = tokio::select! {
+        ended = install => ended.unwrap(),
+        () = async { loop { tokio::task::yield_now().await; tokio::time::advance(Duration::from_millis(50)).await; std::thread::sleep(Duration::from_millis(1)); } } => unreachable!(),
+    };
+    drop(held);
     assert_eq!(crate::why::Why::of(&result.unwrap_err()), Some(crate::why::Why::Stalled));
     // Only what it loaded stays, for the next try.
     let left = std::fs::read_dir(home.path()).unwrap().map(|file| file.unwrap().path()).collect::<Vec<_>>();
