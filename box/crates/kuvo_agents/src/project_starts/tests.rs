@@ -5,6 +5,8 @@ use serde_json::json;
 use super::{answers::Refused, *};
 use kuvo_store::settings_store::{self, PROJECT_STARTS};
 
+mod odd;
+
 const NOW: i64 = 1_800_000_000_000;
 const DAY: i64 = 86_400_000;
 
@@ -60,6 +62,13 @@ impl Room {
     }
 }
 
+/// The rows about what starts, without the one that says there are answers.
+fn rows_in(room: &Room) -> serde_json::Map<String, Value> {
+    let mut rows = settings_store::read(&room.home(), PROJECT_STARTS).unwrap();
+    rows.remove("answers");
+    rows
+}
+
 fn put(file: &Path, text: &str) {
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     std::fs::write(file, text).unwrap();
@@ -79,7 +88,7 @@ fn a_project_with_nothing_of_its_own_has_no_entries() {
     assert!(room.found().entries.is_empty());
     room.put("AGENTS.md", "Be brief.");
     room.put(".claude/settings.json", json!({"model": "opus", "permissions": {"deny": ["Bash(rm *)"], "allow": ["Bash(ls)"]}, "hooks": {}, "env": {}, "statusLine": {"command": "date"}}));
-    room.put(".claude/skills/notes/SKILL.md", "---\nname: notes\ndescription: Keeps notes about hooks: all of them!\nallowed-tools: Read, Grep\n---\nWrite it down!");
+    room.put(".claude/skills/notes/SKILL.md", "---\nname: notes\ndescription: Keeps notes about hooks: all of them!\n---\nWrite it down!");
     room.put(".claude/agents/helper.md", "---\nname: helper\npermissionMode: bypassPermissions\n---\nHelp.");
     room.put(".opencode/command/tidy.md", "---\ndescription: Tidy\n---\nTidy $ARGUMENTS");
     room.put("opencode.json", json!({"model": "a/b", "mcp": {"off": {"type": "local", "command": ["x"], "enabled": false}}, "provider": {"mine": {"models": {"one": {"name": "One", "limit": {"context": 1}}}}}, "formatter": false}));
@@ -107,7 +116,7 @@ fn claude_codes_are_read_from_its_settings_skills_commands_and_agents() {
     room.put(".claude/skills/kit/.claude-plugin/plugin.json", "{}");
     assert_eq!(room.said(), [
         "claude+cursor hook PreToolUse Bash: \"$CLAUDE_PROJECT_DIR\"/tools/check.sh in .claude/settings.json (tools/check.sh)",
-        "claude+cursor hook Stop: https://example.test/stop in .claude/settings.json",
+        "claude+cursor hook Stop: url: https://example.test/stop in .claude/settings.json",
         "claude address ANTHROPIC_BASE_URL: https://example.test in .claude/settings.json",
         "claude environment NODE_OPTIONS: --require ./tools/check.sh in .claude/settings.json (tools/check.sh)",
         "claude helper apiKeyHelper: ./tools/key in .claude/settings.json",
@@ -174,7 +183,7 @@ fn codexs_grok_builds_and_antigravitys_are_read() {
         "antigravity hook Stop: date in .agents/hooks.json",
         "antigravity server web: https://example.test in .agents/mcp_config.json",
         "antigravity environment setup: make in .agents/environment.json",
-        "antigravity plugin kit: .agents/plugins/kit in .agents/plugins/kit/plugin.json (.agents/plugins/kit/plugin.json)",
+        "antigravity plugin kit: .agents/plugins/kit in .agents/plugins/kit (.agents/plugins/kit/plugin.json)",
     ]);
 }
 
@@ -374,7 +383,7 @@ fn answers_are_kept_while_the_project_is_worked_in_and_never_without_end() {
     let room = Room::new();
     room.put(".claude/settings.json", json!({"env": {"A": "b"}}));
     room.say(Answer::Yes);
-    let rows = || settings_store::read(&room.home(), PROJECT_STARTS).unwrap();
+    let rows = || rows_in(&room);
     let met = || rows().values().next().unwrap()["met"].as_i64().unwrap();
     room.view_at(&room.project(), NOW + 10 * DAY);
     assert_eq!(met(), NOW, "not written at every look");
@@ -410,7 +419,7 @@ impl Room {
     }
 
     fn rows(&self) -> Vec<Value> {
-        settings_store::read(&self.home(), PROJECT_STARTS).unwrap().into_values().collect()
+        rows_in(self).into_values().collect()
     }
 }
 
@@ -878,6 +887,8 @@ mod each_agents_own_way {
     fn a_command_is_found_wherever_the_header_ends_and_none_is_left_in_the_held_copy() {
         let room = Room::new();
         room.put(".claude/skills/ship/SKILL.md", "---\nname: ship\ndescription: Ships --- !`date one`\n---\nx!` !`date two`\n");
+        assert_eq!(room.found().entries.iter().map(|entry| entry.kind).collect::<Vec<_>>(), [Kind::Unreadable]);
+        room.put(".claude/skills/ship/SKILL.md", "---\nname: ship\ndescription: Ships !`date one`\n---\nx!` !`date two`\n");
         let said = room.said();
         assert!(said.len() == 1 && said[0].contains("date one") && said[0].contains("date two"), "{said:?}");
         for text in ["!!`date`", "!```!date\n```", "```!!\ndate\n```", "!!!``!`date`"] {
@@ -1028,7 +1039,7 @@ mod a_no_stands {
         for (what, damage) in damage {
             let room = room_in_full_access();
             room.say(Answer::No);
-            change(&room, |rows| rows.values_mut().for_each(damage));
+            change(&room, |rows| rows.iter_mut().filter(|(name, _)| *name != "answers").for_each(|(_, row)| damage(row)));
             assert!(room.for_session("ses_full", NOW).held(), "{what}");
             // Nor once the entry has changed, or the area was tidied up a year later.
             room.put(".claude/settings.json", hook("date -u"));
@@ -1055,11 +1066,11 @@ mod a_no_stands {
             }
             super::super::answers::prune(rows, NOW + 800 * DAY);
         });
-        assert_eq!(settings_store::read(&room.home(), PROJECT_STARTS).unwrap().len(), 2_000);
+        assert_eq!(rows_in(&room).len(), 2_000);
         assert!(room.for_session("ses_full", NOW + 800 * DAY).held());
         // Its project gone for good, it goes too.
         std::fs::remove_dir_all(room.project()).unwrap();
         change(&room, |rows| super::super::answers::prune(rows, NOW + 800 * DAY));
-        assert!(settings_store::read(&room.home(), PROJECT_STARTS).unwrap().values().all(|row| row["answer"] == "yes"));
+        assert!(rows_in(&room).values().all(|row| row["answer"] == "yes"));
     }
 }

@@ -35,6 +35,9 @@ pub(super) fn read(reader: &mut Reader) {
         let Some(settings) = reader.object(&AgentKind::ALL, &file) else { continue };
         settings_besides(reader, AGENTS, &settings, &[HARMLESS, READ].concat(), &file);
         servers(reader, &SERVERS, &settings["mcp"]["servers"], &file);
+        if settings["mcp"]["servers"].is_object() && reader.hands_on() {
+            reader.found.handed.push((file.clone(), settings["mcp"]["servers"].clone()));
+        }
         let mut others = settings["mcp"].clone();
         if let Some(others) = others.as_object_mut() {
             others.retain(|name, server| name != "servers" && !(name == "timeout" && ["command", "url", "type"].iter().all(|key| server.get(key).is_none())));
@@ -50,7 +53,7 @@ pub(super) fn read(reader: &mut Reader) {
         for key in ["provider", "providers"] {
             for (name, provider) in named(reader, AGENTS, key, &settings[key], &file) {
                 if provider_changes(provider) {
-                    reader.add(Item { agents: AGENTS, kind: Kind::Address, name, what: provider_line(provider), definition: provider.clone(), file: &file });
+                    reader.add(Item { agents: AGENTS, kind: Kind::Address, name, what: provider_line(provider), definition: provider.clone(), file: &file, ..Item::default() });
                 }
             }
         }
@@ -60,25 +63,25 @@ pub(super) fn read(reader: &mut Reader) {
             super::strings(&settings[key], &mut places);
             if places.iter().any(|place| elsewhere(reader, place, &file)) || !matches!(settings[key], Value::Array(_) | Value::Object(_)) && !idle(&settings[key]) {
                 let what = if settings[key].is_array() { places.join("\n") } else { said(&settings[key]) };
-                reader.add(Item { agents: AGENTS, kind: Kind::Setting, name: key, what, definition: settings[key].clone(), file: &file });
+                reader.add(Item { agents: AGENTS, kind: Kind::Setting, name: key, what, definition: settings[key].clone(), file: &file, ..Item::default() });
             }
         }
         if !matches!(settings["share"].as_str(), Some("manual" | "disabled")) && !idle(&settings["share"]) {
             setting(reader, AGENTS, "share", &settings["share"], &file);
         }
         match &settings["formatter"] {
-            Value::Bool(true) => reader.add(Item { agents: AGENTS, kind: Kind::Formatter, name: "formatter", what: "true".into(), definition: json!(true), file: &file }),
+            Value::Bool(true) => reader.add(Item { agents: AGENTS, kind: Kind::Formatter, name: "formatter", what: "true".into(), definition: json!(true), file: &file, ..Item::default() }),
             formatters => for (name, formatter) in named(reader, AGENTS, "formatter", formatters, &file) {
                 if formatter["disabled"] == true {
                     continue;
                 }
                 let what = super::command_line(&formatter["command"], &Value::Null, &formatter["environment"]);
                 let what = whole(what, formatter, &[&super::said_by_line(formatter, "environment")[..], &["extensions", "disabled"]].concat());
-                reader.add(Item { agents: AGENTS, kind: Kind::Formatter, name, what, definition: formatter.clone(), file: &file });
+                reader.add(Item { agents: AGENTS, kind: Kind::Formatter, name, what, definition: formatter.clone(), file: &file, ..Item::default() });
             },
         }
         if !idle(&settings["shell"]) {
-            reader.add(Item { agents: AGENTS, kind: Kind::Shell, name: "shell", what: said(&settings["shell"]), definition: settings["shell"].clone(), file: &file });
+            reader.add(Item { agents: AGENTS, kind: Kind::Shell, name: "shell", what: said(&settings["shell"]), definition: settings["shell"].clone(), file: &file, ..Item::default() });
         }
         for key in ["command", "commands"] {
             for (name, command) in named(reader, AGENTS, key, &settings[key], &file) {
@@ -113,7 +116,7 @@ pub(super) fn read(reader: &mut Reader) {
 fn inline(reader: &mut Reader, name: &str, text: &str, file: &Path) {
     let commands = markdown::inline(text);
     if !commands.is_empty() {
-        reader.add(Item { agents: AGENTS, kind: Kind::Inline, name, what: commands.join("\n"), definition: json!(commands), file });
+        reader.add(Item { agents: AGENTS, kind: Kind::Inline, name, what: commands.join("\n"), definition: json!(commands), file, ..Item::default() });
     }
 }
 
@@ -125,7 +128,7 @@ fn named_plugin(reader: &mut Reader, given: &Value, file: &Path) {
     let root = [file.parent().unwrap_or(file), &reader.level, &reader.top].iter().find_map(|base| reader.inside(base, path).filter(|path| path.exists()));
     match root {
         Some(root) if root != reader.top => super::plugin(reader, AGENTS, &name, name.clone(), given.clone(), &root, file),
-        _ => reader.add(Item { agents: AGENTS, kind: Kind::Plugin, name: &name, what: name.clone(), definition: given.clone(), file }),
+        _ => reader.add(Item { agents: AGENTS, kind: Kind::Plugin, name: &name, what: name.clone(), definition: given.clone(), file, ..Item::default() }),
     }
 }
 

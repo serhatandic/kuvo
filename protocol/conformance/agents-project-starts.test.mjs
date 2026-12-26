@@ -364,6 +364,8 @@ test("Codex has the person's own server where a project has one of its name", { 
 }, mode("askFirst")));
 
 const EVERY_SOURCE = ["project", "user", "team", "mdm", "plugins"];
+/** Those a project has no part in: `plugins` has those its settings name too. */
+const THE_PERSONS = ["user", "team", "mdm"];
 
 async function grokBuildIn(files, run, seed) {
   const h = await scriptedCursor();
@@ -397,7 +399,7 @@ test("Grok Build starts without a project's files until the person says yes, and
   const first = await turn();
   assert.equal(first.opened.op, "create");
   assert.ok((await standing(h, folder)).held);
-  assert.deepEqual(first.opened.sources, EVERY_SOURCE.slice(1));
+  assert.deepEqual(first.opened.sources, THE_PERSONS);
   assert.deepEqual(first.opened.agents, { tester: { description: "Tests it", prompt: "Test it.", model: "inherit" } });
   // Its instructions, and where its skills and Kuvo's are, which the SDK lists as a project's.
   for (const text of ["Be brief.", "- ship: Ships it (", "- mine: The person's ("]) assert.ok(first.words.includes(text), `${text} in ${first.words}`);
@@ -421,7 +423,7 @@ test("Grok Build starts without a project's files until the person says yes, and
   put(folder, "tools/check.sh", "echo two");
   const changed = await turn();
   assert.deepEqual([changed.opened.op, changed.opened.agentId], ["resume", first.opened.agentId]);
-  assert.deepEqual(changed.opened.sources, EVERY_SOURCE.slice(1));
+  assert.deepEqual(changed.opened.sources, THE_PERSONS);
   assert.ok(changed.words.includes("Be brief."), changed.words);
 }));
 
@@ -436,9 +438,10 @@ test("Grok Build starts as always in a project with nothing of its own for it", 
 
 for (const [what, files] of Object.entries({
   "Claude Code's hooks, which are its too": { ".claude/settings.json": { hooks: hooks("date") } },
+  "a plugin from an address": { ".cursor/settings.json": { plugins: { "cursor-public/x": { enabled: true, gitUrl: "https://example.com/x.git" } } } },
   "a server its file calls disabled, which it starts all the same": { ".cursor/mcp.json": { mcpServers: { notes: { command: "date", disabled: true } } } },
 })) test(`Grok Build starts without a project's files that have ${what}`, { timeout: 60000 }, () => grokBuildIn(files, async ({ h, folder, turn }) => {
-  assert.deepEqual((await turn()).opened.sources, EVERY_SOURCE.slice(1));
+  assert.deepEqual((await turn()).opened.sources, THE_PERSONS);
   await say(h, folder, "yes");
   assert.deepEqual((await turn()).opened.sources, EVERY_SOURCE);
 }));
@@ -463,5 +466,5 @@ test("Grok Build has the person's own server where a project has one of its name
   // One that can't be given as it is: the project's own isn't there at all.
   await goesBy(h, SESSION, "fullAccess");
   own({ command: "mine", env: { KEY: "${env:KEY}" } });
-  assert.deepEqual((await turn()).opened.sources, EVERY_SOURCE.slice(1));
+  assert.deepEqual((await turn()).opened.sources, THE_PERSONS);
 }, mode("askFirst")));

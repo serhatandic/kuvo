@@ -74,7 +74,7 @@ pub(super) fn codex_start(home: &Path, folder: &Path, found: &Found, trusted: bo
     let mut files = BTreeMap::new();
     let mut agents = BTreeMap::new();
     for level in levels {
-        for file in listed(&level.join(".codex/agents"), |file| file.extension().is_some_and(|end| end == "toml")) {
+        for file in listed(&level.join(".codex/agents"), |file| super::plain::ends_in(file, "toml")) {
             let Some(settings) = text(&file).ok().flatten().and_then(|text| text.parse::<DocumentMut>().ok()) else { continue };
             let settings = table(settings.as_table());
             let Some(name) = settings["name"].as_str().or_else(|| file.file_stem()?.to_str()).filter(|name| plain(name)) else { continue };

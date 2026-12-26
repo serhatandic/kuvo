@@ -11,7 +11,10 @@ import { stopFixtureHolders, stopPids } from "./claude.mjs";
 import { installOpenCode, openCodeConfig, openCodeEnv, STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
 
 const headers = { "x-kuvo-from": "app" };
-const releases = [["2.2.6", process.env.KUVO_CONFORMANCE_OPENCODE], ["2.4.4", process.env.KUVO_CONFORMANCE_OPENCODE_NEWEST]];
+const releases = [["2.2.6", process.env.KUVO_CONFORMANCE_OPENCODE], ["2.4.4", process.env.KUVO_CONFORMANCE_OPENCODE_NEWEST],
+  ["2.6.7", process.env.KUVO_CONFORMANCE_OPENCODE_LATEST]];
+/** Files that can be read in more than one way: `project_starts/tests/odd.rs` reads the same ones. */
+const odd = readJSON(new URL("./fixtures/project-starts-odd.json", import.meta.url)).filter(row => row.agent === "opencode");
 
 /** A box with the real OpenCode, and what its projects started. */
 async function openCodeIn(executable, run, own = () => ({})) {
@@ -38,6 +41,8 @@ async function openCodeIn(executable, run, own = () => ({})) {
     call: (method, route, body) => request(listener, method, route, body, headers, 45000),
     /** What was started since it was last asked. */
     started() { const said = fs.existsSync(marks) ? fs.readFileSync(marks, "utf8").trim().split("\n") : []; fs.rmSync(marks, { force: true }); return [...new Set(said)].sort(); },
+    /** Whether `word` was ever started. */
+    has: word => fs.existsSync(marks) && fs.readFileSync(marks, "utf8").split("\n").includes(word),
     mark, settings,
     project(name, files) {
       const folder = path.join(root, "work", name);
@@ -286,6 +291,28 @@ for (const [version, executable] of releases) {
     await session.ends();
     await until(() => fs.existsSync(path.join(h.home, "../marks")) && fs.readFileSync(path.join(h.home, "../marks"), "utf8").trim().split("\n").length >= 3, "They never started.", 15000);
     assert.deepEqual(h.started(), ["both", "newer", "older"]);
+  }));
+
+  test(`OpenCode ${version} starts nothing of a file that can be read in more than one way, until the person says yes`, { skip, timeout: 180000 }, () => openCodeIn(executable, async h => {
+    const wrong = [];
+    await Promise.all([0, 1, 2].map(async lane => {
+      for (const [at, row] of odd.entries()) {
+        if (at % 3 !== lane) continue;
+        const word = `row-${at}`;
+        const folder = h.project(word, Object.fromEntries(Object.entries(row.files).map(([file, text]) => [file, text.replaceAll("@MARK@", h.mark(word))])));
+        for (const [file, text] of Object.entries(row.files)) if (text.startsWith("#!")) fs.chmodSync(path.join(folder, file), 0o755);
+        const session = await h.open(folder);
+        const turn = async words => { await session.send(words); await session.ends(); await new Promise(resolve => setTimeout(resolve, 1000)); return h.has(word); };
+        const { entries, held } = await h.standing(folder);
+        if (held !== Boolean(row.entry)) wrong.push(`${row.name}: ${held ? "held" : "not held"}`);
+        if (await turn("Hi.")) wrong.push(`${row.name}: started unasked`);
+        if (entries.length) await h.say(folder, "yes");
+        const starts = await turn("Again.");
+        if (starts && !entries.length) wrong.push(`${row.name}: starts, and nothing says so`);
+        if (row.starts !== undefined && starts !== row.starts) wrong.push(`${row.name}: ${starts ? "starts" : "doesn't start"} after a yes`);
+      }
+    }));
+    assert.deepEqual(wrong, []);
   }));
 
   test(`OpenCode ${version} opens a project that's held for no request, however it names the folder`, { skip, timeout: 120000 }, () => openCodeIn(executable, async h => {

@@ -720,6 +720,16 @@ fn save_opencode(file: &Path, fields: &Map<String, Value>) -> io::Result<()> {
 }
 
 pub fn settings_object(bytes: &[u8]) -> Result<Value, &'static str> {
+    let value: Value = serde_json::from_slice(&settings_text(bytes)?)
+        .map_err(|_| "The settings file isn't valid JSON.")?;
+    if !value.is_object() {
+        return Err("The settings file isn't a JSON object.");
+    }
+    Ok(value)
+}
+
+/// A settings file as JSON: without its comments and the commas after a last item.
+pub fn settings_text(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     let mut text = bytes.to_vec();
     let mut input = bytes.iter().copied().enumerate().peekable();
@@ -785,12 +795,7 @@ pub fn settings_object(bytes: &[u8]) -> Result<Value, &'static str> {
         }
         at += 1;
     }
-    let value: Value =
-        serde_json::from_slice(&text).map_err(|_| "The settings file isn't valid JSON.")?;
-    if !value.is_object() {
-        return Err("The settings file isn't a JSON object.");
-    }
-    Ok(value)
+    Ok(text)
 }
 
 #[cfg(test)]

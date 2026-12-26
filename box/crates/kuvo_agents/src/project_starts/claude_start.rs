@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use kuvo_store::home::Home;
 
-use super::{Kind, View, canonical, claude::{FOLDER, HARMLESS_HEADER, LOCAL}, command_text, instructions, listed, markdown, text};
+use super::{Kind, View, canonical, claude::{FOLDER, HARMLESS_HEADER, LOCAL}, command_text, instructions, listed, markdown, plain, text};
 use crate::accounts::AgentKind;
 
 /// What of a skill's own files is copied at most.
@@ -119,7 +119,7 @@ fn held(home: &Home, view: &View) -> io::Result<ClaudeStart> {
                 skills.insert(name.replace('/', "-"), Files::from([(PathBuf::from("SKILL.md"), text.into_bytes())]));
             }
         }
-        for file in listed(&folder.join("skills"), |file| file.ends_with("SKILL.md")) {
+        for file in listed(&folder.join("skills"), markdown::is_skill) {
             let name = markdown::name(&file, &folder.join("skills"));
             if let Some(files) = skill(&file, &name, &mut left) {
                 skills.insert(name.replace('/', "-"), files);
@@ -164,7 +164,7 @@ fn without_rules(view: &View) -> ClaudeStart {
 }
 
 fn settings(file: &Path) -> Option<Value> {
-    kuvo_store::settings::settings_object(text(file).ok()??.as_bytes()).ok()
+    plain::settings(&text(file).ok()??).ok()
 }
 
 /// What a settings file forbids or has asked about, the rules of it that count (`allowed`), and what
@@ -221,7 +221,7 @@ fn skill(file: &Path, name: &str, left: &mut u64) -> Option<Files> {
     for path in listed(folder, |path| path != file) {
         let within = path.strip_prefix(folder).ok()?.to_owned();
         // (Nothing of a plugin in it, nor what its folder keeps to itself.)
-        if within.components().any(|part| part.as_os_str().to_string_lossy().starts_with('.')) || within.ends_with("SKILL.md") {
+        if within.components().any(|part| part.as_os_str().to_string_lossy().starts_with('.')) || markdown::is_skill(&within) {
             continue;
         }
         let size = fs::metadata(&path).ok().filter(fs::Metadata::is_file)?.len();
@@ -240,7 +240,7 @@ fn tamed(file: &str, name: &str) -> Option<String> {
     if !header.iter().any(|(field, _)| field == "name") {
         tamed.push_str(&format!("name: {}\n", json!(name.replace('/', ":"))));
     }
-    let starts = |field: &str| matches!(field, "hooks" | "allowed-tools" | "mcpServers" | "shell" | "permissionMode");
+    let starts = |field: &str| matches!(&*markdown::field(field), "hooks" | "allowedtools" | "mcpservers" | "shell" | "permissionmode");
     for (field, value) in header.iter().filter(|(field, value)| !starts(field) && (HARMLESS_HEADER.contains(&field.as_str()) || !markdown::has_parts(value))) {
         tamed.push_str(&format!("{field}: {}\n", value.trim_end()));
     }

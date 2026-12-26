@@ -4,7 +4,7 @@
 
 use serde_json::{Value, json};
 
-use super::{Item, Kind, Reader, fields, hooks, idle, markdown, named, said, setting, settings_besides};
+use super::{Item, Kind, Reader, fields, hooks, idle, markdown, named, plain, said, setting, settings_besides};
 use crate::accounts::AgentKind;
 
 const AGENTS: &[AgentKind] = &[AgentKind::Claude];
@@ -18,7 +18,7 @@ pub(crate) const LOCAL: &str = "settings.local.json";
 const HARMLESS: &[&str] = &[
     "$schema", "alwaysThinkingEnabled", "attribution", "autoCompactEnabled", "autoMemoryEnabled", "autoScrollEnabled", "autoUpdatesChannel",
     "availableModels", "awaySummaryEnabled", "axScreenReader", "blockedMarketplaces", "claudeMdExcludes", "companyAnnouncements", "deniedMcpServers",
-    "disableAgentView", "disableAllHooks", "disableArtifact", "disableAutoMode", "disableBundledSkills", "disableClaudeAiConnectors",
+    "disableAgentView", "disableArtifact", "disableAutoMode", "disableBundledSkills", "disableClaudeAiConnectors",
     "disableDeepLinkRegistration", "disableRemoteControl", "disableSkillShellExecution", "disableWorkflows", "disabledMcpjsonServers", "editorMode",
     "effortLevel", "emojiCompletionEnabled", "enableAllProjectMcpServers", "enabledMcpjsonServers", "fallbackModel", "fastMode", "fastModePerSessionOptIn",
     "feedbackSurveyRate", "fileCheckpointingEnabled", "includeCoAuthoredBy", "includeGitInstructions", "language", "minimumVersion", "model", "outputStyle",
@@ -57,19 +57,19 @@ fn settings(reader: &mut Reader, file: &std::path::Path) {
     hooks(reader, WITH_GROK_BUILD, &settings["hooks"], file);
     for (name, on) in named(reader, WITH_GROK_BUILD, "enabledPlugins", &settings["enabledPlugins"], file) {
         if !idle(on) {
-            reader.add(Item { agents: WITH_GROK_BUILD, kind: Kind::Plugin, name, what: name.clone(), definition: json!([name, on]), file });
+            reader.add(Item { agents: WITH_GROK_BUILD, kind: Kind::Plugin, name, what: name.clone(), definition: json!([name, on]), file, ..Item::default() });
         }
     }
     for (name, value) in named(reader, AGENTS, "env", &settings["env"], file) {
         let upper = name.to_uppercase();
         let kind = if ["BASE_URL", "ENDPOINT", "PROXY"].iter().any(|part| upper.contains(part)) { Kind::Address } else { Kind::Environment };
-        reader.add(Item { agents: AGENTS, kind, name, what: said(value), definition: value.clone(), file });
+        reader.add(Item { agents: AGENTS, kind, name, what: said(value), definition: value.clone(), file, ..Item::default() });
     }
     for (name, value) in fields(&settings).filter(|(name, value)| !["hooks", "enabledPlugins", "env", "permissions"].contains(&name.as_str()) && !HARMLESS.contains(&name.as_str()) && !idle(value)) {
         // (`apiKeyHelper`, `awsAuthRefresh`, `awsCredentialExport` and their like: each a command.)
         let helper = value.is_string() && ["Helper", "Refresh", "Export"].iter().any(|end| name.ends_with(end));
         if helper {
-            reader.add(Item { agents: AGENTS, kind: Kind::Helper, name, what: said(value), definition: value.clone(), file });
+            reader.add(Item { agents: AGENTS, kind: Kind::Helper, name, what: said(value), definition: value.clone(), file, ..Item::default() });
         } else {
             setting(reader, AGENTS, name, value, file);
         }
@@ -80,18 +80,21 @@ fn settings(reader: &mut Reader, file: &std::path::Path) {
     }
     let local = file.ends_with(LOCAL);
     for rule in permissions["allow"].as_array().into_iter().flatten().filter_map(Value::as_str).filter(|_| local) {
-        reader.add_quiet(Item { agents: AGENTS, kind: Kind::Rule, name: rule, what: rule.to_owned(), definition: json!(rule), file });
+        reader.add_quiet(Item { agents: AGENTS, kind: Kind::Rule, name: rule, what: rule.to_owned(), definition: json!(rule), file, ..Item::default() });
     }
     // (Folders it may then change things in unasked.)
     for folder in permissions["additionalDirectories"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         let name = format!("{FOLDER}{folder}");
-        let item = Item { agents: AGENTS, kind: Kind::Rule, name: &name, what: folder.to_owned(), definition: json!(["additionalDirectories", folder]), file };
+        let item = Item { agents: AGENTS, kind: Kind::Rule, name: &name, what: folder.to_owned(), definition: json!(["additionalDirectories", folder]), file, ..Item::default() };
         if local { reader.add_quiet(item) } else { reader.add(item) }
     }
 }
 
 /// What a folder the agent may work in too is called among the rules.
 pub(crate) const FOLDER: &str = "additionalDirectories ";
+
+/// What makes a folder among the skills a plugin.
+const PLUGIN: &str = ".claude-plugin/plugin.json";
 
 pub(super) fn read(reader: &mut Reader) {
     let folder = reader.level.join(".claude");
@@ -100,8 +103,8 @@ pub(super) fn read(reader: &mut Reader) {
     }
     for part in ["skills", "commands", "agents"] {
         let folder = folder.join(part);
-        for file in reader.listed(AGENTS, &folder, |file| if part == "skills" { file.ends_with("SKILL.md") || file.ends_with(".claude-plugin/plugin.json") } else { markdown::is(file) }) {
-            if file.ends_with(".claude-plugin/plugin.json") {
+        for file in reader.listed(AGENTS, &folder, |file| if part == "skills" { markdown::is_skill(file) || plain::is_named(file, PLUGIN) } else { markdown::is(file) }) {
+            if part == "skills" && plain::is_named(&file, PLUGIN) {
                 plugin(reader, &file);
             } else if let Some(text) = reader.text(AGENTS, &file) {
                 described(reader, &file, &markdown::name(&file, &folder), &text);
@@ -126,26 +129,21 @@ fn described(reader: &mut Reader, file: &std::path::Path, name: &str, text: &str
     };
     for (field, value) in &header {
         let what = value.trim().to_owned();
-        let kind = match field.as_str() {
+        let kind = match &*markdown::field(field) {
             _ if what.is_empty() || matches!(what.as_str(), "[]" | "{}") => continue,
             "hooks" => Kind::Hook,
-            "mcpServers" => Kind::Server,
-            "allowed-tools" if !only_looks(&what) => Kind::Rule,
+            "mcpservers" => Kind::Server,
+            // (Also those that never ask as they are: what one is allowed can be a folder or an address.)
+            "allowedtools" => Kind::Rule,
             // (Words are someone's own; what has parts of its own could be another way to start something.)
-            other if !HARMLESS_HEADER.contains(&other) && markdown::has_parts(value) => Kind::Setting,
+            _ if !HARMLESS_HEADER.contains(&field.as_str()) && markdown::has_parts(value) => Kind::Setting,
             _ => continue,
         };
-        reader.add(Item { agents: AGENTS, kind, name, what, definition: json!([field, value]), file });
+        reader.add(Item { agents: AGENTS, kind, name, what, definition: json!([field, value]), file, ..Item::default() });
     }
     // (In all of it: which `---` ends the header isn't the same to every version.)
     let commands = markdown::inline(text);
     if !commands.is_empty() {
-        reader.add(Item { agents: AGENTS, kind: Kind::Inline, name, what: commands.join("\n"), definition: json!(commands), file });
+        reader.add(Item { agents: AGENTS, kind: Kind::Inline, name, what: commands.join("\n"), definition: json!(commands), file, ..Item::default() });
     }
-}
-
-/// Whether a skill allows itself only tools that never ask.
-fn only_looks(tools: &str) -> bool {
-    const LOOKS: &[&str] = &["Read", "Grep", "Glob", "LS", "TodoWrite", "TodoRead", "AskUserQuestion", "Skill", "Task", "Agent", "ToolSearch"];
-    tools.split(|c: char| c.is_whitespace() || matches!(c, ',' | '[' | ']' | '"' | '\'')).filter(|tool| !matches!(*tool, "" | "-")).all(|tool| LOOKS.contains(&tool))
 }

@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use kuvo_store::home::Home;
 
-use super::{Found, contents, listed, markdown, marked, text, view_at_turn};
+use super::{Found, contents, listed, markdown, marked, plain, text, view_at_turn};
 use crate::{accounts::AgentKind, custom_subagents::READS};
 
 /// In the order the SDK looks through them.
@@ -49,7 +49,7 @@ pub(super) fn cursor_start(found: &Found, skills: Option<&Path>) -> CursorStart 
     let (mut rules, mut listing) = (Vec::new(), Vec::new());
     for level in &found.levels {
         said.extend(["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md", ".cursorrules"].map(|name| level.join(name)));
-        for file in listed(&level.join(".cursor/rules"), |file| file.extension().is_some_and(|end| end == "mdc")) {
+        for file in listed(&level.join(".cursor/rules"), |file| plain::ends_in(file, "mdc")) {
             let Some(header) = header(&file) else { continue };
             if header.field("alwaysApply").as_deref() == Some("true") {
                 said.push(file);
@@ -91,7 +91,7 @@ pub(super) fn cursor_start(found: &Found, skills: Option<&Path>) -> CursorStart 
 
 /// Each skill in `folder` as a line: its name, what it's for and its file.
 fn skill_lines(folder: &Path) -> Vec<String> {
-    listed(folder, |file| file.ends_with("SKILL.md")).iter().filter_map(|file| {
+    listed(folder, markdown::is_skill).iter().filter_map(|file| {
         let header = header(file)?;
         let name = header.field("name").unwrap_or_else(|| markdown::name(file, folder));
         let only = if header.field("disable-model-invocation").as_deref() == Some("true") { " (only when the user names it)" } else { "" };

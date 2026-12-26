@@ -924,12 +924,13 @@ impl Actor {
         mcp: &Map<String, Value>,
     ) -> Value {
         let folder = self.folder();
-        let sources = ["project", "user", "team", "mdm", "plugins"];
+        // (`plugins` has the project's own too: no source has only the person's.)
+        let sources: &[&str] = if held { &["user", "team", "mdm"] } else { &["project", "user", "team", "mdm", "plugins"] };
         let mut obj = json!({
             "model": selection, "name": "Kuvo: session", "mode": "agent", "apiKey": api_key,
             "local": {
                 "cwd": self.directory.to_string_lossy(), "autoReview": !approving,
-                "settingSources": &sources[usize::from(held)..],
+                "settingSources": sources,
                 "sandboxOptions": { "enabled": !approving }, "enableAgentRetries": true,
                 "store": { "root": folder.store().to_string_lossy() },
             },

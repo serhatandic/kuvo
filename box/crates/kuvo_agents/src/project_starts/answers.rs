@@ -125,6 +125,9 @@ pub struct View {
     /// Whether the last thing they said to this project, or to something of a name that's here, was
     /// no. In Full Access that holds what came or changed since too.
     pub kept_off: bool,
+    /// Whether the person may have said no here without it being known any more: their answers are
+    /// gone, or it can't be told whose they are. Until they answer, Full Access counts for nothing.
+    pub doubt: bool,
     /// Each entry with a row here, answered or not.
     noted: Vec<bool>,
 }
@@ -136,7 +139,12 @@ impl View {
 
     /// Whether what's in this state starts. (While the answers can't be read there may be a no.)
     pub fn counts(&self, state: State) -> bool {
-        state == State::Yes || state == State::Undecided && self.full_access && !self.kept_off && self.unread.is_none()
+        state == State::Yes || state == State::Undecided && self.unasked() && !self.kept_off && self.unread.is_none()
+    }
+
+    /// Whether what nobody was asked about may start.
+    fn unasked(&self) -> bool {
+        self.full_access && !self.doubt
     }
 
     /// Whether agents start without the project's own things: until all of it has a yes, or in Full
@@ -145,14 +153,15 @@ impl View {
         self.entries().any(|(entry, state)| entry.asks && !self.counts(state))
     }
 
-    /// Whether there's something the person is to say yes or no to. In Full Access they aren't asked.
+    /// Whether there's something the person is to say yes or no to. In Full Access they aren't asked,
+    /// unless a no of theirs could be lost.
     pub fn asks(&self) -> bool {
-        !self.full_access && self.entries().any(|(entry, state)| entry.asks && state == State::Undecided)
+        !self.unasked() && self.entries().any(|(entry, state)| entry.asks && state == State::Undecided)
     }
 
     /// Whether something starts here that nobody was asked about, and that isn't noted yet.
     pub(super) fn starts_unasked(&self) -> bool {
-        self.full_access && !self.held() && self.entries().zip(&self.noted).any(|((entry, state), noted)| entry.asks && state == State::Undecided && !noted)
+        self.unasked() && !self.held() && self.entries().zip(&self.noted).any(|((entry, state), noted)| entry.asks && state == State::Undecided && !noted)
     }
 
     /// Whether `agent` starts without them. One the project has nothing for starts as always.
@@ -191,15 +200,18 @@ pub fn view(home: &Path, folder: &Path, person: Option<&Path>, now: i64) -> View
         }
     };
     let mut here: HashMap<&str, Kept> = HashMap::new();
+    let mut elsewhere = Vec::new();
     let mut of_nobody_knows = false;
     let names: HashMap<String, &str> = found.entries.iter().map(|entry| (name(&project, &entry.digest), entry.digest.as_str())).collect();
-    for (row_name, row) in &rows {
+    for (row_name, row) in rows.iter().filter(|(name, _)| *name != MARK) {
         let kept = Kept::of(row);
         // (By its name too: that has the project and the digest in it.)
         if names.contains_key(row_name) || kept.folder.as_ref() == Some(&project) {
             here.insert(row_name, kept);
         } else if kept.folder.is_none() {
             of_nobody_knows = true;
+        } else if kept.answer.is_no() {
+            elsewhere.push((kept, row["digest"].as_str().unwrap_or_default()));
         }
     }
     let row_of = |entry: &Entry| here.get(name(&project, &entry.digest).as_str());
@@ -216,6 +228,8 @@ pub fn view(home: &Path, folder: &Path, person: Option<&Path>, now: i64) -> View
     let of = |row: &Kept, entry: &Entry| row.kind.as_deref().is_none_or(|kind| kind == entry.kind.name()) && row.name.as_ref().is_none_or(|name| *name == entry.name);
     let kept_off = of_nobody_knows || last_was_no(&mut here.values())
         || found.entries.iter().any(|entry| last_was_no(&mut here.values().filter(|row| of(row, entry))));
+    let answered = here.values().any(|row| row.answer != Said::Nothing);
+    let doubt = !answered && (found.doubt || lost(home, &rows) || elsewhere.iter().any(|(row, digest)| may_be_here(&found, row, digest)));
     let met = |name: &str| rows.get(name).and_then(|row| row["met"].as_i64());
     let stale: Vec<_> = names.keys().filter(|name| met(name).is_some_and(|met| now - met > 30 * DAY)).cloned().collect();
     if !stale.is_empty() {
@@ -231,7 +245,50 @@ pub fn view(home: &Path, folder: &Path, person: Option<&Path>, now: i64) -> View
             eprintln!("Kuvo could not note that a project's setup was used: {error}");
         }
     }
-    View { found, states, before, unread: None, full_access: false, kept_off, noted }
+    View { found, states, before, unread: None, full_access: false, kept_off, doubt, noted }
+}
+
+/// Whether a no to another folder's project could be meant for this one: it says so of exactly what's
+/// here, it's of the checkout this is a worktree of, or its folder is gone and this has its name or
+/// something of the same name, as one that was moved or renamed does.
+fn may_be_here(found: &Found, no: &Kept, digest: &str) -> bool {
+    let folder = no.folder.as_deref().map(Path::new).unwrap_or(Path::new(""));
+    if found.entries.iter().any(|entry| entry.digest == digest) || found.checkout.as_deref() == Some(folder) {
+        return true;
+    }
+    let named = || no.name.is_none() || no.kind.is_none()
+        || found.entries.iter().any(|entry| no.kind.as_deref() == Some(entry.kind.name()) && no.name.as_ref() == Some(&entry.name));
+    (folder.file_name() == found.project.file_name() || named()) && !folder.exists()
+}
+
+/// The row that says which answers these are, and the file beside the settings that says so too: it's
+/// how a computer whose settings are gone knows that there were answers.
+const MARK: &str = "answers";
+const MARK_FILE: &str = "box/project-starts.json";
+
+/// Whether answers were kept here that aren't there any more: the settings are gone, or were started over.
+fn lost(home: &Path, rows: &Map<String, Value>) -> bool {
+    let said = match std::fs::read(home.join(MARK_FILE)) {
+        Ok(said) => serde_json::from_slice::<Value>(&said).ok().and_then(|said| said[MARK].as_str().map(str::to_owned)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => None,
+    };
+    match rows.get(MARK) {
+        Some(mark) => said.is_some_and(|said| *mark != said),
+        None => true,
+    }
+}
+
+/// Writes the file for the answers `mark` says these are, where it doesn't say so already.
+fn say_kept(home: &Path, mark: &str) {
+    let file = home.join(MARK_FILE);
+    let said = json!({"kuvo": 1, MARK: mark}).to_string().into_bytes();
+    if std::fs::read(&file).is_ok_and(|there| there == said) {
+        return;
+    }
+    if let Err(error) = kuvo_store::files::write_atomic(&file, &said) {
+        eprintln!("Kuvo could not note that there are answers to what projects start: {error}");
+    }
 }
 
 /// Why an answer isn't kept.
@@ -251,15 +308,23 @@ pub fn answer(home: &Path, folder: &Path, person: Option<&Path>, answers: &[(Str
         let entry = found.entries.iter().find(|entry| entry.digest == *digest).ok_or(Refused::Changed)?;
         rows.push(Row::of(entry, &project, folder, Some(*answer), now));
     }
-    settings_store::change(home, PROJECT_STARTS, |kept| {
+    let mark = settings_store::change(home, PROJECT_STARTS, |kept| {
+        // (Where answers are lost already they stay so, for the other projects.)
+        let mark = (!lost(home, kept)).then(|| kept.get(MARK).and_then(Value::as_str).map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned));
+        if let Some(mark) = &mark {
+            kept.insert(MARK.into(), mark.clone().into());
+        }
         // (They've just seen all that's here: what of this project can't be read is answered with it.)
         kept.retain(|_, row| !(row["folder"] == *project && Said::of(row) == Said::Unreadable));
         for row in &rows {
             kept.insert(name(&project, &row.digest), serde_json::to_value(row)?);
         }
         prune(kept, now);
-        Ok(())
+        Ok(mark)
     }).map_err(Refused::Unsaved)?;
+    if let Some(mark) = mark {
+        say_kept(home, &mark);
+    }
     Ok(view(home, folder, person, now))
 }
 
@@ -307,6 +372,7 @@ fn name(project: &str, digest: &str) -> String {
 pub(super) fn prune(rows: &mut Map<String, Value>, now: i64) {
     let met = |row: &Value| row["met"].as_i64().unwrap_or_default();
     let mut there: HashMap<String, bool> = HashMap::new();
+    let mark = rows.remove(MARK);
     rows.retain(|_, row| {
         // (Forgotten, a no would become a start: what changed since asks nobody in Full Access.)
         let folder = row["folder"].as_str().filter(|_| Said::of(row).is_no());
@@ -322,5 +388,8 @@ pub(super) fn prune(rows: &mut Map<String, Value>, now: i64) {
     all.sort();
     for (.., name) in all.iter().take(rows.len().saturating_sub(MOST)) {
         rows.remove(name);
+    }
+    if let Some(mark) = mark {
+        rows.insert(MARK.into(), mark);
     }
 }

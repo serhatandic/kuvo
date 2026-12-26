@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, path::{Path, PathBuf}};
 
 use serde_json::{Map, Value, json};
 
-use super::{Found, command_text, fields, instructions, listed, markdown, path_from, text};
+use super::{Found, command_text, fields, instructions, listed, markdown, path_from, plain, text};
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct OpenCodeStart {
@@ -26,7 +26,7 @@ pub(crate) fn opencode_start(found: &Found) -> OpenCodeStart {
         said.extend(["AGENTS.md", "CLAUDE.md", "CONTEXT.md"].iter().map(|name| level.join(name)).find(|file| file.is_file()));
         let own = level.join(".opencode");
         for file in [level.join("opencode.json"), level.join("opencode.jsonc"), own.join("opencode.json"), own.join("opencode.jsonc")] {
-            let Some(settings) = text(&file).ok().flatten().and_then(|text| kuvo_store::settings::settings_object(text.as_bytes()).ok()) else { continue };
+            let Some(settings) = text(&file).ok().flatten().and_then(|text| plain::settings(&text).ok()) else { continue };
             // (Within the project, and no pattern: OpenCode's own look for those stays off.)
             let paths = settings["instructions"].as_array().into_iter().flatten().filter_map(Value::as_str);
             said.extend(paths.map(|path| path_from(level, path)).filter(|path| path.starts_with(&found.levels[0])));
@@ -55,7 +55,7 @@ pub(crate) fn opencode_start(found: &Found) -> OpenCodeStart {
             }
         }
         for folder in [level.join(".claude/skills"), level.join(".agents/skills"), own.join("skill"), own.join("skills")] {
-            for file in listed(&folder, |file| file.ends_with("SKILL.md")) {
+            for file in listed(&folder, markdown::is_skill) {
                 let Some((name, header, body)) = file_parts(&file, &folder) else { continue };
                 let id = said_in(&header, "name").unwrap_or(name);
                 skills.insert(id.clone(), json!({

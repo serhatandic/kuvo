@@ -5,7 +5,7 @@
 use serde_json::{Map, Value, json};
 use toml_edit::{DocumentMut, Item as Toml, TableLike, Value as TomlValue};
 
-use super::{Item, Kind, Reader, Servers, fields, named, said, servers, settings_besides};
+use super::{Item, Kind, Reader, Servers, fields, named, plain, said, servers, settings_besides};
 use crate::accounts::AgentKind;
 
 const AGENTS: &[AgentKind] = &[AgentKind::Codex];
@@ -18,7 +18,7 @@ const SERVERS: Servers = Servers { agents: AGENTS, key: "mcp_servers", off: Some
 /// providers, `notify`): an older one may.
 const HARMLESS: &[&str] = &[
     "$schema", "approval_policy", "approvals_reviewer", "check_for_update_on_startup", "compact_prompt", "description", "developer_instructions",
-    "disable_paste_burst", "file_opener", "hide_agent_reasoning", "history", "hooks", "include_apps_instructions", "include_collaboration_mode_instructions",
+    "disable_paste_burst", "file_opener", "hide_agent_reasoning", "history", "include_apps_instructions", "include_collaboration_mode_instructions",
     "include_environment_context", "include_environment_context_time", "include_permissions_instructions", "instructions", "model",
     "model_auto_compact_token_limit", "model_auto_compact_token_limit_scope", "model_context_window", "model_reasoning_effort", "model_reasoning_summary",
     "model_verbosity", "name", "nickname_candidates", "notice", "personality", "plan_mode_reasoning_effort", "project_doc_fallback_filenames",
@@ -29,7 +29,7 @@ const HARMLESS: &[&str] = &[
 pub(super) fn read(reader: &mut Reader) {
     let folder = reader.level.join(".codex");
     let mut files = vec![folder.join("config.toml")];
-    files.extend(reader.listed(AGENTS, &folder.join("agents"), |file| file.extension().is_some_and(|end| end == "toml")));
+    files.extend(reader.listed(AGENTS, &folder.join("agents"), |file| plain::ends_in(file, "toml")));
     let mut at = 0;
     while let Some(file) = files.get(at).cloned() {
         at += 1;
@@ -47,15 +47,15 @@ pub(super) fn read(reader: &mut Reader) {
             }
             let set: Vec<_> = fields(value).filter(|_| field == "set").collect();
             if set.is_empty() && *value != json!({}) {
-                reader.add(Item { agents: AGENTS, kind: Kind::Environment, name: field, what: said(value), definition: json!([field, value]), file: &file });
+                reader.add(Item { agents: AGENTS, kind: Kind::Environment, name: field, what: said(value), definition: json!([field, value]), file: &file, ..Item::default() });
             }
             for (name, value) in set {
-                reader.add(Item { agents: AGENTS, kind: Kind::Environment, name, what: said(value), definition: value.clone(), file: &file });
+                reader.add(Item { agents: AGENTS, kind: Kind::Environment, name, what: said(value), definition: value.clone(), file: &file, ..Item::default() });
             }
         }
         for name in ["zsh_path", "js_repl_node_path"] {
             if let Some(path) = settings[name].as_str() {
-                reader.add(Item { agents: AGENTS, kind: Kind::Shell, name, what: path.to_owned(), definition: json!(path), file: &file });
+                reader.add(Item { agents: AGENTS, kind: Kind::Shell, name, what: path.to_owned(), definition: json!(path), file: &file, ..Item::default() });
             }
         }
         // (An agent can have its settings in a file of any name: it's read as the others are.)
@@ -66,17 +66,25 @@ pub(super) fn read(reader: &mut Reader) {
                 files.push(path);
             }
         }
-        let mut known = [HARMLESS, &["mcp_servers", "shell_environment_policy", "zsh_path", "js_repl_node_path"]].concat();
+        // (Which of the hooks are on is the person's to say: this could turn off one of theirs.)
+        for (name, value) in fields(&settings["hooks"]).filter(|(name, _)| *name == "state") {
+            super::setting(reader, AGENTS, &format!("hooks.{name}"), value, &file);
+        }
+        let mut known = [HARMLESS, &["hooks"], &["mcp_servers", "shell_environment_policy", "zsh_path", "js_repl_node_path"]].concat();
         known.extend(Some("agents").filter(|_| settings["agents"].is_object()));
         settings_besides(reader, AGENTS, &settings, &known, &file);
     }
-    for file in reader.listed(AGENTS, &folder.join("rules"), |file| file.extension().is_some_and(|end| end == "rules")) {
+    for file in reader.listed(AGENTS, &folder.join("rules"), |file| plain::ends_in(file, "rules")) {
         let Some(text) = reader.text(AGENTS, &file) else { continue };
+        if let Err(why) = plain::lines(&text) {
+            reader.unreadable(AGENTS, &file, why);
+            continue;
+        }
         // (A program of its own kind: what isn't a comment is shown and counts as it is.)
         let rules: Vec<_> = text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect();
         if !rules.is_empty() {
             let name = file.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-            reader.add(Item { agents: AGENTS, kind: Kind::Rule, name: &name, what: rules.join("\n"), definition: json!(rules), file: &file });
+            reader.add(Item { agents: AGENTS, kind: Kind::Rule, name: &name, what: rules.join("\n"), definition: json!(rules), file: &file, ..Item::default() });
         }
     }
 }

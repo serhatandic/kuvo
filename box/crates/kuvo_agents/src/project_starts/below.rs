@@ -11,7 +11,6 @@ use std::{
     time::SystemTime,
 };
 
-const SKILL: &str = "SKILL.md";
 /// How many folders are looked in, and how far down, with Git's list and without.
 const MOST_FOLDERS: usize = 400;
 const DEEPEST: usize = 2;
@@ -35,7 +34,7 @@ pub(super) fn skills(folder: &Path, top: &Path) -> Vec<PathBuf> {
         let (here, depth) = next[at].clone();
         at += 1;
         if depth > 0 {
-            found.extend(super::listed(&here.join(".claude/skills"), |file| file.ends_with(SKILL)));
+            found.extend(super::listed(&here.join(".claude/skills"), super::markdown::is_skill));
         }
         if depth == deepest {
             continue;
@@ -94,7 +93,8 @@ fn names(bytes: &[u8]) -> Option<Vec<String>> {
     for _ in 0..number(8)? {
         at = entry(bytes, at, version, hash, &mut path)?;
         let text = String::from_utf8_lossy(&path);
-        if text.ends_with("/SKILL.md") && text.contains(".claude/skills/") {
+        let name = super::plain::folded(&text);
+        if name.ends_with("/skill.md") && name.contains(".claude/skills/") {
             skills.push(text.into_owned());
         }
     }

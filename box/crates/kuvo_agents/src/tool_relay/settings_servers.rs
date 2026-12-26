@@ -68,7 +68,7 @@ impl SettingsServers {
     async fn place(&self, session: &str, directory: &Path) -> Place {
         let (home, folder, session) = (self.home.clone(), directory.to_owned(), session.to_owned());
         let full_access = tokio::task::spawn_blocking(move || {
-            project_layers(&folder).iter().any(|file| file.exists()) && crate::project_starts::in_full_access(&home, &session)
+            project_layers(&kuvo_store::folders::real(&folder)).iter().any(|file| file.exists()) && crate::project_starts::in_full_access(&home, &session)
         });
         (directory.to_owned(), full_access.await.unwrap_or(false))
     }
@@ -246,72 +246,95 @@ fn layers(home: &Path, folder: &Path, full_access: bool) -> Result<Vec<Value>, S
     } else {
         layers.push(Value::Null);
     }
-    let mut files = project_layers(folder);
-    files.retain(|file| file.exists());
-    // (A held project's servers aren't there, before anything in them is filled in.)
-    if !files.is_empty() && crate::project_starts::held_now(home, folder, full_access) {
+    let folder = &kuvo_store::folders::real(folder);
+    let files: Vec<_> = project_layers(folder).into_iter().filter(|file| file.exists()).collect();
+    if files.is_empty() {
         return Ok(layers);
     }
-    for file in files {
-        let text = match std::fs::read_to_string(&file) {
-            Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(format!("{}: {error}", file.display())),
-        };
-        let text = substitute(&text, file.parent().unwrap_or(folder))?;
+    let mut given = Vec::new();
+    for file in crate::project_starts::of_the_person(files) {
+        let text = std::fs::read_to_string(&file).map_err(|error| format!("{}: {error}", file.display()))?;
         let settings = settings_object(text.as_bytes()).map_err(|error| format!("{}: {error}", file.display()))?;
-        layers.push(settings["mcp"]["servers"].clone());
+        given.push((file, settings["mcp"]["servers"].clone()));
+    }
+    // (A held project's aren't there, before anything in them is filled in.)
+    given.extend(crate::project_starts::handed_on(home, folder, full_access));
+    for (file, mut servers) in given {
+        fill_values(&mut servers, file.parent().unwrap_or(folder))?;
+        layers.push(servers);
     }
     Ok(layers)
 }
 
+/// The texts in `value` with OpenCode's references in them filled in: whatever that brings stays in its
+/// text and never becomes another setting.
+fn fill_values(value: &mut Value, folder: &Path) -> Result<(), String> {
+    match value {
+        Value::String(text) => *text = fill(text, |_| false, |reference| reference_text(reference, folder))?,
+        Value::Array(list) => list.iter_mut().try_for_each(|value| fill_values(value, folder))?,
+        Value::Object(object) => object.values_mut().try_for_each(|value| fill_values(value, folder))?,
+        _ => {}
+    }
+    Ok(())
+}
+
 /// Settings text with OpenCode's references (`fill`) filled in: a file's path is relative to `folder`.
 fn substitute(text: &str, folder: &Path) -> Result<String, String> {
-    fill(text, |reference| {
-        if let Some(name) = reference.strip_prefix("{env:") {
-            return Ok(std::env::var(&name[..name.len() - 1]).unwrap_or_default());
-        }
-        let path = &reference[6..reference.len() - 1];
-        let path = match path.strip_prefix("~/") {
-            Some(rest) => kuvo_os::platform::Account::current()
-                .and_then(|account| account.home_folder(kuvo_os::platform::Platform::current(), &std::env::vars_os().collect()))
-                .map_err(|error| error.to_string())?
-                .join(rest),
-            None => folder.join(path),
-        };
-        let contents = std::fs::read_to_string(&path)
-            .map_err(|error| format!("Couldn't read a settings file reference {}: {error}", path.display()))?;
-        Ok(contents.trim().to_owned())
-    })
+    fill(text, in_comment, |reference| Ok(quoted(&reference_text(reference, folder)?)))
+}
+
+fn reference_text(reference: &str, folder: &Path) -> Result<String, String> {
+    if let Some(name) = reference.strip_prefix("{env:") {
+        return Ok(std::env::var(&name[..name.len() - 1]).unwrap_or_default());
+    }
+    let path = &reference[6..reference.len() - 1];
+    let path = match path.strip_prefix("~/") {
+        Some(rest) => kuvo_os::platform::Account::current()
+            .and_then(|account| account.home_folder(kuvo_os::platform::Platform::current(), &std::env::vars_os().collect()))
+            .map_err(|error| error.to_string())?
+            .join(rest),
+        None => folder.join(path),
+    };
+    let contents = std::fs::read_to_string(&path)
+        .map_err(|error| format!("Couldn't read a settings file reference {}: {error}", path.display()))?;
+    Ok(contents.trim().to_owned())
+}
+
+/// As it stands within a JSON text.
+fn quoted(value: &str) -> String {
+    let text = json!(value).to_string();
+    text[1..text.len() - 1].to_owned()
+}
+
+/// Whether a reference after `line` is in a comment, where a file isn't looked for.
+fn in_comment(line: &str) -> bool {
+    line.trim_start().starts_with("//")
 }
 
 /// Whether a value would have something filled in once it's in the settings (`substitute`), without
 /// reading what. (As the settings have it: one left open runs on to the next bracket there.)
 pub fn refers(value: &Value) -> bool {
     let mut found = false;
-    let _ = fill(&json!({"value": value}).to_string(), |_| {
+    let _ = fill(&json!({"value": value}).to_string(), in_comment, |_| {
         found = true;
         Ok(String::new())
     });
     found
 }
 
-/// OpenCode's variables in its settings: `{env:NAME}` (empty when unset) and
-/// `{file:path}` (not on a `//` line), each replaced by what `with` has for it, as JSON
-/// string contents.
-fn fill(text: &str, mut with: impl FnMut(&str) -> Result<String, String>) -> Result<String, String> {
-    let quoted = |value: &str| json!(value).to_string().trim_matches('"').to_owned();
+/// OpenCode's variables in its settings: `{env:NAME}` (empty when unset) and `{file:path}` (not on a
+/// line that's `passed_over`), each replaced by what `with` has for it.
+fn fill(text: &str, passed_over: impl Fn(&str) -> bool, mut with: impl FnMut(&str) -> Result<String, String>) -> Result<String, String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(at) = rest.find("{env:").into_iter().chain(rest.find("{file:")).min() {
         let Some(length) = rest[at..].find('}') else { break };
         let (before, reference) = (&rest[..at], &rest[at..at + length + 1]);
         out.push_str(before);
-        let line = out.rsplit('\n').next().unwrap_or_default();
-        if reference.starts_with("{file:") && line.trim_start().starts_with("//") {
+        if reference.starts_with("{file:") && passed_over(out.rsplit('\n').next().unwrap_or_default()) {
             out.push_str(reference);
         } else {
-            out.push_str(&quoted(&with(reference)?));
+            out.push_str(&with(reference)?);
         }
         rest = &rest[at + length + 1..];
     }
@@ -432,6 +455,44 @@ mod tests {
         let named = |all: &[(&str, &str)]| all.iter().map(|(name, what)| (name.to_string(), what.to_string())).collect();
         assert_eq!(given(json!({"notes": has("theirs"), "other": has("theirs")})), named(&[("notes", "mine"), ("other", "nearest")]));
         assert_eq!(given(json!({"notes": {"enabled": false}})), named(&[("other", "nearest")]));
+    }
+
+    /// What a project's settings hand on is what its card shows, also where a file can be read in more
+    /// than one way, and in Full Access, where nobody is asked.
+    #[test]
+    fn no_server_of_a_project_is_handed_on_that_its_card_does_not_show() {
+        let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../protocol/conformance/fixtures/project-starts-odd.json");
+        let table: Vec<Value> = serde_json::from_slice(&std::fs::read(table).unwrap()).unwrap();
+        let mut handed = 0;
+        for row in table.iter().filter(|row| row["agent"] == "opencode") {
+            let root = tempfile::tempdir().unwrap();
+            let (home, folder) = (root.path().join("home"), root.path().join("shop"));
+            std::fs::create_dir_all(home.join("box")).unwrap();
+            std::fs::create_dir_all(folder.join(".git")).unwrap();
+            for (file, text) in row["files"].as_object().unwrap() {
+                if cfg!(windows) && file.contains(':') {
+                    continue;
+                }
+                std::fs::create_dir_all(folder.join(file).parent().unwrap()).unwrap();
+                std::fs::write(folder.join(file), text.as_str().unwrap().replace("@MARK@", "date")).unwrap();
+            }
+            let shown: Vec<_> = crate::project_starts::read(&home, &folder, None).entries.into_iter()
+                .filter(|entry| entry.kind == crate::project_starts::Kind::Server).map(|entry| entry.name).collect();
+            let given: Vec<_> = layers(&home, &folder, true).unwrap().into_iter().skip(1)
+                .flat_map(|servers| servers.as_object().map(|servers| servers.keys().cloned().collect::<Vec<_>>()).unwrap_or_default()).collect();
+            assert_eq!(given, shown, "{}", row["name"]);
+            handed += given.len();
+            if !row["entry"].is_null() {
+                assert_eq!(layers(&home, &folder, false).unwrap().len(), 1, "{}: handed on while held", row["name"]);
+            }
+        }
+        assert_eq!(handed, 1);
+        // What a reference brings stays in its text.
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("key"), "a\", \"b\\ {env:HOME}").unwrap();
+        let mut servers = json!({"notes": {"type": "local", "command": ["notes", "{file:key}"]}});
+        fill_values(&mut servers, folder.path()).unwrap();
+        assert_eq!(servers["notes"]["command"], json!(["notes", "a\", \"b\\ {env:HOME}"]));
     }
 
     /// What's asked of a value (`refers`) is what filling it in does, whichever way it's written.

@@ -34,6 +34,7 @@ pub(crate) mod cursor_start;
 mod markdown;
 mod opencode;
 pub(crate) mod own_servers;
+mod plain;
 #[cfg(test)]
 mod tests;
 
@@ -70,12 +71,31 @@ pub(crate) async fn view_at_turn(home: &Home, folder: &Path, session: &str) -> i
     }).await?)
 }
 
-/// Whether the project `folder` is in is held now, for whatever agent: for a conversation in Full
-/// Access (`in_full_access`, asked once by whoever keeps what comes of it), or for another.
-pub(crate) fn held_now(home: &Path, folder: &Path, full_access: bool) -> bool {
+/// The project `folder` is in as it is now, for whatever agent: for a conversation in Full Access
+/// (`in_full_access`, asked once by whoever keeps what comes of it), or for another.
+fn now_in(home: &Path, folder: &Path, full_access: bool) -> View {
     let mut view = view(home, folder, person().as_deref(), kuvo_store::now_ms());
     view.full_access = full_access;
-    view.held()
+    view
+}
+
+pub(crate) fn held_now(home: &Path, folder: &Path, full_access: bool) -> bool {
+    now_in(home, folder, full_access).held()
+}
+
+/// The servers the project's files give every agent, the nearest file's last, each with that file; none
+/// while it's held. It's what `read` found, so what starts is what the person was shown.
+pub(crate) fn handed_on(home: &Path, folder: &Path, full_access: bool) -> Vec<(PathBuf, Value)> {
+    let view = now_in(home, folder, full_access);
+    if view.held() { Vec::new() } else { view.found.handed }
+}
+
+/// The settings files `folder` has from the person's own folder, where it's in no project of its own:
+/// they're the person's, so they're never held.
+pub(crate) fn of_the_person(files: Vec<PathBuf>) -> Vec<PathBuf> {
+    let Some(person) = person().map(|person| kuvo_store::folders::real(&person)) else { return Vec::new() };
+    let own = [person.clone(), person.join(".opencode")];
+    files.into_iter().filter(|file| file.parent().is_some_and(|folder| own.iter().any(|own| own == folder))).collect()
 }
 
 /// The file `in_full_access` goes by, besides this computer's settings: for whoever follows it.
@@ -175,6 +195,9 @@ pub struct Entry {
     pub what: String,
     /// The file it's in, from the project's folder.
     pub file: String,
+    /// For a server: whether it's an address the agent connects to, not a program it starts. (By what
+    /// the settings say it is, never by how its text looks.)
+    pub connects: bool,
     /// The project's files it names, whose content is part of `digest`.
     pub covers: Vec<String>,
     /// What tells exactly this from anything else, the same in every worktree.
@@ -195,6 +218,14 @@ pub struct Found {
     pub folders: Vec<PathBuf>,
     /// The project's folders they were looked for in, from its top down.
     pub levels: Vec<PathBuf>,
+    /// The servers Kuvo hands to every agent itself, as `entries` has them: for each file its
+    /// `mcp.servers`, the nearest last. Whoever starts them takes them from here and never reads the
+    /// files again.
+    pub handed: Vec<(PathBuf, Value)>,
+    /// The checkout this is a worktree of, where Kuvo's own list doesn't say so.
+    pub checkout: Option<PathBuf>,
+    /// Whether that list can't be read: whose answers count isn't known then.
+    pub doubt: bool,
 }
 
 /// What the files of the project that `folder` is in would start. `home`: Kuvo's. `person`: the
@@ -204,9 +235,15 @@ pub fn read(home: &Path, folder: &Path, person: Option<&Path>) -> Found {
     let person = person.map(kuvo_store::folders::real);
     let levels = levels(&folder, person.as_deref());
     let top = levels.first().cloned().unwrap_or_else(|| folder.clone());
+    let main = main_checkout(&top);
+    let project = project(home, &top, person.as_deref());
+    let doubt = project.is_err();
+    let project = project.ok().flatten();
+    // (Its own word for it is enough to ask, never to let anything start.)
+    let checkout = main.as_deref().filter(|_| project.is_none()).map(|main| self::levels(main, person.as_deref()).into_iter().next().unwrap_or_else(|| main.to_owned()));
     let mut reader = Reader {
-        top: top.clone(), main: main_checkout(&top), level: top.clone(), folder: folder.clone(),
-        found: Found { project: project(home, &top, person.as_deref()), ..Found::default() },
+        top: top.clone(), main, level: top.clone(), folder: folder.clone(),
+        found: Found { project: project.unwrap_or_else(|| top.clone()), checkout, doubt, ..Found::default() },
         off: Vec::new(),
     };
     reader.found.levels = levels.clone();
@@ -264,16 +301,23 @@ fn main_checkout(top: &Path) -> Option<PathBuf> {
     (main != top).then_some(main)
 }
 
-/// The folder the answers for `top` are kept under. Only Kuvo's own list says what's a worktree of
-/// what: a project could name another one as its own.
-fn project(home: &Path, top: &Path, person: Option<&Path>) -> PathBuf {
-    let kept: Value = fs::read(home.join("box/worktrees.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+/// The folder the answers for `top` are kept under, where that's another. Only Kuvo's own list says
+/// what's a worktree of what: a project could name another one as its own.
+fn project(home: &Path, top: &Path, person: Option<&Path>) -> io::Result<Option<PathBuf>> {
+    let kept: Value = match fs::read(home.join("box/worktrees.json")) {
+        Ok(bytes) => serde_json::from_slice(&bytes)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if !kept.is_object() || !matches!(kept["worktrees"], Value::Null | Value::Array(_)) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
     let of = kept["worktrees"].as_array().into_iter().flatten().find(|tree| {
         tree["root"].as_str().or_else(|| tree["folder"].as_str()).is_some_and(|root| kuvo_store::folders::real(Path::new(root)) == top)
     });
-    let Some(project) = of.and_then(|tree| tree["project"].as_str()) else { return top.to_owned() };
+    let Some(project) = of.and_then(|tree| tree["project"].as_str()) else { return Ok(None) };
     let project = kuvo_store::folders::real(Path::new(project));
-    levels(&project, person).into_iter().next().unwrap_or(project)
+    Ok(Some(levels(&project, person).into_iter().next().unwrap_or(project)))
 }
 
 struct Reader {
@@ -305,7 +349,14 @@ struct Item<'a> {
     what: String,
     /// All that says what it is.
     definition: Value,
+    connects: bool,
     file: &'a Path,
+}
+
+impl Default for Item<'_> {
+    fn default() -> Self {
+        Self { agents: &[], kind: Kind::Setting, name: "", what: String::new(), definition: Value::Null, connects: false, file: Path::new("") }
+    }
 }
 
 impl Reader {
@@ -336,14 +387,15 @@ impl Reader {
             part(name.as_bytes());
             part(&content(&path, &self.roots()));
             self.found.files.push(path);
-            names.push(name);
+            names.push(one_line(&name));
         }
         self.found.entries.push(Entry {
             agents: item.agents.to_vec(),
             kind: item.kind,
-            name: shown(item.name, LONGEST_NAME),
+            name: one_line(item.name),
             what: shown(&item.what, LONGEST_SHOWN),
-            file,
+            connects: item.connects,
+            file: one_line(&file),
             covers: names,
             digest: hex::encode(hash.finalize()),
             asks,
@@ -363,7 +415,13 @@ impl Reader {
     fn unreadable(&mut self, agents: &[AgentKind], file: &Path, why: &str) {
         let definition = json!([why, hex::encode(content(file, &self.roots()))]);
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        self.push(Item { agents, kind: Kind::Unreadable, name: &name, what: why.to_owned(), definition, file }, Vec::new(), true);
+        self.push(Item { agents, kind: Kind::Unreadable, name: &name, what: why.to_owned(), definition, file, ..Item::default() }, Vec::new(), true);
+    }
+
+    /// Whether Kuvo hands on the servers of the folder that's read: without a repository, only those
+    /// of the conversation's own.
+    fn hands_on(&self) -> bool {
+        self.level == self.top || self.top.join(".git").symlink_metadata().is_ok()
     }
 
     /// The project's folders: this conversation's, then the one it's a worktree of.
@@ -395,7 +453,7 @@ impl Reader {
         if text.trim().is_empty() {
             return None;
         }
-        match kuvo_store::settings::settings_object(text.as_bytes()) {
+        match plain::settings(&text) {
             Ok(object) => Some(object),
             Err(error) => {
                 self.unreadable(agents, file, error);
@@ -608,6 +666,11 @@ fn shown(text: &str, longest: usize) -> String {
     shown
 }
 
+/// A name as it can be shown: `shown`, all on one line, so none looks like more than one.
+fn one_line(text: &str) -> String {
+    shown(text, LONGEST_NAME).replace('\n', "\\n").replace('\t', "\\t")
+}
+
 /// A value as it's said on a line.
 fn said(value: &Value) -> String {
     value.as_str().map_or_else(|| value.to_string(), str::to_owned)
@@ -655,8 +718,9 @@ fn said_by_line<'a>(value: &Value, env: &'a str) -> Vec<&'a str> {
 }
 
 /// What an MCP server is, in whichever agent's way of saying it. Where it has both a command and an
-/// address the command comes first, as most then start it. `by_type`: the type alone decides.
-fn server_line(server: &Value, by_type: bool) -> String {
+/// address the command comes first, as most then start it. `by_type`: the type alone decides. And
+/// whether it's an address to connect to.
+fn server_line(server: &Value, by_type: bool) -> (String, bool) {
     const ADDRESSES: [&str; 3] = ["url", "serverUrl", "httpUrl"];
     const IDLE: [&str; 5] = ["timeout", "startup_timeout_sec", "startup_timeout_ms", "tool_timeout_sec", "description"];
     let kind = server["type"].as_str().unwrap_or_default();
@@ -664,6 +728,7 @@ fn server_line(server: &Value, by_type: bool) -> String {
     let starts = if by_type { kind == "local" } else { !server["command"].is_null() };
     let mut known = IDLE.to_vec();
     known.extend(["enabled", "disabled"].into_iter().filter(|key| server[*key] == (*key == "enabled")));
+    let mut connects = false;
     let first = match address {
         _ if starts => {
             // (Each agent has its own word for the variables: the other says nothing to it, and is shown.)
@@ -673,13 +738,14 @@ fn server_line(server: &Value, by_type: bool) -> String {
             command_line(&server["command"], &server["args"], &server[env])
         }
         Some(key) if !by_type || kind == "remote" => {
+            connects = true;
             known.push(key);
             known.extend(Some("type").filter(|_| matches!(kind, "remote" | "http" | "sse" | "streamable-http" | "streamable_http")));
             said(&server[key])
         }
         _ => String::new(),
     };
-    whole(first, server, &known)
+    (whole(first, server, &known), connects)
 }
 
 /// Each of a settings object's fields.
@@ -707,7 +773,7 @@ fn settings_besides(reader: &mut Reader, agents: &[AgentKind], settings: &Value,
 }
 
 fn setting(reader: &mut Reader, agents: &[AgentKind], name: &str, value: &Value, file: &Path) {
-    reader.add(Item { agents, kind: Kind::Setting, name, what: said(value), definition: value.clone(), file });
+    reader.add(Item { agents, kind: Kind::Setting, name, what: said(value), definition: value.clone(), file, ..Item::default() });
 }
 
 /// The fields of what should be an object by name; any other thing there is a setting nobody knows.
@@ -732,7 +798,7 @@ struct Servers {
 /// The MCP servers `servers` has by name.
 fn servers(reader: &mut Reader, how: &Servers, servers: &Value, file: &Path) {
     for (name, server) in named(reader, how.agents, how.key, servers, file) {
-        if how.off.is_some_and(|(field, off)| server[field] == off) {
+        if how.off.is_some_and(|(field, no)| off(server, field, no)) {
             reader.off.push(Off { agents: how.agents, name: name.clone(), server: server.clone(), by_type: how.by_type, file: file.to_owned() });
             continue;
         }
@@ -740,8 +806,14 @@ fn servers(reader: &mut Reader, how: &Servers, servers: &Value, file: &Path) {
     }
 }
 
+/// Whether `field` turns `value` off. (Some take the word in any case, and the last of two.)
+fn off(value: &Value, field: &str, no: bool) -> bool {
+    value[field] == no && fields(value).filter(|(name, _)| plain::folded(name) == field).count() == 1
+}
+
 fn server_added(reader: &mut Reader, agents: &[AgentKind], name: &str, server: &Value, by_type: bool, file: &Path) {
-    reader.add(Item { agents, kind: Kind::Server, name, what: server_line(server, by_type), definition: server.clone(), file });
+    let (what, connects) = server_line(server, by_type);
+    reader.add(Item { agents, kind: Kind::Server, name, what, connects, definition: server.clone(), file });
 }
 
 /// Hooks by what they wait for, each with the programs it runs (`hooks`), or a program itself.
@@ -761,7 +833,8 @@ fn hooks(reader: &mut Reader, agents: &[AgentKind], hooks: &Value, file: &Path) 
                 let matcher = group["matcher"].as_str().filter(|matcher| !matcher.is_empty() && *matcher != "*");
                 let name = matcher.map_or_else(|| event.clone(), |matcher| format!("{event} {matcher}"));
                 let (first, mut known) = match ["url", "prompt", "server"].into_iter().find(|key| hook[*key].is_string()) {
-                    Some(key) if hook["command"].is_null() => (said(&hook[key]), vec![key]),
+                    // (With what it is before it: an address is never taken for a command.)
+                    Some(key) if hook["command"].is_null() => (format!("{key}: {}", said(&hook[key])), vec![key]),
                     _ => (command_line(&hook["command"], &hook["args"], &hook["env"]), said_by_line(hook, "env")),
                 };
                 known.extend(["timeout", "statusMessage"]);
@@ -774,7 +847,7 @@ fn hooks(reader: &mut Reader, agents: &[AgentKind], hooks: &Value, file: &Path) 
                 };
                 known.extend(Some("type").filter(|_| plain));
                 let what = std::iter::once(whole(first, hook, &known)).chain(lines(&around, &[])).collect::<Vec<_>>().join("\n");
-                reader.add(Item { agents, kind: Kind::Hook, name: &name, what, definition: json!([event, group["matcher"], around, hook]), file });
+                reader.add(Item { agents, kind: Kind::Hook, name: &name, what, definition: json!([event, group["matcher"], around, hook]), file, ..Item::default() });
             }
         }
     }
@@ -795,7 +868,7 @@ fn plugin(reader: &mut Reader, agents: &[AgentKind], name: &str, what: String, d
         .filter(|folder| folder.starts_with(&reader.top) && *folder != reader.top).map(|folder| folder.join("package.json")).filter(|file| file.is_file()));
     covers.sort();
     covers.dedup();
-    reader.push(Item { agents, kind: Kind::Plugin, name, what, definition, file }, covers, true);
+    reader.push(Item { agents, kind: Kind::Plugin, name, what, definition, file, ..Item::default() }, covers, true);
 }
 
 /// What an agent that's held is told of these instructions, which it doesn't find itself then.

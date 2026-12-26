@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use super::plain;
+
 /// A header's fields by name, each as it's written, and the text after it. `Err`: a header in a
 /// form that isn't read here, which could hold anything.
 pub(super) struct Parts<'a> {
@@ -12,27 +14,11 @@ pub(super) struct Parts<'a> {
 const ODD: &str = "Its header can't be read.";
 
 pub(super) fn parts(file: &str) -> Parts<'_> {
-    let file = file.strip_prefix('\u{feff}').unwrap_or(file);
-    let mut lines = file.split_inclusive('\n');
-    if lines.next().is_none_or(|first| first.trim_end() != "---") {
-        return Parts { header: Ok(Vec::new()), text: file };
+    match plain::header(file) {
+        Ok(Some((header, text))) => Parts { header: fields(header), text },
+        Ok(None) => Parts { header: Ok(Vec::new()), text: file.strip_prefix('\u{feff}').unwrap_or(file) },
+        Err(why) => Parts { header: Err(why), text: file },
     }
-    let start = file.find('\n').map_or(file.len(), |at| at + 1);
-    let mut end = start;
-    let mut closed = false;
-    for line in lines {
-        end += line.len();
-        if line.trim_end() == "---" {
-            closed = true;
-            break;
-        }
-    }
-    if !closed {
-        return Parts { header: Ok(Vec::new()), text: file };
-    }
-    let header = &file[start..end];
-    let header = &header[..header.trim_end().len() - 3];
-    Parts { header: fields(header), text: &file[end..] }
 }
 
 fn fields(header: &str) -> Result<Vec<(String, String)>, &'static str> {
@@ -61,7 +47,7 @@ fn fields(header: &str) -> Result<Vec<(String, String)>, &'static str> {
         };
         let name = name.trim();
         let name = ['"', '\''].iter().find_map(|quote| name.strip_prefix(*quote)?.strip_suffix(*quote)).unwrap_or(name);
-        if name.contains(['\\', '{', '&', '*', '!', '?', '<', '"', '\'']) {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ' ')) {
             return Err(ODD);
         }
         fields.push((name.to_owned(), value.trim().to_owned()));
@@ -98,12 +84,22 @@ pub(super) fn has_parts(value: &str) -> bool {
 /// What a skill, command or agent is called where its text doesn't say: its file, or its folder for
 /// a `SKILL.md`.
 pub(super) fn name(file: &Path, folder: &Path) -> String {
-    let file = if file.file_name().is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md")) { file.parent().unwrap_or(file).to_owned() } else { file.with_extension("") };
+    let file = if file.file_name().is_some_and(|name| plain::folded(&name.to_string_lossy()) == "skill.md") { file.parent().unwrap_or(file).to_owned() } else { file.with_extension("") };
     file.strip_prefix(folder).unwrap_or(&file).to_string_lossy().replace('\\', "/")
 }
 
 pub(super) fn is(file: &Path) -> bool {
-    file.extension().is_some_and(|end| end.eq_ignore_ascii_case("md"))
+    plain::ends_in(file, "md")
+}
+
+/// A header's field whichever way it's written: `allowed-tools`, `allowedTools`, `Allowed_Tools`.
+pub(super) fn field(name: &str) -> String {
+    name.chars().filter(|c| !matches!(c, '-' | '_' | ' ')).collect::<String>().to_lowercase()
+}
+
+/// The files in a folder of skills that say what one is.
+pub(super) fn is_skill(file: &Path) -> bool {
+    plain::is_named(file, "SKILL.md")
 }
 
 /// A header's text as it's meant: without quotes, a long one in one piece.
