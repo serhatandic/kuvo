@@ -223,6 +223,7 @@ impl Owner {
                 self.refresh();
             }
         }
+        self.answer_changed().await;
         if self.hear_usage() {
             self.refresh();
         }

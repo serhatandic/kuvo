@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Making the computer you’re at the main computer no longer says that the old one isn’t answering when the change went through.
 - When another agent gives a bot something to do, the bot no longer notifies you of what it’s about to do. You hear from it for a result, a problem or a question of yours, and once it has started sessions or handed out work.
 - What you write while a browser step, a sign-in, a code or a Vault request waits for you reaches the agent at once, in the same turn, with every coding agent. The browser's card goes away; a Vault request stays for you to answer.
 - A long quiet step, like a build or a deployment, no longer ends the answer halfway as if the agent were done. Before, that could happen after you wrote to it while it worked.
