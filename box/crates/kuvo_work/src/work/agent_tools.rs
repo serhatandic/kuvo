@@ -520,29 +520,24 @@ impl Work {
                 .await
                 .map_err(|e| e.to_string());
         }
+        let finder = self.list.engine().work_engine();
+        let root = self.root_of(&finder, session).await;
+        let resources = if matches!(name, "show_file" | "show_in_panel" | "mark_final" | "skill_add" | "skill_change" | "service_add" | "make_project" | "start_session") {
+            let data = root.as_ref().map(|(_, data, _)| data).unwrap_or(&Value::Null);
+            match kuvo_services::tool_access::ToolAccess::new(&self.home, self.list.engine(), data, session, cancel).await {
+                Ok(access) => Some(access),
+                Err(why) => return Ok(refused(why)),
+            }
+        } else { None };
         if show::is_show(name) {
-            let base = if name == "show_in_panel" {
-                let finder = self.list.engine().work_engine();
-                let own = match session {
-                    Some(id) => finder.session_data(id).await.ok(),
-                    None => None,
-                };
-                let data = match own {
-                    Some(data) => Some(data),
-                    None => self
-                        .root_of(&finder, session)
-                        .await
-                        .map(|(_, data, _)| data),
-                };
-                data.and_then(|data| {
-                    data["location"]["directory"]
-                        .as_str()
-                        .or_else(|| data["directory"].as_str())
-                        .map(std::path::PathBuf::from)
-                })
-            } else {
-                None
-            };
+            let base = root.as_ref().and_then(|(_, data, _)| data["location"]["directory"]
+                .as_str().or_else(|| data["directory"].as_str()).map(std::path::PathBuf::from));
+            if let Some(path) = args.get("path").and_then(Value::as_str).map(std::path::PathBuf::from)
+                && path.is_absolute() && let Some(access) = &resources
+                && let Err(why) = access.files("read", &[path]).await
+            {
+                return Ok(refused(why));
+            }
             let name = name.to_owned();
             let args = args.clone();
             return tokio::task::spawn_blocking(move || {
@@ -552,9 +547,6 @@ impl Work {
             .map_err(|e| e.to_string());
         }
         let engine = self.list.engine().bot_engine();
-        // (The coding agents' conversations are found while the engine isn't running.)
-        let finder = self.list.engine().work_engine();
-        let root = self.root_of(&finder, session).await;
         let caller = root.map(|(session, data, agents)| self.caller_of(session, data, agents));
         // A group chat's seat (from an earlier release) is refused here, once, for every tool
         // it may not use.
@@ -616,33 +608,21 @@ impl Work {
                         Some(caller) => self.start_elsewhere(peer, caller, args, item).await,
                     },
                     Ok(None) => {
+                        let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::trim);
+                        if let Some(folder) = text("folder").map(str::to_owned)
+                            .or_else(|| text("project").and_then(|project| self.own_project(project)))
+                            && let Some(access) = &resources
+                            && let Err(why) = access.folder(std::path::Path::new(&folder)).await
+                        {
+                            return Ok(refused(why));
+                        }
                         self.start_here(caller.as_ref(), args, item, operation)
                             .await?
                     }
                 }
             }
             "schedule_wake_up" | "watch_for_change" | "list_wake_ups" | "cancel_wake_up" | "user_at_computer" => {
-                // (The caller's own conversation: a subagent's, where it isn't its root's.)
-                let own = match (&caller, session) {
-                    (Some(caller), Some(session)) if caller.session == session => {
-                        Some((caller.data.clone(), caller.agents))
-                    }
-                    (_, Some(session)) => finder
-                        .session_data(session)
-                        .await
-                        .ok()
-                        .map(|data| (data, true))
-                        .filter(|(data, _)| data["id"] == session),
-                    _ => None,
-                };
-                self.wake_tool(
-                    name,
-                    args,
-                    session,
-                    own.as_ref().map(|(data, agents)| (data, *agents)),
-                    caller.as_ref(),
-                )
-                .await
+                self.wake_tool(name, args, session, cancel, caller.as_ref()).await
             }
             "run_in_background" => match &caller {
                 None => refused("Only a conversation on this computer can run a background command."),
@@ -674,7 +654,7 @@ impl Work {
             "set_job" => self.set_job_tool(args, session, caller.as_ref()).await,
             "skill_read" => self.skill_read_tool(args).await,
             "skill_propose" => self.skill_propose_tool(caller.as_ref(), args).await,
-            "skill_add" | "skill_change" | "service_add" | "service_change" => self.marketplace_tool(name, caller.as_ref(), args).await,
+            "skill_add" | "skill_change" | "service_add" | "service_change" => self.marketplace_tool(name, caller.as_ref(), args, resources).await,
             "service_read" => self.service_read_tool().await,
             "bot_read" => self.bot_read_tool(caller.as_ref(), args).await,
             "bot_propose" => self.bot_propose_tool(caller.as_ref(), args).await,
@@ -691,7 +671,7 @@ impl Work {
             }
             "make_project" => match &caller {
                 None => refused("Only a conversation on this computer makes projects here."),
-                Some(caller) => self.make_project_tool(caller, args).await,
+                Some(caller) => self.make_project_tool(caller, args, resources.as_ref().expect("project resources")).await,
             },
             "list_sessions" | "stop_session" | "stop_command" | "compact_session" | "switch_model" | "resume_session" | "answer_ask" => {
                 let (Some(caller), Some(engine)) = (&caller, &engine) else {
@@ -831,5 +811,9 @@ impl kuvo_services::browser::tools::ToolApproval for Work {
 impl kuvo_services::browser::tools::BotSessions for Work {
     fn is_bot<'a>(&'a self, session: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
         Box::pin(self.is_bot_session(session))
+    }
+
+    fn is_root_bot<'a>(&'a self, root: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send + 'a>> {
+        Box::pin(async move { self.bot_of_conversation(root).is_some() })
     }
 }

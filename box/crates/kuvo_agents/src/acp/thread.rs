@@ -1633,7 +1633,7 @@ impl Actor {
             // Refused by your settings, not by you: told why, it carries on.
             let automatic = matches!(
                 sink.preflight(ask.clone(), false).await,
-                Ok(Preflight::Deny)
+                Ok(Preflight::Deny | Preflight::PathRefused)
             );
             let decision = sink.permission(ask).await;
             let pick = |kinds: &[&str]| {
@@ -1714,6 +1714,7 @@ impl Actor {
                 match verdict {
                     Err(error) => Err(error),
                     Ok((Preflight::Deny, _)) => Err(not_allowed()),
+                    Ok((Preflight::PathRefused, _)) => Err(RpcError::new(-32000, kuvo_os::given_path::REFUSAL)),
                     Ok(_) => write_file(&path, params["content"].as_str().unwrap_or("")).await.map(|()| json!({})).map_err(|error| RpcError::new(-32000, error.to_string())),
                 }
             } else {
@@ -1722,6 +1723,7 @@ impl Actor {
                     Err(error) => Err(error),
                     Ok((Preflight::NoOverride, _)) => Ok(()),
                     Ok((Preflight::Deny, _)) => Err(not_allowed()),
+                    Ok((Preflight::PathRefused, _)) => Err(RpcError::new(-32000, kuvo_os::given_path::REFUSAL)),
                     Ok((Preflight::Ask, rules)) => match rules.permission(ask("read")).await {
                         Ok(reply) if reply.decision == Decision::Reject => {
                             Err(RpcError::new(-32000, reply.words().unwrap_or("Declined.")))

@@ -214,6 +214,7 @@ impl Request {
                     Preflight::NoOverride => crate::hooks::pre_tool_use(None, background),
                     Preflight::Ask => crate::hooks::pre_tool_use(Some("ask"), background),
                     Preflight::Deny => refused(crate::permissions::NOT_ALLOWED),
+                    Preflight::PathRefused => refused(kuvo_os::given_path::REFUSAL),
                 })
             }
             Self::CanUseTool {

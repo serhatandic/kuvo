@@ -48,6 +48,7 @@ impl Given {
         }
         let path = url::Url::parse(&self.uri).ok().filter(|uri| uri.scheme() == "file").and_then(|uri| uri.to_file_path().ok())
             .ok_or_else(unread)?;
+        kuvo_os::given_path::check(&path, None).map_err(|error| refused(error.to_string()))?;
         let file = std::fs::metadata(&path).map_err(|_| unread())?;
         if !file.is_file() {
             return Err(refused(format!("“{name}” isn’t a file, so nothing was sent.")));

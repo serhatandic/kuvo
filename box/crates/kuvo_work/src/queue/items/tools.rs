@@ -68,23 +68,64 @@ impl Writer {
                     return typed(previous);
                 }
                 let origin = call.extension::<QueueToolOrigin>();
-                let approved = engine.approved_tool(
-                    session, name, args, origin, ToolApproval::Queue { writing: !reading },
-                    operation.as_ref().map(|op| op.id.as_str()), &call.cancel,
-                ).await
-                    // Another retry of the same operation may already be
-                    // asking. An interrupted or duplicate permission request
-                    // is not a decision to keep in the operation receipt.
+                // Check attachments on the caller's computer, before a queue
+                // write can ask or stage anything, or a peer sends a copy.
+                let files = match name {
+                    "queue_add" | "queue_update" => args.get("files"),
+                    "queue_show" => args.get("file"),
+                    _ => None,
+                };
+                let mut attachment_error = None;
+                let checking = if files.is_some() {
+                    engine.queue_active_tool(session, name, args, origin, &call.cancel).await
+                } else { None };
+                if let (Some(files), Some(caller)) = (files, &checking) {
+                    let paths = files.as_array().map_or(std::slice::from_ref(files), Vec::as_slice)
+                        .iter().filter_map(Value::as_str).map(str::trim).filter(|path| !path.is_empty())
+                        .map(std::path::PathBuf::from).collect::<Vec<_>>();
+                    if !paths.is_empty() {
+                        let access = async {
+                            let data = engine.work_engine().session_data(&caller.root).await
+                                .map_err(|_| "Kuvo couldn’t check this conversation’s permissions.".to_owned())?;
+                            let access = kuvo_services::tool_access::ToolAccess::new(
+                                &home, &engine, &data, Some(&caller.session), &call.cancel,
+                            ).await?;
+                            if name == "queue_show" {
+                                let folder = engine.attachments_of(&caller.session).ok_or("Unknown conversation.")?;
+                                let copies = paths.iter().filter_map(|path| path.file_name()).map(|file| folder.join(file)).collect::<Vec<_>>();
+                                access.files("read", &copies).await?;
+                                access.files("edit", &copies).await
+                            } else {
+                                access.files("read", &paths).await
+                            }
+                        }.await;
+                        attachment_error = access.err();
+                    }
+                }
+                let approved = if files.is_some() && checking.is_none() {
+                    ToolApproved::NotRunning
+                } else if attachment_error.is_some() {
+                    ToolApproved::Denied
+                } else {
+                    engine.approved_tool(
+                        session, name, args, origin, ToolApproval::Queue { writing: !reading },
+                        operation.as_ref().map(|op| op.id.as_str()), &call.cancel,
+                    ).await
+                    // An interrupted or duplicate ask is not a decision to keep in the receipt.
                     .map_err(|_| Refusal::json(
                         StatusCode::SERVICE_UNAVAILABLE,
                         json!({"retryToolCall":true,"message":"Waiting for the conversation's Work Queue approval."}),
-                    ))?;
+                    ))?
+                };
                 let step = match &approved {
                     ToolApproved::Yes(caller) if name == "queue_add" => caller.call.clone().map(|call| (caller.session.clone(), call)),
                     _ => None,
                 };
                 let mut answer = match approved {
-                    ToolApproved::Denied => refused("The conversation's permissions don't allow this Work Queue call."),
+                    ToolApproved::Denied => refused(attachment_error.as_deref().unwrap_or("The conversation's permissions don't allow this Work Queue call.")),
+                    ToolApproved::Yes(ref caller) if checking.as_ref().is_some_and(|prior|
+                        prior.root != caller.root || prior.session != caller.session || prior.call != caller.call
+                    ) => refused("The attachment request was stopped."),
                     ToolApproved::Yes(_) if call.cancel.is_cancelled() => refused("The call was stopped."),
                     ToolApproved::Yes(caller) => {
                         let mut args = args.clone();

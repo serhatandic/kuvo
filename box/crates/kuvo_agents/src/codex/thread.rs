@@ -1813,6 +1813,7 @@ impl Actor {
                     Ok(match sink.by_what_you_said(ask.clone()).await? {
                         Preflight::NoOverride => (None, false),
                         Preflight::Deny => (refused(None), false),
+                        Preflight::PathRefused => (Some(kuvo_os::given_path::REFUSAL.into()), false),
                         Preflight::Ask => {
                             let reply = sink.permission(ask).await?;
                             let why = (reply.decision == Decision::Reject)

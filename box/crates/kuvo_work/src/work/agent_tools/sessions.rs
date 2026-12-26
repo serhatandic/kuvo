@@ -435,7 +435,7 @@ impl Work {
     /// make_project: a new project, in the projects folder the user picked (or the folder named
     /// for it), made once they allow it. It asks and returns: the conversation is told when they
     /// answer.
-    pub async fn make_project_tool(&self, caller: &Caller, args: &Map<String, Value>) -> Said {
+    pub async fn make_project_tool(&self, caller: &Caller, args: &Map<String, Value>, access: &kuvo_services::tool_access::ToolAccess) -> Said {
         let text = |field: &str| {
             args.get(field)
                 .and_then(Value::as_str)
@@ -472,6 +472,15 @@ impl Work {
         let place = named
             .clone()
             .or_else(|| project_place(name, root.as_deref()));
+        let action = if clone.is_some() { "cloneProject" } else { "makeProject" };
+        let automatic = caller.bot.as_ref().is_some_and(|bot| self.bot_allows(&bot.id, action)) && place.is_some();
+        // Otherwise the existing project card asks for exactly this step.
+        let access = if automatic { access.clone() } else { access.clone().confirmed() };
+        if let Some(address) = clone && let Err(why) = access.website(address).await { return refused(why); }
+        if let Some(place) = &place {
+            if let Err(why) = access.folder(place).await { return refused(why); }
+            if let Err(why) = access.files("edit", std::slice::from_ref(place)).await { return refused(why); }
+        }
         if let Some(place) = &place {
             let shown = shown_path(&place.to_string_lossy(), account);
             let projects = kuvo_services::git::read_projects(&self.home).unwrap_or_default();
@@ -495,11 +504,6 @@ impl Work {
         let asker = bot
             .and_then(|bot| bot.described.get("name").and_then(Value::as_str))
             .unwrap_or(&caller.name);
-        let action = if clone.is_some() {
-            "cloneProject"
-        } else {
-            "makeProject"
-        };
         let mut given = json!({ "name": name });
         if args.get("git") == Some(&Value::Bool(false)) {
             given["git"] = json!(false);
@@ -513,7 +517,7 @@ impl Work {
         let mut ask = json!({ "action": action, "session": caller.session, "name": asker, "project": name, "given": given });
         if let Some(bot) = bot {
             ask["bot"] = json!(bot.id);
-            if self.bot_allows(&bot.id, action) && (named.is_some() || root.is_some()) {
+            if automatic {
                 let super::super::answers::Came { text, failed, .. } = self.do_work(&ask).await;
                 return Said {
                     text,

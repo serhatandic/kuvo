@@ -3549,6 +3549,10 @@ async fn marketplace_vault_header() {
     let (_, checked) = ask(&a, http::Method::POST, "custom", Some(preview)).await;
     assert_eq!(checked["suggestedKey"]["id"], key_id);
     assert!(!checked.to_string().contains(secret));
+    let other_port = json!({"input":"https://localhost/mcp","name":"Other","check":true});
+    let (status, different_port) = ask(&a, http::Method::POST, "custom", Some(other_port)).await;
+    assert_eq!(status, 200);
+    assert!(different_port["suggestedKey"].is_null());
     let mut changed = app.clone();
     changed.url.push_str("/new");
     assert_ne!(a.connections.connection_state(&changed).await, "ready");
@@ -3571,15 +3575,19 @@ async fn marketplace_vault_header() {
     assert_eq!((desk["state"].as_str(), desk["words"].as_str()), (Some("waiting-for-key"), Some("Waiting for the key")));
     let shown = shown_words(&without_key).to_lowercase();
     assert!(!shown.contains("sign") && !shown.contains("browser"), "{shown}");
-    let (item, values) = vault
+    let (mut item, values) = vault
         .with_vault(move |v| Ok((v.item(&key_id)?.unwrap(), v.values(&key_id)?)))
         .await
         .unwrap();
+    // Older computers saved only the host. Their approval still names the exact URL.
+    assert_eq!(item.sites, [provider.origin.trim_start_matches("https://")]);
+    item.sites = vec!["localhost".to_owned()];
     other
         .with_vault(move |v| v.receive_test_copy(item, values))
         .await
         .unwrap();
     assert_eq!(b.connections.connection_state(&app).await, "ready");
+    assert_ne!(b.connections.connection_state(&changed).await, "ready");
     b.connections.project_apps(None).await;
     let (_, connected) = ask(&a, http::Method::GET, "stats", None).await;
     assert!(connected.get("readAgainIn").is_none(), "{connected}");
@@ -3717,7 +3725,7 @@ async fn marketplace_vault_header() {
         http::Method::POST,
         "kuvo/vault/items",
         Some(
-            json!({"kind":"key","sites":["localhost"],"name":"Existing","values":{"value":secret}}),
+            json!({"kind":"key","sites":[provider.origin],"name":"Existing","values":{"value":secret}}),
         ),
     )
     .await;

@@ -82,6 +82,7 @@ enum Said {
 pub(super) enum Asking { Api, File }
 
 pub(super) async fn get(client: &reqwest::Client, sign_in: &SignIn, url: &str, asking: Asking) -> Result<reqwest::Response, SkillFailure> {
+    super::look::check_link(url).await?;
     if let Some(token) = sign_in.held().await {
         match ask(client, url, asking, Some(&token)).await? {
             Said::Answered(answer) if answer.status() == StatusCode::UNAUTHORIZED => sign_in.turned_down(),

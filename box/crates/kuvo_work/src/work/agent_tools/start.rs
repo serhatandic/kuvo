@@ -470,7 +470,7 @@ impl Work {
     }
 
     /// The folder of this computer's project named `project` (by its name or its folder).
-    fn own_project(&self, project: &str) -> Option<String> {
+    pub(super) fn own_project(&self, project: &str) -> Option<String> {
         kuvo_services::git::read_projects(&self.home).ok()?.into_iter()
             .filter(|each| each.get("removed").is_none())
             .find_map(|each| {

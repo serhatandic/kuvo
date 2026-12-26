@@ -19,7 +19,14 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - Messages you queued while an agent was working go on in order if Kuvo restarts or an update interrupts the turn. If you pressed Stop, the queue has been quiet for over a day, or Kuvo can’t tell how long it’s been, the messages wait for you to press Resume.
 - A sandbox joins your computers only for a checkout started on them, and only as many as you chose there. Kuvo’s account service alone can’t add one. A sandbox bought with an earlier beta that hasn’t joined yet when you update doesn’t join by itself any more.
+- On Windows, Kuvo checks paths from agents, pages and messages before looking up a file. You can still work in a network project and use files in WSL.
+- Only the terminal you’re using can copy to your clipboard.
+- Kuvo checks with your computer before opening a shared file and shows programs and scripts in their folder.
+- Checkout and billing links open only on Creem’s payment sites.
+- A Vault sign-in saved for a specific port only fills on that port.
+- A public Marketplace service can’t send Kuvo to your local network to sign in. Your own local services can still sign in there.
 - Your computers follow, and are removed or erased by, only a computer that your own setup added. Before, they took the word of Kuvo’s relay server for who the main computer is, so someone in control of that server could have taken them over.
+- Your permission rules also apply when an agent uses Kuvo’s browser, shows or attaches files, makes a project, adds a skill or service, or sets a watch. A watch tells its agent once if a new rule pauses it and resumes when the rule allows it again.
 - The Vault holds tens of thousands of logins, and all your computers have them. Each login is saved by itself, so bringing over a whole password manager takes seconds, not minutes, and adding or changing one stays quick.
 - You can bring over a password manager’s export also where you have several computers and the Vault is still empty.
 - A login you add while your main computer can’t take it, like in the middle of an update, stays on that computer and goes to the others as soon as it can. If another login has its name by then, it gets the computer’s name behind it.

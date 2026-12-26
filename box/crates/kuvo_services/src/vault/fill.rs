@@ -336,7 +336,7 @@ fn page_site(text: &str) -> Option<String> {
     if page.scheme() != "https" && (page.scheme() != "http" || host != "localhost") {
         return None;
     }
-    super::site_of(host)
+    super::site_of(page.as_str())
 }
 
 fn filled(item: &Item, mut values: Values, field: bool, named: Option<&str>) -> Result<Values> {
@@ -403,5 +403,24 @@ impl super::Resident {
                 .collect())
         })
         .await
+    }
+}
+
+#[test]
+fn saved_and_live_sign_ins_agree_on_the_port() {
+    let given = json!({"kind":"login","name":"Example","sites":["https://example.org:8443/login"]});
+    let saved = Item::new(given.as_object().unwrap(), &[], 1).unwrap();
+    assert!(saved.usable_on("example.org:8443"));
+    assert!(saved.usable_on("www.example.org:8443"));
+    assert!(!saved.usable_on("example.org"));
+    assert!(!saved.usable_on("example.org:8444"));
+    for (url, expected) in [
+        ("https://example.org:8443/login", "example.org:8443"),
+        ("https://example.org:443/login", "example.org"),
+        ("http://localhost:8080", "localhost:8080"),
+    ] {
+        assert_eq!(Resident::browser_site(url).as_deref(), Some(expected));
+        assert_eq!(super::site_of(url).as_deref(), Some(expected));
+        assert_eq!(super::site_of(expected).as_deref(), Some(expected));
     }
 }

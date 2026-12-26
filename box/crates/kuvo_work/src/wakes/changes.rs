@@ -191,17 +191,67 @@ impl Wakes {
 
     /// Its letters.
     pub(crate) async fn add_watch(&self, session: &str, every: &str, check: &str, summary: Option<String>, note: &str) -> Result<String, Not> {
+        self.add_watch_for(session, every, check, summary, note, None).await
+    }
+
+    pub(super) async fn add_watch_for(&self, session: &str, every: &str, check: &str, summary: Option<String>, note: &str,
+        tool: Option<(&str, &tokio_util::sync::CancellationToken)>) -> Result<String, Not> {
         if fire::period(every).is_none() {
             return Err(Not::said(format!("Couldn't read how often, \"{every}\". Use 5m or more, 2h or 1d.")));
         }
+        let places = self.places();
+        let place = match places.place_of(session)? {
+            Some(place) => place,
+            None => self.own_place(session).await.ok_or_else(Not::here)?,
+        };
+        let data = match self.inner.engine.agents_wake_engine() {
+            Some(engine) => engine.session(session).await.ok().flatten().ok_or_else(Not::here)?,
+            None => Value::Null,
+        };
+        let weighed = super::watch_policy::weigh(&places.home, &data, places.watch_directory(&place), check)
+            .await.map_err(Not::said)?;
+        // The shell and the desktop already asked about setting a watch.
+        // An explicit Ask about the check itself always needs its own answer.
+        let mut ask = weighed.consent.is_some();
+        if let Some((caller, _)) = tool {
+            use kuvo_agents::permissions::{ConfigLocation, Standing, command_standing, folder_standing};
+            let location = match kuvo_os::mac_box::mac_home_checked(&places.home) {
+                Ok(true) => ConfigLocation::Desktop,
+                Ok(false) => ConfigLocation::Machine,
+                Err(_) => return Err(Not::now("Kuvo couldn’t check Settings › Permissions.")),
+            };
+            let folder = data["location"]["directory"].as_str().or(data["directory"].as_str())
+                .map(std::path::Path::new).unwrap_or(&weighed.directory);
+            let command = command_standing(&places.home, location, folder, &data, check).await;
+            let place = folder_standing(&places.home, location, folder, &data, &weighed.directory).await;
+            for result in [command, place] {
+                match result {
+                    Ok(Standing::Refused) => return Err(Not::said(kuvo_agents::permissions::NOT_ALLOWED)),
+                    Ok(Standing::Asks) => ask = true,
+                    Ok(_) => {}
+                    Err(_) => return Err(Not::now("Kuvo couldn’t check Settings › Permissions.")),
+                }
+            }
+            ask |= caller != session;
+        }
+        if ask {
+            let source = self.inner.engine.agent_source().ok_or_else(Not::here)?;
+            let (caller, cancel) = tool.map_or_else(|| (session, Default::default()), |(id, token)| (id, token.clone()));
+            let shown = weighed.directory.to_string_lossy();
+            if !source.approve_command(session, caller, check, Some(&shown), weighed.outside.as_deref(), None, None, cancel)
+                .await.map_err(|_| Not::now("Kuvo couldn’t ask about this watch."))? {
+                return Err(Not::said(kuvo_agents::permissions::NOT_ALLOWED));
+            }
+        }
         let letters = self.change(session, true, || Ok(()), |tables, place| {
+            if places.watch_directory(place) != weighed.directory { return Err(Not::moving()); }
             if tables.count(&place.id)?.1 >= WATCH_LIMIT {
                 return Err(Not::said(format!("You already have {WATCH_LIMIT} watches. Cancel some first.")));
             }
             let letters = unused(tables, &place.id)?;
             tables.put_watch(&place.id, &Watch {
                 letters: letters.clone(), every: every.to_owned(), check: check.to_owned(), note: note.to_owned(), summary,
-                next: fire::now(), reading: Reading::default(),
+                next: fire::now(), reading: Reading { consent: weighed.consent, ..Default::default() },
             })?;
             Ok(letters)
         }).await?;

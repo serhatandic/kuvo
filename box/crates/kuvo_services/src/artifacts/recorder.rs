@@ -188,6 +188,7 @@ impl Recorder {
             let live = self.state.lock().unwrap().live.get(&key).cloned();
             let turn = match live { Some(m) => m.lock().await.turn.clone(), None => None };
             if let Some(ctx) = self.context(source.as_ref(), id, turn.as_ref(), None).await {
+                if kuvo_os::given_path::check(Path::new(path), ctx.folder.as_deref().map(Path::new)).is_err() { return false; }
                 let mut made = (ctx.made)(via);
                 made.download = via == "download";
                 self.store.change(path, made).await;
@@ -229,6 +230,7 @@ impl Recorder {
                     {
                         let made = (ctx.made)("attach");
                         for path in attached {
+                            if kuvo_os::given_path::check(Path::new(&path), ctx.folder.as_deref().map(Path::new)).is_err() { continue; }
                             self.emit_handed(&made, &path, How::Attached, inbox_id, None);
                             if kind_of(&path, None, false) == super::kinds::Kind::Image {
                                 let mut picture = made.clone();
@@ -339,10 +341,11 @@ impl Recorder {
         let Some(ctx) = self.context(source, id, turn, event.directory.as_deref()).await else { return };
         let data = &event.data;
         let (folder, bots_ref) = (ctx.folder.as_deref(), self.bots.as_deref());
-        let absolute = |raw: &str| -> String {
+        let absolute = |raw: &str| -> Option<String> {
             let p = Path::new(raw);
             let joined = if p.is_absolute() { p.to_path_buf() } else { Path::new(folder.unwrap_or("/")).join(p) };
-            spelled_in(&joined, &[folder.map(Path::new), bots_ref]).to_string_lossy().into_owned()
+            kuvo_os::given_path::check(&joined, folder.map(Path::new)).ok()?;
+            Some(spelled_in(&joined, &[folder.map(Path::new), bots_ref]).to_string_lossy().into_owned())
         };
         let (name, input) = (tool_name(&call.name), &call.input);
         let (metadata, content, msg_id) = (
@@ -354,7 +357,7 @@ impl Recorder {
         let files = metadata.and_then(|m| m.get("files")).and_then(Value::as_array);
         for file in files.into_iter().flatten() {
             let Some(raw) = file.get("file").and_then(Value::as_str) else { continue };
-            let path = absolute(raw);
+            let Some(path) = absolute(raw) else { continue };
             let status = file.get("status").and_then(Value::as_str);
             let patch = file.get("patch").and_then(Value::as_str);
             if self.store.at(&path).is_none() && status != Some("added") && let Some(patch) = patch {
@@ -369,7 +372,7 @@ impl Recorder {
             && matches!(name.as_str(), "write" | "Write" | "create" | "write_file")
             && let Some(written) = ["path", "filePath", "file_path"].into_iter().find_map(|k| input.get(k).and_then(Value::as_str))
         {
-            self.store.change(&absolute(written), (ctx.made)(&name)).await;
+            if let Some(path) = absolute(written) { self.store.change(&path, (ctx.made)(&name)).await; }
         }
 
         if matches!(name.as_str(), "generate_image" | "browser_screenshot")
@@ -378,7 +381,7 @@ impl Recorder {
             for part in content.and_then(Value::as_array).into_iter().flatten() {
                 if part.get("type").and_then(Value::as_str) != Some("file") { continue; }
                 let Some(file_path) = part.get("uri").and_then(Value::as_str).and_then(file_uri_to_path) else { continue };
-                let path = absolute(&file_path);
+                let Some(path) = absolute(&file_path) else { continue };
                 let made = (ctx.made)(&name);
                 self.store.change(&path, made.clone()).await;
                 if name == "generate_image" { self.emit_handed(&made, &path, How::Generated, msg_id, call_id); }
@@ -393,12 +396,12 @@ impl Recorder {
 
         if let Some(raw_path) = input.get("path").and_then(Value::as_str) {
             if matches!(name.as_str(), "show_file" | "show_in_panel") {
-                let path = absolute(raw_path);
+                let Some(path) = absolute(raw_path) else { return };
                 let made = (ctx.made)(&name);
                 self.store.shown(&path, made.clone()).await;
                 if name == "show_file" { self.emit_handed(&made, &path, How::Shown, msg_id, call_id); }
             } else if name == "mark_final" {
-                let path = absolute(raw_path);
+                let Some(path) = absolute(raw_path) else { return };
                 let artifact = self.store.change(&path, (ctx.made)(&name)).await.or_else(|| self.store.at(&path));
                 if let Some(artifact) = artifact {
                     let note = input.get("note").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
@@ -504,7 +507,7 @@ fn file_uri_to_path(uri: &str) -> Option<String> {
     uri.starts_with("file:").then(|| Url::parse(uri).ok()?.to_file_path().ok().map(|p| p.to_string_lossy().into_owned())).flatten()
 }
 
-fn pictures(content: Option<&Value>, input: &Value, absolute: &impl Fn(&str) -> String) -> Vec<String> {
+fn pictures(content: Option<&Value>, input: &Value, absolute: &impl Fn(&str) -> Option<String>) -> Vec<String> {
     let (mut found, mut seen) = (Vec::new(), HashSet::new());
     let read = ["path", "filePath", "file_path", "absolute_path"].into_iter()
         .find_map(|k| input.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()));
@@ -517,7 +520,7 @@ fn pictures(content: Option<&Value>, input: &Value, absolute: &impl Fn(&str) -> 
         if !mime.starts_with("image/") { continue; }
         let path = if uri.starts_with("file:") { file_uri_to_path(uri) } else if uri.starts_with("data:") { read.map(str::to_owned) } else { None };
         if let Some(path) = path && kind_of(&path, None, false) == super::kinds::Kind::Image {
-            let abs = absolute(&path);
+            let Some(abs) = absolute(&path) else { continue };
             if seen.insert(abs.clone()) { found.push(abs); }
         }
     }

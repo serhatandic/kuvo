@@ -12,6 +12,7 @@ pub(crate) mod fire;
 pub mod folder;
 pub mod listing;
 mod places;
+mod watch_policy;
 mod routes;
 mod undone;
 pub mod verbs;
