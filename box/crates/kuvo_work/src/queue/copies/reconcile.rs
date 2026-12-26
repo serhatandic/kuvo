@@ -41,7 +41,7 @@ fn fields<'a>(a: &'a Value, b: &'a Value) -> BTreeSet<&'a str> {
         .flat_map(|v| v.as_object())
         .flat_map(|v| v.keys())
         .map(String::as_str)
-        .filter(|key| !key.starts_with("n:") && !key.starts_with("e:") && !key.starts_with("h:"))
+        .filter(|key| !["n:", "e:", "h:", "c:"].iter().any(|prefix| key.starts_with(prefix)))
         .filter(|f| {
             !matches!(
                 *f,
@@ -118,6 +118,17 @@ pub(in crate::queue) fn record(before: &Value, item: &mut Value, computer: &str,
     for key in keys {
         let change = stamp(&before[&key], &item[&key]);
         set(item, &key, &change);
+    }
+    // A choice can be settled without changing any item field. This also
+    // covers a rebased choice whose ID differs from the original receipt.
+    if before["offlineEdits"]["choices"] != item["offlineEdits"]["choices"] {
+        for choice in store::array(before["offlineEdits"].get("choices")) {
+            if let Some(id) = choice["id"].as_str()
+                && !store::array(item["offlineEdits"].get("choices")).iter().any(|c| c["id"] == id)
+            {
+                item[CLOCK][format!("c:{id}")] = json!([at, computer]);
+            }
+        }
     }
     // Binding a mention later is not an edit to the words. If two copies have
     // the same words we can share their bindings without advancing the text clock.
@@ -243,6 +254,73 @@ struct Merge<'a> {
 }
 
 impl Merge<'_> {
+    // A version chain is a sequence of bases for three-way edits. Interleaving
+    // two forks would invent edits between their snapshots. Keep the current
+    // chain (an unknown base asks for a refresh), but reconcile the decisions,
+    // proposals and addition receipts independently of the row's date.
+    fn offline_edits(&mut self) {
+        let (a, b) = (&self.first["offlineEdits"], &self.other["offlineEdits"]);
+        for (key, stamp) in self.other[CLOCK].as_object().into_iter().flatten() {
+            if key.starts_with("c:") {
+                let prior = &self.result[CLOCK][key];
+                if (stamp[0].as_i64(), stamp[1].as_str()) > (prior[0].as_i64(), prior[1].as_str()) {
+                    self.result[CLOCK][key] = stamp.clone();
+                }
+            }
+        }
+        if a == b || !b.is_object() {
+            return;
+        }
+        if !a.is_object() {
+            self.result["offlineEdits"] = b.clone();
+            return;
+        }
+        let closed = |item: &Value| {
+            let edits = &item["offlineEdits"];
+            let active: HashSet<_> = store::array(edits.get("choices")).iter()
+                .filter_map(|c| c["id"].as_str()).collect();
+            // A beta writer can close a proposal without writing a tombstone.
+            // Its creating receipt proves this branch had actually seen it.
+            store::array(edits.get("receipts")).iter()
+                .flat_map(|r| store::array(r["decision"].get("choices")))
+                .filter_map(Value::as_str)
+                .filter(|id| !active.contains(id))
+                .map(str::to_owned).collect::<HashSet<_>>()
+        };
+        let mut settled = closed(self.first);
+        settled.extend(closed(self.other));
+        let mut receipts = HashSet::new();
+        let mut choices = HashSet::new();
+        let mut remembered = Vec::new();
+        let mut proposed = Vec::new();
+        let mut additions = serde_json::Map::new();
+        // Keep an already combined list in its existing order on replay.
+        let mut sources = [a, b];
+        sources.sort_by_key(|e| std::cmp::Reverse(store::array(e.get("receipts")).len()));
+        for edits in sources {
+            for r in store::array(edits.get("receipts")) {
+                if receipts.insert(r["decision"]["operation"].as_str()) {
+                    remembered.push(r);
+                }
+            }
+            for choice in store::array(edits.get("choices")) {
+                if let Some(id) = choice["id"].as_str()
+                    && !settled.contains(id) && self.result[CLOCK][format!("c:{id}")].is_null()
+                    && choices.insert(id)
+                {
+                    proposed.push(choice);
+                }
+            }
+            for (key, digest) in edits["additions"].as_object().into_iter().flatten() {
+                additions.entry(key.clone()).or_insert_with(|| digest.clone());
+            }
+        }
+        let edits = &mut self.result["offlineEdits"];
+        edits["choices"] = json!(proposed);
+        edits["receipts"] = json!(remembered);
+        edits["additions"] = additions.into();
+    }
+
     /// Pick one field. A stamped replacement of the other value always follows it.
     fn choose(&mut self, key: &str, a: &Value, b: &Value) -> bool {
         if same_default(key, a, b) && self.first[CLOCK][key].is_null() && self.other[CLOCK][key].is_null() {
@@ -474,6 +552,7 @@ pub(in crate::queue) fn join(a: &Row, b: &Row) -> Row {
     {
         merge.notes(body);
     }
+    merge.offline_edits();
     let owner = merge.result["owner"].as_str().unwrap_or(&first.owner).to_owned();
     let mut made = a.made.clone();
     made.extend(b.made.iter().cloned());

@@ -369,3 +369,37 @@ fn an_unstamped_title_does_not_inherit_a_beta_priority_edits_time() {
     assert_eq!(reconcile::join(&restored, &kept), kept);
     assert_eq!(reconcile::join(&kept, &current), kept);
 }
+
+#[test]
+fn an_offline_choice_and_its_receipt_survive_an_unrelated_edit_and_resolution() {
+    let mut earlier = base();
+    let mut proposal = earlier.clone();
+    let snapshot = json!({"revision":"first","fields":{"title":"Sow"},"deleted":false});
+    earlier.item["offlineEdits"] = json!({"versions":[snapshot],"choices":[],"receipts":[],"additions":{}});
+    proposal.item["offlineEdits"] = json!({
+        "versions":[snapshot],
+        "choices":[{"id":"decide","field":"title","base":"X","accepted":"Sow","proposed":"Plant seeds"}],
+        "receipts":[{"digest":"once","decision":{"operation":"edit","status":"choice","revision":"first","choices":["decide"]}}],
+        "additions":{"file":"attachment"}
+    });
+    let mut later = earlier.clone();
+    later.item["priority"] = "high".into();
+    later.item["updated"]["at"] = 10.into();
+    reconcile::record(&earlier.item, &mut later.item, "lab", 10);
+    let kept = reconcile::join(&proposal, &later);
+    let edits = &kept.item["offlineEdits"];
+    assert_eq!(edits["choices"][0]["proposed"], "Plant seeds");
+    assert_eq!(edits["receipts"][0]["decision"]["operation"], "edit");
+    assert_eq!(edits["additions"]["file"], "attachment");
+    assert_eq!(kept, reconcile::join(&later, &proposal));
+    assert_eq!(kept, reconcile::join(&kept, &proposal));
+    assert_eq!(kept, reconcile::join(&later, &kept));
+    let mut resolved = kept.clone();
+    resolved.item["offlineEdits"]["choices"] = json!([]);
+    resolved.item["offlineEdits"]["receipts"].as_array_mut().unwrap().push(
+        json!({"digest":"twice","decision":{"operation":"resolve","status":"committed","revision":"first","choices":[]}}));
+    reconcile::record(&kept.item, &mut resolved.item, "lab", 12);
+    let after = reconcile::join(&kept, &resolved);
+    assert_eq!(after.item["offlineEdits"]["choices"], json!([]));
+    assert_eq!(after.item["offlineEdits"]["receipts"].as_array().unwrap().len(), 2);
+}
