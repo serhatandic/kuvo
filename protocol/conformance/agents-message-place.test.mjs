@@ -296,6 +296,40 @@ test("Grok Build: a message stands where its turn has it, and one held for a lon
   assert.equal(cursor.sent().filter(each => each.text.includes(question)).length, 0, "It went again as a turn of its own");
 });
 
+// It answers only once the turn has the message, and can't be asked after its process is gone.
+test("Grok Build: a message it had as the power went is yours to send again, and the queue goes on", { timeout: 120000 }, async t => {
+  const cursor = await scriptedCursor({ signedIn: true });
+  t.after(() => cursor.close());
+  cursor.seed(id, folder(cursor));
+  await cursor.start();
+  cursor.script("Build it", { steps: [{ type: "text-delta", text: "Working." }, { until: "ends" }] });
+  cursor.script(question, { steps: [{ until: "read" }, { type: "text-delta", text: answer }] });
+  cursor.script("Then publish it", { steps: [{ type: "text-delta", text: "Published." }] });
+  await cursor.prompt(id, "Build it");
+  await says(cursor, "Working.");
+  const later = await request(cursor.listener, "POST", `kuvo/sessions/${id}/send`, { id: "msg_later", words: "Then publish it", delivery: "queue" }, headers);
+  assert.equal(later.status, 200, later.text);
+  await send(cursor);
+  await waits(cursor);
+  await until(() => cursor.steers().length === 1, "The turn never got it");
+  await cursor.powerCut();
+
+  await cursor.start();
+  await says(cursor, "Published.");
+  let items;
+  const item = await until(async () => (items = await queued(cursor)).length === 1 && items[0],
+    () => `Not one message waits: ${JSON.stringify(items)}`, 20000);
+  assert.equal(item.id, sent);
+  assert.match(item.deliveryLine, /not confirmed/);
+  assert.equal(cursor.sent().filter(each => each.text.includes(question)).length, 0, "It went again by itself");
+  cursor.go("read");
+  const again = await request(cursor.listener, "POST", `kuvo/sessions/${id}/queue/${sent}/now`, undefined, headers);
+  assert.equal(again.status, 200, again.text);
+  await until(() => cursor.sent().filter(each => each.text.includes(question)).length === 1, "It didn't go again");
+  await empties(cursor);
+  assert.equal(cursor.sent().filter(each => each.text.includes("Then publish it")).length, 1);
+});
+
 test("OpenCode: a message stands where its next step takes it up", {
   timeout: 90000, skip: process.platform === "win32" && "The scripted OpenCode stand-in uses a Unix executable shell launcher.",
 }, async () => {

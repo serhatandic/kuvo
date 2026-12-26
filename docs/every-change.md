@@ -2593,3 +2593,4 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A Work Queue item says the list you opened it from before its title, like “Design › Fix the sign-up form”. Press it to go back to that list with its label and filters, scrolled to where you were.
 - Keyboard shortcuts keep working after you press a button that then goes away, like Sign In on a service's page. Before, they did nothing until you clicked somewhere.
 - A long Work Queue title shows in full on the item's page in a narrow window. Before, its beginning was cut off.
+- When the power goes or Kuvo quits while an agent is getting a message, and the agent can’t say whether it has it, that message waits for you as not confirmed and what you queued behind it goes on. Before, the queue could stand still for good, and a rented computer never went to standby.

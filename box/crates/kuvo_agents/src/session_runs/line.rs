@@ -12,7 +12,7 @@ use crate::{
 use kuvo_store::message_origin;
 use serde_json::Value;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     io::{self, ErrorKind},
     path::PathBuf,
     sync::{
@@ -61,6 +61,10 @@ pub(super) enum Recovery {
 
 /// How often uncertain handoffs are looked at again.
 const CHECK_STEERS: Duration = Duration::from_secs(1);
+/// How often an agent that has no sign of a message is asked again: a write can still arrive after it.
+const LATE_CHECKS: u8 = 10;
+/// How often one that can't be asked (it doesn't start, it was signed out of) is tried.
+const UNASKED_CHECKS: u8 = 60;
 /// How long a wake-up that's due waits to look again at a queue that couldn't be read.
 const UNREAD_QUEUE: Duration = Duration::from_secs(3);
 /// The next lease deadline, always later than the one it replaces so an old timer never ends
@@ -412,6 +416,8 @@ enum Has {
     Unknown,
     /// This agent can't say, now or later, and no process of it is at it any more.
     NeverSays,
+    /// It went to a conversation with the agent that another has replaced: nobody can say any more.
+    Replaced,
 }
 
 /// What came of looking at a conversation's uncertain handoffs.
@@ -421,8 +427,11 @@ pub(super) struct Settled {
     retry: bool,
     /// Starts that were cut short and go again, unless one was begun again meanwhile.
     again: Vec<Again>,
-    /// Any is still uncertain: they're looked at again.
+    /// Any is still uncertain, and it can still be told: they're looked at again.
     remaining: bool,
+    /// One its agent was asked about has no sign of it, or it couldn't be asked: that's done this
+    /// often, then it's the person's.
+    tries: Option<u8>,
     /// Those the agent was asked about and that wait for the person now. None where it wasn't asked.
     left: Option<BTreeSet<String>>,
 }
@@ -2250,12 +2259,13 @@ impl Service {
             Under::None if self.started_by_one_starting(state, &session).await => Under::Starts,
             turn => turn,
         };
+        let asked = state.conversation(&session).asked_in_vain.saturating_add(1);
         let service = self.clone();
         tokio::spawn(async move {
             let Some(commands) = service.commands.upgrade() else {
                 return;
             };
-            let settled = service.reconcile_steers(&session, &turn).await;
+            let settled = service.reconcile_steers(&session, &turn, asked).await;
             let _ = commands.send(Command::Reconciled { session, settled }).await;
         });
     }
@@ -2301,7 +2311,7 @@ impl Service {
                 && self.store.native_thread(session, &start.agent).await?.as_ref() != Some(native)
             {
                 // A new thread cannot speak for the one the write went to.
-                return Ok(Has::Unknown);
+                return Ok(Has::Replaced);
             }
             let thread = self.thread(session, &start.agent).await?;
             let mut has = Has::No;
@@ -2370,7 +2380,7 @@ impl Service {
             line.iter().any(|input| input.steer_receipt.as_ref().is_some_and(SavedReceipt::asks_if_read))
         });
         if asks {
-            let settled = self.reconcile_steers(session, &Under::Between).await;
+            let settled = self.reconcile_steers(session, &Under::Between, 0).await;
             if let Some(commands) = self.commands.upgrade() {
                 let _ = commands.send(Command::Reconciled { session: session.to_owned(), settled }).await;
             }
@@ -2380,8 +2390,9 @@ impl Service {
     /// Settle uncertain handoffs from the agent's own conversation, and send none again that it
     /// may have. (Kuvo's own word does go again, once, where the agent can never say and nothing
     /// of it is there: nobody else would send it.)
-    /// `turn`: the one there is as this was asked, which settles what it took itself.
-    async fn reconcile_steers(&self, session: &str, turn: &Under) -> Settled {
+    /// `turn`: the one there is as this was asked, which settles what it took itself. `asked`: how
+    /// often in a row, this time too, with no turn under way.
+    async fn reconcile_steers(&self, session: &str, turn: &Under, asked: u8) -> Settled {
         let goes_on = || match turn {
             Under::None | Under::Between => false,
             Under::Starts => true,
@@ -2425,6 +2436,9 @@ impl Service {
                 _ => {}
             }
         }
+        // With no turn under way, how often each that nobody has settled is looked at, before it
+        // waits for the person: once where nobody can ever say.
+        let mut tries = BTreeMap::new();
         let mut declined = BTreeSet::new();
         for input in line
             .into_iter()
@@ -2454,8 +2468,13 @@ impl Service {
                         _ if start.if_absent == IfAbsent::Retry && (once || has == Has::No) => {
                             again.push(Again { id: input.id.clone(), start: start.clone(), once });
                         }
+                        Has::No => _ = tries.insert(input.id.clone(), LATE_CHECKS),
+                        Has::Unknown => _ = tries.insert(input.id.clone(), UNASKED_CHECKS),
+                        Has::NeverSays | Has::Replaced if seen.is_ok() => _ = tries.insert(input.id.clone(), 1),
                         _ => {}
                     }
+                } else if !began && input.starts.is_none() && seen.is_ok() {
+                    tries.insert(input.id.clone(), 1);
                 }
                 if began {
                     if let (Some(start), Under::None) = (&input.starts, turn)
@@ -2488,6 +2507,7 @@ impl Service {
                     continue;
                 }
             };
+            let mut looks = 1;
             let delivered = if saved.missed {
                 Some(false)
             } else if recorded {
@@ -2495,24 +2515,27 @@ impl Service {
             } else if saved.receipt.thread.is_empty() {
                 None
             } else {
-                match self.thread(session, &saved.provider).await {
-                    Ok(thread) => thread
-                        .resolve_steer(saved.receipt.clone().into())
-                        .await
-                        .ok()
-                        .flatten(),
-                    Err(_) => None,
-                }
+                let answer = match self.thread(session, &saved.provider).await {
+                    Ok(thread) => thread.resolve_steer(saved.receipt.clone().into()).await,
+                    Err(error) => Err(error),
+                };
+                looks = if answer.is_ok() { LATE_CHECKS } else { UNASKED_CHECKS };
+                answer.ok().flatten()
             };
             // Positive-only receipts cannot establish a refusal, hence can never
             // automatically release a message for another attempt.
             let conclusive = saved.missed || !saved.unconfirmed || !saved.receipt.turn.is_empty();
             let Some(delivered) = delivered.filter(|taken| *taken || conclusive) else {
                 // (Its agent took it, and can't say whether it read it: that's the person's to settle.)
-                if saved.asks_if_read()
+                // (So is any other once its agent was asked long enough.)
+                if (saved.asks_if_read() || matches!(turn, Under::None) && asked >= looks && !saved.unconfirmed && !saved.under_way)
                     && let Err(error) = self.leave_to_person(session, &input.id).await
                 {
                     eprintln!("Kuvo could not keep the unconfirmed message in {session}: {error}");
+                    continue;
+                }
+                if !saved.under_way {
+                    tries.insert(input.id, looks);
                 }
                 continue;
             };
@@ -2575,11 +2598,24 @@ impl Service {
                     && !again.iter().any(|again| again.id == input.id)
                     && (input.steer_receipt.is_some() || input.begins_unanswered() || stopped_answer(input)))
                     .map(|input| input.id.clone()).collect();
-                Settled { retry, again, remaining: !remaining.is_empty(), left: matches!(turn, Under::None).then_some(remaining) }
+                if !matches!(turn, Under::None) {
+                    return Settled { retry, again, remaining: !remaining.is_empty(), ..Settled::default() };
+                }
+                // (A process that nobody took up can still be at it.)
+                if !tries.is_empty() && !matches!(self.holds_turn_of(session).await, Ok(false)) {
+                    tries.clear();
+                }
+                Settled {
+                    retry,
+                    again,
+                    remaining: remaining.iter().any(|id| !tries.contains_key(id)),
+                    tries: remaining.iter().filter_map(|id| tries.get(id).copied()).max(),
+                    left: Some(remaining),
+                }
             }
             Err(error) => {
                 eprintln!("Kuvo could not read what waits in {session}: {error}");
-                Settled { retry, again, remaining: true, left: None }
+                Settled { retry, again, remaining: true, ..Settled::default() }
             }
         }
     }
@@ -2588,7 +2624,7 @@ impl Service {
         let id = id.to_owned();
         self.store.edit_line(session, move |line| {
             let receipt = line.find_mut(&id).and_then(|input| input.steer_receipt.as_mut())
-                .filter(|receipt| receipt.asks_if_read());
+                .filter(|receipt| !receipt.under_way);
             let found = receipt.is_some();
             if let Some(receipt) = receipt {
                 (receipt.taken, receipt.unconfirmed) = (false, true);
@@ -2633,12 +2669,19 @@ impl Service {
         &self,
         state: &mut State,
         session: &str,
-        Settled { mut retry, again, mut remaining, left }: Settled,
+        Settled { mut retry, again, mut remaining, tries, left }: Settled,
     ) {
         let conversation = state.conversation(session);
         conversation.checking = false;
         if let Some(left) = left {
+            if conversation.left_to_person != left {
+                conversation.asked_in_vain = 0;
+            }
             conversation.left_to_person = left;
+            if let Some(tries) = tries {
+                conversation.asked_in_vain = conversation.asked_in_vain.saturating_add(1);
+                remaining |= conversation.asked_in_vain < tries;
+            }
         }
         if conversation.retired {
             return;
@@ -2673,7 +2716,13 @@ impl Service {
         // Decide what may go on before retrying it or taking its successor.
         if state.conversation(session).recovery == Recovery::Checking && !(retry && behind.is_some()) {
             if !remaining {
-                return Box::pin(self.after_restart(state, session)).await;
+                Box::pin(self.after_restart(state, session)).await;
+                let conversation = state.conversation(session);
+                if conversation.left_to_person.is_empty() || conversation.recovery != Recovery::None
+                    || !matches!(conversation.doing, Doing::Idle)
+                {
+                    return;
+                }
             }
             if retry {
                 return;
@@ -2897,6 +2946,7 @@ impl Service {
             }
         }
         let input = self.save_delivery(session, id, delivery, now, retry).await?;
+        state.conversation(session).left_to_person.remove(id);
         if delivery != Delivery::Steer {
             return Ok(());
         }
@@ -3643,7 +3693,9 @@ impl Service {
             self.check_steers_soon(state, session);
             return;
         }
-        if ended.is_some() && line.iter().any(|input| input.begins_unanswered() && input.starts.is_some()) {
+        if ended.is_some() && line.iter().any(|input| input.begins_unanswered()
+            || input.steer_receipt.as_ref().is_some_and(|saved| saved.left_unconfirmed() && !saved.receipt.thread.is_empty()))
+        {
             self.check_steers_soon(state, session);
         }
         if line.iter().any(|input| stopped_answer(input) && input.steer_receipt.is_none() && input.start_state.is_none()) {
@@ -4052,8 +4104,10 @@ impl Service {
             return;
         }
         // A start or a steer may have reached the agent. Let the normal
-        // receipt check settle it before taking a message behind it.
-        if line.iter().any(|input| input.begins_unanswered() || input.steer_receipt.is_some() || stopped_answer(input)) {
+        // receipt check settle it before taking a message behind it, or leave it to the person.
+        if line.iter().any(|input| !state.conversation(session).left_to_person.contains(&input.id)
+            && (input.begins_unanswered() || input.steer_receipt.is_some() || stopped_answer(input)))
+        {
             return self.retry_recovery(state, session);
         }
         let Some(index) = next_in_line(&line, true, false, |id| {
@@ -4148,7 +4202,7 @@ impl Service {
         // Their portable rows must stay open until that replay has caught up.
         let mut going_on = resumed.clone();
         if !resumed.is_empty() {
-            let mut children = std::collections::BTreeMap::<String, Vec<String>>::new();
+            let mut children = BTreeMap::<String, Vec<String>>::new();
             for header in &headers {
                 if let Some(parent) = header.parent() {
                     children
