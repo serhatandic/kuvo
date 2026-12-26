@@ -1,4 +1,4 @@
-//! Kuvo Code's own tools that aren't about other agents: a conversation's wake-ups and watches
+//! Kuvo's own tools that aren't about other agents: a conversation's wake-ups and watches
 //! (schedule_wake_up, watch_for_change, list_wake_ups, cancel_wake_up, and user_at_computer, which
 //! can set one for when the person is back), the same asked by its `kuvo-wake`, and a bot's job
 //! (set_job).
@@ -39,7 +39,7 @@ impl kuvo_protocol::JsonStatus<200> for WakeCommand {
     type Body = Value;
 }
 
-const UNKNOWN: &str = "Kuvo Code doesn't know this conversation yet. Try again in a moment.";
+const UNKNOWN: &str = "Kuvo doesn't know this conversation yet. Try again in a moment.";
 
 /// What an agent hears instead of a watch made without asking, in a conversation that asks before
 /// commands: the same watch as a command, which asks the user with the check written out.
@@ -317,7 +317,7 @@ mod tests {
         // (A rule by the tools' old name no longer asks about them: the engine names them anew.)
         let older = json!([{ "permission": "shell", "pattern": "*", "action": "ask" }, { "permission": "kuvo-browser_watch_for_change", "pattern": "*", "action": "ask" }]);
         assert!(watch_went_unasked(&older, false));
-        // (The coding agents don't check Kuvo Code's tools against its rules.)
+        // (The coding agents don't check Kuvo's tools against its rules.)
         assert!(watch_went_unasked(&both, true));
         assert!(!watch_went_unasked(
             &json!([{ "action": "shell", "resource": "*", "effect": "allow" }]),

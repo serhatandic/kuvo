@@ -20,7 +20,7 @@ use std::{
 };
 
 /// What an agent hears of what a rule doesn't allow it.
-pub(crate) const NOT_ALLOWED: &str = "Kuvo Code's settings don't allow this (Settings › Permissions, or this session's rules).";
+pub(crate) const NOT_ALLOWED: &str = "Kuvo's settings don't allow this (Settings › Permissions, or this session's rules).";
 
 /// A rule for nothing that says some of what its resource names, an action, is never allowed.
 pub(crate) const SOME_NEVER: &str = "kuvo_some_never";

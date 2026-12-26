@@ -995,7 +995,7 @@
    "listed": false
   },
   {
-   "about": "the engine's own way to Claude's plan isn't offered: Kuvo Code runs Claude Code",
+   "about": "the engine's own way to Claude's plan isn't offered: Kuvo runs Claude Code",
    "account": {
     "id": "claude-agent",
     "name": "Claude Agent",
@@ -1192,7 +1192,7 @@
    "connections": []
   },
   {
-   "about": "a coding agent not installed that Kuvo Code brings itself (no installer): it comes as it signs in",
+   "about": "a coding agent not installed that Kuvo brings itself (no installer): it comes as it signs in",
    "agents": true,
    "account": {
     "id": "antigravity",
@@ -1532,7 +1532,7 @@
    ]
   },
   {
-   "about": "a coding agent its bridge can sign out of (Grok Build, Antigravity, Kuvo Code's own sign-in): Sign Out while it's signed in, which asks first and says Terminal's is left",
+   "about": "a coding agent its bridge can sign out of (Grok Build, Antigravity, Kuvo's own sign-in): Sign Out while it's signed in, which asks first and says Terminal's is left",
    "agents": true,
    "account": {
     "id": "cursor",
@@ -1600,7 +1600,7 @@
      "label": "Sign Out",
      "confirm": {
       "title": "Sign out of Grok Build?",
-      "message": "Grok Build is signed out in Kuvo Code on Studio, and its models leave the model picker. Your sessions stay; sign in again to use it. Outside Kuvo Code, Grok Build stays as it is.",
+      "message": "Grok Build is signed out in Kuvo on Studio, and its models leave the model picker. Your sessions stay; sign in again to use it. Outside Kuvo, Grok Build stays as it is.",
       "label": "Sign Out"
      }
     }
@@ -2231,7 +2231,7 @@
      "label": "Sign Out",
      "confirm": {
       "title": "Sign out of Claude Code?",
-      "message": "Claude Code is signed out in Kuvo Code on Studio, and its models leave the model picker. Your sessions stay; sign in again to use it. Outside Kuvo Code, Claude Code stays as it is.",
+      "message": "Claude Code is signed out in Kuvo on Studio, and its models leave the model picker. Your sessions stay; sign in again to use it. Outside Kuvo, Claude Code stays as it is.",
       "label": "Sign Out"
      }
     }
@@ -4226,7 +4226,7 @@
      "label": "Sign Out",
      "confirm": {
       "title": "Sign out of Antigravity?",
-      "message": "Antigravity is signed out in Kuvo Code on Studio, and its models leave the model picker. Your sessions stay; sign in again to use it. Outside Kuvo Code, Antigravity stays as it is.",
+      "message": "Antigravity is signed out in Kuvo on Studio, and its models leave the model picker. Your sessions stay; sign in again to use it. Outside Kuvo, Antigravity stays as it is.",
       "label": "Sign Out"
      }
     }

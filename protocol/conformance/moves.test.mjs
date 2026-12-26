@@ -3062,7 +3062,7 @@ test("move destinations show the other computer and wait for a running turn", { 
     return reply.json.places[0]?.ok && reply.json;
   }, "The destination did not become available", 15000);
   const intro = "Its conversation and wake-ups move with it.";
-  const end = `New messages and wake-ups wait during the move. Antigravity starts a new conversation there with what was said so far. Vault items, integrations and browser sign-ins stay on ${main.name}. The original goes to Kuvo Code’s trash folder on ${main.name}.`;
+  const end = `New messages and wake-ups wait during the move. Antigravity starts a new conversation there with what was said so far. Vault items, integrations and browser sign-ins stay on ${main.name}. The original goes to Kuvo’s trash folder on ${main.name}.`;
   const destination = message => ({ places: [{ key: member.key, name: member.name, kind: "machine", ok: true,
     confirm: { title: `Move “Trip plans” to ${member.name}?`, label: "Move", message } }], stays: { startsOver: "Antigravity" } });
   assert.deepEqual(ready, destination(intro + " " + end));
@@ -3152,7 +3152,7 @@ test("an offer from a computer too old for this setup's moves is refused, and sa
     thing: "ses_olderOffer", name: "Trip plans", generation: 1,
     hash: Buffer.alloc(32, 7).toString("base64url"), size: 10, safeSwitch: true });
   assert.equal(answer.op, "refused");
-  assert.equal(answer.message, "The computer it’s moving from needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has.");
+  assert.equal(answer.message, "The computer it’s moving from needs a newer version of Kuvo for this move. It updates by itself: try the move again once it has.");
   assert.deepEqual(agentSessionIds(here), []);
 });
 

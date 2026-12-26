@@ -3928,7 +3928,7 @@ impl Service {
 }
 
 /// What an agent is told as its turn starts: your instructions for every session (kept for all
-/// your computers), then Kuvo Code's own for its conversation, and a sentence on the skills you
+/// your computers), then Kuvo's own for its conversation, and a sentence on the skills you
 /// added (where there are any), a paragraph apart.
 pub(super) fn with_yours(home: &std::path::Path, conversation: String) -> String {
     let given = kuvo_store::your_instructions::read(home);

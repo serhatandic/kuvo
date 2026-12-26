@@ -1054,7 +1054,7 @@ impl Driver {
                             view,
                             key,
                             &mut row,
-                            "The computer it’s moving to needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."
+                            "The computer it’s moving to needs a newer version of Kuvo for this move. It updates by itself: try the move again once it has."
                                 .into(),
                             409,
                         )
@@ -1155,7 +1155,7 @@ impl Driver {
     }
 
     /// Why the computer `row` goes to can't take what `feature` says it can (none: it can): it's
-    /// still starting, or its Kuvo Code is too old.
+    /// still starting, or its Kuvo is too old.
     fn lacking(&self, view: &View, row: &Journal, feature: &str) -> Option<String> {
         if view
             .announced
@@ -1908,7 +1908,7 @@ impl Driver {
                 &self.relay,
                 view,
                 key,
-                refused("The computer it’s moving from needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."),
+                refused("The computer it’s moving from needs a newer version of Kuvo for this move. It updates by itself: try the move again once it has."),
             )
             .await;
             return Ok(());
@@ -1918,7 +1918,7 @@ impl Driver {
                 &self.relay,
                 view,
                 key,
-                refused("The computer it’s moving from needs a newer Kuvo Code for this move. It updates by itself: try the move again once it has."),
+                refused("The computer it’s moving from needs a newer version of Kuvo for this move. It updates by itself: try the move again once it has."),
             )
             .await;
             return Ok(());
@@ -2423,14 +2423,14 @@ impl Driver {
         self.place_evidence(row, manifest.forward_evidence)
     }
 
-    /// A move from a computer on an older Kuvo Code, which sent its Work Queue items along: the
+    /// A move from a computer on an older Kuvo, which sent its Work Queue items along: the
     /// main computer keeps them now, so that computer updates first and keeps them till then.
     fn queue_carried(&self, peer: &str) -> io::Error {
         let name = decode_exact(peer)
             .and_then(|key| self.reader.view().roster.member(&key).map(|member| member.name.clone()))
             .unwrap_or_else(|| "the computer it came from".to_owned());
         io::Error::other(format!(
-            "{name} needs a newer Kuvo Code for this move, so its Work Queue items go to your main computer first. It updates by itself: move it again once it has."
+            "{name} needs a newer version of Kuvo for this move, so its Work Queue items go to your main computer first. It updates by itself: move it again once it has."
         ))
     }
 
@@ -3588,9 +3588,9 @@ fn side_name(header: &Value) -> String {
     }
 }
 
-/// Why a conversation with side chats can't go to `place`, a computer whose Kuvo Code can't take them.
+/// Why a conversation with side chats can't go to `place`, a computer whose Kuvo can't take them.
 pub(super) fn sides_need_update(place: &str, what: &str) -> String {
-    format!("{place} needs a newer Kuvo Code to take side chats. It updates by itself: move {what} once it has.")
+    format!("{place} needs a newer version of Kuvo to take side chats. It updates by itself: move {what} once it has.")
 }
 
 async fn subject(

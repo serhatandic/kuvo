@@ -1,5 +1,5 @@
 //! Bringing what Claude Code saved for a bot into its one memory, in scratch homes: a bot's folder
-//! as Kuvo Code's earlier box left it (Claude Code's list and files in its `memory/`), and Claude
+//! as Kuvo's earlier box left it (Claude Code's list and files in its `memory/`), and Claude
 //! Code's folders for its workspace in two of its accounts, as the Rust box before this left them.
 //! A power cut is a step not taken (each write is whole or not there).
 
@@ -40,7 +40,7 @@ fn fixture() -> Fixture {
     write(&bot.join("memory/setup.md"), OLD_SETUP);
     write(&bot.join("memory/owner.md"), "The user decides.\n");
     let slug = project_slug(&bot.join("workspace"));
-    // Your own Claude Code, and one of its accounts in Kuvo Code.
+    // Your own Claude Code, and one of its accounts in Kuvo.
     let own = root.join("person/.claude");
     let account = home.join("agents/claude/accounts/a1b2c3d4");
     let saved = own.join("projects").join(&slug).join("memory");
@@ -124,7 +124,7 @@ fn what_claude_code_saved_is_brought_into_the_bots_memory_once_keeping_both_of_o
     assert_eq!(
         text(&memory.join(LIST)),
         format!(
-            "# What Claude Code saved, brought over\n\nWhat Claude Code saved for this bot before Kuvo Code kept one memory for every agent. Each line names a file in this folder.\n\n\
+            "# What Claude Code saved, brought over\n\nWhat Claude Code saved for this bot before Kuvo kept one memory for every agent. Each line names a file in this folder.\n\n\
              - [Setup](setup.md) — how lokum is set up\n\
              - [Owner](owner.md) — who decides\n\
              - [Its earlier list, as it was](claude-code-earlier.md)\n\

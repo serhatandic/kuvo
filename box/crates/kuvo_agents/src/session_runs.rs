@@ -44,7 +44,7 @@ pub use line::Switched;
 
 /// What a message to a conversation still on the retired Grok agent is told.
 const RETIRED: &str =
-    "Kuvo Code no longer runs Grok’s command line. Choose another model to go on with this conversation.";
+    "Kuvo no longer runs Grok’s command line. Choose another model to go on with this conversation.";
 
 /// The owner supplies the same name directory as a normal send. Keep the
 /// derived data outside the edit receipt, which records the caller's input.

@@ -1,5 +1,5 @@
 {
-  "about": "The first run's coding agents, one row each (`kuvo/setup/ready`'s `welcome`, #5629): from the coding agents' accounts as Accounts describes them (each with its `name`, and `removed` for one taken out of Kuvo Code here) and whether any of OpenCode's providers is signed in (`engineReady`; null where they couldn't be read). Read by the box (kuvo_work, first_run_agents.rs) and the desktop app's stand-in box.",
+  "about": "The first run's coding agents, one row each (`kuvo/setup/ready`'s `welcome`, #5629): from the coding agents' accounts as Accounts describes them (each with its `name`, and `removed` for one taken out of Kuvo here) and whether any of OpenCode's providers is signed in (`engineReady`; null where they couldn't be read). Read by the box (kuvo_work, first_run_agents.rs) and the desktop app's stand-in box.",
   "cases": [
     {
       "about": "Two ready, one signed out, two not installed: ready first, then signed out, then those to install behind their fold. An account added beside an agent's own isn't a row of its own, and one removed here isn't listed.",

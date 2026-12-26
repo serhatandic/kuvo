@@ -163,7 +163,7 @@ pub enum Tone {
 }
 
 /// What a row is drawn as. One a newer box sends that this client doesn't know is `Unknown`: its
-/// title and line are drawn, with words that a newer Kuvo Code changes it.
+/// title and line are drawn, with words that a newer Kuvo changes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Kind {
@@ -363,7 +363,7 @@ impl Form {
 }
 
 /// What a form's field is drawn as; one this client doesn't know is `Unknown` (its title is drawn,
-/// with words that a newer Kuvo Code changes it, and its value is sent as it came).
+/// with words that a newer Kuvo changes it, and its value is sent as it came).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum FieldKind {

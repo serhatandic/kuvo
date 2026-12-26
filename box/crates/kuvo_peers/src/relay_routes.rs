@@ -199,7 +199,7 @@ impl Routes {
                 return;
             }
             let refusal = if dispatcher.is_none() {
-                Some("Kuvo Code is still starting. Try again in a moment.")
+                Some("Kuvo is still starting. Try again in a moment.")
             } else if session.requests.len() >= MAX_REQUESTS {
                 Some(TOO_MANY)
             } else {

@@ -12,7 +12,7 @@
 #   --root <name>    the box's home in your home folder (default .kuvo-code; a demo copy's own)
 # The native installer checks signed release media and makes or moves the home.
 # Historical releases carry their original installer; this one never downloads a coding agent.
-# Before any of that, whose box it is: Kuvo Code itself goes with the real ~/.kuvo-code alone.
+# Before any of that, whose box it is: Kuvo itself goes with the real ~/.kuvo-code alone.
 # It prints JSON lines: {"step": …} while it works, and the answer last. Exit: 0 done; 1 refused or
 # failed, said in words; 2 not asked as above; 4 another move holds the lock.
 # Platform: macOS and Linux. The native program owns all staging and verification.
@@ -55,7 +55,7 @@ case "$(uname -m)" in
     *) fail "Kuvo has no engine for this kind of computer." ;;
 esac
 
-# Whose box this is, before anything is written: Kuvo Code itself (`run.kuvo.code`) goes with your
+# Whose box this is, before anything is written: Kuvo itself (`run.kuvo.code`) goes with your
 # account's own ~/.kuvo-code and nothing else does, so a copy of the app (a demo's, a test's) run
 # without its own --root never touches the real one, nor the real app a copy's. The account's home
 # is the system's, whatever HOME says. On a Mac the app must be named: its bundle says whose it is.

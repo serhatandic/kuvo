@@ -1,5 +1,5 @@
 #!/bin/sh
-# Kuvo Code: runs an npm package's command for an MCP server.
+# Kuvo: runs an npm package's command for an MCP server.
 for v in $(env | sed 's/=.*//' | grep '^KUVO_KEY_'); do unset "$v" 2>/dev/null; done
 # Nor the engine's password or settings, which it has no use for.
 unset OPENCODE_PASSWORD OPENCODE_SERVER_PASSWORD OPENCODE_CONFIG_CONTENT 2>/dev/null

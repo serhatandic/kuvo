@@ -152,12 +152,12 @@ async fn a_browser_call_is_never_sent_twice_and_refusals_are_told() {
     agent.send(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"browser_click"}})).await;
     assert_eq!(
         agent.answer().await,
-        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Kuvo Code's tools didn't answer."}})
+        json!({"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"Kuvo's tools didn't answer."}})
     );
     agent.send(json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
     assert_eq!(
         agent.answer().await,
-        json!({"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Kuvo Code's tools said HTTP 500."}})
+        json!({"jsonrpc":"2.0","id":2,"error":{"code":-32603,"message":"Kuvo's tools said HTTP 500."}})
     );
     // A browser call the relay says to send again is answered as it is.
     agent.send(json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"browser_type"}})).await;
@@ -229,7 +229,7 @@ async fn a_remote_integration_call_is_never_sent_twice() {
         agent.send(json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name}})).await;
         assert_eq!(
             agent.answer().await,
-            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Kuvo Code's tools didn't answer."}})
+            json!({"jsonrpc":"2.0","id":id,"error":{"code":-32603,"message":"Kuvo's tools didn't answer."}})
         );
     }
     let seen = seen.lock().unwrap();

@@ -2249,7 +2249,7 @@ fn a_new_conversation_on_b_opens_before_a_lists_it() {
     let app = two.app();
     let b = two.b_from_a();
     let project = |client: &BoxClient, home: &std::path::Path| {
-        let folder = home.join("Kuvo Code");
+        let folder = home.join("Kuvo project");
         std::fs::create_dir_all(&folder).unwrap();
         let directory = folder.to_str().unwrap();
         client.make_project(directory, None, &[]).unwrap();

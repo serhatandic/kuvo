@@ -1,6 +1,6 @@
 # Kuvo Link
 
-How boxes and clients talk. Every computer runs a box (`box/crates`). Kuvo Code's desktop app
+How boxes and clients talk. Every computer runs a box (`box/crates`). Kuvo's desktop app
 (`gpui/kuvo_box`) reaches its own computer's box over loopback HTTP, and your other computers' boxes
 through the paired relay. SSH is used for setup and recovery, not app requests. Boxes talk to each
 other as peers, by end-to-end encrypted mail through the relay. Read [How Kuvo works](../docs/architecture/how-kuvo-works.md) first.
@@ -1795,7 +1795,7 @@ A device opens a session with `pair` set to the token. A token works once, for t
 setup's main keeps the device grants (each a key and a pairing id). Every member forwards pairings
 and removals to it by peer mail, and the main checks the asker again before it saves.
 
-- Kuvo Code's desktop app pairs with no link: it asks the box on its own computer
+- Kuvo's desktop app pairs with no link: it asks the box on its own computer
   (`POST kuvo/devices/pair`, `kind: "desktop"`), which gets the grant from the main. The app's keys
   are its own, never given to a box; it learns each computer's `key`, `address` and `relay` from
   `kuvo/computers`. The same key gets the same pairing; a revoked key needs a new invitation.
@@ -2289,7 +2289,7 @@ closes the socket.
 
 ## For released Macs
 
-What a box does only for released Kuvo Code Macs, 0.5 to 0.7.2 and 0.8.0-beta.1, which still
+What a box does only for released Kuvo Macs, 0.5 to 0.7.2 and 0.8.0-beta.1, which still
 connect to machines; the 0.7.2 → 0.8 update path depends on it. Each item is marked in the code
 `COMPAT(<version> <item>)`: `scripts/compat.sh` lists the code, `protocol/compat-kinds.txt` says what
 each item is kept for. `scripts/test_compat_markers.mjs` checks the native code's markers; the native
@@ -2333,7 +2333,7 @@ takes in has been taken in.
   gave up (`run/agents-stopped`). <!-- compat: 0.7 app-agents-stopped -->
 - Account discovery at first launch through `kuvo/accounts/found` and `kuvo/accounts/found/use`. <!-- compat: 0.7 first-launch -->
 
-**Kuvo Code 0.8.0-beta.1:**
+**Kuvo 0.8.0-beta.1:**
 - Its letters and the messages it kept for an away machine, handed to the box's outbox. <!-- compat: beta.1 mac-letters -->
 - Letters left in a machine's `run/outbox`, sent by the link. <!-- compat: beta.1 outbox -->
 - `run/mac-agents.json`, removed. <!-- compat: beta.1 mac-agents -->

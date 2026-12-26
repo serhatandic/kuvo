@@ -934,7 +934,7 @@ impl Writer {
         let _ = engine
             .tell(session, kuvo_engine::BoxMessage {
                 id,
-                text: format!("[Kuvo Code] {line}"),
+                text: format!("[Kuvo] {line}"),
                 metadata: Some(note),
                 from: "Work Queue",
                 words: &line,

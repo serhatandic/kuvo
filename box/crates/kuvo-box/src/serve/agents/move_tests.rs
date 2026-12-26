@@ -1294,7 +1294,7 @@ async fn an_older_computers_move_carrying_its_work_queue_items_is_refused_so_it_
     assert_eq!(failed["id"], id);
     assert_eq!(
         failed["message"],
-        "It couldn’t be set up on Destination: Source needs a newer Kuvo Code for this move, so its Work Queue items go to your main computer first. It updates by itself: move it again once it has."
+        "It couldn’t be set up on Destination: Source needs a newer version of Kuvo for this move, so its Work Queue items go to your main computer first. It updates by itself: move it again once it has."
     );
     assert!(store.headers().await.unwrap().is_empty());
 }

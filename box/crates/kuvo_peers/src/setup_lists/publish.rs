@@ -477,7 +477,7 @@ async fn publish_round(
     let mut asking = view.asking();
     let waiting = asking.len();
     asking.truncate(10);
-    // (And where a bot deleted here ends up: Kuvo Code's own trash folder, so a computer that lists
+    // (And where a bot deleted here ends up: Kuvo's own trash folder, so a computer that lists
     // this one's bots says what deleting one takes as this one would.)
     let mut state = json!({"list": agents, "owns": owns, "features": features, "trash": "kuvo", "computer": {
         "working":working, "atWork":active, "waiting":waiting, "asking":asking,

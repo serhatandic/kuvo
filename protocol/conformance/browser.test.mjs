@@ -108,8 +108,8 @@ test("show tools say what they showed without opening the browser", async t => {
   assert.deepEqual(await tool("show_file",{path:file}),{text:`Shown in the conversation: the file ${file}.`,isError:false});
   assert.deepEqual(await tool("show_file",{path:folder}),{text:`${folder} is a folder: show a file in it, or the folder with show_in_panel.`,isError:true});
   assert.deepEqual(await tool("show_in_panel",{path:"report.txt"}),{text:`Give the full path: ${file}`,isError:true});
-  assert.deepEqual(await tool("show_in_panel",{path:file},true),{text:`Shown: the file ${file} is open in Kuvo Code's side panel, beside this conversation.`,isError:false});
-  assert.deepEqual(await tool("show_in_panel",{path:folder},false),{text:`Kept for later: the folder ${folder} opens in Kuvo Code's side panel when the user comes back to this conversation. They're in another one right now, so don't say it's open.`,isError:false});
+  assert.deepEqual(await tool("show_in_panel",{path:file},true),{text:`Shown: the file ${file} is open in Kuvo's side panel, beside this conversation.`,isError:false});
+  assert.deepEqual(await tool("show_in_panel",{path:folder},false),{text:`Kept for later: the folder ${folder} opens in Kuvo's side panel when the user comes back to this conversation. They're in another one right now, so don't say it's open.`,isError:false});
   assert.deepEqual(await tool("mark_final",{path:file}),{text:`Marked final: ${file}. It's kept at the top of what you made, for the user.`,isError:false});
   assert.deepEqual(await tool("show_widget",{html:"<p>Report</p>"}),{text:"Kuvo can’t show widgets in this conversation. Reply with text or use show_file for a file.",isError:true});
   assert.deepEqual(await tool("show_widget",{html:" "}),{text:"Kuvo can’t show widgets in this conversation. Reply with text or use show_file for a file.",isError:true});

@@ -23,6 +23,6 @@
 	<key>NSRemindersFullAccessUsageDescription</key>
 	<string>The Apple Calendar and Reminders integration lets the agent read and add reminders, when you've turned it on in Marketplace.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Kuvo Code listens while you talk instead of typing, only when you start voice input. Your voice is recognized on this Mac and isn't kept or sent anywhere.</string>
+	<string>Kuvo listens while you talk instead of typing, only when you start voice input. Your voice is recognized on this Mac and isn't kept or sent anywhere.</string>
 </dict>
 </plist>

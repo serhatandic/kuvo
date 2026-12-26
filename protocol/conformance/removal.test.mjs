@@ -423,7 +423,7 @@ test("a live Unix computer whose uninstall is refused can start again", {
   write(engine, JSON.stringify({ pid: process.pid, port: 1 }));
   const refused = await lab.command(["uninstall"]);
   assert.equal(refused.code, 1, refused.text + refused.log);
-  assert.equal(JSON.parse(refused.text).message, "Kuvo Code is still running. Stop it before uninstalling.");
+  assert.equal(JSON.parse(refused.text).message, "Kuvo is still running. Stop it before uninstalling.");
   assert.equal((await live.exited).code, 0, "it stopped the resident first");
   for (const mark of ["off", "uninstall-stop"]) assert.equal(fs.existsSync(path.join(lab.home, "run", mark)), false, `run/${mark} stayed`);
   fs.rmSync(engine, { force: true });
@@ -509,7 +509,7 @@ test("uninstall reports the desktop identity failure first and can be retried", 
     assert.deepEqual(JSON.parse(result.text), {
       result: "unfinished", stopped: true, launchAgent: false, crontab: false,
       startsAgain: [], left: [local.home],
-      message: "Kuvo Code is stopped on this computer and won't start again. Its folder stays, with your sessions and settings. Kuvo Code couldn’t delete this desktop’s local identity.",
+      message: "Kuvo is stopped on this computer and won't start again. Its folder stays, with your sessions and settings. Kuvo couldn’t delete this desktop’s local identity.",
     });
     assert.equal(fs.readFileSync(identity, "utf8"), "local desktop identity");
     assert.equal(fs.existsSync(path.join(local.home, "run", "off")), true);

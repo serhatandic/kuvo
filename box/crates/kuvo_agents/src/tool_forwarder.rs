@@ -271,7 +271,7 @@ impl Shared {
             match self.send(body.to_owned(), None, Some(initialize)).await {
                 Ok((status, answer)) if status != 502 && status != 503 => {
                     let Some(answer) = answer else {
-                        return Err(format!("Kuvo Code's tools said HTTP {status}."));
+                        return Err(format!("Kuvo's tools said HTTP {status}."));
                     };
                     let restarting = truthy(&answer["error"]["data"]["kuvoRelayRestart"]);
                     if !restarting || !replay {
@@ -397,7 +397,7 @@ fn truthy(value: &Value) -> bool {
 }
 
 fn didnt_answer() -> String {
-    "Kuvo Code's tools didn't answer.".into()
+    "Kuvo's tools didn't answer.".into()
 }
 
 #[cfg(test)]

@@ -514,7 +514,7 @@ wait "$child"`, "Kuvo Code", process.execPath, server, "--box"], env, app.home, 
     const reply = move(1);
     assert.equal(reply.result, "refused");
     assert.equal(reply.status.failed.step, "plan");
-    assert.equal(reply.message, "Your sessions were last used by a version of Kuvo Code that this one doesn't know how to bring along (51 20270101000000_later). Nothing was changed. Update Kuvo if a newer version is out, then try again.");
+    assert.equal(reply.message, "Kuvo can’t move sessions saved by that version (51 20270101000000_later). Nothing was changed. Update Kuvo if a newer version is out, then try again.");
     assert.deepEqual(fs.readFileSync(file), before);
     untouched();
   });
@@ -731,18 +731,18 @@ wait "$child"`, "Kuvo Code", process.execPath, server, "--box"], env, app.home, 
     const { status } = move(0);
     assert.deepEqual(status.dropped.filter(line => !line.startsWith("Passwords the earlier Kuvo Code")), [
       "2 messages you'd typed but not sent weren't brought along.",
-      "Websites you were signed in to in Kuvo Code's browser need signing in again. Your history comes along.",
+      "Your browsing history moves to Kuvo. You’ll need to sign in to websites again.",
       "A change you made to a bot on a machine that was away (a name, look, personality or model) wasn't sent there. Make it again once that machine is connected.",
       "The command that opened in place of the chat for a project isn't kept.",
       "A move to another computer that hadn't finished cleaning up left its original folder where it was.",
       "You signed out of an account while a machine was away: it may still be signed in to it. Sign out there too once it's connected.",
-      "2 machines that were away still have files of something you removed here (a bot, or Kuvo Code itself): remove them from there once connected.",
+      "2 machines that were away still have files of something you removed here (a bot, or Kuvo itself): remove them from there once connected.",
       "A project on your machines may have lost its name, extra folders or Run command, which the earlier Kuvo Code kept on this Mac. Set them again in each project's settings.",
       "A worktree on your machines may show its sessions under another project: the earlier Kuvo Code kept which project it belonged to on this Mac.",
       "The earlier Kuvo Code had set aside a list of machines it couldn't read. It isn't brought along: add any machine that's missing again.",
       "An API key you pasted into the usage panel (OpenRouter's or Z.ai's) isn't brought along. Paste it again in the usage panel.",
       "The model new sessions start with is chosen again in the new app.",
-      "You had turned off some of Kuvo Code's notifications (or their sound or badge). Set that again in the new app.",
+      "You had turned off some of Kuvo's notifications (or their sound or badge). Set that again in the new app.",
       "You had turned off sharing anonymous usage in the earlier Kuvo Code. That choice isn't brought along: check it in the new app's settings.",
       "The earlier Kuvo Code had set aside a list it couldn't read. It's still in its folder (a file named …unreadable…json).",
       "API keys or a proxy you set up by hand for the usage panel (files in the earlier Kuvo Code's Usage folder) aren't brought along.",

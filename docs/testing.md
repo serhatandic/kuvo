@@ -1,4 +1,4 @@
-# Writing tests in Kuvo Code
+# Writing tests in Kuvo
 
 Read this before writing a test. Tests are the main automated guard (an AI review runs only where
 a mistake could lose someone's data or break updates; the user tests by hand). A test is worth having only if it fails when the feature breaks
@@ -121,6 +121,8 @@ scripts/cargo-box.sh test -p kuvo-box --test info
 scripts/test-box.sh -p kuvo_store --test golden
 cd gpui && ../scripts/cargo-locked.sh test -p kuvo --test send_while_working
 ```
+
+From the repository root, `bash scripts/heavy.sh box node --test scripts/test_product_name.mjs` checks the name Kuvo in the app, agent instructions and guides. Its exceptions cover earlier releases and names that existing installations still use.
 
 Older releases are stored artifacts, never rebuilt from source; use the stored bridge folder for cases that need its wire codec or process.
 

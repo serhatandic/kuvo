@@ -206,7 +206,7 @@ icons! {
 }
 
 /// The services' marks, by the box's `service` id (a plan's limits): OpenUsage's provider icons
-/// (MIT), as Kuvo Code ships them (`gpui/LICENSES-DEPS.md`). One colour each, drawn as a mask.
+/// (MIT), as Kuvo ships them (`gpui/LICENSES-DEPS.md`). One colour each, drawn as a mask.
 const MARKS: &[(&str, &str, &[u8])] = &[
     ("antigravity", "marks/antigravity.svg", include_bytes!("../../assets/marks/antigravity.svg")),
     ("claude", "marks/claude.svg", include_bytes!("../../assets/marks/claude.svg")),

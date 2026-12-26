@@ -31,7 +31,7 @@ pub(super) type Parked = Arc<Mutex<HashMap<String, Controller>>>;
 pub(super) const KIND: &str = "rpc-held";
 
 /// The agent: says what it was asked, asks to edit a file, and says what you
-/// answered. It ends when its input does. Given Kuvo Code's tools (a
+/// answered. It ends when its input does. Given Kuvo's tools (a
 /// program it starts, `KUVO_FIXTURE_TOOLS`), it calls one before it asks and
 /// again after, and says what each said.
 const AGENT: &str = r#"
@@ -132,7 +132,7 @@ impl Thread for HeldThread {
 impl HeldThread {
     async fn launch(&self, turn: &str) -> io::Result<Controller> {
         let mut env: kuvo_os::platform::Environment = std::env::vars_os().collect();
-        // An agent in the sandbox, given Kuvo Code's tools as one is.
+        // An agent in the sandbox, given Kuvo's tools as one is.
         if self.session.starts_with("ses_held_tools")
             && let Some(AgentTools::Stdio { command, args, env: theirs, .. }) =
                 self.relay.agent_tools(&self.session, 1, true).await?

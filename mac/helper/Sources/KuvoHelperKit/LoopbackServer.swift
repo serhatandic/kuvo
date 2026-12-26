@@ -3,7 +3,7 @@ import Foundation
 import Network
 import os
 
-/// HTTP on a free loopback port, for Kuvo Code's own helpers to call: the agent's browser tools
+/// HTTP on a free loopback port, for Kuvo's own helpers to call: the agent's browser tools
 /// (`BrowserToolServer`), and this Mac's box asking for what only its app or its helper can do (the
 /// app's `HostInterface`, the helper's `BoxHelperHost`). Each checks who's asking itself (a password
 /// in the request).

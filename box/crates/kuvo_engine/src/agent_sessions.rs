@@ -591,7 +591,7 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// A message from Kuvo Code itself (a new bot's first, its greeting), steered into its turn,
+    /// A message from Kuvo itself (a new bot's first, its greeting), steered into its turn,
     /// shown as `description`.
     fn synthetic<'a>(
         &'a self,
@@ -602,7 +602,7 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// One of Kuvo Code's instructions for the conversation (`kuvo.bot`, what a bot is), as its
+    /// One of Kuvo's instructions for the conversation (`kuvo.bot`, what a bot is), as its
     /// agent is told them: set, or taken away (`None`). False when it isn't here.
     fn set_instruction<'a>(
         &'a self,
@@ -613,7 +613,7 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// Kuvo Code's instructions for the conversation, by key; `None` when it isn't here.
+    /// Kuvo's instructions for the conversation, by key; `None` when it isn't here.
     fn instructions<'a>(&'a self, _id: &'a str) -> AgentCall<'a, Option<Map<String, Value>>> {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
@@ -734,7 +734,7 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Ok(false) })
     }
 
-    /// Keeps a line of Kuvo Code's own in the conversation without a turn for it, so its agent isn't
+    /// Keeps a line of Kuvo's own in the conversation without a turn for it, so its agent isn't
     /// woken. Told again under the same `message`, it's kept once. False when it isn't here.
     fn keep_line<'a>(
         &'a self,
@@ -746,7 +746,7 @@ pub trait AgentSessionSource: Send + Sync {
         Box::pin(async { Err(io::ErrorKind::Unsupported.into()) })
     }
 
-    /// One of Kuvo Code's marks on a row of the conversation (`metadata.kuvo.<key>`), told to its
+    /// One of Kuvo's marks on a row of the conversation (`metadata.kuvo.<key>`), told to its
     /// clients. False when it has no such row.
     fn mark_row<'a>(
         &'a self,

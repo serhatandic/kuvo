@@ -1831,7 +1831,7 @@ fn edit_problem(error: &kuvo_box::Error, problem: &str, retry: &str) -> String {
         // Its message says what's wrong and what to do.
         // COMPAT(2027-03-11): a box from before that `reason` is known by its messages. Goes with the app's other old-box fallbacks.
         kuvo_box::Error::Refused(refusal) if refusal.reason.as_deref() == Some(bot_words::EXPLAINED) || bot_words::explains(&refusal.message) => refusal.message.clone(),
-        kuvo_box::Error::NeedsUpdating { .. } => format!("{problem} Its computer needs a newer Kuvo Code. It updates by itself: try again once it has."),
+        kuvo_box::Error::NeedsUpdating { .. } => format!("{problem} Its computer needs a newer version of Kuvo. It updates by itself: try again once it has."),
         kuvo_box::Error::NotRunning(_) | kuvo_box::Error::Unreachable(_) => {
             format!("{problem} Check that the computer is online, then try again.")
         }

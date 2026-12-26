@@ -150,11 +150,11 @@ test("an older computer that can't take side chats is told so before the move, a
   // (The scenario is about one from before that: with a later release the move is rightly offered.)
   if (readJSON(path.join(a.home, "run/peer-agents.json"))[lab.key].features.includes("moves.side-chats"))
     return t.skip("The box given takes side chats: give the released beta.62 box, or one before it.");
-  const why = "Lab needs a newer Kuvo Code to take side chats. It updates by itself: move “Signup errors” once it has.";
+  const why = "Lab needs a newer version of Kuvo to take side chats. It updates by itself: move “Signup errors” once it has.";
   const offered = await places(onA, main, lab);
   assert.equal(offered.ok, false, JSON.stringify(offered));
   assert.equal(offered.why, why);
-  assert.equal(offered.note, "Needs a newer Kuvo Code");
+  assert.equal(offered.note, "Needs a Kuvo update");
   const refused = await request(onA, "POST", "kuvo/moves", { kind: "chat", id: main, to: lab.key });
   assert.equal(refused.status, 409, refused.text);
   assert.equal(refused.json.message, why);

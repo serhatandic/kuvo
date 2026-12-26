@@ -301,7 +301,7 @@
     },
     "POST kuvo/computers/:key/unlink-and-wipe": {
       "area": "box",
-      "description": "Unlink it and delete Kuvo Code's data there, after any move or export you chose (`prepare`)."
+      "description": "Unlink it and delete Kuvo's data there, after any move or export you chose (`prepare`)."
     },
     "POST kuvo/computers/:key/connect": {
       "area": "box",
@@ -321,7 +321,7 @@
     },
     "POST kuvo/box/update": {
       "area": "box",
-      "description": "Offer a signed release from a folder here (Kuvo Code's own); the box checks it, then takes it."
+      "description": "Offer a signed release from a folder here (Kuvo's own); the box checks it, then takes it."
     },
     "GET kuvo/box/rehome": {
       "area": "box",
@@ -349,7 +349,7 @@
     },
     "POST kuvo/box/app/open": {
       "area": "box",
-      "description": "Open this Mac's desktop app for an agent's browser call (from Kuvo Code's own processes)."
+      "description": "Open this Mac's desktop app for an agent's browser call (from Kuvo's own processes)."
     },
     "POST kuvo/box/proof": {
       "area": "box",
@@ -383,7 +383,7 @@
     },
     "POST kuvo/box/serve": {
       "area": "box",
-      "description": "Say whether Kuvo Code wants the box's server kept running (`needed`); Kuvo Code itself only."
+      "description": "Say whether Kuvo wants the box's server kept running (`needed`); Kuvo itself only."
     },
     "GET kuvo/browser": {
       "area": "box",
@@ -419,7 +419,7 @@
     },
     "POST kuvo/devices/pair": {
       "area": "box",
-      "description": "Pair this computer's Kuvo Code desktop app as one of your devices; a member passes it to the main."
+      "description": "Pair this computer's Kuvo desktop app as one of your devices; a member passes it to the main."
     },
     "DELETE kuvo/phones/pair": {
       "area": "box",
@@ -442,7 +442,7 @@
     },
     "POST kuvo/setup/attached": {
       "area": "box",
-      "description": "Kuvo Code on this computer says it uses this box in place (said on its card from then on)."
+      "description": "Kuvo on this computer says it uses this box in place (said on its card from then on)."
     },
     "GET kuvo/setup/ready": {
       "area": "box",
@@ -1162,7 +1162,7 @@
     },
     "GET kuvo/personalities": {
       "area": "personalities",
-      "description": "The personalities you made, on the computer asked (Kuvo Code's own presets aren't listed)."
+      "description": "The personalities you made, on the computer asked (Kuvo's own presets aren't listed)."
     },
     "GET kuvo/personalities/events": {
       "area": "personalities"
@@ -1229,7 +1229,7 @@
     },
     "POST kuvo/sandbox/allowed": {
       "area": "sandbox",
-      "description": "Adds a folder to Also Allowed (at most 8 a project; never home, system or Kuvo Code folders, or secrets)."
+      "description": "Adds a folder to Also Allowed (at most 8 a project; never home, system or Kuvo folders, or secrets)."
     },
     "DELETE kuvo/sandbox/allowed/:id": {
       "area": "sandbox"
@@ -1351,7 +1351,7 @@
     },
     "POST kuvo/agent-tools": {
       "area": "sessions",
-      "description": "Answer one of Kuvo Code's own agent tools for a conversation; tool servers only pass calls on."
+      "description": "Answer one of Kuvo's own agent tools for a conversation; tool servers only pass calls on."
     },
     "GET kuvo/sessions/queues/events": {
       "area": "sessions",

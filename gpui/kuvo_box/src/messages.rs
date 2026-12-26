@@ -377,7 +377,7 @@ pub struct Step {
     pub finish: Option<String>,
     #[serde(default)]
     pub error: Option<Value>,
-    /// Kuvo Code's marks on it, as its box keeps them (`kuvo.posted`).
+    /// Kuvo's marks on it, as its box keeps them (`kuvo.posted`).
     #[serde(default)]
     pub metadata: Option<Value>,
 }

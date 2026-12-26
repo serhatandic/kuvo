@@ -523,7 +523,7 @@ impl News<'_> {
             VaultNeed::Item => "question",
             VaultNeed::Use => "permission",
         };
-        let notice = self.about(&shown, category, body, extra, false, "Kuvo Code");
+        let notice = self.about(&shown, category, body, extra, false, "Kuvo");
         Some(notice)
     }
 
@@ -543,7 +543,7 @@ impl News<'_> {
         extra.insert("always".to_owned(), json!("0"));
         let title = masked(title);
         let body = if title.ends_with('?') { title } else { format!("{title}.") };
-        let notice = self.about(&shown, "permission", body, extra, false, "Kuvo Code");
+        let notice = self.about(&shown, "permission", body, extra, false, "Kuvo");
         Some(notice)
     }
 
@@ -576,7 +576,7 @@ impl News<'_> {
                     always_title(action, &data["resources"], &data["save"], home.as_deref());
                 extra.insert("alwaysTitle".to_owned(), json!(masked(&title)));
                 let answerable = whole && shows_all(&body);
-                Some(self.about(&shown, "permission", body, extra, answerable, "Kuvo Code").into())
+                Some(self.about(&shown, "permission", body, extra, answerable, "Kuvo").into())
             }
             "form.created" => {
                 let form = if data["form"].is_object() {
@@ -614,7 +614,7 @@ impl News<'_> {
                     request_session(&shown, form["sessionID"].as_str().unwrap_or_default());
                 extra.insert("request".to_owned(), form["id"].clone());
                 let answerable = !body.ends_with('…') && shows_all(&body) && choices_shown;
-                Some(self.about(&shown, "question", body, extra, answerable, "Kuvo Code").into())
+                Some(self.about(&shown, "question", body, extra, answerable, "Kuvo").into())
             }
             "session.execution.succeeded" | "session.execution.failed" => {
                 let id = data["sessionID"].as_str()?;

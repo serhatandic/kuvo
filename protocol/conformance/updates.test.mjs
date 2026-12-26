@@ -1151,7 +1151,7 @@ test("the update status reports the installed release and a keeper's failed tria
     last: {
       at: 1740000000000, result: "failed", to: "0.8.0", message: "0.8.0 didn't start here",
     },
-    updating: null, blocked: "Only a machine's own Kuvo Code folder updates itself.",
+    updating: null, blocked: "Kuvo updates automatically only in its usual folder on this computer.",
   });
   const refused = await request(ready, "POST", "kuvo/update", { now: true });
   assert.equal(refused.status, 409, refused.text);
@@ -4973,7 +4973,7 @@ test("the Mac installer of a release after 0.8.0 leaves an earlier app's home to
     [0, "app-07", "move", undefined, undefined],
     [1, "app-07", "refused", "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.",
       { label: "Download Kuvo 0.8.0", url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/Kuvo.dmg" }],
-    [1, "app-07", "refused", "Kuvo Code has your sessions and settings on this Mac already: they move into their new place instead.", undefined],
+    [1, "app-07", "refused", "This Mac already has your Kuvo sessions and settings. Move them to their new folder instead.", undefined],
   ]);
   // (That's where scripts/release.sh publishes a release's disk image, and its appcast names it.)
   const script = fs.readFileSync(new URL("../../scripts/release.sh", import.meta.url), "utf8");
@@ -5308,7 +5308,7 @@ test("the Mac installer offers a move when the earlier app still has work", t =>
     assert.equal(status.verb, "move");
     assert.deepEqual(macInstallerRequest(fixture, bundle, "new"), [1, {
       result: "refused", verdict, status: status.status,
-      message: "Kuvo Code has your sessions and settings on this Mac already: they move into their new place instead.",
+      message: "This Mac already has your Kuvo sessions and settings. Move them to their new folder instead.",
     }]);
     assert.equal(fs.readFileSync(notes, "utf8"), "an earlier conversation");
     assert.equal(fs.existsSync(path.join(env.HOME, ".kuvo-code")), false);
@@ -5372,7 +5372,7 @@ test("the Mac installer keeps a home whose sessions were moved back", t => {
   for (const verb of ["move", "new"]) {
     assert.deepEqual(macInstallerRequest(fixture, bundle, verb), [1, {
       result: "refused", verdict: "back", status: status.status,
-      message: "Kuvo Code's sessions on this Mac were moved back: they move again when you ask.",
+      message: "Your sessions on this Mac were moved back. You can move them to Kuvo again when you’re ready.",
     }]);
   }
   assert.equal(fs.readFileSync(record, "utf8"), saved);
