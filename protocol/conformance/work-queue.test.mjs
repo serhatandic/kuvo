@@ -3018,7 +3018,7 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   const link = path.join((older === "main" ? studio : lab).home, "run/link.json");
   seedEarlierSetup(link, readSetup(link));
   for (const each of [studio, lab]) rmSync(queueRoot(each), { recursive: true, force: true });
-  if (older === "main") saveOlderItems(queueRoot(studio), "usr_you", [own, far, shared], released);
+  if (older === "main") saveOlderItems(queueRoot(studio), "usr_you", [own, far, shared], released.file);
   else saveItems(queueRoot(studio), "usr_you", [own, far, shared]);
   const mainRecord = await studio.start(older === "main" ? released : undefined).ready(), main = await connectQueue(studio, mainRecord);
   const member = await connectQueue(lab, await lab.start(older === "member" ? released : undefined).ready());
