@@ -454,19 +454,11 @@ pub(super) fn register(wakes: Wakes, routes: &mut Registry) {
         }
     });
     let here = wakes.clone();
-    // (Only the person, in their app: an agent can't allow its own.)
+    // (Only the person, in their app, and only where it runs: an agent can't allow its own, and no
+    // computer allows one on another.)
     routes.register::<allow::Spec, _, _>(Access::DesktopOrPaired, move |call| {
         let wakes = here.clone();
         async move {
-            let session = session_of(&call)?;
-            if let Some(reply) = wakes
-                .inner
-                .engine
-                .forward_session_write(&session, &call)
-                .await?
-            {
-                return Ok(reply);
-            }
             let session = posted(&wakes, &call)?;
             wakes.post_allow(&session, given(&call), &call.request.caller).await?;
             wakes.answer(&session)
