@@ -837,6 +837,64 @@ fn cancelling_a_wake_up_asks_in_its_own_row(cx: &mut TestAppContext) {
     assert_eq!(sent(&stand_in)[1], json!({ "watch": "ci" }));
 }
 
+fn paused_check(letters: &str, summary: &str, check: &str) -> serde_json::Value {
+    json!({ "letters": letters, "every": "1h", "summary": summary, "check": check, "waits": { "words": "Paused until you allow it", "allow": {
+        "question": "Let this check run every hour?", "about": format!("{summary}. This bot asks before it runs commands."), "check": check,
+    } } })
+}
+
+/// A check that waits says so in its row and in Activity's line, and runs only once the person
+/// has seen the whole command and allowed it: each for itself.
+#[gpui::test]
+fn a_paused_check_is_allowed_in_its_own_row(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let long = format!("gh run list --json {}", "conclusion,".repeat(120));
+    stand_in.set_bot_wakes("bot_mira", vec![], vec![
+        paused_check("build", "Tell when the build breaks", &long),
+        paused_check("disk", "Watch free disk space", "df -h /"),
+        json!({ "letters": "keys", "every": "1d", "summary": "Watch the certificate", "waits": { "words": "Your permissions don’t let it run" } }),
+    ]);
+    let (_, cx) = open(cx, stand_in.clone());
+    cx.dispatch_action(kuvo::area::ShowBots);
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    assert!(shown(cx, "activity-wake-ups-words-2 checks wait for your OK"));
+    click(cx, "activity-wake-ups");
+    assert!(shown(cx, "watch-build-allow") && shown(cx, "watch-disk-allow"), "offered without pointing at it");
+    assert!(shown(cx, "watch-keys") && !shown(cx, "watch-keys-allow"), "what the permissions refuse isn't theirs to allow here");
+    let sent = |stand_in: &StandIn| stand_in.seen_at("POST", "kuvo/wakes/ses_mira/allow").into_iter().filter_map(|seen| seen.body).collect::<Vec<_>>();
+
+    click(cx, "watch-build-allow");
+    let (question, command) = (bounds(cx, "watch-build").expect("asked"), bounds(cx, "watch-build-command").expect("the command"));
+    assert!(command.left() >= question.left() && command.right() <= question.right() && command.size.height > px(200.), "whole, and within its row: {command:?} {question:?}");
+    assert!(sent(&stand_in).is_empty());
+    click_scrolled(cx, "watch-disk-allow");
+    assert!(shown(cx, "watch-disk-command") && !shown(cx, "watch-build-command"), "one question at a time");
+    click(cx, "watch-disk-keep");
+    assert!(!shown(cx, "watch-disk-command") && sent(&stand_in).is_empty());
+
+    click(cx, "watch-disk-allow");
+    click(cx, "watch-disk-go");
+    assert_eq!(sent(&stand_in), [json!({ "watch": "disk", "check": "df -h /" })]);
+    assert!(shown(cx, "watch-disk") && !shown(cx, "watch-disk-allow") && shown(cx, "watch-build-allow"), "only that one runs now");
+}
+
+/// One that couldn't be allowed is still paused, and the list says why.
+#[gpui::test]
+fn a_check_that_couldnt_be_allowed_stays_paused(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.set_bot_wakes("bot_mira", vec![], vec![paused_check("disk", "Watch free disk space", "df -h /")]);
+    let (_, cx) = open(cx, stand_in.clone());
+    cx.dispatch_action(kuvo::area::ShowBots);
+    click(cx, "bot-bot_mira");
+    click(cx, "conversation-activity-button");
+    click(cx, "activity-wake-ups");
+    click(cx, "watch-disk-allow");
+    stand_in.set_down(true);
+    click(cx, "watch-disk-go");
+    assert!(shown(cx, "activity-cancel-failure") && shown(cx, "watch-disk-title") && !shown(cx, "watch-disk-go"));
+}
+
 /// One that wasn't cancelled is still planned, and the list says so.
 #[gpui::test]
 fn a_wake_up_that_couldnt_be_cancelled_stays_and_says_why(cx: &mut TestAppContext) {

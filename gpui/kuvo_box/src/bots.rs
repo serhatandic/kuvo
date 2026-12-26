@@ -1115,6 +1115,9 @@ pub struct PageRow {
     pub old: Option<String>,
     pub label: Option<String>,
     pub action: Option<String>,
+    /// A watch that waits until the person allows it: what they're asked.
+    #[serde(default)]
+    pub allow: Option<crate::wakes::Allow>,
 }
 
 impl BoxClient {

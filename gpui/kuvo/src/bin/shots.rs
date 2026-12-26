@@ -1395,6 +1395,10 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "bot-work-menu", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-cancel", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-cancelling", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-paused", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-paused-ask", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-paused-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
+    Screen { slug: "bot-work-paused-ask-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-none", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-partial", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
     Screen { slug: "bot-work-queue-failed", width: 1280., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bot_work) },
@@ -2313,6 +2317,14 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "subagents-older-behind", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(subagents_older_end) },
     Screen { slug: "activity-list-commands", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_commands) },
     Screen { slug: "activity-list-wake-ups", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_wake_ups) },
+    Screen { slug: "paused-checks", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-ask", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-long", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-several", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-line", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-ask-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
+    Screen { slug: "paused-checks-long-narrow", width: 620., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(paused_checks) },
     Screen { slug: "activity-list-when-back", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_when_back) },
     Screen { slug: "activity-list-files", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_files) },
     Screen { slug: "activity-list-pictures", width: 1440., height: 900., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(activity_list_pictures) },
@@ -2939,6 +2951,41 @@ fn activity_list_wake_ups(workspace: &mut Workspace, window: &mut Window, cx: &m
     });
 }
 
+/// Checks that wait until you allow them: their list, one of them asked about, or their line.
+fn paused_checks(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let slug = SHOT.with(|shot| shot.get()).trim_end_matches("-narrow");
+    bot_activity_with(workspace, window, cx, |card, window, cx| {
+        if slug.ends_with("line") { return; }
+        card.show_list(Section::WakeUps, window, cx);
+        if slug.ends_with("ask") || slug.ends_with("long") { card.ask_to_allow("build", cx); }
+    });
+}
+
+/// The wake-ups of a bot whose checks wait: one, or several with one its permissions rule out.
+fn paused_wakes(stand_in: &StandIn, slug: &str) {
+    use serde_json::json;
+    let slug = slug.trim_end_matches("-narrow");
+    let check = if slug.ends_with("long") {
+        "cd /Users/sam/Projects/shop && git fetch --quiet origin && for branch in $(git for-each-ref --format='%(refname:short)' refs/remotes/origin/release); do gh run list --branch \"${branch#origin/}\" --limit 1 --json conclusion,headBranch,url --jq '.[] | select(.conclusion == \"failure\") | \"\\(.headBranch): \\(.url)\"'; done && curl --silent --fail https://status.example.com/api/v2/components/0b7c1f3e5d9a48c2b6f0e4d8a1c3b5f7e9d2a4c6b8f0e1d3c5a7b9f1e3d5c7a9/summary.json"
+    } else {
+        "git fetch -q && gh run list -L1 --json conclusion"
+    };
+    let paused = |letters: &str, summary: &str, every: &str, often: &str, check: &str| json!({ "letters": letters, "every": every, "summary": summary, "check": check, "waits": {
+        "words": "Paused until you allow it",
+        "allow": { "question": format!("Let this check run {often}?"), "about": format!("{summary}. This bot asks before it runs commands."), "check": check },
+    } });
+    let mut watches = vec![
+        paused("build", "Tell when the build breaks", "1h", "every hour", check),
+        json!({ "letters": "reviews", "next": NOW / 1000. + 2400., "every": "2h", "summary": "New reviews on the listing" }),
+    ];
+    if slug.ends_with("several") {
+        watches.push(paused("disk", "Watch free disk space on mini", "10m", "every 10 minutes", "df -h /"));
+        watches.push(paused("mirror", "Tell when the mirror in Oslo falls behind the one in Berlin", "1h", "every hour", "curl -s https://oslo.example.com/lag"));
+        watches.push(json!({ "letters": "keys", "every": "1d", "summary": "Watch the certificate of the shop", "waits": { "words": "Your permissions don’t let it run" } }));
+    }
+    stand_in.set_bot_wakes("bot_mira", vec![json!({ "id": "morning", "due": NOW / 1000. + 14. * 3600., "every": "1d", "summary": "Send the morning summary", "cancelKey": "morning" })], watches);
+}
+
 /// One that waits until you're back at a computer, after those with a time.
 fn activity_list_when_back(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     bot_activity_with(workspace, window, cx, |card, window, cx| card.show_list(Section::WakeUps, window, cx));
@@ -3505,6 +3552,9 @@ fn bot_work_setup(stand_in: &StandIn, slug: &str) {
         vec![serde_json::json!({ "id": "morning", "due": (NOW + 14. * 3_600_000.) / 1000., "every": "1d", "summary": summary, "cancelKey": "morning" })],
         vec![serde_json::json!({ "letters": "w1", "next": (NOW + 600_000.) / 1000., "every": "10m", "summary": "New reviews in the shop" })],
     );
+    if state.starts_with("paused") {
+        paused_wakes(stand_in, slug);
+    }
     let mut queue = serde_json::json!({ "items": (0..3).map(|at| serde_json::json!({ "id": format!("i{at}"), "title": "An item", "status": "todo" })).collect::<Vec<_>>(), "statuses": [{ "id": "todo", "name": "Todo", "closed": false }] });
     if state == "partial" {
         queue["pendingComputers"] = serde_json::json!([{ "id": "key_devbox", "name": "devbox" }]);
@@ -3525,6 +3575,7 @@ fn bot_work_states(page: &gpui::Entity<BotsView>, slug: &str, cx: &mut gpui::App
         page.show_tab(if settings { "settings" } else { "work" }, cx);
         match state {
             "cancelling" => std::mem::forget(page.hold_read("bot_mira/stop")),
+            "paused-ask" => page.ask_to_allow(Some("build".into()), cx),
             _ => {}
         }
         if matches!(state, "all" | "all-foot" | "older-failed") {
@@ -8538,6 +8589,11 @@ fn main() -> anyhow::Result<()> {
                 kuvo::stand_in::activity_cases::set(&stand_in, "thousands", NOW);
                 stand_in.older_rows_fail(screen.slug.ends_with("failed"));
                 if screen.slug.ends_with("behind") { stand_in.set_lacks(&[kuvo_box::background::PAGES]); }
+            },
+            _ if screen.slug.starts_with("paused-checks") => {
+                SHOT.with(|shot| shot.set(screen.slug));
+                kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW);
+                paused_wakes(&stand_in, screen.slug);
             },
             _ if screen.slug.starts_with("activity-list-") || screen.slug.starts_with("activity-point-") => kuvo::stand_in::activity_cases::set(&stand_in, "busy", NOW),
             "activity-list-when-back" => kuvo::stand_in::activity_cases::set(&stand_in, "when-back", NOW),

@@ -68,11 +68,24 @@ impl ActivityCard {
         cx.notify();
     }
 
-    /// Its wake-ups' list asking whether to cancel one.
+    /// Its wake-ups' list asking whether to cancel one, or to allow one that waits.
     pub fn ask_to_cancel(&mut self, cancel: Cancel, cx: &mut Context<Self>) {
-        self.asking = Some(cancel);
+        self.asking = Some(Asked::Cancel(cancel));
         cx.notify();
     }
+
+    pub fn ask_to_allow(&mut self, letters: &str, cx: &mut Context<Self>) {
+        self.asking = Some(Asked::Allow(letters.to_owned()));
+        cx.notify();
+    }
+}
+
+/// What the wake-ups' list asks about one of them.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Asked {
+    Cancel(Cancel),
+    /// Whether the check of the watch with these letters may run.
+    Allow(String),
 }
 
 /// How many of what ended, of the files and of the pictures a list shows at first, and how many
@@ -123,10 +136,10 @@ pub struct ActivityCard {
     _output_pictures: Option<Feed<Outputs>>,
     pub(super) wakes: Heard<Schedule>,
     _wakes: Option<Feed<Schedule>>,
-    /// The wake-up or check its list asks about, the one being cancelled, and whether that failed.
-    pub(super) asking: Option<Cancel>,
-    pub(super) canceling: Option<Cancel>,
-    pub(super) cancel_failed: Option<String>,
+    /// What its wake-ups' list asks, what's being done of that, and why the last of it failed.
+    pub(super) asking: Option<Asked>,
+    pub(super) doing: Option<Asked>,
+    pub(super) not_done: Option<String>,
     pub(super) side: Heard<SideChats>,
     _side: Option<Feed<SideChats>>,
     pub(super) subagents: Heard<Subagents>,
@@ -232,8 +245,8 @@ impl ActivityCard {
             wakes: Heard::Not,
             _wakes: None,
             asking: None,
-            canceling: None,
-            cancel_failed: None,
+            doing: None,
+            not_done: None,
             side: Heard::Not,
             _side: None,
             subagents: Heard::Not,
@@ -335,7 +348,11 @@ impl ActivityCard {
         if !self.shows(Section::WakeUps, cx) {
             self._wakes = None;
         } else if live && self._wakes.is_none() {
-            self._wakes = follow(client.follow_wake_schedule(&session), cx, |this, update, _| this.wakes.take(update));
+            self._wakes = follow(client.follow_wake_schedule(&session), cx, |this, update, _| {
+                this.wakes.take(update);
+                // (One that was allowed says so until its list does.)
+                this.doing.take_if(|doing| matches!(doing, Asked::Allow(_)));
+            });
         } else if !live && self.wakes.is_waiting() {
             self.wakes.take(once(client.wake_schedule(&session)));
         }
@@ -777,7 +794,7 @@ impl ActivityCard {
         if section == Section::Sessions {
             self.activity.update(cx, |bars, cx| bars.start_older(cx)).ok();
         }
-        (self.asking, self.cancel_failed) = (None, None);
+        (self.asking, self.not_done) = (None, None);
         self.read_thumbnails(cx);
         self.read_enough(cx);
         window.focus(&self.focus, cx);
@@ -797,18 +814,34 @@ impl ActivityCard {
 
     /// Cancels the wake-up or stops the check its list asked about.
     pub(super) fn cancel_asked(&mut self, cx: &mut Context<Self>) {
-        let Some(cancel) = self.asking.take().filter(|_| self.canceling.is_none()) else { return };
-        self.canceling = Some(cancel.clone());
-        self.cancel_failed = None;
+        let Some(Asked::Cancel(cancel)) = self.asking.clone() else { return };
+        self.answer(Asked::Cancel(cancel.clone()), "It’s still planned", move |client, session| client.cancel_wake(session, &cancel), cx);
+    }
+
+    /// Lets the watch `letters` run `check`, as its question showed it.
+    pub(super) fn allow(&mut self, letters: String, check: String, cx: &mut Context<Self>) {
+        self.answer(Asked::Allow(letters.clone()), "It’s still paused", move |client, session| client.allow_watch(session, &letters, &check), cx);
+    }
+
+    fn answer(&mut self, asked: Asked, still: &'static str, change: impl FnOnce(&BoxClient, &str) -> kuvo_box::Result<()> + Send + 'static, cx: &mut Context<Self>) {
+        self.asking = None;
+        if self.doing.is_some() {
+            return;
+        }
+        let allowed = matches!(asked, Asked::Allow(_));
+        (self.doing, self.not_done) = (Some(asked), None);
         let (client, session, live) = (self.client.clone(), self.session.clone(), self.live);
         cx.spawn(async move |this, cx| {
             let (result, fresh) = cx.background_executor().spawn(async move {
-                let result = client.cancel_wake(&session, &cancel);
+                let result = change(&client, &session);
                 (result, (!live).then(|| client.wake_schedule(&session)))
             }).await;
             this.update(cx, |this, cx| {
-                this.canceling = None;
-                this.cancel_failed = result.err().map(|error| format!("It’s still planned: {}", kuvo_box::accounts::said(&error)));
+                // (The list says it's allowed in a moment: not offered again meanwhile.)
+                if !(live && allowed && result.is_ok()) {
+                    this.doing = None;
+                }
+                this.not_done = result.err().map(|error| format!("{still}: {}", kuvo_box::accounts::said(&error)));
                 if let Some(fresh) = fresh {
                     this.wakes.take(once(fresh));
                 }
