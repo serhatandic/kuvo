@@ -193,7 +193,9 @@ impl PlansView {
         // and the service says no itself where that's changed since.)
         let sold = match choice {
             Choice::Licence => self.account.read(cx).licence_on_sale(),
-            Choice::Plan(_) => self.resubscribing.is_some() || self.on_sale(cx),
+            // (A plan changed: a smaller one can be picked whatever is on sale, and the service
+            // refuses a bigger one it can't give before it charges.)
+            Choice::Plan(_) => self.resubscribing.is_some() || self.changing.is_some() || self.on_sale(cx),
         };
         if !sold {
             return;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
+  admin,
   buy,
   call,
   checkoutIdOf,
@@ -16,6 +17,7 @@ import {
   matches,
   minuteJob,
   overview,
+  paid,
   pay,
   PRODUCT_IDS,
   setCapacity,
@@ -317,6 +319,100 @@ describe("the lifecycle of a sandbox's plan", () => {
     await deliver(creem().renew(subscriptionId));
     matches(await sandboxOf(token, subscriptionId), { plan: "starter", billing: "yearly", pendingPlan: null, pendingBilling: null });
     assert.equal((await call("POST", `/v1/subscriptions/${subscriptionId}/change`, { token, body: { plan: "starter", billing: "yearly" } })).json.error, "same_plan");
+  });
+
+  describe("a bigger plan needs room", () => {
+    const change = (token: string, id: string, plan: string, billing = "monthly") =>
+      call("POST", `/v1/subscriptions/${id}/change`, { token, body: { plan, billing } });
+
+    it("for just what it adds; refused before anything is charged when full or paused, and moving down always works", async () => {
+      await setCapacity(3);
+      const token = await signIn("grow@example.com");
+      const other = await signIn("other@example.com");
+      const { subscriptionId } = await buy(token, "pro");
+      // One unit free: a Large adds two.
+      const full = await change(token, subscriptionId, "max");
+      assert.deepEqual([full.status, full.json.error], [409, "sold_out"]);
+      await setCapacity(4);
+      // Someone else's reservation counts too.
+      const held = await hold(other, "starter");
+      assert.equal((await change(token, subscriptionId, "max")).json.error, "sold_out");
+      await call("DELETE", `/v1/holds/${held.json.id}`, { token: other });
+      const pause = (await admin("POST", "/pauses", { reason: "Checking" })).json.pauses[0];
+      assert.equal((await change(token, subscriptionId, "max")).json.error, "sales_paused");
+      assert.deepEqual(creem().upgrades(), []);
+      matches(await sandboxOf(token, subscriptionId), { plan: "pro", pendingPlan: null });
+      matches(await overview(), { liveUnits: 2 });
+      // Down, and to another period, whatever is paused or full.
+      assert.equal((await change(token, subscriptionId, "starter")).status, 200);
+      await setCapacity(0);
+      assert.equal((await change(token, subscriptionId, "pro", "yearly")).status, 200);
+      await setCapacity(4);
+      await admin("POST", `/pauses/${pause.id}/end`);
+      assert.equal((await change(token, subscriptionId, "max")).status, 200);
+      matches(await overview(), { liveUnits: 4, freeUnits: 0 });
+    });
+
+    it("times the sandboxes the subscription bills", async () => {
+      await setCapacity(5);
+      const token = await signIn("team@example.com");
+      const held = await call("POST", "/v1/holds", { token, body: { plan: "starter", billing: "monthly", count: 3 } });
+      const { subscriptionId } = await paid(token, held.json);
+      assert.equal((await change(token, subscriptionId, "pro")).json.error, "sold_out");
+      await setCapacity(6);
+      assert.equal((await change(token, subscriptionId, "pro")).status, 200);
+      matches(await overview(), { liveUnits: 6, freeUnits: 0 });
+    });
+
+    it("two buyers can't both take the last room, nor a buyer while Creem is still charging", async () => {
+      await setCapacity(4);
+      const [ana, ben, cat] = [await signIn("ana@example.com"), await signIn("ben@example.com"), await signIn("cat@example.com")];
+      const [first, second] = [await buy(ana, "starter"), await buy(ben, "starter")];
+      await setCapacity(3);
+      const client = deps().creem;
+      const real = client.changeProduct.bind(client);
+      let during: string | undefined;
+      client.changeProduct = async (...args) => {
+        during = (await hold(cat, "starter")).json.error;
+        return real(...args);
+      };
+      const answers = await Promise.all([change(ana, first.subscriptionId, "pro"), change(ben, second.subscriptionId, "pro")]);
+      assert.deepEqual(answers.map((a) => a.json.error).sort(), ["sold_out", undefined]);
+      assert.equal(during, "sold_out");
+      assert.equal(creem().upgrades().length, 1);
+      matches(await overview(), { liveUnits: 3, freeUnits: 0 });
+    });
+
+    it("gives the room back when Creem refuses", async () => {
+      await setCapacity(4);
+      const token = await signIn("declined@example.com");
+      const { subscriptionId } = await buy(token, "starter");
+      creem().failing = true;
+      assert.equal((await change(token, subscriptionId, "max")).json.error, "payments_unavailable");
+      creem().failing = false;
+      matches(await overview(), { liveUnits: 1, freeUnits: 3 });
+    });
+
+    it("one that waits for the renewal takes its room now and still has it then", async () => {
+      await setCapacity(4);
+      const token = await signIn("later@example.com");
+      const other = await signIn("other@example.com");
+      const { subscriptionId } = await buy(token, "starter");
+      await setCapacity(3);
+      assert.equal((await change(token, subscriptionId, "max", "yearly")).json.error, "sold_out");
+      await setCapacity(4);
+      matches((await change(token, subscriptionId, "max", "yearly")).json, { sandbox: { plan: "starter", pendingPlan: "max", pendingBilling: "yearly" } });
+      matches(await overview(), { freeUnits: 0 });
+      assert.equal((await hold(other, "starter")).json.error, "sold_out");
+      // Thought better of: the room is free again. And back to it, and through to the renewal.
+      await change(token, subscriptionId, "starter", "yearly");
+      matches(await overview(), { freeUnits: 3 });
+      await change(token, subscriptionId, "max", "yearly");
+      clock.advance(30 * DAY);
+      await deliver(creem().renew(subscriptionId));
+      matches(await sandboxOf(token, subscriptionId), { plan: "max", billing: "yearly", pendingPlan: null });
+      matches(await overview(), { liveUnits: 4, overCapacity: false });
+    });
   });
 
   it("an upgrade while a downgrade waits charges from the plan in use", async () => {

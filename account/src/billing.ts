@@ -17,7 +17,7 @@ import { ApiError } from "./errors.ts";
 import { paymentFailedMail, planEndedMail } from "./mail.ts";
 import { PLANS, type Billing, type PlanId, type Product } from "./plans.ts";
 import { spend } from "./rate-limits.ts";
-import { CHECKOUT_WAIT, createHold, endSandbox, licenceOnSale, planFits, recordSale, requestErase, reservationOf, resumable, salesState, type HoldView, type ReservationView } from "./sales.ts";
+import { CHECKOUT_WAIT, createHold, endSandbox, licenceOnSale, planFits, recordSale, requestErase, reservationOf, resumable, salesState, takeUpgrade, type HoldView, type ReservationView } from "./sales.ts";
 import { requireActiveSession, type Signedin } from "./sessions.ts";
 import { cancelGrantedSubscription, grantStands, isGranted, takeGrant } from "./grants.ts";
 import { EXPORT_WINDOW, MAIN_HOLD, SLOW_AFTER } from "./rentals.ts";
@@ -394,12 +394,14 @@ function applyPlan(deps: Deps, sandbox: SandboxRow, product: Product, sub: Creem
 
   const from = sandbox.pending_from ?? previousPeriodEnd ?? sub.periodEnd;
   if (from !== null && sub.periodStart !== null && sub.periodStart >= from - RENEWAL_SLACK_MS) return set(product.plan, product.billing);
+  // A bigger plan waiting for the renewal has its room from now on: it's paid for then, whoever buys meanwhile.
   deps.db.run(
-    "UPDATE sandboxes SET pending_plan = ?2, pending_billing = ?3, pending_from = ?4 WHERE id = ?1",
+    "UPDATE sandboxes SET pending_plan = ?2, pending_billing = ?3, pending_from = ?4, units = ?5 WHERE id = ?1",
     sandbox.id,
     product.plan,
     product.billing,
     from,
+    Math.max(PLANS[product.plan].units, PLANS[sandbox.plan].units),
   );
   return sandbox.plan;
 }
@@ -774,7 +776,9 @@ export async function cancelSubscription(deps: Deps, who: Signedin, id: string):
 /**
  * Changes what a subscription buys. A bigger sandbox plan on the same period runs at once and
  * Creem charges the prorated difference; anything else (smaller, or monthly↔yearly) starts at the
- * next renewal and costs nothing now, so there's never a partial refund.
+ * next renewal and costs nothing now, so there's never a partial refund. A bigger plan, now or at the
+ * renewal, takes the room it adds before anything is charged, and is refused where there's none or
+ * sales are paused; a smaller one or another billing period never is.
  */
 export async function changeSubscription(deps: Deps, who: Signedin, id: string, plan: PlanId | null, billing: Billing): Promise<SubscriptionView> {
   const row = ownSubscription(deps, who, id);
@@ -794,13 +798,19 @@ export async function changeSubscription(deps: Deps, who: Signedin, id: string, 
       billed.some((s) => s.provider !== null && deps.providers.get(s.provider)?.capabilities.resize === false)) throw new ApiError("plan_change_unsupported");
   const upgrade = target.kind === "sandbox" && sandbox !== undefined && target.billing === sandbox.billing && PLANS[target.plan].units > PLANS[sandbox.plan].units;
   await readBack(deps, id, async () => {
-    if (upgrade && sandbox) {
-      // A downgrade waiting for renewal is undone first, so the prorated charge starts from the plan in use.
-      const running = productId(deps.config, { kind: "sandbox", plan: sandbox.plan, billing: sandbox.billing });
-      if (running !== row.product_id) await callCreem(deps, who, () => deps.creem.changeProduct(id, running, "proration-none"));
-      return callCreem(deps, who, () => deps.creem.changeProduct(id, targetId, "proration-charge-immediately"));
+    const giveBack = target.kind === "sandbox" ? takeUpgrade(deps, who, id, target.plan) : () => {};
+    try {
+      if (upgrade && sandbox) {
+        // A downgrade waiting for renewal is undone first, so the prorated charge starts from the plan in use.
+        const running = productId(deps.config, { kind: "sandbox", plan: sandbox.plan, billing: sandbox.billing });
+        if (running !== row.product_id) await callCreem(deps, who, () => deps.creem.changeProduct(id, running, "proration-none"));
+        return await callCreem(deps, who, () => deps.creem.changeProduct(id, targetId, "proration-charge-immediately"));
+      }
+      return await callCreem(deps, who, () => deps.creem.changeProduct(id, targetId, "proration-none"));
+    } catch (error) {
+      giveBack();
+      throw error;
     }
-    return callCreem(deps, who, () => deps.creem.changeProduct(id, targetId, "proration-none"));
   });
   return subscriptionView(deps, ownSubscription(deps, who, id));
 }

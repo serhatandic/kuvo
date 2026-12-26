@@ -427,6 +427,10 @@ impl Cloud {
             ("POST", change) if change.starts_with("subscriptions/") && change.ends_with("/change") => {
                 let id = change.trim_start_matches("subscriptions/").trim_end_matches("/change").to_owned();
                 let plan = body["plan"].as_str().unwrap_or_default().to_owned();
+                // (A bigger one with no room for it, refused as the service does.)
+                if self.sold_out == Some(plan.as_str()) {
+                    return Some(((409, json!({ "reason": "sold_out", "message": "There isn’t room for a bigger plan right now. This sandbox keeps its plan, and you weren’t charged." })), false));
+                }
                 self.changed.push((id.clone(), plan));
                 let subscription = self.subscriptions().into_iter().find(|subscription| subscription["id"] == json!(id)).unwrap_or(Value::Null);
                 ((200, subscription), true)

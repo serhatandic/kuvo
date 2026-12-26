@@ -1349,6 +1349,43 @@ fn sandboxes_and_the_licence_are_each_sold_by_their_own_switch(cx: &mut TestAppC
     assert!(!shown(cx, "checkout-spot"), "nothing of it runs out");
 }
 
+/// A bigger plan can be picked only while there's room and sandboxes are on sale; a smaller one
+/// always. What can't be picked says why, and one refused as it's picked keeps its plan.
+#[gpui::test]
+fn a_smaller_plan_can_always_be_picked_and_a_bigger_one_needs_room(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let rented = || Cloud::signed_in(vec![Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z")], Licence::Included);
+    stand_in.cloud(rented());
+    let (workspace, _page, cx) = open(cx, stand_in.clone());
+    let show = |cx: &mut VisualTestContext, cloud: Cloud| {
+        stand_in.cloud(cloud);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.account().clone().update(cx, |account, cx| account.refresh(cx));
+            workspace.show_in_computers("plans:sub_ci-runner", window, cx);
+        });
+        cx.run_until_parked();
+    };
+    show(cx, rented());
+    assert!(shown(cx, "plans-switch-starter") && shown(cx, "plans-switch-max"));
+    assert!(shown(cx, "plans-summary-Pick its new plan. It keeps its sessions, bots and files."));
+
+    // The last room went after the page was read.
+    stand_in.cloud(Cloud { sold_out: Some("max"), ..rented() });
+    click(cx, "plans-switch-max");
+    assert!(stand_in.cloud_now().unwrap().changed.is_empty(), "refused");
+    assert!(shown(cx, "plans-problem") && shown(cx, "plans-current-pro"));
+
+    show(cx, Cloud { sold_out: Some("max"), ..rented() });
+    assert!(shown(cx, "plans-switch-starter") && !shown(cx, "plans-switch-max"));
+    assert!(shown(cx, "plans-summary-There isn’t room for a bigger plan right now. You can still pick a smaller one."));
+
+    show(cx, Cloud { paused: true, ..rented() });
+    assert!(shown(cx, "plans-switch-starter") && !shown(cx, "plans-switch-max"));
+    assert!(shown(cx, "plans-summary-Bigger plans aren’t on sale right now. You can still pick a smaller one."));
+    click(cx, "plans-switch-starter");
+    assert_eq!(stand_in.cloud_now().unwrap().changed, vec![("sub_ci-runner".to_owned(), "starter".to_owned())]);
+}
+
 /// Medium being paid for, its spot as `reservation` says.
 fn paying<'a>(cx: &'a mut TestAppContext, reservation: Option<(&'static str, Option<u32>, bool)>) -> (StandIn, Entity<ComputersView>, &'a mut VisualTestContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

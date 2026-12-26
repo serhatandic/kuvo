@@ -211,6 +211,26 @@ export function createHold(deps: Deps, who: Signedin, plan: PlanId, billing: Bil
   });
 }
 
+/**
+ * Takes what moving a subscription's sandboxes to `plan` adds to them, by a hold's own verdict and
+ * before Creem is asked, or refuses. Nothing is added by a smaller plan or another billing period,
+ * so those always go through. Returns how to give the units back if the change doesn't happen.
+ */
+export function takeUpgrade(deps: Deps, who: Signedin, subscriptionId: string, plan: PlanId): () => void {
+  return deps.db.transaction(() => {
+    const sandboxes = deps.db.all<{ id: string; units: number }>("SELECT id, units FROM sandboxes WHERE subscription_id = ?1 AND state = 'live'", subscriptionId);
+    const extra = sandboxes.reduce((sum, { units }) => sum + Math.max(0, PLANS[plan].units - units), 0);
+    if (extra === 0) return () => {};
+    if (!salesOpen(deps, "rentals", who.accountId)) throw new ApiError("sales_paused");
+    // (Its machine stays where it is and no sandbox is added: a place for it, and none more of them.)
+    const why = deps.db.get<{ refusal: string | null }>(`${HOLD_VERDICT} SELECT refusal FROM verdict`, deps.clock.now(), who.accountId, extra, null, 1, 0)!;
+    if (why.refusal) throw new ApiError(parseErrorCode(why.refusal));
+    const set = (id: string, units: number) => deps.db.run("UPDATE sandboxes SET units = ?2 WHERE id = ?1", id, units);
+    for (const { id, units } of sandboxes) set(id, Math.max(units, PLANS[plan].units));
+    return () => sandboxes.forEach(({ id, units }) => set(id, units));
+  });
+}
+
 /** The buyer cancels in the app: the units are free at once. */
 export async function releaseHold(deps: Deps, who: Signedin, holdId: string): Promise<void> {
   const now = deps.clock.now();

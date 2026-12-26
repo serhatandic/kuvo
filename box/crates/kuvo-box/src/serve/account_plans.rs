@@ -1659,6 +1659,9 @@ fn refusal(path: &str, status: u16, value: &Value) -> Answer {
 
 fn account_message(path: &str, reason: &str) -> &'static str {
     match reason {
+        // (Refused before anything was charged.)
+        "sold_out" if path.ends_with("/change") => "There isn’t room for a bigger plan right now. This sandbox keeps its plan, and you weren’t charged.",
+        "sales_paused" if path.ends_with("/change") => "Bigger plans aren’t on sale right now. This sandbox keeps its plan, and you weren’t charged.",
         // (Its waitlist is for sandboxes.)
         "sales_paused" if path == "licence/checkout" => "The work licence isn’t on sale right now.",
         "account_mismatch" => "Use the email address for the Kuvo Account on your other computer.",
@@ -2144,6 +2147,10 @@ mod tests {
         assert_eq!(sold_out.value, json!({"reason":"sold_out","message":"That plan is sold out. You can join the waitlist."}));
         let licence = super::refusal("licence/checkout", 409, &json!({"error":"sales_paused"}));
         assert_eq!(licence.value["message"], "The work licence isn’t on sale right now.");
+        for (reason, words) in [("sold_out", "There isn’t room for a bigger plan right now."), ("sales_paused", "Bigger plans aren’t on sale right now.")] {
+            let kept = super::refusal("subscriptions/sub_1/change", 409, &json!({"error":reason}));
+            assert_eq!(kept.value["message"], format!("{words} This sandbox keeps its plan, and you weren’t charged."));
+        }
         let limited = super::refusal("holds", 429, &json!({"error":"rate_limited","retryAfterSeconds":30,"secret":"x"}));
         assert_eq!(limited.value, json!({"reason":"rate_limited","message":generic,"retryAfterSeconds":30}));
         let wrong = super::refusal("holds", 400, &json!({"error":"wrong_code","attemptsLeft":2}));

@@ -80,12 +80,11 @@ impl PlansView {
     /// one on sale.
     pub(super) fn change_page(&mut self, availability: &Availability, cx: &mut Context<Self>) -> AnyElement {
         let c = cx.theme().colors.clone();
-        let open = availability.open();
         let account = self.account.read(cx);
         let sandbox = self.changing.as_deref().and_then(|id| account.subscription(id)).and_then(|subscription| subscription.sandbox.clone());
         let name = sandbox.as_ref().and_then(|sandbox| sandbox.name.clone()).unwrap_or_else(|| "this sandbox".into());
-        let hint = if open { "Pick its new plan. It keeps its sessions, bots and files." } else { "Plans can’t be changed while they’re not on sale." };
         let current = self.current_plan(cx);
+        let hint = change_hint(availability, current.as_deref());
         let columns = self.columns(availability, current.as_deref(), false, cx);
         div()
             .relative()
@@ -110,7 +109,7 @@ impl PlansView {
                             .flex_col()
                             .gap(space::S1)
                             .child(div().debug_selector(|| "plans-headline".into()).text_ui(TypeSize::Title).medium().text_color(c.text).child(format!("Change {name}’s plan")))
-                            .child(div().debug_selector(|| "plans-summary".into()).text_ui(TypeSize::Small).text_color(c.text_muted).child(hint)),
+                            .child(div().debug_selector({ let hint = hint.clone(); move || format!("plans-summary-{hint}") }).text_ui(TypeSize::Small).text_color(c.text_muted).child(hint)),
                     )
                     .child(self.billing_pill(availability.saving.clone(), cx)),
             )
@@ -390,7 +389,8 @@ impl PlansView {
     fn buy_now(&self, plan: &PlanOffer, availability: &Availability, room: Option<u32>, current: Option<&str>) -> Buy {
         match () {
             _ if current == Some(plan.id.as_str()) => Buy::Current,
-            _ if self.changing.is_some() && availability.open() && plan.available => Buy::Switch,
+            // (A smaller plan gives room back, so it can be picked whatever is on sale.)
+            _ if self.changing.is_some() && (availability.open() && plan.available || smaller(plan, availability, current)) => Buy::Switch,
             _ if self.changing.is_some() => Buy::Nothing,
             _ if !availability.open() || !plan.available => Buy::Notify { told: self.waitlisted.contains(&plan.id) },
             _ if room == Some(0) => Buy::Full,
@@ -527,4 +527,26 @@ impl PlansView {
             .in_card(true, true)
             .into_any_element()
     }
+}
+
+/// Whether `plan` takes no more room than the sandbox's `current` one.
+fn smaller(plan: &PlanOffer, availability: &Availability, current: Option<&str>) -> bool {
+    current.and_then(|id| availability.plan(id)).is_some_and(|now| plan.id != now.id && plan.units > 0. && plan.units <= now.units)
+}
+
+/// Under a sandbox's change of plan: what can be picked, and why a bigger plan can't.
+fn change_hint(availability: &Availability, current: Option<&str>) -> String {
+    let others = || availability.plans.iter().filter(|plan| Some(plan.id.as_str()) != current);
+    let bigger = || others().filter(|plan| !smaller(plan, availability, current));
+    let off: Vec<&PlanOffer> = bigger().filter(|plan| !availability.open() || !plan.available).collect();
+    if off.is_empty() {
+        return "Pick its new plan. It keeps its sessions, bots and files.".into();
+    }
+    let paused = !availability.open() || off.iter().all(|plan| plan.paused);
+    if off.len() < bigger().count() {
+        let names = off.iter().map(|plan| plan.price.name.as_str()).collect::<Vec<_>>().join(" and ");
+        return if paused { format!("{names} isn’t on sale right now.") } else { format!("There isn’t room for {names} right now.") };
+    }
+    let why = if paused { "Bigger plans aren’t on sale right now." } else { "There isn’t room for a bigger plan right now." };
+    if others().any(|plan| smaller(plan, availability, current)) { format!("{why} You can still pick a smaller one.") } else { why.into() }
 }

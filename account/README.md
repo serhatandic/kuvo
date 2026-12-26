@@ -125,7 +125,7 @@ longer main, so its erase isn't held or its hold ends ("The broker's routes" bel
 | `DELETE /waitlist` | signed in | Leaves it |
 | `GET /subscriptions` | signed in | The account's subscriptions and their sandboxes: `sandboxes` lists every one a subscription bills (several when one checkout bought several); `sandbox` is the first, as before. A sandbox's `state` is `starting`, `ready`, `failed` (it couldn't be made; boxes since the route's start know it) or `ended`, and one starting for longer than it should has `slow: true` |
 | `POST /subscriptions/:id/cancel` | signed in | Cancels at the end of the paid period (a granted plan's too) |
-| `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal |
+| `POST /subscriptions/:id/change` | signed in | `{plan, billing}` (a licence: `{billing}`): an upgrade now, anything else at the next renewal. A bigger plan without room: `sold_out`; while sales are paused: `sales_paused` |
 | `POST /billing/portal` | signed in | `{url}`: Creem's portal (card, invoices, cancel, renew) |
 | `GET /licence` | signed in | Whether the account has the work licence, and through what |
 | `POST /licence/checkout` | signed in | `{billing}`: opens the licence's Creem checkout; refused with `sales_paused` while a pause is open |
@@ -181,7 +181,11 @@ Installed boxes read these answers and drop fields they don't know, so add field
   `canceled`) the sandbox stops and is mailed about, and paying within the window brings it back.
   Cancelling runs to the end of the period. Upgrades run at once and Creem charges the prorated
   difference; downgrades and monthly↔yearly switch Creem's product with no proration and take
-  effect on the sandbox at the next renewal, so there's never a refund. The minute job reads back
+  effect on the sandbox at the next renewal, so there's never a refund. A bigger plan takes only the
+  units it adds (times the sandboxes it bills), by a hold's own check and before Creem is asked: with no
+  room it's refused with `sold_out`, while sales are paused with `sales_paused`, and nothing is
+  charged. One that waits for the renewal takes them at once and keeps them till then. A smaller plan or
+  another billing period always goes through. The minute job reads back
   any subscription whose period ended an hour ago without word. Payments arriving while the
   owner has switched off rentals remain recorded against unsold holds. The admin gets an alert
   to cancel and refund if sales will stay closed. On reopening, the minute job checks the
