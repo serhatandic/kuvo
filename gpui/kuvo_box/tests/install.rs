@@ -112,7 +112,7 @@ fn an_earlier_kuvo_code_s_data_is_handed_to_move_and_its_refusal_said() {
     bundle.says("move", None, 0, &[r#"{"step":"plan","title":"Getting ready","index":1,"of":12}"#, r#"{"step":"clone","title":"Copying your sessions and settings","index":3,"of":12}"#, r#"{"result":"done","verdict":"ours","started":true,"status":{}}"#]);
     let (outcome, drawn) = set_up(&installer);
     assert_eq!(outcome.end, End::Started);
-    assert_eq!(drawn.last(), Some(&Progress::Step(Step { step: "clone".into(), title: Some("Copying your sessions and settings".into()), index: Some(3), of: Some(12), confirm: None })));
+    assert_eq!(drawn.last(), Some(&Progress::Step(Step { step: "clone".into(), title: Some("Copying your sessions and settings".into()), index: Some(3), of: Some(12), confirm: None, waits: None })));
 }
 
 /// What the box says of a move besides where it is, handed on as it said it: every step ahead of
@@ -140,7 +140,7 @@ fn a_move_still_at_work_from_an_earlier_open_says_where_it_is() {
     bundle.says("status", None, 0, &[r#"{"verdict":"waits","verb":null,"status":{"progress":{"step":"check","title":"Checking the copy","index":8,"of":12}}}"#]);
     let (outcome, _) = set_up(&installer);
     assert_eq!(outcome.end, End::Waits);
-    assert_eq!(outcome.progress, Some(Step { step: "check".into(), title: Some("Checking the copy".into()), index: Some(8), of: Some(12), confirm: None }));
+    assert_eq!(outcome.progress, Some(Step { step: "check".into(), title: Some("Checking the copy".into()), index: Some(8), of: Some(12), confirm: None, waits: None }));
     // Nothing was run beside it.
     assert_eq!(asked(&bundle).len(), 1);
 }

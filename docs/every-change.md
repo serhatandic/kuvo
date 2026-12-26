@@ -17,6 +17,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - An app that’s older than your computers no longer calls them Unconfirmed. They show as up to date, and only the app is left to update.
 - Send Feedback has no checkbox any more. One line says that your Kuvo version and system are sent too, and which they are. If Kuvo updated since you wrote your message, it goes with the version you have now.
 - A checkbox’s words no longer turn blue under the pointer, as if they were a link. The box itself answers instead, also when it’s ticked.
+- If moving from Kuvo Code 0.7 fails on a Mac, you can start fresh beside trying again. Kuvo opens empty, and everything from 0.7 stays on your Mac as it was. Computers you added join again on their own.
+- Messages that were still waiting for another computer in Kuvo Code 0.7 are brought along.
+- While moving from Kuvo Code 0.7, Kuvo says when macOS is waiting for your password, and waits as long as you need. A move that gets nowhere for 10 minutes ends and can be tried again.
+- Removing Kuvo with everything on a Mac says when that includes what Kuvo Code 0.7 left there.
 - A new sandbox is ready in a few minutes. After five, Kuvo says it’s taking longer than expected; before, it waited half an hour to say so.
 - A checkout that was cancelled or ran out no longer says you weren’t charged: one you paid still counts, and Kuvo tells you to close its page in your browser if you didn’t.
 - Add a Computer shows renting one from Kuvo as a third way, under a computer with a screen and a server. In a narrow window Join Your Computers no longer squeezes the words beside it.

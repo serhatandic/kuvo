@@ -166,7 +166,7 @@ pub enum Command<'a> {
         source: &'a OsString,
         root: &'a OsString,
         bundle: &'a OsString,
-        start: bool,
+        asked: crate::install_media::Asked,
     },
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     InstallReleased {
@@ -464,9 +464,11 @@ fn plain(error: impl std::fmt::Display) -> Refusal {
 
 #[cfg(target_os = "macos")]
 fn install_media(args: &[OsString]) -> Result<Command<'_>, Refusal> {
-    let (start, paths) = match args.split_last() {
-        Some((last, paths)) if last == "--start" => (true, paths),
-        _ => (false, args),
+    use crate::install_media::Asked;
+    let (asked, paths) = match args.split_last() {
+        Some((last, paths)) if last == "--start" => (Asked::New, paths),
+        Some((last, paths)) if last == "--fresh" => (Asked::Fresh, paths),
+        _ => (Asked::Move, args),
     };
     let [source, root, bundle] = paths else {
         return Err(Refusal::Plain(USAGE.into()));
@@ -475,7 +477,7 @@ fn install_media(args: &[OsString]) -> Result<Command<'_>, Refusal> {
         source,
         root,
         bundle,
-        start,
+        asked,
     })
 }
 

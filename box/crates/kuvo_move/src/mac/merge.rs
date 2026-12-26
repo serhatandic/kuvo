@@ -1,6 +1,5 @@
 //! Plan name collisions while both copies are still private.
 use crate::{Error, entries, metadata};
-use kuvo_store::files;
 use serde::{Deserialize, Serialize};
 use std::{
     ffi::OsString,
@@ -20,7 +19,7 @@ pub(super) fn clone(
     merged: &mut Vec<Merged>,
 ) -> Result<(), Error> {
     let Some(there) = metadata(staging)? else {
-        files::clone_mac_entry(from, staging, false)?;
+        super::bounded::clone(from, staging, false)?;
         return Ok(());
     };
     let incoming = metadata(from)?.ok_or_else(|| Error::UnknownHome(from.into()))?;
@@ -48,7 +47,7 @@ fn merge_entry(
     merged: &mut Vec<Merged>,
 ) -> Result<(), Error> {
     let Some(there) = metadata(staging)? else {
-        files::clone_mac_entry(from, staging, false)?;
+        super::bounded::clone(from, staging, false)?;
         merged.push(Merged {
             source: from.into(),
             placed: destination.into(),
@@ -72,7 +71,7 @@ fn merge_entry(
         }
         let next = staging.with_file_name(&name);
         if metadata(&next)?.is_none() {
-            files::clone_mac_entry(from, &next, false)?;
+            super::bounded::clone(from, &next, false)?;
             merged.push(Merged {
                 source: from.into(),
                 placed: destination.with_file_name(name),

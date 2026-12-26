@@ -1,5 +1,5 @@
 //! Running the box's installer, the one the app carries (PROTOCOL.md, "Installing this computer's
-//! box"): `sh <bundle>/Contents/Resources/box-release/kuvo-install status|new|move
+//! box"): `sh <bundle>/Contents/Resources/box-release/kuvo-install status|new|move|fresh
 //! --app <bundle> [--root <name>]`, its JSON lines read as they come.
 //!
 //! The box decides everything: what this computer holds (`verdict`), what to run next (`verb`),
@@ -180,6 +180,8 @@ pub enum Verb {
     Status,
     New,
     Move,
+    /// A new Kuvo beside an earlier one's data, where moving that failed ([`StartFresh`]).
+    Fresh,
     /// Restart Kuvo, where it runs but doesn't answer.
     Restart,
 }
@@ -190,6 +192,7 @@ impl Verb {
             Verb::Status => "status",
             Verb::New => "new",
             Verb::Move => "move",
+            Verb::Fresh => "fresh",
             Verb::Restart => "restart",
         }
     }
@@ -209,6 +212,8 @@ pub struct Answer {
     pub message: Option<String>,
     /// What to download instead, where the box refused this app's release.
     pub download: Option<Download>,
+    /// What to ask before starting fresh, where the box offers that.
+    pub start_fresh: Option<StartFresh>,
     /// Whether what was made runs now.
     pub started: Option<bool>,
     /// How a move stands (`kuvo/box/rehome`'s answer).
@@ -225,6 +230,15 @@ pub struct Answer {
 pub struct Download {
     pub label: String,
     pub url: String,
+}
+
+/// Starting without an earlier Kuvo Code's data, which the box offers where moving it failed: what's
+/// asked first, in its words, a paragraph each.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct StartFresh {
+    pub title: String,
+    pub says: Vec<String>,
+    pub confirm: String,
 }
 
 /// What came of one run.
@@ -259,6 +273,8 @@ pub struct Step {
     /// What to ask before going on at once, in the box's words (an update that waits for work to
     /// end: Update Now asks this first).
     pub confirm: Option<crate::accounts::Confirm>,
+    /// What it waits for the person to do, in the box's words (macOS asks for the Mac's password).
+    pub waits: Option<String>,
 }
 
 impl Step {
@@ -266,7 +282,7 @@ impl Step {
     fn said(said: &Value) -> Option<Step> {
         let count = |name: &str| said.get(name).and_then(Value::as_u64).and_then(|count| u32::try_from(count).ok());
         let confirm = said.get("confirm").cloned().and_then(|confirm| serde_json::from_value(confirm).ok());
-        Some(Step { step: said.get("step")?.as_str()?.to_owned(), title: said.get("title").and_then(Value::as_str).map(str::to_owned), index: count("index"), of: count("of"), confirm })
+        Some(Step { step: said.get("step")?.as_str()?.to_owned(), title: said.get("title").and_then(Value::as_str).map(str::to_owned), index: count("index"), of: count("of"), confirm, waits: said.get("waits").and_then(Value::as_str).map(str::to_owned) })
     }
 }
 
@@ -325,6 +341,7 @@ pub struct Outcome {
     pub message: Option<String>,
     /// What the box offers to download instead, with its words.
     pub download: Option<Download>,
+    pub start_fresh: Option<StartFresh>,
     /// Where a move stands that's still at work in a process of its own (`status.progress`): one
     /// an app that quit left running, to draw while it's waited for.
     pub progress: Option<Step>,
@@ -334,7 +351,7 @@ pub struct Outcome {
 impl Outcome {
     /// An outcome with no move still at work behind it.
     pub fn new(end: End, verdict: Option<String>, ran: Option<Verb>, message: Option<String>) -> Outcome {
-        Outcome { end, verdict, ran, offer: None, message, download: None, progress: None, moved: MoveFacts::default() }
+        Outcome { end, verdict, ran, offer: None, message, download: None, start_fresh: None, progress: None, moved: MoveFacts::default() }
     }
 }
 
@@ -415,6 +432,7 @@ impl Installer {
                     offer: said.get("offer").cloned().and_then(|offer| serde_json::from_value(offer).ok()),
                     message: word("message").filter(|message| !message.trim().is_empty()),
                     download: said.get("download").cloned().and_then(|download| serde_json::from_value::<Download>(download).ok()).filter(|download| !download.label.trim().is_empty() && download.url.starts_with("https://")),
+                    start_fresh: said.get("startFresh").cloned().and_then(|asks| serde_json::from_value(asks).ok()),
                     started: said.get("started").and_then(Value::as_bool),
                     status: said.get("status").cloned().unwrap_or(Value::Null),
                     switching: said.get("switching").and_then(Value::as_bool).unwrap_or(false),
@@ -465,17 +483,34 @@ impl Installer {
     /// Sets Kuvo up anew on a computer whose last setup was wiped, as you chose from its offer
     /// (`status` said `reinstall-local`): `new`, run as the box runs it.
     pub fn reinstall(&self, on: &mut dyn FnMut(Progress)) -> Outcome {
-        on(Progress::Running { verb: Verb::New, verdict: Some("fresh".into()), moved: MoveFacts::default() });
-        let (exit, answer) = match self.run(Verb::New, on) {
+        self.make(Verb::New, on)
+    }
+
+    /// Sets Kuvo up without the earlier one's data, once that was asked ([`StartFresh`]).
+    pub fn start_fresh(&self, on: &mut dyn FnMut(Progress)) -> Outcome {
+        self.make(Verb::Fresh, on)
+    }
+
+    /// Whether the box offers to start fresh now, where that wasn't said with how it ended.
+    pub fn offers_fresh(&self) -> Option<StartFresh> {
+        match self.run(Verb::Status, &mut |_| {}) {
+            Ran::Answered { answer, .. } => answer.start_fresh,
+            Ran::Broken(_) => None,
+        }
+    }
+
+    fn make(&self, verb: Verb, on: &mut dyn FnMut(Progress)) -> Outcome {
+        on(Progress::Running { verb, verdict: Some("fresh".into()), moved: MoveFacts::default() });
+        let (exit, answer) = match self.run(verb, on) {
             Ran::Answered { exit, answer } => (exit, answer),
-            Ran::Broken(why) => return Outcome { end: End::Broken, verdict: None, ran: Some(Verb::New), offer: None, message: Some(why), download: None, progress: None, moved: MoveFacts::default() },
+            Ran::Broken(why) => return Outcome::new(End::Broken, None, Some(verb), Some(why)),
         };
         let end = match stopped(exit, &answer) {
             Some(end) => end,
             None if answer.started == Some(false) => End::NotStarted,
             None => End::Started,
         };
-        Outcome { end, verdict: answer.verdict, ran: Some(Verb::New), offer: answer.offer, message: answer.message, download: answer.download, progress: None, moved: MoveFacts::default() }
+        Outcome { end, verdict: answer.verdict, ran: Some(verb), offer: answer.offer, message: answer.message, download: answer.download, start_fresh: answer.start_fresh, progress: None, moved: MoveFacts::default() }
     }
 
     /// Asks what this computer holds, then runs what the box names, if anything.
@@ -487,7 +522,7 @@ impl Installer {
         };
         let before = MoveFacts::said(&status.status);
         if let Some(end) = stopped(exit, &status) {
-            return Outcome { end, verdict: status.verdict, ran: None, offer: status.offer, message: status.message, download: status.download, progress: None, moved: before };
+            return Outcome { end, verdict: status.verdict, ran: None, offer: status.offer, message: status.message, download: status.download, start_fresh: status.start_fresh, progress: None, moved: before };
         }
         let verb = match status.verb.as_deref() {
             None => {
@@ -496,7 +531,7 @@ impl Installer {
                 let end = if waits { End::Waits }
                     else if status.offer == Some(crate::setup::SetupOffer::ReinstallLocal) { End::OfferReinstall }
                     else { End::Attach };
-                return Outcome { end, verdict: status.verdict, ran: None, offer: status.offer, message: status.message, download: status.download, progress, moved: before };
+                return Outcome { end, verdict: status.verdict, ran: None, offer: status.offer, message: status.message, download: status.download, start_fresh: status.start_fresh, progress, moved: before };
             }
             Some("new") => Verb::New,
             Some("move") => Verb::Move,
@@ -506,7 +541,7 @@ impl Installer {
         on(Progress::Running { verb, verdict: status.verdict.clone(), moved: before.clone() });
         let (exit, answer) = match self.run(verb, on) {
             Ran::Answered { exit, answer } => (exit, answer),
-            Ran::Broken(why) => return Outcome { end: End::Broken, verdict: status.verdict, ran: Some(verb), offer: None, message: Some(why), download: None, progress: None, moved: before },
+            Ran::Broken(why) => return Outcome { end: End::Broken, verdict: status.verdict, ran: Some(verb), offer: None, message: Some(why), download: None, start_fresh: status.start_fresh, progress: None, moved: before },
         };
         // (What it says now, its steps as they were listed where it lists none this time.)
         let mut moved = MoveFacts::said(&answer.status);
@@ -519,7 +554,7 @@ impl Installer {
             None if answer.started == Some(false) => End::NotStarted,
             None => End::Started,
         };
-        Outcome { end, verdict, ran: Some(verb), offer: answer.offer, message: answer.message, download: answer.download, progress: None, moved }
+        Outcome { end, verdict, ran: Some(verb), offer: answer.offer, message: answer.message, download: answer.download, start_fresh: answer.start_fresh, progress: None, moved }
     }
 }
 
@@ -576,7 +611,7 @@ n=$(grep -c -e "^$1 " -e "^$1\$" "$D/asked")
 f="$D/said/$1.$n"
 [ -f "$f" ] || f="$D/said/$1"
 [ -f "$f.stderr" ] && cat "$f.stderr" >&2
-[ -f "$f" ] || { echo "Usage: sh kuvo-install status|new|move [--app <bundle>] [--root <name>]" >&2; exit 2; }
+[ -f "$f" ] || { echo "Usage: sh kuvo-install status|new|move|fresh [--app <bundle>] [--root <name>]" >&2; exit 2; }
 cat "$f"
 exit "$(cat "$f.exit" 2>/dev/null || echo 0)"
 "#;

@@ -205,8 +205,8 @@ fn run() -> Outcome {
             source,
             root,
             bundle,
-            start,
-        } => Ok(install_media::run(source, root, bundle, start)),
+            asked,
+        } => Ok(install_media::run(source, root, bundle, asked)),
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         Command::InstallReleased {
             source,
@@ -931,7 +931,8 @@ fn finish_earlier_removal(finished: io::Result<()>) {
     }
 }
 
-fn refused_install_attempt(home: &Home) -> bool {
+/// The answer where what an installation left here can't be read.
+fn refused_install_attempt(home: &Home) -> Option<serde_json::Value> {
     let checked = || -> Result<(), Box<dyn std::error::Error>> {
         let bin = kuvo_keeper::fleet::selected(home)?.map_or_else(
             || home.bin(),
@@ -939,14 +940,7 @@ fn refused_install_attempt(home: &Home) -> bool {
         );
         Ok(kuvo_move::install::check_preflight(home, &bin)?)
     };
-    if let Err(error) = checked() {
-        println!(
-            "{}",
-            serde_json::json!({"result":"refused","message":error.to_string()})
-        );
-        return true;
-    }
-    false
+    checked().err().map(|error| serde_json::json!({"result":"refused","message":error.to_string()}))
 }
 
 /// What the install moves answer while a wipe is under way.
@@ -1063,7 +1057,22 @@ fn install_status(
         let _ = bundle;
         None
     };
-    if refused_install_attempt(&home) {
+    // (Where a move failed, or was stopped, the app offers to start fresh.)
+    #[cfg(target_os = "macos")]
+    let with_fresh = |mut reply: serde_json::Value| {
+        if kuvo_move::mac::fresh::tried(&home) && let Some(offer) = source.as_deref().and_then(|source| install_media::fresh_offer(&home, source, &folder)) {
+            reply["startFresh"] = offer;
+        }
+        reply
+    };
+    #[cfg(not(target_os = "macos"))]
+    let with_fresh = |reply: serde_json::Value| reply;
+    #[cfg(target_os = "macos")]
+    let starting_fresh = kuvo_move::mac::fresh::starting_fresh(&home);
+    #[cfg(not(target_os = "macos"))]
+    let starting_fresh = false;
+    if !starting_fresh && let Some(answer) = refused_install_attempt(&home) {
+        println!("{}", with_fresh(answer));
         return Ok(ExitCode::FAILURE);
     }
     let wipe = kuvo_setup::wipe::installer_wipe(home.root(), true)?;
@@ -1111,18 +1120,15 @@ fn install_status(
     let judge = match kuvo_move::install::judge(&home, source.as_deref(), platform, helper_ready) {
         Ok(judge) => judge,
         Err(error) => {
-            println!("{}", serde_json::json!({"result":"failed","message":error.said()}));
+            println!("{}", with_fresh(serde_json::json!({"result":"failed","message":error.said()})));
             return Ok(ExitCode::FAILURE);
         }
     };
     if let Some(message) = judge.unreadable_move() {
-        println!(
-            "{}",
-            serde_json::json!({"result":"refused","message":message})
-        );
+        println!("{}", with_fresh(serde_json::json!({"result":"refused","message":message})));
         return Ok(ExitCode::FAILURE);
     }
-    let mut reply = serde_json::to_value(judge)?;
+    let mut reply = with_fresh(serde_json::to_value(judge)?);
     install_wipe_offer(&mut reply, wipe.receipt().or(app_wipe.receipt()));
     say_switching(&mut reply, &home);
     if reply["verdict"] == "two" {

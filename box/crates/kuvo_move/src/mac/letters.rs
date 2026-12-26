@@ -51,7 +51,9 @@ pub(super) fn upgrade(source: &Path, staging: &Disk) -> Result<usize, Error> {
             let peer = machine
                 .and_then(|name| machines?.get(name))
                 .filter(|host| {
-                    host.get("peers").and_then(Value::as_bool) == Some(true)
+                    // (0.7.2 kept no `peers`. Its machines come along by the same key, and the
+                    // message waits for that.)
+                    host.get("peers").and_then(Value::as_bool) != Some(false)
                         && host.get("anotherMac").and_then(Value::as_bool) != Some(true)
                 })
                 .and_then(|host| host.get("key")?.as_str())
