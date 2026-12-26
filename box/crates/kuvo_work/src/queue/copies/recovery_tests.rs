@@ -440,3 +440,33 @@ fn promotion_preserves_the_local_observation_of_a_future_hold() {
     put_own(&store, edited);
     assert_eq!(store.shared_items().unwrap()[0].hold_seen("ses_lab"), seen);
 }
+
+#[test]
+fn a_beta_restore_survives_the_history_window_and_a_second_merge() {
+    let mut trash = base();
+    trash.item["removed"] = json!({"at":2,"by":{"user":true}});
+    trash.item["updated"]["at"] = 2.into();
+    let mut live = trash.clone();
+    live.item.as_object_mut().unwrap().remove("removed");
+    crate::queue::items::append_event(&mut live.item, json!({"at":3,"kind":"restored","by":{"user":true}}));
+    for at in 4..54 {
+        live.item["updated"]["at"] = at.into();
+        live.item["title"] = format!("Sow {at}").into();
+        crate::queue::items::append_event(&mut live.item,
+            json!({"at":at,"kind":"edited","fields":["title"],"by":{"user":true}}));
+    }
+    assert_eq!(live.item["events"].as_array().unwrap().len(), 50);
+    assert!(!live.item["events"].to_string().contains("restored"));
+    let mut kept = reconcile::join(&trash, &live);
+    assert!(kept.item["removed"].is_null(), "a restore expired with its event");
+    assert_eq!(kept.item["title"], "Sow 53");
+    assert!(kept.item["revisions"]["removed"].is_array(), "the decision must travel");
+    kept.item["events"] = json!([]);
+    assert!(reconcile::join(&kept, &trash).item["removed"].is_null());
+    let mut again = kept.clone();
+    again.item["removed"] = json!({"at":60,"by":{"user":true}});
+    again.item["updated"]["at"] = 60.into();
+    reconcile::record(&kept.item, &mut again.item, "new-main", 60);
+    assert_eq!(reconcile::join(&again, &kept).item["removed"]["at"], 60);
+    assert_eq!(reconcile::join(&base(), &trash).item["removed"]["at"], 2);
+}

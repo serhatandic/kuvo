@@ -193,7 +193,6 @@ fn last_edit<'a>(item: &'a Value, key: &str) -> Option<&'a Value> {
     store::array(item.get("events")).iter().rev().find(|e| {
         e["fields"].as_array().is_some_and(|list| list.iter().any(|f| f == key))
             || key == "status" && matches!(e["kind"].as_str(), Some("moved" | "done"))
-            || key == "removed" && matches!(e["kind"].as_str(), Some("deleted" | "restored"))
             || key.strip_prefix("n:").is_some_and(|id| e["noteId"] == id)
     })
 }
@@ -206,7 +205,7 @@ fn version(item: &Value, key: &str, value: &Value) -> Stamp {
             return saved;
         }
         // A beta 104 writer preserved a stamp on a value it replaced.
-        let edited = last_edit(item, key).map(time).unwrap_or_default();
+        let edited = if key == "removed" { time(value) } else { last_edit(item, key).map(time).unwrap_or_default() };
         return Stamp(edited.max(saved.0.saturating_add(1)), String::new(), hash, saved.2);
     }
     let event = last_edit(item, key);
@@ -222,6 +221,21 @@ fn version(item: &Value, key: &str, value: &Value) -> Stamp {
         time(&item["created"])
     };
     Stamp(at, String::new(), hash, String::new())
+}
+
+/// A beta 104 restore unsets `removed` without leaving a field stamp. A later
+/// write to the live item proves it was live after this unstamped deletion.
+/// Use that evidence only to order this pair, never as another field's edit
+/// time. Remember the successor of this particular deletion even when both
+/// writers predate stamps. A permanent deletion is handled before this merge.
+fn legacy_restore(live: &Value, deleted: &Value, version: &mut Stamp, removal: &Stamp) {
+    if live["removed"].is_null() && deleted["removed"].is_object()
+        && live[CLOCK]["removed"].is_null() && deleted[CLOCK]["removed"].is_null()
+        && time(&live["updated"]) > time(&deleted["removed"])
+    {
+        version.0 = removal.0.saturating_add(1);
+        version.3 = removal.2.clone();
+    }
 }
 
 /// Combined only where both texts agree. A formerly unresolved number can
@@ -326,8 +340,12 @@ impl Merge<'_> {
         if same_default(key, a, b) && self.first[CLOCK][key].is_null() && self.other[CLOCK][key].is_null() {
             return false;
         }
-        let left = version(self.first, key, a);
-        let right = version(self.other, key, b);
+        let mut left = version(self.first, key, a);
+        let mut right = version(self.other, key, b);
+        if key == "removed" {
+            legacy_restore(self.first, self.other, &mut left, &right);
+            legacy_restore(self.other, self.first, &mut right, &left);
+        }
         let take =
             if left.3.is_empty() != right.3.is_empty() && (left.2 == right.2 || left.3 == right.2 || right.3 == left.2) {
                 !right.3.is_empty()
