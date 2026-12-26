@@ -53,8 +53,9 @@ Only the authenticated local app on the Mac where they were saved gets this offe
 (`GET kuvo/box/rehome`: `state:"done"`, `way:"move"`, `owed` has `"passwords"`; `signInsCard` carries
 the offer, absence means none). Say first that macOS may ask to let Kuvo read the old Keychain entries.
 Start with `POST kuvo/box/rehome {signIns:true}`; `signInsDismissed` hides the offer. The registered
-helper is preferred for reading only if it has the original app's signing identifier. An entry that
-can't be verified in the vault stays in the old Keychain: no silent loss.
+helper is preferred for reading only if it has the original app's signing identifier. The resident compares each login directly with its local Vault before removing an original.
+A mismatch leaves the original in the Keychain and the move continues with the next login.
+App comparisons have a separate limit of ten mismatches in a rolling minute.
 
 ## Setup-wide list and computer-local copies
 

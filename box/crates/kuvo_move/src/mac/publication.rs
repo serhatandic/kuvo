@@ -29,7 +29,7 @@ mod sign_ins;
 
 pub use credentials::{GenericPassword, KeychainItems};
 pub use security::ClaudeKeychain;
-pub use sign_ins::{owns_sign_ins_home, set_sign_ins_dismissed, sign_ins, sign_ins_waiting};
+pub use sign_ins::{owns_sign_ins_home, set_sign_ins_dismissed, sign_ins, sign_ins_with, sign_ins_waiting};
 
 const PENDING: &str = "updates/rehome/publication.json";
 const JOURNAL: &str = "updates/rehome/journal.json";
@@ -84,7 +84,7 @@ pub struct Outcome {
 impl Outcome {
     pub fn exit_code(&self) -> u8 {
         match self.result {
-            "done" | "nothing" => 0,
+            "done" | "nothing" | "started" => 0,
             "stuck" => 3,
             _ => 1,
         }
