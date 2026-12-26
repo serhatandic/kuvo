@@ -217,10 +217,10 @@ impl SessionStore {
     }
     async fn change_waits(&self, session: &str, change: impl FnOnce(&mut Vec<Wait>) + Send + 'static) -> bool {
         let noted = self.mutate_existing_with(session, move |folder| {
-            let mut agent = read_agent(folder)?;
-            if !super::snapshot_notes::notes(&agent).values().any(Note::is_open) {
+            if !super::undo_rows::read(folder, |undo| undo.unfinished(super::undo_rows::About::Files))?.values().any(Note::is_open) {
                 return Ok(false);
             }
+            let mut agent = read_agent(folder)?;
             let mut waits = agent.get(WAITS).and_then(|waits| Vec::deserialize(waits).ok()).unwrap_or_default();
             change(&mut waits);
             agent.insert(WAITS.into(), json!(waits));
@@ -370,16 +370,6 @@ impl SessionStore {
             differ.extend(changed.into_iter().filter(|path| files.get(path) == Some(tree)));
         }
         Ok(differ)
-    }
-}
-
-/// The conversation is taken back to `cut`, a message read during a turn: what's left of that turn
-/// ended there, as the files went back to what they were then.
-pub(super) fn ends_at(notes: &mut BTreeMap<String, Note>, cut: &str) {
-    let Some(Note { before: Some(before), at, until: Some(until), .. }) = notes.get(cut).cloned() else { return };
-    for note in notes.values_mut().filter(|note| note.until == Some(until)) {
-        note.after = Some(before.clone());
-        note.until = at;
     }
 }
 

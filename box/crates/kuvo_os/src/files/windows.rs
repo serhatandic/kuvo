@@ -157,6 +157,10 @@ pub fn private_from_the_start(_: &Path) -> io::Result<()> {
     Ok(())
 }
 
+pub fn set_modified(path: &Path, time: std::time::SystemTime) -> io::Result<()> {
+    fs::OpenOptions::new().write(true).open(path)?.set_modified(time)
+}
+
 /// Only on a ReFS disk, which few have.
 pub fn clone_file(_: &Path, _: &Path) -> io::Result<File> {
     Err(io::ErrorKind::Unsupported.into())

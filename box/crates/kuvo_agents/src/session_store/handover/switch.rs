@@ -23,7 +23,7 @@ impl SessionStore {
                 let Some(seen) = slot["seen"].as_str() else {
                     return Ok(false);
                 };
-                if slot["beforePrompts"].get(&prompt).is_some() {
+                if super::undo_rows::read(folder, |undo| undo.place(&provider, &prompt))?.is_some() {
                     return Ok(false);
                 }
                 let choose = |db: &Connection| {

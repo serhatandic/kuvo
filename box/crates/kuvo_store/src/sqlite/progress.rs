@@ -2,7 +2,7 @@
 //! lock still covers each write, including taking and returning the connection.
 //! There is no transaction or conversation lock held while the agent is thinking.
 
-use super::{AgentIndex, Batch, WalBatch, transcript_lease};
+use super::{Batch, WalBatch, transcript_lease};
 use crate::files::{FileStamp, file_stamp};
 use rusqlite::Connection;
 use std::{
@@ -21,17 +21,15 @@ struct Writer {
     path: PathBuf,
     files: [FileStamp; 3],
     until: Instant,
-    db: AgentIndex,
+    // (Closed before the lease goes.)
+    db: Connection,
+    _lease: crate::locks::FileLock,
 }
 
 // A different writer may have changed the database between our commits. If
 // identity or contents are uncertain, do the normal open, including recovery.
 fn files(path: &Path) -> Option<[FileStamp; 3]> {
-    let beside = |suffix: &str| {
-        let mut name = path.as_os_str().to_owned();
-        name.push(suffix);
-        file_stamp(Path::new(&name)).ok().flatten()
-    };
+    let beside = |suffix: &str| file_stamp(&super::beside(path, suffix)).ok().flatten();
     Some([beside("")?, beside("-wal")?, beside("-shm")?])
 }
 
@@ -99,7 +97,7 @@ impl WalBatch {
             && writer.until > Instant::now()
             && files(path).as_ref() == Some(&writer.files)
         {
-            Some(writer.db.connection)
+            Some(writer.db)
         } else {
             None
         }
@@ -123,7 +121,8 @@ impl WalBatch {
             path: path.to_owned(),
             files,
             until: Instant::now() + IDLE,
-            db: AgentIndex { connection: db, _lease: lease },
+            db,
+            _lease: lease,
         });
     }
 }
@@ -183,7 +182,8 @@ fn progress_writers_are_bounded_and_expire_without_another_write() {
             path,
             files: std::array::from_fn(|_| stamp.clone()),
             until: now + IDLE,
-            db: AgentIndex { connection: Connection::open_in_memory().unwrap(), _lease: lease },
+            db: Connection::open_in_memory().unwrap(),
+            _lease: lease,
         });
     }
     assert_eq!(pool.writers.len(), LIMIT);

@@ -503,7 +503,13 @@ pub async fn run(
     if let Err(error) = kuvo_work::approval::Approvals::new(home, kind == ComputerKind::Mac).since() {
         eprintln!("Kuvo could not keep the approvals start time: {error}");
     }
-    tokio::spawn(sessions.clone().settle_arrays());
+    tokio::spawn({
+        let sessions = sessions.clone();
+        async move {
+            sessions.clone().settle_arrays().await;
+            sessions.take_in_undo_notes().await;
+        }
+    });
     // OpenCode's conversations from before it was a coding agent here, read from its database.
     let opencode_history = kuvo_agents::acp::opencode_history::OpenCodeHistory::new(
         home,

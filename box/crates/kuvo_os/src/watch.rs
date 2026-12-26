@@ -586,7 +586,7 @@ impl Worker {
                             continue;
                         }
                         let relative = path.strip_prefix(folder).expect("a folder above the path");
-                        if is_shared_memory(relative) {
+                        if only_opened(relative, &event.kind) {
                             continue;
                         }
                         // ReadDirectoryChangesW watches a directory's contents,
@@ -682,15 +682,21 @@ fn end(stream: RecommendedWatcher) {
     tokio::task::spawn_blocking(move || drop(stream));
 }
 
-/// SQLite's shared memory beside a database (`history.sqlite-shm`): it changes as the database is
-/// read and holds no content. Told as a change, each reader's own look asked for another.
-fn is_shared_memory(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .and_then(|name| name.strip_suffix("-shm"))
-        .is_some_and(|database| {
-            [".db", ".sqlite", ".sqlite3"].iter().any(|kind| database.ends_with(kind))
-        })
+/// What opening and closing a SQLite database does to the files beside it, with no change to its
+/// content: its shared memory (`history.sqlite-shm`) changes as it's read, and its log is made empty
+/// by the first to open it and removed by the last to close it, folded into the database by then.
+/// Linux also says that a file open for writing was closed, written or not: what was written to a
+/// database was told as it was. Told as a change, each reader's own look asked for another.
+fn only_opened(path: &Path, kind: &notify::EventKind) -> bool {
+    let of_a_database = |end: &str| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_suffix(end))
+            .is_some_and(|database| [".db", ".sqlite", ".sqlite3"].iter().any(|kind| database.ends_with(kind)))
+    };
+    of_a_database("-shm")
+        || (kind.is_create() || kind.is_remove() || kind.is_access()) && of_a_database("-wal")
+        || kind.is_access() && of_a_database("")
 }
 
 fn mode(recursive: bool) -> RecursiveMode {
@@ -1382,6 +1388,20 @@ mod report_tests {
         assert!(sessions.try_recv().is_err(), "a read was told as a change");
         registry.event(data, &["/home/ada/sessions/ses_1/messages-v1.sqlite-wal"]);
         assert_eq!(told(&mut sessions), ["changed ses_1/messages-v1.sqlite-wal"]);
+        // The first to open one makes an empty log, and the last to close removes it: what the log had
+        // is a change to the database by then.
+        for kind in [EventKind::Create(notify::event::CreateKind::File), EventKind::Remove(RemoveKind::File)] {
+            registry.event(kind, &["/home/ada/sessions/ses_1/messages-v1.sqlite-wal"]);
+        }
+        let closed = EventKind::Access(notify::event::AccessKind::Close(notify::event::AccessMode::Write));
+        for name in ["messages-v1.sqlite", "messages-v1.sqlite-wal"] {
+            registry.event(closed, &[&format!("/home/ada/sessions/ses_1/{name}")]);
+        }
+        assert!(sessions.try_recv().is_err(), "a read was told as a change");
+        registry.event(closed, &["/home/ada/sessions/ses_1/agent.json"]);
+        assert_eq!(told(&mut sessions), ["changed ses_1/agent.json"]);
+        registry.event(data, &["/home/ada/sessions/ses_1/messages-v1.sqlite"]);
+        assert_eq!(told(&mut sessions), ["changed ses_1/messages-v1.sqlite"]);
         // Any other name of that ending is a file like any other.
         registry.event(data, &["/home/ada/sessions/ses_1/config.test-shm"]);
         assert_eq!(told(&mut sessions), ["changed ses_1/config.test-shm"]);

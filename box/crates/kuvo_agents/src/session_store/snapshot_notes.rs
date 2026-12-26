@@ -1,7 +1,7 @@
-//! Snapshot marks live in agent.json beside native conversation slots; the
+//! Snapshot marks are rows of the conversation's own database (`undo_rows`); the
 //! trees and ignored paths live in the shared repository's own object store.
 
-use super::{Rewinding, SessionStore, Stays, TRANSCRIPT, open_transcript, read_agent, told::Kind, whose_files, write_messages};
+use super::{Rewinding, SessionStore, Stays, TRANSCRIPT, open_transcript, read_agent, told::Kind, undo_rows::{self, About, Kept as KeptNotes}, whose_files};
 use kuvo_store::{files, message_origin::has_automated_opening, sqlite};
 use futures_util::{FutureExt, future::{BoxFuture, Shared}};
 use serde::{Deserialize, Serialize};
@@ -34,11 +34,11 @@ pub(crate) struct Note {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) until: Option<u64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    failed: bool,
+    pub(super) failed: bool,
     /// The files here may not be the ones there were as its agent read the message: it can't be
     /// undone to with them. One before it still can.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    unsure: bool,
+    pub(super) unsure: bool,
 }
 
 impl Note {
@@ -54,6 +54,18 @@ impl Note {
     /// What there was before the turn couldn't be kept.
     pub(super) fn unknown(at: u64) -> Self {
         Self { at: Some(at), failed: true, ..Self::default() }
+    }
+    /// COMPAT(2027-03-11): As kept at first, with nothing of what its turn changed.
+    /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
+    pub(super) fn only_before(before: String) -> Self {
+        Self { before: Some(before), failed: true, ..Self::default() }
+    }
+    /// What's left of one whose files are no longer kept.
+    pub(super) fn only_time(&self) -> Self {
+        Self { at: self.at, unsure: self.unsure, failed: true, ..Self::default() }
+    }
+    pub(super) fn is_only_time(&self) -> bool {
+        self.before.is_none() && self.after.is_none() && self.others.is_empty() && self.files.as_ref().is_none_or(Vec::is_empty)
     }
     pub(super) fn fail(&mut self) {
         self.failed = true;
@@ -149,6 +161,11 @@ pub(super) fn written_by_you(marks: &Marks, text: &str) -> bool {
         || has_automated_opening(text))
 }
 
+/// The message a staged Undo goes back to.
+fn staged_cut(header: &Map<String, Value>) -> Option<String> {
+    header.get("revert")?["messageID"].as_str().map(str::to_owned)
+}
+
 /// What a staged Undo keeps for Redo: the tree from before it and when, the files it put back, and
 /// the tree each was put back from.
 pub(super) const REVERT: [&str; 4] = ["revertNow", "revertAt", "revertFiles", "revertTo"];
@@ -182,30 +199,6 @@ pub(super) fn say_left(answer: &mut Value, stay: &[String], own: &Stays) {
     if !stay.is_empty() {
         answer["left"] = json!(stay);
     }
-}
-
-pub(super) fn notes(agent: &Map<String, Value>) -> BTreeMap<String, Note> {
-    agent
-        .get("snapshots")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flatten()
-        .filter_map(|(id, value)| {
-            if let Some(before) = value.as_str() {
-                return Some((
-                    id.clone(),
-                    Note {
-                        before: Some(before.into()),
-                        failed: true,
-                        ..Note::default()
-                    },
-                ));
-            }
-            serde_json::from_value(value.clone())
-                .ok()
-                .map(|note| (id.clone(), note))
-        })
-        .collect()
 }
 
 /// The turn owns its marks: its first message's, taken before it began, and one for each its agent
@@ -312,7 +305,39 @@ impl TurnSnapshots {
     }
 }
 
+/// Saves what `edit` makes of `agent.json`, if that's anything else.
+fn edit_agent(folder: &Path, edit: impl FnOnce(&mut Map<String, Value>)) -> io::Result<()> {
+    let mut agent = read_agent(folder)?;
+    let before = agent.clone();
+    edit(&mut agent);
+    if agent == before {
+        return Ok(());
+    }
+    files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
+}
+
 impl SessionStore {
+    /// What's noted of the files around each of `messages`.
+    pub(super) async fn file_notes(&self, id: &str, messages: impl IntoIterator<Item = String>) -> io::Result<BTreeMap<String, Note>> {
+        let messages: BTreeSet<String> = messages.into_iter().collect();
+        self.read_undo(id, move |undo| undo.notes_of(About::Files, messages.iter().map(String::as_str))).await
+    }
+
+    /// As a turn begins or ends: its notes, and nothing left of when its tools waited.
+    async fn note_turn(&self, id: &str, notes: Vec<(String, Note)>) -> io::Result<()> {
+        let place = self.undo_place(id);
+        let saved = self.mutate_existing(id, move |folder| {
+            place.change(folder, |undo| {
+                for (message, note) in &notes {
+                    undo.set(About::Files, message, note)?;
+                }
+                undo.forget_files_before(undo_rows::oldest())
+            })?;
+            edit_agent(folder, SessionStore::forget_waits)
+        }).await?;
+        if saved { Ok(()) } else { Err(ErrorKind::NotFound.into()) }
+    }
+
     pub(super) async fn snapshot_agent(&self, id: &str) -> io::Result<Map<String, Value>> {
         let folder = self.folder(id).ok_or(ErrorKind::NotFound)?;
         tokio::task::spawn_blocking(move || read_agent(&folder)).await?
@@ -324,11 +349,7 @@ impl SessionStore {
         edit: impl FnOnce(&mut Map<String, Value>) + Send + 'static,
     ) -> io::Result<()> {
         let saved = self
-            .mutate_existing(id, move |folder| {
-                let mut agent = read_agent(folder)?;
-                edit(&mut agent);
-                files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)
-            })
+            .mutate_existing(id, move |folder| edit_agent(folder, edit))
             .await?;
         if saved {
             Ok(())
@@ -358,14 +379,7 @@ impl SessionStore {
         }
     }
     async fn keep_snapshot(&self, id: &str, message: &str, note: Note) -> io::Result<()> {
-        let message = message.to_owned();
-        self.snapshot_edit(id, move |agent| {
-            let mut all = notes(agent);
-            all.insert(message, note);
-            SessionStore::forget_waits(agent);
-            agent.insert("snapshots".into(), json!(all));
-        })
-        .await
+        self.note_turn(id, vec![(message.to_owned(), note)]).await
     }
     pub(crate) async fn snapshot_start(
         &self,
@@ -387,15 +401,14 @@ impl SessionStore {
             return Ok(());
         }
         let message = message.to_owned();
-        self.snapshot_edit(id, move |agent| {
-            let mut all = notes(agent);
-            all.entry(message).or_insert(Note { files: Some(Vec::new()), unsure: true, ..Note::default() });
-            agent.insert("snapshots".into(), json!(all));
+        self.change_undo(id, move |undo| match undo.note(About::Files, &message)? {
+            Some(_) => Ok(()),
+            None => undo.set(About::Files, &message, &Note { files: Some(Vec::new()), unsure: true, ..Note::default() }),
         })
         .await
     }
     async fn unfinished_notes(&self, id: &str) -> io::Result<Vec<(String, Note)>> {
-        Ok(notes(&self.snapshot_agent(id).await?)
+        Ok(self.read_undo(id, |undo| undo.unfinished(About::Files)).await?
             .into_iter()
             .filter(|(_, note)| note.before.is_some() && note.files.is_none() && !note.failed)
             .collect())
@@ -502,21 +515,10 @@ impl SessionStore {
                 }
             }
         }
-        self.snapshot_edit(id, move |agent| {
-            let mut all = notes(agent);
-            all.extend(open);
-            SessionStore::forget_waits(agent);
-            agent.insert("snapshots".into(), json!(all));
-        })
-        .await
+        self.note_turn(id, open).await
     }
     async fn save_notes(&self, id: &str, open: Vec<(String, Note)>) -> io::Result<()> {
-        self.snapshot_edit(id, move |agent| {
-            let mut all = notes(agent);
-            all.extend(open);
-            agent.insert("snapshots".into(), json!(all));
-        })
-        .await
+        self.change_undo(id, move |undo| open.iter().try_for_each(|(message, note)| undo.set(About::Files, message, note))).await
     }
 
     /// The rows from a user message on, and when it came.
@@ -580,7 +582,7 @@ impl SessionStore {
         let Some(told) = self.told(id).await? else { return Ok(None) };
         let Some(start) = told.iter().rposition(|row| *row.id == *message) else { return Ok(None) };
         let known: BTreeSet<&str> = told.iter().map(|row| &*row.id).collect();
-        let others: Vec<String> = notes(&self.snapshot_agent(id).await?).into_keys().filter(|id| !known.contains(id.as_str())).collect();
+        let others: Vec<String> = self.read_undo(id, |undo| undo.noted(About::Files)).await?.into_iter().filter(|id| !known.contains(id.as_str())).collect();
         let (from, mut rows) = (told[start].position, Vec::new());
         if !others.is_empty() {
             let db = self.folder(id).ok_or(ErrorKind::NotFound)?.join(TRANSCRIPT);
@@ -677,7 +679,7 @@ impl SessionStore {
             }
             return Ok(Some(Going::Words(editable)));
         }
-        let notes = notes(&self.snapshot_agent(id).await?);
+        let notes = self.file_notes(id, following.ids.iter().cloned()).await?;
         let cutoff = crate::snapshots::cutoff(crate::turn_projection::now());
         let mut candidates = BTreeMap::new();
         // Walk once from the newest row: a missing or unfinished mark makes
@@ -744,7 +746,7 @@ impl SessionStore {
 
     /// Why a message can't be edited with the files from before it.
     pub(super) async fn no_files(&self, id: &str, message: &str) -> io::Error {
-        let unsure = self.snapshot_agent(id).await.is_ok_and(|agent| notes(&agent).get(message).is_some_and(|note| note.unsure));
+        let unsure = self.file_notes(id, [message.to_owned()]).await.is_ok_and(|notes| notes.values().any(|note| note.unsure));
         io::Error::new(ErrorKind::InvalidInput, if unsure { FILES_UNSURE } else { FILES_GONE })
     }
 
@@ -806,8 +808,7 @@ impl SessionStore {
         let header = self.read(id).await?.ok_or(ErrorKind::NotFound)?;
         let directory = PathBuf::from(header.directory().ok_or(ErrorKind::NotFound)?);
         let Following { ids: after, at, .. } = self.after_user(id, message).await?;
-        let agent = self.snapshot_agent(id).await?;
-        let notes = notes(&agent);
+        let notes = self.file_notes(id, after.iter().cloned().chain(staged_cut(&header.into_fields()))).await?;
         let mut answer = self.undo_availability(&directory, message, &after, at, &notes).await?;
         if answer["canRestoreFiles"] == true {
             let now = self.files_now(&directory).await?;
@@ -911,7 +912,7 @@ impl SessionStore {
                 "Undo is being committed.",
             ));
         }
-        let notes = notes(&agent);
+        let notes = self.file_notes(id, after.iter().cloned().chain(staged_cut(&header))).await?;
         let _pin = self.snapshots.pin(&directory).await?;
         let mut availability = self
             .undo_availability(&directory, message, &after, message_at, &notes)
@@ -1021,7 +1022,7 @@ impl SessionStore {
             ));
         }
         if let Some(tree) = agent.get("revertNow").and_then(Value::as_str) {
-            let undone = undone(&agent, revert, &notes(&agent));
+            let undone = undone(&agent, revert, &self.file_notes(id, staged_cut(&header)).await?);
             if agent
                 .get("revertAt")
                 .and_then(Value::as_u64)
@@ -1144,34 +1145,34 @@ impl SessionStore {
             return Ok(None);
         };
         let cut_row = cut.clone();
-        let session = id.to_owned();
+        let (session, place) = (id.to_owned(), self.undo_place(id));
         self.mutate_existing(id, move |folder| {
+            place.ready(folder)?;
             let db = folder.join(TRANSCRIPT);
             if !db.exists() {
-                write_messages(folder, vec![])?;
+                super::write_messages(folder, vec![])?;
             }
             let mut db = open_transcript(&db)?;
             db.pragma_update(None, "synchronous", "FULL")
                 .map_err(io::Error::other)?;
             let tx = db.transaction().map_err(io::Error::other)?;
             let mut agent = read_agent(folder)?;
-            if agent.get("revertCommit").and_then(Value::as_str) != Some(&cut_row) {
-                let rows = super::cut_rows(&tx, &cut_row)?;
-                if rows.removed.is_empty() {
+            let kept = KeptNotes::of(&tx, &agent)?;
+            let rows = super::cut_rows(&tx, &cut_row)?;
+            let removed = rows.removed.iter().filter_map(|row| row["id"].as_str()).collect::<BTreeSet<_>>();
+            let planned = agent.get("revertCommit").and_then(Value::as_str) == Some(&cut_row);
+            if !planned {
+                if removed.is_empty() {
                     return Err(ErrorKind::NotFound.into());
                 }
                 let header = super::read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?;
-                super::cut_threads(folder, &header, &mut agent, &rows, Some(&roster))?;
-                let removed = rows
-                    .removed
-                    .iter()
-                    .filter_map(|row| row["id"].as_str())
-                    .collect::<BTreeSet<_>>();
-                let mut notes = notes(&agent);
-                whose_files::ends_at(&mut notes, &cut_row);
-                notes.retain(|id, _| !removed.contains(id.as_str()));
-                agent.insert("snapshots".into(), json!(notes));
-                super::own_changes::forget_removed(&mut agent, &cut_row, &removed);
+                let places = kept.undo().places(&cut_row)?;
+                super::cut_threads(folder, &header, &mut agent, &rows, Some(&roster), &places)?;
+            }
+            // (Together with the messages, also where an earlier try saved only the plan.)
+            kept.undo().cut(&cut_row, &removed, agent.get("threads").and_then(Value::as_object))?;
+            if !planned {
+                kept.file(&mut agent)?;
                 for key in REVERT {
                     agent.remove(key);
                 }
@@ -1469,7 +1470,7 @@ mod tests {
         }
     }
 
-    // Most turns change nothing of a bot's memory, and `agent.json` is written several times in each.
+    // Most turns change nothing of a bot's memory.
     #[tokio::test]
     async fn only_turns_that_changed_a_bots_memory_are_noted_and_it_goes_back_to_any_of_them() {
         let home = tempfile::tempdir().unwrap();
@@ -1494,9 +1495,8 @@ mod tests {
             store.close_memory(id, true).await.unwrap();
             tokio::time::sleep(Duration::from_millis(8)).await;
         }
-        let agent = store.snapshot_agent(id).await.unwrap();
-        let noted: Vec<&String> = agent["memoryNotes"]["turns"].as_object().unwrap().keys().collect();
-        assert_eq!(noted, ["msg_00", "msg_05", "msg_08"], "the first says since when");
+        let noted = store.read_undo(id, |undo| undo.noted(About::Memory)).await.unwrap();
+        assert_eq!(Vec::from_iter(noted), ["msg_00", "msg_05", "msg_08"], "the first says since when");
         let words = vec!["Scheduled [0-9]+-w03".to_owned(), "Scheduled [0-9]+-w08".into(), "call_11".into(), "Go on".into(), "nowhere".into()];
         let own = with_own(&store, Own { words: words.clone(), ..Own::default() });
         let back = |was: &str| Some((vec![("MEMORY.md".to_owned(), Some(was.to_owned()))], Vec::new()));
@@ -1767,11 +1767,82 @@ mod tests {
         assert!(!end.is_finished());
         drop(held);
         end.await.unwrap().unwrap();
-        let kept = notes(&read_agent(&folder).unwrap());
+        let kept = store.file_notes(id, [input.id.clone()]).await.unwrap();
         assert_eq!(
             kept[&input.id].files.as_deref(),
             Some(&["notes.txt".to_owned()][..])
         );
+    }
+
+    /// What's written of a conversation: `agent.json` each time it's another file, and what its
+    /// database's log gets. (A reader that stays keeps the log from being folded in meanwhile.)
+    struct Written {
+        folder: PathBuf,
+        _reader: rusqlite::Connection,
+        record: Option<std::time::SystemTime>,
+        log: u64,
+    }
+    impl Written {
+        fn of(folder: PathBuf) -> Self {
+            let reader = rusqlite::Connection::open(folder.join(TRANSCRIPT)).unwrap();
+            reader.query_row("SELECT count(*) FROM message", [], |_| Ok(())).unwrap();
+            let mut written = Self { folder, _reader: reader, record: None, log: 0 };
+            written.since_the_last_look();
+            written
+        }
+        fn since_the_last_look(&mut self) -> [u64; 2] {
+            let record = std::fs::metadata(self.folder.join("agent.json")).unwrap();
+            let log = std::fs::metadata(self.folder.join(format!("{TRANSCRIPT}-wal"))).map_or(0, |log| log.len());
+            let again = self.record.replace(record.modified().unwrap()) != self.record;
+            [if again { record.len() } else { 0 }, log.saturating_sub(std::mem::replace(&mut self.log, log))]
+        }
+    }
+
+    // #7063: `agent.json` had a note of each message and each agent's place before it, and every
+    // turn wrote all of them again, several times: megabytes a turn in a conversation of months.
+    #[tokio::test]
+    async fn a_turn_saves_its_own_notes_and_none_of_those_before_it() {
+        const ID: &str = "ses_months";
+        let mut turns = Vec::new();
+        for earlier in [0u64, 2_000] {
+            let scratch = tempfile::tempdir().unwrap();
+            let project = scratch.path().join("project");
+            std::fs::create_dir_all(&project).unwrap();
+            git(&project, &["init", "-q"]);
+            std::fs::write(project.join("notes.txt"), "before\n").unwrap();
+            let store = conversation(scratch.path(), ID, &project, json!({}), vec![user("msg_first", "Start")]).await;
+            let (mut notes, mut places) = (Map::new(), Map::new());
+            for turn in 0..earlier {
+                let at = now() - (earlier - turn) * 60_000;
+                notes.insert(format!("msg_{turn:024}"), json!({"before": "a".repeat(40), "at": at, "files": ["src/one.rs", "src/two.rs"], "after": "b".repeat(40), "until": at + 30_000}));
+                places.insert(format!("msg_{turn:024}"), json!({"seen": format!("msg_{turn:024}"), "seenSteers": []}));
+            }
+            let folder = store.folder(ID).unwrap();
+            std::fs::write(folder.join("agent.json"), json!({
+                "inbox": [], "threads": {"codex-cli": {"state": {}, "seen": "msg_first", "beforePrompts": places}}, "snapshots": notes,
+            }).to_string()).unwrap();
+            let mut written = Written::of(folder);
+            for message in ["msg_next", "msg_after"] {
+                let mut turn = Vec::new();
+                store.write_messages(ID, vec![user(message, "Go on")]).await.unwrap();
+                written.since_the_last_look();
+                store.handover(ID, "codex-cli", message, false, None).await.unwrap();
+                turn.push(("told", written.since_the_last_look()));
+                assert!(store.snapshot_start(ID, message, &project).await.unwrap());
+                turn.push(("begun", written.since_the_last_look()));
+                std::fs::write(project.join("notes.txt"), message).unwrap();
+                TurnSnapshots::new(project.clone(), vec![message.into()]).finish(&store, ID).await.unwrap();
+                turn.push(("ended", written.since_the_last_look()));
+                eprintln!("after {earlier} turns, {message} [agent.json, log]: {turn:?}");
+                turns.push(turn.iter().map(|(_, [record, log])| record + log).sum::<u64>());
+            }
+            let status = store.revert_status(ID, "msg_after").await.unwrap();
+            // (No tool of the agent's ran, so what changed is said to be yours.)
+            assert_eq!((&status["canRestoreFiles"], &status["left"]), (&json!(true), &json!(["notes.txt"])), "{status}");
+        }
+        // (The first turn after an update takes in what there was, once.)
+        let [_, short, _, long] = turns[..] else { panic!("{turns:?}") };
+        assert!(long < 120_000 && long < short * 2, "a turn wrote {long} bytes after 2,000 others, and {short} after none");
     }
 
     async fn soon<T>(what: &str, waits: impl Future<Output = T>) -> T {
