@@ -6148,8 +6148,12 @@ async fn remove_project_on_another_computer() {
         // The same member returns with an older feature announcement, as an old release would.
         let peer = connecting_client(&url, 2, vec![host(1)]).await;
         let at = system_clock() + 1000;
-        peer.sender.mail(host(1), Envelope(json!({"at":at,"agents":{"at":at,"list":[],"features":["projects.remove"],"computer":{"version":"old"}}}).as_object().unwrap().clone())).await.unwrap();
+        let mail = Envelope(json!({"at":at,"agents":{"at":at,"list":[],"features":["projects.remove"],"computer":{"version":"old"}}}).as_object().unwrap().clone());
         loop {
+            // (Killed before, B numbers its mail ahead. This stand-in doesn't have that number, so its
+            // first mail is refused and it's told where to go on.)
+            peer.sender.mail(host(1), mail.clone()).await.unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
             let (_, state) = request(&app, "GET", "kuvo/computers", None, true).await;
             if state["computers"][1]["version"] == "old" { break; }
         }

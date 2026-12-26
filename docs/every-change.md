@@ -11,12 +11,14 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.
 - On Linux, Kuvo’s browser can use the protection that comes with Google Chrome or Chromium. If it runs without that protection, the computer’s page in Settings explains what helps.
 
+- A message between your computers counts once. Before, someone in control of Kuvo’s relay server could have delivered an old one again, like the one that gave an agent a Vault permission you’ve since taken back. They could never read or change one.
 - Your sign-in code keeps working for its ten minutes even if another code is sent. After the usual limit, a new network can still request a code up to the daily inbox limit.
 - Kuvo counts changing IPv6 addresses on the same network together when limiting requests.
 
 - The relay has room for 250,000 setups. Daily limits on new setups from one network leave room for others, and returning computers keep their place.
 
 - Messages you queued while an agent was working go on in order if Kuvo restarts or an update interrupts the turn. If you pressed Stop, the queue has been quiet for over a day, or Kuvo can’t tell how long it’s been, the messages wait for you to press Resume.
+- A sandbox joins your computers only for a checkout started on them, and only as many as you chose there. Kuvo’s account service alone can’t add one. A sandbox bought with an earlier beta that hasn’t joined yet when you update doesn’t join by itself any more.
 - Your computers follow, and are removed or erased by, only a computer that your own setup added. Before, they took the word of Kuvo’s relay server for who the main computer is, so someone in control of that server could have taken them over.
 - The Vault holds tens of thousands of logins, and all your computers have them. Each login is saved by itself, so bringing over a whole password manager takes seconds, not minutes, and adding or changing one stays quick.
 - You can bring over a password manager’s export also where you have several computers and the Vault is still empty.

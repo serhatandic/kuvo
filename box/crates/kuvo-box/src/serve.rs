@@ -3,6 +3,7 @@ mod analytics;
 mod account_plans;
 pub(crate) mod rental;
 mod rental_export;
+mod rental_places;
 mod rental_shown;
 mod found;
 mod features;
@@ -173,7 +174,12 @@ pub async fn run(
     let rental_identity = relay_config.as_ref().filter(|_| {
         (roster.main.is_some() && roster.main != roster.here) || home.join("run/rental-broker.json").is_file()
     }).map(|config| config.key);
-    let relay = relay_config.map(Relay::start_resident).or_else(|| bootstrap.relay.map(Relay::start));
+    let messages = kuvo_store::messages::Messages::of(home);
+    let relay = match relay_config {
+        Some(config) => Some(Relay::start_resident(config, Some(messages))),
+        None => bootstrap.relay.map(|config| Relay::start_unmanaged(config, messages)),
+    };
+    let relay_numbers = relay.as_ref().map(Relay::handle);
     prepared.record_build(VERSION)?;
     kuvo_setup::set_up_on::note(home);
     let (tools, browser_tools, tool_engine) =
@@ -1948,6 +1954,10 @@ pub async fn run(
     drop(work_queue);
     let _ = queue_load.await;
     drop(setup);
+    // (Last, as no mail is taken after it.)
+    if let Some(relay) = relay_numbers {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), relay.keep_numbers()).await;
+    }
     result?;
     Ok(())
 }

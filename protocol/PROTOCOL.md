@@ -381,6 +381,22 @@ every older one. The inventory is in [stored formats](../docs/architecture/store
 - Peer mail keeps the Noise prologue. The JSON inside carries `formatVersion: 1`; with none, it's
   the original body, same shape. A box drops mail of a version it doesn't know before dispatch,
   without acknowledging it, and logs it.
+- Mail counts once. Every ordinary envelope carries `n`, a number always higher than its computer's
+  one before: the time in microseconds, or one more than the last. A box takes only mail whose `n`
+  is higher than the last from that computer, and takes `n` out before anything reads the rest. The
+  sender keeps its own number ahead of what it used, so it never falls behind after a crash or with
+  its clock set back. Of a computer it never heard, a box takes nothing numbered more than a day
+  ago. So honest numbered mail is refused only from a clock a day behind, or where the sender's own
+  number was lost while it was ahead of its clock (up to a day for each crash, or after the clock
+  was set back): then the box answers `heardUpTo` with the number it knows, at most every 30
+  seconds, and the sender goes on above it. What was refused isn't sent again for it. That answer is
+  read whatever its own number. Mail without `n` comes from an earlier version, and is taken until
+  that computer first sends one with it. Once such a computer sends `agents` or `activity` without
+  `n`, with an `at` later than any it numbered (one far ahead counts as a day from now, one without
+  `at` as when it came), it went back to that version, and its mail without `n` is taken again until
+  it numbers one. What it sent before that is refused, and where its clock had been far ahead, up to
+  a day's mail.
+  Pieces of an update (`release`) have no `n`: they're signed, and beta 103 takes them only as they are.
 - To a peer with `line.mail-bytes`, an envelope with base64 texts of 512 characters or more may carry
   them as bytes: a zero byte, the length of the JSON (4 bytes, big endian), the JSON
   `{mail, bytes: [[pointer, alphabet, length], …]}` and the bytes, one after the other. `mail` is
