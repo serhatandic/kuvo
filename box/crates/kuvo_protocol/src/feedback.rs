@@ -66,6 +66,5 @@ pub enum State {
     Uncertain,
     Unavailable,
     Invalid,
-    DetailsChanged,
     Limited,
 }

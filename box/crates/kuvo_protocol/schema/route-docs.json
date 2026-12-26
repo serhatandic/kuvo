@@ -470,11 +470,11 @@
     },
     "GET kuvo/feedback": {
       "area": "box",
-      "description": "The local app's private feedback draft and the version and OS it may include."
+      "description": "The local app's private feedback draft and the version and OS sent with it, left out while they can't be read."
     },
     "POST kuvo/feedback": {
       "area": "box",
-      "description": "Keep a local draft. Only send it to Kuvo when send is true. Reuse attempt for retries until the draft changes. States are saved, sent, unavailable, offline, uncertain, invalid, detailsChanged and limited."
+      "description": "Keep a local draft. Only send it to Kuvo when send is true, with the version and OS this computer has then where the draft has an environment. Reuse attempt for retries until the draft changes. States are saved, sent, unavailable, offline, uncertain, invalid and limited."
     },
     "GET kuvo/help": {
       "area": "box",

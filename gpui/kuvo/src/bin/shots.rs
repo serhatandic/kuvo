@@ -2227,6 +2227,7 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "sign-in-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(sign_in_failed) },
     Screen { slug: "feedback", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(feedback) },
     Screen { slug: "feedback-unread", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(feedback_unread) },
+    Screen { slug: "feedback-no-version", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(feedback) },
     // The session menu (Draft B: row hover buttons, right-click & title-bar menus, popovers,
     // pinned ordering, archived filter, and held sessions).
     Screen { slug: "session-menu-row-hover", width: 1280., height: 820., session: Some("ses_signup"), typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(session_menu_row_hover) },
@@ -7784,6 +7785,7 @@ fn main() -> anyhow::Result<()> {
                 stand_in.set_asks("ses_limits", vec![kuvo::stand_in::redis_permission(), second]);
             },
             "feedback-unread" => stand_in.feedback_unread(true),
+            "feedback-no-version" => stand_in.feedback_versionless(true),
             "asking-project" | "asking-project-folder" => stand_in.set_asks("ses_limits", vec![kuvo::stand_in::project_ask(screen.slug == "asking-project-folder")]),
             _ if screen.slug.starts_with("bot-suggested") => {
                 stand_in.suggested_bot("ses_dark", NOW);

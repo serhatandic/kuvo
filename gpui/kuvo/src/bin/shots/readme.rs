@@ -11,7 +11,7 @@ use kuvo::area::Area;
 use kuvo::stand_in::readme::{LEAD, NEXT, conversation};
 use kuvo::stand_in::{Replies, StandIn};
 use kuvo_box::{BoxClient, Conversation, ConversationUpdate, Where};
-use kuvo_ui::{Appearance, Theme};
+use kuvo_ui::{ActiveTheme as _, Appearance, Theme};
 use serde_json::json;
 
 use super::NOW;
@@ -28,12 +28,13 @@ const CORNER: f32 = 12.;
 /// What the system draws round and over the app, and no shot has: its three buttons, the round
 /// corners (see-through outside them) and a hairline, so the window has an edge on a page of its
 /// own colour.
-fn window_frame(image: &mut image::RgbaImage, edge: u8) {
+fn window_frame(image: &mut image::RgbaImage, edge: gpui::Rgba) {
     let blend = |under: &mut image::Rgba<u8>, color: [u8; 3], cover: f32| {
         for (channel, value) in color.into_iter().enumerate() {
             under.0[channel] = (f32::from(under.0[channel]) * (1. - cover) + f32::from(value) * cover).round() as u8;
         }
     };
+    let edge = [edge.r, edge.g, edge.b].map(|channel| (channel * 255.).round() as u8);
     let (width, height) = (image.width() as f32, image.height() as f32);
     let corner = CORNER * SCALE;
     for (x, y, pixel) in image.enumerate_pixels_mut() {
@@ -45,7 +46,7 @@ fn window_frame(image: &mut image::RgbaImage, edge: u8) {
         // How far inside the window's edge it is.
         let (across, down) = ((x - width / 2.).abs() - width / 2. + corner, (y - height / 2.).abs() - height / 2. + corner);
         let inside = corner - across.max(0.).hypot(down.max(0.)) - across.max(down).min(0.);
-        blend(pixel, [edge; 3], 0.16 * (SCALE / 2. + 0.5 - inside).clamp(0., 1.));
+        blend(pixel, edge, (SCALE / 2. + 0.5 - inside).clamp(0., 1.));
         pixel.0[3] = ((inside + 0.5).clamp(0., 1.) * 255.).round() as u8;
     }
 }
@@ -109,7 +110,8 @@ pub fn shots(cx: &mut HeadlessAppContext, only: &[String], out: &Path) -> anyhow
             cx.run_until_parked();
         }
         let mut image = cx.capture_screenshot(window)?;
-        window_frame(&mut image, if appearance == Appearance::Dark { 255 } else { 0 });
+        let edge = cx.update(|cx| cx.theme().colors.border_strong.into());
+        window_frame(&mut image, edge);
         let name = format!("screens-readme-{}.png", appearance.slug());
         image.save(out.join(&name))?;
         println!("{name}: {}x{}", image.width(), image.height());
