@@ -55,6 +55,8 @@ pub use view::*;
 pub use announced::CHANGES as ANNOUNCED_CHANGES;
 mod publish;
 mod delta;
+mod word;
+mod copy_changes;
 #[cfg(test)]
 mod later_tests;
 pub const LIST_DELTA_FEATURE: &str = delta::FEATURE;
@@ -762,39 +764,32 @@ impl ResidentPeers {
     }
 }
 
-/// An announcement as it came, without its `at`.
-struct AgentsTold {
-    at: Option<Millis>,
-    bytes: Vec<u8>,
-}
+/// When each copy that's only confirmed again was last saved with that time: a restart may know it
+/// a few minutes late, and the minute's mail saves nothing.
+#[derive(Default)]
+struct HeardKept(BTreeMap<(ComputerKey, &'static str), Millis>);
 
-impl AgentsTold {
-    fn of(value: &Value) -> Self {
-        let mut value = value.clone();
-        let at = value.as_object_mut().and_then(|fields| fields.shift_remove("at")).and_then(|at| at.as_i64());
-        Self { at, bytes: serde_json::to_vec(&value).expect("announcement serializes") }
-    }
-
-    /// The announcement that `change` makes of this one, if it was made from it.
-    fn changed(&self, mut change: Value) -> Option<Value> {
-        if self.at.is_none() || change["base"].as_i64() != self.at {
-            return None;
-        }
-        let bytes = crate::copy_delta::apply(&self.bytes, change["delta"].take())?;
-        let mut whole = serde_json::from_slice::<Value>(&bytes).ok().filter(Value::is_object)?;
-        whole["at"] = change["at"].take();
-        Some(whole)
+impl HeardKept {
+    /// Whether the time goes to the disk now. `before`: what the copy here said.
+    fn due(&mut self, copy: (ComputerKey, &'static str), before: Millis, now: Millis) -> bool {
+        let kept = self.0.entry(copy).or_insert(before);
+        // (Also with the clock set back.)
+        let due = !(0..HEARD_EVERY).contains(&now.saturating_sub(*kept));
+        if due { *kept = now; }
+        due
     }
 }
 
 struct Resident {
+    heard_kept: HeardKept,
+    copy_changes: copy_changes::CopyChanges,
     run: PathBuf,
     /// Told which computers read files as bytes, before anything answers them.
     told_by: Option<relay::RelayHandle>,
     move_files: Option<FileStamp>,
     view: View,
-    /// The others' announcements as they came, for what changes in one. Not kept over a restart.
-    agents_told: BTreeMap<ComputerKey, AgentsTold>,
+    /// The others' announcements as they came, for what changes in one.
+    agents_told: BTreeMap<ComputerKey, word::Word>,
     announced_kept: announced::Kept,
     list_parts: BTreeMap<ComputerKey, Parts>,
     list_journals: delta::Journals,
@@ -824,12 +819,13 @@ impl Resident {
             // An earlier Kuvo here read it in part: at no revision, the next check asks for it whole.
             Arc::make_mut(copy).at = 0;
         }
-        let notice_copies = read_copies(&run, &roster, NOTICE_FILE);
+        let mut copy_changes = copy_changes::CopyChanges::default();
+        let notice_copies = copy_changes.read(&run, &roster, NOTICE_FILE);
         let bell_marks = notices::Marks::load(&run).unwrap_or_else(|error| {
             eprintln!("Reading bell state: {error}");
             Default::default()
         });
-        let archive_copies = read_copies(&run, &roster, ARCHIVE_FILE);
+        let archive_copies = copy_changes.read(&run, &roster, ARCHIVE_FILE);
         let models = roster
             .members
             .iter()
@@ -846,6 +842,9 @@ impl Resident {
             ..Local::load(&run)
         };
         let (announced, announced_kept) = announced::read(&run);
+        let agents_told = roster.members.iter()
+            .map(|peer| (peer.key, word::Word::read(&copy_path(&run, &peer.key, word::FILE))))
+            .collect();
         let view = View {
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),
@@ -887,7 +886,9 @@ impl Resident {
             told_by: None,
             move_files: None,
             view,
-            agents_told: BTreeMap::new(),
+            agents_told,
+            heard_kept: HeardKept::default(),
+            copy_changes,
             announced_kept,
             list_parts: BTreeMap::new(),
             list_journals,
@@ -1382,15 +1383,19 @@ impl Resident {
                 // take: that one asks for it whole.
                 let mut missed_agents = agents_at.is_some() && !confirmed;
                 if let Some(change) = payload.remove("agentsDelta") {
-                    match self.agents_told.get(&key).and_then(|told| told.changed(change)) {
+                    match self.agents_told.get(&key).and_then(|told| told.changed(&id, change)) {
                         Some(whole) => { payload.insert("agents".into(), whole); }
                         None => missed_agents = true,
                     }
                 }
                 let announced = payload.remove("agents").and_then(|value| {
-                    let told = AgentsTold::of(&value);
+                    let (at, bytes) = word::split(&value);
                     let entry = self.view.incoming_announcement(peer, value, now)?;
-                    self.agents_told.insert(key, told);
+                    let told = self.agents_told.entry(key).or_default();
+                    let to = at.map(|at| (id.clone(), at)).into_iter().collect();
+                    if let Err(error) = told.say(&copy_path(&self.run, &key, word::FILE), bytes, to) {
+                        eprintln!("Keeping what {} told of its agents: {error}", peer.name);
+                    }
                     Some(entry)
                 });
                 if let Some(says) = announced.as_ref().or(before.filter(|_| confirmed))
@@ -1431,13 +1436,12 @@ impl Resident {
                 let before = self.view.lists.get(&key).map(|copy| copy.at);
                 let accounts = self.view.lists.get(&key).and_then(|copy| copy.value.accounts.clone());
                 let received = take_copy(
-                    &self.run,
                     key,
-                    LIST_FILE,
                     payload.remove("setupLists"),
                     now,
                     &mut self.list_parts,
                     &mut self.view.lists,
+                    |copy| copy.keep(&copy_path(&self.run, &key, LIST_FILE)),
                 )?;
                 if received.is_some_and(|at| at > 0) && received != before
                     && let Err(error) = self.list_journals.clear(&self.run, key)
@@ -1482,6 +1486,10 @@ impl Resident {
                 let list_reply = compared.or_else(|| list_reply.map(|at| envelope(json!({"at":now,"setupListsAck":at}))))
                     .and_then(|reply| Some((peer.host()?, reply)));
                 let mut missing = Vec::new();
+                use copy_changes::Since;
+                let since = |field: &str| payload.get(field).and_then(|copy| copy.get("delta")).cloned()
+                    .map_or(Since::Whole, Since::Change);
+                let (archive_since, notice_since) = (since("archiveCopy"), since("noticeCopy"));
                 if !expand(payload.get_mut("archiveCopy"), self.view.archive_copies.get(&key)) {
                     missing.push("archiveCopy");
                 }
@@ -1489,13 +1497,12 @@ impl Resident {
                     missing.push("noticeCopy");
                 }
                 let noticed = take_copy(
-                    &self.run,
                     key,
-                    NOTICE_FILE,
                     payload.remove("noticeCopy"),
                     now,
                     &mut self.notice_parts,
                     &mut self.view.notice_copies,
+                    |copy| self.copy_changes.keep(&self.run, key, NOTICE_FILE, copy, notice_since),
                 )?;
                 if noticed.is_some() { self.copies_asked.remove(&(key, "noticeCopy")); }
                 let bell_changed = if let Some(given) = decode_told::<notices::MarkPublication>(
@@ -1514,13 +1521,12 @@ impl Resident {
                     }
                 } else { false };
                 let archived = take_copy(
-                    &self.run,
                     key,
-                    ARCHIVE_FILE,
                     payload.remove("archiveCopy"),
                     now,
                     &mut self.archive_parts,
                     &mut self.view.archive_copies,
+                    |copy| self.copy_changes.keep(&self.run, key, ARCHIVE_FILE, copy, archive_since),
                 )?;
                 if archived.is_some() { self.copies_asked.remove(&(key, "archiveCopy")); }
                 if payload.get("noticeMarksAt").and_then(Value::as_i64)
@@ -1528,21 +1534,26 @@ impl Resident {
                     missing.push("noticeMarks");
                 }
                 if let Some(at) = payload.get("noticeAt").and_then(Value::as_i64) {
-                    if let Some(copy) = self.view.notice_copies.get_mut(&key)
+                    let before = self.view.notice_copies.get(&key).map(|copy| (copy.at, copy.seen));
+                    if let (Some(copy), Some((had, seen))) = (self.view.notice_copies.get_mut(&key), before)
                         && confirm_copy(copy, at, now, payload.get("copyDigest"))
                     {
                         self.copies_asked.remove(&(key, "noticeCopy"));
-                        copy.keep(&copy_path(&self.run, &key, NOTICE_FILE))?;
+                        if self.heard_kept.due((key, NOTICE_FILE), seen, now) || had != at {
+                            self.copy_changes.keep(&self.run, key, NOTICE_FILE, copy, Since::Same)?;
+                        }
                     } else {
                         missing.push("noticeCopy");
                     }
                 }
                 if let Some(at) = payload.get("archiveAt").and_then(Value::as_i64) {
-                    // (Its revision is kept with the next copy only: after a restart, what's asked for
-                    // names what's here, and the same list is confirmed.)
-                    if self.view.archive_copies.get_mut(&key)
-                        .is_some_and(|copy| confirm_copy(copy, at, now, payload.get("copyDigest")))
+                    let before = self.view.archive_copies.get(&key).map(|copy| copy.at);
+                    if let (Some(copy), Some(had)) = (self.view.archive_copies.get_mut(&key), before)
+                        && confirm_copy(copy, at, now, payload.get("copyDigest"))
                     {
+                        if had != at {
+                            self.copy_changes.keep(&self.run, key, ARCHIVE_FILE, copy, Since::Same)?;
+                        }
                         self.copies_asked.remove(&(key, "archiveCopy"));
                     } else {
                         missing.push("archiveCopy");
@@ -1567,8 +1578,10 @@ impl Resident {
                 }
                 if let Some(at) = payload.get("activity").and_then(|v| v.get("same")).and_then(Value::as_i64) {
                     if let Some(copy) = self.view.activities.get_mut(&key).filter(|copy| copy.at == at) {
-                        Arc::make_mut(copy).heard = now;
-                        activity::save(&self.run, &key, copy)?;
+                        let heard = std::mem::replace(&mut Arc::make_mut(copy).heard, now);
+                        if self.heard_kept.due((key, "activity"), heard, now) {
+                            activity::save(&self.run, &key, copy)?;
+                        }
                     } else {
                         missing.push("activity");
                     }
@@ -1832,13 +1845,12 @@ fn expand<T: Said>(value: Option<&mut Value>, base: Option<&Arc<Copy<T>>>) -> bo
 }
 
 fn take_copy<T: Said>(
-    run: &Path,
     key: ComputerKey,
-    file: &str,
     value: Option<Value>,
     seen: Millis,
     pending: &mut BTreeMap<ComputerKey, Parts>,
     copies: &mut BTreeMap<ComputerKey, Arc<Copy<T>>>,
+    keep: impl FnOnce(&Copy<T>) -> io::Result<()>,
 ) -> io::Result<Option<Millis>> {
     let Some(Value::Object(mut said)) = value.and_then(|value| whole(key, value, pending)) else {
         return Ok(None);
@@ -1857,7 +1869,7 @@ fn take_copy<T: Said>(
         }
         return Ok(Some(before.at));
     }
-    copy.keep(&copy_path(run, &key, file))?;
+    keep(&copy)?;
     let at = copy.at;
     copies.insert(key, Arc::new(copy));
     Ok(Some(at))
@@ -2358,6 +2370,14 @@ mod announced_tests {
         let now = 12 + 31 * 60_000;
         let check = json!({"activity":{"same":10},"noticeAt":11,"noticeMarksAt":12});
         assert!(resident.receive(mail(check.clone()), now).unwrap().reply.is_none());
+        // The minutes after that save nothing, until it's been a few.
+        let kept = || [copy_path(run.path(), &[7; 32], "notices-changes-v1.jsonl"), run.path().join("activity").join(format!("{}.json", encode(&[7; 32])))]
+            .map(|file| fs::read(file).unwrap());
+        let before = kept();
+        assert!(resident.receive(mail(check.clone()), now + 60_000).unwrap().reply.is_none());
+        assert_eq!(kept(), before);
+        assert!(resident.receive(mail(check.clone()), now + HEARD_EVERY).unwrap().reply.is_none());
+        assert!(kept().iter().zip(&before).all(|(now, before)| now != before));
         let mut restarted = start();
         assert_eq!(restarted.view.activity(Some("ses_task"), None, false, now).working, 1);
         let other = restarted.view.merged_notices(now).origins.into_iter()
