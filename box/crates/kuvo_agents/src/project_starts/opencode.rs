@@ -13,6 +13,8 @@ const AGENTS: &[AgentKind] = &[AgentKind::OpenCode];
 /// A server's type alone says what of it counts, here and where Kuvo hands them on. One is turned off
 /// by a word of its own in each of the two places (tried with 2.2.6 and 2.4.4).
 const SERVERS: Servers = Servers { agents: &AgentKind::ALL, key: "mcp.servers", off: Some(("disabled", true)), by_type: true };
+/// (Above the project only OpenCode reads them.)
+const SERVERS_ABOVE: Servers = Servers { agents: AGENTS, ..SERVERS };
 const OLDER_SERVERS: Servers = Servers { agents: AGENTS, key: "mcp", off: Some(("enabled", false)), by_type: true };
 
 /// Settings that start nothing and reach nowhere: models, texts, limits, what it looks like. (What a
@@ -32,9 +34,10 @@ pub(super) fn read(reader: &mut Reader) {
     let (level, own) = (reader.level.clone(), reader.level.join(".opencode"));
     for file in [level.join("opencode.json"), level.join("opencode.jsonc"), own.join("opencode.json"), own.join("opencode.jsonc")] {
         // (Any agent's: a server for all of them could be in it.)
-        let Some(settings) = reader.object(&AgentKind::ALL, &file) else { continue };
+        let how = if reader.is_above() { &SERVERS_ABOVE } else { &SERVERS };
+        let Some(settings) = reader.object(how.agents, &file) else { continue };
         settings_besides(reader, AGENTS, &settings, &[HARMLESS, READ].concat(), &file);
-        servers(reader, &SERVERS, &settings["mcp"]["servers"], &file);
+        servers(reader, how, &settings["mcp"]["servers"], &file);
         if settings["mcp"]["servers"].is_object() && reader.hands_on() {
             reader.found.handed.push((file.clone(), settings["mcp"]["servers"].clone()));
         }
@@ -94,10 +97,7 @@ pub(super) fn read(reader: &mut Reader) {
     for part in ["plugin", "plugins"] {
         let folder = own.join(part);
         // (A file is a plugin; a folder is one as a whole.)
-        let mut roots: Vec<_> = reader.listed(AGENTS, &folder, |_| true).iter()
-            .filter_map(|file| Some(folder.join(file.strip_prefix(&folder).ok()?.components().next()?))).collect();
-        roots.dedup();
-        for root in roots {
+        for root in reader.children(AGENTS, &folder) {
             let name = root.file_stem().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             let what = reader.relative(&root);
             super::plugin(reader, AGENTS, &name, what, Value::Null, &root, &root);
@@ -127,8 +127,8 @@ fn named_plugin(reader: &mut Reader, given: &Value, file: &Path) {
     let path = name.strip_prefix("file://").unwrap_or(&name);
     let root = [file.parent().unwrap_or(file), &reader.level, &reader.top].iter().find_map(|base| reader.inside(base, path).filter(|path| path.exists()));
     match root {
-        Some(root) if root != reader.top => super::plugin(reader, AGENTS, &name, name.clone(), given.clone(), &root, file),
-        _ => reader.add(Item { agents: AGENTS, kind: Kind::Plugin, name: &name, what: name.clone(), definition: given.clone(), file, ..Item::default() }),
+        Some(root) => super::plugin(reader, AGENTS, &name, name.clone(), given.clone(), &root, file),
+        None => reader.add(Item { agents: AGENTS, kind: Kind::Plugin, name: &name, what: name.clone(), definition: given.clone(), file, ..Item::default() }),
     }
 }
 

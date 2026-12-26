@@ -2,6 +2,8 @@
 
 use std::path::Path;
 
+use serde_json::{Map, Value};
+
 use super::plain;
 
 /// A header's fields by name, each as it's written, and the text after it. `Err`: a header in a
@@ -95,6 +97,53 @@ pub(super) fn is(file: &Path) -> bool {
 /// A header's field whichever way it's written: `allowed-tools`, `allowedTools`, `Allowed_Tools`.
 pub(super) fn field(name: &str) -> String {
     name.chars().filter(|c| !matches!(c, '-' | '_' | ' ')).collect::<String>().to_lowercase()
+}
+
+/// A header's field as what it says: a word, or names with a word or more names each, on lines of their
+/// own. None for any other way to write it.
+pub(super) fn tree(value: &str) -> Option<Value> {
+    let word = |text: &str| -> Option<Value> {
+        let text = text.split(" #").next().unwrap_or_default().trim();
+        let text = ['"', '\''].iter().find_map(|quote| text.strip_prefix(*quote)?.strip_suffix(*quote)).unwrap_or(text);
+        let plain = text.chars().all(|c| c.is_ascii_alphanumeric());
+        plain.then(|| match text { "true" => true.into(), "false" => false.into(), text => text.into() })
+    };
+    if !value.contains('\n') {
+        return word(value);
+    }
+    let lines = value.lines().filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'));
+    let mut whole = Map::new();
+    let mut depth = None;
+    let mut within: Option<(String, usize)> = None;
+    for line in lines {
+        let deep = line.len() - line.trim_start_matches(' ').len();
+        let line = line.trim();
+        let (name, rest) = match line.chars().next().filter(|c| matches!(c, '"' | '\'')) {
+            Some(quote) => {
+                let (name, rest) = line[1..].split_once(quote)?;
+                (name, rest.trim_start().strip_prefix(':')?)
+            }
+            None => line.split_once(": ").or_else(|| Some((line.strip_suffix(':')?, "")))?,
+        };
+        if name.contains('\\') || name.starts_with(['-', '{', '[', '&', '*', '!', '?', '|', '>']) && !line.starts_with(['"', '\'']) && name != "*" {
+            return None;
+        }
+        let top = *depth.get_or_insert(deep);
+        if deep == top && deep > 0 {
+            within = rest.trim().is_empty().then(|| (name.to_owned(), 0));
+            whole.insert(name.to_owned(), if rest.trim().is_empty() { Value::Object(Map::new()) } else { word(rest)? });
+        } else {
+            let (parent, inner) = within.as_mut().filter(|_| deep > top)?;
+            if *inner == 0 {
+                *inner = deep;
+            }
+            if *inner != deep || rest.trim().is_empty() {
+                return None;
+            }
+            whole[parent.as_str()][name] = word(rest)?;
+        }
+    }
+    Some(Value::Object(whole))
 }
 
 /// The files in a folder of skills that say what one is.

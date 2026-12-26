@@ -28,6 +28,7 @@ mod claude;
 pub(crate) mod claude_start;
 pub(crate) mod opencode_start;
 mod codex;
+mod content;
 pub(crate) mod codex_start;
 mod cursor;
 pub(crate) mod cursor_start;
@@ -129,9 +130,8 @@ pub const fn can_hold(agent: AgentKind) -> bool {
 
 /// A settings file is never this large; one that is isn't read.
 const LARGEST_FILE: u64 = 4 << 20;
-/// Above this a script counts by its size and time instead of what's in it.
-const LARGEST_SCRIPT: u64 = 32 << 20;
-/// How many files a folder of commands, skills or a plugin may have, and how deep.
+/// How many files a folder of commands or skills may have, and how deep. A plugin with more counts by
+/// their names, sizes and times instead of what's in them.
 const MOST_FILES: usize = 4_000;
 const DEEPEST: usize = 12;
 /// How much of an instructions file is handed over to an agent that's held.
@@ -205,6 +205,8 @@ pub struct Entry {
     /// Whether the project waits for the person because of it. (Not for the rules of an agent's
     /// uncommitted file, which are most often the person's own: they only don't count.)
     pub asks: bool,
+    /// Whether nothing can tell it from what it is once it changed, so that no yes to it counts.
+    pub untold: bool,
 }
 
 /// What a project's files start.
@@ -218,6 +220,10 @@ pub struct Found {
     pub folders: Vec<PathBuf>,
     /// The project's folders they were looked for in, from its top down.
     pub levels: Vec<PathBuf>,
+    /// The folders above those, which only OpenCode reads, from the farthest down.
+    pub above: Vec<PathBuf>,
+    /// The person's own folder, where the project is in it.
+    pub persons: Option<PathBuf>,
     /// The servers Kuvo hands to every agent itself, as `entries` has them: for each file its
     /// `mcp.servers`, the nearest last. Whoever starts them takes them from here and never reads the
     /// files again.
@@ -231,9 +237,11 @@ pub struct Found {
 /// What the files of the project that `folder` is in would start. `home`: Kuvo's. `person`: the
 /// person's folder, whose own settings aren't a project's.
 pub fn read(home: &Path, folder: &Path, person: Option<&Path>) -> Found {
-    let folder = kuvo_store::folders::real(folder);
+    let given = folder;
+    let folder = kuvo_store::folders::real(given);
     let person = person.map(kuvo_store::folders::real);
     let levels = levels(&folder, person.as_deref());
+    let (persons, above) = above(given, &folder, &levels, person.as_deref());
     let top = levels.first().cloned().unwrap_or_else(|| folder.clone());
     let main = main_checkout(&top);
     let project = project(home, &top, person.as_deref());
@@ -243,10 +251,13 @@ pub fn read(home: &Path, folder: &Path, person: Option<&Path>) -> Found {
     let checkout = main.as_deref().filter(|_| project.is_none()).map(|main| self::levels(main, person.as_deref()).into_iter().next().unwrap_or_else(|| main.to_owned()));
     let mut reader = Reader {
         top: top.clone(), main, level: top.clone(), folder: folder.clone(),
-        found: Found { project: project.unwrap_or_else(|| top.clone()), checkout, doubt, ..Found::default() },
+        found: Found { project: project.unwrap_or_else(|| top.clone()), checkout, doubt, levels: levels.clone(), above: above.clone(), persons, ..Found::default() },
         off: Vec::new(),
     };
-    reader.found.levels = levels.clone();
+    for level in above {
+        reader.level = level;
+        opencode::read(&mut reader);
+    }
     for level in levels {
         reader.level = level;
         claude::read(&mut reader);
@@ -288,6 +299,24 @@ fn levels(folder: &Path, person: Option<&Path>) -> Vec<PathBuf> {
         levels.rotate_right(own);
     }
     levels
+}
+
+/// The folders above a project that OpenCode reads as well, from the farthest down: it stops at no
+/// repository, and goes up from the folder as it was `given`, which a link can have elsewhere than
+/// it is (`folder`). And the person's own, where it's among them: what's there is theirs.
+fn above(given: &Path, folder: &Path, levels: &[PathBuf], person: Option<&Path>) -> (Option<PathBuf>, Vec<PathBuf>) {
+    let mut above: Vec<PathBuf> = Vec::new();
+    for level in given.ancestors().chain(folder.ancestors()).filter(|level| level.is_absolute()).map(kuvo_store::folders::real) {
+        if !levels.contains(&level) && !above.contains(&level) {
+            above.push(level);
+        }
+    }
+    // (A test's folders can be below the real person's own, whose files are none of its.)
+    #[cfg(test)]
+    above.retain(|level| level.starts_with(kuvo_store::folders::real(&std::env::temp_dir())) && *level != kuvo_store::folders::real(&std::env::temp_dir()));
+    above.reverse();
+    let persons = above.iter().position(|level| Some(level.as_path()) == person).map(|at| above.remove(at));
+    (persons, above)
 }
 
 /// The folder a worktree was made from, as its own `.git` says, which is what an agent goes by.
@@ -385,7 +414,7 @@ impl Reader {
         for path in covers {
             let name = self.relative(&path);
             part(name.as_bytes());
-            part(&content(&path, &self.roots()));
+            part(&content::named(&path, &self.within()));
             self.found.files.push(path);
             names.push(one_line(&name));
         }
@@ -399,7 +428,21 @@ impl Reader {
             covers: names,
             digest: hex::encode(hash.finalize()),
             asks,
+            untold: false,
         });
+    }
+
+    /// Adds `item` with `all` that stands for what's in its folder, or says that nothing does.
+    fn push_whole(&mut self, mut item: Item<'_>, all: Option<Vec<u8>>) {
+        let untold = all.is_none();
+        item.definition = json!([item.definition, all.map(hex::encode)]);
+        if untold {
+            item.what.push_str("\nIt has too many files for Kuvo to notice a change, so it can’t be allowed.");
+        }
+        self.push(item, Vec::new(), true);
+        if let Some(entry) = self.found.entries.last_mut() {
+            entry.untold = untold;
+        }
     }
 
     /// One file can turn on what another turned off, where they're read as one.
@@ -413,15 +456,25 @@ impl Reader {
     }
 
     fn unreadable(&mut self, agents: &[AgentKind], file: &Path, why: &str) {
-        let definition = json!([why, hex::encode(content(file, &self.roots()))]);
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        self.push(Item { agents, kind: Kind::Unreadable, name: &name, what: why.to_owned(), definition, file, ..Item::default() }, Vec::new(), true);
+        let all = content::any(file, &self.within());
+        self.push_whole(Item { agents, kind: Kind::Unreadable, name: &name, what: why.to_owned(), definition: json!(why), file, ..Item::default() }, all);
     }
 
     /// Whether Kuvo hands on the servers of the folder that's read: without a repository, only those
     /// of the conversation's own.
     fn hands_on(&self) -> bool {
-        self.level == self.top || self.top.join(".git").symlink_metadata().is_ok()
+        !self.is_above() && (self.level == self.top || self.top.join(".git").symlink_metadata().is_ok())
+    }
+
+    /// Whether the folder that's read is above the project (`Found::above`).
+    fn is_above(&self) -> bool {
+        self.found.above.contains(&self.level)
+    }
+
+    /// The folders whose files count where one of them is named: the project's, and the one that's read.
+    fn within(&self) -> Vec<&Path> {
+        self.roots().into_iter().chain(Some(self.level.as_path()).filter(|_| self.is_above())).collect()
     }
 
     /// The project's folders: this conversation's, then the one it's a worktree of.
@@ -474,6 +527,27 @@ impl Reader {
         files
     }
 
+    /// What's right in `folder`, by name. (An empty folder starts nothing.)
+    fn children(&mut self, agents: &[AgentKind], folder: &Path) -> Vec<PathBuf> {
+        self.found.folders.push(folder.to_owned());
+        let listed = match fs::read_dir(folder) {
+            Ok(listed) => listed.map(|entry| entry.map(|entry| entry.path())).collect::<io::Result<Vec<_>>>(),
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Vec::new(),
+            Err(error) => Err(error),
+        };
+        match listed {
+            Ok(mut paths) => {
+                paths.retain(|path| !path.is_dir() || fs::read_dir(path).map_or(true, |mut within| within.next().is_some()));
+                paths.sort();
+                paths
+            }
+            Err(error) => {
+                self.unreadable(agents, folder, &error.to_string());
+                Vec::new()
+            }
+        }
+    }
+
     /// The project's files that a definition names: scripts, and what a reference reads. Which
     /// folder it runs in isn't known, so each it could be is looked in.
     fn named(&self, definition: &Value, file: &Path) -> Vec<PathBuf> {
@@ -524,9 +598,9 @@ impl Reader {
         named
     }
 
-    /// `word` as a path from `base`, where it stays in the project.
+    /// `word` as a path from `base`, where it stays in the project (or the folder that's read).
     fn inside(&self, base: &Path, word: &str) -> Option<PathBuf> {
-        Some(path_from(base, word)).filter(|path| self.roots().iter().any(|root| path.starts_with(root)))
+        Some(path_from(base, word)).filter(|path| self.within().iter().any(|root| path.starts_with(root)))
     }
 }
 
@@ -563,6 +637,10 @@ fn text(file: &Path) -> Result<Option<String>, String> {
 
 /// The files in `folder` and those in it, in the order of their names. Links count as what they lead to.
 fn walk(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<(), String> {
+    walk_on(folder, depth, files, &mut 0)
+}
+
+fn walk_on(folder: &Path, depth: usize, files: &mut Vec<PathBuf>, folders: &mut usize) -> Result<(), String> {
     let listed = match fs::read_dir(folder) {
         Ok(listed) => listed,
         Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(()),
@@ -575,32 +653,17 @@ fn walk(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<(), Str
             if depth == DEEPEST {
                 return Err("It has too many folders in each other.".into());
             }
-            walk(&path, depth + 1, files)?;
+            *folders += 1;
+            walk_on(&path, depth + 1, files, folders)?;
         } else {
             files.push(path);
         }
-        if files.len() > MOST_FILES {
+        // (Links can lead to the same folders again and again.)
+        if files.len() > MOST_FILES || *folders > MOST_FILES {
             return Err("It has too many files.".into());
         }
     }
     Ok(())
-}
-
-/// What stands for a file's content. A link out of the project (`roots`) stands for where it leads.
-fn content(path: &Path, roots: &[&Path]) -> Vec<u8> {
-    let real = kuvo_store::folders::real(path);
-    if !roots.iter().any(|root| real.starts_with(root)) {
-        return format!("link {}", real.display()).into_bytes();
-    }
-    let Ok(meta) = fs::metadata(&real) else { return b"gone".to_vec() };
-    let coarse = || {
-        let at = meta.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok()).map(|at| at.as_nanos());
-        format!("{} {at:?}", meta.len()).into_bytes()
-    };
-    if !meta.is_file() || meta.len() > LARGEST_SCRIPT {
-        return coarse();
-    }
-    fs::read(&real).map_or_else(|_| coarse(), |bytes| Sha256::digest(bytes).to_vec())
 }
 
 /// JSON the same whichever order its names are in.
@@ -853,19 +916,24 @@ fn hooks(reader: &mut Reader, agents: &[AgentKind], hooks: &Value, file: &Path) 
     }
 }
 
-/// A plugin, which counts with all that's in its folder.
+/// A plugin, which counts with all that's in its folder. (That can be the whole project.)
 fn plugin(reader: &mut Reader, agents: &[AgentKind], name: &str, what: String, definition: Value, root: &Path, file: &Path) {
     let mut covers = Vec::new();
     if root.is_dir() {
-        if let Err(error) = walk(root, 0, &mut covers) {
-            return reader.unreadable(agents, root, &error);
+        if reader.within().contains(&root) || walk(root, 0, &mut covers).is_err() {
+            let all = content::below(root, &reader.within());
+            // (All of a project isn't followed while its card is open: it's read again as it's answered.)
+            if !reader.within().contains(&root) {
+                reader.found.folders.push(root.to_owned());
+            }
+            return reader.push_whole(Item { agents, kind: Kind::Plugin, name, what, definition, file, ..Item::default() }, all);
         }
     } else {
         covers.push(root.to_owned());
     }
     // (What it's installed with is beside it.)
     covers.extend([root.parent(), root.parent().and_then(Path::parent)].into_iter().flatten()
-        .filter(|folder| folder.starts_with(&reader.top) && *folder != reader.top).map(|folder| folder.join("package.json")).filter(|file| file.is_file()));
+        .filter(|folder| reader.within().iter().any(|root| folder.starts_with(root) && folder != root)).map(|folder| folder.join("package.json")).filter(|file| file.is_file()));
     covers.sort();
     covers.dedup();
     reader.push(Item { agents, kind: Kind::Plugin, name, what, definition, file, ..Item::default() }, covers, true);

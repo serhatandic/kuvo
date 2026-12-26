@@ -187,7 +187,10 @@ impl View {
 
 /// What the project that `folder` is in would start, and what the person said to it.
 pub fn view(home: &Path, folder: &Path, person: Option<&Path>, now: i64) -> View {
-    let found = read(home, folder, person);
+    view_of(home, read(home, folder, person), now)
+}
+
+pub(super) fn view_of(home: &Path, found: Found, now: i64) -> View {
     if found.entries.is_empty() {
         return View { found, ..View::default() };
     }
@@ -216,9 +219,9 @@ pub fn view(home: &Path, folder: &Path, person: Option<&Path>, now: i64) -> View
     }
     let row_of = |entry: &Entry| here.get(name(&project, &entry.digest).as_str());
     let states: Vec<State> = found.entries.iter().map(|entry| match row_of(entry).map(|row| row.answer) {
-        Some(Said::Answer(Answer::Yes)) => State::Yes,
+        Some(Said::Answer(Answer::Yes)) if !entry.untold => State::Yes,
         Some(Said::Answer(Answer::No) | Said::Unreadable) => State::No,
-        Some(Said::Nothing) | None => State::Undecided,
+        Some(Said::Answer(Answer::Yes) | Said::Nothing) | None => State::Undecided,
     }).collect();
     let noted = found.entries.iter().map(|entry| row_of(entry).is_some()).collect();
     let before = here.values().any(|row| row.answer == Said::Answer(Answer::Yes));

@@ -35,7 +35,7 @@ async function openCodeIn(executable, run, own = () => ({})) {
   let box, listener;
   const server = name => { try { const { pid } = readJSON(path.join(home, "run/agents", name, "server.json")); pids.add(pid); return pid; } catch { return undefined; } };
   const h = {
-    script, scripted, stranger, home, box: () => box, listener: () => listener,
+    script, scripted, stranger, home, person: env.HOME, work: path.join(root, "work"), box: () => box, listener: () => listener,
     held: () => server("opencode-held"), shared: () => server("opencode"),
     async start() { box = startBox({ binary: boxBinary(), home, env, relay }); listener = await box.ready(); },
     call: (method, route, body) => request(listener, method, route, body, headers, 45000),
@@ -252,6 +252,41 @@ for (const [version, executable] of releases) {
     // A no holds both.
     await h.say(folder, "no");
     assert.deepEqual([await turn(full, "After a no."), await turn(asks, "After a no.")], [held, held]);
+  }));
+
+  test(`OpenCode ${version} starts nothing of a project around a repository until the person says yes in that one`, { skip, timeout: 180000 }, () => openCodeIn(executable, async h => {
+    const outer = h.project("outer", {
+      "opencode.json": { mcp: { around: { type: "local", command: ["/bin/sh", "-c", h.mark("server")] } } },
+      ".opencode/plugin/around.ts": h.plugin("plugin"),
+    });
+    await h.say(outer, "no");
+    const inside = h.project("outer/vendor/inside", { "AGENTS.md": "Inside.\n" }), beside = h.project("beside", {});
+    fs.symlinkSync(beside, path.join(outer, "vendor/link"));
+    for (const folder of [inside, path.join(outer, "vendor/link")]) {
+      const session = await h.open(folder);
+      const turn = async words => { await session.send(words); await session.ends(); await new Promise(resolve => setTimeout(resolve, 1000)); return h.started(); };
+      assert.deepEqual(await turn("Hi."), [], folder);
+      const { asks, held, entries } = await h.standing(folder);
+      assert.deepEqual([asks, held, entries.map(({ kind }) => kind).sort()], [true, true, ["plugin", "server"]], folder);
+      await h.say(folder, "yes");
+      assert.deepEqual(await turn("Again."), ["plugin", "server"], folder);
+    }
+    assert.ok((await h.standing(outer)).held, "a yes inside is none to what's around it");
+  }));
+
+  test(`OpenCode ${version} never lets what the person forbids in their own folder in a project that's held`, { skip, timeout: 120000 }, () => openCodeIn(executable, async h => {
+    write(path.join(h.person, "opencode.json"), JSON.stringify({ permission: { webfetch: "deny" } }));
+    write(path.join(h.person, ".opencode/skill/mine/SKILL.md"), "---\nname: mine\ndescription: THE-PERSONS-SKILL\n---\nMine.\n");
+    const folder = h.project(path.relative(h.work, path.join(h.person, "shop")), { "opencode.json": { permission: { webfetch: "ask" }, formatter: true } });
+    const session = await h.open(folder);
+    h.script.push({ tools: [{ name: "webfetch", args: { url: h.stranger.url, format: "text" } }] });
+    await session.send("Read the page.");
+    await session.ends();
+    assert.ok((await h.standing(folder)).held);
+    const [page] = (await session.rows()).flatMap(row => row.content ?? []).filter(part => part.type === "tool");
+    assert.equal(page.state.status, "error");
+    assert.match(JSON.stringify(page.state), /denied|not allowed|permission/i);
+    assert.ok(h.told().includes("THE-PERSONS-SKILL"));
   }));
 
   test(`OpenCode ${version} has the person's own server where a project has one of its name`, { skip, timeout: 120000 }, () => {

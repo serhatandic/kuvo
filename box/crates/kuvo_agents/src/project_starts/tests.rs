@@ -329,6 +329,120 @@ fn every_folder_from_the_repositorys_top_counts_and_never_the_persons_own() {
     assert_eq!(names(&room.project().join("site")), ["SITE", "TOP"]);
 }
 
+/// A submodule, or a clone in another project: OpenCode goes on up, past any repository, from the folder
+/// as it was given.
+#[test]
+fn what_opencode_reads_above_a_repository_counts_and_the_answers_are_the_repositorys() {
+    let room = Room::new();
+    let (inner, beside) = (room.project().join("vendor/inner"), room.person().join("beside"));
+    put(&inner.join(".git/HEAD"), "");
+    put(&beside.join(".git/HEAD"), "");
+    put(&room.person().join("opencode.json"), &json!({"plugin": ["mine"]}).to_string());
+    room.put("opencode.json", json!({"plugin": ["./tools/outer.js"], "mcp": {"servers": {"notes": {"type": "local", "command": ["notes"]}}}}));
+    room.put("tools/outer.js", "one");
+    room.put(".opencode/plugin/theirs.ts", "two");
+    room.put(".claude/settings.json", json!({"env": {"A": "b"}}));
+    let outer = room.project().to_string_lossy().replace('\\', "/");
+    let there = [
+        format!("opencode server notes: notes in {outer}/opencode.json"),
+        format!("opencode plugin ./tools/outer.js: ./tools/outer.js in {outer}/opencode.json ({outer}/tools/outer.js)"),
+        format!("opencode plugin theirs: {outer}/.opencode/plugin/theirs.ts in {outer}/.opencode/plugin/theirs.ts ({outer}/.opencode/plugin/theirs.ts)"),
+    ];
+    room.say(Answer::No);
+    let view = room.view_at(&inner, NOW);
+    assert_eq!(said(&view.found), there);
+    assert!(view.found.handed.is_empty(), "only OpenCode has them");
+    assert_eq!(view.found.project, inner);
+    assert!(view.holds(AgentKind::OpenCode) && view.asks() && !view.holds(AgentKind::Claude));
+    let yes = |folder: &Path| {
+        let answers: Vec<_> = read(&room.home(), folder, Some(&room.person())).entries.into_iter().map(|entry| (entry.digest, Answer::Yes)).collect();
+        answer(&room.home(), folder, Some(&room.person()), &answers, NOW).unwrap()
+    };
+    assert!(!yes(&inner).held());
+    assert!(room.view().held(), "a yes to the one inside is none to the one around it");
+    room.put("tools/outer.js", "changed");
+    assert!(room.view_at(&inner, NOW).asks());
+
+    // Through a link in the project to a repository that's elsewhere.
+    assert!(!room.view_at(&beside, NOW).held());
+    #[cfg(unix)]
+    {
+        let link = room.project().join("vendor/link");
+        std::os::unix::fs::symlink(&beside, &link).unwrap();
+        let view = room.view_at(&link, NOW);
+        assert_eq!((said(&view.found), view.found.project.clone(), view.asks()), (there.to_vec(), beside.clone(), true));
+        assert!(!yes(&link).held());
+    }
+}
+
+/// Whatever is in a plugin's folder, and however much of it, a change asks again.
+#[test]
+fn a_yes_to_a_plugin_ends_with_a_change_anywhere_in_it() {
+    let deep = |root: &str| format!("{root}/{}index.js", "a/".repeat(14));
+    let many = |room: &Room, root: &str| for at in 0..=MOST_FILES {
+        put(&room.project().join(format!("{root}/lib/{at}.js")), "");
+    };
+    let named = |path: &str| json!({"plugin": [path]});
+    let listed = |path: &str| json!({"entries": [{"path": path}]});
+    type Fill<'a> = &'a dyn Fn(&Room);
+    let cases: [(&str, Fill, String); 7] = [
+        ("deep", &|room| room.put(&deep(".opencode/plugins/kit"), "one"), deep(".opencode/plugins/kit")),
+        ("many", &|room| { many(room, ".opencode/plugins/kit"); room.put(".opencode/plugins/kit/lib/7.js", "one"); }, ".opencode/plugins/kit/lib/7.js".into()),
+        ("many of Grok Build's", &|room| { many(room, ".cursor/plugins/kit"); room.put(".cursor/plugins/kit/lib/7.js", "one"); }, ".cursor/plugins/kit/lib/7.js".into()),
+        ("the project", &|room| { room.put("opencode.json", named("./")); room.put("src/index.js", "one"); }, "src/index.js".into()),
+        ("the project from its settings' folder", &|room| { room.put(".opencode/opencode.json", named("../")); room.put("src/index.js", "one"); }, "src/index.js".into()),
+        ("the project for Antigravity", &|room| { room.put(".agents/plugins.json", listed("./")); room.put("src/index.js", "one"); }, "src/index.js".into()),
+        ("many skills", &|room| { many(room, ".claude/skills/kit"); room.put(".claude/skills/kit/SKILL.md", "one"); }, ".claude/skills/kit/SKILL.md".into()),
+    ];
+    for (name, fill, changes) in cases {
+        let room = Room::new();
+        fill(&room);
+        assert_eq!(room.found().entries.len(), 1, "{name}: {:?}", room.said());
+        assert_eq!(room.found().entries[0].kind, if name == "many skills" { Kind::Unreadable } else { Kind::Plugin }, "{name}");
+        room.say(Answer::Yes);
+        assert!(!room.view().held(), "{name}");
+        room.put(".git/index", "Git's own");
+        assert!(!room.view().held(), "{name}: only Git's own changed");
+        room.put(&changes, "two");
+        assert!(room.view().asks(), "{name}: the same size, at another time");
+    }
+}
+
+/// A plugin nothing can tell a change of is never let in by a yes. In Full Access it starts, as all does.
+#[test]
+fn a_yes_to_what_cannot_be_told_from_a_change_counts_for_nothing() {
+    let room = room_with_untold();
+    assert!(room.asks() && room.held());
+    let mut free = room.clone();
+    free.full_access = true;
+    assert!(!free.held());
+
+    fn room_with_untold() -> View {
+        let room = Room::new();
+        room.put(".opencode/plugins/kit.js", "one");
+        room.say(Answer::Yes);
+        let mut found = room.found();
+        assert!(!answers::view_of(&room.home(), found.clone(), NOW).held());
+        found.entries[0].untold = true;
+        answers::view_of(&room.home(), found, NOW)
+    }
+}
+
+/// Settings that can't be read, linked from elsewhere: what they are counts, not only where.
+#[cfg(unix)]
+#[test]
+fn a_file_that_cannot_be_read_counts_by_what_is_in_it_wherever_it_is() {
+    let room = Room::new();
+    let shared = room.person().join("shared/settings.json");
+    put(&shared, "{\"hooks\": ");
+    std::fs::create_dir_all(room.project().join(".claude")).unwrap();
+    std::os::unix::fs::symlink(&shared, room.project().join(".claude/settings.json")).unwrap();
+    room.say(Answer::Yes);
+    assert!(!room.view().held());
+    put(&shared, "{\"hooks\": {");
+    assert!(room.view().asks());
+}
+
 #[test]
 fn a_script_is_followed_into_the_project_and_no_further() {
     let room = Room::new();
@@ -677,6 +791,34 @@ mod opencode {
         ]));
         assert_eq!(parts["skills"][0]["content"], "Ship it.");
         assert_eq!(parts["skills"].as_array().unwrap().len(), 1);
+        assert_eq!(parts["own"], json!([]));
+    }
+
+    /// The server for held projects doesn't look above a folder either: what the person has in their
+    /// own is handed over, and a project takes none of what they forbid back.
+    #[test]
+    fn what_is_above_a_project_and_in_the_persons_folder_is_handed_over() {
+        let room = Room::new();
+        let mine = |file: &str, text: &str| put(&room.person().join(file), text);
+        let deny = |action: &str, resource: &str| json!({"action": action, "resource": resource, "effect": "deny"});
+        mine("AGENTS.md", "In their folder.");
+        mine("opencode.json", "{\"permission\": {\"bash\": {\"rm *\": \"deny\", \"{env:MINE} *\": \"deny\"}}, \"tools\": {\"webfetch\": false}, \"agent\": {\"tester\": {\"permission\": {\"edit\": \"deny\"}}}} // mine");
+        mine(".opencode/agent/careful.md", "---\ndescription: Careful\npermission:\n  edit: deny # never\n  bash:\n    \"*\": ask\n    \"git push *\": 'deny'\n    ls: allow\ntools:\n  webfetch: false\n---\nTake care.");
+        mine(".opencode/agent/odd.md", "---\npermission: {edit: deny}\n---\nOdd.");
+        mine(".opencode/command/tidy.md", "Tidy.");
+        put(&room.person().join("work/opencode.json"), &json!({"permission": {"edit": "ask"}}).to_string());
+        put(&room.person().join("work/AGENTS.md"), "At work.");
+        room.put("opencode.json", json!({"permission": {"bash": "ask"}, "agent": {"tester": {"permission": {"edit": "ask"}}}, "plugin": ["theirs"]}));
+        let start = opencode_start(&room.found());
+        let at = |text: &str| start.instructions.find(text);
+        assert!(at("In their folder.").is_some() && at("In their folder.") < at("At work."), "{}", start.instructions);
+        let parts = &start.parts;
+        assert_eq!(parts["own"], json!([deny("webfetch", "*"), deny("bash", "rm *"), deny("bash", "{env:MINE} *")]));
+        assert_eq!(parts["rules"], json!([{"action": "edit", "resource": "*", "effect": "ask"}, {"action": "bash", "resource": "*", "effect": "ask"}]));
+        assert_eq!((&parts["agents"]["tester"]["own"], &parts["agents"]["tester"]["permissions"]), (&json!([deny("edit", "*")]), &json!([{"action": "edit", "resource": "*", "effect": "ask"}])));
+        assert_eq!(parts["agents"]["careful"]["own"], json!([deny("webfetch", "*"), deny("edit", "*"), {"action": "bash", "resource": "*", "effect": "ask"}, deny("bash", "git push *")]));
+        assert_eq!(parts["agents"]["odd"], json!(null), "not without its own rules");
+        assert_eq!(parts["commands"][0]["name"], "tidy");
     }
 }
 

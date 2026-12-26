@@ -1,7 +1,7 @@
 //! Antigravity: `hooks.json`, `mcp_config.json`, `environment.json`, `plugins.json` and its plugins, in
 //! each of the folders it takes for a project's. Kuvo has no way to start it without them.
 
-use std::path::{Component, Path};
+use std::path::Path;
 
 use serde_json::{Value, json};
 
@@ -57,13 +57,7 @@ fn read_in(reader: &mut Reader, folder: &Path) {
         settings_besides(reader, AGENTS, &settings, &["$schema", "entries", "inherits"], &file);
     }
     let plugins = folder.join("plugins");
-    let mut roots: Vec<_> = reader.listed(AGENTS, &plugins, |_| true).iter().filter_map(|file| {
-        let mut within = file.strip_prefix(&plugins).ok()?.components();
-        let Component::Normal(first) = within.next()? else { return None };
-        within.next().map(|_| plugins.join(first))
-    }).collect();
-    roots.dedup();
-    for root in roots {
+    for root in reader.children(AGENTS, &plugins).into_iter().filter(|root| root.is_dir()) {
         let name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let what = reader.relative(&root);
         super::plugin(reader, AGENTS, &name, what, Value::Null, &root, &root);
@@ -77,7 +71,7 @@ fn named_plugins(reader: &mut Reader, key: &str, given: &Value, file: &Path) {
     let what = super::whole(name.clone(), given, if given["path"].is_string() { &["path"] } else { &[] });
     let definition = json!([key, given]);
     let bases = [reader.level.clone(), reader.top.clone()];
-    let root = bases.iter().map(|base| path_from(base, &name)).find(|path| path.starts_with(&reader.top) && *path != reader.top && path.exists());
+    let root = bases.iter().map(|base| path_from(base, &name)).find(|path| path.starts_with(&reader.top) && path.exists());
     match root {
         Some(root) => super::plugin(reader, AGENTS, &name, what, definition, &root, file),
         None => reader.add(Item { agents: AGENTS, kind: Kind::Plugin, name: &name, what, definition, file, ..Item::default() }),

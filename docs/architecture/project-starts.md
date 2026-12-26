@@ -12,9 +12,24 @@ of it starts unless the person said no. This is `kuvo_agents::project_starts`.
 its repository down to the conversation's folder. It runs nothing and fills in no reference. The
 person's own folder and settings are never a project's.
 
+**OpenCode stops at no repository** (2.2.6, 2.4.4 and 2.6.7): it takes `opencode.json(c)` and `.opencode`
+of every folder up to the disk's top, from the folder's path as it was given. So a submodule, a clone in
+another project or a folder reached through a link has more above it than its repository. All of that is
+read too, by both paths, for OpenCode alone (`Found::above`), but for the person's own folder. The answers
+are still the repository's own: a no to the project around it isn't one here, nor is a yes.
+
 Each thing found is an entry: the agents it starts for, its kind, name, what it is as the file has it,
 and its file. Its digest covers all of that and the content of the project's files it names, so a
-hook's script that changes makes it another entry. An entry's names, commands and file names are shown
+hook's script that changes makes it another entry.
+
+A plugin counts with all that's in its folder (`content.rs`): each file's content, or, where that's over
+4,000 files or 12 folders deep, or the plugin is the project itself (`"./"`), the name, size and times of
+everything below, links in the project included and `.git` left out. The times are this computer's, so such a
+one asks again in each worktree. Over 500,000 files nothing can tell a change (`Entry::untold`): it says so,
+and no yes to it counts. A file or folder that can't be read counts by what's in it, also where it's a link
+to somewhere else.
+
+An entry's names, commands and file names are shown
 on one line each, with every hidden sign written out.
 
 ### A file is plain, or it can't be read
@@ -129,7 +144,7 @@ In every mode a project may add tool servers, and turn one of the person's off f
 puts one in the place of theirs (`own_servers.rs`). An agent left to itself has the project's.
 
 - Servers Kuvo hands on: the person's settings are the first layer, and win
-  (`tool_relay::settings_servers`). Claude Code has only these.
+  (`tool_relay::settings_servers`). While those can't be read, none of a project's is handed on. Claude Code has only these.
 - Codex mixes the two field by field, with a thread's settings over both. So Kuvo gives the thread the
   person's, with what the project adds emptied. Where that can't leave exactly theirs, like a command
   beside an address, the project is held for Codex.
@@ -230,6 +245,13 @@ conversation that needs it and ends, updates and is taken up by the next box as 
   folder from the address's `location[directory]`, then from the header, a new conversation's from its body,
   and what's asked of a conversation from that one's own folder. All of them are looked at. Reads go without
   the folder, and whatever else would open it is refused.
+- What's above the project isn't read there either, nor is the person's own folder where the project is in
+  it (`~/opencode.json`, `~/.opencode`). From both, the instructions, skills, commands, agents and what they
+  forbid or have asked about are handed over. The person's rules are a list of their own, so no rule of the
+  project takes one back. **Not handed over** from those two places: the person's tool servers, plugins,
+  providers and formatters, which that project's conversations have again after the yes. An agent whose header
+  has its rules in another form than one to a line isn't either, as it would then be allowed more. (What's in
+  `~/.config/opencode` is on both servers as ever.)
 - A Kuvo from before this doesn't know the second server. Gone back to while a turn runs there, it leaves
   that server running until a newer Kuvo takes it up.
 

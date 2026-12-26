@@ -51,10 +51,7 @@ pub(super) fn read(reader: &mut Reader) {
         settings_besides(reader, AGENTS, &settings, &["$schema", "plugins"], &file);
     }
     let plugins = folder.join("plugins");
-    let mut roots: Vec<_> = reader.listed(AGENTS, &plugins, |_| true).iter()
-        .filter_map(|file| Some(plugins.join(file.strip_prefix(&plugins).ok()?.components().next()?))).collect();
-    roots.dedup();
-    for root in roots.into_iter().filter(|root| root.is_dir()) {
+    for root in reader.children(AGENTS, &plugins).into_iter().filter(|root| root.is_dir()) {
         let name = root.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         let what = reader.relative(&root);
         super::plugin(reader, AGENTS, &name, what, Value::Null, &root, &root);

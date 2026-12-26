@@ -60,7 +60,7 @@ export default {
       for (const [id, agent] of Object.entries(has.agents ?? {})) {
         const there = agents.get(id)
         if (there && !builtin.includes(id)) continue
-        const { permissions, ...rest } = agent
+        const { permissions, own, ...rest } = agent
         // (One that's added has none of the rules everything here has.)
         const base = there ? [] : [...(agents.get(agent.mode === "primary" ? "build" : "general")?.permissions ?? [])]
         agents.update(id, (now) => { Object.assign(now, rest); now.permissions.push(...base) })
@@ -78,11 +78,14 @@ export default {
       })
     })
     // What the project forbids or has asked about counts whatever OpenCode lists after it, Kuvo's too.
+    // So does what the person has in their own folder, which neither takes back.
     await ctx.permission.hook("evaluate", async (event) => {
       if (event.effect === "deny") return
       const agentID = event.agent ?? (await ctx.session.get({ sessionID: event.sessionID })).agent
-      const rules = [...(has.rules ?? []), ...(has.agents?.[agentID]?.permissions ?? [])].map((rule) => ({ ...rule, action: kind(rule.action) }))
-      const says = (effect) => event.resources.some((resource) => last(rules, kind(event.action), resource) === effect)
+      const agent = has.agents?.[agentID]
+      const lists = [[has.rules, agent?.permissions], [has.own, agent?.own]]
+        .map((lists) => lists.flatMap((rules) => rules ?? []).map((rule) => ({ ...rule, action: kind(rule.action) })))
+      const says = (effect) => lists.some((rules) => event.resources.some((resource) => last(rules, kind(event.action), resource) === effect))
       if (says("deny")) event.effect = "deny"
       else if (says("ask")) event.effect = "ask"
     })
