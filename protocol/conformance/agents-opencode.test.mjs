@@ -13,6 +13,7 @@ import { openApp } from "./app-settings.mjs";
 import { saveSettings, settingsOf } from "./settings-store.mjs";
 import { feedOf, first, rest, wordsGrow } from "./agent-feed.mjs";
 import { installOpenCode, openCodeEnv, openCodeConfig, STAND_IN, standInModel, standInSettings, opencodePid, opencodeExitDump, keptOpenCode, assertOpenCodeStopped } from "./opencode-model.mjs";
+import { undoNoted } from "./undo-store.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const headers = { "x-kuvo-from": "app" };
@@ -489,11 +490,7 @@ describe("OpenCode conversations", { skip }, () => {
     await allowOnce(id);
     await answered(id, "Original done.");
     assert.equal(fs.readFileSync(file, "utf8").trim(), "after");
-    const note = path.join(home, "agents/sessions", id, "agent.json");
-    await until(() => {
-      try { return Array.isArray(JSON.parse(fs.readFileSync(note, "utf8")).snapshots.msg_originalEdit.files); }
-      catch { return false; }
-    }, "OpenCode's snapshot did not finish.", 30000);
+    await until(() => undoNoted(path.join(home, "agents/sessions", id), "msg_originalEdit"), "OpenCode's snapshot did not finish.", 30000);
     assert.equal((await messages(id)).find(row => row.id === "msg_originalEdit").canEdit, true);
     script.push({ text: "Replacement done." });
     const response = await call("POST", `kuvo/agents/api/session/${id}/edit-resend`, {

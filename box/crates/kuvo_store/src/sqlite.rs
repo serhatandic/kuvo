@@ -301,7 +301,20 @@ pub fn open_wal_in_batch(
     steps: &[fn(&Connection) -> rusqlite::Result<()>],
     batch: Option<&WalBatch>,
 ) -> Result<Connection, Error> {
-    open_for_schema(path, busy, family, steps, batch, None)
+    open_for_schema(path, busy, family, steps, steps.len() as u32, batch, None)
+}
+
+/// `open_wal_in_batch`, of a database that its owner takes on from the last of `steps` by itself, up
+/// to version `newest`: it's opened as it is.
+pub fn open_wal_up_to(
+    path: &Path,
+    busy: Duration,
+    family: &str,
+    steps: &[Step],
+    newest: u32,
+    batch: Option<&WalBatch>,
+) -> Result<Connection, Error> {
+    open_for_schema(path, busy, family, steps, newest, batch, None)
 }
 
 fn open_for_schema(
@@ -309,6 +322,7 @@ fn open_for_schema(
     busy: Duration,
     family: &str,
     steps: &[Step],
+    newest: u32,
     batch: Option<&WalBatch>,
     page_size: Option<u32>,
 ) -> Result<Connection, Error> {
@@ -336,11 +350,11 @@ fn open_for_schema(
     let transaction =
         connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let from: i64 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-    let version = format::check_version(family, Some(&Value::from(from)), 0, current)?;
-    for step in &steps[version as usize..] {
+    let version = format::check_version(family, Some(&Value::from(from)), 0, newest)?;
+    for step in steps.iter().skip(version as usize) {
         step(&transaction)?;
     }
-    if version != current {
+    if version < current {
         transaction.pragma_update(None, "user_version", current)?;
     }
     transaction.commit()?;
@@ -555,7 +569,7 @@ impl<S: Schema> Database<S> {
         if kept.is_none() {
             crate::files::create_private_dirs(crate::files::parent(&self.path)?)?;
             *kept = Some(open_for_schema(
-                &self.path, SCHEMA_BUSY, S::FAMILY, S::STEPS, None, S::PAGE_SIZE,
+                &self.path, SCHEMA_BUSY, S::FAMILY, S::STEPS, S::STEPS.len() as u32, None, S::PAGE_SIZE,
             )?);
         }
         Ok(kept.as_mut().expect("just opened"))

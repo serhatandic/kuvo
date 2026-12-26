@@ -4,14 +4,13 @@
 //! it stands, what its messages say, and a bot's memory from before each of its turns.
 //!
 //! A bot's memory is kept as its text files are, by their contents, in the conversation's `memory`
-//! folder; which it had around each turn is in `agent.json` (`memoryNotes`), as the snapshots of
-//! its repository are.
+//! folder; which it had around each turn is noted beside the snapshots of its repository
+//! (`undo_rows`).
 
-use super::{SessionStore, TRANSCRIPT, read_agent, snapshot_notes::Note, whose_files};
+use super::{SessionStore, TRANSCRIPT, snapshot_notes::Note, undo_rows::{About, Undo}, whose_files};
 use futures_util::future::BoxFuture;
 use kuvo_store::{files, sqlite};
-use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value, json};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -22,8 +21,6 @@ use std::{
     time::Duration,
 };
 
-/// In `agent.json`.
-pub(super) const NOTES: &str = "memoryNotes";
 /// In the conversation's folder.
 const KEPT: &str = "memory";
 /// A memory file larger than this stays as it is.
@@ -147,8 +144,7 @@ impl Going {
         let store = &self.store;
         let Some(bot) = store.memory_of(&self.session).await? else { return Ok(Memory::default()) };
         store.close_memory(&self.session, true).await?;
-        let agent = store.snapshot_agent(&self.session).await?;
-        let notes = notes(&agent);
+        let notes = store.read_undo(&self.session, notes).await?;
         let kept = store.kept_memory(&self.session)?;
         let turns: Vec<Note> = self.after.iter().filter_map(|id| notes.turns.get(id)).cloned().collect();
         let before = match notes.turns.get(&self.cut) {
@@ -214,12 +210,9 @@ struct Kind {
 }
 
 /// What a bot's memory was around its turns. One that changed nothing of it has no note, as most
-/// don't: `agent.json` is written several times in every turn.
-#[derive(Default, Deserialize, Serialize)]
-#[serde(default)]
+/// don't.
 struct Notes {
     /// When the first was noted: since then, a turn without a note changed nothing.
-    #[serde(skip_serializing_if = "Option::is_none")]
     since: Option<u64>,
     turns: BTreeMap<String, Note>,
 }
@@ -235,19 +228,8 @@ fn oldest() -> u64 {
     crate::snapshots::cutoff(crate::turn_projection::now())
 }
 
-fn notes(agent: &Map<String, Value>) -> Notes {
-    agent.get(NOTES).and_then(|notes| serde_json::from_value(notes.clone()).ok()).unwrap_or_default()
-}
-
-/// The conversation is taken back to `cut`: what's kept of the rows `removed` goes too.
-pub(super) fn forget_removed(agent: &mut Map<String, Value>, cut: &str, removed: &BTreeSet<&str>) {
-    let mut kept = notes(agent);
-    if kept.turns.is_empty() {
-        return;
-    }
-    whose_files::ends_at(&mut kept.turns, cut);
-    kept.turns.retain(|id, _| !removed.contains(id.as_str()));
-    agent.insert(NOTES.into(), json!(kept));
+fn notes(undo: &Undo<'_>) -> io::Result<Notes> {
+    Ok(Notes { since: undo.memory_since()?, turns: undo.notes(About::Memory)? })
 }
 
 fn name_in(bot: &Path, path: &Path) -> Option<String> {
@@ -432,18 +414,16 @@ impl SessionStore {
                 Note::unknown(at)
             }
         };
-        self.snapshot_edit(id, move |agent| {
-            let mut all = notes(agent);
-            all.since.get_or_insert(at);
-            all.turns.extend(messages.into_iter().map(|message| (message, note.clone())));
-            agent.insert(NOTES.into(), json!(all));
+        self.change_undo(id, move |undo| {
+            undo.memory_noted_from(at)?;
+            messages.iter().try_for_each(|message| undo.set(About::Memory, message, &note))
         }).await
     }
 
     /// The turn is over: what of its bot's memory it changed is noted. `known`: how the memory is
     /// now is how the turn left it.
     pub(crate) async fn close_memory(&self, id: &str, known: bool) -> io::Result<()> {
-        let mut open: Vec<(String, Note)> = notes(&self.snapshot_agent(id).await?).turns.into_iter().filter(|(_, note)| note.is_open()).collect();
+        let mut open: Vec<(String, Note)> = self.read_undo(id, |undo| undo.unfinished(About::Memory)).await?.into_iter().filter(|(_, note)| note.is_open()).collect();
         if open.is_empty() {
             return Ok(());
         }
@@ -460,17 +440,18 @@ impl SessionStore {
         // (Several messages read in one turn: only together, as what one of them left can be what
         // the next had.)
         let quiet = open.iter().all(|(_, note)| note.after.is_some() && note.after == note.before && note.others.is_empty());
+        let place = self.undo_place(id);
         self.mutate_existing(id, move |folder| {
-            let mut agent = read_agent(folder)?;
-            let mut all = notes(&agent);
-            for (message, note) in open {
-                // (The first one's message is from just before `since`.)
-                if quiet && note.at != all.since { all.turns.remove(&message); } else { all.turns.insert(message, note); }
-            }
-            all.turns.retain(|_, note| note.at.is_some_and(|at| at >= oldest()));
-            agent.insert(NOTES.into(), json!(all));
-            files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
-            if let Err(error) = tidy(&kept, &all.turns) {
+            let turns = place.change(folder, |undo| {
+                let since = undo.memory_since()?;
+                for (message, note) in &open {
+                    // (The first one's message is from just before `since`.)
+                    if quiet && note.at != since { undo.remove(About::Memory, message)?; } else { undo.set(About::Memory, message, note)?; }
+                }
+                undo.forget_memory_before(oldest())?;
+                undo.notes(About::Memory)
+            })?;
+            if let Err(error) = tidy(&kept, &turns) {
                 eprintln!("Kuvo could not tidy a bot's memory kept for Undo: {error}");
             }
             Ok(())

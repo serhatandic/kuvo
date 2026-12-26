@@ -1,8 +1,8 @@
 //! Edit-and-resend uses the durable inbox as its delivery boundary. Before it
 //! accepts the new input, a rollback record covers both the repository and the
 //! removed transcript. No native turn is started while that record exists.
-use super::snapshot_notes::{FILES_GONE, Going, Marks, NOT_EDITABLE, REVERT, notes, say_left, written_by_you};
-use super::{Rewinding, SessionStore, TRANSCRIPT, line::Line, open_transcript, read_agent, write_messages};
+use super::snapshot_notes::{FILES_GONE, Going, Marks, NOT_EDITABLE, REVERT, say_left, written_by_you};
+use super::{Rewinding, SessionStore, TRANSCRIPT, line::Line, open_transcript, read_agent, undo_rows::{Kept, Taken}, write_messages};
 use crate::{inbox::Input, session_runs::EditNameLookup};
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
@@ -67,6 +67,9 @@ struct Rollback {
     tree: Option<String>,
     paths: Vec<String>,
     agent: Map<String, Value>,
+    /// What the edit takes away of Undo's notes. (None where they're in `agent`.)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    undo: Option<Taken>,
     /// What waited. (None from a Kuvo that kept it in `agent`.)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     line: Option<Line>,
@@ -142,13 +145,16 @@ impl SessionStore {
                 .restore_edit_rollback(&backup.directory, tree, &backup.paths)
                 .await?;
         }
-        let (session, lines) = (id.to_owned(), self.kept_lines.clone());
+        let (session, lines, place) = (id.to_owned(), self.kept_lines.clone(), self.undo_place(id));
         let restored = self
             .mutate_during_edit(id, move |folder| {
                 write_messages(folder, backup.rows)?;
                 let mut agent = backup.agent;
                 let filed = Line::take_from(&mut agent)?;
                 files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+                if let Some(undo) = backup.undo {
+                    place.change(folder, |kept| kept.put_back(&undo))?;
+                }
                 lines.set(&session, folder, backup.line.unwrap_or(filed))?;
                 retire_settled(folder)
             })
@@ -270,8 +276,7 @@ impl SessionStore {
                 }
                 let paths: Vec<String> = serde_json::from_value(status["paths"].clone())?;
                 stay = serde_json::from_value(status["left"].clone()).unwrap_or_default();
-                let marks = notes(&self.snapshot_agent(id).await?);
-                let mark = marks.get(message).ok_or(ErrorKind::NotFound)?;
+                let mark = self.file_notes(id, [message.to_owned()]).await?.remove(message).ok_or(ErrorKind::NotFound)?;
                 let before = mark.before.clone().ok_or(ErrorKind::NotFound)?;
                 let now = self.files_now(&directory).await?;
                 self.snapshots
@@ -290,13 +295,14 @@ impl SessionStore {
         let backup_paths = restoring.as_ref().map(|back| back.paths.clone()).unwrap_or_default();
         let backup_directory = directory.clone();
         let names = names.cloned();
-        let (waited, lines) = (id.to_owned(), self.kept_lines.clone());
+        let (waited, lines, place) = (id.to_owned(), self.kept_lines.clone(), self.undo_place(id));
         let journal = self.mutate_existing_with(id, move |folder| {
+            place.ready(folder)?;
             let db = folder.join(TRANSCRIPT);
             if !db.exists() { write_messages(folder, vec![])?; }
             let db = open_transcript(&db)?;
             let mut stmt = db.prepare("SELECT body FROM message WHERE position >= (SELECT position FROM message WHERE id=?1) ORDER BY position").map_err(io::Error::other)?;
-            let rows = stmt.query_map([cut], |row| row.get::<_, String>(0)).map_err(io::Error::other)?
+            let rows = stmt.query_map([&cut], |row| row.get::<_, String>(0)).map_err(io::Error::other)?
                 .map(|row| -> io::Result<Value> { Ok(serde_json::from_str(&row.map_err(io::Error::other)?)?) })
                 .collect::<io::Result<Vec<_>>>()?;
             if rows.is_empty() { return Err(ErrorKind::NotFound.into()); }
@@ -305,7 +311,11 @@ impl SessionStore {
             carry_over(&rows[0], &mut input, names.as_ref());
             if empty(&input) { return Err(empty_edit()); }
             kuvo_store::message_origin::mark_person(&mut input.metadata, person);
-            let backup = Rollback { directory: backup_directory, tree: backup_tree, paths: backup_paths, agent: read_agent(folder)?, line: lines.read(&waited)?, rows };
+            let agent = read_agent(folder)?;
+            let kept = Kept::of(&db, &agent)?;
+            let removed = rows.iter().filter_map(|row| row["id"].as_str()).collect();
+            let undo = kept.are_rows().then(|| kept.undo().before_cut(&cut, &removed)).transpose()?;
+            let backup = Rollback { directory: backup_directory, tree: backup_tree, paths: backup_paths, agent, undo, line: lines.read(&waited)?, rows };
             files::write_atomic(&folder.join(JOURNAL), &serde_json::to_vec(&backup)?)?;
             Ok(input)
         }).await;
@@ -343,14 +353,13 @@ impl SessionStore {
                 let rows = super::cut_rows(&tx, &cut)?;
                 let header = super::read_header(folder, &session)?.ok_or(ErrorKind::NotFound)?;
                 let mut agent = read_agent(folder)?;
-                super::cut_threads(folder, &header, &mut agent, &rows, roster.as_deref())?;
+                let kept = Kept::of(&tx, &agent)?;
+                let places = kept.undo().places(&cut)?;
+                super::cut_threads(folder, &header, &mut agent, &rows, roster.as_deref(), &places)?;
                 let _rewriting = super::rewrites::begin(folder);
                 tx.execute("DELETE FROM message WHERE position >= (SELECT position FROM message WHERE id=?1)", [&cut]).map_err(io::Error::other)?;
-                let mut marks = notes(&agent);
-                super::whose_files::ends_at(&mut marks, &cut);
-                marks.retain(|id, _| !removed.contains(id));
-                agent.insert("snapshots".into(), json!(marks));
-                super::own_changes::forget_removed(&mut agent, &cut, &removed.iter().map(String::as_str).collect());
+                kept.undo().cut(&cut, &removed.iter().map(String::as_str).collect(), agent.get("threads").and_then(Value::as_object))?;
+                kept.file(&mut agent)?;
                 for key in super::LEGACY { agent.remove(key); }
                 // What you had waiting after the edited message leaves too. Another agent's
                 // letter, a wake-up or a note of the box's waiting there didn't follow it: it

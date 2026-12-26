@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 import { provider as codexProvider, seedCodexSession } from "./codex.mjs";
 import { changesFiles, claudeEnvironment, result, seedSession as seedClaudeSession, streams, toolResult } from "./claude.mjs";
 import { savedState, saveState } from "./queue-store.mjs";
+import { undoNoted } from "./undo-store.mjs";
 
 // (A container can have no number of its own, so no note.)
 const numbered = process.platform !== "linux" || ["/etc/machine-id", "/var/lib/dbus/machine-id"].some(file => fs.existsSync(file) && fs.readFileSync(file, "utf8").trim());
@@ -728,8 +729,7 @@ for (const edit of [false, true, "away"]) test(edit === "away" ? "A conversation
   write(file, "second\n");
   write(path.join(other.env.HOME, "undo-go"), "");
   await finished(2);
-  const note = path.join(other.home, "agents/sessions", session, "agent.json");
-  await until(() => { try { return Array.isArray(readJSON(note).snapshots.msg_farSecond.files); } catch { return false; } }, "Lab's snapshot did not finish.");
+  await until(() => undoNoted(path.join(other.home, "agents/sessions", session), "msg_farSecond"), "Lab's snapshot did not finish.");
   const status = await ask("GET", "/revert/status/msg_farSecond");
   assert.equal(status.status, 200, JSON.stringify(status));
   assert.deepEqual(status.json.data, { canRestoreFiles: true, canRestoreConversation: true, paths: ["a.txt"] });

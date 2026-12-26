@@ -14,6 +14,7 @@ import {
 } from "./claude.mjs";
 import { openLine, request, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { saveSettings } from "./settings-store.mjs";
+import { undoNoted } from "./undo-store.mjs";
 
 
 for (const mode of ["edit", "undo", "crash"]) {
@@ -41,7 +42,7 @@ for (const mode of ["edit", "undo", "crash"]) {
       await claude.idles(id, count);
       await until(() => {
         try {
-          return Array.isArray(JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", id, "agent.json"), "utf8")).snapshots[message].files);
+          return undoNoted(path.join(claude.home, "agents", "sessions", id), message);
         } catch { return false; }
       }, "The turn's snapshot was not ready.");
     };

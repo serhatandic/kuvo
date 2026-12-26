@@ -3,7 +3,7 @@
 pub(super) mod summary;
 mod switch;
 
-use super::{SessionStore, TRANSCRIPT, read_agent, read_header, slots};
+use super::{SessionStore, TRANSCRIPT, read_agent, read_header, slots, undo_rows};
 use crate::{
     accounts::Provider,
     roster::Roster,
@@ -416,6 +416,7 @@ impl SessionStore {
             .filter(|input| (input.starts.is_some() || input.start_state.is_some()) && input.id != prompt)
             .map(|input| input.id)
             .collect::<Vec<_>>();
+        let place = self.undo_place(id);
         let Some((rows, at, has_prompt, prefix)) = self
             .mutate_existing_with(id, move |folder| {
                 let header = read_header(folder, &session)?.ok_or(io::ErrorKind::NotFound)?;
@@ -423,8 +424,9 @@ impl SessionStore {
                 let had_slots = agent.get("threads").is_some_and(Value::is_object);
                 let mut changed = !had_slots;
                 let threads = slots(folder, &header, &mut agent)?;
+                changed |= !threads.contains_key(&provider);
                 let slot = threads
-                    .entry(provider)
+                    .entry(provider.clone())
                     .or_insert_with(|| json!({"state":{}}));
                 if !slot.is_object() {
                     *slot = json!({"state":{}});
@@ -442,21 +444,16 @@ impl SessionStore {
                             .collect(),
                     )
                 };
-                if !prompt.is_empty() {
+                if changed {
+                    files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
+                }
+                if !prompt.is_empty() && undo_rows::read(folder, |undo| undo.place(&provider, &prompt))?.is_none() {
                     // Rewinding the next native turn also removes the handover
                     // text attached to it. Keep the actual cursor before that
                     // handover, rather than assuming the agent knew all prior
                     // rows (another maker may have answered some of them).
-                    let checkpoints = slot.entry("beforePrompts").or_insert_with(|| json!({}));
-                    if let Some(checkpoints) = checkpoints.as_object_mut() {
-                        if !checkpoints.contains_key(&prompt) {
-                            checkpoints.insert(
-                                prompt.clone(),
-                                json!({"seen": seen, "seenSteers": steers}),
-                            );
-                            changed = true;
-                        }
-                    }
+                    let told = json!({"seen": seen, "seenSteers": steers});
+                    place.change(folder, |undo| undo.keep_place(&provider, &prompt, &told))?;
                 }
                 let prefix = if steers.is_empty() {
                     summary::prefix(folder, seen.as_deref(), &prompt)
@@ -474,9 +471,6 @@ impl SessionStore {
                     })
                     .collect::<Vec<_>>();
                 let at = rows.iter().position(|row| row["id"] == prompt);
-                if changed {
-                    files::write_atomic(&folder.join("agent.json"), &serde_json::to_vec(&agent)?)?;
-                }
                 let has_prompt = if !fresh && at.is_none() {
                     seen.as_deref()
                         .map(|seen| saw_prompt(folder, seen, &prompt))
@@ -561,7 +555,7 @@ impl SessionStore {
                 // leaves this message for the next turn. After it, even a silent agent
                 // may already have the message (including in OpenCode's own inbox).
                 Outcome::Interrupted => !began_itself
-                    && slot.get("beforePrompts").and_then(|saved| saved.get(&turn)).is_none(),
+                    && undo_rows::read(folder, |undo| undo.place(&provider, &turn))?.is_none(),
                 Outcome::Succeeded => false,
             };
             // A turn the agent began by itself was handed nothing as it began: what came before
