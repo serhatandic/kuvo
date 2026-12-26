@@ -266,7 +266,7 @@ impl Workspace {
             .icon(Area::Queue.icon())
             .trailing(trailing)
             .selected(open)
-            .on_click(cx.listener(|this, _, window, cx| this.open_place_of_column(Area::Queue, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_by_name(Area::Queue, window, cx)));
         crate::shot_points::capture("column-queue".into(), div().debug_selector(|| "column-queue".into()).child(row)).into_any_element()
     }
 
@@ -281,7 +281,7 @@ impl Workspace {
             .selected(self.area == Area::Queue)
             .tooltip(said)
             .when(self.queue_badge() > 0, |button| button.dot(cx.theme().colors.warning))
-            .on_click(cx.listener(|this, _, window, cx| this.open_place_of_column(Area::Queue, window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_by_name(Area::Queue, window, cx)));
         div().debug_selector(|| "column-queue".into()).child(button).into_any_element()
     }
 
@@ -297,7 +297,7 @@ impl Workspace {
             let open = |area: Area| {
                 let workspace = workspace.clone();
                 MenuEntry::new(area.name()).icon(area.icon()).shortcut(area.keys()).on_select(move |window, cx| {
-                    workspace.update(cx, |workspace, cx| workspace.open_place_of_column(area, window, cx)).ok();
+                    workspace.update(cx, |workspace, cx| workspace.open_by_name(area, window, cx)).ok();
                 })
             };
             let help = workspace.upgrade().map_or_else(Default::default, |this| crate::help::items(this.read(cx).help.as_ref(), workspace.clone()));

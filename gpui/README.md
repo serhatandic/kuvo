@@ -89,9 +89,11 @@ cd gpui
   installer, which reports setup, import or repair actions, then attaches to
   the box. An unbundled binary only attaches. From the repository root,
   `scripts/build-desktop-app.sh` builds an ad hoc `build/Kuvo.app` with the
-  signed box release and Kuvo Helper. The default bundle ID uses the real
-  `~/.kuvo-code`. Use `scripts/check-desktop-app.sh --run build/Kuvo.app` for
-  a dry run with a separate bundle ID and box home. See [release verification](../docs/releases.md)
+  signed box release and Kuvo Helper. It has a bundle ID of its own
+  (`run.kuvo.code.dev`) and sets up only the folder `KUVO_DEMO_MACHINE_ROOT`
+  names, never the real `~/.kuvo-code`. Its box is started by hand and has no
+  Kuvo Helper: [how, and what that leaves out](../CONTRIBUTING.md). Use `scripts/check-desktop-app.sh --run
+  build/Kuvo.app` for a dry run with a box home of its own. See [release verification](../docs/releases.md)
   for signed and notarized builds.
 - **First run.** Welcome is remembered on this desktop device, with a
   compatibility read from the initial box. The Welcome account list leads

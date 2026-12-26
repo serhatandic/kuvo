@@ -536,8 +536,9 @@ for (const step of ["vault-claimed", "vault-done"])
     checkNoPlaintext(box.home, [secret, key]);
   });
 
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-test("an update that goes back knows each vault command that ran, and so does the next one", { timeout: 120000, skip: !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to a released kuvo-box from before the database." }, async t => {
+// (0.8.0-beta.103: the last that keeps what was done in files.)
+const previous = process.env.KUVO_CONFORMANCE_BETA103_BOX_BIN;
+test("an update that goes back knows each vault command that ran, and so does the next one", { timeout: 120000, skip: !previous && "Set KUVO_CONFORMANCE_BETA103_BOX_BIN to 0.8.0-beta.103's kuvo-box, from before the database." }, async t => {
   const older = boxBinary(previous), { computer } = await bench(t);
   const box = await computer("Vault", older, () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
   confirmFullAccess(box);

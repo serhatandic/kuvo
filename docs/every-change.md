@@ -7,12 +7,16 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- On a Mac that several people use, Kuvo Helper is in the lists in System Settings from the first permission you allow, also right after moving from Kuvo Code 0.7. Before, it could be missing there.
+- On a Mac that had an early beta, Kuvo takes away the old Kuvo Helper that beta left behind.
+- If Kuvo Helper is on in System Settings and Kuvo still waits, the row says how to put that right.
 - Kuvo keeps its normal priority when an agent updates or restarts it, so it stays quick while the computer is busy. On Windows it no longer runs below normal priority.
 - When a command an agent runs on a Mac wants to control another app, macOS asks you once for each app. Before, it could refuse without asking.
 - Grok Build’s limits in Kuvo’s menu bar show Grok’s mark again, not a letter C.
 - Agents reach Kuvo’s tools by a private connection only your own account can open, also while Kuvo restarts for an update. Agents at work through the update keep theirs until they start again. Where that connection can’t be opened, the agent is told why at once instead of waiting.
 - Integrations work, and you can sign in to them, also when Kuvo starts on a computer with a full disk.
 - The MCP servers you added come to agents by that private connection too, and an agent at work when Kuvo restarts goes on with them in the same turn. Agents that couldn’t take them before now have them.
+- Grok Build reaches Kuvo’s tools and your MCP servers by the private connection too, and Kuvo opens no local port for agents any more. The one agents from before the update still use closes with the last of them. If a rule of your team keeps Grok Build from reaching them, the session says so.
 - A session you move to another computer works there with what that computer allows, from its first message. One set to Full Access asks first where you haven’t confirmed Full Access, and has it back once you do. One from before Kuvo had these modes starts there like a new session. The mode you see is always the one it works in.
 - An agent's watch goes by its session's mode each time it checks. Where the session asks first, as after a move to a computer without Full Access or once you turn Full Access off, the watch waits, the session is told, and it goes on by itself when it may.
 - After this update, a watch in a session that asks before commands pauses until you allow it, also one you had approved: older versions didn’t keep whether you had. The list of wake-ups says so, shows its whole command and lets you allow it there.
@@ -2541,3 +2545,6 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - In a group chat, the bot that leads finds its way faster: it may call the others by name, a question goes to what that member was to answer, and each step says what comes next.
 - A member of a group chat that was deleted is shown as deleted. Before, its row said “Checking…” for good.
 - Kuvo’s own help knows more: installing with one line in a terminal, what happens at a plan’s limit, how to keep a Mac awake, and more fixes for common problems.
+- Marketplace opens on its front page, where you left it, never on the last skill or integration you looked at. Only something half done there comes back as it was: a sign-in, ticked skills or words you hadn’t sent.
+- A page in Marketplace, the Library or Insights says where it belongs before its title, like “Marketplace › Release”. Press that word to go up to the front page. Back still goes to where you were.
+- A Work Queue item says the list you opened it from before its title, like “Design › Fix the sign-up form”. Press it to go back to that list with its label and filters, scrolled to where you were.

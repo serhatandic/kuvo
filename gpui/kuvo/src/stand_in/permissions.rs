@@ -61,6 +61,9 @@ impl Permissions {
         let allowed = |allowed: bool| if self.known { json!(allowed) } else { Value::Null };
         let each = |id: &str, name: &str, line: &str, pane: &str, is: bool| {
             let mut waiting = String::from("Switch on Kuvo Helper in the list.");
+            if !is && self.missing.as_deref() == Some(id) {
+                waiting.push_str(" If it’s on already, take it out with −, then press Open Again.");
+            }
             if id != "accessibility" {
                 waiting.push_str(" If macOS offers Quit & Reopen, choose it.");
             }

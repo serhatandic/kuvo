@@ -2,7 +2,7 @@
 //! command's server started for each of an agent's connections, with
 //! its keys in its environment;
 //! a URL's reached with its headers and sign-in added. The agent is given
-//! only the relay's address and its conversation's key.
+//! only the relay's socket and its conversation's key.
 //!
 //! One that can't be reached, or turns down its sign-in, never stops the
 //! agent's turn: some agents end their whole session when one server fails
@@ -74,13 +74,8 @@ pub struct ComputerServers {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelayedServer {
     pub name: String,
-    pub url: String,
-    /// The `Authorization` header: the conversation's key.
-    pub authorization: String,
-    pub timeout: Duration,
-    /// The program that is this server for an agent that starts one (`kuvo-box mcp`). None where
-    /// this relay has no socket for it.
-    pub program: Option<ServerProgram>,
+    /// The program that is this server for the agent that starts it (`kuvo-box mcp`).
+    pub program: ServerProgram,
 }
 
 /// A program an agent starts as one of the computer's servers.
@@ -364,8 +359,7 @@ impl ToolRelay {
             }
         }
         let key = self.hold(session, holder).await?;
-        let port = self.port().await?;
-        let forwarder = self.state().forwarder.clone();
+        let Some(command) = self.state().forwarder.clone() else { return Ok(Vec::new()) };
         let mut state = self.state();
         state.servers.served.insert(session.to_owned(), Served::of(directory, found));
         let times = state.servers.set_right.get(session);
@@ -377,23 +371,16 @@ impl ToolRelay {
                     .and_then(|times| times.get(&each.name))
                     .map_or(String::new(), |times| format!("?again={times}"));
                 let at = format!("{}{again}", percent_encoding::utf8_percent_encode(&each.name, percent_encoding::NON_ALPHANUMERIC));
-                let authorization = format!("Bearer {key}");
-                let program = match &forwarder {
-                    Some(command) => self.forwarder_env(&authorization, each.timeout)?.map(|env| ServerProgram {
-                        command: command.clone(),
-                        args: vec!["mcp".into()],
-                        env: env.into_iter().chain([(crate::tool_forwarder::SERVER, at.clone())])
-                            .map(|(name, value)| (name.to_owned(), value)).collect(),
-                        timeout: each.timeout + super::FORWARDER_WAITS,
-                    }),
-                    None => None,
-                };
+                let env = self.forwarder_env(&format!("Bearer {key}"), each.timeout)?;
                 Ok(RelayedServer {
                     name: each.name.clone(),
-                    url: format!("http://127.0.0.1:{port}/mcp/{at}"),
-                    authorization,
-                    timeout: each.timeout,
-                    program,
+                    program: ServerProgram {
+                        command: command.clone(),
+                        args: vec!["mcp".into()],
+                        env: env.into_iter().chain([(crate::tool_forwarder::SERVER, at)])
+                            .map(|(name, value)| (name.to_owned(), value)).collect(),
+                        timeout: each.timeout + super::FORWARDER_WAITS,
+                    },
                 })
             })
             .collect()

@@ -1,6 +1,8 @@
 //! Running a view's work against the box off the window's thread in the app, and at once in tests
 //! and shots (against the stand-in, so nothing waits on a clock).
 
+use std::{sync::mpsc, time::Duration};
+
 use gpui::{Context, Task};
 
 /// What `run` started: the foreground task in the app, none in tests and shots (where `then` has
@@ -29,6 +31,13 @@ impl Drop for Running {
             task.detach();
         }
     }
+}
+
+/// What `work` gives within `limit`. After that it's no longer waited for, and ends by itself.
+pub(crate) fn within<T: Send + 'static>(limit: Duration, work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (done, waits) = mpsc::channel();
+    std::thread::spawn(move || done.send(work()).ok());
+    waits.recv_timeout(limit).ok()
 }
 
 /// Runs `work` (a request to the box) off the window's thread in the app, or at once in tests and

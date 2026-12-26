@@ -317,6 +317,11 @@ impl LibraryView {
         cx.notify();
     }
 
+    /// Everyone's again, from one bot's or your own sessions'.
+    pub fn show_everyones(&mut self, cx: &mut Context<Self>) {
+        self.pick_source(Source::All, cx);
+    }
+
     fn pick_source(&mut self, source: Source, cx: &mut Context<Self>) {
         if self.source != source {
             self.source = source;

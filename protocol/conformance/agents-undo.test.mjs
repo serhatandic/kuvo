@@ -182,7 +182,7 @@ test("Undo from a steered message restores the repository as it was before that 
     git("init","-q");write("a.txt","before\n");write("other.txt","unrelated\n");git("add","a.txt","other.txt");const index=git("ls-files","--stage");
     codex.seed(id,{directory:folder});
     const runs=(id,until)=>[["item/started",{item:{type:"commandExecution",id,command:id}}],{until},["item/completed",{item:{type:"commandExecution",id,command:id,status:"completed",exitCode:0,aggregatedOutput:""}}]];
-    codex.script("First edits",[{names:true},["item/completed",{item:{type:"agentMessage",id:"first",text:"Working."}}],...runs("make","read-steer"),{reads:true},...runs("again","finish-edits"),["item/completed",{item:{type:"agentMessage",id:"final",text:"Done."}}]]);
+    codex.script("First edits",[{names:true},["item/completed",{item:{type:"agentMessage",id:"first",text:"Working."}}],...runs("make","read-steer"),{reads:true},{until:"think"},...runs("again","finish-edits"),["item/completed",{item:{type:"agentMessage",id:"final",text:"Done."}}]]);
     await codex.start();
     const ask=(method,route,body)=>request(codex.listener,method,codex.route(id)+route,body,headers,45000);
     assert.equal((await ask("POST","/prompt",{id:first,text:"First edits"})).status,200);
@@ -194,12 +194,15 @@ test("Undo from a steered message restores the repository as it was before that 
     await until(async()=> (await codex.rows(id)).some(row=>row.id===steer),"The steered message wasn't recorded.");
     const file=path.join(codex.home,"agents/sessions",id,"agent.json");
     const note=()=>{try{return JSON.parse(fs.readFileSync(file,"utf8")).snapshots?.[steer]}catch{}};
-    await until(()=>note()?.before,"The files weren't kept as the message was read.");
+    // (Its next tool comes a while after it read the message, as an agent's does: one that starts before
+    // Git is done leaves the message unsure, and Undo leaves the files and says so.)
+    await until(()=>note()?.before&&!note().unsure,()=>"The files weren't kept as the message was read: "+JSON.stringify(note()));
+    codex.go("think");
     write("a.txt","after\n");write("made.txt","new\n");codex.go("finish-edits");await codex.idles(id);
     await until(()=>Array.isArray(note()?.files),"The steered snapshot wasn't finalized.",10000);
     write("other.txt","unrelated change\n");
     const undo=await ask("POST","/revert/stage",{messageID:steer});assert.equal(undo.status,200,undo.text);
-    assert.equal(read("a.txt"),"middle\n");assert.equal(fs.existsSync(path.join(folder,"made.txt")),false);assert.equal(read("other.txt"),"unrelated change\n");assert.equal(git("ls-files","--stage"),index);
+    assert.equal(read("a.txt"),"middle\n",undo.text);assert.equal(fs.existsSync(path.join(folder,"made.txt")),false);assert.equal(read("other.txt"),"unrelated change\n");assert.equal(git("ls-files","--stage"),index);
     const redo=await ask("DELETE","/revert");assert.equal(redo.status,200,redo.text);assert.equal(read("a.txt"),"after\n");assert.equal(read("made.txt"),"new\n");
   }catch(error){throw new Error([error.message,codex.log(),JSON.stringify(codex.heard().slice(-8))].join("\n"),{cause:error});
   }finally{await codex.close();}

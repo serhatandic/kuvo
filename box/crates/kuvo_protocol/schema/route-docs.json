@@ -333,7 +333,7 @@
     },
     "GET kuvo/box/permissions": {
       "area": "box",
-      "description": "What macOS allows Kuvo Helper, the program this Mac's box runs under, each in words."
+      "description": "What macOS allows Kuvo Helper, the program this Mac's box runs under, each in words. `copy`, once one was asked for: what became of the copy of Kuvo Helper in Kuvo.app, which macOS lists for everyone on this Mac (docs/architecture/mac-permissions.md). It asked, or it couldn't: no app said where it is (`unregistered`), the app has none (`missing`), only you can read it (`private`), it isn't Kuvo Helper (`foreign`), or macOS didn't open it (`failed`, with macOS's own words in `why`)."
     },
     "POST kuvo/box/permissions": {
       "area": "box",

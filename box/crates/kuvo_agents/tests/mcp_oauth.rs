@@ -5,6 +5,8 @@
 //! token. A sign-in OpenCode made before is taken from its database (a stand-in one) once. OpenCode
 //! is never asked: the stand-in for its API counts every call.
 
+mod reach;
+
 use futures_util::{FutureExt, future::BoxFuture};
 use http::Method;
 use kuvo_agents::{
@@ -159,9 +161,9 @@ async fn the_box_signs_in_itself_and_an_agent_reaches_the_server_with_its_token_
     let opencode = Arc::new(OpenCode::default());
     let host = Arc::new(SettingsServers::new(home.path().to_owned(), opencode.clone()));
     let bearer = token(&host, &folder).await.expect("the relay adds the sign-in");
-    let relay = ToolRelay::with_host(None, Arc::new(ToolPlaces::default()), host.clone()).unwrap();
+    let relay = reach::bench(|record| ToolRelay::with_host(record, Arc::new(ToolPlaces::default()), host.clone()));
     let found = relay.computer_servers(&folder).await;
-    let relayed = relay.relayed_servers("ses_one", 1, &folder, &found, false).await.unwrap();
+    let relayed = reach::servers(&relay, "ses_one", 1, &folder, &found, false).await;
     let tracker = relayed.iter().find(|server| server.name == "tracker").unwrap();
     let agent = reqwest::Client::builder().no_proxy().build().unwrap();
     let call = |body: Value, session: Option<String>| {
