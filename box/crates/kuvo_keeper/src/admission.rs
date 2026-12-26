@@ -79,7 +79,7 @@ impl Admission {
             return Err(lost());
         }
         let generation = resident.record().generation;
-        files::write_atomic(&self.install.run.join("link.version"), build.as_bytes())?;
+        files::write_atomic_unflushed_if_changed(&self.install.run.join("link.version"), build.as_bytes())?;
         resident
             .wait_for_commit(build, self.committed(generation))
             .await
@@ -113,7 +113,7 @@ impl Admission {
             None
         };
         let serving =
-            files::read_json::<ServeRecord>(&install.run.join("serve.json"))?.ok_or_else(lost)?;
+            files::read_process::<ServeRecord>(&install.run.join("serve.json"))?.ok_or_else(lost)?;
         if serving.pid != std::process::id()
             || serving.generation != generation
             || kuvo_updates::switching(&install.home)

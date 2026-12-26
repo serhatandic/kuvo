@@ -32,7 +32,7 @@ impl Service {
     pub(super) fn save_notice_entries(&self, state: &Saved) {
         if self.cache_error.is_none()
             && let Ok(bytes) = serde_json::to_vec(state)
-            && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
+            && let Err(error) = self.file.save(&bytes)
         {
             eprintln!("Couldn't keep usage notice decisions: {error}");
         }
@@ -174,9 +174,7 @@ impl Service {
             state.order.push(account.provider.clone());
         }
         state.entries.insert(account.provider.clone(), entry);
-        if let Err(error) = kuvo_store::files::write_secret(
-            &self.file, &serde_json::to_vec(&*state).map_err(std::io::Error::other)?,
-        ) {
+        if let Err(error) = self.file.save(&serde_json::to_vec(&*state).map_err(std::io::Error::other)?) {
             *state = before;
             return Err(error);
         }
@@ -759,10 +757,7 @@ impl Service {
         }
         state.entries.insert(provider, entry);
         if persist {
-            if let Err(err) = kuvo_store::files::write_secret(
-                &self.file,
-                &serde_json::to_vec(&*state).map_err(std::io::Error::other)?,
-            ) {
+            if let Err(err) = self.file.save(&serde_json::to_vec(&*state).map_err(std::io::Error::other)?) {
                 if let Some(before) = before {
                     *state = before;
                 }

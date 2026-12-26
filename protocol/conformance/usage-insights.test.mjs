@@ -45,7 +45,7 @@ test('Insights decodes only changed SQLite transcript projections (Rust writer)'
   },'The completed turn did not reach the index');
   const before=await request(listener,'GET','kuvo/agents/api/kuvo/insights?period=7&zone=UTC');
   assert.equal(before.status,200,before.text);
-  const db=new DatabaseSync(transcript);
+  const db=new DatabaseSync(transcript,{timeout:10_000});
   let newRevision;
   try{
     assert.equal(db.prepare('PRAGMA user_version').get().user_version,1);
@@ -67,7 +67,7 @@ test('Insights decodes only changed SQLite transcript projections (Rust writer)'
   // It must not dirty the durable index; its completion still advances the checkpoint.
   const pending={id:'step_pending',type:'assistant',time:{created:Date.now()},model:{providerID:'codex-cli',id:'gpt-test'},content:[]};
   const change=(message,insert)=>{
-    const db=new DatabaseSync(transcript);
+    const db=new DatabaseSync(transcript,{timeout:10_000});
     try{
       const body=JSON.stringify(message);
       if(insert)db.prepare('INSERT INTO message(position,id,body,insight) VALUES((SELECT MAX(position)+1 FROM message),?,?,?)').run(message.id,body,body);
@@ -191,7 +191,7 @@ test('Insights watches the engine SQLite channel and counts only new or changed 
   fs.mkdirSync(folder,{recursive:true});
   const source=path.join(folder,'opencode.db');
   const now=Date.now();
-  let db=new DatabaseSync(source);
+  let db=new DatabaseSync(source,{timeout:10_000});
   db.exec('PRAGMA journal_mode=WAL; CREATE TABLE session_message(id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER,time_updated INTEGER,data TEXT); CREATE TABLE session_v2(id TEXT PRIMARY KEY,title TEXT,parent_id TEXT,metadata TEXT); CREATE INDEX message_updated ON session_message(time_updated)');
   db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?)').run('ses_engine_usage','Engine usage fixture',null,'{}');
   for(let i=0;i<20;i++)db.prepare('INSERT INTO session_v2 VALUES (?,?,?,?)').run('ses_inactive_'+i,'Inactive session',null,'{}');
@@ -221,7 +221,7 @@ test('Insights watches the engine SQLite channel and counts only new or changed 
   assert.equal(spend.json.data.rows.find(row=>row.provider==='opencode-go')?.estimated,false);
   assert.equal(spend.json.data.totals.opencode.reduce((sum,day)=>sum+day.tokens,0),169);
   assert.equal(spend.json.data.totals.opencode.reduce((sum,day)=>sum+day.cost,0),0.026);
-  db=new DatabaseSync(source);
+  db=new DatabaseSync(source,{timeout:10_000});
   try{
     insert('new',now-100,20,5);
     let last; await until(async()=>{last=await totals();return last.tokens===206;},()=> {const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});try{return 'New engine call did not reach Insights\n'+JSON.stringify(last)+'\n'+JSON.stringify(kept.prepare("SELECT key,body FROM state WHERE key LIKE 'scan/rust-engine-v1/%'").all())+'\n'+resident.log();}finally{kept.close();}});
@@ -261,7 +261,7 @@ test('Antigravity generation metadata supplies native calls without reading conv
   const folder=path.join(box.home,'agents','antigravity','profile','antigravity','conversations');
   fs.mkdirSync(folder,{recursive:true});
   const source=path.join(folder,native+'.db');
-  let db=new DatabaseSync(source);
+  let db=new DatabaseSync(source,{timeout:10_000});
   db.exec('CREATE TABLE gen_metadata(idx INTEGER PRIMARY KEY, data BLOB)');
   db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(1,generation(1000));
   db.close();
@@ -277,7 +277,7 @@ test('Antigravity generation metadata supplies native calls without reading conv
     return response.json.data.totals.tokens;
   };
   await until(async()=>await tokens()===1350,'Antigravity native generation did not reach Insights');
-  db=new DatabaseSync(source);
+  db=new DatabaseSync(source,{timeout:10_000});
   try{
     db.prepare('INSERT INTO gen_metadata VALUES (?,?)').run(2,generation(50));
     let last;await until(async()=>{last=await tokens();return last===1750;},()=>{const kept=new DatabaseSync(path.join(box.home,'agents','usage','insights-2.sqlite'),{readOnly:true});try{return 'New Antigravity generation did not reach Insights\n'+last+'\n'+JSON.stringify(kept.prepare('SELECT * FROM native_file').all())+'\n'+resident.log();}finally{kept.close();}});

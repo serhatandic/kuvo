@@ -1534,8 +1534,8 @@ async fn ordinary_mail_does_not_make_stale_release_announcements_fresh() {
         wire.send(deliver(json!({"at":now,"agents":{"at":now,"list":[],"computer":{"kuvo":"0.8.0-beta.58"}}}))).await;
         loop {
             if reader.view().peer_updates(&peer, now).1.kuvo.as_deref() == Some("0.8.0-beta.58") {
-                let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap();
-                assert_eq!(saved[&id]["receivedAt"], now);
+                let saved = kuvo_peers::setup_lists::kept_announcements(&home.path().join("run"));
+                assert_eq!(saved[&id].received_at, Some(now));
                 break;
             }
             reader.changed().await.unwrap();
@@ -2174,7 +2174,7 @@ async fn a_quiet_peers_move_disappears_from_a_followed_list() {
             .devices;
         let mut routes = Registry::new();
         let follows = kuvo_peers::session_follow::Follows::new(resident.reader(), resident.relay_handle(), resident.reach_again());
-        kuvo_peers::routes::register(&mut routes, resident.reader(), devices, follows, Default::default, None, None, None);
+        kuvo_peers::routes::register(&mut routes, resident.reader(), devices, follows, Default::default, || {}, None, None, None);
         let dispatcher = routes.build(LineTiming::default());
         let line = dispatcher
             .dispatch(
@@ -3483,14 +3483,15 @@ mod reconnect {
                 runs["computers"][1]["offered"]["models"].as_array().into_iter().flatten().map(|model| model["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>()
             };
             let asks = |mail: &[serde_json::Map<String, Value>]| mail.iter().filter(|fields| fields.get("missing").is_some_and(|missing| missing.to_string().contains("models"))).count();
-            // (Its answer to what's after them all.)
-            let end = json!({"noticeAt":42});
-            let ended = |fields: &serde_json::Map<String, Value>| fields.get("missing").is_some_and(|missing| missing.to_string().contains("noticeCopy"));
+            // (Its answer to what's after them all. One of each in a minute: what was asked for isn't
+            // asked for again while it's on its way.)
+            let (end, other_end) = (json!({"noticeAt":42}), json!({"noticeMarksAt":42}));
+            let ended = |fields: &serde_json::Map<String, Value>| fields.get("missing").is_some_and(|missing| missing.to_string().contains("notice"));
             let (resident, mut wire) = start(home.path(), clock.clone()).await;
             let sol = told(&["sol"]);
             for fields in [hello.clone(), json!({"modelsAre":sol["fingerprint"]}), json!({"modelsAre":sol["fingerprint"]}), end.clone()] { wire.send(mail(fields)).await; }
             assert_eq!(asks(&until(&mut wire, ended).await), 1, "once, while it's on its way");
-            for fields in [json!({"models":sol}), end.clone()] { wire.send(mail(fields)).await; }
+            for fields in [json!({"models":sol}), other_end.clone()] { wire.send(mail(fields)).await; }
             until(&mut wire, ended).await;
             assert_eq!(theirs(&resident), ["sol"]);
             // Kept through a start of Kuvo here, and not asked for again.
@@ -3501,7 +3502,7 @@ mod reconnect {
             assert_eq!(asks(&until(&mut wire, ended).await), 0);
             // One whose list never came is asked again, a minute later.
             let more = told(&["astra", "sol"]);
-            for later in [0, 60_000] {
+            for (later, end) in [(0, &other_end), (60_000, &end)] {
                 clock.fetch_add(later, Ordering::SeqCst);
                 for fields in [json!({"modelsAre":more["fingerprint"]}), end.clone()] { wire.send(mail(fields)).await; }
                 assert_eq!(asks(&until(&mut wire, ended).await), 1);

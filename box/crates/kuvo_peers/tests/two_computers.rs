@@ -108,7 +108,7 @@ impl Two {
                 let (_, _, body) = frames::read_frame(&bytes[17..]).unwrap();
                 let mail = Envelope::open(body, &KEYS[other], &public(KEYS[side])).unwrap();
                 let lost = (link.lose.lock().unwrap())(side, &mail);
-                if mail.0.contains_key("activity") || mail.0.contains_key("ask") {
+                if ["activity", "still", "ask"].iter().any(|field| mail.0.contains_key(*field)) {
                     link.beats.lock().unwrap()[side] = mail.0["at"].as_i64().unwrap();
                 }
                 link.sent.lock().unwrap().push(Sent { from: side, mail, bytes: bytes.len(), arrives: !lost, at: std::time::Instant::now() });
@@ -379,6 +379,49 @@ async fn a_restart_sends_only_what_changed_meanwhile() {
     two.arrived(&[(0, &studio), (1, &lab)]).await;
 }
 
+#[tokio::test]
+async fn a_restart_tells_what_changed_among_the_agents_not_all_of_them() {
+    let (mut two, studio, lab) = both().await;
+    let agents = |said: &[(usize, String, usize)], by: usize| kinds(said, by, "agents").len();
+    // The one that starts again: while it still reads its own list, and once it has.
+    two.stops(0).await;
+    two.starts(0).await;
+    let mut said = two.minutes(1).await;
+    two.at(0).local(studio.clone()).await;
+    said.extend(two.arrived(&[(0, &studio), (1, &lab)]).await);
+    assert_eq!((agents(&said, 0), agents(&said, 1)), (0, 0), "{said:?}");
+
+    // One conversation renamed while it was off goes by itself.
+    two.stops(0).await;
+    let studio = lists("studio", 2, &[(5, Some("Renamed while it was off"))]);
+    two.starts(0).await;
+    two.at(0).local(studio.clone()).await;
+    let said = two.arrived(&[(0, &studio), (1, &lab)]).await;
+    assert_eq!((agents(&said, 0), agents(&said, 1)), (0, 0), "{said:?}");
+    assert!(!kinds(&said, 0, "agentsDelta").is_empty(), "{said:?}");
+
+    // The one that hears it starts again, and knows what the change was made from.
+    two.stops(1).await;
+    two.starts(1).await;
+    two.at(1).local(lab.clone()).await;
+    two.arrived(&[(0, &studio), (1, &lab)]).await;
+    let studio = lists("studio", 3, &[(5, Some("Renamed once more"))]);
+    two.at(0).local(studio.clone()).await;
+    let said = two.arrived(&[(0, &studio), (1, &lab)]).await;
+    assert_eq!((agents(&said, 0), agents(&said, 1)), (0, 0), "{said:?}");
+    assert!(!said.iter().any(|(_, about, _)| about == "agentsFull"), "{said:?}");
+
+    // What it kept is gone: it gets all of them again.
+    two.stops(1).await;
+    two.until(|| std::fs::remove_dir_all(two.whole_lists(1)).map_err(|error| format!("Lab's copies are still there: {error}"))).await;
+    two.starts(1).await;
+    two.at(1).local(lab.clone()).await;
+    let studio = lists("studio", 4, &[(5, Some("Renamed a last time"))]);
+    two.at(0).local(studio.clone()).await;
+    two.minutes(2).await;
+    two.arrived(&[(0, &studio), (1, &lab)]).await;
+}
+
 /// `lists`, its first session at work, made of what a turn changes one after another.
 fn at_work(name: &str, seq: usize, updated: usize) -> Local {
     let mut local = lists(name, seq, &[]);
@@ -410,6 +453,19 @@ async fn a_turn_that_begins_is_told_once_and_by_what_changed() {
 }
 
 #[tokio::test]
+async fn a_rename_is_one_message_with_the_name() {
+    let (two, ..) = both().await;
+    // (The newest, so that the announcement names it too.)
+    let last = lists("studio", 2, &[(299, Some("Another name"))]);
+    two.at(0).local(last.clone()).await;
+    let said = two.arrived(&[(0, &last)]).await;
+    let (list, agents) = (kinds(&said, 0, "setupListsDelta"), kinds(&said, 0, "agentsDelta"));
+    assert_eq!((list.len(), agents.len()), (1, 1), "{said:?}");
+    assert_eq!(list[0].2, agents[0].2, "one message: {said:?}");
+    assert!(list[0].2 < 700, "{said:?}");
+}
+
+#[tokio::test]
 async fn a_lost_change_is_made_good_within_minutes_and_a_quiet_hour_sends_nothing_whole() {
     let (two, _, lab) = both().await;
     let began = tokio::time::Instant::now();
@@ -418,8 +474,11 @@ async fn a_lost_change_is_made_good_within_minutes_and_a_quiet_hour_sends_nothin
     let minutes = began.elapsed().as_secs() as usize / 60;
     assert_eq!(whole(&quiet), 0, "{quiet:?}");
     // Each says one thing a minute.
-    let messages = quiet.iter().filter(|(by, about, _)| *by == 0 && about == "activity").count();
+    let messages = quiet.iter().filter(|(by, about, _)| *by == 0 && (about == "activity" || about == "still")).count();
     assert!((minutes - 1..=minutes + 1).contains(&messages), "{messages} in {minutes} minutes");
+    // It says that nothing changed, in as few words.
+    let still = kinds(&quiet, 0, "still");
+    assert!(still.len() >= messages - 3 && still.iter().all(|(.., bytes)| *bytes < 200), "{quiet:?}");
 
     // A change costs what changed.
     let studio = lists("studio", 2, &[(5, Some("At work"))]);
@@ -519,7 +578,7 @@ async fn followed(two: &Two) -> Followed {
             async { Ok(kuvo_server::RouteReply::stream::<200>("text/event-stream", body)) }
         });
         let follows = session_follow::Follows::new(at.reader(), at.relay_handle(), at.reach_again());
-        kuvo_peers::routes::register(&mut routes, at.reader(), devices, follows, Default::default, None, None, None);
+        kuvo_peers::routes::register(&mut routes, at.reader(), devices, follows, Default::default, || {}, None, None, None);
         let dispatcher = routes.build(Default::default());
         if side == 1 {
             serves = session_follow::serve(at.reader(), at.relay_handle().unwrap(), dispatcher.downgrade(), owners);

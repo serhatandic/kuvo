@@ -627,8 +627,9 @@ impl Workspace {
                     }
                     view.update(cx, |view, cx| view.shown(cx));
                 }
-                // Settings opens on your computers as they are now, where they aren't followed.
-                if area == Area::Settings && self._computers_follow.is_none() {
+                // Settings opens on your computers as they are now, where they aren't followed. (Asked,
+                // the box also looks whether one that's to erase itself did: not by itself.)
+                if area == Area::Settings && (self._computers_follow.is_none() || self.erasing) {
                     self.read_computers(cx);
                 }
                 // The keyboard stays in the window, where the areas' keys are (in a bot's

@@ -105,7 +105,8 @@ async function cutOff({ relay, setup, Studio, Lab, renews, grace, saves, takesOv
     // On its new connection, the pass it had while it was the main computer.
     const old = Buffer.alloc(25), from = Date.now();
     old[0] = 8; pass.copy(old, 1); old.writeBigUInt64BE(BigInt(from), 17);
-    await until(() => relay.say(Studio.address, old), "Studio never came back.", 60000, 20);
+    // (After this long, its next try is up to 78 seconds away.)
+    await until(() => relay.say(Studio.address, old), "Studio never came back.", 90000, 20);
     await until(() => relay.heard.some(row => !row.up && row.at >= from && row.who === Studio.address.toString("base64url") && row.renewed === false), "The old pass wasn't refused.", 5000, 20);
     assert.ok(!relay.heard.some(row => row.at >= from && row.who === Studio.address.toString("base64url") && row.renewed));
     assert.equal(relay.lease(setup).holder, Lab.key);

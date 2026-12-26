@@ -231,12 +231,36 @@ async fn an_agent_that_outlived_its_resident_reaches_its_tools_at_the_same_addre
         let next = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
         assert_eq!(next.port().await.unwrap(), port);
         next.keep_keys(&BTreeSet::from(["ses_one".to_owned()])).unwrap();
+        let saved = kuvo_store::files::file_stamp(&record).unwrap().unwrap();
+        next.keep_keys(&BTreeSet::from(["ses_one".to_owned()])).unwrap();
+        assert_eq!(kuvo_store::files::file_stamp(&record).unwrap(), Some(saved));
         let (status, answer) = call(&one, 1, None).await;
         assert_eq!(status, 200);
         assert_eq!(said(&answer), "ses_one");
         assert_eq!(call(&two, 2, None).await.0, 401);
         next.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn a_failed_key_removal_is_still_a_change_on_the_next_save() {
+    let scratch = tempfile::tempdir().unwrap();
+    let record = scratch.path().join("relay.json");
+    let first = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
+    first.hold("ses_gone", 1).await.unwrap();
+    first.shutdown().await;
+    let next = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
+    next.port().await.unwrap();
+    let saved = scratch.path().join("saved");
+    std::fs::rename(&record, &saved).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    next.keep_keys(&BTreeSet::new()).unwrap_err();
+    std::fs::remove_dir(&record).unwrap();
+    std::fs::rename(saved, &record).unwrap();
+    next.keep_keys(&BTreeSet::new()).unwrap();
+    let current: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+    assert_eq!(current["keys"], json!({}));
+    next.shutdown().await;
 }
 
 // When a restart cannot read every holder, it cannot conclude that an agent is gone.

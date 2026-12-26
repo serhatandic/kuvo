@@ -26,10 +26,20 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Kuvo asks clipboard histories to skip values copied from the Vault where supported. It clears its copy after a minute if you haven’t copied anything else.
 - Windows Setup and Kuvo’s launcher use the system’s libraries and include the runtime they need.
 - The terminal installer on a Mac checks Kuvo’s signature before it opens a copy you already have.
+- Kuvo writes much less to your disk while agents work: a file that says the same as before isn't saved again, and more changes save only what changed.
+- A computer that was off or restarted gets only what changed meanwhile. Before, it could be sent every archived conversation again, more than once.
+- After an interrupted move, an empty folder left on the receiving computer no longer blocks another attempt.
+- Moving a conversation with many subagents takes fewer disk writes on the receiving computer.
+- Moving a conversation waits on fewer disk writes while keeping the original safe through the handoff.
+- Restarting Kuvo skips disk writes for unchanged bot files and an up-to-date conversation list.
+
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.
+- If you press Stop or Send Now while an agent is starting, your next message brings along the one it missed, including the paths to its files.
 - Storage can put away a worktree while checking what deleting its session would remove. That check could make Git say the worktree was busy or had changed.
 - Opening the model picker no longer starts Codex a second time to check a version Kuvo already knows.
+- Kuvo does less disk work when starting up, especially after an update.
 - After an update, new Codex conversations use the new permission checks even while another is waiting for your answer. If a conversation needs to switch Codex processes while it still has background work, Kuvo asks you to retry after that work ends.
+- A computer you remove, or erase from afar, hears it whenever it's back within a year, also when another computer became the main one since, or when it was the main computer itself, like a lost laptop. Before, it lost its access but could keep its data. The computer that removed it says so once and then needs no connection for it any more.
 - If you put your main computer back from a backup, what you changed since then stays: passwords, logins you removed, who may use one, pauses and your setup’s settings. Your other computers give it all back. Before, the older ones could come back on every computer.
 - A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.
 - On Linux, Kuvo’s browser can use the protection that comes with Google Chrome or Chromium. If it runs without that protection, the computer’s page in Settings explains what helps.

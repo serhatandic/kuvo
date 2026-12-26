@@ -230,16 +230,19 @@ that base with `setupListsAt`. Only an exact match renews it. Earlier delta read
 still get an empty delta each minute, and whole-list readers still get full copies.
 With `line.setup-list-rows`, bots and projects that changed go one by one: `botRows` and
 `projectRows`, with `botsGone` and `projectsGone` for the others. Projects are then in the order of
-their folders.
+their folders. With `line.setup-list-fields`, a session that changed goes in `sessionFields`: by its
+ID, each field that changed as it is now, or `null` where it's gone. A new one stays in `sessions`.
 
 A box that just started doesn't know what the others kept. With `line.setup-lists-check` it asks
 instead of sending everything: `setupListsCheck` has a digest of each section in `parts`, and in
 `rows` one for each group of sessions (a session's group is the first four bytes of its ID's
 SHA-256, big-endian, modulo the number of groups). The answer `setupListsHas` names the revision
 kept (`base`), the `parts` and `groups` that differ, and each session kept in those groups with its
-digest. Nothing different: `base` is the acknowledged revision. Otherwise a `setupListsDelta` on
-`base` follows. A box that kept nothing, or too much of whose copy differs, answers
-`setupListsAck: 0` and gets a full copy, as does one that doesn't answer within a minute.
+digest. Accounts, sign-in and what was asked may not be read yet as a box starts: they aren't gone
+for that, and `unread` has the digests kept of them, so they go only where they turn out to differ.
+Nothing different: `base` is the acknowledged revision. Otherwise a `setupListsDelta` on `base`
+follows. A box that kept nothing, or too much of whose copy differs, answers `setupListsAck: 0` and
+gets a full copy, as does one that doesn't answer within a minute.
 
 What doesn't fit one mail goes in parts of 40,000 characters, and counts only once all of them are
 there. A box with `line.long-lists` takes up to 1,500 parts, about 45 MB. Any other takes 200, about
@@ -258,6 +261,9 @@ With `line.activity-revisions`, the minute heartbeat can also confirm unchanged 
 (`noticeMarksAt`). A receiver missing a revision asks for copies. The same heartbeat can
 check a signed document inventory (`docs.same`) and the main computer’s Work Queue
 (`workQueue.check`). Older readers keep their separate exchanges.
+With `line.still`, a heartbeat marked `still: true` is one to remember, by its `at`. While the next
+ones say the same, they have only `at` and that time in `still`. A box that doesn't have it asks for
+copies with `missing: []`, and is told all of it.
 Client topics are unchanged.
 
 With `models.told`, a computer's models travel apart from its lists, whose `catalog` stays empty.
@@ -395,7 +401,8 @@ every older one. The inventory is in [stored formats](../docs/architecture/store
   `agents` or `activity` report dated later than the latest recorded date of numbered mail signals
   a rollback. Dates (`at`, milliseconds) on numbered mail count at most a day ahead of receipt.
   For undated numbered mail use the earlier of receipt and the time given by `n`. During rollback
-  that cutoff still applies to dated mail. Undated mail, including `vaultCopies`, is accepted
+  that cutoff still applies to dated mail. If the sender's clock is set back, the receiver can
+  refuse genuine dated mail for up to a day. Undated mail, including `vaultCopies`, is accepted
   and can repeat. The next accepted number ends the exception. Signed pieces of an update
   (`release`) travel unnumbered regardless of rollback because beta 103 requires that exact shape.
 - To a peer with `line.mail-bytes`, an envelope with base64 texts of 512 characters or more may carry
@@ -576,6 +583,22 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   target. When the target comes back, it checks the main's signed instruction before it acts. It
   acknowledges only once its engine, its agents' sign-ins and its integration keys are cleared. A
   wipe still verifies an already journaled backup or removal plan before erasing.
+  A target that doesn't answer at once has its removal left with the relay (`relay/README.md`, "What's
+  left for removed computers"): a `setup-shared` document `{removal: "left", setup, key, operation, wipe,
+  until, term, sequence, primary}`, signed by the main and sealed for the target like removal mail, with
+  the lists that lead to that main (`introduced`, as in a checkpoint). It's left once, and anew only by
+  another main or after a change (a cancelled wipe). The main then offers it directly once more
+  (`left: true`) and stops: alone, it closes its connection two minutes later and has no lease. The target
+  asks for it when the relay answers its lease question with 403, or when it's offered with `left`. It
+  acts only where the signer is the main the relay names, its own lists vouch for that one ("Who can
+  lead"), the year (`until`) isn't over, `term` isn't below the turn it followed last, and that main hasn't
+  listed it since (`sequence`). `wipe: false` never erases. It gives the relay one signed
+  `{removal: "completed"}` (or `"review"` with why it can't be erased), and tells the main too (`done` with
+  `kept: true`, which needs no answer). The main reads that when a client reads `kuvo/computers`, once a
+  minute at most, or as an answer says `done: true` (about its lease, or as it leaves a removal that
+  another main left before it), and then has it deleted. A computer that let go of its setup directly
+  tells the relay too where its main doesn't answer, for a day at most (`localUnlink.until`). With an
+  earlier relay (400) the main offers it itself for as long as it takes, as before.
 - **Retired daily backups.** New computers no longer offer daily backup or Vault backup routes.
   Older computers may still advertise them; new clients should not offer them. Existing files
   and the safety copies before format changes and moves remain untouched.

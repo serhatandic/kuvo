@@ -84,15 +84,15 @@ pub async fn resident_info_diagnostic(home: &Path, pid: u32) -> io::Result<Value
 
 /// The process of the resident recorded here.
 pub(crate) fn resident(home: &Home) -> io::Result<Option<u32>> {
-    let Some(record) = files::read(&home.run().join("serve.json"))? else { return Ok(None) };
-    Ok(Some(serde_json::from_slice::<ServeRecord>(&record)?.pid))
+    Ok(files::read_process::<ServeRecord>(&home.run().join("serve.json"))?.map(|record| record.pid))
 }
 
 /// Whether the resident recorded here runs: that very process, not another program given its number
 /// since. A record nobody can read names none.
 pub fn resident_runs(home: &Home) -> io::Result<bool> {
-    let Some(bytes) = files::read(&home.run().join("serve.json"))? else { return Ok(false) };
-    let Ok(record) = serde_json::from_slice::<ServeRecord>(&bytes) else { return Ok(false) };
+    let Some(record) = files::read_process::<ServeRecord>(&home.run().join("serve.json"))? else {
+        return Ok(false);
+    };
     let process = match ProcessIdentity::read(record.pid) {
         Ok(Some(process)) if !kuvo_os::process::of_another_account(record.pid) => process,
         Ok(_) => return Ok(false),
@@ -155,8 +155,7 @@ pub(crate) async fn answers(client: &reqwest::Client, run: &Path, pid: u32) -> i
 }
 
 fn record(run: &Path, pid: u32) -> io::Result<Option<ServeRecord>> {
-    Ok(files::read(&run.join("serve.json"))?
-        .and_then(|bytes| serde_json::from_slice::<ServeRecord>(&bytes).ok())
+    Ok(files::read_process::<ServeRecord>(&run.join("serve.json"))?
         .filter(|record| record.pid == pid))
 }
 

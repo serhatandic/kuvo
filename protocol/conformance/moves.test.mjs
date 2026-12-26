@@ -11,7 +11,7 @@ import { gzipSync } from "node:zlib";
 import { boxBinary, firstTold, isolatedEnv, openLine, readJSON, request, scratch, until, withoutPersonLine, write } from "./adapter.mjs";
 import { announcedBy, loadWire, mailBetween, wireFixture } from "./paired.mjs";
 import { bench as conformanceBench } from "./bench.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
 import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession, askFirst, sessionAsks } from "./claude.mjs";
@@ -195,7 +195,7 @@ test("a newer move announcement leads to the next computer until it expires", { 
   }
   await until(async () => (await request(target, "GET", "kuvo/agents/api/session/" + recent)).status === 200 &&
     fs.existsSync(path.join(there.home, "run/peer-agents.json")) &&
-    readJSON(path.join(there.home, "run/peer-agents.json"))[main.key]?.list.some(row => row.session === local),
+    announcedAgents(there.home)[main.key]?.list.some(row => row.session === local),
   "The new owner did not learn the letter's sender");
   const letter = path.join(here.home, "run/outbox/sending/ltr_followSecondMove.json");
   write(letter, JSON.stringify({ from: local, to: recent, text: "What changed?", peer: member.key, wait: false, at: Date.now() }));
@@ -784,7 +784,7 @@ test("a Codex conversation brings its native rollout and portable rows to anothe
   const srcProcess = source.start(), targetProcess = target.start();
   let [src, dest] = await Promise.all([srcProcess.ready(), targetProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "The source did not hear from the destination", 15000);
   await readyToMove(src, id, member);
@@ -866,7 +866,7 @@ test("an agent without portable native files starts from the carried transcript 
   const srcProcess = source.start(), targetProcess = target.start();
   const [src, dest] = await Promise.all([srcProcess.ready(), targetProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "The source did not hear from the destination", 15000);
   await readyToMove(src, id, member);
@@ -921,7 +921,7 @@ test("a Claude Code chat carries its native files and merges shared memory besid
   write(path.join(placed,"memory","MEMORY.md"),"Keep the destination's memory.\n");
   const srcProcess=source.start(), targetProcess=target.start();
   const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
-  await until(()=>{try{return readJSON(path.join(source.home,"run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
+  await until(()=>{try{return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
   await readyToMove(src,id,member);
   if(process.platform!=="win32"){
     const outside=path.join(source.home,"outside-native.txt");write(outside,"Not a native conversation.");
@@ -973,7 +973,7 @@ test("a move leaves another session's native conversation and the source untouch
     write(path.join(computer.env.CODEX_HOME,relative),JSON.stringify({text})+"\n");
   }
   const srcProcess=source.start(),targetProcess=target.start();const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
-  await until(()=>{try{return readJSON(path.join(source.home,"run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
+  await until(()=>{try{return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers");}catch{return false;}},"The source did not hear from the destination",15000);
   await readyToMove(src,moving,member);
   const begun=await request(src,"POST","kuvo/moves",{kind:"chat",id:moving,to:member.key,receipt:true});assert.equal(begun.status,202,begun.text);
   const movement=begun.json.move.id;
@@ -1290,7 +1290,7 @@ test("a destination rolls back the import that stopped before recording arrival 
   const srcProcess = source.start(), destinationBefore = destination.start();
   const [src] = await Promise.all([srcProcess.ready(), destinationBefore.ready()]);
   await until(() => {
-    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "The source did not hear from the destination", 15000);
   await readyToMove(src, root, member);
@@ -1601,6 +1601,11 @@ test("retiring a source after a failed deletion keeps its complete backup", {
     () => "The source did not save its failed cleanup\n" + source.log() + "\n" + target.log(), 30000);
   const cleanup = await request(resident, "GET", route);
   assert.match(cleanup.json?.note, /original is retired/i);
+  // Before retiring even the first child, the source commits both the
+  // complete backup and where this same backup will go after a restart.
+  const held = readJSON(path.join(here.home, "run/moves", id + ".json"));
+  assert.equal(held.kept, true);
+  assert.equal(typeof held.trash, "string");
   assert.ok(hasAgentSession(here, root));
   assert.ok(!hasAgentSession(here, child));
   assert.ok(hasAgentSession(there, root));
@@ -1612,6 +1617,7 @@ test("retiring a source after a failed deletion keeps its complete backup", {
   await moveRetired(here, id, () => restarted.log());
   assert.deepEqual(agentSessionIds(here), []);
   const backup = readJSON(path.join(here.home, "run/moves/left.json")).find(row => row.id === id);
+  assert.equal(backup.trash, held.trash);
   const contents = [root, child].map(id => {
     const folder = path.join(backup.trash, "conversation", id);
     return [readJSON(path.join(folder, "session.json")).id, readJSON(path.join(folder, "messages.json"))[0].text];
@@ -2477,25 +2483,16 @@ test("a brief relay drop during a move neither marks the peer away nor sends a d
   const session = "ses_briefDrop", directory = path.join(here.home, "chats");
   fs.mkdirSync(directory, { recursive: true });
   here.agents.seed(session, { directory });
-  const { openOneWay, Frame } = await testMail(t);
+  const outgoing = mailBetween(relay, await testMail(t), here, there);
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
-  const [sourceKey] = [main, member].map(peer => Buffer.from(peer.key, "base64url"));
-  const [, targetSecret] = [here, there].map(peer =>
-    Buffer.from(readJSON(path.join(peer.home, "run/link.json")).key, "base64url"));
   let offers = 0;
   let heldOffer = null;
   const release = relay.intercept(from, to, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    try {
-      const { payload } = openOneWay(packet.payload.subarray(5), targetSecret, sourceKey);
-      const move = JSON.parse(payload).move;
-      if (move?.op === "offer") {
-        offers += 1;
-        heldOffer ??= packet;
-        return true;
-      }
-    } catch {}
-    return false;
+    const move = outgoing.read(packet)?.move;
+    if (move?.op !== "offer") return false;
+    offers += 1;
+    heldOffer ??= move;
+    return true;
   });
   t.after(release);
   const [source] = await Promise.all([here.start().ready(), there.start().ready()]);
@@ -2528,7 +2525,7 @@ test("a brief relay drop during a move neither marks the peer away nor sends a d
   assert.equal(mid.json.state, "moving", mid.text);
 
   release();
-  relay.replay(heldOffer);
+  outgoing.send({ move: heldOffer });
   await until(async () => {
     const reply = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
     assert.notEqual(reply.json?.state, "failed", reply.text);
@@ -2551,22 +2548,20 @@ test("a destination resumes a partial move after restarting", {
   here.agents.seed(session, { directory, messages: [{ type: "user", text: said }] });
   write(path.join(here.home, "wakes", session, "session"), session);
   write(path.join(here.home, "wakes", session, "wakes", "4102444800-Part01"), "Later");
-  const { openOneWay, Frame } = await testMail(t);
+  const codec = await testMail(t);
+  const outgoing = mailBetween(relay, codec, here, there);
+  const incoming = mailBetween(relay, codec, there, here);
   const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
-  const [sourceKey, targetKey] = [main, member].map(peer => Buffer.from(peer.key, "base64url"));
-  let remaining, firstAck, restarting = false, announced = false;
+  let remaining, firstAck;
   const release = relay.intercept(from, to, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const move = JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 2), sourceKey).payload).move;
+    const move = outgoing.read(packet)?.move;
     if (move?.op !== "part" || move.i === 0) return false;
-    remaining ??= { packet, move };
+    remaining ??= move;
     return true;
   });
   t.after(release);
   t.after(relay.intercept(to, from, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { move, agents } = JSON.parse(openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 1), targetKey).payload);
-    if (restarting && agents?.features?.includes("moves.two-computers")) announced = true;
+    const move = incoming.read(packet)?.move;
     if (move?.op === "got" && move.i === 0) firstAck = move;
     return false;
   }));
@@ -2578,8 +2573,8 @@ test("a destination resumes a partial move after restarting", {
   const { id } = begun.json.move;
   await until(() => remaining && firstAck, "The destination did not keep the first part", 15000);
   assert.equal(firstAck.id, id);
-  assert.equal(remaining.move.of, 2);
-  assert.equal(remaining.move.i, 1);
+  assert.equal(remaining.of, 2);
+  assert.equal(remaining.i, 1);
   assert.equal(agentSessionIds(there).length, 0);
   for (const [resident, place, progress] of [
     [source, member.name, "Moving to " + member.name + "…"],
@@ -2595,12 +2590,20 @@ test("a destination resumes a partial move after restarting", {
   }
   await targetProcess.stop();
   await until(() => !relay.has(to), "The stopped destination did not leave the relay");
-  restarting = true;
+  const afterStop = relay.delivered.length;
   const restarted = there.start();
   await restarted.ready();
-  await until(() => announced, () => "The restarted destination did not announce that it could receive moves\n" + restarted.log());
+  // The destination can confirm or amend its last announcement instead of repeating it.
+  await until(() => {
+    const known = announcedAgents(here.home)[member.key];
+    if (!known?.features?.includes("moves.two-computers")) return false;
+    return incoming.sent(afterStop).some(({ agents, agentsDelta, agentsAt }) => {
+      const at = agents?.at ?? agentsDelta?.at ?? agentsAt;
+      return at != null && at === known.at;
+    });
+  }, () => "The restarted destination did not announce that it could receive moves\n" + restarted.log());
   release();
-  relay.replay(remaining.packet);
+  outgoing.send({ move: remaining });
   await moveRetired(here, id, () => sourceProcess.log() + "\n" + restarted.log());
   const receipt = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
   assert.equal(receipt.json.state, "done", receipt.text);
@@ -2641,7 +2644,7 @@ test("a move carries replay evidence saved after the first offer", {
   const sourceProcess = here.start(), destinationProcess = there.start();
   const [source] = await Promise.all([sourceProcess.ready(), destinationProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(here.home, "run/peer-agents.json"))[member.key]?.features?.includes("data.forward-evidence"); }
+    try { return announcedAgents(here.home)[member.key]?.features?.includes("data.forward-evidence"); }
     catch { return false; }
   }, "The destination did not announce support for forwarding evidence");
   await readyToMove(source, session, member);
@@ -2792,7 +2795,7 @@ test("handoff preserves a settled forwarding decision and rejects a conflicting 
   const sourceProcess = here.start(), targetProcess = there.start();
   const [source] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(here.home, "run/peer-agents.json"))[member.key]?.features?.includes("data.forward-evidence"); }
+    try { return announcedAgents(here.home)[member.key]?.features?.includes("data.forward-evidence"); }
     catch { return false; }
   }, "The destination did not announce support for forwarding evidence");
   for (const { session, conflict, file, settled } of cases) {
@@ -2933,7 +2936,7 @@ for (const reverse of [false, true]) {
     let dest = started[1];
     await until(() => {
       try {
-        return readJSON(path.join(source.home, "run/peer-agents.json"))[to.key]?.features?.includes("moves.two-computers");
+        return announcedAgents(source.home)[to.key]?.features?.includes("moves.two-computers");
       } catch { return false; }
     }, () => "The source did not hear the destination's move capability\n" + destProcess.log(), 15000);
     await readyToMove(src, job, to);
@@ -3293,7 +3296,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   const targetProcess = there.start();
   const [source] = await Promise.all([here.start().ready(), targetProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(here.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.check"); }
+    try { return announcedAgents(here.home)[member.key]?.features?.includes("moves.check"); }
     catch { return false; }
   }, "The source did not hear the destination's move checks", 15000);
   await readyToMove(source, id, member);
@@ -3325,7 +3328,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   const signedOut = there.start();
   await signedOut.ready();
   await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-out destination did not reconnect");
-  await until(() => readJSON(path.join(here.home,"run/peer-agents.json"))[member.key]?.at >= signedOutAt, "The source did not hear the restarted destination");
+  await until(() => announcedAgents(here.home)[member.key]?.at >= signedOutAt, "The source did not hear the restarted destination");
   await readyToMove(source, id, member);
   await refuses();
   await signedOut.stop();
@@ -3334,7 +3337,7 @@ test("an unavailable destination or missing sign-in refuses before work is held"
   const signedInAt = Date.now();
   await there.start().ready();
   await until(() => relay.has(Buffer.from(member.address,"base64url")), "The signed-in destination did not reconnect");
-  await until(() => readJSON(path.join(here.home,"run/peer-agents.json"))[member.key]?.at >= signedInAt, "The source did not hear the restarted destination");
+  await until(() => announcedAgents(here.home)[member.key]?.at >= signedInAt, "The source did not hear the restarted destination");
   await readyToMove(source, id, member);
 
   const { sealOneWay, openOneWay, frame, Frame } = await testMail(t);
@@ -3406,36 +3409,34 @@ test("a chat's wake-ups stay held until its new computer owns it", {
     wakes: wakes.map(wake => [wake.name, wake.summary, wake.note]), watches: watches.map(watch => [watch.letters, watch.every, watch.note, watch.reading.last]) });
   const kept = (directory, hold = "user-paused") => ({ hold, directory, wakes: [["4102444800-Keep01-1w", "The plan", wake]],
     watches: [["Plan01", "1h", "Say what changed.", "2/1 1"]] });
-  const { openOneWay, Frame } = await testMail(t);
+  const codec = await testMail(t);
+  const outgoing = mailBetween(relay, codec, here, there);
+  const incoming = mailBetween(relay, codec, there, here);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
-  const remote = Buffer.from(main.key, "base64url");
-  let switchPacket;
+  let firstSwitch;
   const release = relay.intercept(from, to, packet => {
-    if (packet.payload[0] !== 5) return false;
-    try {
-      const { payload } = openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 2), remote);
-      if (JSON.parse(payload).move?.op !== "switch") return false;
-      switchPacket = packet;
-      return true;
-    } catch { return false; }
+    const move = outgoing.read(packet)?.move;
+    if (move?.op !== "switch") return false;
+    firstSwitch = move;
+    return true;
   });
   t.after(release);
   const srcProcess = here.start(binary, { KUVO_CHATS: sourceChats });
   const dstProcess = there.start();
   const [source, destination] = await Promise.all([srcProcess.ready(), dstProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(here.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(here.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "The source did not hear the destination's move capability", 15000);
   await readyToMove(source, session, member);
   const begun = await request(source, "POST", "kuvo/moves", { kind: "chat", id: session, to: member.key, receipt: true });
   assert.equal(begun.status, 202, begun.text);
   const id = begun.json.move.id;
-  await until(() => switchPacket, "The held wake-ups did not reach their destination", 15000);
+  await until(() => firstSwitch, "The held wake-ups did not reach their destination", 15000);
   assert.deepEqual(as(wakesOf(here.home, session)), kept(sourceChats, "moving:" + id));
   assert.deepEqual(as(wakesOf(there.home, session)), kept(path.join(there.home, "chats"), "moving:" + id));
   release();
-  relay.replay(switchPacket);
+  outgoing.send({ move: firstSwitch });
   const logs = () => srcProcess.log() + "\n" + dstProcess.log();
   await moveRetired(here, id, logs);
   const first = await request(source, "GET", "kuvo/moves/receipt?id=" + id);
@@ -3466,10 +3467,9 @@ test("a chat's wake-ups stay held until its new computer owns it", {
   await until(async () => (await there.agents.rows(destination, session)).at(-1)?.type === "idle", "The new owner did not finish its note");
   let returnSwitch;
   const releaseReturn = relay.intercept(to, from, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { payload } = openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 1), Buffer.from(member.key, "base64url"));
-    if (JSON.parse(payload).move?.op !== "switch") return false;
-    returnSwitch = packet;
+    const move = incoming.read(packet)?.move;
+    if (move?.op !== "switch") return false;
+    returnSwitch = move;
     return true;
   });
   t.after(releaseReturn);
@@ -3481,7 +3481,7 @@ test("a chat's wake-ups stay held until its new computer owns it", {
   await until(() => returnSwitch, "The returning copy did not reach its activation");
   assert.equal(leftNote(), wake);
   releaseReturn();
-  relay.replay(returnSwitch);
+  incoming.send({ move: returnSwitch });
   await moveRetired(there, back.json.move.id, logs);
   const returned = await request(destination, "GET", "kuvo/moves/receipt?id=" + back.json.move.id);
   assert.equal(returned.status, 200, returned.text);
@@ -3493,9 +3493,7 @@ test("a chat's wake-ups stay held until its new computer owns it", {
   const letter = "ltr_returnedOwner", tool = path.join(here.home, "run/replies", letter);
   let mailed = 0;
   t.after(relay.intercept(from, to, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { payload } = openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 2), remote);
-    if (JSON.parse(payload).letter?.id === letter) mailed++;
+    if (outgoing.read(packet)?.letter?.id === letter) mailed++;
     return false;
   }));
   write(tool + ".alive", "");
@@ -3596,7 +3594,7 @@ test("a tool that gives up leaves its letter on the way without waiting", { time
     until(async () => (await request(resident, "GET", "kuvo/agents/api/session/" + session)).status === 200,
       "The conversation's agent did not become ready")));
   await until(() => {
-    try { return readJSON(path.join(there.home, "run/peer-agents.json"))[main.key]?.list.some(row => row.session === sender); }
+    try { return announcedAgents(there.home)[main.key]?.list.some(row => row.session === sender); }
     catch { return false; }
   }, "The destination did not learn the letter's sender");
   const id = "ltr_leaveWithoutWaiting", read = "ltr_cancelRead";
@@ -3653,7 +3651,7 @@ test("a letter that waits hears the authenticated answer after the sender restar
   const target = there.start();
   const [src, dst] = await Promise.all([source.ready(), target.ready()]);
   const listed = (computer, peer, session) => {
-    try { return readJSON(path.join(computer.home, "run/peer-agents.json"))[peer.key]?.list?.some(row => row.session === session); }
+    try { return announcedAgents(computer.home)[peer.key]?.list?.some(row => row.session === session); }
     catch { return false; }
   };
   await until(() => listed(here, member, recipient) && listed(there, main, sender),
@@ -4203,15 +4201,16 @@ test("a refused letter becomes one queued note to the conversation that sent it"
   there.agents.seed(recipient, { metadata: { "kuvo.archived": true }, directory: path.join(there.home, "chats") });
   const id = "ltr_refusedByOwner", sending = path.join(here.home, "run/outbox/sending");
   const file = path.join(sending, id + ".json");
-  const { sealOneWay, openOneWay, Frame, frame } = await testMail(t);
+  const codec = await testMail(t);
+  const { sealOneWay, Frame, frame } = codec;
+  const incoming = mailBetween(relay, codec, there, here);
   const ownKey = Buffer.from(main.key, "base64url"), address = Buffer.from(main.address, "base64url");
   const rejecting = Buffer.from(member.address, "base64url");
   let receipt;
   const release = relay.intercept(rejecting, address, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { payload } = openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 1), Buffer.from(member.key, "base64url"));
-    if (JSON.parse(payload).delivered?.id !== id) return false;
-    receipt = packet;
+    const delivered = incoming.read(packet)?.delivered;
+    if (delivered?.id !== id) return false;
+    receipt = delivered;
     return true;
   });
   t.after(release);
@@ -4234,7 +4233,7 @@ test("a refused letter becomes one queued note to the conversation that sent it"
   const { message } = sealOneWay(forged, Buffer.alloc(32, 3), ownKey);
   other.send(address, frame(Frame.mail, 0, message));
   release();
-  relay.replay(receipt);
+  incoming.send({ delivered: receipt });
 
   const notice = await until(() => fs.readdirSync(sending).find(name =>
     name.endsWith(".json") && name !== path.basename(file)), "No notice was saved for the held sender");
@@ -4284,25 +4283,23 @@ test("an answer left by a tool reaches the new owner once", {
     { until: "respond-to-moved-conversation" },
     { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: localAnswer } } },
   ]);
-  const { openOneWay, Frame } = await testMail(t);
+  const codec = await testMail(t);
+  const outgoing = mailBetween(relay, codec, here, there);
+  const incoming = mailBetween(relay, codec, there, here);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
-  const sender = Buffer.from(main.key, "base64url"), secret = Buffer.alloc(32, 2);
   let switching;
   const sentNotes = [], noteReceipts = [];
   const release = relay.intercept(from, to, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { payload } = openOneWay(packet.payload.subarray(5), secret, sender);
-    const mail = JSON.parse(payload);
+    const mail = outgoing.read(packet);
+    if (!mail) return false;
     if (mail.letter?.note) sentNotes.push(mail.letter.id);
     if (mail.move?.op !== "switch") return false;
-    switching = packet;
+    switching = mail.move;
     return true;
   });
   t.after(release);
   t.after(relay.intercept(to, from, packet => {
-    if (packet.payload[0] !== Frame.mail) return false;
-    const { payload } = openOneWay(packet.payload.subarray(5), Buffer.alloc(32, 1), Buffer.from(member.key, "base64url"));
-    const { delivered } = JSON.parse(payload);
+    const delivered = incoming.read(packet)?.delivered;
     if (delivered) noteReceipts.push(delivered);
     return false;
   }));
@@ -4310,13 +4307,13 @@ test("an answer left by a tool reaches the new owner once", {
   const [source] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
   const logs = () => sourceProcess.log() + "\n" + targetProcess.log();
   await until(() => {
-    try { return readJSON(path.join(here.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(here.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, () => "The source did not hear the destination's move capability\n" + logs(), 15000);
   await readyToMove(source, session, member);
   await until(() => {
     try {
-      const listed = readJSON(path.join(there.home, "run/peer-agents.json"))[main.key]?.list ?? [];
+      const listed = announcedAgents(there.home)[main.key]?.list ?? [];
       return [session, responder].every(id => listed.some(agent => agent.session === id));
     } catch { return false; }
   }, "The source did not announce both local correspondents", 15000);
@@ -4364,7 +4361,7 @@ test("an answer left by a tool reaches the new owner once", {
   assert.deepEqual(await agentUsers(there, session), []);
   assert.deepEqual(sentNotes, []);
   release();
-  relay.replay(switching);
+  outgoing.send({ move: switching });
   await moveRetired(here, begun.json.move.id, logs);
   await until(async () => !fs.existsSync(reply + ".json") &&
     (await agentUsers(there, session)).some(message => message.text?.includes(answer)),
@@ -4681,7 +4678,7 @@ test("a managed attachment moves with both its typed references and its receipt"
   const sourceProcess = source.start(undefined, { KUVO_MAC_ATTACHMENTS: macAttachments }), targetProcess = target.start();
   const [here] = await Promise.all([sourceProcess.ready(), targetProcess.ready()]);
   await until(() => {
-    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("moves.two-computers"); }
+    try { return announcedAgents(source.home)[member.key]?.features?.includes("moves.two-computers"); }
     catch { return false; }
   }, "The source did not hear the destination's move capability", 15000);
   await readyToMove(here, session, member);
@@ -5040,18 +5037,16 @@ for (const change of [{title:"Renamed on the way"},{metadata:{"kuvo.archived":tr
   const sourceFile=path.join(source.env.CODEX_HOME,relative);
   const original=JSON.stringify({type:"session_meta",payload:{id:native,cwd:chats}})+"\n";
   write(sourceFile,original);
-  const {openOneWay,Frame}=await testMail(t);
-  const [from,to]=[main,member].map(peer=>Buffer.from(peer.address,"base64url"));
-  const offers=new Set();let held, hold=true;
-  t.after(relay.intercept(from,to,packet=>{
-    if(packet.payload[0]!==Frame.mail)return false;
-    const {payload}=openOneWay(packet.payload.subarray(5),Buffer.alloc(32,2),Buffer.from(main.key,"base64url"));
-    const move=JSON.parse(payload).move;
-    if(move?.op==="offer"&&!offers.has(move.generation)){
-      offers.add(move.generation);
-      if(offers.size===1)held=packet;
-    }
-    return hold&&move?.op==="offer"&&move.generation===1;
+  const outgoing = mailBetween(relay, await testMail(t), source, target);
+  const [from, to] = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
+  const offers = new Set();
+  let held, hold = true;
+  t.after(relay.intercept(from, to, packet => {
+    const move = outgoing.read(packet)?.move;
+    if (move?.op !== "offer") return false;
+    offers.add(move.generation);
+    held ??= move;
+    return hold && move.generation === 1;
   }));
   const srcProcess=source.start(),targetProcess=target.start();
   const [src,dest]=await Promise.all([srcProcess.ready(),targetProcess.ready()]);
@@ -5061,7 +5056,10 @@ for (const change of [{title:"Renamed on the way"},{metadata:{"kuvo.archived":tr
   await until(()=>held,()=>srcProcess.log(),15000);
   const action="kuvo/sessions/"+session+(change.title?"/rename":"/archive"), payload=change.title?change:{archived:true};
   const patched=await request(src,"POST",action,payload,agentHeaders,30000);
-  assert.equal(patched.status,409,patched.text);hold=false;relay.replay(held);
+  assert.equal(patched.status,409,patched.text);
+  // Other mail can pass the offer while the change is refused. Retry the same generation.
+  hold = false;
+  outgoing.send({ move: held });
   await moveRetired(source,begun.json.move.id,()=>srcProcess.log()+"\n"+targetProcess.log(),90000);
   const receipt=await request(src,"GET","kuvo/moves/receipt?id="+begun.json.move.id);
   assert.equal(receipt.json.state,"done",receipt.text);
@@ -5126,7 +5124,7 @@ test("queue and wake-up changes reach the owner after a conversation moves", { t
     return read.json?.owner?.key === member.key && read.json.owner.reachable;
   }, "The old owner never learned the new owner's reach.", 20000);
   await until(async () => {
-    try { return readJSON(path.join(source.home, "run/peer-agents.json"))[member.key]?.features?.includes("data.ownership"); }
+    try { return announcedAgents(source.home)[member.key]?.features?.includes("data.ownership"); }
     catch { return false; }
   }, "The new owner did not advertise owner writes.", 20000);
   await until(async () => (await request(to, "GET", `kuvo/data/owner?kind=conversations&id=${id}`, undefined, app)).json?.owner?.local === true,

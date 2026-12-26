@@ -13,7 +13,7 @@ import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { stopFixtureHolders } from "./claude.mjs";
 import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 import { editItem, forgetActs, refuseSaves, saveChange, saveItems, saveOlderItems, saveState, savedChanges, savedFence, savedItem, savedItems,
@@ -5351,7 +5351,7 @@ test("a label restore preview returns promptly when the relay cannot reach the m
   const [ar, br] = await Promise.all([a.ready(), b.ready()]);
   await Promise.all([connectQueue(studio, ar), connectQueue(lab, br)]);
   await until(() => {
-    try { return JSON.parse(readFileSync(path.join(lab.home, "run", "peer-agents.json")))[main.key]?.features?.includes("work-queue.labels.restore.preview"); }
+    try { return announcedAgents(lab.home)[main.key]?.features?.includes("work-queue.labels.restore.preview"); }
     catch { return false; }
   }, "The preview capability did not arrive.", 30000);
   const file = path.join(lab.home, "labels-preview.json");
@@ -5404,7 +5404,7 @@ test("a provisional label preview restores the saved definitions of 344 items on
   const paths = [studio,lab].map(box => path.join(box.home,"restore-labels.json"));
   for (const input of paths) write(input,JSON.stringify({labels:library,removed:[]}));
   await until(() => {
-    try { return JSON.parse(readFileSync(path.join(lab.home,"run","peer-agents.json")))[main.key]?.features?.includes("work-queue.labels.restore.preview"); }
+    try { return announcedAgents(lab.home)[main.key]?.features?.includes("work-queue.labels.restore.preview"); }
     catch { return false; }
   },"Preview capability did not arrive.",30000);
   const command = (box,index,...flags) => box.command(["box","labels","restore",paths[index],...flags]);

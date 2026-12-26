@@ -836,6 +836,9 @@ pub struct Computers {
     /// The setup's one update state, said once for all your computers.
     #[serde(default, rename = "setupUpdate", deserialize_with = "readable_one")]
     pub setup_update: Option<SetupUpdate>,
+    /// Computers that are to erase themselves and haven't said that they did.
+    #[serde(default, rename = "wipePending", deserialize_with = "readable")]
+    pub wipe_pending: Vec<serde_json::Value>,
 }
 
 impl<'de> Deserialize<'de> for Computers {

@@ -43,7 +43,7 @@ fn is_status(envelope: &Envelope) -> bool {
     envelope.0.iter().all(|(field, value)| match field.as_str() {
         "at" | "activity" | "agentsAt" | "agents" | "agentsDelta" | "models" | "modelsAre" | "limits" | "usageAt"
         | "atComputer" | "sessionFollows" | "sessionFollow" | "setupListsAt" | "setupListsCheck" | "setupListsHas"
-        | "archiveAt" | "noticeAt" | "noticeMarksAt" => true,
+        | "archiveAt" | "noticeAt" | "noticeMarksAt" | "still" => true,
         "docs" => only(value, "same"),
         // The minute's check (copyAt on older computers) can also travel
         // with a change or its receipt. Only the check on its own is idle.
@@ -100,6 +100,10 @@ fn correction(value: &Value, last: u64, now: u64) -> Option<u64> {
     let heard = value.as_u64()?;
     let room = (MOST - DAY).saturating_sub(heard);
     (heard > last && room >= heard.saturating_sub(now).max(1)).then_some(heard)
+}
+
+pub(super) fn is_numbered(envelope: &Envelope) -> bool {
+    envelope.0.get(NUMBER).is_some_and(Value::is_u64)
 }
 
 /// A piece of an update: signed by itself, and beta 103 takes it only with exactly these fields, so

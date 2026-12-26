@@ -67,6 +67,7 @@ fn field(mail: &Envelope) -> &'static str {
         "agents",
         "agentsDelta",
         "activity",
+        "still",
         "agentsAt",
         "archiveCopy",
         "archiveAt",

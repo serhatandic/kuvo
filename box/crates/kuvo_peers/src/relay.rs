@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod door;
+pub(crate) mod still;
 pub mod renewal;
 mod traffic;
 
@@ -262,10 +263,6 @@ impl RelayHandle {
             Some(reads) => { all.insert(key, reads); }
             None => { all.remove(&key); }
         }
-    }
-
-    pub(crate) fn nobody_takes_bytes(&self) {
-        self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
     }
 
     /// Send a removal completion that the old identity sealed before erasure.
@@ -601,6 +598,7 @@ impl Relay {
                 pending_events: VecDeque::new(),
                 sessions: Sessions::default(),
                 work_queue_parts: WorkQueueParts::default(),
+                minutes: still::Minutes::default(),
                 quiet: Fences::default(),
                 stay: staying,
                 open,
@@ -727,6 +725,7 @@ struct Owner {
     pending_events: VecDeque<Event>,
     sessions: Sessions,
     work_queue_parts: WorkQueueParts,
+    minutes: still::Minutes,
     quiet: Fences,
     peer_mail: PeerMailSlot,
     takes_bytes: TakesBytes,
@@ -764,6 +763,7 @@ impl Owner {
             self.config = config;
             self.mail_keys = MailKeys::new(&self.config);
             self.work_queue_parts = WorkQueueParts::default();
+            self.minutes = still::Minutes::default();
             self.quiet = Fences::default();
             self.pending_events.clear();
             let ended: Vec<_> = self.sessions.reset().collect();
@@ -1070,8 +1070,13 @@ impl Owner {
             return Ok(());
         };
         self.traffic.record("in", traffic::kind(&envelope), frame_len);
+        let numbered = door::is_numbered(&envelope);
         match self.door.enter(key, &mut envelope) {
-            door::Entry::Open => {}
+            // Every version that numbers its mail reads it packed: known from its first mail here,
+            // so what it asks for as it comes back goes packed too.
+            door::Entry::Open => if numbered {
+                self.takes_bytes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(key, Reads::Packed);
+            },
             door::Entry::Shut => return Ok(()),
             door::Entry::Tell(answer) => {
                 if let Ok(payload) = self.seal(&answer, &key) {
@@ -1080,6 +1085,12 @@ impl Owner {
                 }
                 return Ok(());
             }
+        }
+        if let Some(ask) = self.minutes.receive(key, &mut envelope)
+            && let Ok(payload) = self.seal(&ask, &key)
+        {
+            write(socket, relay_send(&from, &payload)).await?;
+            self.traffic.record("out", traffic::kind(&ask), payload.len());
         }
         if !self.work_queue_parts.receive(key, &mut envelope) {
             return Ok(());
@@ -1264,6 +1275,7 @@ impl Owner {
                 self.mail_keys.refresh(&self.config);
                 self.work_queue_parts
                     .retain(|key| self.config.peers.iter().any(|peer| &peer.key == key));
+                self.minutes.retain(|key| self.config.peers.iter().any(|peer| &peer.key == key));
                 self.config.grants = grants;
                 for id in self.sessions.revoke(&self.config.grants) {
                     let output = self.sessions.close(id);

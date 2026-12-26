@@ -30,6 +30,7 @@ The sender puts a number inside the seal. The receiver checks it before dispatch
   numbers newer than a day ago, and accepts unnumbered mail until it sees a number.
 - **Beta 104 and earlier** send no numbers. After a real rollback, a later unnumbered status report
   reopens delivery. Dated mail at or before the last recorded date of numbered mail stays blocked.
+  If the sender's clock is set back, the receiver can refuse genuine dated mail for up to a day.
   Later dates can repeat. **Undated mail, including `vaultCopies`, can still count again** until
   the peer resumes numbering. A receiver that itself runs the old version also misses the numbers
   sent while it was on that version.

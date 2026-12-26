@@ -43,7 +43,8 @@ pub fn peer_transfer_limit() -> Duration {
     Duration::from_millis(TIMING.peer_transfer_ms)
 }
 
-pub(crate) fn keeper_trial_limit() -> Duration {
+/// Time from selecting a trial release for its resident to answer.
+pub fn keeper_trial_limit() -> Duration {
     Duration::from_millis(TIMING.keeper_trial_ms)
 }
 
@@ -913,10 +914,9 @@ async fn shell_switch(home: &Home, target: Release) -> io::Result<()> {
     }
     // Identify the outgoing resident, not this separate updater. Its coding
     // agents continue under the next resident.
-    let resident_pid = files::read(&home.run().join("serve.json"))
+    let resident_pid = files::read_process::<kuvo_server::ServeRecord>(&home.run().join("serve.json"))
         .ok()
         .flatten()
-        .and_then(|bytes| serde_json::from_slice::<kuvo_server::ServeRecord>(&bytes).ok())
         .map(|record| record.pid);
     if let Some(pid) = resident_pid
         && let Ok(Some(resident)) = kuvo_os::process::ProcessIdentity::read(pid)

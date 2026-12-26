@@ -88,7 +88,11 @@ messages from going back: what they'd have taken along stays, and is named.
 The store's `kuvo-snapshot-roots.json` records the latest time each distinct tree
 was captured, including before/after and Redo trees; a reused tree need only be
 kept once. Per-message time is checked separately, even when a newer message
-has the same tree. The resident starts maintenance after two minutes and
+has the same tree. A capture adds one line to `kuvo-snapshot-roots-changes.jsonl`
+beside it, with the revision it makes, and nothing when the same files were captured within the
+hour. The whole file takes the lines in at a compaction, or past 64 KB of them; lines at or before
+its revision are over. While an update is on trial every capture writes the whole file, which is all
+an earlier Kuvo reads. The file says `version` 1; captures and compaction stop at one they don't know. The resident starts maintenance after two minutes and
 repeats it six hours after each pass. Even without an expired tree, a full
 collection at least daily removes objects left by interrupted captures. Old worktree stores are joined first;
 the first compaction imports recent tree IDs and capture times from existing

@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Error,
-    actor::{LINK, validate_disk},
+    actor::validate_disk,
     cleanup,
     model::{Link, Role},
     storage::Files,
@@ -148,7 +148,7 @@ fn stopped_machine(
         });
     }
     validate_disk(&files)?;
-    if let Some(link) = files.read::<Link>(LINK)?
+    if let Some(link) = files.link::<Link>()?
         && needs_handover(&link)?
     {
         return Ok(refusal(MAIN_UNINSTALL));
@@ -173,7 +173,7 @@ fn stopped_machine(
         ));
     }
     let mac = kuvo_os::mac_box::mac_home(files.root());
-    let link: Option<Link> = files.read(LINK)?;
+    let link: Option<Link> = files.link()?;
     if let Some(link) = link {
         // A member may have joined since the read before we obtained the lock.
         if needs_handover(&link)? {
@@ -320,7 +320,7 @@ fn needs_handover(link: &Link) -> Result<bool, Error> {
 }
 
 fn run_check(files: &Files, home: &Path, entries: StartupEntries) -> Result<Value, Error> {
-    let link: Link = files.read(LINK)?.unwrap_or_default();
+    let link: Link = files.link()?.unwrap_or_default();
     let computers = link
         .member_list()
         .map_or(0, |roster| roster.boxes.len().saturating_sub(1));
@@ -427,10 +427,23 @@ fn named(name: &str, prefix: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
 }
 
+#[test]
+fn empty_resident_records_do_not_block_uninstall() {
+    let root = tempfile::tempdir().unwrap();
+    let files = Files::new(root.path().into());
+    fs::create_dir(files.path("run")).unwrap();
+    for name in ["run/serve.json", "run/link.pid"] {
+        fs::write(files.path(name), "").unwrap();
+    }
+    assert!(live_processes(&files).unwrap().is_empty());
+    fs::write(files.path("run/engine.json"), "").unwrap();
+    assert!(live_processes(&files).is_err());
+}
+
 pub(crate) fn live_processes(files: &Files) -> Result<Vec<&'static str>, Error> {
     let mut running = Vec::new();
     for (file, role) in PROCESSES {
-        let Some(record) = files.read::<Value>(file)? else {
+        let Some(record) = files.read_process::<Value>(file)? else {
             continue;
         };
         let Some(pid) = record

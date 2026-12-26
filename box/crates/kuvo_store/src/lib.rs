@@ -31,6 +31,7 @@ pub mod message_origin;
 pub mod message_scan;
 pub mod format;
 pub mod home;
+pub mod kept_file;
 pub mod insight_rollup;
 pub mod layout;
 pub mod locks;
