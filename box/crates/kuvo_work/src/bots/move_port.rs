@@ -70,6 +70,9 @@ impl BotMovePort for Port {
                 true,
             )?;
         }
+        // The folder it works in here: its watches run there. (One in a project doesn't move.)
+        let workspace = bot.folder.join("workspace").display().to_string();
+        kuvo_store::files::write_atomic(&bot.folder.join("directory"), workspace.as_bytes())?;
         own_keys::drop_own_servers(&bot.folder)?;
         Ok(())
     }
