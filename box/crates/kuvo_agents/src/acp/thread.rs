@@ -952,6 +952,9 @@ impl Actor {
             model: Some(input.model.clone()),
         }))
         .await?;
+        if !compact {
+            sink.sending().await?;
+        }
         // (A summary asked for has its row from the turn itself: none of the agent's.)
         process.touch();
         if let Some(records) = self.records.as_mut() {
@@ -1824,6 +1827,9 @@ impl Actor {
                 }
             }
             Err(Failure::Refused(error)) => {
+                if let Some(active) = self.active.as_ref().filter(|a| a.prompt == 1) {
+                    active.sink.refused();
+                }
                 let words = error
                     .data
                     .as_ref()
