@@ -261,10 +261,11 @@ async function macHelperRelease(t, swift, renew = false, keys = "readable", ends
   const laterBytes = endsAtOnce && packed(laterTree, later);
   const engine = await engineFeed(t, path.join(release, "engine"), undefined, { damageFirst: false });
   const key = keypair();
-  let offered = false, signed, checks = 0;
+  let offered = false, signed, checks = 0, checkedAfterTrial = false;
   const feed = createServer((req, res) => {
     if (req.url === "/boxes.json") {
       checks++;
+      if (!fs.existsSync(path.join(run, "previous"))) checkedAfterTrial = true;
       return offered ? res.end(signed) : res.writeHead(404).end();
     }
     if (req.url === "/next.tar.gz" && offered) return res.end(packBytes);
@@ -476,10 +477,11 @@ else exec /bin/date "$@"; fi
     await until(() => !fs.existsSync(path.join(run, "previous")), () => "the separate shell guard must confirm\n" + diagnostics(), keeperTrialMs);
     assert.equal(readJSON(serve).pid, before.pid);
     const state = path.join(run, "update.json");
-    // (The updater still says it's checking for a moment after it saves the outcome.)
-    await until(async () => checks > 0 && fs.existsSync(state) && readJSON(state).round &&
+    // Confirming a trial triggers another check. The earlier round can
+    // already be saved and the updater idle in between the two.
+    await until(async () => checkedAfterTrial && fs.existsSync(state) && readJSON(state).round &&
       (await request(before, "GET", "kuvo/update")).json.updating === null,
-      "the first automatic 404 check should finish after trial confirmation");
+      "the automatic 404 check for the confirmed release should finish");
     if (keys === "refused") {
       // It looks now (it writes this again as it does), so the switch has the time till its next.
       const noted = path.join(run, "permissions.json");
@@ -708,17 +710,29 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
     const [question] = await until(async () => { const open = await forms(first); return open.length && open; }, "the turn should be waiting on its question");
     const held = await until(() => heldClaude(home, session), "Claude's holder should be recorded");
     const state = path.join(run, "update.json");
-    let item, bot, setup;
+    const queue = path.join(run, "work-queue");
+    let item, bot, setup, oldFiles;
     if (predecessor) {
       setup = (await request(first, "GET", "kuvo/setup")).json;
       const added = await request(first, "POST", "kuvo/work-queue/items", { title: "Rehearsal work", operation: "rehearsal-work" }, headers);
       assert.equal(added.status, 200, added.text);
       item = added.json.item.id;
+      const saved = await request(first, "GET", "kuvo/work-queue/items/" + item);
+      assert.equal(saved.status, 200, saved.text);
+      assert.equal(saved.json.item.title, "Rehearsal work");
       const made = await request(first, "POST", "kuvo/bots", { name: "Rehearsal bot", request: "rehearsal-bot", model: { providerID: "claude-code", id: "opus" } }, headers);
       assert.equal(made.status, 201, made.text);
       bot = made.json.id ?? made.json.bot?.id;
       assert.ok(bot, made.text);
       await until(() => pending.length, "the released resident checks for updates without being asked");
+      // Through beta.103 the list lived in files. The public update leaves
+      // those files alone and starts an empty database.
+      if (!fs.existsSync(path.join(queue, "queue.db"))) {
+        oldFiles = fs.readdirSync(queue, { recursive: true })
+          .map(name => path.join(queue, name)).filter(file => fs.statSync(file).isFile())
+          .map(file => [file, fs.readFileSync(file)]);
+        assert.ok(oldFiles.some(([, bytes]) => bytes.includes(item)), "the previous release saved the item");
+      }
     } else {
       await until(async () => checks > 0 && fs.existsSync(state) && readJSON(state).round &&
         (await request(first, "GET", "kuvo/update")).json.updating === null, "its first automatic check should finish");
@@ -762,8 +776,16 @@ async function heldAcrossSwitch(t, keeper, predecessor, changedPlugin = false, q
     if (predecessor) {
       await until(() => !fs.existsSync(path.join(run, "previous")), "the released keeper confirms its trial", keeperTrialMs);
       t.diagnostic("released resident confirmed in " + Math.round(performance.now() - began) + " ms");
+      const list = await queueReady((method, route) => request(second, method, route, undefined, headers), "kuvo/work-queue?owner=all");
       const saved = await request(second, "GET", "kuvo/work-queue/items/" + item);
-      assert.equal(saved.json?.item?.title, "Rehearsal work", saved.text);
+      if (oldFiles) {
+        assert.deepEqual(list.json.items, []);
+        assert.equal(saved.status, 404, saved.text);
+        for (const [file, bytes] of oldFiles) assert.deepEqual(fs.readFileSync(file), bytes, path.relative(queue, file));
+      } else {
+        assert.equal(saved.status, 200, saved.text);
+        assert.equal(saved.json.item.title, "Rehearsal work");
+      }
       const bots = await request(second, "GET", "kuvo/bots");
       assert.ok(bots.json.bots.some(row => row.id === bot && row.name === "Rehearsal bot"), bots.text);
       assert.equal((await request(second, "GET", "kuvo/setup")).json.setup, setup.setup);
@@ -2842,11 +2864,12 @@ test("the Helper menu uses authenticated peer facts, and omits unknown and away 
 });
 
 test("the Helper menu projects account rings and follows readings and sign-out", { timeout: 60000 }, async t => {
-  if (process.env.KUVO_CONFORMANCE_AGENT_FIXTURE !== "1") {
+  const fixture = process.env.KUVO_CONFORMANCE_AGENT_FIXTURE_BIN;
+  if (!fixture && process.env.KUVO_CONFORMANCE_AGENT_FIXTURE !== "1") {
     return t.skip("Use the agent-runtime-fixture build for the plan-limit source stand-in.");
   }
   const { computer, relay } = await bench(t);
-  const here = await computer("Helper account rings");
+  const here = await computer("Helper account rings", fixture ? boxBinary(fixture) : undefined);
   const { main, member } = seedPeerSetup(here.home, relay.url);
   const claude = { service: "claude", title: "Claude", boxes: [{ here: true }, { key: member.key }, { key: member.key }] };
   const other = { service: "codex", title: "Codex · Work", boxes: [{ key: main.key }], rings: { short: { used: 1.4, level: "over" }, long: { used: "bad", level: "calm" } } };
