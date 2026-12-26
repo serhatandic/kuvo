@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 use std::{io, path::Path, time::Duration};
 
+pub const NAME: &str = "link.json";
 pub const PATH: &str = "run/link.json";
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -102,7 +103,11 @@ impl<S, D> std::ops::DerefMut for Link<S, D> {
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct NoDetails {}
 
-pub use crate::files::read_json as read;
+/// Read the saved setup, including the fields of a released link.
+/// A missing record is distinct from one that could not be read.
+pub fn read<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
+    files::read_json(path)
+}
 
 /// Publish under the link lock, or before a staged home is made live.
 pub fn write(path: &Path, record: &impl Serialize) -> io::Result<()> {

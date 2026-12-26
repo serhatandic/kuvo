@@ -29,7 +29,7 @@ struct Proof {
 impl Clients {
     pub fn new(home: &Path) -> Self {
         Self {
-            link: home.join("run/link.json"),
+            link: home.join(kuvo_store::link::PATH),
             nonces: HashMap::new(),
         }
     }

@@ -36,7 +36,7 @@ impl Opening {
     pub async fn check(&mut self) -> Result<(), Error> {
         validate_disk(&self.files)?;
         read_welcome(&self.files)?;
-        if let Some(mut link) = self.files.read::<Link>(LINK)? {
+        if let Some(mut link) = self.files.link::<Link>()? {
             if self.kind == ComputerKind::Mac && link.setup.is_some() {
                 self.overlay = mac_host::inspect(&self.files, &self.name, self.relay.clone()).await?;
                 if let Some(overlay) = &self.overlay {
@@ -117,7 +117,7 @@ fn recover_skill_files(files: &Files, opened: &Link) {
     use crate::marketplace_data::blobs;
     if !blobs::directory(files.root()).is_dir() { return; }
     let Ok(_link) = files.lock_link() else { return };
-    let Ok(Some(saved)) = files.read::<Link>(LINK) else { return };
+    let Ok(Some(saved)) = files.link::<Link>() else { return };
     let Ok(setup) = saved.setup() else { return };
     let kind = SharedKind::MarketplaceInstallations;
     if saved.shared_setup.as_ref() != Some(&setup.position.id)
@@ -315,7 +315,7 @@ pub(crate) fn validate_disk(files: &Files) -> Result<(), Error> {
     {
         return Err(Error::Version("setup folder layout"));
     }
-    let link = files.read::<Link>(LINK)?;
+    let link = files.link::<Link>()?;
     if link.as_ref().is_some_and(|link| link.format_version > 1) {
         return Err(Error::Version("link state"));
     }
@@ -395,7 +395,7 @@ pub(super) fn open(
 ) -> Result<(Link, Option<Identity>), Error> {
     let _lock = files.lock_link()?;
     validate_disk(files)?;
-    let saved = files.read::<Link>(LINK)?;
+    let saved = files.link::<Link>()?;
     let fresh = saved.is_none() && !read_welcome(files)?
         && files.names("bots")?.iter().all(|name| !name.starts_with("bot_"))
         && files.names("agents/sessions")?.is_empty();
@@ -609,7 +609,7 @@ pub(crate) fn update_link(files: &Files, before: &Link, next: &mut Link, kind: C
         // The join re-seals the link before claiming the code.
         if installer::desktop::returning(&after)
             && before.extra.get("keyNow") != after.extra.get("keyNow")
-            && let Ok(Some(saved)) = files.read::<Link>(LINK)
+            && let Ok(Some(saved)) = files.link::<Link>()
             && saved.extra.get("keyNow") == after.extra.get("keyNow")
             && saved.setup().ok().map(|s| &s.position) == after.setup().ok().map(|s| &s.position)
         {

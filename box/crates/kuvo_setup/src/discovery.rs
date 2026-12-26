@@ -4,7 +4,7 @@ mod here;
 pub use here::locate;
 
 pub(crate) const OWN_BOX_RAN: &[&str] =
-    &["setup-card.json", "link.json", "serve.json", "keeper.json"];
+    &["setup-card.json", kuvo_store::link::NAME, "serve.json", "keeper.json"];
 
 use std::collections::{HashMap, HashSet};
 

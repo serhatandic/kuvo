@@ -1577,7 +1577,7 @@ async fn paired_setups(root: &Path) -> (kuvo_setup::SetupRuntime, kuvo_setup::Se
     let main = start_setup(&main_home, "Studio").await;
     let old_member = start_setup(&member_home, "Desk").await;
     let link = |home: &Path| -> Value {
-        serde_json::from_slice(&fs::read(home.join("run/link.json")).unwrap()).unwrap()
+        kuvo_store::link::read(&home.join(kuvo_store::link::PATH)).unwrap().unwrap()
     };
     let first = link(&main_home);
     let mut second = link(&member_home);
@@ -1603,7 +1603,7 @@ async fn paired_setups(root: &Path) -> (kuvo_setup::SetupRuntime, kuvo_setup::Se
         let entry = entry.unwrap();
         fs::copy(entry.path(), member_home.join(checkpoints).join(entry.file_name())).unwrap();
     }
-    fs::write(member_home.join("run/link.json"), second.to_string()).unwrap();
+    fs::write(member_home.join(kuvo_store::link::PATH), second.to_string()).unwrap();
     let member = start_setup(&member_home, "Desk").await;
     assert!(!member.handle().marketplace_setup().unwrap().main_here);
     let network = Arc::new(Network {
@@ -2768,8 +2768,8 @@ fn one_file(name: &str) -> InstalledSkill {
 /// Leaves a stopped computer's library as an older version stores the copy made for it. `saved`:
 /// that version then led the setup and saved a change, so it's a newer list, without the note.
 fn left_by_an_older_version(home: &Path, saved: bool) {
-    let file = home.join("run/link.json");
-    let mut link: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let file = home.join(kuvo_store::link::PATH);
+    let mut link: Value = kuvo_store::link::read(&file).unwrap().unwrap();
     let entry = &mut link["shared"]["marketplaceInstallations"];
     let mut copy = kuvo_setup::marketplace_data::blobs::inline(home, &entry["value"], false).unwrap();
     if saved {
@@ -4410,8 +4410,8 @@ async fn restart_reclaims_an_interrupted_skill_upload_but_keeps_both_saved_lists
     assert_eq!(blobs::read(&home, &hash, bytes.len()).unwrap(), bytes);
     relay.stop().await;
     drop((studio, main));
-    let file = home.join("run/link.json");
-    let mut link: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let file = home.join(kuvo_store::link::PATH);
+    let mut link: Value = kuvo_store::link::read(&file).unwrap().unwrap();
     link["joinWork"] = json!({});
     std::fs::write(&file, link.to_string()).unwrap();
     drop(start_setup(&home, "Studio").await);
