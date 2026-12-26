@@ -270,6 +270,15 @@ fn worktree(room: &Room, name: &str) -> PathBuf {
     tree
 }
 
+/// Kuvo made `tree` from the project.
+fn made(room: &Room, tree: &Path) {
+    kuvo_store::work::WORKTREES.change(&room.home().join("run"), |kept| {
+        let kept = kept.get_or_insert_with(|| json!({"worktrees": []}));
+        kept["worktrees"].as_array_mut().unwrap().push(json!({"root": tree, "folder": tree, "project": room.project()}));
+        Ok::<_, kuvo_store::work::Error>(())
+    }).unwrap();
+}
+
 #[test]
 fn a_worktree_kuvo_made_counts_as_its_project_and_what_differs_in_it_asks_again() {
     let room = Room::new();
@@ -277,9 +286,12 @@ fn a_worktree_kuvo_made_counts_as_its_project_and_what_differs_in_it_asks_again(
     room.say(Answer::Yes);
     let (tree, other) = (worktree(&room, "clear-moon"), worktree(&room, "still-lake"));
     assert!(room.view_at(&other, NOW).held(), "a folder Kuvo doesn't know is one of its own");
-    put(&room.home().join("box/worktrees.json"), &json!({"worktrees": [{"root": tree, "folder": tree, "project": room.project()}]}).to_string());
+    made(&room, &tree);
     assert!(!room.view_at(&tree, NOW).held());
     assert!(room.view_at(&other, NOW).held());
+    let new = worktree(&room, "new-dawn");
+    made(&room, &new);
+    assert!(!room.view_at(&new, NOW).held() && !room.view_at(&tree, NOW).held(), "one made since is its project's too");
 
     // Somebody else's branch or pull request, checked out there.
     put(&tree.join(".claude/settings.json"), &json!({"env": {"A": "b"}, "hooks": {"Stop": [{"hooks": [{"command": "date"}]}]}}).to_string());
@@ -303,7 +315,7 @@ fn the_main_checkouts_uncommitted_settings_count_in_its_worktrees() {
     let tree = room.home().join("worktrees/clear-moon");
     put(&tree.join(".git"), &format!("gitdir: {}\n", room.project().join(".git/worktrees/clear-moon").display()));
     room.put(".git/worktrees/clear-moon/commondir", "../..\n");
-    put(&room.home().join("box/worktrees.json"), &json!({"worktrees": [{"root": tree, "folder": tree, "project": room.project()}]}).to_string());
+    made(&room, &tree);
     assert!(!room.view_at(&tree, NOW).held());
     room.put("check.sh", "echo one");
     room.put(".claude/settings.local.json", json!({"hooks": {"Stop": [{"hooks": [{"command": "./check.sh"}]}]}, "permissions": {"allow": ["Bash(make)"]}}));
@@ -1081,7 +1093,7 @@ mod where_it_works {
     fn tree(room: &Room) -> PathBuf {
         let tree = room.home().join("worktrees/clear-moon");
         git(&room.project(), &["worktree", "add", "-q", tree.to_str().unwrap()]);
-        put(&room.home().join("box/worktrees.json"), &json!({"worktrees": [{"root": tree, "folder": tree, "project": room.project()}]}).to_string());
+        made(&room, &tree);
         tree
     }
 

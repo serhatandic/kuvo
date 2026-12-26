@@ -333,11 +333,7 @@ fn main_checkout(top: &Path) -> Option<PathBuf> {
 /// The folder the answers for `top` are kept under, where that's another. Only Kuvo's own list says
 /// what's a worktree of what: a project could name another one as its own.
 fn project(home: &Path, top: &Path, person: Option<&Path>) -> io::Result<Option<PathBuf>> {
-    let kept: Value = match fs::read(home.join("box/worktrees.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes)?,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
-    };
+    let Some(kept) = kuvo_store::work::WORKTREES.read(&home.join("run")).map_err(io::Error::other)? else { return Ok(None) };
     if !kept.is_object() || !matches!(kept["worktrees"], Value::Null | Value::Array(_)) {
         return Err(io::ErrorKind::InvalidData.into());
     }
