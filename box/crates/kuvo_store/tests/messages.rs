@@ -222,23 +222,23 @@ fn what_was_done_is_forgotten_only_once_its_too_old_to_be_done_again() {
     assert_eq!(claim(Made::At(now - 29 * DAY)), Claim::New);
     assert!(matches!(claim(Made::At(now - 31 * DAY)), Claim::Known(_)), "one that's still known gets its answer");
 
+    // The old IDs of these don't say when they were made, so they'd be taken as new.
+    let stay = [done::TOOL, done::OWNER, done::VAULT];
     messages.change_blocking(move |db| {
         for kind in ALL {
             assert_eq!(done::claim(db, kind, "begun", Some("asked"), Made::At(now))?, Claim::New);
             done::claim(db, kind, "answered late", Some("asked"), Made::At(now))?;
             done::answer(db, kind, "answered late", Some("asked"), &json!("Done."), now + 5 * DAY, Made::Lately)?;
-            // (As ones from a beta's files are.)
-            db.execute("INSERT INTO done (kind, id, digest, answer, at) VALUES (?1, 'old', 'asked', '1', ?2)", (kind, now - 40 * DAY))?;
+            let ends = if stay.contains(&kind) { (1 << 53) - 1 } else { now - 9 * DAY };
+            db.execute("INSERT INTO done (kind, id, digest, answer, at, ends) VALUES (?1, 'old', 'asked', '1', ?2, ?3)", (kind, now - 40 * DAY, ends))?;
         }
-        db.execute("INSERT INTO done (kind, id, digest) VALUES ('tool', 'old and cut short', 'asked')", [])?;
+        db.execute("INSERT INTO done (kind, id, digest, ends) VALUES ('tool', 'old and cut short', 'asked', ?1)", [(1i64 << 53) - 1])?;
         Ok(())
     }).unwrap();
     let left = |after: i64| messages.change_blocking(move |db| {
         done::end(db, now + after)?;
         Ok(db.query_row("SELECT count(*) FROM done", [], |row| row.get::<_, usize>(0))?)
     }).unwrap();
-    // The IDs of these don't say when they were made, so they'd be taken as new.
-    let stay = [done::TOOL, done::OWNER, done::VAULT];
     let for_good = stay.len() + 1;
     assert_eq!(left(0), 2 * ALL.len() + 1 + for_good, "a call from 40 days ago goes");
     assert_eq!(left(31 * DAY - 60_000), 2 * ALL.len() + 1 + for_good);

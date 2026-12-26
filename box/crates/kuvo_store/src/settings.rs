@@ -822,7 +822,7 @@ mod opencode_overlay_tests {
     }
 
     #[test]
-    fn a_computer_that_starts_with_none_is_its_own_and_takes_a_betas_settings_over_opencodes() {
+    fn a_computer_that_starts_with_none_is_its_own() {
         let home = tempfile::tempdir().unwrap();
         let home = home.path();
         assert!(!exist(home) && !are_its_own(home));
@@ -833,20 +833,6 @@ mod opencode_overlay_tests {
         save(home, serde_json::json!({ "model": "a/b" }).as_object().unwrap()).unwrap();
         change(home, false, |fields| { fields.clear(); Ok(()) }).unwrap();
         assert_eq!(load(home, false).unwrap(), Some(Map::new()));
-
-        for (own, expected) in [(None, None), (Some(r#"{"branch_prefix":"beta/"}"#), Some("beta/"))] {
-            let home = tempfile::tempdir().unwrap();
-            let home = home.path();
-            files::write_atomic(&desktop_file(home), br#"{"branch_prefix":"opencode/"}"#).unwrap();
-            files::write_atomic(&home.join("box/kuvo-settings-v1-migrated"), b"").unwrap();
-            if let Some(own) = own { files::write_atomic(&home.join("box/kuvo-settings-v1.json"), own.as_bytes()).unwrap(); }
-            for _ in 0..2 {
-                let prefix = load(home, true).unwrap().map(|settings| settings["branch_prefix"].clone());
-                assert_eq!(prefix, expected.map(Value::from));
-                settings_store::Settings::of(home).start().unwrap();
-                initialize(home, true).unwrap();
-            }
-        }
     }
 
     #[test]

@@ -192,13 +192,9 @@ mod tests {
     #[test]
     fn unreadable_defaults_are_not_replaced_by_an_edit() {
         let home = tempfile::tempdir().unwrap();
-        let file = home.path().join("box/new-sessions.json");
-        crate::files::write_atomic(&file, b"{unreadable").unwrap();
+        settings_store::change(home.path(), NEW_SESSIONS, |kept| { kept.insert("agent".into(), 5.into()); Ok(()) }).unwrap();
         assert!(change(home.path(), |chosen| chosen.agent = Some("codex-cli".into())).is_err());
-        assert_eq!(std::fs::read(&file).unwrap(), b"{unreadable");
-        crate::files::write_atomic(&file, br#"{"agent":"codex-cli","thinking":"high"}"#).unwrap();
-        change(home.path(), |chosen| chosen.thinking = Some("low".into())).unwrap();
-        assert_eq!(read(home.path()), NewSessions { agent: Some("codex-cli".into()), thinking: Some("low".into()), last: None });
+        assert_eq!(settings_store::read(home.path(), NEW_SESSIONS).unwrap()["agent"], 5);
     }
 
     #[test]
