@@ -434,3 +434,21 @@ test("Losing only the first POST response doesn't repeat an accepted OpenCode re
     assert.equal(heard("prompt").filter(row => row.text.includes("The words of msg_lostresponse.")).length, 1);
   });
 });
+
+test("A lost POST without a receipt stays unconfirmed until Send Again", {skip, timeout: 60000}, async () => {
+  await scripted(async ({send, ended, heard, call, route, log, waits}) => {
+    await send("msg_noreceipt");
+    await ended(1);
+    const waiting = async () => (await call("GET", route + "/queue?items=1")).json.items ?? [];
+    await waits(async () => (await waiting()).some(item => item.id === "msg_noreceipt" && /not confirmed/.test(item.deliveryLine)),
+      "The unconfirmed message did not stay in the queue.", 6000);
+    await send("msg_other");
+    await ended(2);
+    const count = () => heard("prompt").filter(row => row.text.includes("The words of msg_noreceipt.")).length;
+    assert.equal(count(), 1);
+    write(log + ".allow", "yes");
+    const again = await call("POST", route + "/queue/msg_noreceipt/now", {});
+    assert.equal(again.status, 200, again.text);
+    await waits(async () => count() === 2 && !(await waiting()).length, "Send Again didn't settle the start.");
+  });
+});

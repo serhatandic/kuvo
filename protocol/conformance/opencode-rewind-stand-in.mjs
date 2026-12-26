@@ -325,6 +325,7 @@ const server = http.createServer(async (req, res) => {
     // Snapshot before the submitted prompt. The assertion uses this context,
     // not the portable history attached to the newly submitted prompt.
     heard({kind: "prompt", session: id, id: body.id, text: body.text, context: [...messages]});
+    if (body.id === "msg_noreceipt" && !fs.existsSync(file + ".allow")) return res.destroy();
     const mode = fs.existsSync(file + ".steer-loss") ? fs.readFileSync(file + ".steer-loss", "utf8") : "";
     const record = sessions.get(id);
     if (body.id === "msg_stalled" && fs.existsSync(file + ".start-stall")) {
