@@ -116,6 +116,24 @@ struct Holds {
     check: String,
 }
 
+/// After a restore two queues can have the very same term and sequence.
+/// The check already sent on every page identifies which queue was counted.
+#[derive(Default)]
+struct QueuePages {
+    source: Option<(ComputerKey, String)>,
+    pages: Pages<Row>,
+}
+
+impl QueuePages {
+    fn add(&mut self, from: ComputerKey, check: &str, at: Position, page: usize, of: usize, rows: Vec<Row>) -> io::Result<Option<Vec<Row>>> {
+        if !self.source.as_ref().is_some_and(|(key, held)| *key == from && held == check) {
+            self.source = Some((from, check.into()));
+            self.pages = Pages::default();
+        }
+        self.pages.add(at, page, of, rows)
+    }
+}
+
 struct CatchUp {
     setup: String,
     term: u64,
@@ -132,7 +150,7 @@ struct CatchUp {
     // attempt leaves its input intact.
     retry: Option<(Instant, Duration)>,
     giver: Option<(ComputerKey, Instant)>,
-    pages: Pages<Row>,
+    pages: QueuePages,
 }
 
 impl CatchUp {
@@ -149,7 +167,7 @@ impl CatchUp {
             refused: HashMap::new(),
             given: None,
             giver: None,
-            pages: Pages::default(),
+            pages: QueuePages::default(),
         }
     }
 
@@ -180,7 +198,7 @@ impl CatchUp {
             .min()?;
         self.requested.insert(key);
         self.giver = Some((key, Instant::now()));
-        self.pages = Pages::default();
+        self.pages = QueuePages::default();
         Some(key)
     }
 
@@ -268,7 +286,7 @@ struct MemberSide {
     asking: Asking,
     merge: Option<(ComputerKey, Offer)>,
     checking_merge: bool,
-    pages: Pages<Row>,
+    pages: QueuePages,
     refused: Option<(ComputerKey, Holds)>,
     setup: String,
 }
@@ -289,9 +307,9 @@ impl MemberSide {
 
     fn page(&mut self, main: ComputerKey, held: Holds, page: usize, of: usize, rows: Vec<Row>) -> io::Result<Option<Vec<Row>>> {
         if self.skip(main, (!held.check.is_empty()).then_some(&held.check), Some(held.at)) { return Ok(None); }
-        if self.refused.take().is_some() { self.pages = Pages::default(); }
+        if self.refused.take().is_some() { self.pages = QueuePages::default(); }
         self.asking.arriving(Instant::now());
-        match self.pages.add(held.at, page, of, rows) {
+        match self.pages.add(main, &held.check, held.at, page, of, rows) {
             Ok(rows) => Ok(rows),
             Err(error) => {
                 self.asking.answered(main);
@@ -889,7 +907,7 @@ impl Copies {
             }
             eprintln!("Work Queue: one of the furthest copies didn't arrive.");
             catching.giver = None;
-            catching.pages = Pages::default();
+            catching.pages = QueuePages::default();
         }
         // (With no one asked yet, it waits the while anyway where it held the queue under another
         // main, and there are others in the setup: they may not be heard yet. One that never held
@@ -1293,7 +1311,9 @@ impl Copies {
                 return Ok(());
             }
             let (page, of) = (given["page"].as_u64().unwrap_or(0) as usize, given["of"].as_u64().unwrap_or(1) as usize);
-            let rows = match catching.pages.add(at, page, of, rows_of(&given["rows"])?) {
+            let check = given["check"].as_str().unwrap_or_default().to_owned();
+            if check.is_empty() && !catching.answers[&from].check.is_empty() { return Ok(()); }
+            let rows = match catching.pages.add(from, &check, at, page, of, rows_of(&given["rows"])?) {
                 Ok(Some(rows)) => rows,
                 Ok(None) => return Ok(()),
                 Err(error) => {
@@ -1304,7 +1324,6 @@ impl Copies {
                     return Err(self.list_limit(io::Error::new(error.kind(), reason)));
                 }
             };
-            let check = given["check"].as_str().unwrap_or_default().to_owned();
             let copy = files::Replica::new(at, rows)?;
             let own = { let held = held.clone(); self.blocking(move |store| files::held(store, &held)).await? };
             if own.is_some_and(|(own, _)| own >= at) {
@@ -1322,4 +1341,16 @@ impl Copies {
         self.advance(setup, term, main).await?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn pages_from_different_copies_at_one_position_never_mix() {
+    let mut member = MemberSide::default();
+    let key = [1; 32];
+    let held = |name: &str| Holds { at: (2, 3), check: name.to_owned() };
+    let page = |n| vec![Row::new("usr_you", json!({"number":n}))];
+    assert!(member.page(key, held("old"), 1, 2, page(1)).unwrap().is_none());
+    assert!(member.page(key, held("new"), 0, 2, page(2)).unwrap().is_none());
+    assert_eq!(member.page(key, held("new"), 1, 2, page(3)).unwrap().unwrap(), [page(2), page(3)].concat());
 }
