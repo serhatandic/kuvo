@@ -199,7 +199,7 @@ describe("the lifecycle of a sandbox's plan", () => {
     matches((await subscriptions(token))[0], { status: "past_due", sandbox: { state: "live" } });
     const failed = mail.to("eve@example.com").filter((m) => m.subject.startsWith("Payment failed"));
     assert.equal(failed.length, 1);
-    assert.match(failed[0]!.text, /https:\/\/creem\.test\/portal\/cust_/);
+    assert.match(failed[0]!.text, /https:\/\/creem\.io\/portal\/cust_/);
     // Creem's retries end: the plan ends and the sandbox stops (its data kept for the window).
     await deliver(creem().setStatus(subscriptionId, "unpaid"));
     matches((await subscriptions(token))[0], { status: "unpaid", sandbox: { state: "ended" } });
@@ -462,7 +462,7 @@ describe("the lifecycle of a sandbox's plan", () => {
     assert.equal((await call("POST", "/v1/billing/portal", { token })).json.error, "no_billing_account");
     await buy(token, "starter");
     const link = await call("POST", "/v1/billing/portal", { token });
-    assert.match(link.json.url, /^https:\/\/creem\.test\/portal\/cust_/);
+    assert.match(link.json.url, /^https:\/\/creem\.io\/portal\/cust_/);
   });
 });
 
