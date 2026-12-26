@@ -1,6 +1,7 @@
 // A computer with 22,000 conversations, more than one list could carry (#6896). Real: both boxes and
 // their link. Stand-ins: the relay, which counts what each computer sends, and the agents' saved
-// conversations. With KUVO_CONFORMANCE_PREVIOUS_BOX_BIN, also read by a computer on that release.
+// conversations. With KUVO_CONFORMANCE_BETA103_BOX_BIN, also read by a
+// computer on 0.8.0-beta.103, the last that takes a list only whole.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { boxBinary, openLine, request, until } from "./adapter.mjs";
@@ -8,7 +9,7 @@ import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 
 const app = { "x-kuvo-from": "app" };
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+const previous = process.env.KUVO_CONFORMANCE_BETA103_BOX_BIN;
 const MOST = 22_000;
 const id = n => "ses_madeUp" + String(n).padStart(16, "0");
 
@@ -72,8 +73,8 @@ test("a list that grows past what went before goes on being current elsewhere", 
   assert.ok(now[id(MOST - 1)]);
 });
 
-test("a computer on the release before lists the newest of 22,000 conversations", {
-  timeout: 300000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN.",
+test("a computer on 0.8.0-beta.103 lists the newest of 22,000 conversations", {
+  timeout: 300000, skip: !previous && "Supply 0.8.0-beta.103's executable in KUVO_CONFORMANCE_BETA103_BOX_BIN.",
 }, async t => {
   const { studio, seed, listed, join } = await setup(t, previous);
   seed(0, MOST);
