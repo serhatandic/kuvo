@@ -5409,7 +5409,13 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 }
                 if moves {
                     loop {
-                        if read_item().await["status"] == "in-progress" { break; }
+                        let running = read_item().await;
+                        if running["status"] == "in-progress" {
+                            for field in ["updated", "events", "notes"] {
+                                assert_eq!(running[field], before[field], "{name}: {field}");
+                            }
+                            break;
+                        }
                         tokio::task::yield_now().await;
                     }
                 } else {
@@ -5426,7 +5432,11 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 assert_eq!(code, 200, "{reply}");
                 time::timeout(HUNG, async {
                     loop {
-                        if read_item().await["updated"]["by"]["session"] == helper { break; }
+                        if read_item().await["sessions"].as_array().unwrap().iter()
+                            .any(|link| link["session"] == helper && link["working"] == true)
+                        {
+                            break;
+                        }
                         tokio::task::yield_now().await;
                     }
                 }).await.expect("The second linked session began working");
@@ -5440,16 +5450,15 @@ async fn linked_work_tracks_turns_without_overriding_the_user_or_agent() {
                 if response["data"].as_array().unwrap().last().is_some_and(|row| row["type"] == "idle") { break; }
                 tokio::task::yield_now().await;
             }
-            if matches!(name, "todo" | "backlog" | "waiting" | "success" | "manual_review") {
-                // Its own turn moved it, and the end of that turn put it back.
+            if matches!(name, "todo" | "backlog" | "waiting" | "success" | "opt_out" | "manual_review") {
+                // The session list can catch up after idle. A turn never edits the item.
                 loop {
                     let item = read_item().await;
-                    if item["status"] == original && item["events"].as_array().unwrap().iter()
-                        .any(|event| event["from"] == "in-progress" && event["to"] == original && event["by"]["session"] == session)
-                    {
-                        assert_eq!(item["notes"], json!([]));
-                        break;
+                    for field in ["updated", "events", "notes"] {
+                        assert_eq!(item[field], before[field], "{name}: {field}");
                     }
+                    if item["status"] == original { break; }
+                    assert_eq!(item["status"], "in-progress", "{name}");
                     tokio::task::yield_now().await;
                 }
             } else if name == "agent_moved" {

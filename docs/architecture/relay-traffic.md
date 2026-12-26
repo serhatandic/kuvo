@@ -135,8 +135,9 @@ An app open here or there changes none of this, nor does an agent at work that n
 - **Files as bytes**, a quarter less than as text (`kuvo_wire::mail`).
 - **Each mail's number is 21 bytes**, and no message of its own (`relay/door.rs`; a computer that lost its
   number while that was ahead of its clock is told it, at most every 30 seconds). Kept on disk, these numbers
-  take about two writes a day for its own. For what it heard: none at rest or while a quiet conversation
-  is followed, and at most one in ten seconds while mail changes something. Two computers with an agent
+  take about two writes a day for its own. For what it heard, the first number and each change
+  between numbered and unnumbered mail schedule a save. After that, no writes at rest or while a quiet
+  conversation is followed, and at most one in ten seconds while mail changes something. Two computers with an agent
   at work in a followed conversation wrote four times in 30 seconds together (December 26).
 - **A rented computer asks for held messages when told**, and once a minute. One on an earlier
   version anywhere in the setup keeps it at every five seconds.

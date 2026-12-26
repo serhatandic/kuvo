@@ -499,7 +499,7 @@ impl Writer {
             let need = rows.iter().filter(|row| numbered(row) && row.id().is_some_and(|id| !existing.contains_key(id))).count();
             let more = need.saturating_sub(arrival.allocated.len());
             if more > 0 {
-                arrival.allocated.extend(numbers.allocate(more, highest(&kept), kuvo_store::now_ms())?);
+                arrival.allocated.extend(numbers.allocate(more, &Held::by(&kept), kuvo_store::now_ms())?);
             }
             if arrival.allocated.len() < need {
                 // A large move can need another number reservation. Keep the received pages and

@@ -17,7 +17,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A password you changed while your main computer was away is no longer lost where the next main computer had an older Vault.
 - On Linux, Kuvo’s browser can use the protection that comes with Google Chrome or Chromium. If it runs without that protection, the computer’s page in Settings explains what helps.
 
-- A message between your computers counts once. Before, someone in control of Kuvo’s relay server could have delivered an old one again, like the one that gave an agent a Vault permission you’ve since taken back. They could never read or change one.
+- Kuvo remembers messages from updated computers even when the first one was just a status report. This helps keep an old message from restoring a Vault permission you took back. If you return to beta 104 or earlier, messages without dates can still count again.
 - Your sign-in code keeps working for its ten minutes even if another code is sent. After the usual limit, a new network can still request a code up to the daily inbox limit.
 - Kuvo counts changing IPv6 addresses on the same network together when limiting requests.
 
@@ -137,7 +137,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - A change to the Work Queue saves sooner on a very busy computer: it no longer waits behind another change that’s itself waiting for the computer.
 - The Work Queue is saved more safely and with less work for your disk. A change to an item, with its links and history, is saved whole or not at all, even if your computer goes off in the middle of it, and it’s never made twice.
 - Your computers send each other far less about the Work Queue. For a change goes only what changed, however long the item’s history is and however many items there are, and only to computers that are there. One that was away gets what it missed instead of the whole list.
-- If your main computer is put back from a backup, what was changed in the Work Queue since then comes back from your other computers. Before, it was gone on them too. If a new item got the number of one that comes back, the one made first keeps it and the other gets a new one.
+- If your main computer is put back from a backup, what was changed in the Work Queue since then comes back from your other computers. Before, it was gone on them too. If a new item got the number of one that comes back, the one made first keeps it and the other gets a new one. A number an item has is never given to another.
 - An agent's import into the Work Queue isn't made twice, and keeps every item, also where Kuvo stopped in the middle of it or two items ask for the same number.
 - An item shows In progress while a session on it works and Needs you while it asks, without being changed for it: its history has only what you and your agents did, and your computers send nothing for it.
 - What a session asks the bot or session that started it no longer asks you too. You see it, and hear of it once, when its starter gives it to you, ends its turn without an answer, or can’t run. In the session itself you can always see and answer it.

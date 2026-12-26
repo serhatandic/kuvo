@@ -234,22 +234,19 @@ function testMail(t) {
   return loadWire(path.join(root, "box"), isolatedEnv(root));
 }
 
-function cutMoveMail(relay, opens, source, destination, main, member) {
+function cutMoveMail(relay, codec, source, destination, main, member) {
   const next = new Map();
   const held = new Set(["check", "checked", "offer", "ready", "part", "got", "working", "arrive", "arrived", "switch", "switched"]);
   const addresses = [main, member].map(peer => Buffer.from(peer.address, "base64url"));
-  const peers = [source, destination];
-  const keys = [main, member].map(peer => Buffer.from(peer.key, "base64url"));
-  const privateKeys = peers.map(peer => Buffer.from(readJSON(path.join(peer.home, "run/link.json")).key, "base64url"));
+  const directions = [mailBetween(relay, codec, source, destination), mailBetween(relay, codec, destination, source)];
   const remove = addresses.map((from, i) => relay.intercept(from, addresses[1 - i], packet => {
-    if (packet.payload[0] !== 5) return false;
-    try {
-      const opened = opens(packet.payload.subarray(5), privateKeys[1 - i], keys[i]);
-      const op = JSON.parse(opened.payload.toString()).move?.op;
-      if (!held.has(op)) return false;
-      if (!next.has(op)) next.set(op, packet);
-      return true;
-    } catch { return false; }
+    const direction = directions[i];
+    const move = direction.read(packet)?.move;
+    if (!held.has(move?.op)) return false;
+    // Other mail can get through while a step waits. A retry carries the
+    // same move in the same direction with a fresh mail number.
+    if (!next.has(move.op)) next.set(move.op, () => direction.send({ move }));
+    return true;
   }));
   const ready = () => until(() => addresses.every(address => relay.has(address)), "Both computers did not reconnect to the relay", 12000);
   return {
@@ -265,7 +262,7 @@ function cutMoveMail(relay, opens, source, destination, main, member) {
         }
         held.delete(op);
         if (op === "arrive") next.delete("arrived");
-        relay.replay(next.get(op));
+        next.get(op)();
       }
     },
     async recoverSwitch(waitForOwner) {
@@ -283,7 +280,7 @@ function cutMoveMail(relay, opens, source, destination, main, member) {
       await waitForOwner();
       await until(() => next.has("switched"), "The restarted destination did not answer the retried switch");
       held.delete("switched");
-      relay.replay(next.get("switched"));
+      next.get("switched")();
     },
     close() { for (const cancel of remove) cancel(); },
   };
@@ -2905,7 +2902,7 @@ for (const reverse of [false, true]) {
     seedPeerSetup(destination.home, relay.url, reverse ? 1 : 2);
     const [from, to] = reverse ? [member, main] : [main, member];
     const cuts = !reverse && fs.existsSync(wireFixture)
-      ? cutMoveMail(relay, (await testMail(t)).openOneWay, source, destination, from, to) : null;
+      ? cutMoveMail(relay, await testMail(t), source, destination, from, to) : null;
     if (cuts) t.after(() => cuts.close());
     const job = "ses_liveChat", child = "ses_liveChild", waiting = "msg_pausedMessage";
     const chats = path.join(source.home, "chats");
