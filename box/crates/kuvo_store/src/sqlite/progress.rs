@@ -105,7 +105,7 @@ impl WalBatch {
         }
     }
 
-    /// Only after a successful FULL commit that would otherwise close without
+    /// Only after a successful commit that would otherwise close without
     /// checkpointing. If we cannot protect the handle, just close it as usual.
     pub fn keep_progress(&self, path: &Path, db: Connection) {
         let Some(folder) = path.parent() else { return };
@@ -125,6 +125,47 @@ impl WalBatch {
             until: Instant::now() + IDLE,
             db: AgentIndex { connection: db, _lease: lease },
         });
+    }
+}
+
+#[test]
+fn a_cut_between_text_and_a_finished_step_can_only_lose_unfinished_text() {
+    use std::fs;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("transcript");
+    let wal = home.path().join("transcript-wal");
+    let batch = WalBatch::default();
+    let mut db = super::open_wal_in_batch(&path, IDLE, "test", &[|db| {
+        db.execute_batch("CREATE TABLE message (body TEXT)")
+    }], Some(&batch)).unwrap();
+    // Leave SQLite's real WAL untouched. A process stop leaves all committed frames,
+    // a power cut may leave just those through the last FULL commit. Recover each
+    // copy without its shared memory and let SQLite decide what is readable.
+    let recover = |length: usize| {
+        let copy = tempfile::tempdir().unwrap();
+        let db = copy.path().join("copy");
+        fs::copy(&path, &db).unwrap();
+        fs::write(copy.path().join("copy-wal"), &fs::read(&wal).unwrap()[..length]).unwrap();
+        Connection::open(db).unwrap()
+            .query_row("SELECT group_concat(body, '/') FROM message ORDER BY rowid", [], |r| r.get::<_, String>(0)).unwrap()
+    };
+    let mut through = 0;
+    for (body, full) in [("sent", true), ("words", false), ("step", true), ("next", false)] {
+        let save = if full { batch.clone() } else { batch.streaming_text() };
+        let tx = save.begin(&mut db).unwrap();
+        let sync: i64 = tx.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+        assert_eq!(sync, if full { 2 } else { 1 });
+        tx.execute("INSERT INTO message VALUES (?)", [body]).unwrap();
+        tx.commit().unwrap();
+        let len = fs::metadata(&wal).unwrap().len() as usize;
+        if full {
+            through = len;
+        } else {
+            let kept = if body == "words" { "sent" } else { "sent/words/step" };
+            assert_eq!(recover(through), kept);
+            assert_eq!(recover(len - 1), kept);
+            assert_eq!(recover(len), format!("{kept}/{body}"));
+        }
     }
 }
 

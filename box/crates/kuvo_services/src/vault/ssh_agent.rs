@@ -718,6 +718,18 @@ mod tests {
     use super::*;
     use crate::vault::Who;
 
+    #[test]
+    fn a_cut_holder_registration_identifies_no_ssh_caller() {
+        let root = tempfile::tempdir().unwrap();
+        let name = "holder-a0f7f8ca58ab";
+        let path = root.path().join(name);
+        assert!(Caller::read(name, &path).is_none());
+        for bytes in ["", r#"{"holder":"a0f7f8ca58ab","#] {
+            fs::write(&path, bytes).unwrap();
+            assert!(Caller::read(name, &path).is_none());
+        }
+    }
+
     #[tokio::test]
     async fn a_live_stream_rechecks_permission_before_signing_with_a_listed_key() {
         let root = tempfile::tempdir().unwrap();

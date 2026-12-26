@@ -47,7 +47,8 @@ pub(super) struct Journal {
 
 impl Journal {
     pub fn open(path: PathBuf, kind: HoldKind, limit: u64) -> io::Result<Self> {
-        kuvo_store::files::write_new(&path, b"")?;
+        // Only a live holder replays the journal. After a reboot it is diagnostic evidence.
+        kuvo_store::files::create_empty_unflushed(&path)?;
         let file = File::options().read(true).write(true).open(&path)?;
         Ok(Self {
             path,

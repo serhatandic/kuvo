@@ -1051,8 +1051,8 @@ impl SessionStore {
         self.write_rows_with_checkpoint(id, rows, None, busy).await
     }
 
-    /// Intermediate rows have the same FULL-synchronous commit, but the next
-    /// write can share their WAL checkpoint rather than rewriting the main file.
+    /// Intermediate rows share their WAL checkpoint. Only the timer saving unfinished
+    /// text may defer a flush until the next FULL commit.
     /// It waits at most `busy` for a database another holds, as `write_messages_waiting`.
     pub(crate) async fn write_turn_progress(
         &self,
@@ -2081,6 +2081,16 @@ fn open_transcript(file: &Path) -> io::Result<rusqlite::Connection> {
 /// How long a write to a transcript waits for a database another holds, unless its writer says.
 const WRITE_BUSY: Duration = Duration::from_secs(1);
 
+fn transcript_schema(db: &rusqlite::Connection) -> rusqlite::Result<()> {
+    db.execute_batch(
+        "CREATE TABLE IF NOT EXISTS message(
+            position INTEGER PRIMARY KEY, id TEXT, body TEXT NOT NULL,
+            insight TEXT, artifacts TEXT
+        );
+        CREATE INDEX IF NOT EXISTS message_id ON message(id);",
+    )
+}
+
 fn open_transcript_for_write(
     file: &Path,
     progress: Option<&sqlite::WalBatch>,
@@ -2089,22 +2099,13 @@ fn open_transcript_for_write(
     if progress.is_none() && let Some(folder) = file.parent() {
         sqlite::close_progress(folder);
     }
-    let mut db = sqlite::open_wal_in_batch(
-        file,
-        busy,
-        "Coding-agent transcript",
-        &[|db| {
-            db.execute_batch(
-                "CREATE TABLE IF NOT EXISTS message(
-                    position INTEGER PRIMARY KEY, id TEXT, body TEXT NOT NULL,
-                    insight TEXT, artifacts TEXT
-                );
-                CREATE INDEX IF NOT EXISTS message_id ON message(id);",
-            )
-        }],
-        progress,
-    )
-    .map_err(io::Error::other)?;
+    let mut db = sqlite::open_wal_in_batch(file, busy, "Coding-agent transcript", &[transcript_schema], progress)
+        .map_err(io::Error::other)?;
+    transcript_indexes(&mut db)?;
+    Ok(db)
+}
+
+fn transcript_indexes(db: &mut rusqlite::Connection) -> io::Result<()> {
     // An additive index understood by newer readers. Keep the transcript format at v1:
     // older Rust and TypeScript writers can still read/update message, and SQLite records
     // their changes too. One current revision a position, not a growing write journal.
@@ -2133,8 +2134,8 @@ fn open_transcript_for_write(
         ).map_err(io::Error::other)?;
         tx.commit().map_err(io::Error::other)?;
     }
-    aliases::advance(&mut db).map_err(io::Error::other)?;
-    Ok(db)
+    aliases::advance(db).map_err(io::Error::other)?;
+    Ok(())
 }
 
 fn write_messages(folder: &Path, rows: Vec<Value>) -> io::Result<()> {
@@ -2205,13 +2206,22 @@ fn write_messages_waiting(
         .as_ref()
         .map_or_else(|| destination.clone(), |dir| dir.path().join(TRANSCRIPT));
     let progress = progress.filter(|_| staging.is_none() && settled.is_none());
-    let mut db = open_transcript_for_write(&file, progress, busy)?;
-    db.pragma_update(None, "synchronous", "FULL")
-        .map_err(io::Error::other)?;
+    let mut db = if staging.is_some() {
+        // No reader opens this private copy. A cut leaves the original array in charge.
+        files::create_empty_unflushed(&file)?;
+        let mut db = sqlite::open_for_move(&file, busy)?;
+        db.execute_batch("PRAGMA synchronous=OFF; PRAGMA journal_mode=DELETE;")
+            .map_err(io::Error::other)?;
+        transcript_schema(&db).map_err(io::Error::other)?;
+        db.pragma_update(None, "user_version", 1).map_err(io::Error::other)?;
+        transcript_indexes(&mut db)?;
+        db
+    } else {
+        open_transcript_for_write(&file, progress, busy)?
+    };
     // Each reopen can rebuild the WAL index from the entire log. A passive
     // checkpoint alone leaves that log in place. Let SQLite checkpoint and
     // retire it on last close once it reaches 384 KiB (about 96 4 KiB pages).
-    // Every commit is still FULL, even with readers delaying that checkpoint.
     const PROGRESS_WAL_BYTES: u64 = 384 * 1024;
     let keep = progress.filter(|_| {
         fs::metadata(folder.join(format!("{TRANSCRIPT}-wal")))
@@ -2221,7 +2231,10 @@ fn write_messages_waiting(
         rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
         keep.is_some(),
     ).map_err(io::Error::other)?;
-    let transaction = db.transaction().map_err(io::Error::other)?;
+    let transaction = match progress {
+        Some(batch) => batch.begin(&mut db),
+        None => db.transaction(),
+    }.map_err(io::Error::other)?;
     if staging.is_some() {
         import_legacy(folder, &transaction, pictures)?;
     }
@@ -2305,9 +2318,13 @@ fn write_messages_waiting(
         let _ = handover::summary::checkpoint(&mut db, &end);
     }
     if staging.is_some() {
-        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
-            .map_err(io::Error::other)?;
-        drop(db);
+        // No rows were written in WAL mode. Finish the single file before sealing
+        // its bytes and both names. An error here publishes nothing.
+        let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0)).map_err(io::Error::other)?;
+        if !mode.eq_ignore_ascii_case("wal") {
+            return Err(io::Error::other("The imported transcript could not use WAL."));
+        }
+        db.close().map_err(|(_, error)| io::Error::other(error))?;
         files::write_generated_new(&destination, |target| {
             io::copy(&mut fs::File::open(file)?, target)?;
             used.map_or(Ok(()), |used| target.set_modified(used))
@@ -2606,6 +2623,23 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn a_cut_private_conversion_never_shadows_the_original_array() {
+        for damage in [None, Some(""), Some("SQLite format 3")] {
+            let home = tempfile::tempdir().unwrap();
+            let folder = home.path().join("ses_import");
+            fs::create_dir(&folder).unwrap();
+            let abandoned = tempfile::tempdir_in(&folder).unwrap();
+            if let Some(damage) = damage {
+                fs::write(abandoned.path().join(TRANSCRIPT), damage).unwrap();
+            }
+            let original = json!({"id":"msg_old","type":"user","text":"kept"});
+            fs::write(folder.join("messages.json"), json!([original]).to_string()).unwrap();
+            write_messages(&folder, Vec::new()).unwrap();
+            assert_eq!(read_row(&folder, "msg_old").unwrap(), Some(original));
+        }
+    }
+
+    #[test]
     fn progress_writer_is_shared_only_until_a_failure_or_the_last_write() {
         let home = tempfile::tempdir().unwrap();
         let folder = home.path().join("ses_writing");
@@ -2648,8 +2682,8 @@ mod tests {
         const HOME: &str = "KUVO_TEST_STOP_PROGRESS_WRITER";
         if let Some(folder) = std::env::var_os(HOME) {
             let batch = sqlite::WalBatch::default();
-            for id in ["first", "last"] {
-                write_messages_retaining(Path::new(&folder), vec![json!({"id":id,"text":id})], None, Some(&batch)).unwrap();
+            for (id, save) in [("first", batch.clone()), ("last", batch.streaming_text())] {
+                write_messages_retaining(Path::new(&folder), vec![json!({"id":id,"type":"assistant","text":id})], None, Some(&save)).unwrap();
             }
             std::process::exit(0);
         }

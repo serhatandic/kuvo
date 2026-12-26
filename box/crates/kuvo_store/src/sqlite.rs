@@ -191,7 +191,14 @@ pub fn open_wal(
 
 /// One active turn. Its caller fences the session directory during each write.
 #[derive(Default, Clone)]
-pub struct WalBatch(Arc<Batch>);
+pub struct WalBatch(Arc<Batch>, Commit);
+
+#[derive(Default, Clone, Copy)]
+enum Commit {
+    #[default]
+    Full,
+    StreamingText,
+}
 
 #[derive(Default)]
 struct Batch {
@@ -199,6 +206,22 @@ struct Batch {
 }
 
 impl WalBatch {
+    /// A view for one unfinished text save. The turn itself keeps its FULL policy,
+    /// including when the same connection is taken up by the next write.
+    pub fn streaming_text(&self) -> Self {
+        Self(self.0.clone(), Commit::StreamingText)
+    }
+
+    /// After all schema and index work. SQLite commits complete WAL transactions,
+    /// syncs before checkpointing, and includes these frames in the next FULL sync.
+    pub fn begin<'a>(&self, db: &'a mut Connection) -> rusqlite::Result<rusqlite::Transaction<'a>> {
+        db.pragma_update(None, "synchronous", match self.1 {
+            Commit::StreamingText => "NORMAL",
+            Commit::Full => "FULL",
+        })?;
+        db.transaction()
+    }
+
     fn sync_parent(&self, path: &Path) -> io::Result<()> {
         let folder = crate::files::parent(path)?;
         let mut sealed = self.0.sealed.lock().unwrap_or_else(|e| e.into_inner());

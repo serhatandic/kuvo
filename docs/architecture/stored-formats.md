@@ -130,9 +130,24 @@ A list's number is the relay's term of its main (`relayTerm` in the leadership; 
 
 ### A conversation's transcript during a turn
 
-Every progress save still commits with SQLite synchronous FULL. Pictures are in place before
-their references. A power cut can lose output still waiting to be saved. An older resident can
-read every commit from the same database and WAL, even if the writer died before checkpointing.
+Messages, handoffs, finished steps, tools, completion and idle commit with SQLite synchronous
+FULL. Pictures are in place before their references. A timer saving only live text in an
+unfinished step can commit with NORMAL. A process crash leaves that text readable. A power
+cut can lose text since the last FULL commit. The next FULL commit flushes those WAL frames
+in order, and SQLite also syncs the WAL before a checkpoint. A mixed save, replay or retry
+uses FULL. Older residents read the same database and WAL.
+
+During conversion the old array remains authoritative. SQLite builds a private, disposable
+copy with syncing off and no WAL contents. Only after a successful conversion and close does
+the store publish the new file with its normal file and directory barriers.
+
+The session list can reconstruct its display rows. Their WAL commits use NORMAL. A change to
+a retained stop, including clearing it, and the rollover to a new baseline both use FULL.
+Live SSH registrations and model lists are caches. An unreadable registration authorizes
+nobody. A missing model list can be read again from the agent. A holder's empty journal and
+lifecycle log need no initial flush. A dead holder's journal is evidence only. Its JSON
+record still needs a durable save because older residents require a complete record for
+retention and it can carry handoff state.
 
 Between commits the turn can keep its connection for three seconds. Each process keeps at most
 eight idle writers, each with the database, WAL, shared memory and the usual reader lease.

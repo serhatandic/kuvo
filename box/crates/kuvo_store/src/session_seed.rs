@@ -206,6 +206,33 @@ pub struct Writer {
     path: std::path::PathBuf,
 }
 
+#[test]
+fn a_cut_display_index_leaves_the_rollback_list_readable() {
+    let base = serde_json::json!({"epoch":1,"sessions":{"ses_a":{"title":"before"}}});
+    for damage in [None, Some(""), Some("SQLite format 3")] {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path();
+        let mut writer = Writer::open(run).unwrap();
+        writer.reset(run, &base, &base).unwrap();
+        drop(writer);
+        let file = run.join(OVERLAY);
+        match damage {
+            None => std::fs::remove_file(&file).unwrap(),
+            Some(bytes) => std::fs::write(&file, bytes).unwrap(),
+        }
+        assert_eq!(read_authoritative(run, Some).unwrap().as_ref(), Some(&base));
+        let mut writer = Writer::open(run).unwrap();
+        writer.reset(run, &base, &base).unwrap();
+        writer.update(&base, [("ses_a".into(), Some(r#"{"title":"after"}"#.into()))], false).unwrap();
+        assert_eq!(read_authoritative(run, Some).unwrap().unwrap()["sessions"]["ses_a"]["title"], "after");
+        let sync: i64 = writer.db.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+        assert_eq!(sync, 1, "only a display row changed");
+        writer.update(&base, [("ses_a".into(), None)], true).unwrap();
+        let sync: i64 = writer.db.pragma_query_value(None, "synchronous", |r| r.get(0)).unwrap();
+        assert_eq!(sync, 2, "changed a retained stop");
+    }
+}
+
 impl Writer {
     pub fn open(run: &Path) -> Result<Self, Error> {
         crate::files::create_private_dirs(&run.join("lists"))?;
@@ -244,6 +271,7 @@ impl Writer {
         facts: &Value,
     ) -> Result<(), Error> {
         crate::files::write_atomic(&run.join(LEGACY), &serde_json::to_vec(snapshot)?)?;
+        self.db.pragma_update(None, "synchronous", "FULL")?;
         let tx = self.db.transaction()?;
         tx.execute("DELETE FROM rows", [])?;
         tx.execute(
@@ -260,7 +288,11 @@ impl Writer {
         &mut self,
         facts: &Value,
         rows: impl IntoIterator<Item = (String, Option<String>)>,
+        stops_changed: bool,
     ) -> Result<(), Error> {
+        // A display row can be discovered again. Losing even the removal of an error
+        // stop would change what runs on restart, so seal either change with its rows.
+        self.db.pragma_update(None, "synchronous", if stops_changed { "FULL" } else { "NORMAL" })?;
         let tx = self.db.transaction()?;
         tx.execute("UPDATE seed SET facts=?1 WHERE id=1", [facts.to_string()])?;
         {

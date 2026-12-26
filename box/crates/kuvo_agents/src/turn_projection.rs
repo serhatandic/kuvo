@@ -84,6 +84,8 @@ pub(crate) struct Projection {
     /// Rows streamed but not saved yet, by id, and since when: saved at most every `SAVE_EVERY`,
     /// and before anything else is written (told at once all the same).
     unsaved: Vec<Value>,
+    /// True only while the entire pending write is live, unfinished text.
+    only_text: bool,
     progress: kuvo_store::sqlite::WalBatch,
     unsaved_since: Option<tokio::time::Instant>,
     /// Since when its saves have found its database held by another.
@@ -311,6 +313,7 @@ impl Projection {
             told: Vec::new(),
             retried: false,
             unsaved: Vec::new(),
+            only_text: false,
             progress: Default::default(),
             unsaved_since: None,
             held_since: None,
@@ -503,7 +506,9 @@ impl Projection {
 
     /// What streamed since the last save, saved now.
     pub(crate) async fn save(&mut self) -> io::Result<()> {
-        self.write(Vec::new()).await?;
+        let text = self.only_text && self.accepted_start.is_none()
+            && self.recorded.is_empty() && self.held_since.is_none();
+        self.commit(Vec::new(), Held::Kept, text).await?;
         self.leave_recorded().await;
         Ok(())
     }
@@ -533,7 +538,8 @@ impl Projection {
 
     /// A piece streamed (words, or a tool's input as it's written): told now, saved with the
     /// next write or once `SAVE_EVERY` has gone by.
-    async fn stream(&mut self, rows: Vec<Value>) -> io::Result<()> {
+    async fn stream(&mut self, rows: Vec<Value>, text: bool) -> io::Result<()> {
+        self.only_text = text && (self.unsaved.is_empty() || self.only_text);
         self.keep_unsaved(rows);
         let since = *self.unsaved_since.get_or_insert_with(tokio::time::Instant::now);
         if since.elapsed() >= SAVE_EVERY {
@@ -561,6 +567,13 @@ impl Projection {
     /// (`save_at`). What can't go on without them waits until they're saved (`Held`). Whether
     /// they're on disk.
     async fn write_checkpointed(&mut self, rows: Vec<Value>, held: Held) -> io::Result<bool> {
+        self.commit(rows, held, false).await
+    }
+
+    async fn commit(&mut self, rows: Vec<Value>, held: Held, text: bool) -> io::Result<bool> {
+        // A refusal or a later write for any other reason restores the full barrier.
+        self.only_text = false;
+        let streaming = text.then(|| self.progress.streaming_text());
         // (Once Stop or the next resident ended its wait, a start's save is kept as any other.)
         let held = if held == Held::Settling && self.waits.as_ref().is_some_and(Waits::ended) {
             Held::Kept
@@ -591,7 +604,7 @@ impl Projection {
             let result = if held == Held::Finished {
                 self.store.write_messages_waiting(&self.session, trying, busy).await
             } else {
-                self.store.write_turn_progress(&self.session, trying, &self.progress, busy).await
+                self.store.write_turn_progress(&self.session, trying, streaming.as_ref().unwrap_or(&self.progress), busy).await
             };
             let error = match result {
                 Ok(written) => {
@@ -1356,7 +1369,8 @@ impl TurnWriter for Projection {
                 TurnEvent::TextDelta { .. }
                     | TurnEvent::Tool { state: ToolState::Streaming(_), .. }
             ) {
-                self.stream(rows).await?;
+                let text = self.live && matches!(event.event, TurnEvent::TextDelta { .. });
+                self.stream(rows, text).await?;
                 // Settled only once its row and what streamed are on disk. (Stop or an update
                 // ending the wait leaves it unsettled: its message stays in its line.)
                 if accepted && self.accepted_start.is_some()

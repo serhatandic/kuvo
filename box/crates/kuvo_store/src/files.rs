@@ -186,6 +186,19 @@ pub fn write_secret(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// `write_atomic` without flushing to the disk, for what matters only while the computer stays
 /// up: a restart of the box keeps it, a power cut may not.
 pub fn write_atomic_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    publish_unflushed(path, bytes, platform::replace)
+}
+
+/// An empty log or a private draft. Never truncate an existing writer's output.
+pub fn create_empty_unflushed(path: &Path) -> io::Result<()> {
+    publish_unflushed(path, &[], platform::publish_new)
+}
+
+fn publish_unflushed(
+    path: &Path,
+    bytes: &[u8],
+    publish: impl FnOnce(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
     let _change = crate::attachment_changes::publishing(path, bytes);
     let replaced = (|| {
         crate::fence::check()?;
@@ -196,7 +209,7 @@ pub fn write_atomic_unflushed(path: &Path, bytes: &[u8]) -> io::Result<()> {
             .tempfile_in(folder)?;
         platform::private_file(temp.as_file())?;
         temp.write_all(bytes)?;
-        platform::replace(&temp.into_temp_path(), path)
+        publish(&temp.into_temp_path(), path)
     })();
     replaced.map_err(|error| at("replacing", path, error))
 }
