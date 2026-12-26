@@ -324,7 +324,7 @@ pub(super) fn sweep(tx: &Connection, now: i64, cutoff: i64, window: i64) -> Resu
 }
 
 /// A conversation's line written into its rollups, as it's written into its records
-/// (`lineage::apply`): its root, and its bot if it has one.
+/// (`lineage::take`): its root, and its bot if it has one. (Another name alone changes none.)
 pub(super) fn relabel(
     db: &Connection,
     session: &str,
@@ -335,16 +335,10 @@ pub(super) fn relabel(
         .execute(params![session, root])?;
     if let Some((bot, name, own)) = bot {
         db.prepare_cached(
-            "UPDATE insight_rollup SET bot=?2,bot_name=?3,bot_own=?4 WHERE session=?1 AND (bot IS NOT ?2 OR bot_name IS NOT ?3 OR bot_own IS NOT ?4)",
+            "UPDATE insight_rollup SET bot=?2,bot_name=?3,bot_own=?4 WHERE session=?1 AND (bot IS NOT ?2 OR bot_own IS NOT ?4)",
         )?
         .execute(params![session, bot, name, own.then_some(1)])?;
     }
     Ok(())
 }
 
-/// A conversation's title written into its rollups, as a record of it written again takes it.
-pub(super) fn retitle(db: &Connection, session: &str, title: &str) -> Result<()> {
-    db.prepare_cached("UPDATE insight_rollup SET title=?2 WHERE session=?1 AND title IS NOT ?2")?
-        .execute(params![session, title])?;
-    Ok(())
-}
