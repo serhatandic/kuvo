@@ -146,10 +146,8 @@ test('only the main leaves any, the latest counts, and what is said late changes
   const { holder, removal } = await setup.ask(setup.lost, 'removal');
   assert.deepEqual([holder, removal], [other.computer, 'third']);
 
-  // In the setup again: nothing is told it, and its main can take back what's there.
+  // Its main can take back what's there.
   f.advance(1);
-  await setup.ask(other, 'renew', { term: 2, roster: { ...roster, [setup.lost.computer]: setup.lost.sign } });
-  assert.equal((await setup.ask(setup.lost, 'removal')).status, 403);
   assert.deepEqual(await setup.ask(other, 'remove', { target: setup.lost.computer, note: null }), { status: 200, gone: true });
   assert.equal(f.kept(setup.id), undefined);
 });
@@ -334,4 +332,62 @@ test('computers that know nothing of it get the same answers as before', async t
   assert.deepEqual(Object.keys(await setup.ask(setup.main, 'renew', { roster: setup.alone })).sort(), before);
   for (const action of ['read', 'renew', 'claim', 'transfer'])
     assert.deepEqual(await setup.ask(setup.lost, action, { roster: setup.both }), { status: 403 });
+});
+
+/** Studio took Lab out while Spare slept, and is off since. Spare leads, by its old list. */
+async function tookOver(f: Awaited<ReturnType<typeof fixture>>) {
+  const setup = await f.setup(), spare = identity();
+  const all = { ...setup.both, [spare.computer]: spare.sign }, { [setup.lost.computer]: _, ...heard } = all;
+  for (const roster of [all, heard]) { f.advance(1); assert.equal((await setup.ask(setup.main, 'renew', { roster })).status, 200); }
+  await setup.leaves();
+  f.advance(200_000);
+  assert.equal((await setup.ask(spare, 'claim')).lease.holder, spare.computer);
+  return {
+    ...setup, spare, all, heard,
+    async renews(roster: object = all) { f.advance(1000); return (await setup.ask(spare, 'renew', { term: 2, roster })).lease.holder === spare.computer; },
+    lists: () => Object.keys(JSON.parse(readFileSync(join(f.folder, 'setup-leases', setup.id + '.json'), 'utf8')).roster).sort(),
+    /** Lab, as Spare has been gone for long. */
+    async leads() { f.advance(200_000); return setup.ask(setup.lost, 'claim', { term: 2 }); },
+  };
+}
+
+test('one that was removed never leads, though the one that took over still lists it', async t => {
+  const f = await fixture(t);
+  const setup = await tookOver(f);
+  assert.ok(await setup.renews());
+  assert.deepEqual(setup.lists(), Object.keys(setup.heard).sort());
+  assert.equal((await setup.ask(setup.lost, 'read')).status, 403);
+  assert.equal(await setup.hears(), NOTE, 'it finds what was left for it');
+  assert.ok(await setup.renews());
+  f.advance(1);
+  assert.equal((await setup.ask(setup.spare, 'transfer', { term: 2, roster: setup.all, target: setup.lost.computer })).lease.holder, setup.spare.computer);
+  // With new keys, or as another, it's in it again.
+  const again = identity(), more = { ...setup.all, [again.computer]: again.sign };
+  assert.ok(await setup.renews(more));
+  assert.deepEqual(setup.lists(), [...Object.keys(setup.heard), again.computer].sort());
+  await setup.done();
+  assert.ok(await setup.renews(more));
+  assert.equal((await setup.leads()).status, 403);
+  assert.equal((await setup.ask(again, 'claim', { term: 2 })).lease.holder, again.computer);
+});
+
+test('when what was removed can\'t be read, the lease goes on, and the next renewal looks again', async t => {
+  const f = await fixture(t);
+  const setup = await tookOver(f);
+  const file = f.file(setup.id), text = readFileSync(file, 'utf8');
+  const breaks = () => { rmSync(file); mkdirSync(file); }, mends = () => { rmSync(file, { recursive: true }); writeFileSync(file, text); };
+  breaks();
+  assert.ok(await setup.renews());
+  assert.deepEqual(setup.lists(), Object.keys(setup.all).sort());
+  mends();
+  assert.ok(await setup.renews());
+  assert.deepEqual(setup.lists(), Object.keys(setup.heard).sort());
+  // Also where the relay started again in between.
+  breaks();
+  assert.ok(await setup.renews());
+  await f.start();
+  mends();
+  assert.ok(await setup.renews());
+  assert.deepEqual(setup.lists(), Object.keys(setup.heard).sort());
+  assert.equal((await setup.leads()).status, 403);
 });
