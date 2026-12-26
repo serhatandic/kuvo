@@ -3014,6 +3014,9 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
   await first.stop();
+  // (Nor does it read the setup where this version keeps it.)
+  const link = path.join((older === "main" ? studio : lab).home, "run/link.json");
+  seedEarlierSetup(link, readSetup(link));
   for (const each of [studio, lab]) rmSync(queueRoot(each), { recursive: true, force: true });
   if (older === "main") saveOlderItems(queueRoot(studio), "usr_you", [own, far, shared], released);
   else saveItems(queueRoot(studio), "usr_you", [own, far, shared]);
