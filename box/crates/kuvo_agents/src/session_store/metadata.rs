@@ -582,7 +582,7 @@ impl SessionStore {
         .await?
     }
 
-    /// Kuvo Code's mark `key` on row `row` of `id`'s conversation (`metadata.kuvo.<key>`). The
+    /// Kuvo's mark `key` on row `row` of `id`'s conversation (`metadata.kuvo.<key>`). The
     /// conversation's folder (none where it has none) once marked; `None` where there's no such
     /// row.
     pub async fn mark_row(

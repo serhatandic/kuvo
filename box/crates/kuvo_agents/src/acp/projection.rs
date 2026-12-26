@@ -239,7 +239,7 @@ impl Projection {
                     events.push(TurnEvent::Notice(words.clone()));
                 }
                 eprintln!(
-                    "{} sent {kind}, which Kuvo Code doesn't know.",
+                    "{} sent {kind}, which Kuvo doesn't know.",
                     cx.flavour.name()
                 );
             }

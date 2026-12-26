@@ -108,6 +108,10 @@ pub fn read_frame(bytes: &[u8]) -> Option<(Kind, u32, &[u8])> {
 /// The most one transport message's plaintext holds.
 pub const MAX_MESSAGE: usize = 65535 - 16;
 
+/// The most a request's body holds on a session, all its pieces together. A client refuses a larger
+/// one before it sends any of it; released computers drop it without an answer.
+pub const MAX_REQUEST: usize = 16 * 1024 * 1024;
+
 pub use crate::json::canonical as sorted_json;
 
 /// One session message: its head's length (2 bytes), its head as JSON, then its body.

@@ -83,7 +83,10 @@ impl Owner {
                         }
                         Box::pin(self.tick_with(Some(lease))).await?;
                     }
-                    None => self.next = Some(Instant::now()),
+                    None => {
+                        self.lease.ask_anew();
+                        self.next = Some(Instant::now());
+                    }
                 }
             }
             Some("device-save") => self.receive_device_change(from, value).await?,

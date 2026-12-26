@@ -91,8 +91,42 @@ computer refuses a lease whose end goes back). Nobody can take over for two minu
 as before. The passes main computers renew with on their connections are only in memory: after any start
 each signs one request. Leases that ended are written to their records within a few minutes.
 
+## What's left for removed computers
+
+A main computer that takes another out leaves its removal here, once, and needs to say nothing more: one that's
+alone then keeps no lease and no connection. The removed computer gets it when it asks, says once that it's done
+with a document it signed, and the main computer reads that the next time the person looks at their computers, or
+as it asks for something else, and has the rest deleted.
+
+It's one file for a setup, `DATA_DIR/setup-removals/<setup>.json`, with a row for each removed computer: when it
+was left, the key that computer signs with, the removal's random number, and the removal, encrypted for that
+computer (typically 1 to 3 KB, 8 KB at most), until it signed that it's done (under 1 KB). Where it says instead
+why it can't erase itself, that's kept beside it. A setup without one
+has no file, and the lease records are as they were. Every change writes the whole file and flushes it: 48 KB
+and 32 rows at most, and past either the ones left first go. Rows are deleted when the main computer has heard
+of them, and after a year. 20,000 setups may have one, about 60 MB as usual and 1 GB at the very most; past that,
+the one that left something longest ago goes, never the new one.
+
+No answer about a lease waits for these files to be read. Work on them is done one step at a time, in one of the
+three writers' turns, so a lease's save waits for one step at most; at most 64 steps wait, and two seconds for an
+answer. When a removal can't be saved, the answer says it isn't kept (`kept: false`), and the main computer tells the
+other itself. What can't be read or saved just then is answered 503, to be asked again. A damaged file is as if
+nothing was left.
+
+In `POST /setup-lease`, an earlier relay answers 400 to all of these:
+
+- `action: "remove"`, by the lease's holder: `target`, `targetSign`, `operation` and `note`, or `note: null` to take
+  it back. Where that computer already said that it's done with this operation, that stays and the answer says
+  `done: true`: another main left it, that went before it heard.
+- `action: "removal"`, by a computer something was left for: it, and who leads the setup or led it last
+  (`holder`, `sign`, `term`), as only that computer's signature counts. Anyone else gets 403. The holder gets
+  `done` instead: the signed documents of those that are done, or can't be. (Answers about its lease say
+  `done: true` when there are some.)
+- `{"done": {"d", "s"}}`, the signed document of one that's done (`completed`) or can't be yet (`review`): it may
+  have no keys left to sign a request with.
+
 One relay at a time may use a `DATA_DIR`. An earlier relay reads these records as its own and
-ignores the renewals file, so going back to one shows leases in use ending when they were last
+ignores the renewals file and `setup-removals`, so going back to one shows leases in use ending when they were last
 written: each is right again at its main computer's next renewal. A setup whose main computer
 stopped in the last few minutes before going back may only be taken over once that computer is back.
 

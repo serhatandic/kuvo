@@ -13,9 +13,9 @@ until you've said which pages need it.
 - Set `updated:` to today on every page you change. Keep docs short: what people do and see, no
   internals, no exact limits or tables the app already labels.
 
-The website and docs live in a separate repo, **kuvo-web**, checked out next to this one (`../kuvo-web`). Kuvo Code's docs are Markdown files in `src/content/docs/code/`, ordered by `src/lib/docs-nav.ts`, and its landing page is `src/pages/code/index.astro` (the site also hosts Kuvo Box under `/box`, and kuvo.run's own page is `src/pages/index.astro`).
+The website and docs live in a separate repo, **kuvo-web**, checked out next to this one (`../kuvo-web`). Kuvo's docs are Markdown files in `src/content/docs/code/`, ordered by `src/lib/docs-nav.ts`, and its landing page is `src/pages/code/index.astro` (the site also hosts Kuvo Box under `/box`, and kuvo.run's own page is `src/pages/index.astro`).
 
-User-facing means, for example: anything in the window, the side panel, the menu bar's usage panel, menus, settings or keyboard shortcuts; what the agent can do (tools, browsing, permissions); file and folder paths; environment variables users set; requirements (macOS version, hardware, downloads); install, update and uninstall steps; what Kuvo Code stores or changes on the user's Mac; and the network connections it makes.
+User-facing means, for example: anything in the window, the side panel, the menu bar's usage panel, menus, settings or keyboard shortcuts; what the agent can do (tools, browsing, permissions); file and folder paths; environment variables users set; requirements (macOS version, hardware, downloads); install, update and uninstall steps; what Kuvo stores or changes on the user's Mac; and the network connections it makes.
 
 ## The map
 
@@ -27,7 +27,7 @@ All paths on the right are in `../kuvo-web`.
 | `box/resources/browser/`, `box/crates/kuvo_services/src/browser/`, `scripts/browser-runtime.py` (the browser on every box: its keeper, tools, live view, the box's own setup of it) | `src/content/docs/code/machines.md`, `browsing.md` (local and remote browser), `panel.md`, `privacy.md` (what it keeps in `~/.kuvo-code`, Chrome for Testing and Rocky Linux downloads), `uninstall.md`, `shortcuts.md`; this repo's `CONTRIBUTING.md` (The box browser) |
 | `box/resources/catalogs/` (the integrations and popular MCP servers a release carries), `box/resources/keeper/kuvo-npx` (integrations, their keys, `kuvo-npx`) | `src/content/docs/code/integrations.md`, `privacy.md` (keys, the `integrations` folder, connections), `uninstall.md` (Keychain items), `architecture.md` (third-party pieces), `settings.md` |
 | `box/resources/install/kuvo-install`, `box/crates/kuvo-box/src/install_*.rs`, `box/crates/kuvo_setup` (a computer's first box installed from the release an app carries; a Mac's box's own relay and "Let my devices connect") | `src/content/docs/code/privacy.md` (`~/.kuvo-code/updates/install`, the relay), `uninstall.md` (the `@reboot` line and launch agent, `trash/earlier-box-*`), `installation.md` and `troubleshooting.md` (GPUI invokes this installer from `gpui/kuvo/src/launch.rs`) |
-| Files, folders, defaults or website data Kuvo Code creates on the user's Mac | `src/content/docs/code/privacy.md`, `uninstall.md`, `troubleshooting.md` |
+| Files, folders, defaults or website data Kuvo creates on the user's Mac | `src/content/docs/code/privacy.md`, `uninstall.md`, `troubleshooting.md` |
 | `scripts/icon.py`, `mac/AppIcon.icon` (the app icon) | `public/code/icon.png`, `icon-dark.png`, `public/code/apple-touch-icon.png` and `public/code/og.jpg` (redraw with `python3 scripts/og-image.py code`) must show the same mark, and so must this repo's `docs/images/icon.png` (the README) |
 | The version number | `src/lib/site.ts` (`code.version`), and `CHANGELOG.md` here |
 

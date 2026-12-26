@@ -332,6 +332,7 @@ impl SkillLibrary {
     /// A repository at the commit the start of `at` names (a branch, tag or commit; the default
     /// branch with none), that name, and the folder `at` goes on with.
     pub(super) async fn pin(&self, owner: &str, name: &str, at: &[String]) -> Result<(SkillRepository, Option<String>, Vec<String>), SkillFailure> {
+        super::look::check_link(&format!("https://github.com/{owner}/{name}")).await?;
         let first = at.first().map(String::as_str);
         if let Some(commit) = first.filter(|c| is_commit_id(c)) { return Ok((SkillRepository::pinned(owner, name, commit), Some(commit.into()), at[1..].to_vec())); }
         if let Some(refs) = git_refs::read(&self.client, &self.git, &format!("{owner}/{name}"), first.filter(|f| *f != "HEAD")).await

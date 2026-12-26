@@ -21,7 +21,10 @@ const REMOVAL: &[u8] = b"kuvo-removal-v1\0";
 const KEY_BYTES: usize = 32;
 const NOISE_OVERHEAD: usize = KEY_BYTES + 16;
 const FRAME_HEADER: usize = 5;
-pub const MAX_PLAINTEXT: usize = MAX_FRAME - FRAME_HEADER - NOISE_OVERHEAD;
+const MOST: usize = MAX_FRAME - FRAME_HEADER - NOISE_OVERHEAD;
+/// How long an envelope may be. The rest is for the number it gets as it's sealed
+/// (`kuvo_peers::relay`).
+pub const MAX_PLAINTEXT: usize = MOST - 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Envelope(pub Map<String, Value>);
@@ -94,7 +97,7 @@ impl Envelope {
     /// For a computer that names `BYTES`. What fits is the same as for any other.
     pub fn seal_bytes(&self, local: &[u8; 32], remote: &[u8; 32]) -> Result<Vec<u8>, Error> {
         let plain = self.encode();
-        if plain.len() > MAX_PLAINTEXT {
+        if plain.len() > MOST {
             return Err(Error::Size);
         }
         let bytes = if plain.len() < WORTH_IT { None } else { Some(self.encode_bytes()).filter(|bytes| bytes.len() < plain.len()) };
@@ -109,7 +112,7 @@ impl Envelope {
 
     fn encode_packed(&self) -> Result<Vec<u8>, Error> {
         let plain = self.encode();
-        if plain.len() > MAX_PLAINTEXT {
+        if plain.len() > MOST {
             return Err(Error::Size);
         }
         let bytes = if plain.len() < WORTH_IT { None } else { Some(self.encode_bytes()).filter(|bytes| bytes.len() < plain.len()) };
@@ -146,7 +149,7 @@ impl Envelope {
         } else {
             0
         };
-        if plaintext.len() > MAX_PLAINTEXT - hint {
+        if plaintext.len() > MOST - hint {
             return Err(Error::Size);
         }
         let (message, _) = match ephemeral {
@@ -310,6 +313,16 @@ mod tests {
         assert_eq!(Envelope::decode(&pack(&vec![b' '; 40_000_000])), Err(Error::Shape));
         assert_eq!(Envelope::decode(&pack(&pack(b"{}"))), Err(Error::Shape));
         assert_eq!(Envelope::decode(&[DEFLATED, 7, 7]), Err(Error::Shape));
+    }
+
+    #[test]
+    fn mail_that_fits_before_numbering_still_fits_when_packed() {
+        let mut mail = envelope(json!({"fill":""}));
+        mail.0.insert("fill".into(), " ".repeat(MAX_PLAINTEXT - mail.encode().len()).into());
+        assert_eq!(mail.encode().len(), MAX_PLAINTEXT);
+        mail.0.insert("n".into(), ((1_u64 << 53) - 1).into());
+        let packed = mail.encode_packed().unwrap();
+        assert_eq!(Envelope::decode(&packed).unwrap(), mail);
     }
 
     #[test]

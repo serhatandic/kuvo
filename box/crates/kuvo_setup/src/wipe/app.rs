@@ -26,7 +26,7 @@ use super::{
 };
 use crate::model::Link;
 
-const FAILED: &str = "Kuvo Code’s app-owned background work could not be stopped.";
+const FAILED: &str = "Kuvo couldn’t stop its background work.";
 const STOP_WITHIN: Duration = Duration::from_secs(20);
 const ROOT_SETTINGS: &[&str] = &[
     "KUVO_BOTS",
@@ -380,7 +380,7 @@ impl Target {
         {
             if Instant::now() >= deadline {
                 return Err(io::Error::other(
-                    "Kuvo Code is still running. Stop it before wiping this computer.",
+                    "Kuvo is still running. Stop it before wiping this computer.",
                 ));
             }
             time::sleep(Duration::from_millis(100)).await;

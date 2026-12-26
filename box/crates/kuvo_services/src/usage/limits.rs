@@ -597,7 +597,7 @@ type Tell = dyn Fn(Fact, kuvo_setup::usage_notices::Delivery) -> bool + Send + S
 #[derive(Clone)]
 pub struct Service {
     home: PathBuf,
-    file: PathBuf,
+    file: Arc<kuvo_store::kept_file::KeptFile>,
     state: Arc<Mutex<Saved>>,
     cache_error: Option<Arc<str>>,
     legacy: Arc<Mutex<super::legacy_limits::Cache>>,
@@ -622,7 +622,7 @@ pub struct Service {
     refresh_completed: Arc<std::sync::atomic::AtomicU64>,
     changes: tokio::sync::watch::Sender<u64>,
     reset_permission: Arc<Mutex<BTreeMap<String, bool>>>,
-    peer_file: PathBuf,
+    peer_file: Arc<kuvo_store::kept_file::KeptFile>,
     peer_book: Arc<Mutex<Book>>,
     /// The sign-ins drawn as one row, each with all of them, the row's own first (`publish`).
     /// None until the rows are first put together.
@@ -724,7 +724,7 @@ impl Service {
         .unwrap_or_default();
         let service = Self {
             home,
-            file,
+            file: Arc::new(kuvo_store::kept_file::KeptFile::new(file)),
             state: Arc::new(Mutex::new(saved)),
             cache_error,
             legacy: Arc::new(Mutex::new(legacy_cache)),
@@ -745,7 +745,7 @@ impl Service {
             refresh_completed: Arc::default(),
             changes: tokio::sync::watch::channel(0).0,
             reset_permission: Arc::default(),
-            peer_file,
+            peer_file: Arc::new(kuvo_store::kept_file::KeptFile::new(peer_file)),
             peer_book: Arc::new(Mutex::new(peer_book)),
             joined: Arc::default(),
             remote_refresh: tokio::sync::broadcast::channel(8).0,
@@ -1009,7 +1009,7 @@ impl Service {
             if self.file.exists()
                 && self.cache_error.is_none()
                 && let Ok(bytes) = serde_json::to_vec(&*state)
-                && let Err(error) = kuvo_store::files::write_secret(&self.file, &bytes)
+                && let Err(error) = self.file.save(&bytes)
             {
                 eprintln!("Couldn't keep the usage rail's order: {error}");
             }

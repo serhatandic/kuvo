@@ -246,7 +246,7 @@ pub enum Error {
     #[error("This app was removed from your devices.")]
     Removed,
     #[error(
-        "You have as many paired devices as Kuvo Code keeps. Remove one you no longer use, then try again."
+        "You’ve reached Kuvo’s limit for paired devices. Remove one you no longer use, then try again."
     )]
     Full,
     #[error("This machine has no relay to pair through.")]

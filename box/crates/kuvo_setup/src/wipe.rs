@@ -143,7 +143,7 @@ pub(crate) fn check(home: &Path) -> io::Result<()> {
         match fs::symlink_metadata(root.join(marker)) {
             Ok(_) => {
                 return Err(io::Error::other(
-                    "Kuvo Code couldn’t confirm its startup entries were removed.",
+                    "Kuvo couldn’t confirm its startup entries were removed.",
                 ));
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => (),
@@ -152,13 +152,13 @@ pub(crate) fn check(home: &Path) -> io::Result<()> {
     }
     if kuvo_keeper::rescue::startup_present(&folder)? {
         return Err(io::Error::other(
-            "Kuvo Code couldn’t confirm its startup entries were removed.",
+            "Kuvo couldn’t confirm its startup entries were removed.",
         ));
     }
     #[cfg(windows)]
     if kuvo_keeper::windows::StartupTask::for_home(&root)?.registered()? {
         return Err(io::Error::other(
-            "Kuvo Code couldn’t confirm its startup entries were removed.",
+            "Kuvo couldn’t confirm its startup entries were removed.",
         ));
     }
     if std::env::var_os("KUVO_KEYS_ON_HOST").is_some_and(|value| value == "1")
@@ -171,7 +171,7 @@ pub(crate) fn check(home: &Path) -> io::Result<()> {
     let running = uninstall::live_processes(&records).map_err(io::Error::other)?;
     if !running.is_empty() {
         return Err(io::Error::other(
-            "Kuvo Code is still running. Stop it before wiping this computer.",
+            "Kuvo is still running. Stop it before wiping this computer.",
         ));
     }
     Ok(())

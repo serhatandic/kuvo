@@ -168,12 +168,12 @@ pub(crate) fn import_package(root: &Path, folder: &Path) -> Result<SkillPackage,
 
 fn read_pinned_package(dir: &kuvo_os::files::PinnedDirectory, folder: &Path, kind: ReadKind) -> Result<SkillPackage, SkillFailure> {
     let (mut files, mut size) = (Vec::new(), 0usize);
-    read_local_dir(dir, "", &mut files, &mut size, kind)?;
+    read_local_dir(dir, Some(folder), "", &mut files, &mut size, kind)?;
     let fb = folder.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     named_package(&fb, files)
 }
 
-fn read_local_dir(dir: &kuvo_os::files::PinnedDirectory, prefix: &str, files: &mut Vec<SkillFile>, size: &mut usize, kind: ReadKind) -> Result<(), SkillFailure> {
+fn read_local_dir(dir: &kuvo_os::files::PinnedDirectory, folder: Option<&Path>, prefix: &str, files: &mut Vec<SkillFile>, size: &mut usize, kind: ReadKind) -> Result<(), SkillFailure> {
     use kuvo_os::files::EntryKind;
     let entries = dir.entries()
         .map_err(|e| SkillFailure::new(400, format!("Could not read skill folder: {e}")).because(SkillFailureReason::Unreadable))?;
@@ -199,6 +199,7 @@ fn read_local_dir(dir: &kuvo_os::files::PinnedDirectory, prefix: &str, files: &m
             let error = SkillFailure::new(422, "Skill folders can contain regular files and folders only.");
             return Err(if entry_kind == EntryKind::Link { error.because(SkillFailureReason::ContainsLink) } else { error });
         }
+        if let Some(folder) = folder { super::look::check_file(&folder.join(&rel))?; }
         if entry_kind == EntryKind::Directory {
             let child = dir.open_dir(&name).map_err(|error| {
                 if error.kind() == io::ErrorKind::PermissionDenied {
@@ -207,7 +208,7 @@ fn read_local_dir(dir: &kuvo_os::files::PinnedDirectory, prefix: &str, files: &m
                     SkillFailure::new(422, "Skill folders cannot contain links.").because(SkillFailureReason::ContainsLink)
                 }
             })?;
-            read_local_dir(&child, &rel, files, size, kind)?;
+            read_local_dir(&child, folder, &rel, files, size, kind)?;
             continue;
         }
         let file = dir.open_entry_allowing_links(&name).map_err(|error| match error.kind() {
@@ -433,7 +434,7 @@ impl SkillStore {
         let mut size = 0;
         let dir = kuvo_os::files::PinnedDirectory::open(&folder)
             .map_err(|_| SkillFailure::new(409, "This old skill is not a regular folder."))?;
-        read_local_dir(&dir, "", &mut list, &mut size, ReadKind::Legacy)?;
+        read_local_dir(&dir, None, "", &mut list, &mut size, ReadKind::Legacy)?;
         list.sort_by(|a,b| a.path.cmp(&b.path));
         if !kuvo_setup::marketplace_data::valid_catalog_skill_files(&list) {
             return Err(SkillFailure::new(422, "This old skill cannot be shared without losing files."));

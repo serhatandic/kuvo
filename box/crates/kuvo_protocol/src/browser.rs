@@ -40,7 +40,7 @@ pub fn passkey_card(ask: &Value) -> Option<PermissionCard> {
     };
     choices.push(choice("reject", "Decline"));
     let message = format!(
-        "{host} asked for a passkey, which Kuvo Code’s browser can’t use yet. Choose another way to sign in, like a password, a code or an email link."
+        "{host} asked for a passkey, which Kuvo’s browser can’t use yet. Choose another way to sign in, like a password, a code or an email link."
     );
     let card = json!({
         "id":word("id")?, "session":word("session")?, "kind":"permission",

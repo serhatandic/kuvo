@@ -273,7 +273,7 @@ impl Running {
     }
 
     fn recorded(places: &Places) -> Option<Self> {
-        let record: ServeRecord = serde_json::from_slice(&files::read(&places.home.join("run/serve.json")).ok()??).ok()?;
+        let record: ServeRecord = files::read_process(&places.home.join("run/serve.json")).ok()??;
         let client = reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).build().ok()?;
         Some(Self { client, address: format!("http://127.0.0.1:{}/kuvo", record.port), password: record.password })
     }

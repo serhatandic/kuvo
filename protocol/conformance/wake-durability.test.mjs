@@ -5,13 +5,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, request, until, write } from "./adapter.mjs";
+import { twoReleases } from "./claude.mjs";
 import { bench } from "./bench.mjs";
 import { setWakes, wakesOf } from "./wakes.mjs";
 
 const headers = { "x-kuvo-from": "app" };
 const opts = { timeout: 45000 };
 async function home(t, name) {
-  const {computer} = await bench(t, {agents: true});
+  const {computer, relay} = await bench(t, {agents: true});
   const here = await computer(name);
   const session = "ses_wakeDurability";
   here.agents.seed(session, {directory: here.home});
@@ -21,7 +22,7 @@ async function home(t, name) {
   write(path.join(folder, "directory"), here.home);
   // (After a turn cut short, the next one also says what was in it, as context: that isn't sent again.)
   const heard = text => here.agents.prompts().filter(prompt => prompt.split("User message:").at(-1).includes(text)).length;
-  return {here, session, folder, heard};
+  return {here, session, folder, heard, relay};
 }
 
 test("restart promotes a staged inbox, including cancellation before its due wake-ups", opts, async t => {
@@ -93,31 +94,42 @@ test("a repeating wake-up goes on though nobody can say whether an earlier round
 });
 
 test("the version that brings the database changes and sends nothing on trial, and the files count until it stays", {timeout: 90000}, async t => {
-  const {here, session, folder, heard} = await home(t, "wake-trial");
+  const {here, session, folder, heard, relay} = await home(t, "wake-trial");
   const now = Math.floor(Date.now() / 1000), wake = path.join(folder, "wakes", now - 5 + "-Once01");
   write(wake, "Wake once");
-  // (As the keeper leaves it while the version before can still come back.)
+  const {old, next} = twoReleases(boxBinary(), here.home, here.env, relay, null);
   const previous = path.join(here.home, "run/previous");
-  write(previous, "versions/0.8.0-beta.1-000000000000/bin");
-  const child = here.start(), record = await child.ready();
+  const trial = async (from, to) => {
+    write(previous, from);
+    write(path.join(here.home, "active-release"), to);
+    const child = here.start(boxBinary(path.join(here.home, to, process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box")));
+    const record = await child.ready();
+    await until(async () => (await here.command(["resident-info", String(record.pid)])).code === 0, child.log, 15000);
+    return {child, record};
+  };
+  const {child, record} = await trial(old, next);
   const wakes = async () => (await request(record, "GET", `kuvo/wakes/${session}`, undefined, headers)).json.wakes.map(wake => wake.note);
-  assert.deepEqual(await wakes(), ["Wake once"]);
-  const adding = request(record, "POST", `kuvo/wakes/${session}`, {due: now + 7200, note: "Added on trial"}, headers);
+  assert.deepEqual(wakesOf(here.home, session).wakes.map(wake => wake.note), ["Wake once"]);
+  let answered = false;
+  const adding = request(record, "POST", `kuvo/wakes/${session}`, {due: now + 7200, note: "Added on trial"}, headers, 30000)
+    .then(reply => { answered = true; return reply; });
   await new Promise(resolve => setTimeout(resolve, 6000));
-  assert.deepEqual([heard("Wake once"), fs.existsSync(wake)], [0, true]);
+  assert.deepEqual([heard("Wake once"), fs.existsSync(wake), answered], [0, true, false]);
   fs.rmSync(previous);
   await until(() => heard("Wake once") === 1 && !fs.existsSync(folder), "It never went once the version stayed.", 10000);
   assert.equal((await adding).status, 200, "what was asked meanwhile is done then");
   assert.deepEqual(await wakes(), ["Added on trial"]);
-  // The next update has no older files: nothing waits for it.
-  write(previous, "versions/0.8.0-000000000000/bin");
+  // Even when there are no older files the next trial waits for its keeper.
   await child.stop();
   setWakes(here.home, session, {wakes: {[now + "-Next01"]: "Due on the next trial"}});
-  const next = await here.start().ready();
-  await until(() => heard("Due on the next trial") === 1, "It waited for a later update.", 10000);
+  const later = await trial(next, old);
+  await new Promise(resolve => setTimeout(resolve, 1000));
+  assert.equal(heard("Due on the next trial"), 0);
+  fs.rmSync(previous);
+  await until(() => heard("Due on the next trial") === 1, "The wake-up never went after confirmation.", 10000);
   const asked = Date.now();
-  assert.equal((await request(next, "POST", `kuvo/wakes/${session}`, {due: now + 7200, note: "Added at once"}, headers)).status, 200);
-  assert.ok(Date.now() - asked < 5000, "a change waited for a later update");
+  assert.equal((await request(later.record, "POST", `kuvo/wakes/${session}`, {due: now + 7200, note: "Added at once"}, headers)).status, 200);
+  assert.ok(Date.now() - asked < 5000, "a change waited after confirmation");
 });
 
 test("one whose older files can't be read keeps only its own waiting, says so, and goes on by itself", {timeout: 120000, skip: process.platform === "win32" && "a link that leads to itself takes a right there"}, async t => {

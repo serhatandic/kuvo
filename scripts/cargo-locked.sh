@@ -3,8 +3,8 @@
 set -eu
 scripts=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
-# A test run keeps away from the real Kuvo Code, as `cargo-box.sh` does: a temporary folder that's
-# Kuvo Code's is swapped for the system's, since a box treats one as its own.
+# A test run keeps away from the real Kuvo, as `cargo-box.sh` does: a temporary folder that's
+# Kuvo's is swapped for the system's, since a box treats one as its own.
 case "${1-}" in
 test | nextest)
 	case "${TMPDIR-}/" in

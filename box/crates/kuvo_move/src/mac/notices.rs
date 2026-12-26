@@ -36,7 +36,7 @@ pub(super) fn append(
         )),
     }
     if metadata(&source.join("Browser/history.json"))?.is_some() {
-        dropped.push("Websites you were signed in to in Kuvo Code's browser need signing in again. Your history comes along.".into());
+        dropped.push("Your browsing history moves to Kuvo. You’ll need to sign in to websites again.".into());
     }
     match keys("botEditsWaiting").chain(keys("botEditOutbox")).collect::<BTreeSet<_>>().len() {
         0 => {}
@@ -82,8 +82,8 @@ pub(super) fn append(
     }
     match count("machines.waiting") {
         0 => {}
-        1 => dropped.push("A machine that was away still has files of something you removed here (a bot, or Kuvo Code itself): remove them from there once connected.".into()),
-        n => dropped.push(format!("{n} machines that were away still have files of something you removed here (a bot, or Kuvo Code itself): remove them from there once connected.")),
+        1 => dropped.push("A machine that was away still has files of something you removed here (a bot, or Kuvo itself): remove them from there once connected.".into()),
+        n => dropped.push(format!("{n} machines that were away still have files of something you removed here (a bot, or Kuvo itself): remove them from there once connected.")),
     }
     let remote = |folder: &&str| folder.starts_with("ssh://");
     let projects = keys("projectSettings")
@@ -130,7 +130,7 @@ pub(super) fn append(
     .iter()
     .any(|key| prefs.get(*key).and_then(Value::as_bool) == Some(false))
     {
-        dropped.push("You had turned off some of Kuvo Code's notifications (or their sound or badge). Set that again in the new app.".into());
+        dropped.push("You had turned off some of Kuvo's notifications (or their sound or badge). Set that again in the new app.".into());
     }
     if prefs.get("analytics.enabled").and_then(Value::as_bool) == Some(false) {
         dropped.push("You had turned off sharing anonymous usage in the earlier Kuvo Code. That choice isn't brought along: check it in the new app's settings.".into());

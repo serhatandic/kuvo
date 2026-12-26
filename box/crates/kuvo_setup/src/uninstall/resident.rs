@@ -15,7 +15,7 @@ use super::{
 
 const STOP: &str = "run/uninstall-stop";
 const OWNER: &str = "run/.client-owner";
-const ACTIVE: &str = "Kuvo Code is still running. Stop it before uninstalling.";
+const ACTIVE: &str = "Kuvo is still running. Stop it before uninstalling.";
 
 pub(super) async fn stop_live(home: &Home) -> Option<Outcome> {
     stop_live_here(home)
@@ -43,7 +43,7 @@ async fn stop_live_here(home: &Home) -> io::Result<()> {
     }
     let kept = Files::new(home.root().canonicalize()?);
     let Some(record) = kept
-        .read::<ServeRecord>("run/serve.json")
+        .read_process::<ServeRecord>("run/serve.json")
         .map_err(io::Error::other)?
     else {
         return Ok(());
@@ -108,7 +108,7 @@ async fn stop_live_here(home: &Home) -> io::Result<()> {
             || desktop_key(&kept) != key
         {
             return Err(io::Error::other(
-                "Kuvo Code couldn’t check who leads this setup right now. Try uninstalling again.",
+                "Kuvo couldn’t check who leads this setup right now. Try uninstalling again.",
             ));
         }
         if !key.as_ref().is_some_and(|key| {
@@ -124,7 +124,7 @@ async fn stop_live_here(home: &Home) -> io::Result<()> {
         time::sleep(Duration::from_millis(100)).await;
     }
     let current = kept
-        .read::<ServeRecord>("run/serve.json")
+        .read_process::<ServeRecord>("run/serve.json")
         .map_err(io::Error::other)?;
     if current
         .is_none_or(|current| current.generation != record.generation || current.pid != process.pid)

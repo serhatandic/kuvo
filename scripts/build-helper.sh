@@ -9,11 +9,11 @@
 #                      (docs/architecture/mac-permissions.md)
 #   SIGN_IDENTITY      codesigning identity (default "-": ad hoc, for local use); with one, a
 #                      secure timestamp too, as notarization requires. The hardened runtime always.
-#   APP_ID             Kuvo Code's bundle ID (default run.kuvo.code): kuvo-keys is signed with it,
+#   APP_ID             Kuvo's bundle ID (default run.kuvo.code): kuvo-keys is signed with it,
 #                      and the helper's ID is it with .box after it. A test's own family
 #                      (run.kuvo.code.trial4) never meets a real one in the Keychain or launchd.
 #   VERSION, BUILD     the helper's version and build number (default 0.0.0 and 0: a local build)
-#   ICON               an .icns for the helper (Kuvo Code's: what Login Items and macOS's
+#   ICON               an .icns for the helper (Kuvo's: what Login Items and macOS's
 #                      questions show); none, and it has macOS's plain one
 #   KUVO_SIGNED_KEYS   1: explicit consent to sign kuvo-keys with a real identity.
 #                      Without it a real-identity build is refused; the private feed opts in.
@@ -43,7 +43,7 @@ cd "$(dirname "$0")/.."
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 APP_ID="${APP_ID:-run.kuvo.code}"
 case "$APP_ID" in
-    *[!A-Za-z0-9.-]* | "" | .* | *.box) echo "Not Kuvo Code's bundle ID: $APP_ID" >&2; exit 2 ;;
+    *[!A-Za-z0-9.-]* | "" | .* | *.box) echo "Not Kuvo's bundle ID: $APP_ID" >&2; exit 2 ;;
 esac
 HELPER_ID="$APP_ID.box"
 VERSION="${VERSION:-0.0.0}"
@@ -62,7 +62,7 @@ built() {
     echo "$(swift build -c release --package-path "$PACKAGE" "$@" --show-bin-path)/$product"
 }
 # (One built elsewhere is a test's: never signed as the real thing, which would give a test build,
-# with its test-only options, Kuvo Code's identity.)
+# with its test-only options, Kuvo's identity.)
 if [ "$SIGN_IDENTITY" != "-" ] && [ -n "${HELPER_EXECUTABLE:-}${KEYS_EXECUTABLE:-}${IN_APP_EXECUTABLE:-}" ]; then
     echo "HELPER_EXECUTABLE, KEYS_EXECUTABLE and IN_APP_EXECUTABLE are for ad hoc builds only: a signed one is built here." >&2
     exit 2
@@ -131,7 +131,7 @@ for bundle in "$NEW" "$NEW_IN_APP"; do
     codesign "$@" --identifier "$HELPER_ID" --entitlements "$PACKAGE/KuvoHelper.entitlements" "$bundle"
     codesign --verify --strict --deep "$bundle"
 done
-# kuvo-keys is Kuvo Code itself to the Keychain: its identifier, and no entitlements.
+# kuvo-keys is Kuvo itself to the Keychain: its identifier, and no entitlements.
 codesign "$@" --identifier "$APP_ID" "$NEW_KEYS"
 codesign --verify --strict "$NEW_KEYS"
 

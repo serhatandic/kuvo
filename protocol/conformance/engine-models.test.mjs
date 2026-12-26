@@ -5,6 +5,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { readJSON, relayAddress, request, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { announcedAgents } from "./peer-fixture.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 import { sessionOf } from "./engine.mjs";
 import { seedAcpSession } from "./acp.mjs";
@@ -108,10 +109,9 @@ test("a model starred on a member is signed by the main and appears in both pick
   assert.equal(view.json.you.role, "member", view.text);
   const mainFeatures = (await holder("GET", "kuvo/info")).json.features;
   if (mainFeatures.includes("data.ownership")) {
-    const peerBook = path.join(other.home, "run", "peer-agents.json");
     await until(() => {
       try {
-        return JSON.parse(fs.readFileSync(peerBook, "utf8"))[setup.json.you.key]?.features?.includes("data.ownership");
+        return announcedAgents(other.home)[setup.json.you.key]?.features?.includes("data.ownership");
       } catch { return false; }
     }, "The member did not receive the main computer's forwarding capability.");
   }

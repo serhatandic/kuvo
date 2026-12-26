@@ -971,7 +971,7 @@ fn unknown(kind: &str, frame: &Value, noticed: &mut HashSet<String>, out: &mut V
     if noticed.insert(format!("log:{kind}")) {
         let said = redact(&frame.to_string());
         eprintln!(
-            "Claude Code sent {kind}, which Kuvo Code doesn't know: {}",
+            "Claude Code sent {kind}, which Kuvo doesn't know: {}",
             said.chars().take(300).collect::<String>()
         );
     }

@@ -46,6 +46,29 @@ The box retries a message; the app never decides when to send one again. A messa
 - **Mixed versions.** A newer app with a box before `typed.delivery` sends through `kuvo/sessions/<id>/send`, reads a pending receipt when that box is heard from (marked COMPAT), and draws nothing extra where an item has no `deliveryLine`; an older box's at-once busy and arriving answers are offered again at its heartbeat. An older app with a newer box keeps working: routes and fields are unchanged and its own timed retries reuse the same id or receipt, which the box takes once; it only gets some answers later, because the box waits before saying busy.
 - **Wake and sleep.** On system resume (including a background wake) the platform seam tells the relay to drop its old connection or backoff and reconnect at once; every lane tries again, and a lost relay connection ends an unanswered request without waiting out its timeout. The remote outbox holds off idle system sleep for one waiting episode, up to five minutes; lid close and explicit sleep still work.
 
+## Mail between computers
+
+A retry of an operation keeps its operation ID but travels in a new envelope. Each sender numbers
+ordinary envelopes in order, in microseconds or one above its last number, whichever is higher.
+The receiver checks the number per sender before dispatch. A refusal can return `heardUpTo` to help
+a sender that lost its counter. The reply never resends the refused operation.
+
+The largest exact JSON integer used here is 2⁵³ − 1. A correction must leave room for a day of
+numbers reserved on disk and at least one more send. If the suggested number is ahead of the local
+clock, there must also be one number per microsecond until the clock reaches that value. The same
+clock reading gives the same limit however many corrections arrive.
+
+The sender saves a day ahead, renewing with less than half a day left, and saves its exact position
+on a clean stop. The receiver schedules a save within ten seconds for a first number, a switch into
+or out of numbered mail, or mail that changes something. Further status reports alone schedule no
+writes. A clean stop saves outstanding changes. These are separate rows in the messages database.
+
+After a peer returns to beta 104 or earlier, a later unnumbered `agents` or `activity` report
+allows its unnumbered mail again. The cutoff stays at the latest recorded date of its numbered
+mail. Older or equal dates are refused, but undated mail such as `vaultCopies` can repeat during
+that rollback. See [the wire rules](../../protocol/PROTOCOL.md#features-and-mixed-versions) and
+[the limits after a crash](security.md#mail-between-computers).
+
 ## Answers to agent requests
 
 - The resident seals an explicit native permission or question reply in its conversation's `ask-replies/` folder before confirming it. The key includes conversation, turn, native request and kind. A read does not consume the record: the held agent replays only requests it still needs answered. Requests of Codex and Antigravity go by their holder and the line they came on there, never by the agent's own number for them or the call they're about (that only shows the card on its step): a new process can give either to another request, and no earlier answer may reach that one. Claude Code's go by their holder and Claude Code's own ID for the call (or request); a holder started by an earlier version, which doesn't say `claudeAsksByHolder`, keeps Claude Code's IDs alone, as the answers saved then do. An unrecognised reply format is left in place and can't be overwritten. The keeper changes the executable, not these files.

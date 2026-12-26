@@ -325,7 +325,7 @@ assemble() {
     local dir="$R/release.partial" name
     rm -rf "$dir"
     mkdir "$dir"
-    copy "$R/signed/mac/KuvoCode.dmg" "$dir/KuvoCode.dmg"
+    copy "$R/signed/mac/Kuvo.dmg" "$dir/Kuvo.dmg"
     # (The feed and signed record under the names scripts/release-lanes.mjs gives them; 0.8.0's under both.)
     copy "$R/signed/mac/appcast.xml" "$dir/$(lanes staged "$VERSION" appcast)"
     for name in KuvoSetup-x64.exe KuvoSetup-arm64.exe Kuvo-linux-x86_64.tar.gz Kuvo-linux-aarch64.tar.gz; do copy "$R/pc/$name" "$dir/$name"; done
@@ -340,7 +340,7 @@ assemble() {
     local of
     while read -r name of; do copy "$dir/$of" "$dir/$name"; done < <(lanes copies "$VERSION")
     node scripts/release-check.mjs list "$R" || die "nothing staged: the release isn't whole (above)."
-    check_dmg "$dir/KuvoCode.dmg" || die "nothing staged: the Mac's disk image isn't right (above)."
+    check_dmg "$dir/Kuvo.dmg" || die "nothing staged: the Mac's disk image isn't right (above)."
     rm -rf "$R/release"
     mv "$dir" "$R/release"
 }
@@ -578,22 +578,22 @@ sign_apps() {
     say "  packed Kuvo.app for updates"
     local dmg_identity=""
     [[ "$id" == - ]] || dmg_identity=$id
-    APP="$app" DMG="$R/signed/mac/KuvoCode.dmg" SIGN_IDENTITY="$dmg_identity" ./scripts/build-dmg.sh
+    APP="$app" DMG="$R/signed/mac/Kuvo.dmg" SIGN_IDENTITY="$dmg_identity" ./scripts/build-dmg.sh
     if [[ -z "$TEST" ]]; then
-        notarize "$R/signed/mac/KuvoCode.dmg"
-        xcrun stapler staple "$R/signed/mac/KuvoCode.dmg" >/dev/null
-        spctl --assess --type open --context context:primary-signature "$R/signed/mac/KuvoCode.dmg" || die "Gatekeeper doesn't take the disk image."
-        say "  stapled KuvoCode.dmg"
+        notarize "$R/signed/mac/Kuvo.dmg"
+        xcrun stapler staple "$R/signed/mac/Kuvo.dmg" >/dev/null
+        spctl --assess --type open --context context:primary-signature "$R/signed/mac/Kuvo.dmg" || die "Gatekeeper doesn't take the disk image."
+        say "  stapled Kuvo.dmg"
     fi
     # The Mac's feed: one item, signed with the feed's key (a test's, or the one in the login Keychain).
     printf 'Kuvo %s.\n' "$VERSION" > "$work/notes.md"
     if [[ -n "$TEST" ]]; then
-        SPARKLE_PRIVATE_KEY="$(cat "$TEST/sparkle.seed")" ./scripts/appcast.sh "$VERSION" "$R/signed/mac/KuvoCode.dmg" "$ADDRESS/download/v$VERSION/KuvoCode.dmg" "$work/notes.md" > "$work/item.xml"
+        SPARKLE_PRIVATE_KEY="$(cat "$TEST/sparkle.seed")" ./scripts/appcast.sh "$VERSION" "$R/signed/mac/Kuvo.dmg" "$ADDRESS/download/v$VERSION/Kuvo.dmg" "$work/notes.md" > "$work/item.xml"
     else
-        env -u SPARKLE_PRIVATE_KEY ./scripts/appcast.sh "$VERSION" "$R/signed/mac/KuvoCode.dmg" "$ADDRESS/download/v$VERSION/KuvoCode.dmg" "$work/notes.md" > "$work/item.xml"
+        env -u SPARKLE_PRIVATE_KEY ./scripts/appcast.sh "$VERSION" "$R/signed/mac/Kuvo.dmg" "$ADDRESS/download/v$VERSION/Kuvo.dmg" "$work/notes.md" > "$work/item.xml"
     fi
     python3 scripts/merge-appcast.py "$work/item.xml" > "$R/signed/mac/appcast.xml"
-    say "  signed the Mac's feed item for KuvoCode.dmg"
+    say "  signed the Mac's feed item for Kuvo.dmg"
     # The release computers read: the carried one, naming the four apps.
     KUVO_BOX_SIGNING_KEY="$(release_key)" node scripts/sign-box.mjs --apps "$R/signed/carried/boxes.json" "$ADDRESS/download/v$VERSION" \
         "$R/pc/app-$VERSION-x86_64-pc-windows-gnullvm.tar.gz" "$R/pc/app-$VERSION-aarch64-pc-windows-gnullvm.tar.gz" \
@@ -909,7 +909,7 @@ publish() {
     phase release-check
     say "Checking $VERSION as it's staged…"
     node scripts/release-check.mjs "$([[ -n "$trial" ]] && echo listed || echo publishable)" "$R" || die "it isn't publishable (above): nothing was done."
-    check_dmg "$R/release/KuvoCode.dmg" || die "the Mac's disk image isn't publishable (above): nothing was done."
+    check_dmg "$R/release/Kuvo.dmg" || die "the Mac's disk image isn't publishable (above): nothing was done."
     check_release_key
     "$GH" auth status >/dev/null 2>&1 || die "gh isn't signed in: gh auth login."
     phase release-target

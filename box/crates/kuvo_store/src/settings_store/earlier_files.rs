@@ -136,11 +136,10 @@ pub(super) fn written_out(db: &Connection, home: &Path) -> Result<(), sqlite::Er
 
 /// Brings every area in that wasn't yet. While this version is tried, also one whose files were
 /// written since: this computer went back to an earlier one, and what was chosen there counts.
-pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Error> {
+pub(super) fn bring_all(db: &Connection, home: &Path, on_trial: bool) -> Result<(), sqlite::Error> {
     if settled(db)? {
         return Ok(());
     }
-    let on_trial = crate::kuvo_updates::on_trial(home);
     for area in FILES {
         if !on_trial && !waits(db, area.name)? {
             continue;
@@ -160,7 +159,7 @@ pub(super) fn bring_all(db: &Connection, home: &Path) -> Result<(), sqlite::Erro
             }
         }
     }
-    settle(db, home)
+    if on_trial { Ok(()) } else { settle(db, home) }
 }
 
 /// Notes every area as brought in, with nothing taken from its files as they are now.

@@ -275,7 +275,7 @@ impl Service {
     /// so nothing is written to the older index that the copy lacks; it needs room for a copy. One
     /// cut short leaves the older index as the one in use, and is made again.
     /// Goes when supported upgrades, restores and rollbacks no longer need the old records.
-    fn move_index(&self, db: Connection, now: i64, pass: &mut Pass) -> Result<Step> {
+    fn move_index(&self, db: Index, now: i64, pass: &mut Pass) -> Result<Step> {
         let tried = get(&db, MOVE_TRIES)?;
         let [tries, last] = [0, 1].map(|at| tried.as_ref().and_then(|tried| tried[at].as_i64()).unwrap_or(0));
         if tries >= MOST_TRIES && (now - last).abs() < DAY {
@@ -304,7 +304,7 @@ impl Service {
         // (The copy hands its free pages back in steps from then on.)
         db.execute_batch("PRAGMA auto_vacuum=INCREMENTAL")?;
         db.execute("VACUUM INTO ?", [partial.to_string_lossy()])?;
-        drop(db);
+        db.close();
         rollup::kill_point("copied");
         kuvo_store::files::sync_file_through(&partial, &self.home)?;
         let index = folder.join(INDEX);

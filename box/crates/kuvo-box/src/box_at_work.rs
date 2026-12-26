@@ -32,6 +32,7 @@ const MOST_NAMED: usize = 20;
 const WATCHED: &[&str] = &[
     "work/background.json",
     "peer-agents.json",
+    kuvo_peers::setup_lists::ANNOUNCED_CHANGES,
     "peer-reach.json",
     "reach-again.json",
     "mac-link.json",

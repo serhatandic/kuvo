@@ -107,6 +107,14 @@ pub fn unpaired() -> Error {
     Error::Refused(Refusal { status: 403, message: words::REFUSED.into(), title: None, reason: Some(words::UNPAIRED.into()), field: None, older_box: false, action: None, until: None })
 }
 
+/// More than another computer takes in one request: refused here, as an earlier box would drop it
+/// without an answer. (A file goes as text, a third longer than it is.)
+fn too_large() -> Error {
+    let files = (frames::MAX_REQUEST / 4 * 3) >> 20;
+    let message = format!("This is too big to send to another computer at once (about {files} MB of files at most). Attach fewer or smaller files.");
+    Error::Refused(Refusal { status: 413, message, title: None, reason: None, field: None, older_box: false, action: None, until: None })
+}
+
 /// Whether `error` is a box turning this device away.
 pub fn is_unpaired(error: &Error) -> bool {
     error.refusal().is_some_and(|refusal| refusal.reason.as_deref() == Some(words::UNPAIRED))
@@ -746,6 +754,13 @@ impl LinkClient {
     /// As [`LinkClient::request`]; `eager`: the relay is dialed now even within its wait after a
     /// try that failed (a message sent again, which someone waits on).
     pub(crate) fn request_now(&self, host: &Host, request: &Request, eager: bool, retired: Option<&AtomicBool>) -> Result<Answer> {
+        let body = match &request.body {
+            Some(body) => serde_json::to_vec(body).map_err(|_| Error::BadAnswer("That couldn’t be sent.".into()))?,
+            None => Vec::new(),
+        };
+        if body.len() > frames::MAX_REQUEST {
+            return Err(too_large());
+        }
         let mut state = self.session(self.state(), host, None, eager, retired)?;
         let session = state.sessions.get_mut(&host.address).ok_or_else(|| Error::Unreachable(words::CLOSED.into()))?;
         let (id, token) = (session.next, session.token);
@@ -756,10 +771,6 @@ impl LinkClient {
         for (name, value) in request.wire_headers() {
             headers.insert(name.to_owned(), Value::String(value.to_owned()));
         }
-        let body = match &request.body {
-            Some(body) => serde_json::to_vec(body).map_err(|_| Error::BadAnswer("That couldn’t be sent.".into()))?,
-            None => Vec::new(),
-        };
         let head = json!({ "t": "req", "id": id, "m": request.method, "p": request.path, "h": Value::Object(headers) });
         let handle = Handle { client: self.clone(), address: host.address, token, id };
         let Some(pieces) = frames::pieces(&head, &body, true) else {

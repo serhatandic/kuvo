@@ -363,7 +363,7 @@ pub fn sweep_all(home_root: &Path) {
     }
 }
 
-/// Kuvo Code's copies of `program` let go: none is current any more, and each no process uses goes
+/// Kuvo's copies of `program` let go: none is current any more, and each no process uses goes
 /// now (one still in use goes once it's let go, as an old version does). Staged again from the
 /// computer's program the next time it runs.
 pub fn forget_program(home_root: &Path, program: &str) {

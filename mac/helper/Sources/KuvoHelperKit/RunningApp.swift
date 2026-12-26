@@ -2,15 +2,15 @@
 import Darwin
 import Foundation
 
-/// Kuvo Code running as the app, as the kernel says: what the keeper and the box's helper ask before
+/// Kuvo running as the app, as the kernel says: what the keeper and the box's helper ask before
 /// opening it for the box's browser (opening one that runs brings its window up).
 public enum RunningApp {
-    /// Whether Kuvo Code runs from `executable` now as the app: a process of it other than the
+    /// Whether Kuvo runs from `executable` now as the app: a process of it other than the
     /// keeper and a command to it (`--box`, `--box-control`). Asked of the kernel, not Launch
     /// Services, so the keeper and the box's helper never check in as an app.
     public static func runs(_ executable: URL) -> Bool {
         let wanted = executable.resolvingSymlinksInPath().path(percentEncoded: false)
-        // Yours alone: another user's Kuvo Code on this Mac isn't yours to wait for.
+        // Yours alone: another user's Kuvo on this Mac isn't yours to wait for.
         let bytes = proc_listpids(UInt32(PROC_UID_ONLY), UInt32(getuid()), nil, 0)
         guard bytes > 0 else { return false }
         var pids = [pid_t](repeating: 0, count: Int(bytes) / MemoryLayout<pid_t>.size + 32)

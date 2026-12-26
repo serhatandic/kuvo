@@ -254,6 +254,11 @@ impl Service {
                         )?;
                     }
                     let bots = lineage::Bots::read(&self.home);
+                    for (id, header) in &sessions {
+                        if let Some(title) = &header.title {
+                            newest::rename(&tx, &mut seq, id, title)?;
+                        }
+                    }
                     let nodes = sessions
                         .into_iter()
                         .map(|(id, header)| (id, header.node))

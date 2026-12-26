@@ -39,6 +39,7 @@ pub async fn read(ctx: &Context) -> Value {
         permissions: permissions_read.as_ref(),
         screen,
         opened: &opened_now(&ctx.settings.opened, asks_screen.then_some(screen)),
+        browser: *ctx.settings.browser.borrow(),
         idle: value(&accounts).as_ref().and_then(computer::no_agent),
         rented,
     });
@@ -246,6 +247,7 @@ mod tests {
             screen: None,
             opened: &[],
             idle: None,
+            browser: None,
             rented: false,
         };
         change(&mut computer);

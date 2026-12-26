@@ -1500,7 +1500,7 @@ impl Actor {
                     && !method.starts_with("terminal/")
                 {
                     let words =
-                        format!("{name} asked Kuvo Code for something it can't do yet ({method}).");
+                        format!("{name} asked Kuvo for something it can't do yet ({method}).");
                     let _ = active.sink.event(envelope(TurnEvent::Notice(words))).await;
                 }
                 process
@@ -1633,7 +1633,7 @@ impl Actor {
             // Refused by your settings, not by you: told why, it carries on.
             let automatic = matches!(
                 sink.preflight(ask.clone(), false).await,
-                Ok(Preflight::Deny)
+                Ok(Preflight::Deny | Preflight::PathRefused)
             );
             let decision = sink.permission(ask).await;
             let pick = |kinds: &[&str]| {
@@ -1706,14 +1706,15 @@ impl Actor {
             let action = if method == "fs/write_text_file" { "edit" } else { "read" };
             // What your rules say of it; with none to go by, or none read, it's refused, and said so.
             let verdict = match &rules {
-                None => Err(RpcError::new(-32000, "Kuvo Code can't check this against your settings until your next message.")),
-                Some(rules) => rules.preflight(ask(action), false).await.map(|verdict| (verdict, rules)).map_err(|error| RpcError::new(-32000, format!("Kuvo Code couldn't check this against your settings: {error}"))),
+                None => Err(RpcError::new(-32000, "Kuvo can't check this against your settings until your next message.")),
+                Some(rules) => rules.preflight(ask(action), false).await.map(|verdict| (verdict, rules)).map_err(|error| RpcError::new(-32000, format!("Kuvo couldn't check this against your settings: {error}"))),
             };
             let answer = if method == "fs/write_text_file" {
                 // (It asked before writing, as an edit: what your rules refuse still doesn't happen.)
                 match verdict {
                     Err(error) => Err(error),
                     Ok((Preflight::Deny, _)) => Err(not_allowed()),
+                    Ok((Preflight::PathRefused, _)) => Err(RpcError::new(-32000, kuvo_os::given_path::REFUSAL)),
                     Ok(_) => write_file(&path, params["content"].as_str().unwrap_or("")).await.map(|()| json!({})).map_err(|error| RpcError::new(-32000, error.to_string())),
                 }
             } else {
@@ -1722,6 +1723,7 @@ impl Actor {
                     Err(error) => Err(error),
                     Ok((Preflight::NoOverride, _)) => Ok(()),
                     Ok((Preflight::Deny, _)) => Err(not_allowed()),
+                    Ok((Preflight::PathRefused, _)) => Err(RpcError::new(-32000, kuvo_os::given_path::REFUSAL)),
                     Ok((Preflight::Ask, rules)) => match rules.permission(ask("read")).await {
                         Ok(reply) if reply.decision == Decision::Reject => {
                             Err(RpcError::new(-32000, reply.words().unwrap_or("Declined.")))
@@ -2216,7 +2218,7 @@ impl Actor {
         }
         active.carried_on += 1;
         let text = format!(
-            "<system-reminder>Kuvo Code didn't allow {refused}: the user's settings (Settings › Permissions, the session's agent, or read-only permissions) don't allow it here. The user didn't stop you. Carry on with the task without it, or say what you'd need.</system-reminder>"
+            "<system-reminder>Kuvo didn't allow {refused}: the user's settings (Settings › Permissions, the session's agent, or read-only permissions) don't allow it here. The user didn't stop you. Carry on with the task without it, or say what you'd need.</system-reminder>"
         );
         Box::pin(self.prompt(vec![json!({"type": "text", "text": text})])).await?;
         Ok(true)

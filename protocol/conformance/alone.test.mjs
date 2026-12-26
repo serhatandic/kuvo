@@ -1,5 +1,5 @@
 // A computer alone sends the relay nothing at all, and connects by itself once it isn't alone: while a
-// code to add a computer runs, and while a removal is still to be told. The box under test is each
+// code to add a computer runs, and until a removal is told or left with the relay. The box under test is each
 // side in turn; KUVO_LEAD_BIN, where given, is an earlier release on the other.
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -51,17 +51,17 @@ const letGo = ({ ask, setup }) => until(async () => {
   return now?.setup && now.setup !== setup && now.you.role === "primary";
 }, "the removed computer never heard it was removed", 40000);
 
-test("a computer alone sends nothing, and stays reachable for one that was removed while away", { timeout: 180000 }, async t => {
+test("a computer alone sends nothing, also while one that was removed hasn't heard of it yet", { timeout: 180000 }, async t => {
   const both = await pair(t);
   const { relay, leases, studio, lab, runs, ask, start } = both;
   await runs.lab.stop();
   await remove(both);
-  await delay(5000);
-  assert.ok(relay.has(address(studio)), "the removed computer hasn't heard, so the main must stay");
-  // Started again it knows it still has something to tell.
+  await until(() => leases.removals.get(both.setup)?.[both.key], "it left nothing for the removed computer", 20000);
+  await until(() => relay.connections().open === 0, "it left the removal with the relay, yet stayed connected", 20000);
+  await silent(relay, leases, "a computer alone reached for the relay");
   await runs.studio.stop();
   await start("studio", studio);
-  await until(() => relay.has(address(studio)), "it forgot there's a removal to tell", 10000);
+  await silent(relay, leases, "it tells again what it left with the relay");
   await start("lab", lab);
   await letGo(both);
   await until(() => relay.connections().open === 0, "each is alone and has told all, yet stayed connected", 20000);
@@ -120,10 +120,13 @@ for (const older of ["studio", "lab"]) test(`the ${older === "lab" ? "removed co
     const both = await pair(t, { [older]: earlier });
     const { relay, studio, lab, runs, start } = both;
     const newer = older === "lab" ? studio : lab;
-    await runs.lab.stop();
+    // (One on an earlier release that's away hears it from a main that's alone once it's updated.)
+    if (older === "studio") await runs.lab.stop();
     await remove(both);
-    await delay(4000);
-    await start("lab", lab);
+    if (older === "studio") {
+      await delay(4000);
+      await start("lab", lab);
+    }
     await letGo(both);
     await until(() => !link(lab).localUnlink, "the main never took its word", 20000);
     // (An earlier release stays connected alone.)

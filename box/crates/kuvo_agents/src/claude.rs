@@ -61,7 +61,7 @@ impl ClaudeFactory {
         }
     }
 
-    /// `relay`: the resident's, for Kuvo Code's tools and the computer's MCP servers.
+    /// `relay`: the resident's, for Kuvo's tools and the computer's MCP servers.
     pub fn with_relay(mut self, relay: ToolRelay) -> Self {
         self.relay = Some(relay);
         self

@@ -181,6 +181,29 @@ fn introduce(mut lists: Vec<Envelope>, now: Envelope) -> Vec<Envelope> {
     lists
 }
 
+/// The lists of those that lead to this main for one that may know only `from`, itself, or whoever led
+/// when it was here last: who named this one, who named that one, and so on.
+pub(crate) fn way_here(files: &Files, identity: &Identity, link: &Link, from: &str) -> Vec<Envelope> {
+    let lists = introductions(files, identity, link).unwrap_or_else(|error| {
+        eprintln!("saying who was added to the setup: {error}");
+        Vec::new()
+    });
+    way(&lists, (identity.public.clone(), identity.sign.clone()), from)
+}
+
+fn way(lists: &[Envelope], mut to: (String, String), from: &str) -> Vec<Envelope> {
+    let mut way = Vec::new();
+    let mut before = lists.len();
+    while to.0 != from {
+        let found = lists[..before].iter().enumerate()
+            .find_map(|(at, list)| listed(list).ok().filter(|listed| listed.names.contains(&to)).map(|listed| (at, listed.main)));
+        let Some((at, main)) = found.filter(|(_, main)| *main != to) else { break };
+        way.insert(0, lists[at].clone());
+        (before, to) = (at, main);
+    }
+    way
+}
+
 /// Computers by key and signing key.
 type Signers = HashSet<(String, String)>;
 
@@ -416,6 +439,16 @@ mod tests {
         for lists in [[adds_attic.clone(), removes_attic.clone()], [removes_attic, adds_attic.clone()]] {
             assert!(!known(&attic.1, &lists), "removed by a later list");
         }
+
+        // Of all of them, only those that lead to one go on: from Studio to Bolt over Attic, and none to
+        // one that named nobody it wasn't named by itself.
+        let who = |computer: &Value| (computer["key"].as_str().unwrap().to_owned(), computer["sign"].as_str().unwrap().to_owned());
+        let founds = list(&setup, (&own.seed, &studio), &[&studio]);
+        let lists = [founds, adds_attic.clone(), list(&setup, (&attic.0, &attic.1), &[&studio, &attic.1]), adds_bolt.clone()];
+        let sent = |to: &Value, from: &str| way(&lists, who(to), from).into_iter().map(|list| list.d).collect::<Vec<_>>();
+        assert_eq!(sent(&bolt.1, "another"), [adds_attic.d.clone(), adds_bolt.d.clone()]);
+        assert_eq!(sent(&bolt.1, &who(&attic.1).0), [adds_bolt.d.clone()]);
+        assert!(sent(&studio, "another").is_empty() && sent(&stranger.1, "another").is_empty());
 
         // A checkpoint carries on only the lists that add somebody, and no more than fits.
         let carried = introduce(vec![adds_attic.clone()], adds_bolt.clone());

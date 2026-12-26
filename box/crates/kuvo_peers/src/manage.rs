@@ -254,7 +254,7 @@ impl<'a> Manage<'a> {
         }
         if !self.takes {
             return Some(format!(
-                "{writer} needs a newer Kuvo Code to {} your machines. It updates by itself: try again once it has.",
+                "{writer} needs a newer version of Kuvo to {} your machines. It updates by itself: try again once it has.",
                 what.verb()
             ));
         }

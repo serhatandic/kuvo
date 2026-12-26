@@ -1888,6 +1888,7 @@ fn carry_prompt_file(file: &Value) -> io::Result<Value> {
             .and_then(|uri| url::Url::parse(uri).ok())
             .and_then(|url| url.to_file_path().ok())
             .ok_or_else(unreadable_move_queue)?;
+        kuvo_os::given_path::check(&path, None)?;
         let before = std::fs::metadata(&path).map_err(|_| unreadable_move_queue())?;
         if !before.is_file() || before.len() > MAX {
             return Err(unreadable_move_queue());

@@ -8,4 +8,4 @@ contact_links:
     about: Guides, shortcuts and troubleshooting.
   - name: A problem with the agent itself
     url: https://github.com/anomalyco/opencode/issues
-    about: Kuvo Code runs the opencode engine unmodified. Problems with the agent's tools or answers that happen in opencode too belong there.
+    about: Kuvo runs the opencode engine unmodified. Problems with the agent's tools or answers that happen in opencode too belong there.

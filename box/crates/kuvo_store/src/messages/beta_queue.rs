@@ -199,8 +199,38 @@ pub(super) fn file(db: &Connection, run: &Path) -> Result<(), Error> {
 
 /// No update is on trial: whatever was in them is here.
 pub(super) fn take_out(db: &Connection, run: &Path) -> Result<(), Error> {
+    // A migration receipt stays until BOTH removals are durable. Even when
+    // their names are gone it may still be a retry of an interrupted removal.
+    let absent = |name: &str| run.join(name).symlink_metadata()
+        .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    if state(db, FILED)?.is_none() && state(db, TAKEN_FOR)?.is_none()
+        && absent(INDEX) && absent(WAITING)
+    {
+        return Ok(());
+    }
     files::remove_file_synced(&run.join(INDEX))?;
     files::remove_tree_synced(&run.join(WAITING))?;
     db.execute("DELETE FROM state WHERE name IN (?1, ?2)", [FILED, TAKEN_FOR])?;
     Ok(())
+}
+
+#[test]
+fn only_a_finished_queue_migration_can_skip_the_removal_barriers() {
+    let run = tempfile::tempdir().unwrap();
+    let db = Connection::open_in_memory().unwrap();
+    super::STEPS[0](&db).unwrap();
+    let index = run.path().join(INDEX);
+    std::fs::write(&index, b"{}").unwrap();
+    take_in(&db, run.path(), None).unwrap();
+    // The last process removed the name but never confirmed the deletion.
+    std::fs::remove_file(&index).unwrap();
+    files::DIRECTORY_SYNCS.set(0);
+    take_out(&db, run.path()).unwrap();
+    assert!(files::DIRECTORY_SYNCS.get() > 0);
+    assert!(state(&db, FILED).unwrap().is_none());
+
+    files::DIRECTORY_SYNCS.set(0);
+    take_in(&db, run.path(), None).unwrap();
+    take_out(&db, run.path()).unwrap();
+    assert_eq!(files::DIRECTORY_SYNCS.get(), 0);
 }

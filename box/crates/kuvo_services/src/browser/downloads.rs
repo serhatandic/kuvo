@@ -62,13 +62,53 @@ pub fn prepare(home: &Path) -> io::Result<PathBuf> {
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             continue;
         };
-        if valid_guid(&name)
+        // A tool download must go through finish_download again, with
+        // its original name and today's rules, even after an interruption.
+        if valid_guid(&name) && !owner_file(&staging, &name)?.try_exists()?
             && let Err(error) = rescue(home, &staging, &downloads, &name)
         {
             eprintln!("Couldn't keep a completed browser download from the last run: {error}");
         }
     }
     Ok(staging)
+}
+
+const OWNER: &str = ".agent-v1.json";
+
+fn owner_file(staging: &Path, guid: &str) -> io::Result<PathBuf> {
+    if !valid_guid(guid) { return Err(io::ErrorKind::InvalidInput.into()); }
+    Ok(staging.join(format!("{guid}{OWNER}")))
+}
+
+pub(super) fn remember(staging: &Path, guid: &str, session: &str, name: &str) -> io::Result<()> {
+    let path = owner_file(staging, guid)?;
+    kuvo_store::files::write_secret(&path, &serde_json::to_vec(&(session, name))?)
+}
+
+pub(super) fn owner(staging: &Path, guid: &str) -> io::Result<Option<(String, String)>> {
+    let path = owner_file(staging, guid)?;
+    kuvo_store::files::read_record(&path, |bytes| serde_json::from_slice(bytes).map_err(Into::into))
+}
+
+pub(super) fn forget(staging: &Path, guid: &str) -> io::Result<()> {
+    kuvo_store::files::remove_file_synced(&owner_file(staging, guid)?)
+}
+
+/// Called before Chrome can start another download. Keep attribution for
+/// partials as long as Chrome keeps the file, even after a cancellation.
+pub(super) fn pending(staging: &Path) -> io::Result<Vec<String>> {
+    let mut ready = Vec::new();
+    for entry in fs::read_dir(staging)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(guid) = name.to_str().and_then(|name| name.strip_suffix(OWNER)).filter(|id| valid_guid(id)) else { continue };
+        if staging.join(guid).try_exists()? {
+            ready.push(guid.to_owned());
+        } else if !staging.join(format!("{guid}.crdownload")).try_exists()? {
+            forget(staging, guid)?;
+        }
+    }
+    Ok(ready)
 }
 
 /// Chrome names a download by its GUID only once it's complete. Its original
@@ -88,6 +128,15 @@ fn rescue(home: &Path, staging: &Path, downloads: &Path, name: &str) -> io::Resu
 
 /// Move `source` into `folder` under `name`, adding ` 2`, ` 3`… beside existing files.
 pub(crate) fn place_named(source: &Path, folder: &Path, name: &str) -> io::Result<Option<PathBuf>> {
+    for target in candidates(folder, name)? {
+        if place(source, &target)? { return Ok(Some(target)); }
+    }
+    Ok(None)
+}
+
+/// A collision can change the file a rule names. Weigh the actual name
+/// before each exclusive placement, including a second or subsequent copy.
+pub(super) fn candidates<'a>(folder: &'a Path, name: &str) -> io::Result<impl Iterator<Item=PathBuf> + use<'a>> {
     let path = Path::new(name);
     let extension = path
         .extension()
@@ -98,7 +147,7 @@ pub(crate) fn place_named(source: &Path, folder: &Path, name: &str) -> io::Resul
         (name, String::new())
     } else {
         let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
-            return Ok(None);
+            return Err(io::ErrorKind::InvalidInput.into());
         };
         (stem, extension)
     };
@@ -107,20 +156,20 @@ pub(crate) fn place_named(source: &Path, folder: &Path, name: &str) -> io::Resul
         stem.pop();
     }
     let safe = format!("{stem}{extension}");
-    for n in 1..10000 {
-        let target = folder.join(if n == 1 {
-            safe.clone()
-        } else {
-            format!("{stem} {n}{extension}")
-        });
-        kuvo_store::fence::check()?;
-        match kuvo_os::files::place_exclusive(source, &target) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
-            Ok(()) => return Ok(Some(target)),
-        }
+    Ok((1..10000).map(move |n| folder.join(if n == 1 {
+        safe.clone()
+    } else {
+        format!("{stem} {n}{extension}")
+    })))
+}
+
+pub(super) fn place(source: &Path, target: &Path) -> io::Result<bool> {
+    kuvo_store::fence::check()?;
+    match kuvo_os::files::place_exclusive(source, target) {
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) => Err(error),
+        Ok(()) => Ok(true),
     }
-    Ok(None)
 }
 
 fn fingerprint(name: &str, stamp: &FileStamp) -> String {
@@ -283,6 +332,15 @@ pub struct Completion {
 }
 
 impl Completion {
+    /// Never let startup recovery publish a refused download. Only discard
+    /// Chrome's own staging entry, still the same file we opened by GUID.
+    pub(super) fn refused(self, staging: &Path, guid: &str) -> io::Result<()> {
+        kuvo_store::fence::check()?;
+        let stamp = opened_file_stamp(&self.file)?;
+        drop(self.file);
+        kuvo_os::files::remove_verified_file(staging, Path::new(guid), &stamp, |_| Ok(true)).map(drop)
+    }
+
     pub fn record(self, home: &Path, target: &Path) -> io::Result<()> {
         let Some(mut expected) = self.verified else {
             return Ok(());

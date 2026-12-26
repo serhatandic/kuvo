@@ -1,4 +1,4 @@
-//! What each agent is given of the relay, in one place: Kuvo Code's tools and the computer's
+//! What each agent is given of the relay, in one place: Kuvo's tools and the computer's
 //! servers for a conversation, and what tells one set of them from another. Each agent writes
 //! them out in its own format; which ones it gets and how they're keyed is decided here.
 
@@ -9,7 +9,7 @@ use std::{ffi::OsString, io, path::Path};
 /// How an agent takes what the relay gives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Wiring {
-    /// Kuvo Code's tools straight from the relay over HTTP, never as a program it starts (an
+    /// Kuvo's tools straight from the relay over HTTP, never as a program it starts (an
     /// agent with one process for every conversation, where a program per conversation would be
     /// many).
     pub http_only: bool,
@@ -23,7 +23,7 @@ pub struct Wiring {
 /// A conversation's tools and servers, as its agent is given them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Wired {
-    /// Kuvo Code's tools: none until the box knows where they are.
+    /// Kuvo's tools: none until the box knows where they are.
     pub tools: Option<AgentTools>,
     /// The computer's servers, through the relay.
     pub servers: Vec<RelayedServer>,
@@ -33,7 +33,7 @@ pub struct Wired {
 }
 
 impl Wired {
-    /// What tells Kuvo Code's tools as given now from those given before.
+    /// What tells Kuvo's tools as given now from those given before.
     pub fn tools_key(&self) -> Option<&str> {
         self.tools.as_ref().map(AgentTools::key)
     }
@@ -66,7 +66,7 @@ pub fn env_text(env: Environment) -> Vec<(String, String)> {
 }
 
 impl ToolRelay {
-    /// Kuvo Code's tools and the computer's servers for `session`, whose commands run in
+    /// Kuvo's tools and the computer's servers for `session`, whose commands run in
     /// `directory`, as `holder`'s agent takes them (`wiring`), and what tells them apart.
     pub async fn wire(
         &self,

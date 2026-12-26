@@ -174,7 +174,8 @@ fn listed(all: &Contents, zone: &TimeZone) -> String {
         format!("{id}  {}{every}  {note}", readable(zone, due))
     });
     let watches = all.watches.iter().map(|watch| {
-        let paused = if watch.reading.paused.is_some() { " (paused: its check prints something new every run)" } else { "" };
+        let paused = if watch.reading.paused.as_deref() == Some(super::watch_policy::PAUSED) { " (paused by Settings › Permissions)" }
+            else if watch.reading.paused.is_some() { " (paused: its check prints something new every run)" } else { "" };
         format!("{}  watch every {}{paused}: {}  ->  {}", watch.letters, watch.every, first_line(&watch.check), first_line(&watch.note))
     });
     let lines: Vec<_> = wakes.chain(watches).collect();
@@ -206,6 +207,11 @@ impl Wakes {
     /// `verb` for the conversation `session` (its bot's, if it's one's): what it says, or why it was
     /// refused.
     pub async fn run_verb(&self, session: &str, verb: Verb, names: &Names, result: &mut WakeResult) -> Result<String, String> {
+        self.run_verb_for(session, verb, names, result, None).await
+    }
+
+    pub(crate) async fn run_verb_for(&self, session: &str, verb: Verb, names: &Names, result: &mut WakeResult,
+        tool: Option<(&str, &tokio_util::sync::CancellationToken)>) -> Result<String, String> {
         // (A conversation with none yet has none.)
         let said = |not: Not| not.words.unwrap_or_else(|| crate::bots::BOT_GONE.to_owned());
         let places = self.places();
@@ -268,7 +274,7 @@ impl Wakes {
                 if note.is_empty() {
                     return Err("Add a note for yourself: what to do when it changes.".into());
                 }
-                let letters = self.add_watch(session, &every, &check, summary, &note).await.map_err(said)?;
+                let letters = self.add_watch_for(session, &every, &check, summary, &note, tool).await.map_err(said)?;
                 result.set = Some(letters.clone());
                 Ok(format!(
                     "Watching ({letters}): every {every} the check runs, without you, and when what it prints changes (not the first time), you wake up with the new output. Cancel it with: {} {letters}",

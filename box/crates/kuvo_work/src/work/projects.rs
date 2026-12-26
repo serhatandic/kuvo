@@ -227,7 +227,7 @@ fn clone_error(stderr: &str, folder: &Path) -> CloneFailure {
 
 /// Said instead of a refusal that came only because the Vault's keys weren't there to sign with:
 /// the person has no key to add.
-pub(super) const KEYS_LATE: &str = "Kuvo Code couldn’t use the SSH keys in the Vault just now. Try again in a moment.";
+pub(super) const KEYS_LATE: &str = "Kuvo couldn’t use the SSH keys in the Vault just now. Try again in a moment.";
 
 fn refused_without_keys(stderr: &str) -> bool {
     stderr.to_ascii_lowercase().contains("permission denied (publickey")
@@ -271,7 +271,7 @@ pub(super) async fn reach_remote(args: &[&str], cwd: Option<&Path>, near: &Path,
     let at = cwd.map(Path::to_owned);
     let asked = spawn_blocking(move || safe::asked_args(&args, at.as_deref())).await;
     let Ok(Ok(args)) = asked else {
-        return Some(CloneFailure::Local("Kuvo Code won’t run git there.".into()));
+        return Some(CloneFailure::Local("Kuvo won’t run git there.".into()));
     };
     let mut command = Command::new(kuvo_os::git::program());
     command.args(args).env("GIT_TERMINAL_PROMPT", "0").env("LC_ALL", "C");

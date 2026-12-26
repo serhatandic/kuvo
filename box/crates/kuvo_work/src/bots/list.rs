@@ -19,7 +19,7 @@ pub struct Deletes {
     pub kept: Option<bool>,
 }
 
-/// Where a bot deleted here ends up: Kuvo Code's own trash folder on this computer, as it's
+/// Where a bot deleted here ends up: Kuvo's own trash folder on this computer, as it's
 /// written for you (the Mac app's Trash hand-off is the retired app's).
 pub struct FolderGoes {
     pub folder: Option<String>,
@@ -61,7 +61,7 @@ pub(crate) fn what_delete_takes(
         .unwrap_or_default();
     delete_lines(
         computer,
-        format!("goes to Kuvo Code’s trash folder on {computer}{place}"),
+        format!("goes to Kuvo’s trash folder on {computer}{place}"),
         wakes,
     )
 }

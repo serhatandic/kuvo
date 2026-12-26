@@ -49,7 +49,7 @@ impl Work {
     }
 
     /// `skill_add`, `skill_change`, `service_add` and `service_change`.
-    pub(super) async fn marketplace_tool(&self, tool: &str, caller: Option<&Caller>, args: &Map<String, Value>) -> Said {
+    pub(super) async fn marketplace_tool(&self, tool: &str, caller: Option<&Caller>, args: &Map<String, Value>, access: Option<kuvo_services::tool_access::ToolAccess>) -> Said {
         let services = tool.starts_with("service");
         let Some((proposals, marketplace)) = &self.proposing else { return refused(if services { NO_SERVICES } else { NOT_HERE }) };
         // (Before anything is done: the person sees it, or its card, in the conversation that asked.)
@@ -57,9 +57,9 @@ impl Work {
             return refused("Only a conversation the user reads can do this, on the computer it runs on. A subagent says in its result what should be done, so the conversation it works for does it.");
         };
         let came = match tool {
-            "skill_add" => marketplace.add_skills(args).await,
-            "skill_change" => marketplace.change_skill(args).await,
-            "service_add" => marketplace.add_service(args).await,
+            "skill_add" => marketplace.add_skills(args, access.expect("skill source")).await,
+            "skill_change" => marketplace.change_skill(args, access.expect("skill source")).await,
+            "service_add" => marketplace.add_service(args, access.expect("service source")).await,
             _ => marketplace.change_service(args).await,
         };
         match came {

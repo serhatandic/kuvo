@@ -46,7 +46,7 @@ pub fn register(placements: &Placements, routes: &mut Registry) {
             let placement = placements.place(from, source, remote).map_err(|refused| match refused {
                 Refused::Unknown(why) => refusal(404, why),
                 Refused::Here => refusal(409, "That project is on this computer already."),
-                Refused::Unreadable => refusal(503, "What's kept of projects put here is from a newer Kuvo Code."),
+                Refused::Unreadable => refusal(503, "A newer version of Kuvo saved the projects on this computer."),
                 Refused::NotYet => refusal(503, "This computer is still starting: try again in a moment."),
             })?;
             let told = placements.told_one(&placement.id, local(&call)).await.unwrap_or_default();

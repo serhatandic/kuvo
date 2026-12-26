@@ -79,6 +79,10 @@ impl Mirror {
         }
     }
 
+    pub(super) fn bot(&self) -> Option<&str> {
+        self.text[4].as_deref()
+    }
+
     /// A text column written again.
     pub(super) fn set(&mut self, name: &str, value: Option<&str>) {
         if let Some(i) = TEXT.iter().position(|field| *field == name) {

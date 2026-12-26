@@ -152,6 +152,53 @@ test("an edit forwarded to the only computer keeping a value is conditional ther
   assert.ok(!fs.existsSync(itemPath(main, kept.id)));
 });
 
+test("a permission taken back and a password changed since stay so when the relay delivers the earlier messages again", { timeout: 120000 }, async t => {
+  const fixture = await bench(t), { relay } = fixture;
+  const main = await fixture.computer("Main");
+  let run = main.start(), primary = main.connect(await run.ready());
+  main.key = (await primary("GET", "kuvo/setup")).json.you.key;
+  const shared = await add(primary, "Shared", secret("shared"));
+  const kept = await add(primary, "Kept here", secret("first"), true);
+  const desk = await connect(t, fixture, main, primary, "Desk");
+  await until(async () => (await listed(desk.ask)).some(entry => entry.id === shared.id), "Desk never heard of the item", 30000);
+  const address = computer => relayAddress(Buffer.from(JSON.parse(fs.readFileSync(path.join(computer.home, "run/link.json"))).secret, "base64url"));
+  const said = [];
+  const release = relay.intercept(address(desk.other), address(main), packet => { said.push(packet); return false; });
+
+  const allow = async (ask, bot, how) => {
+    const answer = await ask("POST", VAULT + "/grants", { item: shared.id, who: { bot }, how }, header);
+    assert.equal(answer.status, 200, answer.text);
+  };
+  const allowed = async (ask, bot) => (await ask("GET", VAULT + "/grants", undefined, header)).json.grants.some(grant => grant.item === shared.id && grant.who.bot === bot);
+  await allow(desk.ask, "bot_fixture1", "own");
+  await until(() => allowed(primary, "bot_fixture1"), "the permission never came to the main", 30000);
+  const change = async (ask, label) => {
+    const { changed } = (await listed(ask)).find(entry => entry.id === kept.id);
+    const answer = await ask("PATCH", `${VAULT}/items/${kept.id}`, { expectedChanged: changed, values: { password: secret(label) } }, header);
+    assert.equal(answer.status, 200, answer.text);
+  };
+  await change(desk.ask, "second");
+  assert.ok(await same(primary, kept.id, secret("second")));
+  release();
+
+  await allow(primary, "bot_fixture1", null);
+  await change(primary, "first");
+  for (const [n, when] of ["at once", "after the main started again"].entries()) {
+    if (n) {
+      await run.stop();
+      run = main.start(); primary = main.connect(await run.ready());
+      await until(async () => (await primary("GET", "kuvo/computers")).json?.computers?.some(row => row.key === desk.key && row.reach === "connected"), "the main never heard Desk again", 30000);
+    }
+    for (const packet of said) relay.replay(packet);
+    // What Desk says after them came in, so they were read before it.
+    const next = `bot_fixture${n + 2}`;
+    await allow(desk.ask, next, "own");
+    await until(() => allowed(primary, next), "a new permission never came to the main", 30000);
+    assert.ok(!await allowed(primary, "bot_fixture1"), `${when}: the permission taken back is there again`);
+    assert.ok(await same(primary, kept.id, secret("first")), `${when}: the password changed since is there again`);
+  }
+});
+
 test("joined computers keep independent sealed copies, local-only items stay put, and new or returning computers catch up", {
   skip: !hasWire(), timeout: 180000,
 }, async t => {

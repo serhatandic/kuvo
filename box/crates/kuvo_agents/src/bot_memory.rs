@@ -34,7 +34,7 @@ pub const SORT: &str = "memory-sort";
 /// The list of what was brought over, in `memory/`.
 pub const LIST: &str = "claude-code.md";
 
-/// Kuvo Code's words for a bot's memory (`memoryWords` in `bot-words.json`).
+/// Kuvo's words for a bot's memory (`memoryWords` in `bot-words.json`).
 #[derive(Clone, Debug)]
 pub struct Words {
     loaded: String,
@@ -334,7 +334,7 @@ pub(crate) fn summarised(agent: &mut Map<String, Value>, id: &str) -> bool {
 // --- Bringing over what Claude Code saved ---
 
 /// The folders Claude Code keeps its settings in here: your own, and each of its accounts in
-/// Kuvo Code (those removed too, while their folders are there).
+/// Kuvo (those removed too, while their folders are there).
 pub fn claude_homes(home: &Path) -> Vec<PathBuf> {
     let mut homes = BTreeSet::new();
     if let Some(own) = crate::claude::personal_config_home(home) {
@@ -470,7 +470,7 @@ fn brought_mark(folder: &Path) -> Option<String> {
 }
 
 /// What Claude Code saved for the bot `id` brought into its `memory/`, once at each `When` that's
-/// still due: the files it kept there itself (as Kuvo Code's earlier box had it) and in
+/// still due: the files it kept there itself (as Kuvo's earlier box had it) and in
 /// its folder for the bot's workspace in each of `claude` (`claude_homes`). Two files of one name
 /// and different contents are both kept; its lists of them become one (`memory/claude-code.md`),
 /// named in `MEMORY.md`, and the earlier box's list is kept word for word beside it; and the bot is
@@ -503,7 +503,7 @@ pub fn bring_over(
     }
     let _moving = kuvo_store::moving::Moving::begins(&home.join("run"));
     let words = Words::read(home).ok_or_else(|| {
-        io::Error::new(io::ErrorKind::NotFound, "Kuvo Code's words for bots are missing.")
+        io::Error::new(io::ErrorKind::NotFound, "Kuvo's words for bots are missing.")
     })?;
     let memory = folder.join("memory");
     match memory.symlink_metadata() {

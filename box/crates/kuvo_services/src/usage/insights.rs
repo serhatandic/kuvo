@@ -49,8 +49,13 @@ mod history;
 pub use history::register;
 #[path = "insight_views.rs"]
 mod views;
+#[path = "insight_index.rs"]
+mod index;
+use index::Index;
 #[path = "insight_keep.rs"]
 mod keep;
+#[path = "insight_newest.rs"]
+mod newest;
 #[path = "insight_slim.rs"]
 mod slim;
 #[path = "insight_rollup.rs"]
@@ -173,6 +178,12 @@ struct TranscriptCheckpoint {
     header: String,
     cursor: Option<TranscriptRevision>,
     decoded: u64,
+    /// The conversation's title and its bot's name in `header`: with only these changed, no
+    /// record is read again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
+    #[serde(default, rename = "botName", skip_serializing_if = "Option::is_none")]
+    bot_name: Option<String>,
 }
 #[derive(Clone)]
 pub struct Service {
@@ -183,6 +194,7 @@ pub struct Service {
     hostname: String,
     machine_identity: Arc<std::sync::OnceLock<String>>,
     gate: Arc<Mutex<()>>,
+    index: index::Idle,
     caught_up: Arc<std::sync::atomic::AtomicBool>,
     // A read-only scan confirms freshness without making the durable index dirty.
     local_counted: Arc<std::sync::atomic::AtomicI64>,
@@ -224,6 +236,7 @@ pub struct Service {
     issues: Arc<Mutex<BTreeSet<String>>>,
     scope: Arc<Mutex<super::insight_mail::Scope>>,
     history_peers: Arc<Mutex<super::history_peers::Book>>,
+    history_file: Arc<kuvo_store::kept_file::KeptFile>,
     index_changes: tokio::sync::watch::Sender<u64>,
     manual_refresh: tokio::sync::broadcast::Sender<()>,
     rail_update: Arc<tokio::sync::Notify>,
@@ -248,7 +261,8 @@ struct HistoryContext {
 }
 impl Service {
     pub fn new(home: PathBuf, name: String, key: String, hostname: &str) -> Self {
-        let peer_history = super::history_peers::Book::read(&home.join("agents/usage/peers.json"));
+        let history_file = kuvo_store::kept_file::KeptFile::new(home.join("agents/usage/peers.json"));
+        let peer_history = super::history_peers::Book::read(history_file.path());
         Self {
             home,
             name,
@@ -257,6 +271,7 @@ impl Service {
             machine_identity: Arc::default(),
             alias: Arc::default(),
             gate: Arc::default(),
+            index: Arc::default(),
             caught_up: Arc::default(),
             local_counted: Arc::default(),
             observed_stamps: Arc::default(),
@@ -283,6 +298,7 @@ impl Service {
             issues: Arc::default(),
             scope: Arc::default(),
             history_peers: Arc::new(Mutex::new(peer_history)),
+            history_file: Arc::new(history_file),
             index_changes: tokio::sync::watch::channel(0).0,
             manual_refresh: tokio::sync::broadcast::channel(4).0,
             rail_update: Arc::default(),
@@ -531,7 +547,17 @@ impl Service {
             &self.key
         }
     }
-    fn open(&self) -> Result<Connection> {
+    /// The index, on the connection of the use before where it's still that file.
+    fn open(&self) -> Result<Index> {
+        let path = index_path(&self.home);
+        let db = Index::take(&self.index, &path, || self.open_anew())?;
+        // What's read into the index is written with how far it was read: what a power cut takes of
+        // the last seconds is read again. So a change doesn't wait for the disk; what's only here
+        // does (`count_one_off`).
+        db.pragma_update(None, "synchronous", "NORMAL")?;
+        Ok(db)
+    }
+    fn open_anew(&self) -> Result<Connection> {
         let folder = self.home.join("agents/usage");
         kuvo_store::files::create_private_dirs(&folder)?;
         let path = index_path(&self.home);
@@ -542,26 +568,28 @@ impl Service {
             Connection::open(&path)?
                 .execute_batch("PRAGMA auto_vacuum=INCREMENTAL; PRAGMA journal_mode=WAL;")?;
         }
-        let db = kuvo_store::sqlite::open_wal(
+        let mut db = kuvo_store::sqlite::open_wal(
             &path,
             kuvo_store::sqlite::INSIGHTS_BUSY,
             "Insights database",
             &STEPS,
         )?;
-        native_index::schema(&db)?;
-        super::history::schema(&db)?;
-        super::repricing::schema(&db, &[super::repricing::EVENTS])?;
-        lineage::schema(&db)?;
-        rollup::schema(&db)?;
-        projects::schema(&db)?;
+        // Keep the additive tables, indexes and triggers together. A failed
+        // open must leave the last complete schema for the next attempt.
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        native_index::schema(&tx)?;
+        super::history::schema(&tx)?;
+        super::repricing::schema(&tx, &[super::repricing::EVENTS])?;
+        lineage::schema(&tx)?;
+        rollup::schema(&tx)?;
+        projects::schema(&tx)?;
+        tx.commit()?;
         Ok(db)
     }
     /// `db` again if the index it's on has moved since it was opened (`keep`, #5574). Called with
     /// the Insights gate held.
-    fn current(&self, db: &mut Connection) -> Result<()> {
-        // (By name: SQLite may give the folder another way. Both are in the same one.)
-        let path = index_path(&self.home);
-        if db.path().is_none_or(|open| Path::new(open).file_name() != path.file_name()) {
+    fn current(&self, db: &mut Index) -> Result<()> {
+        if !db.is_at(&index_path(&self.home)) {
             *db = self.open()?;
         }
         Ok(())
@@ -811,12 +839,8 @@ fn save_event(
 ) -> Result<()> {
     let field = |name: &str| body[name].as_str();
     let key = field("key").ok_or("missing usage event key")?;
-    // (Folded into a rollup, it stays there, #5599: only its conversation's title is taken, as
-    // every record of it would take it.)
+    // (Folded into a rollup, it stays there, #5599.)
     if rollup::folded(db, key, field("supersedes"))? {
-        if let (Some(session), Some(title)) = (field("session"), field("title")) {
-            rollup::retitle(db, session, title)?;
-        }
         return Ok(());
     }
     let encoded = serde_json::to_string(&body)?;
@@ -842,7 +866,11 @@ fn save_event(
         .optional()?;
     if previous
         .as_ref()
-        .is_some_and(|(body, sender, seq)| body == &encoded && sender.is_none() && seq.is_some())
+        .is_some_and(|(before, sender, seq)| {
+            sender.is_none()
+                && seq.is_some()
+                && (before == &encoded || newest::same_but_names(before, &body))
+        })
     {
         return Ok(());
     }

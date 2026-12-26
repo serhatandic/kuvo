@@ -999,7 +999,7 @@ impl Work {
                 }
                 if !view.advertises(&peer.key, "letters-read") {
                     return refused(format!(
-                        "{name}'s computer doesn't share its conversations yet (it runs an older Kuvo Code). Ask it what you need with send_message."
+                        "{name}'s computer runs an older version of Kuvo that can't share conversations yet. Ask it what you need with send_message."
                     ));
                 }
                 if stopped && !view.advertises(&peer.key, kuvo_peers::calls::HOW_IT_ENDED) {

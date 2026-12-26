@@ -284,7 +284,7 @@ pub async fn register(asker: &Asker, metadata: &Metadata, redirect: &str, scope:
     }
     let answer = asker.http.post(endpoint).json(&asked).send().await.map_err(|_| OAuthError::Unreachable("Its sign-in couldn't be reached.".into()))?;
     if !answer.status().is_success() {
-        return Err(OAuthError::Unsupported(format!("Its sign-in didn't take Kuvo Code as a client ({}).", answer.status().as_u16())));
+        return Err(OAuthError::Unsupported(format!("Its sign-in didn't take Kuvo as a client ({}).", answer.status().as_u16())));
     }
     let said: Value = answer.json().await.map_err(|_| OAuthError::Unreachable("Its sign-in answered nothing usable.".into()))?;
     let id = said["client_id"].as_str().filter(|id| !id.is_empty()).ok_or_else(|| OAuthError::Unreachable("Its sign-in answered nothing usable.".into()))?;

@@ -450,3 +450,11 @@ fn what_you_said_to_ask_about_is_asked_wherever_it_stands_in_a_command() {
     policy.allowed.push(Allowance { action: "shell".into(), patterns: vec!["git push --force *".into()] });
     assert_eq!(says(&policy, "git push --force"), None);
 }
+
+#[test]
+fn network_files_outside_the_project_are_refused_even_with_a_general_allowance() {
+    let policy = Policy::new("C:/work".into(), Some(vec![]));
+    for file in [r"\\server\share\report", "//server/share/report", r"\\.\device"] {
+        assert_eq!(check(&policy, &ask("read", file), false, |_| true), Some(Decision::Deny));
+    }
+}

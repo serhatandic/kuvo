@@ -815,7 +815,6 @@ fn a_half_made_bot_on_b_is_listed_unfinished_on_a_and_delete_takes_it_whole() {
     // What a making cut short leaves on B: the bot's folder and conversation, no `bot.json`.
     let folder = two.b.home.join("bots").join(id);
     let workspace = folder.join("workspace");
-    std::fs::create_dir_all(folder.join("wakes")).unwrap();
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::write(folder.join("MEMORY.md"), "# testbot's memory\n").unwrap();
     std::fs::write(folder.join("directory"), workspace.to_string_lossy().as_bytes()).unwrap();
@@ -1299,6 +1298,30 @@ fn a_stop_from_a_reaching_b_after_the_next_turn_began_leaves_that_turn_running()
 
 // MARK: A letter from a starter or Chief on another computer says so (#5589)
 
+/// What the box in `home` last heard of the agents of the computer `key`: the whole file, and what
+/// changed since.
+fn announced(home: &std::path::Path, key: &str) -> Option<serde_json::Value> {
+    let whole: serde_json::Value = serde_json::from_slice(&std::fs::read(home.join("run/peer-agents.json")).ok()?).ok()?;
+    let mut entry = whole[key].to_string().into_bytes();
+    let changes = std::fs::read_to_string(home.join("run/peer-agents-changes.jsonl")).unwrap_or_default();
+    for line in changes.lines().filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok()).filter(|line| line["key"] == key) {
+        entry = match line["delta"]["pieces"].as_array() {
+            None => line["whole"].to_string().into_bytes(),
+            Some(pieces) => {
+                let mut now = vec![];
+                for piece in pieces {
+                    match piece.as_str() {
+                        Some(text) => now.extend_from_slice(text.as_bytes()),
+                        None => now.extend_from_slice(entry.get(piece[0].as_u64()? as usize..piece[1].as_u64()? as usize)?),
+                    }
+                }
+                now
+            }
+        };
+    }
+    serde_json::from_slice(&entry).ok()
+}
+
 /// Letters from A, left in A's outbox as send_message leaves them, reach conversations on B with
 /// the header marks one written on B would have: its starter's, told from the recipient's own marks
 /// (it reports to its starter by itself), and Chief's, told from the bots A announces. One from
@@ -1331,10 +1354,9 @@ fn a_letter_from_a_starter_or_chief_on_a_is_marked_so_on_b() {
         until("B to list its conversations", Duration::from_secs(30), || b.where_is(session).ok());
     }
     // (B tells who wrote a letter from what A announced: all three, Chief as Chief of the setup.)
-    let announced = two.b.home.join("run/peer-agents.json");
     until("B to hear A's agents", Duration::from_secs(60), || {
-        let said: serde_json::Value = serde_json::from_slice(&std::fs::read(&announced).ok()?).ok()?;
-        let list = said[&two.a.key]["list"].as_array()?;
+        let said = announced(&two.b.home, &two.a.key)?;
+        let list = said["list"].as_array()?;
         let row = |session: &str| list.iter().find(|row| row["session"] == session);
         (row(lead).is_some() && row(someone).is_some() && row(chief)?["primarySetup"] == setup.as_str()).then_some(())
     });
@@ -1857,6 +1879,28 @@ fn a_message_sent_to_b_with_a_picture_and_a_file_says_where_each_opens_from_a() 
     assert_eq!(b.file_for_open(&shown.uri).expect("opened from A").0, bundle);
 }
 
+/// More than another computer takes at once is refused on A, before any of it goes. (B once dropped
+/// it without a word, and the app waited for its answer as long as B was on.)
+#[test]
+fn a_work_item_with_files_too_large_for_b_says_so_at_once_and_smaller_ones_arrive() {
+    use kuvo_box::work_queue::NewItem;
+    let two = TwoComputers::start();
+    let b = two.b_from_a();
+    let item = |megabytes: usize| NewItem {
+        title: format!("With {megabytes} MB"),
+        files: vec![kuvo_box::parts::File { uri: format!("data:application/zip;base64,{}", "UEsD".repeat(megabytes * 1024 * 1024 / 3)), name: Some("project.zip".into()) }],
+        ..NewItem::default()
+    };
+    let before = two.relayed();
+    let started = std::time::Instant::now();
+    let refused = b.add_work_item(&item(20)).expect_err("too much for one request");
+    assert_eq!(refused.status(), Some(413), "{refused}");
+    assert!(started.elapsed() < Duration::from_secs(5), "said at once, after {:?}", started.elapsed());
+    assert!(two.relayed() - before < 1024 * 1024, "none of it was sent");
+    let made = b.add_work_item(&item(3)).expect("a smaller one goes on the same connection");
+    until("the item on the main", Duration::from_secs(60), || two.app().work_queue_view().ok()?.items.into_iter().find(|each| each.id == made.id));
+}
+
 // The side panel uses these same routes for text and pictures, even when the panel is on A.
 #[test]
 fn files_on_b_are_read_from_a_again_after_they_change() {
@@ -2249,7 +2293,7 @@ fn a_new_conversation_on_b_opens_before_a_lists_it() {
     let app = two.app();
     let b = two.b_from_a();
     let project = |client: &BoxClient, home: &std::path::Path| {
-        let folder = home.join("Kuvo Code");
+        let folder = home.join("Kuvo project");
         std::fs::create_dir_all(&folder).unwrap();
         let directory = folder.to_str().unwrap();
         client.make_project(directory, None, &[]).unwrap();
@@ -2493,16 +2537,18 @@ fn a_remote_conversation_reopened_after_a_failed_turn_catches_up_and_stays_live(
 #[test]
 fn an_agent_on_b_knows_you_are_away_from_a_and_is_woken_once_you_are_back() {
     use kuvo_box::at_computer::Stands;
+    use kuvo_box::transport::Request;
     let two = TwoComputers::start();
     let session = "ses_waitsOnB";
     two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
-    until("B to list the conversation", Duration::from_secs(30), || two.on_b().where_is(session).ok());
-    let folder = std::path::Path::new(&two.b.home).join("wakes").join(session);
-    std::fs::create_dir_all(folder.join("wakes")).unwrap();
-    for (file, text) in [("session", session), ("via", "bridge"), ("directory", two.b.home.to_str().unwrap())] {
-        std::fs::write(folder.join(file), text).unwrap();
-    }
-    let wake = |name: &str, note: &str| std::fs::write(folder.join("wakes").join(name), note).unwrap();
+    let b = two.on_b();
+    until("B to list the conversation", Duration::from_secs(30), || b.where_is(session).ok());
+    let tool = |name: &str, arguments: serde_json::Value| {
+        let reply: serde_json::Value = b.value(&Request::post("kuvo/agent-tools", json!({
+            "session": session, "name": name, "arguments": arguments,
+        }))).expect("B answered the agent");
+        assert_eq!(reply["isError"], false, "{name}: {reply}");
+    };
     let told = |note: &str| -> Vec<String> {
         let prompts = two.agents("B", "agents.prompts", json!([]));
         prompts.as_array().unwrap().iter().filter_map(|prompt| prompt.as_str()).filter(|prompt| prompt.contains(note)).map(str::to_owned).collect()
@@ -2515,8 +2561,10 @@ fn an_agent_on_b_knows_you_are_away_from_a_and_is_woken_once_you_are_back() {
     assert_eq!(asked.recv_timeout(Duration::from_secs(30)).expect("A asks its app"), Duration::from_secs(300));
     app.say_at_computer("test-app", Stands::Away { since: now() - 20 * 60_000, leaves: false }, 0).expect("said on A");
 
-    wake("9999999999-Waits1-back", "Ask which database to use");
-    wake("1700000000-Timed1", "Check the deploy");
+    tool("user_at_computer", json!({ "wake_when_back": "Ask which database to use" }));
+    // Kuvo accepts a timed wake-up more than 30 seconds ahead.
+    tool("schedule_wake_up", json!({ "when": (now() / 1000 + 40).to_string(), "note": "Check the deploy" }));
+    assert_eq!(b.wake_schedule(session).unwrap().wakes.len(), 2);
     let timed = until("the timed wake-up on B", Duration::from_secs(60), || told("Check the deploy").pop());
     assert!(timed.contains("[The user has been away from their computers since "), "{timed}");
     assert!(told("Ask which database to use").is_empty(), "it waits while you're away");
@@ -2524,6 +2572,6 @@ fn an_agent_on_b_knows_you_are_away_from_a_and_is_woken_once_you_are_back() {
     app.say_at_computer("test-app", Stands::Here, 0).expect("said on A");
     let back = until("the one that waited", Duration::from_secs(90), || told("Ask which database to use").pop());
     assert!(back.contains("[The user is back."), "{back}");
-    until("nothing of it to be left", Duration::from_secs(30), || std::fs::read_dir(folder.join("wakes")).ok()?.next().is_none().then_some(()));
+    until("B's schedule to be empty", Duration::from_secs(30), || b.wake_schedule(session).ok()?.wakes.is_empty().then_some(()));
     assert_eq!(told("Ask which database to use").len(), 1);
 }

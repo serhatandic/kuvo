@@ -1,6 +1,6 @@
 //! The coding agents' update notices: where agents wait for the person to say so, "Codex
 //! 0.161.0 is available" as soon as the box knows of a newer version than the one installed (with
-//! Update where Kuvo Code can update it); where they update by themselves, "Codex updated to 0.161.0" once the version
+//! Update where Kuvo can update it); where they update by themselves, "Codex updated to 0.161.0" once the version
 //! moved on. One per program and version, kept in `agents/update-notices.json` across restarts:
 //! served in the bell until it no longer holds or is dismissed there. Seen and retired are distinct
 //! so acknowledging a version does not remove its available action. The box decides and words
@@ -96,7 +96,7 @@ pub struct Served {
     pub seen: bool,
     #[serde(skip)]
     pub from: Option<String>,
-    /// `update`: `POST kuvo/agents/api/kuvo/updates/<provider>`. None where Kuvo Code can't.
+    /// `update`: `POST kuvo/agents/api/kuvo/updates/<provider>`. None where Kuvo can't.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub action: Option<Action>,
     // Progress is published in the retained bell's data map, not the legacy notice route.
@@ -117,7 +117,7 @@ pub struct ProgramNow {
     pub name: String,
     pub provider: String,
     pub maintenance: Maintenance,
-    /// Kuvo Code can update it (its installer is known).
+    /// Kuvo can update it (its installer is known).
     pub updates: bool,
 }
 

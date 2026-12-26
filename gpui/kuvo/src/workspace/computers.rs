@@ -559,6 +559,7 @@ impl Workspace {
                     view.set_said(said.setup_update, cx);
                 });
             }
+            self.erasing = !said.wipe_pending.is_empty();
             said.computers
         });
         if reachability == Reachability::Reached {

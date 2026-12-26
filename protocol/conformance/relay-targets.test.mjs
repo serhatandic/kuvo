@@ -30,9 +30,10 @@ test("a computer alone says nothing to the relay", { timeout: 180000, skip }, as
 test("two computers stay within what they may say at rest and while one follows the other's conversation", { timeout: 480000, skip }, async t => {
   const { computer, relay } = await own(t);
   const studio = await computer("Studio"), lab = await computer("Lab"), kinds = [];
+  let writes = 0;
   const start = async box => {
     const run = box.start(undefined, { KUVO_TEST_RELAY_TRAFFIC: "1" });
-    createInterface({ input: run.child.stderr }).on("line", text => { const kind = text.match(/^relay-frame (\S+)/)?.[1]; if (kind) kinds.push(kind); });
+    createInterface({ input: run.child.stderr }).on("line", text => { const kind = text.match(/^relay-frame (\S+)/)?.[1]; if (kind) kinds.push(kind); if (text.startsWith("mail-numbers ")) writes++; });
     const record = await run.ready();
     return { record, ask: box.connect(record) };
   };
@@ -49,19 +50,21 @@ test("two computers stay within what they may say at rest and while one follows 
   await delay(100000);
 
   const within = async (situation, seconds, most) => {
-    const from = relay.heard.length, before = kinds.length;
+    const from = relay.heard.length, before = kinds.length, kept = writes;
     await delay(seconds * 1000);
     const up = relay.heard.slice(from).filter(row => row.up && row.what !== "connection");
     const requests = up.filter(row => row.what.startsWith("/")), messages = up.filter(row => !row.what.startsWith("/"));
     const said = { messages: messages.length, requests: requests.length, bytes: up.reduce((sum, row) => sum + row.bytes, 0) };
     const by = {};
     for (const kind of [...messages.map(row => row.what), ...requests.map(row => row.what), ...kinds.slice(before)]) by[kind] = (by[kind] ?? 0) + 1;
-    t.diagnostic(`${situation}: ${JSON.stringify(said)}`);
+    t.diagnostic(`${situation}: ${JSON.stringify(said)}, the mail's numbers written ${writes - kept} times`);
     for (const [what, limit] of Object.entries(most)) assert.ok(said[what] <= limit, `${situation}: ${said[what]} ${what} in ${seconds} s, at most ${limit}\n${JSON.stringify(by)}`);
   };
   // About 240 messages an hour from each, the main's lease among them: it goes on its connection, in
   // place of an answer to a ping. (One request: a renewal not answered in time is asked for that way.)
+  const resting = writes;
   await within("at rest", 120, { messages: 22, requests: 1, bytes: 12_000 });
+  assert.equal(writes, resting, "computers at rest write nothing of the mail between them");
 
   const topics = Object.fromEntries(["events", "asks/events", "queue/events", "suggestion/events"].map(what => [what, `kuvo/peer-session/${key}/ses_far/${what}`]));
   const line = await openLine(main.record, "?watch=" + Buffer.from(JSON.stringify(topics)).toString("base64url"), "kuvo/line", app, 400000);

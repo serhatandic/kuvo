@@ -519,7 +519,7 @@ async fn followed(two: &Two) -> Followed {
             async { Ok(kuvo_server::RouteReply::stream::<200>("text/event-stream", body)) }
         });
         let follows = session_follow::Follows::new(at.reader(), at.relay_handle(), at.reach_again());
-        kuvo_peers::routes::register(&mut routes, at.reader(), devices, follows, Default::default, None, None, None);
+        kuvo_peers::routes::register(&mut routes, at.reader(), devices, follows, Default::default, || {}, None, None, None);
         let dispatcher = routes.build(Default::default());
         if side == 1 {
             serves = session_follow::serve(at.reader(), at.relay_handle().unwrap(), dispatcher.downgrade(), owners);

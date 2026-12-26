@@ -145,7 +145,7 @@ impl Main {
         let (url, task) = relay(said.clone()).await;
         main.link.relay = Some(url);
         main.lease = lease::Client::new(&main.files, &main.link, true).unwrap();
-        let relay = Relay::start_resident(main.relay_config().unwrap().unwrap());
+        let relay = Relay::start_resident(main.relay_config().unwrap().unwrap(), None);
         let (owner, activity) = main.owner(Some(relay.handle())).unwrap();
         let mut main = Self { owner, relay, said, task, activity, _root: root };
         main.connected().await;

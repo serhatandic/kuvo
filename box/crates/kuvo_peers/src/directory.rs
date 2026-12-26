@@ -773,7 +773,7 @@ pub struct Announcement {
     pub kind: Option<ComputerKind>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub moved: Vec<MoveHint>,
-    /// Where a bot deleted there ends up: the Finder's Trash (`trash`) or Kuvo Code's own trash
+    /// Where a bot deleted there ends up: the Finder's Trash (`trash`) or Kuvo's own trash
     /// folder (`kuvo`); none from a computer before it said.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trash: Option<String>,

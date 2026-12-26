@@ -3,7 +3,7 @@
 
 use kuvo_os::timer_fires::{self, Timer};
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, btree_map::Entry},
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -48,9 +48,11 @@ use crate::{
     relay::{self, Relay},
     relay_routes, remote_work,
 };
+mod announced;
 mod view;
 pub use view::{SETUP_ANALYTICS, SETUP_CHANGES_ONCE, SETUP_CHOICES, SETUP_INSTRUCTIONS, SETUP_PRIMARY_BOT, SETUP_QUEUE_USE, SETUP_START, SETUP_SUBAGENTS, SETUP_USAGE_NOTICES};
 pub use view::*;
+pub use announced::CHANGES as ANNOUNCED_CHANGES;
 mod publish;
 mod delta;
 #[cfg(test)]
@@ -64,6 +66,8 @@ const ARCHIVE_FILE: &str = "archives-v1.json";
 const MODELS_FILE: &str = "models-v1.json";
 /// How long a list of models asked for may take, before it's asked for again.
 const MODELS_ASKED: Millis = 60_000;
+/// A copy asked for isn't asked for again while it's on its way, for as long.
+const COPY_ASKED: Millis = 60_000;
 pub const ARCHIVE_FEATURE: &str = "line.merged-archives";
 
 pub type ArchiveGroup = kuvo_protocol::routes::types::GetKuvoSettingsSectionStatus200GroupsItem;
@@ -791,6 +795,7 @@ struct Resident {
     view: View,
     /// The others' announcements as they came, for what changes in one. Not kept over a restart.
     agents_told: BTreeMap<ComputerKey, AgentsTold>,
+    announced_kept: announced::Kept,
     list_parts: BTreeMap<ComputerKey, Parts>,
     list_journals: delta::Journals,
     notice_parts: BTreeMap<ComputerKey, Parts>,
@@ -802,6 +807,7 @@ struct Resident {
     model_parts: BTreeMap<ComputerKey, Parts>,
     /// The list of models each was asked for last, by its fingerprint, and when.
     models_asked: BTreeMap<ComputerKey, (String, Millis)>,
+    copies_asked: BTreeMap<(ComputerKey, &'static str), Millis>,
     move_parts: crate::moves::transfer::Receiving,
 }
 
@@ -839,6 +845,7 @@ impl Resident {
             from_last_run: true,
             ..Local::load(&run)
         };
+        let (announced, announced_kept) = announced::read(&run);
         let view = View {
             roster: Arc::new(roster),
             local_lists: local.publication().map(Arc::new),
@@ -853,7 +860,7 @@ impl Resident {
             rental_plans: None,
             archive_copies,
             activities,
-            announced: Arc::new(read_announced(&run)),
+            announced: Arc::new(announced),
             notices: Arc::new(notices::load(&run)),
             bell_marks: Arc::new(bell_marks),
             live_requests: None,
@@ -881,6 +888,7 @@ impl Resident {
             move_files: None,
             view,
             agents_told: BTreeMap::new(),
+            announced_kept,
             list_parts: BTreeMap::new(),
             list_journals,
             notice_parts: BTreeMap::new(),
@@ -890,6 +898,7 @@ impl Resident {
             activity_parts: BTreeMap::new(),
             model_parts: BTreeMap::new(),
             models_asked: BTreeMap::new(),
+            copies_asked: BTreeMap::new(),
             move_parts: crate::moves::transfer::Receiving::default(),
         }
     }
@@ -1162,7 +1171,7 @@ impl Resident {
                             Arc::make_mut(endpoint).address = address;
                         }
                         self.view.relay_connected = true;
-                        if let Some(relay) = &self.told_by { relay.nobody_takes_bytes(); }
+                        self.copies_asked.clear();
                         if let Some(publisher) = &mut publisher {
                             publisher.request(self.view.clone(), clock(), Refresh::All);
                         }
@@ -1312,7 +1321,7 @@ impl Resident {
             } => {
                 if let Some(peer) = self.view.roster.at_address(address) {
                     let key = encode(&peer.key);
-                    if let Some(relay) = &self.told_by { relay.takes_bytes(peer.key, None); }
+                    self.copies_asked.retain(|(asked, _), _| *asked != peer.key);
                     change_reach(&mut self.view.reach, |reach| reach.unreachable(&self.run, &key, now))?;
                 }
             }
@@ -1416,7 +1425,7 @@ impl Resident {
                 }) {
                     let mut all = (*self.view.announced).clone();
                     all.insert(id.clone(), entry);
-                    kept::write(&self.run.join("peer-agents.json"), &all)?;
+                    self.announced_kept.keep(&self.run, &all, &id, self.view.announced.get(&id), now)?;
                     self.view.announced = Arc::new(all);
                 }
                 let before = self.view.lists.get(&key).map(|copy| copy.at);
@@ -1479,7 +1488,7 @@ impl Resident {
                 if !expand(payload.get_mut("noticeCopy"), self.view.notice_copies.get(&key)) {
                     missing.push("noticeCopy");
                 }
-                let _ = take_copy(
+                let noticed = take_copy(
                     &self.run,
                     key,
                     NOTICE_FILE,
@@ -1488,9 +1497,11 @@ impl Resident {
                     &mut self.notice_parts,
                     &mut self.view.notice_copies,
                 )?;
+                if noticed.is_some() { self.copies_asked.remove(&(key, "noticeCopy")); }
                 let bell_changed = if let Some(given) = decode_told::<notices::MarkPublication>(
                     key, payload.remove("noticeMarks"), &mut self.bell_parts
                 ) {
+                    self.copies_asked.remove(&(key, "noticeMarks"));
                     if given.value.base.is_some() && given.value.base != self.bell_revisions.get(&key).copied() {
                         missing.push("noticeMarks");
                         false
@@ -1502,7 +1513,7 @@ impl Resident {
                         changed
                     }
                 } else { false };
-                let _ = take_copy(
+                let archived = take_copy(
                     &self.run,
                     key,
                     ARCHIVE_FILE,
@@ -1511,6 +1522,7 @@ impl Resident {
                     &mut self.archive_parts,
                     &mut self.view.archive_copies,
                 )?;
+                if archived.is_some() { self.copies_asked.remove(&(key, "archiveCopy")); }
                 if payload.get("noticeMarksAt").and_then(Value::as_i64)
                     .is_some_and(|at| self.bell_revisions.get(&key) != Some(&at)) {
                     missing.push("noticeMarks");
@@ -1519,15 +1531,20 @@ impl Resident {
                     if let Some(copy) = self.view.notice_copies.get_mut(&key)
                         && confirm_copy(copy, at, now, payload.get("copyDigest"))
                     {
+                        self.copies_asked.remove(&(key, "noticeCopy"));
                         copy.keep(&copy_path(&self.run, &key, NOTICE_FILE))?;
                     } else {
                         missing.push("noticeCopy");
                     }
                 }
                 if let Some(at) = payload.get("archiveAt").and_then(Value::as_i64) {
-                    if !self.view.archive_copies.get_mut(&key)
+                    // (Its revision is kept with the next copy only: after a restart, what's asked for
+                    // names what's here, and the same list is confirmed.)
+                    if self.view.archive_copies.get_mut(&key)
                         .is_some_and(|copy| confirm_copy(copy, at, now, payload.get("copyDigest")))
                     {
+                        self.copies_asked.remove(&(key, "archiveCopy"));
+                    } else {
                         missing.push("archiveCopy");
                     }
                 }
@@ -1577,10 +1594,26 @@ impl Resident {
                 let full_directory = (payload.get("ask").and_then(Value::as_str) == Some("agentsFull"))
                     .then(|| payload.get("agentsHas").and_then(Value::as_i64).unwrap_or(0));
                 let ask = full_directory.is_some() || payload.get("ask").and_then(Value::as_str) == Some("agents");
+                missing.retain(|field| {
+                    if !["archiveCopy", "noticeCopy", "noticeMarks"].contains(field) { return true; }
+                    let asked = self.copies_asked.entry((key, field));
+                    if matches!(&asked, Entry::Occupied(at) if (0..COPY_ASKED).contains(&now.saturating_sub(*at.get()))) { return false; }
+                    asked.insert_entry(now);
+                    true
+                });
+                // What it has goes along: the same is confirmed, and an earlier one only changed.
+                let has = || {
+                    let digest = |bytes: Option<Arc<[u8]>>| bytes.map(|bytes| encode(&Sha256::digest(bytes)));
+                    missing.iter().filter_map(|field| Some((*field, match *field {
+                        "archiveCopy" => digest(self.view.archive_copies.get(&key)?.bytes()),
+                        "noticeCopy" => digest(self.view.notice_copies.get(&key)?.bytes()),
+                        _ => None,
+                    }?))).collect::<BTreeMap<_, _>>()
+                };
                 let reply = if missing == ["archiveCopy"] {
-                    peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"archive"}))))
+                    peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"archive","has":has()}))))
                 } else if !missing.is_empty() {
-                    peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"copies","missing":missing}))))
+                    peer.host().map(|host| (host, envelope(json!({"at":now,"ask":"copies","missing":missing,"has":has()}))))
                 } else if missed_agents {
                     peer.host().map(|host| (host, envelope(json!({
                         "at":now,"ask":"agentsFull","agentsHas":self.view.announced.get(&id).map_or(0, |entry| entry.at)
@@ -1608,7 +1641,10 @@ impl Resident {
                             .into_iter().filter(|field| payload.get("missing").and_then(Value::as_array)
                                 .is_none_or(|fields| fields.iter().any(|name| name == *field))).collect(),
                         _ => Vec::new(),
-                    },
+                    }.into_iter().map(|field| Missing {
+                        field,
+                        has: payload.get("has").and_then(|has| has.get(field)).and_then(Value::as_str).map(str::to_owned),
+                    }).collect(),
                     bot_names_changed,
                     bell_changed,
                     ask,
@@ -1715,20 +1751,10 @@ fn copy_path(run: &Path, key: &ComputerKey, file: &str) -> PathBuf {
     run.join("peers").join(encode(key)).join(file)
 }
 
-/// What your other computers last told this one of their agents (`run/peer-agents.json`), by
-/// computer: one this box can't read (as an earlier Kuvo wrote it) leaves the others' as they are.
-fn read_announced(run: &Path) -> Announcements {
-    kept::read::<BTreeMap<String, Value>>(&run.join("peer-agents.json"))
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|(key, told)| match serde_json::from_value(told) {
-            Ok(told) => Some((key, told)),
-            Err(error) => {
-                eprintln!("Kuvo couldn't read what {key} last said of its agents: {error}");
-                None
-            }
-        })
-        .collect()
+/// What your other computers last told of their agents, as it's kept (`run/peer-agents.json` and
+/// what changed since).
+pub fn kept_announcements(run: &Path) -> Announcements {
+    announced::read(run).0
 }
 
 fn read_copies<T: Said>(

@@ -136,7 +136,7 @@ of each Claude Code folder it ran with. As the box starts, before any bot runs a
 moves, each bot here not brought over yet (`memory-brought`) gets:
 
 1. every file of Claude Code's folder for its workspace, in your own Claude Code folder and each
-   of its accounts in Kuvo Code, copied into `memory/`; one whose name is taken by different words
+   of its accounts in Kuvo, copied into `memory/`; one whose name is taken by different words
    is kept beside it (`setup-1a2b3c4d.md`, from its contents' digest);
 2. Claude Code's lists of them (its `memory/MEMORY.md` and each folder's) made one,
    `memory/claude-code.md`, each line once, with `MEMORY.md` naming it in one line; the earlier

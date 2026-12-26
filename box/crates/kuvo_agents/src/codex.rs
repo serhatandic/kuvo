@@ -96,7 +96,7 @@ pub struct CodexFactory {
 }
 
 impl CodexFactory {
-    /// `relay`: the resident's, for Kuvo Code's tools and the computer's MCP servers.
+    /// `relay`: the resident's, for Kuvo's tools and the computer's MCP servers.
     pub fn new(home: Home, holder_binary: PathBuf, relay: Option<ToolRelay>) -> Self {
         Self {
             home,

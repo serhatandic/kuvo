@@ -43,7 +43,7 @@ pub(crate) const ASKS_KUVO: Asks = Asks::NOTHING;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// How Cursor's agent takes the relay: one process serves every conversation, so Kuvo Code's
+/// How Cursor's agent takes the relay: one process serves every conversation, so Kuvo's
 /// tools come over HTTP too.
 const WIRING: Wiring = Wiring { http_only: true, servers: true, brief: false };
 
@@ -922,7 +922,7 @@ impl Actor {
         let folder = self.folder();
         let sources = ["project", "user", "team", "mdm", "plugins"];
         let mut obj = json!({
-            "model": selection, "name": "Kuvo Code: session", "mode": "agent", "apiKey": api_key,
+            "model": selection, "name": "Kuvo: session", "mode": "agent", "apiKey": api_key,
             "local": {
                 "cwd": self.directory.to_string_lossy(), "autoReview": !approving,
                 "settingSources": &sources[usize::from(held)..],

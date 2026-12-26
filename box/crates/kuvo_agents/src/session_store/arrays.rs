@@ -122,7 +122,9 @@ pub(super) fn settle(folder: &Path, id: &str, attachments: Option<&Path>) -> io:
     }
     // (A write meanwhile waits for it, however long it takes.)
     let _moving = MOVING_IN.begin(folder);
-    let differing = differing(&array, &database, id, attachments)?;
+    let db = sqlite::open_agent_index(&database, Duration::from_secs(1)).map_err(io::Error::other)?;
+    let differing = differing(&array, &db, id, attachments, false)?;
+    drop(db);
     if differing > 0 {
         return Ok(Some(Settled::Differs(differing)));
     }
@@ -132,11 +134,12 @@ pub(super) fn settle(folder: &Path, id: &str, attachments: Option<&Path>) -> io:
 
 /// How many of the array's messages the database doesn't have at their place, with the same
 /// content. What came after them there is fine.
-fn differing(array: &Path, database: &Path, id: &str, attachments: Option<&Path>) -> io::Result<usize> {
+fn differing(array: &Path, db: &rusqlite::Connection, id: &str, attachments: Option<&Path>, exact: bool) -> io::Result<usize> {
     use serde::de::{Error, SeqAccess, Visitor};
     struct Compare<'a, 'db> {
         saved: rusqlite::Rows<'db>,
         pictures: Option<(&'a Path, &'a str)>,
+        exact: bool,
     }
     impl<'de> Visitor<'de> for Compare<'_, '_> {
         type Value = usize;
@@ -157,6 +160,9 @@ fn differing(array: &Path, database: &Path, id: &str, attachments: Option<&Path>
                     differing += 1;
                 }
             }
+            if self.exact && self.saved.next().map_err(A::Error::custom)?.is_some() {
+                differing += 1;
+            }
             Ok(differing)
         }
     }
@@ -169,13 +175,45 @@ fn differing(array: &Path, database: &Path, id: &str, attachments: Option<&Path>
                 })
         }
     }
-    let db = sqlite::open_agent_index(database, Duration::from_secs(1)).map_err(io::Error::other)?;
     let mut query = db.prepare("SELECT body FROM message ORDER BY position").map_err(io::Error::other)?;
     let saved = query.query([]).map_err(io::Error::other)?;
     let mut reader = serde_json::Deserializer::from_reader(io::BufReader::new(fs::File::open(array)?));
-    let differing = serde::de::Deserializer::deserialize_seq(&mut reader, Compare { saved, pictures: attachments.map(|path| (path, id)) })?;
+    let differing = serde::de::Deserializer::deserialize_seq(&mut reader, Compare { saved, pictures: attachments.map(|path| (path, id)), exact })?;
     reader.end()?;
     Ok(differing)
+}
+
+/// Only a new, private move draft. The verified input and placement journal survive a
+/// crash. No reader uses this file until the store has sealed it with the agent record.
+pub(super) fn stage_move(stage: &tempfile::TempDir, id: &str, attachments: Option<&Path>) -> io::Result<files::NewPayload> {
+    let folder = stage.path();
+    let database = folder.join(TRANSCRIPT);
+    let array = folder.join("messages.json");
+    let draft = files::NewPayload::create(stage, TRANSCRIPT)?;
+    let mut db = sqlite::open_for_move(&database, WRITE_BUSY)?;
+    db.pragma_update(None, "synchronous", "OFF").map_err(io::Error::other)?;
+    transcript_schema(&db).map_err(io::Error::other)?;
+    db.pragma_update(None, "user_version", 1).map_err(io::Error::other)?;
+    transcript_indexes(&mut db)?;
+    let tx = db.transaction().map_err(io::Error::other)?;
+    import_legacy(folder, &tx, attachments.map(|root| (root, id)))?;
+    #[cfg(test)]
+    carry::tests::at_cut("imported");
+    tx.commit().map_err(io::Error::other)?;
+    // No rows are written in WAL mode. Only the main file goes to the destination.
+    let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0)).map_err(io::Error::other)?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(io::Error::other("The moved transcript could not use WAL."));
+    }
+    db.close().map_err(|(_, error)| io::Error::other(error))?;
+    #[cfg(test)]
+    carry::tests::at_cut("closed");
+    draft.file().set_modified(fs::metadata(&array)?.modified()?)?;
+    let db = sqlite::open_index(&database, WRITE_BUSY)?;
+    if differing(&array, &db, id, attachments, true)? != 0 {
+        return Err(io::Error::new(ErrorKind::InvalidData, "The moved transcript differs from its messages."));
+    }
+    Ok(draft)
 }
 
 #[cfg(test)]

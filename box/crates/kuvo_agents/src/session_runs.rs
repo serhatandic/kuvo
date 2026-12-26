@@ -44,7 +44,7 @@ pub use line::Switched;
 
 /// What a message to a conversation still on the retired Grok agent is told.
 const RETIRED: &str =
-    "Kuvo Code no longer runs Grok’s command line. Choose another model to go on with this conversation.";
+    "Kuvo no longer runs Grok’s command line. Choose another model to go on with this conversation.";
 
 /// The owner supplies the same name directory as a normal send. Keep the
 /// derived data outside the edit receipt, which records the caller's input.
@@ -822,6 +822,16 @@ impl SessionRuns {
             cancel,
         )
         .await
+    }
+
+    /// Ask on the live turn so role rules, remembered answers and cancellation
+    /// work just as they do for the agent's own request.
+    pub async fn approve_resource(
+        &self, session: &str, caller: &str, action: &str, names: Vec<String>,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> io::Result<bool> {
+        self.approve_action(session, caller, action.into(), names, None,
+            format!("tool-{}", uuid::Uuid::new_v4()), false, None, cancel).await
     }
 
     async fn approve_tool(

@@ -4,7 +4,7 @@
 //! a long one cut, given again after a summary, with another agent and on another computer, and
 //! its agent's own memory off for bots only; and one that has grown, tidied by the bot when it's
 //! asked, a copy kept first. Real: the session store, the resident's runs, the
-//! bot's folder and Kuvo Code's words for bots. A stand-in: the coding agent, the same for every
+//! bot's folder and Kuvo's words for bots. A stand-in: the coding agent, the same for every
 //! kind (each adapter takes `TurnInput::instructions` as its own instructions and `bot` as its
 //! memory switch: tests/claude_threads.rs and the adapters' own tests cover those).
 
@@ -464,7 +464,7 @@ async fn a_memory_over_8_kb_is_cut_at_a_lines_end_and_the_bot_is_told() {
     assert!(text.starts_with(&format!("{body}\n")), "cut at a line's end");
     assert!(body.len() > kuvo_agents::bot_memory::LIMIT - 80, "as much as fits");
     assert!(instructions.contains(
-        "</memory>\n\nIt's longer than Kuvo Code loads, so only its first 8 KB is here; the rest is in the file."
+        "</memory>\n\nIt's longer than Kuvo loads, so only its first 8 KB is here; the rest is in the file."
     ));
     // Nothing is deleted.
     assert_eq!(std::fs::read_to_string(case.memory("bot_long")).unwrap(), text);
@@ -509,7 +509,7 @@ async fn the_bot_is_asked_once_to_sort_what_was_brought_over() {
     case.send(&id, "hello").await;
     let (prompt, _, _) = case.last();
     assert!(
-        prompt.starts_with("<system-reminder>\nKuvo Code now keeps one memory for you"),
+        prompt.starts_with("<system-reminder>\nKuvo now keeps one memory for you"),
         "{prompt}"
     );
     assert!(prompt.ends_with("</system-reminder>\n\nhello"));

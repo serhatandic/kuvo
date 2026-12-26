@@ -59,7 +59,7 @@ for (const [version, files] of Object.entries(older)) {
     };
 
     // It stops while they're brought in, starts again, and can still go back.
-    write(file("run/previous"), "versions/older/bin");
+    write(file("run/test-storage-trial"), "versions/older/bin");
     await stopsAt("before-commit:start");
     assert.deepEqual(chosen(box.home, "approval"), {});
     assert.deepEqual(asThey(), before);
@@ -93,7 +93,7 @@ for (const [version, files] of Object.entries(older)) {
       await confirmed(ask, false);
       assert.equal(settingsOf(box.home).branch_prefix, "back/");
     });
-    rmSync(file("run/previous"));
+    rmSync(file("run/test-storage-trial"));
 
     // Then each save is whole, or not there.
     let fullAccess = false;

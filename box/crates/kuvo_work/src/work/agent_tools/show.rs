@@ -62,6 +62,9 @@ pub(super) fn answer(
     if name == "show_widget" {
         return refused("Kuvo can’t show widgets in this conversation. Reply with text or use show_file for a file.");
     }
+    if let Err(error) = kuvo_os::given_path::check(Path::new(raw), base) {
+        return refused(error.to_string());
+    }
     let home = kuvo_os::platform::Account::current()
         .and_then(|account| {
             account.home_folder(
@@ -93,13 +96,13 @@ pub(super) fn answer(
             let what = format!("the {kind} {path}");
             said(match in_view {
                 Some(true) => format!(
-                    "Shown: {what} is open in Kuvo Code's side panel, beside this conversation."
+                    "Shown: {what} is open in Kuvo's side panel, beside this conversation."
                 ),
                 Some(false) => format!(
-                    "Kept for later: {what} opens in Kuvo Code's side panel when the user comes back to this conversation. They're in another one right now, so don't say it's open."
+                    "Kept for later: {what} opens in Kuvo's side panel when the user comes back to this conversation. They're in another one right now, so don't say it's open."
                 ),
                 None => format!(
-                    "Sent: {what} opens in Kuvo Code's side panel beside this conversation, at once if the user is looking at it, or else when they come back to it."
+                    "Sent: {what} opens in Kuvo's side panel beside this conversation, at once if the user is looking at it, or else when they come back to it."
                 ),
             })
         }
@@ -147,6 +150,16 @@ pub(super) fn answer(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_tools_explain_when_a_path_was_not_looked_up() {
+        for name in ["show_file", "show_in_panel", "mark_final"] {
+            let args = Map::from_iter([("path".into(), Value::from(r"\\another\share\report"))]);
+            let reply = answer(name, &args, Some(Path::new(r"\\server\work")), None);
+            assert!(reply.refused);
+            assert_eq!(reply.text, kuvo_os::given_path::REFUSAL);
+        }
+    }
 
     #[test]
     fn a_legacy_widget_call_is_refused_and_files_still_show() {

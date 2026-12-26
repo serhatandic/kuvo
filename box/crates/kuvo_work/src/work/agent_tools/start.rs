@@ -470,7 +470,7 @@ impl Work {
     }
 
     /// The folder of this computer's project named `project` (by its name or its folder).
-    fn own_project(&self, project: &str) -> Option<String> {
+    pub(super) fn own_project(&self, project: &str) -> Option<String> {
         kuvo_services::git::read_projects(&self.home).ok()?.into_iter()
             .filter(|each| each.get("removed").is_none())
             .find_map(|each| {
@@ -512,7 +512,7 @@ impl Work {
             && !self.peers.view().advertises(&peer.key, "work.start.skills")
         {
             return refused(format!(
-                "{name} needs a newer Kuvo Code to give a session skills. It updates by itself: try again once it has, or start it without skills."
+                "{name} needs a newer version of Kuvo to give a session skills. It updates by itself: try again once it has, or start it without skills."
             ));
         }
         if given("approval").is_some_and(|approval| Approval::of(approval).is_none()) {
