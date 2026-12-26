@@ -1,14 +1,13 @@
 //! The last page of a conversation carried from a peer, without large inline attachments.
 
-use std::{
-    io,
-    path::{Path, PathBuf},
-};
+use std::{io, path::Path};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{directory::ComputerKey, kept, reach::Millis};
+use kuvo_store::peer_copies::PeerCopies;
+
+use crate::{directory::ComputerKey, reach::Millis, setup_lists::copy_path};
 
 const MAX_MESSAGES_BYTES: usize = 2 * 1024 * 1024;
 const MAX_PAGES: usize = 64;
@@ -29,14 +28,13 @@ pub fn valid_session(id: &str) -> bool {
     })
 }
 
-fn folder(run: &Path, key: &ComputerKey) -> PathBuf {
-    crate::setup_lists::copy_path(run, key, "conversations")
-}
+/// Its name among the copies of that computer's (`PeerCopies`).
+const KIND: &str = "conversation/";
 
 pub fn load(run: &Path, key: &ComputerKey, session: &str) -> Option<Page> {
-    valid_session(session)
-        .then(|| kept::read(&folder(run, key).join(format!("{session}.json"))))
-        .flatten()
+    if !valid_session(session) { return None; }
+    let kept = PeerCopies::kept(&copy_path(run, key, ""))?.read(&format!("{KIND}{session}")).ok()??;
+    serde_json::from_value(kept).ok()
 }
 
 /// The conversation follow owner calls this after receiving a complete newest page.
@@ -44,9 +42,9 @@ pub fn keep(run: &Path, key: &ComputerKey, session: &str, mut page: Page) -> io:
     if !valid_session(session) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    let directory = folder(run, key);
-    let path = directory.join(format!("{session}.json"));
-    if kept::read::<Page>(&path).is_some_and(|before| before.at > page.at) {
+    let name = format!("{KIND}{session}");
+    let mut copies = PeerCopies::open(&copy_path(run, key, "")).map_err(io::Error::other)?;
+    if copies.field(&name, "at").ok().flatten().and_then(|at| at.as_i64()).is_some_and(|before| before > page.at) {
         return Ok(());
     }
     let mut bytes = 0;
@@ -59,8 +57,7 @@ pub fn keep(run: &Path, key: &ComputerKey, session: &str, mut page: Page) -> io:
         count += 1;
     }
     page.data.truncate(count);
-    kept::write(&path, &page)?;
-    kept::trim_pages(&directory, MAX_PAGES, &[&path])
+    copies.keep(&name, &serde_json::to_value(&page)?, Some((KIND, MAX_PAGES))).map_err(io::Error::other)
 }
 
 fn without_inline(value: &mut Value) -> usize {

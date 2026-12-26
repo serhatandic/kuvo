@@ -1,5 +1,6 @@
 //! Peer routes through real resident processes, private homes, and a loopback relay stand-in.
 
+use kuvo_store::peer_copies::PeerCopies;
 use std::{collections::HashMap, fs, io, path::Path, process::Stdio, sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -50,6 +51,11 @@ async fn beside_others() -> tokio::sync::RwLockReadGuard<'static, ()> {
 
 async fn measures() -> tokio::sync::RwLockWriteGuard<'static, ()> {
     TURNS.write().await
+}
+
+/// What's kept here of the computer `key`'s.
+fn keep_copy(home: &Path, key: &str, name: &str, value: Value) {
+    PeerCopies::open(&home.join("run/peers").join(key)).unwrap().keep(name, &value, None).unwrap();
 }
 
 fn write(home: &Path, path: &str, value: Value) {
@@ -1830,10 +1836,9 @@ async fn a_large_library_reaches_the_other_computer_whole() {
         let _relay = run_relay(listener);
         let (_a, _) = start(&a).await;
         let (_b, _) = start(&b).await;
-        let copy = b.join(format!("run/peers/{}/library-v1.json", encode(&public(1))));
+        let copy = b.join("run/peers").join(encode(&public(1)));
         loop {
-            if let Ok(bytes) = fs::read(&copy)
-                && let Ok(kept) = serde_json::from_slice::<Value>(&bytes)
+            if let Some(kept) = PeerCopies::kept(&copy).and_then(|copies| copies.read("library").ok()?)
                 && kept["items"].as_array().is_some_and(|items| items.len() == 1300)
             {
                 break;
@@ -1930,8 +1935,7 @@ async fn a_library_partway_in_is_said_to_be_still_coming() {
             let state = next_line(&mut library).await;
             if client(&state).is_some_and(|computer| computer["state"] == "there") { break; }
         }
-        let file = home.join("run/peers").join(encode(&public(2))).join("library-v1.json");
-        let kept: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        let kept = PeerCopies::kept(&home.join("run/peers").join(encode(&public(2)))).unwrap().read("library").unwrap().unwrap();
         assert_eq!(kept["items"].as_array().unwrap().len(), 1300);
         assert_eq!(kept["at"], at + 1);
     })
@@ -3095,8 +3099,7 @@ async fn an_unreadable_conversation_is_distinct_from_an_absent_one() {
         }
         let key = encode(&public(1));
         for id in ["ses_unreadable", "ses_oldbroken"] {
-            write(other.path(), &format!("run/peers/{key}/conversations/{id}.json"),
-                json!({"at":system_clock(),"data":[{"id":"msg_kept"}]}));
+            keep_copy(other.path(), &key, &format!("conversation/{id}"), json!({"at":system_clock(),"data":[{"id":"msg_kept"}]}));
         }
         let (_second, app) = start(other.path()).await;
         let (status, mut rows) = request_start(&app, "GET", "kuvo/setup/sessions/list/events", None, true).await;
@@ -3215,9 +3218,7 @@ async fn a_restarting_peer(computer: Value, locations: bool) {
             "stage":"switching","started":seen,"formatVersion":1,
         }));
         let messages = json!([{"id":"msg_fixed","role":"assistant","text":"I kept this page."}]);
-        write(home.path(), &format!("run/peers/{key}/conversations/{SESSION}.json"), json!({
-            "at":seen,"data":messages,
-        }));
+        keep_copy(home.path(), &key, &format!("conversation/{SESSION}"), json!({ "at":seen,"data":messages }));
         let (_child, record) = start(home.path()).await;
 
         let (status, mut rows) = request_start(&record, "GET", "kuvo/setup/sessions/list/events", None, false).await;
