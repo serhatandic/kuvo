@@ -79,7 +79,7 @@ impl Fleet {
     pub(super) fn current(&self) -> Option<Current> {
         let setup = self.setup.vault_setup()?;
         let here = match (&setup.list, &setup.value) {
-            (Some((_, signed)), _) => self.follow(signed),
+            (Some((_, signed)), before) => self.follow(signed, before.as_deref()),
             (None, Some(value)) => self.inside(&setup, value),
             (None, None) => Ok(None),
         };
@@ -103,14 +103,13 @@ impl Fleet {
         Ok(Some(list))
     }
 
-    fn follow(&self, signed: &Value) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
+    fn follow(&self, signed: &Value, before: Option<&Value>) -> std::result::Result<Option<Arc<Catalogue>>, ()> {
         let signed = Signed::read(signed).ok_or(())?;
         self.beside(|list| {
             let mut changed = !list.follows(&signed) && list.follow(signed)?;
-            // (Only now: whoever else asks meanwhile has it from the list, once it's this one's turn.)
-            let old = self.inside.lock().map_err(|_| offline())?.take().map(|(_, _, old)| old);
-            if let Some(old) = old {
+            if list.wants_the_documents() && let Some(old) = before.and_then(|before| Catalogue::deserialize(before).ok()) {
                 changed |= list.from_document(&old)?;
+                *self.inside.lock().map_err(|_| offline())? = None;
             }
             Ok((list.catalogue()?, changed))
         }).map_err(|_| ())
