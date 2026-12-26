@@ -3,17 +3,23 @@
 use super::*;
 
 #[derive(Default)]
-pub(super) struct Bills {
+pub(crate) struct Bills {
     steps: BTreeMap<String, Usage>,
     // Claude and ACP can separately report cost outside any step.
     // A usage report can also arrive without any assistant output.
     outside: Vec<Usage>,
+    // At most one reading per agent slot. Attempts in this turn can
+    // already have advanced it beyond the previous idle.
+    readings: Map<String, Value>,
 }
 
 impl Bills {
     pub fn restore(&mut self, id: &str, row: &Value) {
         let kuvo = &row["metadata"]["kuvo"];
         let usage = if kuvo["nativeAttempt"] == true {
+            if let Some(saved) = kuvo["attemptUsage"]["costReadings"].as_object() {
+                self.readings.extend(saved.clone());
+            }
             saved_usage(&kuvo["attemptUsage"])
         } else if row["type"] == "assistant" && kuvo["splitFrom"].is_null() {
             saved_usage(row)
@@ -42,9 +48,25 @@ impl Bills {
         }
     }
 
+    pub fn reading(&mut self, provider: &str, header: &Map<String, Value>, counter: &str, previous: f64, total: f64, bill: bool) {
+        let slot = crate::accounts::Provider::slot(provider);
+        let last = self.readings.get(&slot)
+            .or_else(|| header.get("costReadings")?.get(&slot));
+        let before = match last {
+            Some(last) if last["counter"] == counter => last["total"].as_f64().unwrap_or_default(),
+            Some(_) => 0.0,
+            None => previous,
+        };
+        // A restarted native counter can be smaller. A plan still
+        // advances the counter, but its spend isn't a charge here.
+        if bill { self.cost(if total >= before { total - before } else { total }); }
+        self.readings.insert(slot, json!({"counter":counter, "total":total}));
+    }
+
     pub fn next_attempt(&mut self, id: &str, mark: &mut Value) {
-        if self.outside.is_empty() { return }
-        let charges = total(&Map::new(), self.outside.iter());
+        if self.outside.is_empty() && self.readings.is_empty() { return }
+        let mut charges = total(&Map::new(), self.outside.iter());
+        if !self.readings.is_empty() { charges["costReadings"] = json!(self.readings); }
         self.steps.insert(id.to_owned(), saved_usage(&charges).expect("a usage total"));
         mark["attemptUsage"] = charges;
         self.outside.clear();
@@ -53,7 +75,17 @@ impl Bills {
     /// A checkpoint of the entire conversation, not an increment for a
     /// future resident to guess whether it should apply again.
     pub fn through(&self, header: &Map<String, Value>) -> Value {
-        total(header, self.steps.values().chain(&self.outside))
+        let mut totals = total(header, self.steps.values().chain(&self.outside));
+        if !self.readings.is_empty() { totals["costReadings"] = json!(self.readings); }
+        totals
+    }
+
+    pub fn install(header: &mut Map<String, Value>, totals: &Value) {
+        header.insert("tokens".into(), totals["tokens"].clone());
+        header.insert("cost".into(), totals["cost"].clone());
+        if let Some(readings) = totals["costReadings"].as_object() {
+            object(header, "costReadings").extend(readings.clone());
+        }
     }
 }
 

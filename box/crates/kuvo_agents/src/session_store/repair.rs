@@ -2,6 +2,7 @@
 //! stopped, and its end written.
 
 use super::{SessionStore, TRANSCRIPT, read_header};
+use crate::turn_projection::Bills;
 use kuvo_store::{files, sqlite};
 use serde_json::{Value, json};
 use std::{
@@ -30,6 +31,14 @@ enum Tail {
     Open(OpenTurn),
     Idle(Value),
     Empty,
+}
+
+enum Find {
+    End,
+    Start(Option<String>),
+    // An interrupted turn can contain several prompts and retry notices.
+    // Include them all, back to the preceding idle, for its final bill.
+    Interrupted,
 }
 
 impl Tail {
@@ -71,7 +80,10 @@ fn missing_usage<'a>(header: &super::SessionHeader, idle: &'a Value) -> Option<&
     {
         return None;
     }
-    (fields.get("tokens") != Some(&totals["tokens"]) || fields.get("cost") != Some(&totals["cost"]))
+    let missing_reading = totals["costReadings"].as_object().is_some_and(|readings| {
+        readings.iter().any(|(key, value)| fields.get("costReadings").and_then(|saved| saved.get(key)) != Some(value))
+    });
+    (missing_reading || fields.get("tokens") != Some(&totals["tokens"]) || fields.get("cost") != Some(&totals["cost"]))
         .then_some(totals)
 }
 
@@ -79,19 +91,19 @@ impl SessionStore {
     /// The conversation's last turn when it has no end yet. None when it
     /// ended, or when the conversation isn't here.
     pub(crate) async fn open_turn(&self, id: &str) -> io::Result<Option<OpenTurn>> {
-        self.tail(id, None).await.map(Tail::open)
+        self.tail(id, Find::Start(None)).await.map(Tail::open)
     }
 
     pub(crate) async fn open_turn_for(&self, id: &str, turn: &str) -> io::Result<Option<OpenTurn>> {
-        self.tail(id, Some(turn.to_owned())).await.map(Tail::open)
+        self.tail(id, Find::Start(Some(turn.to_owned()))).await.map(Tail::open)
     }
 
-    async fn tail(&self, id: &str, exact: Option<String>) -> io::Result<Tail> {
+    async fn tail(&self, id: &str, find: Find) -> io::Result<Tail> {
         let Some(folder) = self.folder(id) else { return Ok(Tail::Empty) };
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
             let Some(header) = read_header(&folder, &id)? else { return Ok(Tail::Empty) };
-            let end = tail(&folder, exact.as_deref(), false)?;
+            let end = tail(&folder, find)?;
             if let Tail::Idle(idle) = &end
                 && !missing_outcome(&folder, &header, idle)?
                 && missing_usage(&header, idle).is_none()
@@ -109,7 +121,7 @@ impl SessionStore {
         self.prepare(id).await;
         let Some(folder) = self.folder(id) else { return Ok(None) };
         tokio::task::spawn_blocking(move || {
-            Ok(match tail(&folder, None, true)? {
+            Ok(match tail(&folder, Find::End)? {
                 Tail::Idle(row) => Some(row),
                 _ => None,
             })
@@ -123,7 +135,7 @@ impl SessionStore {
         let id = id.to_owned();
         tokio::task::spawn_blocking(move || {
             let Some(header) = read_header(&folder, &id)? else { return Ok(false) };
-            if let Tail::Idle(idle) = tail(&folder, None, true)?
+            if let Tail::Idle(idle) = tail(&folder, Find::End)?
                 && missing_outcome(&folder, &header, &idle)?
             {
                 return Ok(idle["outcome"] == "succeeded");
@@ -136,7 +148,7 @@ impl SessionStore {
         // Check again under the conversation lock. A later turn or an edit
         // might have replaced this end while the repair was waiting.
         self.mutate_existing_with_access(id, false, move |folder, header| {
-            if !matches!(tail(folder, None, true)?, Tail::Idle(last) if last == idle) {
+            if !matches!(tail(folder, Find::End)?, Tail::Idle(last) if last == idle) {
                 return Ok(false);
             }
             let outcome = missing_outcome(folder, &header, &idle)?;
@@ -147,8 +159,7 @@ impl SessionStore {
                 fields.insert("outcome".into(), idle["outcome"].clone());
             }
             if let Some(totals) = totals {
-                fields.insert("tokens".into(), totals["tokens"].clone());
-                fields.insert("cost".into(), totals["cost"].clone());
+                Bills::install(&mut fields, totals);
             }
             let time = fields.entry("time").or_insert_with(|| json!({}));
             if let Some(time) = time.as_object_mut() {
@@ -166,11 +177,19 @@ impl SessionStore {
     /// waited for it is dropped, unless it was held for the next resident.
     /// Whether anything changed.
     pub async fn repair(&self, id: &str) -> io::Result<bool> {
-        let open = match self.tail(id, None).await? {
+        let open = match self.tail(id, Find::Interrupted).await? {
             Tail::Open(open) => open,
             Tail::Idle(idle) => return self.repair_idle(id, idle).await,
             Tail::Empty => return Ok(false),
         };
+        let mut bills = Bills::default();
+        for row in std::iter::once(&open.start).chain(&open.rows) {
+            if row["time"]["usageSession"].is_null() && let Some(id) = row["id"].as_str() {
+                bills.restore(id, row);
+            }
+        }
+        let Some(header) = self.read(id).await? else { return Ok(false) };
+        let totals = bills.through(header.shared_fields());
         let mut rows = open.rows;
         let mut changed = close_rows(&mut rows);
         let at = rows
@@ -187,6 +206,7 @@ impl SessionStore {
         changed.push(json!({
             "type":"idle", "id":SessionStore::make_id("msg")?, "time":{"created":at},
             "outcome":"interrupted", "reason":"restart",
+            "metadata":{"kuvo":{"usageThrough":totals}},
         }));
         self.edit_line(id, |line| {
             let before = line.inputs.len();
@@ -200,6 +220,7 @@ impl SessionStore {
         }
         self.change_header(id, move |header| {
             header.insert("outcome".into(), json!("interrupted"));
+            Bills::install(header, &totals);
             let time = header.entry("time").or_insert_with(|| json!({}));
             if let Some(time) = time.as_object_mut() {
                 time.insert("idle".into(), json!(at));
@@ -232,14 +253,22 @@ impl SessionStore {
     }
 }
 
-fn tail(folder: &Path, exact: Option<&str>, last_only: bool) -> io::Result<Tail> {
+fn tail(folder: &Path, find: Find) -> io::Result<Tail> {
     let file = folder.join(TRANSCRIPT);
     let mut after = Vec::new();
+    let interrupted = |rows: &mut Vec<Value>| {
+        if !matches!(find, Find::Interrupted) { return None; }
+        let start = rows.iter().rposition(begins_turn)?;
+        rows.truncate(start + 1);
+        let start = rows.pop()?;
+        rows.reverse();
+        Some(Tail::Open(OpenTurn { start, rows: std::mem::take(rows) }))
+    };
     let mut visit = |row: Value| -> Option<Tail> {
         if row["type"] == "idle" {
-            return Some(Tail::Idle(row));
+            return interrupted(&mut after).or(Some(Tail::Idle(row)));
         }
-        if last_only {
+        if matches!(find, Find::End) {
             // A setting can change between turns. Its notice neither starts
             // a turn nor makes an old queue recent again.
             if matches!(row["type"].as_str(), Some("model-switched" | "agent-switched" | "system")) {
@@ -247,7 +276,9 @@ fn tail(folder: &Path, exact: Option<&str>, last_only: bool) -> io::Result<Tail>
             }
             return Some(Tail::Empty);
         }
-        if begins_turn(&row) && exact.is_none_or(|id| row["id"].as_str() == Some(id)) {
+        if let Find::Start(exact) = &find
+            && begins_turn(&row) && exact.as_deref().is_none_or(|id| row["id"].as_str() == Some(id))
+        {
             after.reverse();
             return Some(Tail::Open(OpenTurn {
                 start: row,
@@ -270,7 +301,7 @@ fn tail(folder: &Path, exact: Option<&str>, last_only: bool) -> io::Result<Tail>
                 return Ok(found);
             }
         }
-        return Ok(Tail::Empty);
+        return Ok(interrupted(&mut after).unwrap_or(Tail::Empty));
     }
     let Some(bytes) = files::read(&folder.join("messages.json"))? else {
         return Ok(Tail::Empty);
@@ -282,7 +313,7 @@ fn tail(folder: &Path, exact: Option<&str>, last_only: bool) -> io::Result<Tail>
             return Ok(found);
         }
     }
-    Ok(Tail::Empty)
+    Ok(interrupted(&mut after).unwrap_or(Tail::Empty))
 }
 
 /// Close what a turn cut short left open: its steps, and the tools, commands

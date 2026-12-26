@@ -84,7 +84,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Rehome journal and staged trees | rehome record, path plan, data copies, backout, counts | The journal decoder requires `v:1`; step names checkpoint the move. The 0.5 to 0.7 import runs as a registered step. The run-wide count map is compared key by key by old readers, so never add a top-level numeric marker to it: it would fail a resumed move. |
 | Marketplace waits | `run/marketplace-waits.json` | `v: 1` and `waits`: what was pasted into Marketplace while GitHub took no more requests from this computer, with when it's looked at again and, once it was, what it found. Another version's file is read as none and replaced by the next wait. It stays on that computer and isn't backed up: losing it means pasting the link again. |
 | Skill update check | `run/skill-updates.json` | Unmarked local record: `checked` is the last daily check's unix time and `told` maps each skill name to the version already told in notifications. Older readers ignore `told`; an unreadable file is checked again after the start delay. Only the computer that keeps the skill list (the main computer, or one with no setup) writes it. It stays on that computer and isn't backed up: losing it costs one more check and at most one repeated notice. |
-| Logs and disposable caches | `run/*.log`, diagnostic JSONL, downloaded pricing/model/package data | Folder. Readers tail text, tolerate a cut final line, or rebuild the cache. Upstream content is external. |
+| Logs and disposable caches | `run/*.log`, diagnostic JSONL, downloaded pricing/model/package data | Folder. Readers tail text, tolerate a cut final line, or rebuild the cache. Upstream content is external. Marketplace's list is `box/marketplace/catalog-signed-v1.json`, the answer of `api.kuvo.run/v1/marketplace/signed` as it came: `{list, signature, key}`, the list's bytes and an Ed25519 signature over `kuvo-marketplace v1\n` and them. Its signature is checked at each start; one that doesn't hold is as none. `catalog-v1.json`, which versions up to 0.8.0-beta.104 kept without a signature, is deleted unread; one of those started again fetches its own. |
 | Legacy Mac source | legacy app preferences, JSON and bot/group/letter files named in `PROTOCOL.md` "For released Macs" | The staged importer knows each historical layout, writes into staging only and never rewrites the source. These retired layouts have no marker. |
 
 ### The setup database
@@ -107,10 +107,11 @@ signature and origin before forwarding it. The accepted values and membership st
 
 While an update from the file format can still go back, writers first replace the **complete** v1
 `run/link.json` under the existing lock. That file counts during the trial. The database records its
-digest so a change in an earlier release is taken in on the next attempt. If the imported rows are
-damaged, Kuvo rebuilds them only with a complete v1 file, a readable unconfirmed import record
-and no confirmation receipt. The first confirmed open or
-save makes the database authoritative. A later trial between database versions keeps that format.
+digest so a change in an earlier release is taken in on the next attempt. If the mirror or its state record is damaged,
+Kuvo can rebuild it only with a complete v1 file and no confirmation receipt. Under the setup
+lock it moves the damaged database and its journals to a private `run/setup-damaged-*` folder
+before importing again. A read-only inspection leaves the files alone. The first confirmed open
+or save makes the database authoritative. A later trial between database versions keeps that format.
 The v2 file supplies the fields needed before startup, including the public key that selects a staged
 Keychain identity. It omits the shared values, receipts, leadership history and forwarding copy. Kuvo
 repairs it from the database on startup and replaces it only when its contents change. Even if 0.7.2
@@ -171,10 +172,10 @@ When a waiting message divides an answer, each continuation carries
 `metadata.kuvo.splitFrom` with the source step ID (`step`), zero-based content
 part (`part`) and UTF-8 byte offset within it (`byte`). The original row starts
 at (0, 0) and keeps the step's usage. Each piece runs up to the next start
-or the end of the step. The boundary, both pieces and the message commit
-together. Replay applies those cuts before merging progress, including when
+or the end of the step. All boundaries, pieces and intervening messages
+for one answer commit together. Replay applies those cuts before merging progress, including when
 the agent groups the text differently across deltas. Older readers ignore
-the extra field. Rows without it still use the original block boundaries.
+the extra field.
 
 One assistant step owns one usage report. Replaying its ID reuses that report.
 When a process is retried, the retry notice carries `metadata.kuvo.attemptUsage`
@@ -186,6 +187,17 @@ on repair after a crash. An inherited idle row in a fork keeps the original
 conversation's `time.usageSession` and cannot set the fork's totals. Older
 readers ignore these optional fields. An old idle row without a checkpoint
 can still repair its outcome, but cannot establish a missing usage total.
+Without a surviving holder or idle, repair builds the same checkpoint from
+the finished steps and retry notices since the preceding idle. It skips
+inherited rows and counts each source step once.
+
+For a cumulative price, the charge and the reading that produced it commit
+together in `attemptUsage` or `usageThrough`. Their optional `costReadings`
+entries hold the latest total and a fingerprint of the native conversation
+per agent slot used in the turn. The header takes those entries with the
+cost. A plan advances the reading without a charge. Claude Code uses the
+older `claudeCost` in its agent state only until the first checkpoint.
+Older readers ignore `costReadings` and keep using their own counter.
 
 Messages, handoffs, finished steps, tools, completion and idle commit with SQLite synchronous
 FULL. Pictures are in place before their references. A timer saving only live text in an

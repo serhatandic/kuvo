@@ -243,6 +243,48 @@ struct Saved {
     damaged_mirror: bool,
 }
 
+// Don't set aside a newer schema or a database that's busy, out of space
+// or temporarily inaccessible. Invalid state columns can fail before the
+// row digest can be checked.
+fn damaged(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::InvalidData {
+        return true;
+    }
+    let Some(sqlite::Error::Sql(source)) = error.get_ref().and_then(|e| e.downcast_ref()) else {
+        return false;
+    };
+    matches!(
+        source,
+        rusqlite::Error::InvalidColumnType(..)
+            | rusqlite::Error::FromSqlConversionFailure(..)
+            | rusqlite::Error::IntegralValueOutOfRange(..)
+    ) || matches!(source, rusqlite::Error::SqliteFailure(_, Some(why)) if why.starts_with("no such table:"))
+}
+
+// With the link lock held. Move the database last so a cut never attaches
+// a previous journal to a newly imported database.
+fn set_aside(home: &Path) -> io::Result<()> {
+    Database::of(home).while_closed(|| {
+        let run = home.join("run");
+        let kept = tempfile::Builder::new()
+            .prefix("setup-damaged-")
+            .tempdir_in(&run)?
+            .keep();
+        for name in [
+            "setup.db-shm",
+            "setup.db-wal",
+            "setup.db-journal",
+            "setup.db",
+        ] {
+            let path = run.join(name);
+            if path.try_exists()? {
+                files::replace_synced(&path, &kept.join(name))?;
+            }
+        }
+        Ok(())
+    })
+}
+
 impl Saved {
     fn load(db: &Connection) -> io::Result<Self> {
         let state = db
@@ -262,24 +304,13 @@ impl Saved {
             .optional()
             .map_err(sqlite::Error::from)?;
         let mut kept = state.unwrap_or_default();
-        // Only the unconfirmed import has a source digest and no prior
-        // commit. get also requires no receipt, and earlier requires a
-        // complete file. Never infer a trial from a failure to read state.
-        let mirror = !kept.confirmed && kept.prior.is_none() && kept.brought.is_some();
-        let rows = Rows::load(db).and_then(|rows| {
-            if let Some(rev) = kept.revision {
-                if rev != rows.revision(kept.prior, kept.confirmed, kept.brought) {
-                    return Err(invalid("is damaged"));
-                }
-            } else if rows != Rows::default() {
-                return Err(invalid("has no record of its last change"));
+        kept.rows = Rows::load(db)?;
+        if let Some(rev) = kept.revision {
+            if rev != kept.rows.revision(kept.prior, kept.confirmed, kept.brought) {
+                return Err(invalid("is damaged"));
             }
-            Ok(rows)
-        });
-        match rows {
-            Ok(rows) => kept.rows = rows,
-            Err(_) if mirror => kept.damaged_mirror = true,
-            Err(error) => return Err(error),
+        } else if kept.rows != Rows::default() {
+            return Err(invalid("has no record of its last change"));
         }
         Ok(kept)
     }
@@ -295,8 +326,24 @@ impl Saved {
         };
         let mut head: Option<Digest32> = read_head()?;
         for _ in 0..3 {
-            let kept =
-                Database::saved::<_, io::Error>(home, |db| Self::load(db))?.unwrap_or_default();
+            let kept = match Database::saved::<_, io::Error>(home, |db| Self::load(db)) {
+                Ok(saved) => saved.unwrap_or_default(),
+                // Publication of the receipt precedes every subsequent
+                // confirmed commit. Without one, the complete v1 file is
+                // still current. Inspection must leave both files alone.
+                Err(error) if head.is_none() && damaged(&error) => {
+                    let mirror = Self {
+                        damaged_mirror: true,
+                        ..Self::default()
+                    };
+                    earlier(&home.join(super::PATH), &mirror)?;
+                    if read_head()?.is_some() {
+                        return Err(error);
+                    }
+                    return Ok(mirror);
+                }
+                Err(error) => return Err(error),
+            };
             if !kept.confirmed {
                 if head.is_some() {
                     return Err(invalid("is missing or too old"));
@@ -369,6 +416,9 @@ impl Saved {
         }
         let prior = self.confirmed.then_some(self.revision).flatten();
 
+        if self.damaged_mirror {
+            set_aside(home)?;
+        }
         let revision = rows.revision(prior, confirmed, brought);
         Database::of(home).write::<_, io::Error>(|db| {
             let current: Option<Digest32> = db
@@ -377,15 +427,6 @@ impl Saved {
                 .map_err(sqlite::Error::from)?;
             if current != self.revision {
                 return Err(invalid("changed while saving"));
-            }
-            if self.damaged_mirror {
-                // Replace only inside the import transaction. A cut or a
-                // full disk keeps the earlier file and the old mirror.
-                for (table, _, _) in COLUMNS {
-                    db.execute(&format!("DELETE FROM {table}"), [])
-                        .map_err(sqlite::Error::from)?;
-                }
-                replica::replace(db, None).map_err(sqlite::Error::from)?;
             }
             rows.change(db, &self.rows).map_err(sqlite::Error::from)?;
             db.execute(
@@ -417,12 +458,20 @@ fn earlier(path: &Path, saved: &Saved) -> io::Result<Option<(Record, Digest32)>>
         {
             return Err(invalid("is missing or too old for the saved link"));
         }
-        if saved.damaged_mirror && record.get("formatVersion").and_then(Value::as_u64) != Some(1) {
+        if saved.damaged_mirror
+            && (record.get("formatVersion").and_then(Value::as_u64) != Some(1)
+                || !["key", "keyNow"].iter().any(|k| {
+                    record
+                        .get(*k)
+                        .and_then(Value::as_str)
+                        .is_some_and(|key| !key.is_empty())
+                }))
+        {
             return Err(invalid("has no complete trial file"));
         }
         Ok((record, Sha256::digest(bytes).into()))
     })?;
-    if saved.revision.is_some() && old.is_none() {
+    if (saved.revision.is_some() || saved.damaged_mirror) && old.is_none() {
         return Err(invalid("is missing its trial file"));
     }
     Ok(old)
@@ -479,7 +528,7 @@ pub(super) fn write(path: &Path, record: &Record) -> io::Result<()> {
         }
         #[cfg(test)]
         super::tests::cut("earlier");
-        if saved.revision.is_none() {
+        if saved.revision.is_none() && !saved.damaged_mirror {
             return Ok(());
         }
         saved.save(

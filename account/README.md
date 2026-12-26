@@ -333,8 +333,9 @@ docker compose build account && docker compose up -d --no-deps --force-recreate 
 
 ### Marketplace list
 
-Every Kuvo can read `https://api.kuvo.run/v1/marketplace` without an account. nginx serves
-the file `/root/projects/edge-proxy/nginx/marketplace/index.json` on the VPS directly (the
+Every Kuvo can read `https://api.kuvo.run/v1/marketplace/signed` without an account, and takes the
+list only with a good signature by the Marketplace key (or the offline update key). nginx serves
+the file `/root/projects/edge-proxy/nginx/marketplace/signed.json` on the VPS directly (the
 edge mounts the directory read-only at `/opt/edge/nginx/marketplace`). It uses ETags, a
 five-minute cache, noindex and no request address logging. A missing file answers 404.
 Install `nginx/kuvo-account.conf` and the `$kuvoaccount_log_limited` map from
@@ -342,21 +343,60 @@ Install `nginx/kuvo-account.conf` and the `$kuvoaccount_log_limited` map from
 the access log. Validate the edge configuration and reload as usual. Publishing the list
 needs no reload or account service rebuild.
 
-From the repository checkout on the VPS, install the publish command and make the catalog
-available:
+**The key.** Its owner makes it once, in Terminal on the Mac they sit at, with one command that needs
+no checkout (`<commit>` is a reviewed one on main):
 
 ```sh
-git sparse-checkout add catalog
-install -m 755 account/scripts/kuvo-marketplace /usr/local/sbin/kuvo-marketplace
-kuvo-marketplace check catalog/index.json     # validate without publishing
-kuvo-marketplace publish catalog/index.json   # save the current file and publish the new one
-kuvo-marketplace status                       # current and previous files, HTTP status and ETag
-kuvo-marketplace rollback                     # restore the previous file (again to swap back)
-kuvo-marketplace unpublish                    # return 404, keeping the removed file for rollback
+bash <(curl -fsSL https://raw.githubusercontent.com/serhatandic/kuvo/<commit>/scripts/make-marketplace-key.sh)
 ```
 
+The private half goes from the clipboard into the owner's Vault, as the API key `KUVO_MARKETPLACE_KEY`;
+the command prints the public half, which is pinned as `MARKETPLACE_KEY` in
+`box/crates/kuvo_keeper/src/marketplace_key.rs`. The pin counts only once
+`node scripts/marketplace-list.mjs check-key` passed through `vault_run`: that shows the Vault holds
+the other half. While a test key is pinned, or the pinned key hasn't signed the list in
+`~/.kuvo-code-build/marketplace/signed.json`, no release can be built, signed or published. Once the
+public half is handed over, the command isn't run again and the Vault's item isn't deleted.
+
+**Signing.** Only from reviewed main: what's signed is offered on every computer. On a computer that
+has the Vault item, from a clean checkout of main as it was reviewed, run
+through Kuvo's `vault_run` with `variables: { KUVO_MARKETPLACE_KEY: "KUVO_MARKETPLACE_KEY" }`:
+
+```sh
+node scripts/marketplace-list.mjs sign   # catalog/index.json, into ~/.kuvo-code-build/marketplace/signed.json
+```
+
+It refuses a key that isn't pinned, changes that aren't committed, a snapshot `catalog/build.ts`
+wouldn't make, an ID listed twice, and a revision that isn't above the published one or is more than
+100 above it. The published list says its revision only with a good signature by a pinned key (while
+the test key is pinned: the offline key); a 404 means none is published yet, and counts as 0. After
+replacing the Marketplace key, publish a list signed with the offline key first, then pin the new
+one. It adds the day
+it was signed to the list (`signed`): no Kuvo judges it yet, but one can later. The key is never on
+the VPS: copy `signed.json` there. On another computer that makes a release, put the published file
+in that same place.
+
+**Publishing.** From the repository checkout on the VPS, install the publish command, then:
+
+```sh
+install -m 755 account/scripts/kuvo-marketplace /usr/local/sbin/kuvo-marketplace
+kuvo-marketplace check signed.json     # validate without publishing
+kuvo-marketplace publish signed.json   # save the current file and publish the new one
+kuvo-marketplace status                # current and previous files, HTTP status and ETag
+kuvo-marketplace rollback              # restore the previous file (again to swap back)
+kuvo-marketplace unpublish             # return 404, keeping the removed file for rollback
+```
+
+A Kuvo never goes back to a lower revision: to take back an entry, sign and publish a list
+with a higher one.
+
+COMPAT(2027-03-11): Kuvo up to 0.8.0-beta.104 reads the list without its signature at
+`https://api.kuvo.run/v1/marketplace`. The publish command writes that file (`index.json`) from
+the signed one each time. It goes with the other code for those betas: `plain` in the command, its
+nginx location and log line, and the file.
+
 On the VPS the command uses Python 3, `flock`, standard Linux file utilities and `curl`.
-It checks JSON up to 2 MiB, format 1, a positive 64-bit revision and the three arrays
+It checks a list of up to 2 MiB, format 1, a positive 64-bit revision and the three arrays
 (`apps`, `agents` and `skills`). Each can hold up to 100 entries with distinct IDs.
 Any one can be empty, but the catalog must contain at least one entry. Check the
 [contents and revision order](../catalog/CONTRIBUTING.md) before publishing.

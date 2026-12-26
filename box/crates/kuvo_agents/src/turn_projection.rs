@@ -1,6 +1,7 @@
 //! The portable transcript of a running adapter turn.
 
 mod bills;
+pub(crate) use bills::Bills;
 mod pieces;
 
 use crate::{
@@ -59,13 +60,16 @@ pub(crate) struct Projection {
     /// A recovered turn's rows as an earlier resident wrote them. Its
     /// replay writes them again, by the same IDs.
     prior: BTreeMap<String, Value>,
+    // Notices the holder didn't repeat before an answer. Keep their slots
+    // until idle commits so another restart finds the same step IDs.
+    skipped_notices: Vec<String>,
     pieces: pieces::Pieces,
     /// Earlier native attempts in an old recovered turn are not replayed.
     replay_from: u64,
     /// How often its process went and it was tried again, under an earlier resident.
     restarts: u32,
     /// What this turn used and cost, added to the session's as it ends.
-    bills: bills::Bills,
+    bills: Bills,
     /// A summary you asked for: its row (the turn's own ID) says how it went,
     /// and the conversation's last outcome stays as it was.
     summary: bool,
@@ -257,7 +261,7 @@ impl Projection {
         let prefix = row_prefix(&input.id);
         let index = |id: &str| id.strip_prefix(&prefix)?.parse::<u64>().ok();
         let mut prior = BTreeMap::new();
-        let mut bills = bills::Bills::default();
+        let mut bills = Bills::default();
         let retry = input.is_retry();
         let (mut replay_from, mut restarts) = (replay_from, 0);
         if retry || matches!(input.kind, TurnKind::Recover { .. }) {
@@ -298,6 +302,7 @@ impl Projection {
             last_notice: None,
             pieces: pieces::Pieces::from_saved(&prior),
             prior,
+            skipped_notices: Vec::new(),
             replay_from,
             restarts,
             bills,
@@ -356,7 +361,7 @@ impl Projection {
             // beginning was evicted, keep those rows instead of overwriting
             // them with an unrelated suffix, and continue below a gap notice.
             let mut closed = Vec::new();
-            projection.end_replay(&mut closed);
+            projection.end_replay(&mut closed, Words::Partial);
             projection.write(closed).await?;
             projection.notice("Some agent output could not be replayed after reconnecting. The saved conversation is kept; the remaining output follows and may overlap it.".into()).await?;
         }
@@ -460,7 +465,7 @@ impl Projection {
             Again::Process => "The agent's process was interrupted.",
             Again::Switched => "Stopped to go on with another model.",
         }));
-        self.end_replay(&mut rows);
+        self.end_replay(&mut rows, Words::Partial);
         let last = if self.next == 0 {
             self.turn.clone()
         } else {
@@ -517,7 +522,7 @@ impl Projection {
     /// next write or once `SAVE_EVERY` has gone by.
     async fn stream(&mut self, rows: Vec<Value>, text: bool) -> io::Result<()> {
         self.only_text = text && (self.unsaved.is_empty() || self.only_text);
-        self.keep_unsaved(rows);
+        self.keep_unsaved(rows, if text { Words::Live } else { Words::Partial });
         let since = *self.unsaved_since.get_or_insert_with(tokio::time::Instant::now);
         if since.elapsed() >= SAVE_EVERY {
             return self.save().await;
@@ -559,14 +564,14 @@ impl Projection {
         };
         // (Each try waits itself: not once for every event meanwhile.)
         if held == Held::Kept && self.held_since.is_some() && self.save_at().is_some_and(|at| at > tokio::time::Instant::now()) {
-            self.keep_unsaved(rows);
+            self.keep_unsaved(rows, Words::Partial);
             self.tell();
             return Ok(false);
         }
         // (With what streamed, in the turn's order: a new row takes its place in the conversation
         // as it's saved, and several may be new by now.)
         self.unsaved_since = None;
-        self.keep_unsaved(rows);
+        self.keep_unsaved(rows, Words::Partial);
         let mut rows = std::mem::take(&mut self.unsaved);
         let mut saved = true;
         // (Once its wait has ended, a save its turn waits for is tried for `WRITE_TRY` more.)
@@ -578,7 +583,8 @@ impl Projection {
             // The idle row uses the same open writer for one final FULL commit.
             // The store closes it with checkpointing enabled.
             let batch = streaming.as_ref().unwrap_or(&self.progress);
-            let result = self.store.write_turn_progress(&self.session, trying, batch, busy).await;
+            let skipped = if held == Held::Finished { self.skipped_notices.as_slice() } else { &[] };
+            let result = self.store.write_turn_progress(&self.session, trying, batch, busy, skipped).await;
             let error = match result {
                 Ok(written) => {
                     self.held_since = None;
@@ -634,23 +640,23 @@ impl Projection {
         }
     }
 
-    fn keep_unsaved(&mut self, rows: Vec<Value>) {
+    fn keep_unsaved(&mut self, rows: Vec<Value>, words: Words) {
         for row in rows {
             if !self.prior.is_empty() && row["id"].as_str().is_some_and(|id| self.pieces.divided(id)) {
                 for piece in self.pieces.project(row) {
-                    self.keep_row(piece);
+                    self.keep_row(piece, words);
                 }
             } else {
-                self.keep_row(row);
+                self.keep_row(row, words);
             }
         }
     }
 
-    fn keep_row(&mut self, mut row: Value) {
+    fn keep_row(&mut self, mut row: Value, words: Words) {
         // Replayed steps start empty. Build on the last whole version of
         // each row, including anything still waiting for its commit.
         if let Some(saved) = row["id"].as_str().and_then(|id| self.prior.get_mut(id)) {
-            merge_replay(saved, &mut row);
+            merge_replay(saved, &mut row, words);
             for told in &mut self.told {
                 if let Told::StepEnded { step, row: shown } = told
                     && row["id"] == *step
@@ -745,7 +751,16 @@ impl Projection {
 
     fn start_step(&mut self, model: Option<ModelRef>) -> usize {
         let index = self.steps.len();
-        let id = self.id();
+        // A notice and an assistant step can occupy consecutive row
+        // numbers, but a notice isn't an answer in the agent's replay.
+        let mut id = self.id();
+        while self.prior.get(&id).is_some_and(|row| row["type"] == "synthetic"
+            && row["metadata"]["kuvo"]["notice"] == true
+            && row["metadata"]["kuvo"]["nativeAttempt"] != true)
+        {
+            self.skipped_notices.push(id);
+            id = self.id();
+        }
         let created = saved_time(self.prior.get(&id), "created");
         let model = model.unwrap_or_else(|| self.model.clone());
         self.told.push(Told::StepStarted {
@@ -1086,7 +1101,7 @@ impl Projection {
                     .collect()
             }
             // (A message's row is written apart: `apply`.)
-            TurnEvent::StepBoundary | TurnEvent::Message { .. } => Vec::new(),
+            TurnEvent::StepBoundary | TurnEvent::Message { .. } | TurnEvent::CumulativeCost { .. } => Vec::new(),
             TurnEvent::PlanLimit(reading) => {
                 self.limits.heard(&self.model.provider, reading);
                 Vec::new()
@@ -1162,7 +1177,11 @@ impl Projection {
                     .collect::<Vec<_>>();
                 rows.extend(self.finish_step(None, None, error));
                 rows.extend(self.stop_tools(interrupted));
-                self.end_replay(&mut rows);
+                self.end_replay(&mut rows, if matches!(result.outcome, Outcome::Succeeded) {
+                    Words::Final
+                } else {
+                    Words::Partial
+                });
                 if self.summary {
                     let done = matches!(result.outcome, Outcome::Succeeded);
                     rows.push(json!({
@@ -1302,10 +1321,19 @@ fn tool_finished(part: &Value) -> bool {
     matches!(part["state"]["status"].as_str(), Some("completed" | "error"))
 }
 
+// Closing a step on Stop also stamps it completed. Only the agent can
+// confirm a different answer, so carry that fact into the merge explicitly.
+#[derive(Clone, Copy)]
+enum Words {
+    Partial,
+    Live,
+    Final,
+}
+
 /// A replay is evidence of progress, never of deletion. The saved parts
 /// remain until the replay reaches them, including the rest of this step.
 /// A tool's result and a step's completion belong to their original IDs.
-fn merge_replay(saved: &Value, row: &mut Value) {
+fn merge_replay(saved: &Value, row: &mut Value, words: Words) {
     if saved["type"] != row["type"] {
         *row = saved.clone();
         return;
@@ -1327,8 +1355,19 @@ fn merge_replay(saved: &Value, row: &mut Value) {
                     && !tool_finished(old)
                     && !(old["state"]["status"] == "running" && part["state"]["status"] == "streaming"),
                 Some("text" | "reasoning") => old["text"].as_str().zip(part["text"].as_str())
-                    .is_some_and(|(before, new)| new.starts_with(before)
-                        && (before.len() < new.len() || old["time"]["completed"].is_null())),
+                    .is_some_and(|(before, new)| {
+                        if new.starts_with(before) {
+                            return before.len() < new.len() || old["time"]["completed"].is_null();
+                        }
+                        // A draft can be reworded. A shorter prefix alone
+                        // can still be the start of the same saved answer.
+                        saved["time"]["completed"].is_null() && old["time"]["completed"].is_null()
+                            && !new.is_empty() && match words {
+                                Words::Partial => false,
+                                Words::Live => !before.starts_with(new),
+                                Words::Final => true,
+                            }
+                    }),
                 _ => false,
             };
             if old["type"] != part["type"] || !advances {
@@ -1359,6 +1398,10 @@ impl TurnWriter for Projection {
             self.live = event.delivery == crate::session::Delivery::Live;
             if let TurnEvent::Message { id, read } = &event.event {
                 return self.message(id, *read).await;
+            }
+            if let TurnEvent::CumulativeCost { counter, previous, total, bill } = &event.event {
+                let header = self.store.read(&self.session).await?.ok_or(io::ErrorKind::NotFound)?;
+                self.bills.reading(&self.model.provider, header.shared_fields(), counter, *previous, *total, *bill);
             }
             if self.breaks_again(&event.event) {
                 let rows = self.finish_step(None, None, None).into_iter().collect();
@@ -1391,6 +1434,9 @@ impl TurnWriter for Projection {
             }
             let event = ended.as_ref().unwrap_or(event);
             let mut rows = self.rows(&event.event);
+            if !self.prior.is_empty() && matches!(event.event, TurnEvent::StepEnded { error: None, .. }) {
+                self.keep_unsaved(std::mem::take(&mut rows), Words::Final);
+            }
             let totals = if finished {
                 let header = self.store.read(&self.session).await?.ok_or(io::ErrorKind::NotFound)?;
                 let totals = self.bills.through(header.shared_fields());
@@ -1761,6 +1807,9 @@ impl Projection {
         }
         if places.is_empty() { return Ok(rest); }
         let source = self.steps.last().expect("answer has a step").id.clone();
+        // Stage each piece in order. The next cut shortens the suffix of
+        // this one, so no suffix can be published until all cuts are known.
+        let first_piece = self.steps.len();
         let mut last = (0, 0);
         for (at, messages) in places {
             let part = at.0 - last.0;
@@ -1769,25 +1818,28 @@ impl Projection {
             let changed_since = self.steps.last().is_some_and(|step| step.parts.iter().skip(part).any(|part| matches!(part, Part::Tool { .. })));
             self.keep_files(&messages, self.live && !changed_since).await;
             let origin = pieces::Start { step: source.clone(), part: at.0, byte: at.1 };
-            let mut rows = vec![self.split_step(part, from, origin)];
-            rows.extend(messages.into_iter().map(|input| self.left_unread(input, result)));
-            let rest = self.steps.last().expect("just split");
-            let (row, ended) = (rest.render(&self.agent), rest.completed.is_some());
-            let mut told = vec![Told::StepStarted {
-                step: rest.id.clone(), agent: self.agent.clone(), model: model(&rest.model), started: rest.created,
-            }];
-            if ended {
-                told.push(Told::StepEnded { step: rest.id.clone(), row: row.clone() });
+            let row = self.split_step(part, from, origin);
+            self.keep_row(row, Words::Partial);
+            for input in messages {
+                let row = self.left_unread(input, result);
+                self.keep_row(row, Words::Partial);
             }
-            rows.push(row);
-            self.write_saved(rows).await?;
-            #[cfg(test)]
-            cuts::at("split");
-            self.leave_recorded().await;
-            #[cfg(test)]
-            cuts::at("line");
-            // (Told after the messages it stands below.)
-            self.told.extend(told);
+        }
+        let tail = self.steps.last().expect("just split").render(&self.agent);
+        self.write_saved(vec![tail]).await?;
+        #[cfg(test)]
+        cuts::at("split");
+        self.leave_recorded().await;
+        #[cfg(test)]
+        cuts::at("line");
+        // Tell the continuations only after the messages above them.
+        for piece in &self.steps[first_piece..] {
+            self.told.push(Told::StepStarted {
+                step: piece.id.clone(), agent: self.agent.clone(), model: model(&piece.model), started: piece.created,
+            });
+            if piece.completed.is_some() {
+                self.told.push(Told::StepEnded { step: piece.id.clone(), row: piece.render(&self.agent) });
+            }
         }
         Ok(rest)
     }
@@ -1901,11 +1953,11 @@ impl Projection {
     /// The end of an attempt comes after *all* its saved rows, even if
     /// replay stopped before reaching the last of them. Close only work
     /// still open in the combined history, in the same write as the end.
-    fn end_replay(&mut self, rows: &mut Vec<Value>) {
+    fn end_replay(&mut self, rows: &mut Vec<Value>, words: Words) {
         if self.prior.is_empty() {
             return;
         }
-        self.keep_unsaved(std::mem::take(rows));
+        self.keep_unsaved(std::mem::take(rows), words);
         let prior = std::mem::take(&mut self.prior);
         self.next = self.next.max(prior.keys().filter_map(|id| self.index(id)).max().unwrap_or(0));
         *rows = close_rows(&mut prior.into_values().collect::<Vec<_>>());
@@ -1990,8 +2042,7 @@ impl Projection {
                         time.insert(key.into(), json!(at));
                     }
                     let totals = totals.expect("a finished turn has a usage checkpoint");
-                    header.insert("tokens".into(), totals["tokens"].clone());
-                    header.insert("cost".into(), totals["cost"].clone());
+                    Bills::install(header, &totals);
                     let _ = tell.send(Told::Usage {
                         cost: header["cost"].clone(),
                         tokens: header["tokens"].clone(),
@@ -2837,6 +2888,72 @@ mod tests {
 
     pub(super) fn replay(event: TurnEvent) -> EventEnvelope {
         EventEnvelope { event, position: None, delivery: crate::session::Delivery::Replay }
+    }
+
+    #[tokio::test]
+    async fn an_omitted_notice_stays_until_the_replacement_answer_commits() {
+        let home = tempfile::tempdir().unwrap();
+        let start = TurnEvent::StepStarted { model: None };
+        let text = |s: &str| TurnEvent::TextDelta { kind: TextKind::Text, block: None, delta: s.into() };
+        let mut p = recover_steps(home.path(), &[
+            TurnEvent::Notice("Working".into()), start.clone(), text("Draft"),
+        ]).await;
+        p.apply(&replay(start.clone())).await.unwrap();
+        p.save().await.unwrap();
+        let store = p.store.clone();
+        let session = p.session.clone();
+        let mut input = input(&p.turn);
+        input.model = p.model.clone();
+        drop(p);
+        let rows = store.turn_messages(&session, row_prefix(&input.id)).await.unwrap();
+        assert_eq!(rows[0]["type"], "synthetic");
+        assert_eq!(rows[1]["content"][0]["text"], "Draft");
+        input.kind = TurnKind::Recover { note: crate::hold::TurnNote {
+            session:session.clone(), from:0, turn:Some(input.id.clone()), request:None,
+            earlier:Vec::new(), sent_at:None, state:None, replay_gap:false,
+        }};
+        let mut p = Projection::start(store.clone(), session.clone(), "build".into(), &input, None, None).await.unwrap();
+        p.apply(&replay(start)).await.unwrap();
+        p.apply(&replay(text("Corrected"))).await.unwrap();
+        p.finish(TurnResult { outcome:Outcome::Succeeded, took_prompt:true, missed:vec![] }).await.unwrap();
+        let kept = store.turn_messages(&session, row_prefix(&input.id)).await.unwrap();
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[0]["id"], rows[1]["id"]);
+        assert_eq!(kept[0]["content"][0]["text"], "Corrected");
+        assert_eq!(kept[1]["type"], "idle");
+    }
+
+    #[tokio::test]
+    async fn only_confirmed_words_replace_an_unfinished_answer_after_adoption() {
+        let text = |words: &str| TurnEvent::TextDelta {
+            kind: TextKind::Text, block: None, delta: words.into(),
+        };
+        let end = TurnEvent::StepEnded { usage: None, finish: None, error: None };
+        for (finished, fresh, stop, expected) in [
+            (false, false, true, "Earlier draft"),
+            (false, false, false, "New"),
+            (false, true, true, "New"),
+            (true, true, false, "Earlier draft"),
+        ] {
+            let home = tempfile::tempdir().unwrap();
+            let mut events = vec![TurnEvent::StepStarted { model: None }, text("Earlier draft")];
+            if finished { events.push(end.clone()); }
+            let mut p = recover_steps(home.path(), &events).await;
+            p.apply(&replay(events[0].clone())).await.unwrap();
+            let say = if fresh { live } else { replay };
+            p.apply(&say(text("New"))).await.unwrap();
+            p.save().await.unwrap();
+            let rows = p.store.turn_messages(&p.session, row_prefix(&p.turn)).await.unwrap();
+            let before = if fresh && !finished { "New" } else { "Earlier draft" };
+            assert_eq!(rows[0]["content"][0]["text"], before);
+            if stop {
+                p.stopped().await.unwrap();
+            } else {
+                p.apply(&say(end.clone())).await.unwrap();
+            }
+            let rows = p.store.turn_messages(&p.session, row_prefix(&p.turn)).await.unwrap();
+            assert_eq!(rows[0]["content"][0]["text"], expected, "finished={finished} fresh={fresh} stop={stop}");
+        }
     }
 
     #[tokio::test]
