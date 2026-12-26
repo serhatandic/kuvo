@@ -1414,7 +1414,7 @@ request alongside it still counts immediately.
 
 ### What a turn is doing
 
-A running conversation says what its turn does now as one `activity: {line, steps?, order, phase,
+A running conversation says what its turn does now as one `activity: {line, steps?, unasked?, order, phase,
 mark, title, elapsed?}`: on `kuvo/sessions/:session/open`, `kuvo/peer-session/.../location` and
 each of `kuvo/agents/api/session/active`, and as `session.activity.updated` (`data.activity`, null
 when it isn't known any more) in `kuvo/agents/api/event`, told only as it changes.
@@ -1450,6 +1450,12 @@ when it isn't known any more) in `kuvo/agents/api/event`, told only as it change
   adds no wait of its own.
 - `steps` are those the turn has finished; none where the box didn't hear its start. A bot's chat
   shows none.
+- `unasked` is there (true) while a bot is at work by itself: something other than the person
+  started its turn, and they haven't written or answered a card in it. A client then draws no line in
+  the chat, as nothing there is on its way to them. In a bot's conversation `session.execution.started`
+  and `session.inbox.delivered` say it too (`unasked`, true or false), so it's known before anything
+  of the turn is drawn. A turn that became the person's stays theirs. Without it (a session, an older
+  box), the line is drawn.
 - The higher `order` is the newer: a read never puts back what an event replaced.
 - `title`, `mark` (`think`, `look`, `make`, `other`, `you`, `none`), `phase` and `elapsed` say the same
   as one sentence, for an app from before `line`. A box from before it sends only these: the client

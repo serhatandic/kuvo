@@ -21,6 +21,7 @@ struct Setup {
     whole: Engine,
     list: LocalSessions,
     names: ProjectNames,
+    events: kuvo_engine::AgentEventHub,
     at: u64,
 }
 
@@ -48,6 +49,7 @@ impl Setup {
         // (Its first request is answered once it has looked for turns an earlier run left open: one
         // written here meanwhile would be closed as one of those.)
         assert!(!runs.interrupt("ses_none".into()).await.unwrap());
+        let events = kuvo_engine::AgentEventHub::default();
         let engine = Engine::new(home.clone(), Default::default())
             .unwrap()
             .with_agent_sessions(Arc::new(Inventory {
@@ -56,11 +58,11 @@ impl Setup {
                 home: home.clone(),
                 agents: Some(agents),
                 opencode: None,
-                events: Default::default(),
+                events: Arc::new(events.clone().into()),
             }));
         let list = engine.register(&mut Registry::new());
         let (whole, engine) = (engine.clone(), engine.bot_engine().unwrap());
-        Self { home, store, engine, whole, list, names: Default::default(), at: 1_000 }
+        Self { home, store, engine, whole, list, names: Default::default(), events, at: 1_000 }
     }
 
     /// The list's `unread` for `id`, once it has the header as it's saved now.
@@ -319,4 +321,71 @@ async fn who_comes_during_a_quiet_turn_hears_of_whats_for_them() {
         assert!(matches!(bots.hear(&setup.whole, "session.tool.success", &data).await, Hears::ToRead(_)), "{who}");
         assert!(matches!(bots.hear(&setup.whole, "session.tool.success", &data).await, Hears::Nothing), "{who}: once");
     }
+}
+
+/// While a bot works, its line says whether it's at it by itself: from the turn's first moment, for
+/// someone who opens the chat then too, and no more once the person wrote or answered in it.
+/// A session's turn never says so.
+#[tokio::test]
+async fn a_bots_turn_says_whether_the_person_waits_for_it() {
+    use super::rows::BotTurns;
+    let scratch = tempfile::tempdir().unwrap();
+    let bots = json!({"time": {"created": 1, "updated": 1}, "metadata": {"kuvo": {"bot": "bot_ada"}}});
+    let plain = json!({"time": {"created": 1, "updated": 1}});
+    let all = [("ses_bot", "/scratch/app", bots.clone()), ("ses_asked", "/scratch/app", bots), ("ses_mine", "/scratch/app", plain)];
+    let setup = Setup::start(scratch.path().canonicalize().unwrap(), &all).await;
+    let tell = |session: &str, kind: &'static str, data: Value| {
+        let mut data = data;
+        data["sessionID"] = json!(session);
+        setup.events.send(kuvo_engine::AgentEvent { session: session.to_owned(), kind, data, sequence: None });
+    };
+    async fn says(engine: &Engine, session: &str, unasked: bool) {
+        for _ in 0..500 {
+            if engine.activity(session).is_some_and(|said| (said["unasked"] == true) == unasked && said.get("unasked").is_none_or(Value::is_boolean)) { return; }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("{session}: not unasked {unasked}: {:?}", engine.activity(session));
+    }
+    let report = |id: &str| json!({"type": "user", "id": id, "text": "[Session finished] The parser is in.", "metadata": {"kuvo": {"person": false}}, "time": {"created": 9_000}});
+    let yours = |id: &str| json!({"type": "user", "id": id, "text": "How far is it?", "metadata": {"kuvo": {"person": true}}, "time": {"created": 9_100}});
+    for id in ["ses_bot", "ses_asked", "ses_mine"] {
+        setup.store.write_messages(id, vec![report("msg_9000")]).await.unwrap();
+        tell(id, "session.execution.started", json!({"turn": "msg_9000"}));
+    }
+    says(&setup.whole, "ses_bot", true).await;
+    says(&setup.whole, "ses_asked", true).await;
+    says(&setup.whole, "ses_mine", false).await;
+
+    // Said with its start already, before any line is drawn.
+    let mut follows = BotTurns::default();
+    let started = json!({"sessionID": "ses_bot", "turn": "msg_9000"});
+    let mut data = started.clone();
+    follows.hear(&setup.whole, "session.execution.started", &data).await;
+    follows.say_whose("ses_bot", "session.execution.started", &mut data);
+    assert_eq!(data["unasked"], true);
+
+    // Another report changes nothing; the person's word does, and so does their answer to a card.
+    setup.store.write_messages("ses_bot", vec![report("msg_9050")]).await.unwrap();
+    tell("ses_bot", "session.inbox.delivered", json!({"inboxID": "msg_9050", "message": report("msg_9050")}));
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    says(&setup.whole, "ses_bot", true).await;
+    setup.store.write_messages("ses_bot", vec![yours("msg_9100")]).await.unwrap();
+    let delivered = json!({"sessionID": "ses_bot", "inboxID": "msg_9100", "message": yours("msg_9100")});
+    tell("ses_bot", "session.inbox.delivered", delivered.clone());
+    says(&setup.whole, "ses_bot", false).await;
+    let mut data = delivered;
+    follows.hear(&setup.whole, "session.inbox.delivered", &data).await;
+    follows.say_whose("ses_bot", "session.inbox.delivered", &mut data);
+    assert_eq!(data["unasked"], false);
+
+    let mut answer = card(Value::Null);
+    (answer["type"], answer["id"], answer["time"]) = (json!("user"), json!("msg_9200"), json!({"created": 9_200}));
+    setup.store.write_messages("ses_asked", vec![answer.clone()]).await.unwrap();
+    tell("ses_asked", "session.inbox.delivered", json!({"inboxID": "msg_9200", "message": answer}));
+    says(&setup.whole, "ses_asked", false).await;
+
+    let mut data = json!({"sessionID": "ses_mine"});
+    follows.hear(&setup.whole, "session.execution.started", &data).await;
+    follows.say_whose("ses_mine", "session.execution.started", &mut data);
+    assert!(data.get("unasked").is_none());
 }
