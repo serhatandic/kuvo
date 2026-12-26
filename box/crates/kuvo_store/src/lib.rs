@@ -13,6 +13,8 @@ pub mod bot_words;
 pub mod credentials;
 #[cfg(all(unix, debug_assertions))]
 pub mod debug_timer_report;
+#[cfg(all(unix, debug_assertions))]
+pub mod test_cuts;
 #[cfg(debug_assertions)]
 pub mod test_queue;
 #[cfg(debug_assertions)]

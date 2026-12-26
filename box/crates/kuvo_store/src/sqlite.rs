@@ -103,8 +103,33 @@ pub fn counts_memory() -> Result<bool, Error> {
     Ok(unsafe { ffi::sqlite3_memory_used() } > 0)
 }
 
+/// Only reads, also where that means it can't be read (`open_saved`).
 pub fn open_index(path: &Path, busy: Duration) -> Result<Connection, Error> {
     connect(path, OpenFlags::SQLITE_OPEN_READ_ONLY, busy)
+}
+
+/// A database of Kuvo's own, to read what was last saved in it, its version first.
+///
+/// Where Kuvo was stopped in the middle of a save from before SQLite's log was on, as a database's
+/// first one is, SQLite's journal is still beside it. Until what that save had begun is taken back,
+/// the file is neither the old one nor the new one, and SQLite refuses to read it. Only a connection
+/// that may write can take it back: it's done here, so nobody has to open it for writing first.
+pub fn open_saved(path: &Path, busy: Duration) -> Result<Connection, Error> {
+    let first_read = |db: &Connection| db.pragma_query_value(None, "schema_version", |row| row.get::<_, i64>(0));
+    let reader = open_index(path, busy)?;
+    match first_read(&reader) {
+        Err(error) if error.sqlite_error().is_some_and(|error| error.extended_code == ffi::SQLITE_READONLY_ROLLBACK) => {}
+        read => return Ok(read.map(|_| reader)?),
+    }
+    drop(reader);
+    crate::fence::check()?;
+    // (One another Kuvo is still saving isn't meant: SQLite sees its lock, and reads what was before.
+    // Where the file can't be written either, this says so.)
+    let writer = connect(path, OpenFlags::SQLITE_OPEN_READ_WRITE, busy)?;
+    settle_the_disk(&writer)?;
+    first_read(&writer)?;
+    drop(writer);
+    open_index(path, busy)
 }
 
 /// A transcript reader owns a shared lease for the lifetime of the connection.
@@ -196,14 +221,14 @@ pub fn open_agent_index(path: &Path, busy: Duration) -> Result<AgentIndex, Error
     Ok(index)
 }
 
-/// What's folded into a database is on the disk before its log goes.
+/// What's folded into a database, or taken back in it, is on the disk before its log or journal goes.
+/// (`synchronous` is last: it reads the file, and that's when SQLite takes back what was cut short.)
 fn settle_the_disk(connection: &Connection) -> rusqlite::Result<()> {
-    connection.pragma_update(None, "synchronous", "FULL")?;
     if cfg!(target_os = "macos") {
         connection.pragma_update(None, "fullfsync", true)?;
         connection.pragma_update(None, "checkpoint_fullfsync", true)?;
     }
-    Ok(())
+    connection.pragma_update(None, "synchronous", "FULL")
 }
 
 /// Its caller has fenced writes. Drain every reader, then hold exclusive access
@@ -592,7 +617,7 @@ impl<S: Schema> Database<S> {
         if !path.try_exists().map_err(Error::from)? {
             return Ok(None);
         }
-        let connection = open_index(&path, SCHEMA_BUSY)?;
+        let connection = open_saved(&path, SCHEMA_BUSY)?;
         let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0)).map_err(Error::from)?;
         if format::check_version(S::FAMILY, Some(&Value::from(version)), 1, S::STEPS.len() as u32).map_err(Error::from)? == 0 {
             return Ok(None);

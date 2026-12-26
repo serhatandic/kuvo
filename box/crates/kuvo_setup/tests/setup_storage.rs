@@ -90,3 +90,39 @@ async fn a_missing_damaged_or_older_database_cannot_reset_membership() {
         assert_eq!(fs::read(&path).unwrap(), small);
     }
 }
+
+#[cfg(all(unix, debug_assertions))]
+#[tokio::test]
+async fn stopped_anywhere_as_its_database_is_made_kuvo_starts_again_with_its_setup() {
+    use kuvo_store::test_cuts::Cuts;
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    // An update on trial: the file is complete, and is what the database is made from.
+    fs::create_dir(home.join("run")).unwrap();
+    let trial = home.join("run/test-storage-trial");
+    fs::write(&trial, []).unwrap();
+    start(home).await.unwrap();
+    let before = file(home);
+    fs::remove_file(trial).unwrap();
+    // (A copy: this one's owner may still be letting go of its database.)
+    let copy = Cuts::of(home).ended().pop().unwrap();
+    let home = copy.path();
+    kuvo_store::sqlite::remove_derived(&home.join("run/setup.db")).unwrap();
+
+    let cuts = Cuts::of(home);
+    drop(SetupRuntime::prepare(home, "Studio".into(), false, None).await.unwrap());
+    let cuts = cuts.ended();
+    let mut left = 0;
+    for (at, cut) in cuts.iter().enumerate() {
+        let (home, db) = (cut.path(), cut.path().join("run/setup.db"));
+        let journal = home.join("run/setup.db-journal");
+        left += usize::from(journal.exists());
+        // (It names this process, which goes on. The one that was stopped is gone.)
+        let _ = fs::remove_dir_all(home.join("run/.link.lock"));
+        drop(SetupRuntime::prepare(home, "Studio".into(), false, None).await.unwrap_or_else(|error| panic!("stop {at} of {}: {error}", cuts.len())));
+        assert!(db.is_file() && !journal.exists(), "stop {at}");
+        let kept: Value = link::read(&home.join(link::PATH)).unwrap().unwrap();
+        assert_eq!(kept, before, "stop {at}");
+    }
+    assert!(left > 0, "none of the {} stops left a journal", cuts.len());
+}

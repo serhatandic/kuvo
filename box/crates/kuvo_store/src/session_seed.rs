@@ -102,7 +102,7 @@ fn kept(run: &Path) -> Result<Option<Value>, Error> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     }
-    let mut db = crate::sqlite::open_index(&path, BUSY)?;
+    let mut db = crate::sqlite::open_saved(&path, BUSY)?;
     let tx = db.transaction()?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != 1 {
