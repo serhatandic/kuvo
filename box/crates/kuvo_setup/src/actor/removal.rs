@@ -1093,11 +1093,6 @@ impl Owner {
     async fn accept_removal(&mut self, removal: Accepted) -> Result<Option<WipeReview>, Error> {
         let prior = self.prior_review(&removal.position.id, &removal.operation)?;
         let review = if removal.wipe { WipeReview::for_source(self.files.root(), prior)? } else { None };
-        // (A Mac applies its own unlink only while Kuvo is being removed from it: its folder's
-        // sign-ins and Keychain items are then the removal's to sign out.)
-        if !removal.wipe && self.kind != ComputerKind::Machine && !crate::leaving::asked(self.files.root()) {
-            return Ok(None);
-        }
         self.unlink_challenge = None;
         if review.is_some() && prior == review {
             return Ok(review);
@@ -1158,10 +1153,6 @@ impl Owner {
         let Some(mut pending) = self.local_unlink()? else {
             return Ok(());
         };
-        // (Done here already, its old main is told until it has heard, whatever became of the removal.)
-        if self.kind != ComputerKind::Machine && !removing && !pending.completed {
-            return Ok(());
-        }
         let Some(host) = Host::from_text(&pending.primary.key, &pending.primary.address) else {
             return Err(Error::Invalid("unlink issuer"));
         };
@@ -1180,7 +1171,12 @@ impl Owner {
             pending.until = Some(crate::lease::wall() + TELLS_FOR);
             let saved = pending.clone();
             let next = tokio::task::spawn_blocking(move || {
-                let cleared = if removing { cleanup::clear_stores(&files) } else { cleanup::clear(&files) };
+                // (A Mac keeps its sign-ins: they're its person's own, and go only with Kuvo itself.)
+                let cleared = match kind {
+                    _ if removing => cleanup::clear_stores(&files),
+                    ComputerKind::Mac => Ok(()),
+                    ComputerKind::Machine => cleanup::clear(&files),
+                };
                 cleared.map_err(|source| Error::File {
                     action: "clearing credentials at",
                     path: files.path(""),
