@@ -123,12 +123,14 @@ for (const beta of [49, 103, 104]) test(`the setup survives a trial, a change on
   assert.equal(await open(older, { pair: 6, adding: "While back" }), id);
   const changed = readJSON(file);
   assert.ok(changed.phones.some(row => row.key === key(6)));
-  assert.equal(await open(binary), id);
+  assert.equal(await open(binary, { pair: 7 }), id);
   assert.equal(readJSON(file).formatVersion, 2);
   const after = readSetup(file);
   assert.deepEqual(after.leadership, changed.leadership);
-  for (const n of [5, 6]) assert.ok(after.phones.some(row => row.key === key(n)));
-  assert.deepEqual(after.shared.membershipAndAccess, changed.shared.membershipAndAccess);
+  // (An app the earlier one let in, without saying by which computer, comes in once more by itself.)
+  const computers = link => { const { devices, ...rest } = link.shared.membershipAndAccess.value; return { ...rest, removed: devices.removed }; };
+  assert.deepEqual(computers(after), computers(changed));
+  assert.deepEqual(after.shared.membershipAndAccess.value.devices.phones.map(row => row.key), [key(7)]);
 
   // Somebody puts the earlier one back by hand once nothing goes back to it: it leaves the setup alone.
   if (beta === 49) return;
