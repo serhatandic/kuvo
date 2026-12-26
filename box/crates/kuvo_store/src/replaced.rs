@@ -47,7 +47,7 @@ pub fn remove(home: &Path) -> io::Result<()> {
     }
     for kept in crate::work::ALL {
         if on_trial(home) { break; }
-        each(kept.taken_in(&home.join("run")).map_err(io::Error::other).and_then(|old| old.map_or(Ok(()), |old| files::remove_file_synced(&old))));
+        each(kept.let_go(&home.join("run")).map_err(io::Error::other).and_then(|old| old.map_or(Ok(()), |old| files::remove_file_synced(&old))));
     }
     for peer in fs::read_dir(home.join("run/peers")).into_iter().flatten().flatten() {
         if on_trial(home) { break; }

@@ -9,6 +9,9 @@ use serde_json::{Map, Value};
 use std::{collections::HashMap, io, path::{Path, PathBuf}, sync::{Arc, LazyLock, Mutex, PoisonError}};
 use tokio::sync::watch;
 
+mod began_anew;
+use began_anew::{added, worktrees_added};
+
 /// Under `run`.
 pub const FILE: &str = "work/work.db";
 
@@ -20,14 +23,19 @@ pub struct Kept {
     old: &'static str,
     /// Where that can't be read, it's an error until it can; else it's as nothing.
     needed: bool,
+    /// Puts an earlier version's list that began with nothing over the one that's here.
+    over: fn(&Path, &mut Map<String, Value>, &Map<String, Value>),
 }
 
+/// In a list's mark: the file it's of was let go of since. One that's there later began with nothing.
+const BEGAN_ANEW: &str = " anew";
+
 /// What each session's starter was told of it (`kuvo_work`'s `watch/told.rs`).
-pub const TOLD: Kept = Kept { table: "told", old: "run/work/told.json", needed: false };
+pub const TOLD: Kept = Kept { table: "told", old: "run/work/told.json", needed: false, over: added };
 
 /// The worktrees made here: those there, those put away and what's known of others
 /// (`kuvo_services`' `git/worktrees.rs`).
-pub const WORKTREES: Kept = Kept { table: "worktree", old: "box/worktrees.json", needed: true };
+pub const WORKTREES: Kept = Kept { table: "worktree", old: "box/worktrees.json", needed: true, over: worktrees_added };
 
 pub(crate) const ALL: &[Kept] = &[TOLD, WORKTREES];
 
@@ -65,7 +73,7 @@ impl Kept {
         let database = database(run);
         let taken = self.not_taken_in(run, &database).and_then(|old| {
             let Some(old) = old else { return Ok(()) };
-            if database.write(|tables| self.take_in(tables, old))? { self.changed(run); }
+            if database.write(|tables| self.take_in(run, tables, old))? { self.changed(run); }
             Ok(())
         });
         if let Err(error) = taken {
@@ -84,7 +92,7 @@ impl Kept {
         let old = self.not_taken_in(run, &database)?;
         let (done, changed) = database.write(|tables| {
             let mut changed = match old {
-                Some(old) => self.take_in(tables, old)?,
+                Some(old) => self.take_in(run, tables, old)?,
                 None => false,
             };
             let rows = self.rows(tables)?;
@@ -148,7 +156,7 @@ impl Kept {
     /// went back and came again finds it changed. (It's there until the update is over.)
     fn not_taken_in(&self, run: &Path, database: &Database) -> Result<Option<(String, Value)>, Error> {
         let Some((file, mark)) = self.old_mark(run)? else { return Ok(None) };
-        if database.read(|tables| self.taken(tables.0))?.as_ref() == Some(&mark) {
+        if database.read(|tables| self.taken(tables.0))?.is_some_and(|taken| taken.of(&mark)) {
             return Ok(None);
         }
         Ok(Some((mark, self.old_value(&file)?)))
@@ -161,7 +169,7 @@ impl Kept {
         if std::fs::metadata(&path).is_ok_and(|kept| kept.len() > 0) {
             let db = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
             match self.taken(&db) {
-                Ok(None) => {}
+                Ok(None) if self.rows(&Tables(&db)).is_ok_and(|rows| rows.is_empty()) => {}
                 Err(Error::Sql(rusqlite::Error::SqliteFailure(_, Some(why)))) if why.starts_with("no such table") => {}
                 _ => return None,
             }
@@ -185,29 +193,54 @@ impl Kept {
         }
     }
 
-    /// The mark of the file that was taken in.
-    fn taken(&self, db: &Connection) -> Result<Option<String>, Error> {
-        Ok(db.prepare_cached("SELECT mark FROM taken WHERE name = ?1")?.query_row([self.table], |row| row.get(0)).optional()?)
+    fn taken(&self, db: &Connection) -> Result<Option<Taken>, Error> {
+        Ok(db.prepare_cached("SELECT mark FROM taken WHERE name = ?1")?.query_row([self.table], |row| row.get(0)).optional()?.map(Taken))
+    }
+
+    fn set_taken(&self, db: &Connection, mark: &str, anew: bool) -> Result<(), Error> {
+        db.execute(
+            "INSERT INTO taken (name, mark) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET mark = excluded.mark",
+            params![self.table, format!("{mark}{}", if anew { BEGAN_ANEW } else { "" })],
+        )?;
+        Ok(())
     }
 
     /// The earlier version's file, once all of it is here: never on `read`'s word, which can be
-    /// that file's own.
-    pub(crate) fn taken_in(&self, run: &Path) -> Result<Option<PathBuf>, Error> {
+    /// that file's own. It's to go now: whatever is in its place later only adds to what's here.
+    pub(crate) fn let_go(&self, run: &Path) -> Result<Option<PathBuf>, Error> {
         let Some((file, mark)) = self.old_mark(run)? else { return Ok(None) };
         self.read(run)?;
-        let taken = database(run).read(|tables| self.taken(tables.0))?;
-        Ok(Some(file).filter(|_| taken == Some(mark)))
+        database(run).write(|tables| {
+            if !self.taken(tables.0)?.is_some_and(|taken| taken.of(&mark)) { return Ok(None); }
+            self.set_taken(tables.0, &mark, true)?;
+            Ok(Some(file))
+        })
     }
 
     /// False where another took the same file in since it was read: what changed here meanwhile stays.
-    fn take_in(&self, tables: &Tables<'_>, (mark, old): (String, Value)) -> Result<bool, Error> {
-        if self.taken(tables.0)?.as_ref() == Some(&mark) { return Ok(false); }
-        let old = if old.is_object() { old } else { Value::Object(Map::new()) };
-        self.save(tables, &self.rows(tables)?, Some(&old))?;
-        tables.0.execute(
-            "INSERT INTO taken (name, mark) VALUES (?1, ?2) ON CONFLICT (name) DO UPDATE SET mark = excluded.mark", params![self.table, mark],
-        )?;
+    fn take_in(&self, run: &Path, tables: &Tables<'_>, (mark, old): (String, Value)) -> Result<bool, Error> {
+        let taken = self.taken(tables.0)?;
+        if taken.as_ref().is_some_and(|taken| taken.of(&mark)) { return Ok(false); }
+        let mut old = match old { Value::Object(old) => old, _ => Map::new() };
+        let before = self.rows(tables)?;
+        // (With none taken in, what's here was all made since: that version had no list.)
+        let anew = taken.map_or(!before.is_empty(), |taken| taken.0.ends_with(BEGAN_ANEW));
+        if anew && let Some(Value::Object(mut kept)) = value(&before)? {
+            (self.over)(run, &mut kept, &old);
+            old = kept;
+        }
+        self.save(tables, &before, Some(&Value::Object(old)))?;
+        self.set_taken(tables.0, &mark, anew)?;
         Ok(true)
+    }
+}
+
+/// The mark of the file that was taken in last.
+struct Taken(String);
+
+impl Taken {
+    fn of(&self, mark: &str) -> bool {
+        self.0.strip_suffix(BEGAN_ANEW).unwrap_or(&self.0) == mark
     }
 }
 
@@ -290,7 +323,7 @@ mod tests {
         let database = database(&run);
         let late = TOLD.not_taken_in(&run, &database).unwrap().unwrap();
         TOLD.change(&run, |kept| { kept.as_mut().unwrap()["sessions"]["ses_a"] = json!("since"); Ok::<_, Error>(()) }).unwrap();
-        database.write(|tables| TOLD.take_in(tables, late).map(drop)).unwrap();
+        database.write(|tables| TOLD.take_in(&run, tables, late).map(drop)).unwrap();
         assert_eq!(TOLD.read(&run).unwrap().unwrap()["sessions"]["ses_a"], "since");
     }
 

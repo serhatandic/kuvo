@@ -10,11 +10,18 @@ use std::{collections::BTreeMap, path::Path, time::UNIX_EPOCH};
 const LIST: &str = "lists/sessions.json";
 const CHANGES: &str = "lists/sessions-v1.sqlite";
 
-/// Tells the old list apart from one an earlier Kuvo writes after an update went back to it.
+/// Tells the old list apart from one an earlier Kuvo writes after an update went back to it, which
+/// saves most changes in the second file alone.
 pub(super) fn stamp(run: &Path) -> Option<String> {
-    let file = std::fs::metadata(run.join(LIST)).ok()?;
-    let at = file.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
-    Some(format!("{} {}", at.as_nanos(), file.len()))
+    let of = |file: &str| {
+        // (Reading the second leaves an empty log beside it.)
+        let file = std::fs::metadata(run.join(file)).ok().filter(|file| file.len() > 0)?;
+        let at = file.modified().ok()?.duration_since(UNIX_EPOCH).ok()?;
+        Some(format!("{} {}", at.as_nanos(), file.len()))
+    };
+    let list = of(LIST)?;
+    let changes = [CHANGES.to_owned(), format!("{CHANGES}-wal")].map(|file| of(&file).unwrap_or_default());
+    Some([&[list][..], &changes].concat().join(","))
 }
 
 pub(super) fn read<T>(run: &Path, decode: impl Fn(Value) -> Option<T>, strict: bool) -> Result<Option<T>, Error> {
@@ -69,4 +76,50 @@ fn changed(run: &Path, list: &Value) -> Result<Option<Value>, Error> {
     let mut list: Value = serde_json::from_str(&facts)?;
     list["sessions"] = Value::Object(sessions.into_iter().collect());
     Ok(Some(list))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Writer, read_authoritative};
+    use super::*;
+    use rusqlite::Connection;
+    use serde_json::json;
+
+    /// The update went back, and that version saved a change only beside its list before it came again.
+    #[test]
+    fn what_an_earlier_version_changed_beside_its_list_counts_after_it_ran_again() {
+        for logged in [true, false] {
+            let home = tempfile::tempdir().unwrap();
+            let run = home.path();
+            std::fs::create_dir_all(run.join("lists")).unwrap();
+            let list = json!({"epoch": 1, "started": 2, "seq": 3, "sessions": {"ses_a": {"title": "first"}}});
+            std::fs::write(run.join(LIST), list.to_string()).unwrap();
+            let earlier = || {
+                let db = Connection::open(run.join(CHANGES)).unwrap();
+                db.pragma_update(None, "journal_mode", "WAL").unwrap();
+                db
+            };
+            let db = earlier();
+            db.execute_batch("CREATE TABLE seed (id INTEGER PRIMARY KEY, base TEXT, facts TEXT); CREATE TABLE rows (id TEXT PRIMARY KEY, facts TEXT); PRAGMA user_version = 1;").unwrap();
+            db.execute("INSERT INTO seed VALUES (1, ?1, ?2)", ["[1,2,3]", r#"{"epoch":1,"started":2,"seq":4}"#]).unwrap();
+            db.execute("INSERT INTO rows VALUES ('ses_a', ?1)", [r#"{"title":"before"}"#]).unwrap();
+            drop(db);
+            let title = || read_authoritative(run, Some).unwrap().unwrap()["sessions"]["ses_a"]["title"].clone();
+            assert_eq!(title(), "before");
+
+            let mut writer = Writer::open(run).unwrap();
+            writer.all(&json!({"seq": 5}), [("ses_a".into(), json!({"title": "today's"}).to_string())]).unwrap();
+            drop(writer);
+            for _ in 0..3 { assert_eq!(title(), "today's", "reading the earlier files changes nothing"); }
+            drop(crate::sqlite::open_index(&run.join(CHANGES), BUSY).unwrap().query_row("SELECT count(*) FROM rows", [], |row| row.get::<_, i64>(0)).unwrap());
+            assert_eq!(title(), "today's");
+
+            let db = earlier();
+            db.execute("UPDATE rows SET facts = ?1", [r#"{"title":"since"}"#]).unwrap();
+            // (Closed, it's in the file itself. Cut off, it's only in the log beside it.)
+            let open = logged.then_some(db);
+            assert_eq!(title(), "since");
+            drop(open);
+        }
+    }
 }

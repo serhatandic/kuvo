@@ -124,14 +124,22 @@ pub(crate) fn take_in_all(folder: &Path) -> io::Result<()> {
     };
     let library = folder.join(OLD_LIBRARY);
     let archive = OLD_ARCHIVE.map(|file| folder.join(file));
-    let mut done: Vec<_> = [conversations, library.clone()].into_iter().filter(|old| old.exists()).collect();
-    if done.is_empty() && !archive.iter().any(|file| file.exists()) { return Ok(()); }
+    if ![&conversations, &library].into_iter().chain(&archive).any(|old| old.exists()) { return Ok(()); }
     let mut copies = PeerCopies::open(folder).map_err(io::Error::other)?;
-    for file in &old {
-        let Some(session) = file.file_name().and_then(|name| name.to_str()?.strip_suffix(".json")) else { continue };
-        copies.take_in(&format!("{CONVERSATION}{session}"), file, Some((CONVERSATION, CONVERSATIONS))).map_err(io::Error::other)?;
+    // (One that can't be read stays, and the rest goes all the same.)
+    let (mut done, mut failed) = (Vec::new(), None);
+    let mut take = |name: &str, file: PathBuf, latest| match copies.take_in(name, &file, latest) {
+        Ok(()) => done.push(file),
+        Err(error) => drop(failed.get_or_insert_with(|| io::Error::other(format!("{}: {error}", file.display())))),
+    };
+    for file in old {
+        let session = file.file_name().and_then(|name| name.to_str()?.strip_suffix(".json")).map(str::to_owned);
+        // (What isn't a conversation there was only on its way to be one.)
+        let Some(session) = session else { continue };
+        take(&format!("{CONVERSATION}{session}"), file, Some((CONVERSATION, CONVERSATIONS)));
     }
-    copies.take_in(LIBRARY, &library, None).map_err(io::Error::other)?;
+    if library.exists() { take(LIBRARY, library, None); }
+    if failed.is_none() && conversations.exists() { done.push(conversations); }
     let kept = at(&copies.0, ARCHIVE).map_err(io::Error::other)?;
     if old_archive(&archive)?.is_none_or(|old| kept.is_some_and(|kept| kept >= old)) {
         done.extend(archive.into_iter().filter(|file| file.exists()));
@@ -140,7 +148,8 @@ pub(crate) fn take_in_all(folder: &Path) -> io::Result<()> {
     if !done.is_empty() && !sqlite::empty_log(&copies.0).map_err(io::Error::other)? {
         return Err(io::Error::other("Another computer's copies are being read, so the earlier ones stay for now."));
     }
-    done.iter().try_for_each(|old| crate::files::remove_tree_synced(old))
+    done.iter().try_for_each(|old| crate::files::remove_tree_synced(old))?;
+    failed.map_or(Ok(()), Err)
 }
 
 /// When an earlier version's archive is from, by its last change. None: there's nothing in it to read.
@@ -251,6 +260,30 @@ mod tests {
         reader.0.execute_batch("COMMIT").unwrap();
         take_in_all(folder).unwrap();
         assert!(!folder.join("archives-v1.json").exists() && !folder.join("archives-changes-v1.jsonl").exists());
+    }
+
+    #[test]
+    fn an_earlier_conversation_that_cant_be_read_stays_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = home.path();
+        // (A folder where its file goes: it can't be read, whoever asks.)
+        std::fs::create_dir_all(folder.join("conversations/ses_b.json")).unwrap();
+        for session in ["ses_a", "ses_c"] {
+            std::fs::write(folder.join(format!("conversations/{session}.json")), json!({"at": 5, "of": session}).to_string()).unwrap();
+        }
+        std::fs::write(folder.join("library-v1.json"), json!({"at": 7}).to_string()).unwrap();
+        for _ in 0..2 {
+            let error = take_in_all(folder).unwrap_err().to_string();
+            assert!(error.contains("ses_b.json"), "{error}");
+            let left: Vec<_> = std::fs::read_dir(folder.join("conversations")).unwrap().map(|file| file.unwrap().file_name()).collect();
+            assert_eq!(left, ["ses_b.json"]);
+            assert!(!folder.join("library-v1.json").exists());
+        }
+        for session in ["ses_a", "ses_c"] { assert_eq!(read(folder, &format!("conversation/{session}")).unwrap()["of"], session); }
+        assert_eq!(read(folder, LIBRARY).unwrap()["at"], 7);
+        std::fs::remove_dir(folder.join("conversations/ses_b.json")).unwrap();
+        take_in_all(folder).unwrap();
+        assert!(!folder.join("conversations").exists());
     }
 
     /// Another took a later one in since the old one was looked at.
