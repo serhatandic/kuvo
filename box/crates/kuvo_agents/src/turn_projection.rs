@@ -581,6 +581,9 @@ impl Projection {
         let mut saved = true;
         // (Once its wait has ended, a save its turn waits for is tried for `WRITE_TRY` more.)
         let mut last: Option<tokio::time::Instant> = None;
+        if held == Held::Finished {
+            self.progress.finish();
+        }
         let written = rows.is_empty() || loop {
             let began = tokio::time::Instant::now();
             let trying = if self.child || self.waits.is_some() { rows.clone() } else { std::mem::take(&mut rows) };

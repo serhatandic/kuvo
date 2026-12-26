@@ -128,6 +128,20 @@ A conversation's attached file that a wake-up or watch names stays after the con
 
 A list's number is the relay's term of its main (`relayTerm` in the leadership; two mains that didn't hear of each other can lead as the same `epoch`, never in one term) and a count, and only goes up. The last 1,000 removals are kept, and every one for 90 days. A password is only ever let go of where the list has its removal, or says another computer alone keeps it. Without a row it stays, unused.
 
+### A conversation's transcript during a turn
+
+Every progress save still commits with SQLite synchronous FULL. Pictures are in place before
+their references. A power cut can lose output still waiting to be saved. An older resident can
+read every commit from the same database and WAL, even if the writer died before checkpointing.
+
+Between commits the turn can keep its connection for three seconds. Each process keeps at most
+eight idle writers, each with the database, WAL, shared memory and the usual reader lease.
+No transaction stays open. The next write takes the conversation lock, checks the files again
+and runs the same schema and durability checks. A failed write releases the writer. Finishing,
+branching, exporting, editing or retiring closes it too. Retirement waits for other processes'
+leases before it removes the directory. The last write and the WAL size limit still allow the
+usual checkpoint on close.
+
 ### The messages' database
 
 `kuvo_store::messages` has the tables and the one thread that uses them.
