@@ -133,6 +133,30 @@ fn what_waits_on_a_bridge_gone_back_to_is_taken_in_and_nothing_twice() {
     assert!(!home.run().join("queues.json").exists() && !home.run().join("waiting").exists());
 }
 
+/// Kuvo ended while the files went, the index first: what else there is of them, which names
+/// attachments, goes too.
+#[test]
+fn files_that_went_halfway_go_the_next_time() {
+    let home = Home::new();
+    home.bridge(&["msg_a", "msg_b"], json!({ "paused": true }));
+    home.on_trial(true);
+    assert_eq!(waits(&home.start(), Of::Queue), ["msg_a", "msg_b"]);
+    fs::remove_file(home.run().join("queues.json")).unwrap();
+    let messages = home.start();
+    assert_eq!(waits(&messages, Of::Queue), ["msg_a", "msg_b"]);
+    assert!(home.run().join("waiting/msg_a.json").exists(), "it may still go back");
+    home.on_trial(false);
+    assert_eq!(waits(&messages, Of::Queue), ["msg_a", "msg_b"]);
+    assert!(!home.run().join("waiting").exists());
+    drop(messages);
+
+    // The same where the folder went and the mark is left, or where a beta was cut off at it.
+    home.bridge(&["msg_a", "msg_b"], json!({}));
+    fs::remove_file(home.run().join("queues.json")).unwrap();
+    assert_eq!(waits(&home.start(), Of::Queue), ["msg_a", "msg_b"]);
+    assert!(!home.run().join("waiting").exists());
+}
+
 #[test]
 fn a_queue_that_cant_be_read_isnt_said_to_be_empty() {
     let home = Home::new();

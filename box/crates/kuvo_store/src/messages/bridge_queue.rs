@@ -20,9 +20,12 @@ fn unreadable(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Err
     io::Error::new(io::ErrorKind::InvalidData, error).into()
 }
 
-/// Whether they're there.
+/// Whether they're there, or what's left of them where Kuvo ended while they went.
 pub(super) fn take_in(db: &Connection, run: &Path, trial: Option<&str>) -> Result<bool, Error> {
-    let Some(bytes) = files::read(&run.join(INDEX))? else { return Ok(false) };
+    let Some(bytes) = files::read(&run.join(INDEX))? else {
+        // (Without the index nothing in the folder waits.)
+        return Ok(state(db, TAKEN_FOR)?.is_some() || run.join(WAITING).try_exists()?);
+    };
     if state(db, TAKEN_FOR)?.is_some_and(|taken| trial.is_none_or(|trial| taken == trial)) {
         return Ok(true);
     }
