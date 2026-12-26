@@ -18,11 +18,13 @@ Usage:
       repeat: 30m, 2h, 1d, 1w (at least 5m), or weekdays; it keeps coming back until canceled
       summary: one short line the user sees for it in the conversation; you get the whole note
   kuvo-wake list
-  kuvo-wake watch <every> <check> [--summary <line>] <note>
-      every 5m or more, 2h, 1d: runs the check, a shell command, and wakes you when what it prints changes
   kuvo-wake cancel <id>
 Each is for the conversation that runs it; before the verb, a bot's ID or a session's (ses_...) names another.
 Times are on this computer's clock, or in the time zone in the folder's timezone file.";
+
+/// What's said to `watch`: a watch runs its check later by itself, and a shell can't tell well who
+/// sets one. The tool knows the conversation that does, and asks there.
+pub const NO_WATCH: &str = "Only a bot can set a watch, with its watch_for_change tool. Suggest a bot for this.";
 
 /// How long a start or a restart of Kuvo is waited for.
 pub const WAIT: Duration = Duration::from_secs(60);
@@ -36,14 +38,15 @@ pub struct Asked {
     pub verb: Verb,
 }
 
-/// None for what isn't one of the command's shapes.
-pub fn parse(words: &[String]) -> Option<Asked> {
-    let (first, rest) = words.split_first()?;
+/// What was typed, or what's said to it where it's refused as it stands. Kuvo reads it too, so the
+/// command of a version before, which only passes the words on, is refused the same.
+pub fn parse(words: &[String]) -> Result<Asked, &'static str> {
+    let (first, rest) = words.split_first().ok_or(USAGE)?;
     let own = ["add", "list", "watch", "cancel"].contains(&first.as_str());
     let (whose, verb, rest) = match rest.split_first() {
         _ if own => (None, first, rest),
         Some((verb, rest)) => (Some(first.clone()), verb, rest),
-        None => return None,
+        None => return Err(USAGE),
     };
     let verb = match (verb.as_str(), rest) {
         ("list", _) => Verb::List,
@@ -52,13 +55,10 @@ pub fn parse(words: &[String]) -> Option<Asked> {
             let ([every, summary], note) = options(["--every", "--summary"], rest);
             Verb::Add { when: when.clone(), every, summary, note }
         }
-        ("watch", [every, check, rest @ ..]) => {
-            let ([summary], note) = options(["--summary"], rest);
-            Verb::Watch { every: every.clone(), check: check.clone(), summary, note }
-        }
-        _ => return None,
+        ("watch", _) => return Err(NO_WATCH),
+        _ => return Err(USAGE),
     };
-    Some(Asked { whose, verb })
+    Ok(Asked { whose, verb })
 }
 
 /// The options before a note, and the note: the words after them.
@@ -76,13 +76,14 @@ fn options<const N: usize>(names: [&str; N], mut words: &[String]) -> ([Option<S
 /// `words` asked of the Kuvo at `home`, for the conversation `session` whose shell this is: the
 /// exit status, and what to say. `waiting` is told once when it takes long.
 pub async fn ask(home: &Path, words: &[String], session: Option<&str>, wait: Duration, waiting: impl FnOnce()) -> (u8, String) {
-    let Some(asked) = parse(words) else {
-        let help = matches!(words, [word] if ["help", "--help", "-h"].contains(&word.as_str()));
-        return (if help { 0 } else { 2 }, USAGE.to_owned());
+    let asked = match parse(words) {
+        Ok(asked) => asked,
+        Err(why) => {
+            let help = matches!(words, [word] if ["help", "--help", "-h"].contains(&word.as_str()));
+            return (if help { 0 } else { 2 }, why.to_owned());
+        }
     };
     let reads = asked.verb == Verb::List;
-    // (Where a conversation asks before commands, the watch tool sends the agent here.)
-    let watches = matches!(asked.verb, Verb::Watch { .. });
     // (Named, so that asked again after a restart it's still done once.)
     let body = json!({ "words": words, "session": session, "operation": kuvo_store::age::operation() });
     let request = json!({ "method": "POST", "path": ROUTE, "body": body });
@@ -108,10 +109,8 @@ pub async fn ask(home: &Path, words: &[String], session: Option<&str>, wait: Dur
             }
         }
         Err(Unanswered::NotReached) => (1, format!("Kuvo isn't running on this computer{unchanged}. Try again once it runs.")),
-        Err(Unanswered::NotLet) if watches => (1, format!("This shell isn't allowed to reach Kuvo{unchanged}. Run this again outside the sandbox, with the user's approval, or use the watch_for_change tool.")),
-        Err(Unanswered::NotLet) => (1, format!("This shell isn't allowed to reach Kuvo{unchanged}. Use the schedule_wake_up, watch_for_change, list_wake_ups and cancel_wake_up tools instead.")),
+        Err(Unanswered::NotLet) => (1, format!("This shell isn't allowed to reach Kuvo{unchanged}. Use the schedule_wake_up, list_wake_ups and cancel_wake_up tools instead.")),
         Err(Unanswered::Unheard) if reads => (1, "Kuvo didn't answer. Try again in a moment.".into()),
-        Err(Unanswered::Unheard) if watches => (1, "There's no answer yet. Where the user is asked about this check, the watch is set once they allow it. See kuvo-wake list before you try again.".into()),
         Err(Unanswered::Unheard) => (1, "Kuvo didn't answer, so it isn't known whether this went through. See kuvo-wake list before you try again.".into()),
     }
 }
@@ -120,14 +119,14 @@ pub async fn ask(home: &Path, words: &[String], session: Option<&str>, wait: Dur
 mod tests {
     use super::*;
 
-    fn typed(words: &[&str]) -> Option<Asked> {
+    fn typed(words: &[&str]) -> Result<Asked, &'static str> {
         parse(&words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>())
     }
 
     #[test]
     fn what_is_typed_is_read() {
         let some = |text: &str| Some(text.to_owned());
-        let own = |verb| Some(Asked { whose: None, verb });
+        let own = |verb| Ok(Asked { whose: None, verb });
         assert_eq!(
             typed(&["add", "+2h", "--summary", "CI", "--every", "1d", "Check", "CI."]),
             own(Verb::Add { when: "+2h".into(), every: some("1d"), summary: some("CI"), note: "Check CI.".into() })
@@ -137,14 +136,13 @@ mod tests {
             typed(&["add", "+2h", "Run it with", "--every", "1d"]),
             own(Verb::Add { when: "+2h".into(), every: None, summary: None, note: "Run it with --every 1d".into() })
         );
-        assert_eq!(
-            typed(&["watch", "5m", "git log -1", "--summary", "Main", "Say what changed."]),
-            own(Verb::Watch { every: "5m".into(), check: "git log -1".into(), summary: some("Main"), note: "Say what changed.".into() })
-        );
-        assert_eq!(typed(&["bot_scout", "list"]), Some(Asked { whose: some("bot_scout"), verb: Verb::List }));
-        assert_eq!(typed(&["ses_a", "cancel", "Abc123"]), Some(Asked { whose: some("ses_a"), verb: Verb::Cancel { id: "Abc123".into() } }));
-        for no in [&[][..], &["help"], &["cancel"], &["add"], &["watch", "5m"], &["fire", "bots", "record"], &["bot_scout", "check"]] {
-            assert_eq!(typed(no), None, "{no:?}");
+        assert_eq!(typed(&["bot_scout", "list"]), Ok(Asked { whose: some("bot_scout"), verb: Verb::List }));
+        assert_eq!(typed(&["ses_a", "cancel", "Abc123"]), Ok(Asked { whose: some("ses_a"), verb: Verb::Cancel { id: "Abc123".into() } }));
+        for no in [&[][..], &["help"], &["cancel"], &["add"], &["fire", "bots", "record"], &["bot_scout", "check"]] {
+            assert_eq!(typed(no), Err(USAGE), "{no:?}");
+        }
+        for watch in [&["watch"][..], &["watch", "5m", "git log -1", "Say what changed."], &["ses_a", "watch", "5m", "git log -1", "Say what changed."]] {
+            assert_eq!(typed(watch), Err(NO_WATCH), "{watch:?}");
         }
     }
 
