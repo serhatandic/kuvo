@@ -2,6 +2,8 @@
 
 Every file family Kuvo keeps on a computer, and every message family on the wire, with the rule that decides whether an older or newer box may read it. Read it before you change a stored file or a message shape. A test (`box/crates/kuvo_store/tests/storage.rs`) and the compatibility checks (`protocol/conformance/compat/current-checks.mjs`) read the family names in the first table, so keep that table's first column exact and in order, and keep the two table headings below as they are.
 
+How each file grows, how large one gets and what ends it is in [What Kuvo keeps](kept-files.md): a new file needs its line there before a test build writes it.
+
 Scope: the computer's Kuvo home, external backup storage and the box's public protocol. A build string, ID, timestamp, revision, cursor or encryption algorithm is not a schema version.
 
 How to read the "Rule" column:
@@ -84,7 +86,7 @@ What a later Kuvo tells (an answer to an app, a line of a followed list, what an
 | Rehome journal and staged trees | rehome record, path plan, data copies, backout, counts | The journal decoder requires `v:1`; step names checkpoint the move. The 0.5 to 0.7 import runs as a registered step. The run-wide count map is compared key by key by old readers, so never add a top-level numeric marker to it: it would fail a resumed move. |
 | Marketplace waits | `run/marketplace-waits.json` | `v: 1` and `waits`: what was pasted into Marketplace while GitHub took no more requests from this computer, with when it's looked at again and, once it was, what it found. Another version's file is read as none and replaced by the next wait. It stays on that computer and isn't backed up: losing it means pasting the link again. |
 | Skill update check | `run/skill-updates.json` | Unmarked local record: `checked` is the last daily check's unix time and `told` maps each skill name to the version already told in notifications. Older readers ignore `told`; an unreadable file is checked again after the start delay. Only the computer that keeps the skill list (the main computer, or one with no setup) writes it. It stays on that computer and isn't backed up: losing it costs one more check and at most one repeated notice. |
-| Logs and disposable caches | `run/*.log`, diagnostic JSONL, downloaded pricing/model/package data | Folder. Readers tail text, tolerate a cut final line, or rebuild the cache. Upstream content is external. |
+| Logs and disposable caches | `run/{serve,keeper,browser,link,fleet-update}.log`, diagnostic JSONL, downloaded pricing/model/package data | Folder. Readers tail text, tolerate a cut final line, or rebuild the cache. Upstream content is external. |
 | Legacy Mac source | legacy app preferences, JSON and bot/group/letter files named in `PROTOCOL.md` "For released Macs" | The staged importer knows each historical layout, writes into staging only and never rewrites the source. These retired layouts have no marker. |
 
 ### The Work Queue's database

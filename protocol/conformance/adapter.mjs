@@ -10,6 +10,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { relayStandIn } from "./stand-ins/relay-stand-in.mjs";
 import { watchTestProcesses } from "./stand-ins/test-home-processes.mjs";
 import { scenarioParts } from "./scenario-parts.mjs";
+import { leftWithoutEntry } from "./kept-files.mjs";
 import { createHash, createHmac } from "node:crypto";
 
 const scratchFolders = new Set();
@@ -17,6 +18,12 @@ let scratchCleanupTied = false;
 
 function removeScratch() {
   for (const folder of scratchFolders) {
+    // (Every file a scenario leaves in a home is one Kuvo is known to keep.)
+    const wrong = leftWithoutEntry(folder);
+    if (wrong.length) {
+      console.error(wrong.join("\n"));
+      process.exitCode = 1;
+    }
     try {
       fs.rmSync(folder, { recursive: true, force: true, maxRetries: 3 });
     } catch {

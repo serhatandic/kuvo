@@ -238,7 +238,7 @@ fn atomic_write_replaces_a_link_and_keeps_temporary_and_secret_files_private() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let temp = tempfile::tempdir().unwrap();
     let target = temp.path().join("target");
-    let file = temp.path().join("run").join("record");
+    let file = temp.path().join("any").join("record");
     fs::write(&target, b"target").unwrap();
     files::write_atomic(&file, b"old").unwrap();
     let run = file.parent().unwrap();
