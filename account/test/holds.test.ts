@@ -291,6 +291,18 @@ describe("spikes", () => {
     assert.equal((await call("GET", "/v1/availability")).json.sales, "open");
   });
 
+  it("checkouts from different IPv6 addresses share a network flag only within their /64", async () => {
+    await setCapacity(40);
+    const tokens = await accounts(4, "network");
+    for (const [i, token] of tokens.slice(0, 3).entries()) {
+      assert.equal((await hold(token, "starter", "monthly", `2001:db8:1:2::${i}`)).status, 201);
+    }
+    const network = (await overview()).flags.find((f: { subjectKind: string }) => f.subjectKind === "ip");
+    assert.match(network.reason, /network/);
+    assert.equal((await hold(tokens[3]!, "starter", "monthly", "2001:db8:1:2::7")).json.error, "flagged");
+    assert.equal((await hold(tokens[3]!, "starter", "monthly", "2001:db8:1:3::7")).status, 201);
+  });
+
   it("a spike refuses only the flagged IP or account", async () => {
     await setCapacity(40);
     const shared = "192.0.2.200";

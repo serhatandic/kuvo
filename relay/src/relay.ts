@@ -8,7 +8,8 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import type { Custody } from './custody.ts';
 import { PASS_LENGTH, type Passes, type SetupLeases } from './leases.ts';
 import { SetupCodes } from './setup-code.ts';
-import { addressGroup, PerHour } from './limits.ts';
+import { addressGroup } from './address.ts';
+import { PerHour, SetupStarts } from './limits.ts';
 
 export const SECRET_LENGTH = 32;
 export const ADDRESS_LENGTH = 16;
@@ -61,6 +62,7 @@ export interface RelayOptions {
   // New setups (their first lease) one address may start in an hour. Computers on the relay's
   // own host start setups freely.
   setupsPerHour?: number;
+  setupsPerDay?: { network: number; prefix: number };
   // How long an HTTP request (a lease, the health check, a WebSocket's upgrade) may take, and
   // its headers.
   requestTimeoutMs?: number;
@@ -120,7 +122,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
   const holdBytes = options.holdBytes ?? 2 * 1024 * 1024;
   const dropBytes = options.dropBytes ?? 8 * 1024 * 1024;
   const waitingAtMost = options.waitingBytes ?? 96 * 1024 * 1024;
-  const setupsFrom = new PerHour(options.setupsPerHour ?? 20);
+  const setupsFrom = new SetupStarts(options.setupsPerHour, options.setupsPerDay, options.setupClock);
   const codes = new SetupCodes(options.setupClock);
   const codeSweep = setInterval(() => codes.expire(), 1000).unref();
   const custodyFrom = new PerHour(3600);
@@ -175,7 +177,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
     if (request.url === '/health') {
       response.writeHead(200, { 'content-type': 'text/plain' }).end('ok');
     } else if (request.url === '/setup-code') {
-      void codes.handle(request, response, clientAddress(request, options.trustProxy === true).replace(/^::ffff:/, ''));
+      void codes.handle(request, response, clientAddress(request, options.trustProxy === true).replace(/^::ffff:(?=\d+\.)/i, ''));
     } else if (request.url === '/custody' && options.custody) {
       // Bound unauthenticated bodies and signature work, before reading a byte of body.
       const address = clientAddress(request, options.trustProxy === true);
@@ -186,7 +188,7 @@ export function createRelay(options: RelayOptions): { server: Server; connection
         if (!response.headersSent) response.writeHead(503).end();
       }).finally(() => { custodyRequests--; });
     } else if (request.url === '/setup-lease' && options.leases) {
-      const address = clientAddress(request, options.trustProxy === true).replace(/^::ffff:/, '');
+      const address = clientAddress(request, options.trustProxy === true).replace(/^::ffff:(?=\d+\.)/i, '');
       const relayHost = options.leaseRelayHostIPs?.includes(address) ?? false;
       const mayStart = () => {
         if (relayHost || setupsFrom.take(address)) return true;

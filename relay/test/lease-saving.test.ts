@@ -36,7 +36,7 @@ async function fixture(t: TestContext, max?: number) {
   // Starts a relay on the folder; the one before is left as it is, as after a crash.
   async function start() {
     leases = new SetupLeases(folder, () => now, { disk, max });
-    const relay = createRelay({ leases, setupsPerHour: 1000 });
+    const relay = createRelay({ leases, setupsPerHour: 1000, setupsPerDay: { network: 1000, prefix: 1000 } });
     relays.push(relay);
     await new Promise<void>(resolve => relay.server.listen(0, '127.0.0.1', resolve));
     url = `http://127.0.0.1:${(relay.server.address() as { port: number }).port}/setup-lease`;
