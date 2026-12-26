@@ -1386,10 +1386,10 @@ const toMain = computer => savedChanges(queueRoot(computer), "to-main");
 
 /** Studio, the main, and Lab, joined to it; each has heard the other keeps the Work Queue on the
  * main, and Lab holds its copy of Studio's queue. */
-async function mainAndMember(t, { agents = false, handover = false, sessions = [], labWith } = {}) {
+async function mainAndMember(t, { agents = false, handover = false, sessions = [] } = {}) {
   const { computer, leases, relay } = await bench(t, { agents, handover });
   const studio = await computer("Studio");
-  const lab = await computer("Lab", labWith);
+  const lab = await computer("Lab");
   const primary = studio.start();
   const main = await connectQueue(studio, await primary.ready());
   const setup = await main("GET", "kuvo/setup");
@@ -1821,7 +1821,7 @@ test("a new item made on a member while the main is away waits for it and lands 
 
 test("a new main keeps a confirmed edit from another copy at the same count", { timeout: 120000 }, async t => {
   const { computer, relay, leases } = await bench(t);
-  const lab = await computer("Lab"), spare = await computer("Spare", boxBinary(leadFile));
+  const lab = await computer("Lab"), spare = await computer("Spare", boxBinary(process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN));
   // Studio is gone. Both surviving computers have a real copy at 7 in
   // Studio's term, one from before an older release restarted its count.
   const { main, member, spare: other } = seedPeerSetup(lab.home, relay.url, 2, 3);
@@ -1899,14 +1899,12 @@ test("the main changing hands loses no confirmed Work Queue change, and the old 
 
 // A member may hold a queue the main never had, further on in its count (an earlier release's main
 // counted from 0 again as it took the queue over a second time in its term). It gets the whole
-// queue, and the main's changes after: also one still on the release before (KUVO_LEAD_BIN, this
-// build by default).
-const leadFile = process.env.KUVO_LEAD_BIN || process.env.KUVO_BOX_BIN;
+// queue, and the main's changes after. (One on the release before: work-queue-traffic.test.mjs, "a
+// main that's updated without its list".)
 test("a member further on in the main's count than the main gets the whole queue and the main's changes after", {
   timeout: 240000,
 }, async t => {
-  const lead = boxBinary(leadFile);
-  const { studio, lab, main, labProcess, studioKey } = await mainAndMember(t, { labWith: lead });
+  const { studio, lab, main, labProcess, studioKey } = await mainAndMember(t);
   const app = { "x-kuvo-from": "app" };
   const items = "kuvo/work-queue/items";
   const first = await main("POST", items, { operation: "studio-before-the-gap", title: "Before the gap" }, app);
