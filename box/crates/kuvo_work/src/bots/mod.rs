@@ -33,13 +33,13 @@ pub mod setup;
 pub(crate) mod tell;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
 use kuvo_engine::{Engine, LocalSessions};
-use kuvo_peers::setup_lists::Reader;
+use kuvo_peers::setup_lists::{Reader, View};
 use kuvo_server::Registry;
 use serde_json::{Map, Value, json};
 use tokio::sync::watch;
@@ -59,6 +59,21 @@ pub const AGENTS_DOWN: &str = "The coding agents are restarting. This takes a fe
 /// What a bot's routes answer (404) for a bot that isn't on this computer: one deleted, moved away,
 /// or never here. Every such answer says this; clients show it as it's said.
 pub const BOT_GONE: &str = "That bot isn’t there any more.";
+
+/// A bot as your other computers were last told of it, and since when it lives on another.
+struct ToldThere {
+    said: Value,
+    left: Option<i64>,
+}
+
+/// How long a bot that moved is still told of where its new computer isn't heard listing it, and
+/// how soon that's looked at again (ms).
+const LEFT_AT_MOST: i64 = 10 * 60_000;
+const LOOKS_AGAIN: i64 = 2_000;
+
+fn ids_of(bots: &[Map<String, Value>]) -> BTreeSet<String> {
+    bots.iter().filter_map(|bot| bot.get("id")?.as_str().map(str::to_owned)).collect()
+}
 
 /// This computer's bots.
 #[derive(Clone)]
@@ -87,6 +102,8 @@ struct Inner {
     computer: String,
     goes: FolderGoes,
     told: Mutex<Told>,
+    /// The bots as your other computers were last told of them, for one that moves away.
+    told_there: Mutex<BTreeMap<String, ToldThere>>,
     replies: replies::Replies,
     changes: watch::Sender<u64>,
     held: held::State,
@@ -161,6 +178,7 @@ impl Bots {
                 sessions,
                 naming: Mutex::default(),
                 told: Mutex::new(Told::default()),
+                told_there: Mutex::default(),
                 replies: replies::Replies::default(),
                 changes: watch::channel(0).0,
                 held: held::State::default(),
@@ -296,10 +314,9 @@ impl Bots {
     }
 
     /// The bots here, each with what it's doing now (`now`), and when the first may change state
-    /// with nothing else changing.
-    pub(crate) fn with_now(&self) -> (Vec<Map<String, Value>>, Option<i64>) {
+    /// with nothing else changing. `arriving`: those a move brings or has taken, not listed here.
+    pub(crate) fn with_now(&self, arriving: &[String]) -> (Vec<Map<String, Value>>, Option<i64>) {
         let at = kuvo_store::now_ms();
-        let arriving = list::arriving(&self.inner.run);
         let listed: Vec<_> = list::list(&self.place())
             .into_iter()
             .filter(|bot| !arriving.contains(&bot.here.id))
@@ -363,8 +380,11 @@ impl Bots {
 
     /// What `kuvo/bots` says.
     pub fn said(&self) -> (Value, Option<i64>) {
-        let (bots, turns) = self.with_now();
+        let arriving = list::arriving(&self.inner.run);
+        let (bots, turns) = self.with_now(&arriving);
         let view = self.inner.peers.view();
+        let listed = ids_of(&bots);
+        let left = self.left(&listed, &view);
         let pending = view.pending_bots();
         let mut said = json!({ "pendingComputers": pending, "bots": bots });
         let setup_id = self.inner.setup.setup_id();
@@ -388,12 +408,17 @@ impl Bots {
         // What's held for your other computers and what they refused, and their bots with both
         // marked: not while this box can't tell its own from what's planted (no secret of its
         // own), and a client keeps what it last heard.
-        let mut order = order::Order::here(&said["bots"], &view.roster);
+        let mut order = order::Order::here(&said["bots"]);
         if let Some((held, refused)) = self.held_lists(&view) {
             let elsewhere = elsewhere::bots_elsewhere(
                 &view,
-                &self.inner.run,
-                &self.inner.bots,
+                &elsewhere::Known {
+                    run: &self.inner.run,
+                    bots: &self.inner.bots,
+                    here: &listed,
+                    arriving: &arriving,
+                    left: &left,
+                },
                 self.inner.peers.now(),
             );
             if primary_id.is_none() && let Some(setup) = setup_id.as_deref() {
@@ -448,8 +473,9 @@ impl Bots {
     /// each one's look and job for what it tells them its agents are; and when the first may change
     /// state with nothing else changing (ms).
     pub fn peer_activity(&self) -> (BTreeMap<String, Value>, Option<i64>) {
-        let (bots, turns) = self.with_now();
-        let told = bots
+        let (bots, turns) = self.with_now(&list::arriving(&self.inner.run));
+        let left = self.left(&ids_of(&bots), &self.inner.peers.view());
+        let mut told: BTreeMap<String, Value> = bots
             .into_iter()
             .filter_map(|bot| {
                 let id = bot.get("id")?.as_str()?.to_owned();
@@ -474,7 +500,41 @@ impl Bots {
                 Some((id, Value::Object(activity)))
             })
             .collect();
+        let now = kuvo_store::now_ms();
+        let mut kept = self.inner.told_there.lock().expect("bots told of");
+        let mut before = std::mem::take(&mut *kept);
+        kept.extend(told.iter().map(|(id, said)| (id.clone(), ToldThere { said: said.clone(), left: None })));
+        let mut turns = turns;
+        for bot in left {
+            // (What it was last told as goes on being told: nothing more is sent.)
+            if let Some(was) = before.remove(&bot.id) {
+                told.insert(bot.id.clone(), was.said.clone());
+                kept.insert(bot.id, ToldThere { left: was.left.or(Some(now)), ..was });
+                turns = Some(turns.unwrap_or(i64::MAX).min(now + LOOKS_AGAIN));
+            }
+        }
         (told, turns)
+    }
+
+    /// The bots that moved away from here and that the computers they went to haven't been heard
+    /// listing yet, none of them in `here`.
+    fn left(&self, here: &BTreeSet<String>, view: &View) -> Vec<elsewhere::Left> {
+        let now = kuvo_store::now_ms();
+        let told = view.bots_told(self.inner.peers.now());
+        let kept = self.inner.told_there.lock().expect("bots told of");
+        kept.iter()
+            .filter(|(id, was)| !here.contains(*id) && was.left.is_none_or(|left| now - left < LEFT_AT_MOST))
+            .filter_map(|(id, was)| {
+                let (to, _) = kuvo_peers::moves::bot_gone_to(&self.inner.run, id, was.said["session"].as_str()?)?;
+                let there = told.iter().find(|computer| kuvo_wire::keys::encode(&computer.computer.key) == to)?;
+                // (Or heard for a while without it: deleted there already, or moved on.)
+                let heard = there.bots.iter().any(|bot| bot.id.as_deref() == Some(id))
+                    && there.activity.is_some_and(|activity| activity.contains_key(id))
+                    || was.left.is_some_and(|left| there.heard > left + elsewhere::NAMES_IT_WITHIN);
+                let activity = (!heard).then(|| serde_json::from_value(was.said.clone()).ok())??;
+                Some(elsewhere::Left { id: id.clone(), to, activity })
+            })
+            .collect()
     }
 
     /// This computer's wake-ups.

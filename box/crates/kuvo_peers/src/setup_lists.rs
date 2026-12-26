@@ -2191,7 +2191,7 @@ mod announced_tests {
     /// `from` tells `to` of its agents, beside `owns`, in one mail: the bots `to` then lists of it.
     fn tell(from: &View, to: &mut View, owns: &str, at: Millis) -> Vec<String> {
         let mut state = fit_announcement(json!({
-            "list": from.announced_agents(), "owns": owns, "features": from.features(), "computer": {"working": 1},
+            "list": from.told_agents_here(at), "owns": owns, "features": from.features(), "computer": {"working": 1},
         }));
         state["at"] = json!(at);
         let mail = envelope(json!({"at": at, "agents": state}));
@@ -2249,6 +2249,40 @@ mod announced_tests {
         local.bots.as_mut().unwrap().remove("bot_quiet");
         hold(&mut here, local);
         assert_eq!(tell(&here, &mut there, "", 6_000), ["ses_lead"]);
+    }
+
+    /// A bot being moved away takes no messages here, and your other computers are told of it as
+    /// before (so nothing is sent for it) until this computer lets it go.
+    #[test]
+    fn a_bot_moving_away_stays_told_of_until_its_let_go() {
+        use crate::directory::{MoveLocation, RecordScope};
+        let run = tempfile::tempdir().unwrap();
+        let mut here = Resident::load(run.path().to_owned(), other_computer(), None).view;
+        with_two_bots(&mut here, [("ses_task".into(), json!({"title": "Task"}))]);
+        let told = |view: &View| json!(view.told_agents_here(5_000)).as_array().unwrap().clone();
+        let before = told(&here);
+        assert_eq!(before, *json!(here.announced_agents()).as_array().unwrap());
+
+        // Held for its move, with a chat that moves too: a chat that's held isn't told of.
+        let mut local = (*here.local).clone();
+        local.ownership.frozen.extend(["ses_quiet".to_owned(), "ses_task".to_owned()]);
+        hold(&mut here, local);
+        assert_eq!(told(&here), before[..2]);
+        assert_eq!(here.announced_agents().iter().map(|agent| &*agent.session).collect::<Vec<_>>(), ["ses_lead"]);
+
+        // It went, its new computer not heard yet; then its new computer was.
+        let mut local = (*here.local).clone();
+        local.list.as_mut().unwrap().sessions.remove("ses_quiet");
+        local.ownership.journal.insert((RecordScope::Session, "ses_quiet".into()), MoveLocation {
+            key: here.roster.members[0].key, departed_at: Some(4_000), retiring: false,
+        });
+        hold(&mut here, local.clone());
+        let mut left = told(&here);
+        left.sort_by_key(|agent| agent["session"].to_string());
+        assert_eq!(left, before[..2]);
+        local.bots.as_mut().unwrap().remove("bot_quiet");
+        hold(&mut here, local);
+        assert_eq!(told(&here), before[..1]);
     }
 
     #[test]

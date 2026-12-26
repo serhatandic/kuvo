@@ -14,7 +14,7 @@ use kuvo_box::{
     follow::{Follow, Followed},
 };
 use kuvo_ui::{
-    ActiveTheme, Button, ButtonSize, IconName, StyledType, TypeSize,
+    ActiveTheme, Button, ButtonSize, IconName, StyledType, TextRole,
     menu::{Menu, MenuEntry, MenuItem, PopoverMenu, PopoverMenuHandle},
     theme::space,
 };
@@ -174,6 +174,12 @@ impl MovesView {
         self.pending.contains_key(target).then_some("Starting the move…")
     }
 
+    /// Whether the move of `target` that's still told of ends at `computer`: listed there, it has
+    /// arrived.
+    pub(crate) fn arrived(&self, target: &Target, computer: Option<&RemoteSource>) -> bool {
+        computer.is_some_and(|computer| self.moving(target).is_some_and(|moving| moving.to == computer.key))
+    }
+
     pub fn row_status(&self, target: &Target, cx: &App) -> Option<AnyElement> {
         if !self.tracking_unavailable(target) {
             if let Some(moving) = self.moving(target) {
@@ -182,7 +188,8 @@ impl MovesView {
         }
         self.row_status_words(target).map(|words| {
             div()
-                .text_ui(TypeSize::Caption)
+                .truncate()
+                .text_role(TextRole::RowDetail)
                 .text_color(cx.theme().colors.text_muted)
                 .child(words.to_owned())
                 .into_any_element()
@@ -735,19 +742,18 @@ fn progress(moving: &Moving, cx: &App) -> AnyElement {
     let c = &cx.theme().colors;
     div()
         .debug_selector(|| "move-progress".into())
-        .flex()
-        .flex_col()
-        .gap(space::S1)
+        .relative()
         .min_w_0()
         .child(
             div()
                 .truncate()
-                .text_ui(TypeSize::Caption)
+                .text_role(TextRole::RowDetail)
                 .text_color(c.text_muted)
                 .child(moving.progress.clone().unwrap_or_else(|| "Moving…".into())),
         )
         .children(moving.fraction().map(|fraction| {
-            kuvo_ui::Meter::new(fraction).thin()
+            // (Under the words, so the row stays as tall as it was.)
+            div().absolute().left_0().right_0().top_full().mt(space::S0_5).child(kuvo_ui::Meter::new(fraction).thin())
         }))
         .into_any_element()
 }

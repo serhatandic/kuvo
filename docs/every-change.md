@@ -2449,3 +2449,4 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
 - An item number like #234 in a group chat is a link again, as in any conversation: hover for the item, click to open it.
 - Something too large to send to another of your computers, like files over 12 MB together saved with a Work Queue item there, says so at once. Before, it could go on saying it was saving.
+- A bot being moved to another computer stays in its place in the sidebar, among your pins and in its open conversation the whole time, on every computer, and its row says where it’s going. Before, it was gone from the lists until the move was over. Bots are now in the order you made them, Chief first, whichever computer each is on.

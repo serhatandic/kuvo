@@ -2096,6 +2096,24 @@ impl ConversationView {
         cx.notify();
     }
 
+    pub(crate) fn is_read(&self) -> bool {
+        self.read
+    }
+
+    /// Whether it was read, or says why it can't be.
+    pub(crate) fn has_answered(&self) -> bool {
+        self.read || self.problem.is_some() || self.away.is_some()
+    }
+
+    /// Follows its computer no more: what's drawn stays, while it's read from another.
+    pub(crate) fn stay_as_shown(&mut self) {
+        self.follow = None;
+        self._follow_task = None;
+        self._queue_follow = None;
+        self._asks_follow = None;
+        self._asks_task = None;
+    }
+
     /// Where it's read up to (none: at its latest, following it), as the window keeps it to open
     /// there again; what's still to be brought into view, until it is.
     pub fn read_at(&self) -> Option<crate::yours::ReadAt> {
