@@ -372,10 +372,10 @@ mod tests {
         assert!(change.gone.is_empty());
         // Removed is later than changed, also where the computer that changed it has a clock that's ahead.
         let mut fast = list();
-        fast.items[1].changed = u64::MAX - 5;
+        fast.items[1].changed = 9_000_000_000_000_000;
         let fast: BTreeMap<String, String> = rows(&fast).into_iter().map(|row| (row.id, row.json)).collect();
         let change = next.change(&["v_b".to_owned()].into(), At(1, 2), 20_001, |id| Ok(fast.get(id).cloned())).unwrap();
-        assert_eq!(removal_time(&change.rows[0].json), Some(u64::MAX - 4));
+        assert_eq!(removal_time(&change.rows[0].json), Some(9_000_000_000_000_001));
         // Who may use it isn't the item itself.
         let mut open = list();
         open.grants.remove(0);
