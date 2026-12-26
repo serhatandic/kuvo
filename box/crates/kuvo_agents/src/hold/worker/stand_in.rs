@@ -13,6 +13,36 @@ use tokio::{
 
 const ID: &str = "0123456789ab";
 
+#[test]
+fn a_cut_lifecycle_log_cannot_swallow_the_next_report() {
+    let temp = tempfile::tempdir().unwrap();
+    let held = state(temp.path(), "test".into(), protocol::HoldKind::JsonRpc);
+    let log = temp.path().join("lifecycle.log");
+    for damage in [None, Some(""), Some(r#"{"event":"sta"#)] {
+        if let Some(bytes) = damage {
+            fs::write(&log, bytes).unwrap();
+        }
+        held.report("ready", serde_json::json!({}));
+        let lines = fs::read_to_string(&log).unwrap();
+        let last: serde_json::Value = serde_json::from_str(lines.lines().last().unwrap()).unwrap();
+        assert_eq!(last["event"], "ready");
+    }
+}
+
+#[test]
+fn repeated_holder_metadata_leaves_the_published_record_in_place() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut held = state(temp.path(), "test".into(), protocol::HoldKind::JsonRpc);
+    let stamp = || kuvo_store::files::file_stamp(&temp.path().join(format!("{ID}.json"))).unwrap().unwrap();
+    held.publish().unwrap();
+    let first = stamp();
+    held.publish().unwrap();
+    assert_eq!(stamp(), first);
+    held.record.generation += 1;
+    held.publish().unwrap();
+    assert_ne!(stamp(), first);
+}
+
 /// The agent's side of its stdio.
 pub(crate) struct StandIn {
     pub heard: mpsc::Receiver<String>,

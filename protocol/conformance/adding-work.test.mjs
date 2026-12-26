@@ -1,5 +1,6 @@
 // Joining a used computer is not a setup merge. The real residents communicate through the
 // fixture relay, and the joining computer retains its own work in its own home.
+import { readSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import path from "node:path";
@@ -125,7 +126,7 @@ for (const existingMember of [false, true]) {
     const personalities = (await main("GET", "kuvo/personalities")).json.personalities;
     assert.equal(personalities.find(row => row.name === "Patient").description, "Studio's words");
     assert.ok(personalities.some(row => row.id === uniquePersonality));
-    const installed = readJSON(path.join(a.home, "run/link.json")).shared.marketplaceInstallations.value.apps;
+    const installed = readSetup(path.join(a.home, "run/link.json")).shared.marketplaceInstallations.value.apps;
     assert.equal(installed.find(row => row.id === mainApp).url, "https://studio.example.com/mcp");
     assert.equal(installed.find(row => row.id === labApp).url, "https://unique.example.com/mcp");
     if (headers) assert.deepEqual(installed.find(row => row.id === labApp).headers, headers);
@@ -139,7 +140,7 @@ for (const existingMember of [false, true]) {
     const removed = await main("POST", `kuvo/computers/${key}/unlink`, { operation: Buffer.alloc(16, 54).toString("base64url") }, app);
     assert.equal(removed.status, 200, removed.text);
     await until(() => {
-      const state = readJSON(path.join(c.home, "run/link.json"));
+      const state = readSetup(path.join(c.home, "run/link.json"));
       return state.setup?.role === "primary" && !state.localUnlink;
     }, "Lab did not finish unlinking.", 30000);
     // A released computer starts its own queue; the old main's read copy isn't a queue to import.
@@ -197,12 +198,12 @@ test("a computer still in another setup is told to unlink first", { timeout: 600
   };
   const joined = await c.join(await code(other));
   assert.equal(joined.code, 0, joined.log);
-  const own = readJSON(path.join(c.home, "run/link.json"));
+  const own = readSetup(path.join(c.home, "run/link.json"));
   const target = await code(main);
   const refused = await c.join(target);
   assert.equal(refused.code, 1, refused.log);
   assert.match(refused.log, /Lab is part of another setup\. Unlink it there first/);
-  assert.deepEqual(readJSON(path.join(c.home, "run/link.json")), own);
+  assert.deepEqual(readSetup(path.join(c.home, "run/link.json")), own);
   await running.stop();
   const primary = await b.join(target);
   assert.equal(primary.code, 1, primary.log);
@@ -214,11 +215,11 @@ test("a computer still in another setup is told to unlink first", { timeout: 600
   const released = await desk("POST", `kuvo/computers/${key}/unlink`, {}, app);
   assert.equal(released.status, 200, released.text);
   await until(() => {
-    const state = readJSON(path.join(c.home, "run/link.json"));
+    const state = readSetup(path.join(c.home, "run/link.json"));
     return state.setup?.role === "primary" && !state.localUnlink;
   }, "Lab did not finish unlinking from Desk.", 30000);
   await lab.stop();
   const rejoined = await c.join(target);
   assert.equal(rejoined.code, 0, rejoined.log);
-  assert.equal(readJSON(path.join(c.home, "run/link.json")).setup.id, (await main("GET", "kuvo/setup")).json.setup);
+  assert.equal(readSetup(path.join(c.home, "run/link.json")).setup.id, (await main("GET", "kuvo/setup")).json.setup);
 });

@@ -714,6 +714,11 @@ private final class InTheTests {}
         let bytes = try #require(keychain.read(service, "pending").data)
         let replacement = try #require(LinkIdentityRotation.read(bytes))
         let renewed = try #require(LinkIdentityRotation.publicKey(of: replacement.key))
+        // The database committed, but the selection file still names the original.
+        #expect(linkKeys(try await post(host, "/link/inspect", ["keyNow": renewed]).json) == linkKeys(candidate.json))
+        #expect(keychain.read(service, "key").data == firstKey)
+        #expect(keychain.read(service, "pending").data == bytes)
+        #expect(linkKeys(try await post(host, "/link/inspect", [:]).json) == linkKeys(first.json))
         helper.stop()
         try write(link, #"{"formatVersion":1,"keyNow":"\#(renewed)","departedKey":"\#(original)"}"#)
         try await helper.start()
@@ -887,7 +892,7 @@ private final class InTheTests {}
         addOriginals()
         try move.copy(trusting: helperInApp)
         #expect(try helper(["keep"]).status == 0)
-        #expect(text(run.appending(path: "helper-trouble")).contains("didn’t finish"))
+        #expect(text(run.appending(path: "helper-trouble")).contains("hasn’t finished moving them"))
         #expect(!FileManager.default.fileExists(atPath: home.appending(path: "serve.stdin").path))
     }
 
@@ -1061,7 +1066,7 @@ private final class InTheTests {}
         try write(helperInApp.appending(path: "Contents/Resources/extra"), "changed")
         let ran = try helper(["keep"])
         #expect(ran.status == 0, "cleanly, so launchd doesn't start it again and again")
-        #expect(text(run.appending(path: "helper-trouble")).contains("was changed since it was installed"))
+        #expect(text(run.appending(path: "helper-trouble")).contains("has changed since installation"))
         #expect(!FileManager.default.fileExists(atPath: run.appending(path: "box.pid").path))
         #expect(!FileManager.default.fileExists(atPath: home.appending(path: "serve.stdin").path))
         #expect(!FileManager.default.fileExists(atPath: run.appending(path: "host.json").path))

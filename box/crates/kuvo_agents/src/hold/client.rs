@@ -741,6 +741,18 @@ async fn connect(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_cut_holder_record_still_blocks_retention_on_rollback() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path();
+        assert!(records(dir, true).unwrap().is_empty());
+        for bytes in ["", r#"{"id":"a0f7f8ca58ab","#] {
+            fs::write(dir.join("a0f7f8ca58ab.json"), bytes).unwrap();
+            assert!(records(dir, true).is_err());
+            assert!(records(dir, false).unwrap().is_empty());
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_settled_released_holder_does_not_block_native_holder_reads() {

@@ -1,5 +1,6 @@
 // Three real residents, setup-wide integration metadata and machine-local legacy entries.
 // The relay and engine are stand-ins; no provider credentials or external services.
+import { readSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import { isDeepStrictEqual as isDeep } from "node:util";
 import test from "node:test";
@@ -221,11 +222,11 @@ test("a removed custom integration has a clear answer and its name can be used a
   const check = await call("POST", base + "/custom", {input:body.url,title:body.title,check:true}, header);
   assert.equal(check.json.nameTaken, false);
   assert.equal((await call("POST", base + "/custom", body, header)).status, 200);
-  const revision = readJSON(path.join(main.home, "run/link.json")).shared.marketplaceInstallations.sequence;
+  const revision = readSetup(path.join(main.home, "run/link.json")).shared.marketplaceInstallations.sequence;
   const returning = away.connect(await away.start().ready());
   await until(async () => {
     const detail = await returning("GET", base + "/example", undefined, header);
-    return detail.status === 200 && readJSON(path.join(away.home, "run/link.json")).shared.marketplaceInstallations.sequence === revision;
+    return detail.status === 200 && readSetup(path.join(away.home, "run/link.json")).shared.marketplaceInstallations.sequence === revision;
   }, "Lab did not receive the new integration revision.");
 });
 
@@ -464,7 +465,7 @@ test("a connection lost for a few seconds leaves the list unconfirmed after reco
   const pair = await twoComputers(t);
   await watchDesk(pair, answer => answer.json.listState === "confirmed" && listedAdded(answer, "example"),
     "Desk never confirmed its list.", 30000);
-  const boxes = readJSON(path.join(pair.studio.home, "run/link.json")).shared.membershipAndAccess.value.boxes;
+  const boxes = readSetup(path.join(pair.studio.home, "run/link.json")).shared.membershipAndAccess.value.boxes;
   const address = name => Buffer.from(boxes.find(box => box.name === name).address, "base64url");
   // Desk loses its relay connection for a few seconds while the main adds an integration and
   // nothing on Desk reads its page.
@@ -530,7 +531,7 @@ test("Connect on an added integration opens it, and one removed goes on the othe
 // Desk starts with a list from before the main's changes, the relay keeps all the main sends it,
 // the read is under way, and only then is what was kept handed over.
 async function readAsMainAnswers(pair, route) {
-  const boxes = readJSON(path.join(pair.studio.home, "run/link.json")).shared.membershipAndAccess.value.boxes;
+  const boxes = readSetup(path.join(pair.studio.home, "run/link.json")).shared.membershipAndAccess.value.boxes;
   const [studio, desk] = ["Studio", "Desk"].map(name => Buffer.from(boxes.find(box => box.name === name).address, "base64url"));
   const kept = [];
   const stop = pair.relay.intercept(studio, desk, packet => kept.push(packet));

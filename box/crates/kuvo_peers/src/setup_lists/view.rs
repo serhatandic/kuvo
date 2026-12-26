@@ -857,7 +857,28 @@ impl View {
             && !hidden.contains(&agent.session)).collect()
     }
 
+    /// The agents here that take messages now.
     pub(crate) fn announced_agents(&self) -> Vec<AnnouncedAgent> {
+        self.agents_here(false)
+    }
+
+    /// The agents your other computers are told of: those, and the bots on their way to another
+    /// computer, until that one is heard listing them (`Bots::peer_activity`). They stay in
+    /// every list for the whole move.
+    pub(crate) fn told_agents_here(&self, now: Millis) -> Vec<AnnouncedAgent> {
+        let mut agents = self.agents_here(true);
+        let Some(list) = &self.local.list else { return agents };
+        let left = self.local.bots.iter().flatten().filter(|(_, bot)| {
+            !list.sessions.contains_key(&bot.session)
+                && self.moved(&bot.session, now).is_some_and(|to| self.roster.here.is_none_or(|here| encode(&here) != to))
+        });
+        let left: Vec<_> = left.filter_map(|(id, bot)| announced_bot(id, bot, bot.name.clone()?)).collect();
+        agents.splice(0..0, left);
+        agents.truncate(120);
+        agents
+    }
+
+    fn agents_here(&self, moving: bool) -> Vec<AnnouncedAgent> {
         let mut agents = vec![];
         if let Some(lists) = &self.local_lists {
             let mut sessions: Vec<_> = lists
@@ -866,7 +887,7 @@ impl View {
                 .filter(|row| {
                     row.facts.parent.is_none()
                         && row.facts.archived != Some(true)
-                        && !row.actions.is_empty()
+                        && (!row.actions.is_empty() || moving && self.moves_away(row))
                 })
                 .collect();
             sessions.sort_by(|a, b| {
@@ -943,6 +964,27 @@ impl View {
         agents
     }
 
+    /// Whether it's the conversation of a bot listed here that a move holds.
+    fn moves_away(&self, row: &lists::Session) -> bool {
+        row.facts.kind == lists::Kind::Bot
+            && self.local.bots.as_ref().is_some_and(|bots| bots.values().any(|bot| bot.session == row.id))
+    }
+
+    /// The computer a conversation went to and when (none: it's going now), as the moves this
+    /// one knows of say.
+    pub fn moved_to(&self, session: &str, now: Millis) -> Option<(String, Option<Millis>)> {
+        self.move_address(session, now, &self.local.ownership)
+    }
+
+    /// The computer `computer` last said a conversation went to from there, and when: a bot it
+    /// still tells of, it tells of only until that one does.
+    pub fn sent_on(&self, computer: &str, session: &str) -> Option<(String, Millis)> {
+        self.announced.get(computer)?.moved.iter()
+            .filter(|hint| hint.session == session && hint.key != computer)
+            .max_by_key(|hint| hint.at)
+            .map(|hint| (hint.key.clone(), hint.at))
+    }
+
     pub(crate) fn moved(&self, id: &str, now: Millis) -> Option<String> {
         self.moved_with(id, now, &self.local.ownership)
     }
@@ -994,6 +1036,24 @@ impl View {
     pub(crate) fn lists_owner(&self, id: &str, computer: &str, now: Millis) -> bool {
         self.moved(id, now).is_none_or(|owner| owner == computer)
     }
+}
+
+/// A bot of this computer whose conversation has left its list, as the others are told of it.
+fn announced_bot(id: &str, bot: &lists::BotActivity, name: String) -> Option<AnnouncedAgent> {
+    (!bot.session.is_empty()).then(|| AnnouncedAgent {
+        session: bot.session.clone(),
+        name,
+        kind: AgentKind::Bot,
+        id: Some(id.to_owned()),
+        look: bot.look.as_ref().and_then(crate::directory::Look::of),
+        about: bot.job.clone().filter(|job| !job.is_empty()),
+        project: None,
+        machine: None,
+        marketplace_agent: None,
+        unfinished: bot.unfinished,
+        primary_setup: bot.primary_setup.clone(),
+        primary_onboarding_done: bot.primary_onboarding_done,
+    })
 }
 
 pub(super) fn system_name() -> Option<Arc<str>> {

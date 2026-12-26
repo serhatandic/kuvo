@@ -9,6 +9,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 - Marketplace takes Kuvo’s list only when it’s signed by Kuvo. If the list can’t be checked, Marketplace says so and shows the last good one.
 - An integration, a bot or a skill that changed after you were shown it isn’t added until you’ve looked at it again, also on another computer and when an agent asks.
+- Opening, closing or resizing a side panel keeps your place in the chat, even halfway through a long paragraph.
+- A long bot job scrolls beside the chat without its paragraphs overlapping.
+- In Settings › Sessions, “Archive sessions nobody used” shows just the title and your choice.
+- Messages stay still as agents start and finish steps. When the working line goes away, its space closes smoothly in sessions, bot chats and group chats.
 - Kuvo offers older saved logins on the same host and asks before using one on a different port. A login saved for that port takes priority.
 - Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.
 - Kuvo keeps updating when it can’t read or save the last update check.
@@ -31,6 +35,23 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Kuvo asks clipboard histories to skip values copied from the Vault where supported. It clears its copy after a minute if you haven’t copied anything else.
 - Windows Setup and Kuvo’s launcher use the system’s libraries and include the runtime they need.
 - The terminal installer on a Mac checks Kuvo’s signature before it opens a copy you already have.
+- Changing a shared setting, a label or a Vault item writes less to disk on each computer in your setup.
+
+- A restart between attempts, or just as an answer finishes, keeps the conversation’s token and cost totals.
+- Restarting twice while restoring a conversation keeps each part of an answer on its own side of your message and counts the step once.
+- If Kuvo stops while restoring an answer, the conversation’s totals still include the tokens and cost of every saved step.
+- After an update, a message you sent while Codex was working no longer makes its answer or a tool result appear on both sides of your message.
+- If you choose Stop and Send Now for two messages waiting on the same command, an update during the first answer no longer interrupts it to send the second.
+- Using Stop and Send Now on another computer after the command ends leaves the new turn alone. Older apps show why the message is waiting without offering a stop they can’t send.
+- A message waiting for a Codex command still goes through after you change models and restart Kuvo twice.
+- Insights keeps the new title when usage arrives after you move and rename a conversation. Rechecking the conversation leaves earlier prompts with the provider that handled them.
+- If Kuvo stops again while restoring a conversation, it keeps finished tool results and later steps, even those it hasn’t replayed yet.
+- Changing models after a turn ends no longer hides its outcome if Kuvo stopped before saving it in the conversation list.
+- Renaming a conversation updates its title in Insights without reading its messages again. Choosing a different model leaves earlier usage with the model that produced it.
+- You can stop a Codex command even when only its process ID is known. Switching agents lets a waiting message go. Stop and Send Now leaves newer commands alone, and retrying a message stops no background commands.
+- A second interruption while Kuvo resumes a turn keeps the results of tools that finished before the update. A restart also recovers the last turn’s outcome if only its transcript was saved.
+- Kuvo waits less for the disk while a reply streams. If the computer loses power, the unfinished part of the current step may be missing. Sent messages and finished steps stay saved.
+- If a command Codex left running holds up your next message after an update, you can wait for it to finish or choose Stop and Send Now. In a narrow window the message and action take priority. Hover over the message to see why it’s waiting.
 - Kuvo writes much less to your disk while agents work: a file that says the same as before isn't saved again, and more changes save only what changed.
 - A computer that was off or restarted gets only what changed meanwhile. Before, it could be sent every archived conversation again, more than once.
 - After an interrupted move, an empty folder left on the receiving computer no longer blocks another attempt.
@@ -2451,3 +2472,5 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - The line under a working agent counts every second, also after the first minute, so a long step no longer looks stuck. With several steps at once it names the one that has run longest.
 - An item number like #234 in a group chat is a link again, as in any conversation: hover for the item, click to open it.
 - Something too large to send to another of your computers, like files over 12 MB together saved with a Work Queue item there, says so at once. Before, it could go on saying it was saving.
+- A bot being moved to another computer stays in its place in the sidebar, among your pins and in its open conversation the whole time, on every computer, and its row says where it’s going. Before, it was gone from the lists until the move was over. Bots are now in the order you made them, Chief first, whichever computer each is on.
+- After a bot moved to another computer, what it’s told about its memory there comes with the memory itself. Before, it could read as if its memory were empty. Its watches run in its own folder there at once.
