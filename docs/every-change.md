@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If a command Codex left running holds up your next message after an update, you can wait for it to finish or choose Stop and Send Now.
 - Kuvo writes much less to your disk while agents work: a file that says the same as before isn't saved again, and more changes save only what changed.
 - A computer that was off or restarted gets only what changed meanwhile. Before, it could be sent every archived conversation again, more than once.
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.

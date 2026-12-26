@@ -1226,6 +1226,12 @@ describe("Commands Codex leaves running in a background terminal", () => {
     const output = `/${id}/commands/${bar.commands[0].id}/output`;
     assertMatch(await box.codex.work(output), { output: "Listening on :3000", state: "running" });
     assert.equal(box.codex.sent("turn/start").filter((message) => message.params.input[0].text.includes(id)).length, 1);
+    // This thread still belongs to the current server. No need to stop the terminal.
+    box.codex.script(`next ${id}`, [item("item/completed", { type: "agentMessage", id: "m2", text: "Next." })]);
+    await box.codex.prompt(id, `next ${id}`);
+    const rows = await box.codex.idles(id, 2);
+    assert.equal(texts(rows).at(-1), "Next.");
+    assert.equal((await box.codex.work(`/${id}`)).commands[0].id, bar.commands[0].id);
   });
 
   test("Stop on what it left running ends it, through Codex", { timeout: 60000 }, async () => {
@@ -2431,7 +2437,7 @@ for (const scenario of ["quiet", "running", "matching"]) test(
     }
   });
 
-for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex background terminals before releasing an outdated server" : "the Rust keeper keeps a Codex turn across a release switch: the same app-server finishes it, and what it asked is asked once more and answered once",
+for (const idle of [false, "Stop", "Send Now", "natural exit"]) test(idle ? `the Rust keeper adopts idle Codex background terminals and sends the waiting line after ${idle}` : "the Rust keeper keeps a Codex turn across a release switch: the same app-server finishes it, and what it asked is asked once more and answered once",
   { timeout: 90000 }, async (t) => {
     const binary = boxBinary();
     const root = scratch();
@@ -2453,7 +2459,7 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
       write(path.join(base.HOME, "codex-script.json"), JSON.stringify({ "wait for update": idle ? [
         item("item/started", { type: "commandExecution", id: "bt1", command: "npm run dev" }),
         ["item/commandExecution/outputDelta", { itemId: "bt1", delta: "Listening\n" }],
-        { terminals: [{ processId: "p-bt1", itemId: "bt1", command: "npm run dev" }] },
+        { terminals: [{ processId: "p-bt1", itemId: "bt1", command: "npm run dev" }], endsWith: "server-ended" },
       ] : [
         ["item/completed", { item: { type: "agentMessage", id: "m1", text: "Before the switch." } }],
         item("item/started", { type: "commandExecution", id: "before", command: "printf before" }),
@@ -2488,21 +2494,57 @@ for (const idle of [false, true]) test(idle ? "the Rust keeper adopts idle Codex
           assert.deepEqual([after.pid, after.child, after.generation], [initial.pid, initial.child, initial.generation + 1]);
           // The old thread owns this terminal. A new turn must neither run with
           // yesterday's settings nor detach the terminal by taking the thread away.
-          const sent = await request(second, "POST", route + "/prompt", { id: "msg_while_busy", text: "continue" }, headers);
+          const sendMessage = (id, words) => idle === "Stop"
+            ? request(second, "POST", route + "/prompt", { id, text: words }, headers)
+            : request(second, "POST", `kuvo/sessions/${session}/send`, { id, words, delivery: "steer" }, headers);
+          const sent = await sendMessage("msg_whileBusy", "continue");
           assert.equal(sent.status, 200, sent.text);
-          const blocked = await until(async () => {
-            const rows = await transcript(second, route);
-            return idles(rows).length === 2 && rows;
-          }, "The new message was not accounted for.");
-          assert.equal(idles(blocked)[1].outcome, "failed", JSON.stringify(blocked.slice(-3)));
-          assert.match(JSON.stringify(blocked.slice(-3)), /background work/);
+          const queue = `kuvo/sessions/${session}/queue`;
+          const waiting = async () => (await request(second, "GET", queue + "?items=1", undefined, headers)).json.items;
+          await until(async () => {
+            const [row] = await waiting() ?? [];
+            return row?.actions.idle.line?.includes("npm run dev") && row;
+          }, "The waiting message should name the command Codex left running.");
+          const nextMessage = await sendMessage("msg_second", "then check");
+          assert.equal(nextMessage.status, 200, nextMessage.text);
+          const items = await until(async () => {
+            const items = await waiting();
+            return items?.length === 2 && items;
+          }, "Both messages should be visible in the waiting line.");
+          assert.deepEqual(items.map(row => row.id), ["msg_whileBusy", "msg_second"]);
+          for (const item of items) {
+            assert.equal(item.shownIn, "composer");
+            for (const offer of Object.values(item.actions)) {
+              assert.equal(offer.go.id, "now");
+              assert.match(offer.go.title, /stop.*send now/i);
+              assert.match(offer.menu.find(action => action.id === "now").title, /stop.*send now/i);
+            }
+          }
+          assert.equal(idles(await transcript(second, route)).length, 1);
           assert.equal((await bar(second)).commands[0].id, command.id);
           assert.ok(heldCodex(home, initial.child));
-          assert.equal((await request(second, "DELETE", route + "/background", undefined, headers)).status, 200);
-          await until(async () => !(await bar(second)).commands?.length, "Stop must reach the adopted terminal");
+          if (idle === "natural exit") write(path.join(base.HOME, "server-ended"), "");
+          else if (idle === "Send Now") {
+            const send = await request(second, "POST", queue + "/msg_whileBusy/now", undefined, headers);
+            assert.equal(send.status, 200, send.text);
+          } else {
+            const stop = await request(second, "POST", `kuvo/shell/${encodeURIComponent(command.id)}/stop`, {}, headers);
+            assert.equal(stop.status, 200, stop.text);
+          }
+          await until(async () => !(await bar(second)).commands?.length, "The adopted terminal should end.", 45000, 500);
+          const rows = await until(async () => {
+            const rows = await transcript(second, route);
+            return idles(rows).length === 3 && rows;
+          }, "Both messages should go without another request.", 15000);
+          assert.deepEqual(idles(rows).map(row => row.outcome), ["succeeded", "succeeded", "succeeded"]);
+          assert.deepEqual(rows.filter(row => row.type === "user").map(row => row.id), ["msg_codex_kept", "msg_whileBusy", "msg_second"]);
+          await until(async () => (await waiting())?.length === 0, "The queue kept an already delivered message.");
           const heard = fs.readFileSync(path.join(base.HOME, "codex-heard.jsonl"), "utf8").trim().split("\n").map(JSON.parse);
-          assert.equal(heard.filter(line => line.message?.method === "turn/start").length, 1);
-          assert.equal(heard.filter(line => line.message?.method === "thread/backgroundTerminals/terminate").length, 1);
+          const starts = heard.filter(line => line.message?.method === "turn/start");
+          assert.equal(starts.length, 3);
+          assert.notEqual(starts[0].pid, starts[1].pid);
+          assert.equal(starts[1].pid, starts[2].pid);
+          assert.equal(heard.filter(line => line.message?.method === "thread/backgroundTerminals/terminate").length, idle === "natural exit" ? 0 : 1);
           await until(() => !heldCodex(home, initial.child), "The outdated server stayed after the background command ended.", 15000);
           return;
         }

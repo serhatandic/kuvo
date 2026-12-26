@@ -259,6 +259,7 @@ pub(super) struct Route {
     pub server: Option<u64>,
     /// In a turn, or keeping work going: its app-server isn't to stop meanwhile.
     pub busy: Arc<AtomicBool>,
+    pub background: tokio::sync::watch::Sender<Option<crate::roster::TurnWait>>,
     pub events: mpsc::UnboundedSender<Event>,
 }
 
@@ -327,6 +328,24 @@ impl Shared {
         if busy.swap(working, Ordering::Relaxed) != working {
             self.note_activity();
         }
+    }
+
+    /// Only a thread moving to another app-server must wait. A terminal
+    /// on the current server can keep running through another turn.
+    pub(super) async fn waiting_before_turn(&self, session: &str) -> Option<crate::roster::TurnReadiness> {
+        let (id, changes) = {
+            let routes = self.routes();
+            let route = routes.get(session)?;
+            route.background.borrow().as_ref()?;
+            (route.server?, route.background.subscribe())
+        };
+        let identity = self.program.server_sign_in().await;
+        let slot = self.slot.lock().await;
+        let retired = slot.retired.iter().any(|server| server.id == id && !server.closed());
+        let changing = slot.server.as_ref().is_some_and(|server| {
+            server.id == id && !server.closed() && *lock(&server.signed_in_as) != identity
+        });
+        (retired || changing).then_some(changes)
     }
 
     /// Quiet enough to stop, with the routes lock held through the decision.

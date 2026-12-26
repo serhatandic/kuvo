@@ -380,6 +380,7 @@ impl Doing {
 #[derive(Default)]
 struct Conversation {
     doing: Doing,
+    waiting: Option<line::Waiting>,
     idle_at: Option<Instant>,
     /// A conversation that has used OpenCode, whose shared server should park sooner.
     opencode: bool,
@@ -1328,6 +1329,13 @@ impl SessionRuns {
             {
                 for item in &mut listed {
                     item.as_object_mut().and_then(|item| item.remove("turnedAway"));
+                }
+            }
+            if !listed.is_empty() && !self.turns.borrow().contains_key(session)
+                && let Some((wait, _)) = line::before_turn(&self.agents, &self.store, session).await
+            {
+                for item in &mut listed {
+                    item["turnWait"] = serde_json::json!({ "line": wait.line, "commands": wait.commands.len() });
                 }
             }
             return Ok(Some(listed));

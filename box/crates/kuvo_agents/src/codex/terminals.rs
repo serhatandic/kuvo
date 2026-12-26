@@ -107,6 +107,27 @@ impl Terminals {
         !self.listed.is_empty() || self.unknown.is_some()
     }
 
+    pub(super) fn turn_wait(&self, children: bool) -> crate::roster::TurnWait {
+        let jobs: Vec<_> = self.listed.iter()
+            .filter_map(|terminal| self.background.command(terminal.shell.as_deref()?))
+            .filter(|job| job.running)
+            .collect();
+        let line = match jobs.as_slice() {
+            [] if children => "Waiting for Codex’s subagents to finish".to_owned(),
+            [] => "Checking what Codex left running".to_owned(),
+            [job] => {
+                let command = job.command.split_whitespace().collect::<Vec<_>>().join(" ");
+                let mut short: String = command.chars().take(30).collect();
+                if short.len() < command.len() {
+                    short.push('…');
+                }
+                format!("Waiting for Codex to finish {short}")
+            }
+            _ => format!("Waiting for {} Codex commands to finish", jobs.len()),
+        };
+        crate::roster::TurnWait { line, commands: jobs.into_iter().map(|job| job.id).collect() }
+    }
+
     pub fn snapshot(&self) -> Option<Value> {
         self.keeps_working().then(|| {
             serde_json::json!(Saved {
@@ -473,6 +494,7 @@ mod tests {
         terminals.failed("thr", true);
         let work = background.work(false);
         assert_eq!(work["ses_a"].tasks[0].id, "unknown:thr");
+        assert!(terminals.turn_wait(false).commands.is_empty());
         let since = work["ses_a"].tasks[0].since;
         // Failing again keeps its start.
         terminals.failed("thr", true);
@@ -483,6 +505,9 @@ mod tests {
         let work = background.work(false);
         assert!(work["ses_a"].tasks.is_empty());
         assert_eq!(work["ses_a"].commands[0].command, "npm test");
+        let wait = terminals.turn_wait(false);
+        assert!(wait.line.contains("npm test"));
+        assert_eq!(wait.commands, [work["ses_a"].commands[0].id.clone()]);
     }
 
     #[test]

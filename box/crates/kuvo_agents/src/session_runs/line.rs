@@ -22,6 +22,32 @@ use std::{
     time::Duration,
 };
 
+/// Watch just this thread. A relist, exit or Stop can all change what
+/// blocks the line. No turn, transcript row or handoff exists while it waits.
+pub(super) struct Waiting {
+    ended: Option<bool>,
+    _cancel: tokio_util::sync::DropGuard,
+}
+
+pub(super) async fn before_turn(
+    agents: &crate::resident::ResidentAgents,
+    store: &crate::session_store::SessionStore,
+    session: &str,
+) -> Option<(crate::roster::TurnWait, crate::roster::TurnReadiness)> {
+    for entry in agents.roster().all() {
+        let Some(mut changes) = entry.agent.waiting_before_turn(session).await else { continue };
+        // Work on an old provider doesn't block a different one.
+        let header = store.read(session).await.ok()??;
+        let provider = header.shared_fields().get("model")?["providerID"].as_str()
+            .and_then(crate::accounts::Provider::of_model)?;
+        if entry.account.provider() == provider {
+            let wait = changes.borrow_and_update().clone()?;
+            return Some((wait, changes));
+        }
+    }
+    None
+}
+
 #[derive(Default, PartialEq)]
 pub(super) enum Recovery {
     #[default]
@@ -721,6 +747,7 @@ impl Service {
     /// What a Stop takes back from the line: Send Now, and the answer to a card its turn asked
     /// (taken out, or kept until its agent says whether it took it if it's being handed over).
     pub(super) async fn stop_line(&self, state: &mut State, session: &str) -> io::Result<()> {
+        state.conversation(session).waiting = None;
         state.conversation(session).routine_stopped = true;
         let handing: BTreeSet<_> = state.conversation(session).handing.keys().cloned().collect();
         let stopping = state.conversation(session).doing.turn().map(str::to_owned);
@@ -2652,6 +2679,15 @@ impl Service {
         }
         // (An answer to what it asks goes into the turn that asked.)
         if now && input.card_answer.is_none() && (retry || persons(&input)) {
+            // Only the explicit Send Now route sets retry. Automatic queue
+            // releases and saved intents must never terminate a command.
+            if retry && matches!(conversation.doing, Doing::Idle)
+                && let Some((wait, _)) = before_turn(&self.agents, &self.store, session).await
+            {
+                for command in wait.commands {
+                    self.store.background().stop(&command).await;
+                }
+            }
             state.conversation(session).now_waits.push(input.id.clone());
             if self.stop_for_now(state, session).await {
                 return Ok(());
@@ -3364,6 +3400,8 @@ impl Service {
             return;
         }
         let conversation = state.conversation(session);
+        let waiting = conversation.waiting.take();
+        let ended = ended.or_else(|| waiting.as_ref().and_then(|wait| wait.ended));
         let go = conversation.go;
         // (One the box holds isn't started: it waits until it's steered.)
         let handing =
@@ -3458,6 +3496,28 @@ impl Service {
             && self.line_gate.get().is_some_and(|gate| gate(session))
         {
             conversation.asked = Some(super::Asked { ended, go });
+            return;
+        }
+        if parked.is_none()
+            && let Some((_, mut changes)) = before_turn(&self.agents, &self.store, session).await
+        {
+            let cancel = tokio_util::sync::CancellationToken::new();
+            conversation.go = go;
+            conversation.waiting = Some(Waiting { ended, _cancel: cancel.clone().drop_guard() });
+            let commands = self.commands.clone();
+            let session = session.to_owned();
+            let store = self.store.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => return,
+                    _ = changes.changed() => {}
+                }
+                store.line_changed();
+                if let Some(commands) = commands.upgrade() {
+                    let _ = commands.send(Command::GoOn { session, idle: true }).await;
+                }
+            });
             return;
         }
         let routine_selected = input.is_routine();

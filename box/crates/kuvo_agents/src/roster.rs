@@ -92,7 +92,21 @@ impl Drop for UsageOpen {
     }
 }
 
+/// Native work that must end before this agent can take another turn.
+/// Only these commands may be stopped for an explicit Send Now.
+#[derive(Clone, PartialEq)]
+pub struct TurnWait {
+    pub line: String,
+    pub commands: Vec<String>,
+}
+
+pub type TurnReadiness = tokio::sync::watch::Receiver<Option<TurnWait>>;
+
 pub trait Agent: Adoption {
+    fn waiting_before_turn<'a>(&'a self, _session: &'a str) -> BoxFuture<'a, Option<TurnReadiness>> {
+        Box::pin(async { None })
+    }
+
     /// Opens it, without a prompt, only so its usage can be read now: where its usage is readable
     /// only while it runs, and it's signed in here. None elsewhere.
     fn open_for_usage(&self) -> AdapterCall<'_, Option<UsageOpen>> {

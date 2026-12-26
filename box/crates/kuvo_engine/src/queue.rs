@@ -232,8 +232,16 @@ impl Prompt {
 }
 
 #[derive(Clone, Deserialize)]
+struct TurnWait {
+    line: String,
+    commands: usize,
+}
+
+#[derive(Clone, Deserialize)]
 pub(crate) struct Inbox {
     pub(crate) id: String,
+    #[serde(rename = "turnWait")]
+    turn_wait: Option<TurnWait>,
     delivery: Delivery,
     #[serde(default)]
     revision: u32,
@@ -938,7 +946,13 @@ async fn with_items(
             if item.handed_over {
                 row["handedOver"] = json!(true);
             }
-            actions::item(&mut row, steers);
+            if let Some(wait) = &item.turn_wait
+                && !item.handed_over && !item.unconfirmed && !item.preparing
+            {
+                actions::waiting(&mut row, &wait.line, wait.commands);
+            } else {
+                actions::item(&mut row, steers);
+            }
             // A queued start stays over the composer through preparation
             // and any unconfirmed handoff, with the actions for its real state.
             if item.preparing {
