@@ -65,6 +65,9 @@ fn announced(home: &Path) -> Value {
 }
 
 fn read(home: &Path, path: &str) -> Value {
+    if path == kuvo_store::link::PATH {
+        return kuvo_store::link::read(&home.join(path)).unwrap().unwrap();
+    }
     let bytes = fs::read(home.join(path)).unwrap_or_else(|error| panic!("reading {path}: {error}"));
     serde_json::from_slice(&bytes).unwrap()
 }

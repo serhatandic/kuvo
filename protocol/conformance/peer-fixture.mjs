@@ -3,6 +3,7 @@ import { createHash, createPrivateKey, createPublicKey, sign } from "node:crypto
 import fs from "node:fs";
 import path from "node:path";
 import { readJSON, relayAddress, write } from "./adapter.mjs";
+import { seedEarlierSetup } from "./setup-store.mjs";
 
 function identity(seed, prefix) {
   const key = createPrivateKey({ key: Buffer.concat([Buffer.from(prefix, "hex"), seed]), format: "der", type: "pkcs8" });
@@ -55,7 +56,8 @@ export function seedPeerSetup(home, relay, own = 1, count = 2, retired, addition
   adjustMembership(shared.membershipAndAccess.value);
   const checkpoint = main.signed("setup-checkpoint", { id, shared, archives: [] });
   const hash = createHash("sha256").update(checkpoint.d).digest("base64url");
-  const save = (file, value) => write(path.join(home, file), JSON.stringify(value));
+  const save = (file, value) => file === "run/link.json" ? seedEarlierSetup(path.join(home, file), value)
+    : write(path.join(home, file), JSON.stringify(value));
   save("folder-version.json", { version: 23 });
   save("run/setup-checkpoints/" + hash + ".json", checkpoint);
   save("run/link.json", {
