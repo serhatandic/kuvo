@@ -52,6 +52,7 @@ the writer is the desktop, a provider, Chromium or the retired Mac app.
 | Pinned bots and group chats | Synthetic native record added after the capture | `machine/box/pins.json` | Places and what isn't known brought into the settings' database, file preserved |
 | Vault key wrapper | `makeVault` | `machine/box/vault/key.json` | Preserved key wrapper |
 | Vault integrity records | `addItem`, `setGrant` | `machine/box/vault/grants.json` | Preserved authenticated grant |
+| Vault records | Synthetic, empty, in the current database | `machine/box/vault/vault.db` | Schema kept, and the older files still count |
 | Vault values, activity and pause | `addItem`, `setPaused` | `machine/box/vault/values/*` | Preserved sealed value |
 | Vault list | Synthetic list, in the current database | `machine/box/vault/lists/*` | Schema kept |
 | SSH trust and agent sockets | `keysIn`, `trustHostKeys` | `machine/ssh/known_hosts` | Preserved host key |

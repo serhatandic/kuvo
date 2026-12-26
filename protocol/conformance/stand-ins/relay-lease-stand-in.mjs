@@ -6,8 +6,8 @@ import path from "node:path";
 // Mirrors the relay's `/setup-lease` (`relay/src/leases.ts`): claim, renew, read and transfer, for the
 // setup's computers alone, and what a main leaves for one it removed (`relay/src/removals.ts`).
 // `transferStartsNow`: a hand-over's new grant starts at once, where the relay starts it when the
-// old one ends (a bench that isn't about that minute skips it).
-export function relayLeaseStandIn({ transferStartsNow = false } = {}) {
+// old one ends (a bench that isn't about that minute skips it). `lasts`: how long a grant does.
+export function relayLeaseStandIn({ transferStartsNow = false, lasts = 60_000 } = {}) {
   const leases = new Map();
   let offset = 0;
   const now = () => Date.now() + offset;
@@ -28,7 +28,7 @@ export function relayLeaseStandIn({ transferStartsNow = false } = {}) {
     leaseFor(setup) { return leases.get(setup); },
     seed(setup, roster, high) {
       const at = now();
-      const lease = { holder: setup.primary, sign: setup.sign, term: 1, starts: at, expires: at + 60_000, high, roster };
+      const lease = { holder: setup.primary, sign: setup.sign, term: 1, starts: at, expires: at + lasts, high, roster };
       leases.set(setup.id, lease);
       return lease;
     },
@@ -80,18 +80,18 @@ export function relayLeaseStandIn({ transferStartsNow = false } = {}) {
         return row?.sign === sign && row.note ? answer(200, { holder: lease.holder, sign: lease.sign, term: lease.term, removal: row.note }) : answer(403, {});
       }
       if (lease?.roster && !member) return answer(403, {});
-      const takeoverAt = () => Math.max(graceUntil, (lease?.expires ?? 0) + (alwaysOn ? 0 : 60_000));
+      const takeoverAt = () => Math.max(graceUntil, (lease?.expires ?? 0) + (alwaysOn ? 0 : lasts));
       if (!lease && action === "claim" && bootstrap ||
           lease && action === "claim" && term === lease.term && at >= takeoverAt()) {
-        lease = { holder: computer, sign, term: (lease?.term ?? 0) + 1, starts: at, expires: at + 60_000, high: Math.max(high, lease?.high ?? 0), roster };
+        lease = { holder: computer, sign, term: (lease?.term ?? 0) + 1, starts: at, expires: at + lasts, high: Math.max(high, lease?.high ?? 0), roster };
       } else if (action === "renew" && lease?.holder === computer && term === lease.term && roster?.[computer] === sign &&
           (at < lease.expires || at < graceUntil)) {
-        lease = { ...lease, expires: Math.max(at, lease.starts) + 60_000, high: Math.max(high, lease.high), roster };
+        lease = { ...lease, expires: Math.max(at, lease.starts) + lasts, high: Math.max(high, lease.high), roster };
       } else if (action === "transfer" && lease?.holder === computer && term === lease.term && target !== computer && roster?.[target] &&
           at >= lease.starts && at < lease.expires) {
         // The departing holder may still have a cached grant, so the new one starts when it ends.
         const starts = transferStartsNow ? at : lease.expires;
-        lease = { holder: target, sign: roster[target], term: lease.term + 1, starts, expires: starts + 60_000, high: Math.max(high, lease.high), roster };
+        lease = { holder: target, sign: roster[target], term: lease.term + 1, starts, expires: starts + lasts, high: Math.max(high, lease.high), roster };
       }
       if (lease) leases.set(setup, lease);
       response.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(lease

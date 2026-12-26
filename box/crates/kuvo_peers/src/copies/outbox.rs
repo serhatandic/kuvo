@@ -5,7 +5,9 @@
 
 use crate::{
     directory::ComputerKey,
+    parts::{LONG_FEATURE, list_mails},
     relay::{RelayHandle, Sender},
+    setup_lists::Reader,
 };
 use kuvo_wire::{keys::Host, mail::Envelope};
 use serde_json::Value;
@@ -36,14 +38,11 @@ pub trait Whole: Send + Sync {
     fn page(&self, rows: Range<usize>, page: usize, of: usize) -> Value;
 }
 
-/// How a value goes in mail; none if it's too big.
-type Mails = fn(Value, i64) -> Option<Vec<Envelope>>;
-
 /// Where a line's mail goes, and how.
 #[derive(Clone)]
 struct Way {
     sender: Sender,
-    mails: Mails,
+    peers: Reader,
     /// The list, as the log names it.
     list: &'static str,
 }
@@ -54,7 +53,7 @@ type Lines = Arc<Mutex<HashMap<ComputerKey, (u64, Line)>>>;
 
 pub struct Outbox {
     relay: Option<RelayHandle>,
-    mails: Mails,
+    peers: Reader,
     list: &'static str,
     /// Each computer's line: what's posted to it, sent in turn.
     lines: Lines,
@@ -65,14 +64,19 @@ fn locked(lines: &Lines) -> std::sync::MutexGuard<'_, HashMap<ComputerKey, (u64,
     lines.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// `value` as mail to `to`. None: it's more than that computer takes.
+fn mails(peers: &Reader, to: &ComputerKey, value: Value) -> Option<Vec<Envelope>> {
+    list_mails(value, kuvo_store::now_ms(), peers.view().advertises(to, LONG_FEATURE))
+}
+
 impl Outbox {
-    pub fn new(relay: Option<RelayHandle>, list: &'static str, mails: Mails) -> Self {
-        Self { relay, mails, list, lines: Lines::default(), opened: Default::default() }
+    pub fn new(relay: Option<RelayHandle>, list: &'static str, peers: Reader) -> Self {
+        Self { relay, peers, list, lines: Lines::default(), opened: Default::default() }
     }
 
-    /// Whether `value` goes in mail (not too big).
-    pub fn fits(&self, value: &Value) -> bool {
-        (self.mails)(value.clone(), kuvo_store::now_ms()).is_some()
+    /// Whether `value` goes in mail to `to` (not too big).
+    pub fn fits(&self, to: &ComputerKey, value: &Value) -> bool {
+        mails(&self.peers, to, value.clone()).is_some()
     }
 
     /// Sent after whatever was posted to `to` before it. (Mail that's too big is not sent.)
@@ -84,7 +88,7 @@ impl Outbox {
         let key = to.key;
         let fresh = || {
             let number = self.opened.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let way = Way { sender: relay.sender.clone(), mails: self.mails, list: self.list };
+            let way = Way { sender: relay.sender.clone(), peers: self.peers.clone(), list: self.list };
             (number, open(way, self.lines.clone(), key, number))
         };
         let line = lines.entry(key).or_insert_with(fresh);
@@ -170,7 +174,7 @@ async fn send_whole(way: &Way, to: &Host, whole: Arc<dyn Whole>) {
 }
 
 async fn mail(way: &Way, to: &Host, value: Value) {
-    let Some(mails) = (way.mails)(value, kuvo_store::now_ms()) else {
+    let Some(mails) = mails(&way.peers, &to.key, value) else {
         return;
     };
     send_mails(way, to, mails).await;

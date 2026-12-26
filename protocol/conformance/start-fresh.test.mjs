@@ -366,7 +366,9 @@ test("what couldn't be put back is tried again at each start, until it's back", 
   const here = await earlier(), before = here.all(), keychain = here.env.KUVO_TEST_REHOME_KEYCHAIN;
   killMove(here, "CredentialRetired");
   const left = path.join(here.home, "updates/put-back.json"), history = path.join(here.account, ".claude/projects");
-  here.env.KUVO_TEST_REHOME_KEYCHAIN = path.join(here.root, "gone.keychain-db");
+  // (macOS finds nothing in a Keychain it can't open, and says no more than that.)
+  here.env.KUVO_TEST_REHOME_KEYCHAIN = path.join(here.root, "damaged.keychain-db");
+  fs.writeFileSync(here.env.KUVO_TEST_REHOME_KEYCHAIN, "not a Keychain");
   fs.chmodSync(history, 0o500);
   const done = run(here, "fresh");
   assert.deepEqual([done.code, done.result, done.started], [0, "done", true], JSON.stringify(done));
@@ -385,21 +387,58 @@ test("what couldn't be put back is tried again at each start, until it's back", 
   await isFresh(here, before);
 });
 
-test("a history folder the new Kuvo has used since keeps its name", onMac, async () => {
-  const here = await earlier();
+test("a fresh start that can't note what stays to be put back sets nothing aside, and goes on at the next start", onMac, async () => {
+  const here = await earlier(), before = here.all();
   killMove(here, "Git");
-  const projects = path.join(here.account, ".claude/projects"), left = path.join(here.home, "updates/put-back.json");
-  const earlierName = path.join(projects, slug(path.join(here.before.S, "Chats/c1")));
-  const [name] = fs.readdirSync(projects).filter(name => path.join(projects, name) !== earlierName);
-  fs.chmodSync(projects, 0o500);
+  const history = path.join(here.account, ".claude/projects"), left = path.join(here.home, "updates/put-back.json");
+  fs.chmodSync(history, 0o500);
+  fs.mkdirSync(left);
+  const placed = () => ["", "trash"].map(folder => fs.readdirSync(path.join(here.home, folder)).filter(name => !name.startsWith(".")));
+  const there = placed();
+  const failed = run(here, "fresh");
+  assert.deepEqual([failed.code, failed.result], [1, "failed"], JSON.stringify(failed));
+  assert.ok(fs.existsSync(path.join(here.home, "updates/rehome/publication.json")), "the move's record is still there");
+  assert.deepEqual(placed(), there);
+  fs.rmdirSync(left);
+  const on = here.ask(here.ask("status").verb);
+  assert.deepEqual([on.code, on.started], [0, true], JSON.stringify(on));
+  await here.answers();
+  assert.ok(fs.existsSync(left), "it's still to be put back");
+  fs.chmodSync(history, 0o755);
+  await again(here);
+  await until(() => !fs.existsSync(left), "all of it is back", 20000);
+  await isFresh(here, before);
+});
+
+test("history the new Kuvo has used since keeps its name, and no old search index goes beside its own", onMac, async () => {
+  const here = await earlier(), chat = path.join(here.before.S, "Chats/c1");
+  const projects = path.join(here.account, ".claude/projects"), sessions = path.join(here.account, ".grok/sessions");
+  const deep = path.join(slug(chat), "thread/subagents");
+  write(path.join(projects, deep, "one.jsonl"), "a helper's thread");
+  write(path.join(sessions, encodeURIComponent(chat), "s1.json"), "a Grok thread");
+  for (const end of ["", "-wal"]) write(path.join(sessions, "session_search.sqlite" + end), "0.7.2's index");
+  killMove(here, "Git");
+  const left = path.join(here.home, "updates/put-back.json");
+  const [name] = fs.readdirSync(projects), used = path.join(projects, name, "thread/subagents");
+  assert.notEqual(name, slug(chat));
+  for (const folder of [projects, sessions]) fs.chmodSync(folder, 0o500);
   assert.equal(run(here, "fresh").result, "done");
   await here.answers();
   assert.ok(fs.existsSync(left), "it's still to be put back");
-  write(path.join(projects, name, "new.jsonl"), "a thread of the new Kuvo's");
-  fs.chmodSync(projects, 0o755);
+  fs.appendFileSync(path.join(used, "one.jsonl"), ", gone on with in the new Kuvo");
+  for (const folder of [projects, sessions]) fs.chmodSync(folder, 0o755);
+  write(path.join(sessions, "session_search.sqlite"), "the new Kuvo's index");
+  // Where it can't be told whether it was used, it's left for later.
+  fs.chmodSync(used, 0);
+  await again(here);
+  await until(() => fs.existsSync(path.join(sessions, encodeURIComponent(chat))), "the unused one has its name again", 20000);
+  assert.deepEqual(fs.readdirSync(sessions).sort(), [encodeURIComponent(chat), "session_search.sqlite"].sort());
+  assert.equal(fs.readFileSync(path.join(sessions, "session_search.sqlite"), "utf8"), "the new Kuvo's index");
+  assert.deepEqual([fs.readdirSync(projects), fs.existsSync(left)], [[name], true]);
+  fs.chmodSync(used, 0o755);
   await again(here);
   await until(() => !fs.existsSync(left), "it isn't tried again", 20000);
-  assert.deepEqual([fs.readdirSync(projects), fs.readdirSync(path.join(projects, name)).sort()], [[name], ["new.jsonl", "thread.jsonl"]]);
+  assert.deepEqual([fs.readdirSync(projects), fs.readdirSync(used).sort()], [[name], ["one.jsonl"]]);
 });
 
 test("a moved Kuvo that came up just as start fresh was pressed is theirs", onMac, async () => {
@@ -468,6 +507,14 @@ test("nothing offers a fresh start before anything failed for good, or with noth
   const ended = new Promise(done => move.once("close", done));
   for (const pid of here.movers()) process.kill(pid, "SIGKILL");
   await ended;
+
+  // An installer at work, before it has the move's own lock.
+  assert.deepEqual(here.ask("status").startFresh, question(here), "this one was stopped");
+  const lock = path.join(here.home, "updates/.install-media.lock");
+  const holder = spawn("/usr/bin/lockf", ["-k", lock, "/bin/sh", "-c", "echo held; exec /bin/sleep 300"], { stdio: ["ignore", "pipe", "ignore"], detached: true });
+  await new Promise(done => holder.stdout.once("data", done));
+  assert.equal(here.ask("status").startFresh, undefined);
+  process.kill(-holder.pid, "SIGKILL");
 
   const none = await earlier();
   fs.rmSync(none.before.S, { recursive: true });

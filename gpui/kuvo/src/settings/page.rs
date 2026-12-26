@@ -253,6 +253,8 @@ impl SettingsView {
                         if key == "note-yours-problem" {
                             if let Some(store) = cx.try_global::<crate::yours::Store>() { store.retry_save(); }
                             this.rebuild(cx);
+                        } else if key == "project-review-note" || key.starts_with("projects-") {
+                            this.retry_project_read(&key, cx);
                         } else {
                             this.retry_read(cx);
                         }
@@ -275,6 +277,7 @@ impl SettingsView {
                 .child(CouldntLoad::new("settings-tab-unanswered", title).selector("settings-tab-unanswered").icon(IconName::Computer).then(words).on_retry(cx.listener(|this, _, _, cx| this.try_again_tab(cx))).whole())
                 .into_any_element(),
             Item::End => div().h(space::S10).into_any_element(),
+            Item::ProjectReview(card) => card.upgrade().and_then(|card| crate::ask_card::over(&card, cx)).unwrap_or_else(|| div().into_any_element()),
             Item::ComputerPage => self.computers_page.clone().map_or_else(|| div().into_any_element(), |page| page.update(cx, |page, cx| page.page(cx))),
             Item::Asking => div().pt(space::S6).child(kuvo_ui::LoadingRows::new("computer-asking", format!("Asking {}", self.computer_name()), kuvo_ui::RowShape::new(px(0.)).one_line().in_card().end(px(28.))).count(3)).into_any_element(),
         };

@@ -62,19 +62,25 @@ pub fn read_record<T>(
     path: &Path,
     decode: impl FnOnce(&[u8]) -> io::Result<T>,
 ) -> io::Result<Option<T>> {
-    let Some(bytes) = read(path)? else {
-        return match path.symlink_metadata() {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(at("reading", path, error)),
-            Ok(_) => Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{} exists but cannot be read", path.display()),
-            )),
-        };
-    };
-    decode(&bytes)
-        .map(Some)
-        .map_err(|error| at("reading", path, error))
+    // (One that's saved for the first time just after the read is there by the look at its name:
+    // it's read again. The end is for a name that never reads, not for one that's written often.)
+    for _ in 0..100 {
+        if let Some(bytes) = read(path)? {
+            return decode(&bytes)
+                .map(Some)
+                .map_err(|error| at("reading", path, error));
+        }
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(at("reading", path, error)),
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => break,
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("{} exists but cannot be read", path.display()),
+    ))
 }
 
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
@@ -549,6 +555,8 @@ fn publish_draft(
     // draft if publishing fails, or unlinks the source of a new hard link.
     let temp = temp.into_temp_path();
     cut("rename", path)?;
+    #[cfg(debug_assertions)]
+    crate::sqlite::stop_for_test(&folder.to_string_lossy(), "draft");
     operation(&temp, path)?;
     renamed(&temp, path);
     drop(temp);

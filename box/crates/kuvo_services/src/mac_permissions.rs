@@ -15,6 +15,8 @@ use kuvo_protocol::{
     routes::{
         get_kuvo_box_permissions as read, post_kuvo_box_permissions as later,
         types::{
+            GetKuvoBoxPermissionsStatus200Copy as Copied,
+            GetKuvoBoxPermissionsStatus200CopyState as CopyState,
             GetKuvoBoxPermissionsStatus200ListItem as Row,
             GetKuvoBoxPermissionsStatus200ListItemId as WireId,
             GetKuvoBoxPermissionsStatus200ListItemMissing as Missing,
@@ -23,7 +25,7 @@ use kuvo_protocol::{
 };
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 const HELPER: &str = "Kuvo Helper";
 const HAND: &str = "Drag Kuvo Helper into the list in System Settings, then switch it on.";
@@ -32,6 +34,9 @@ const UNKNOWN: &str = "Kuvo Helper hasn’t said yet.";
 /// list Kuvo Helper: longer than switching it on takes. And how long that wait counts.
 const MISSING_AFTER: Duration = Duration::from_secs(20);
 const WAITED: Duration = Duration::from_secs(600);
+/// How long Kuvo Helper has to ask macOS: five seconds for its copy in Kuvo.app, two for one that has to
+/// be ended, five for itself, and some to say how it went.
+const ASKS_WITHIN: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -71,9 +76,14 @@ impl Permission {
     fn reopens(self) -> bool {
         self != Self::Accessibility
     }
-    /// What to do in the list System Settings shows, while it's waited for.
-    fn waiting(self, administrator: bool) -> String {
+    /// What to do in the list System Settings shows, while it's waited for. After a `a_while` also what
+    /// to do if it's on there: macOS may have kept another build's entry, which it says to nobody
+    /// (docs/architecture/mac-permissions.md).
+    fn waiting(self, administrator: bool, a_while: bool) -> String {
         let mut line = String::from("Switch on Kuvo Helper in the list.");
+        if a_while {
+            line.push_str(" If it’s on already, take it out with −, then press Open Again.");
+        }
         if self.reopens() {
             line.push_str(" If macOS offers Quit & Reopen, choose it.");
         }
@@ -100,6 +110,7 @@ impl Permission {
                 "For agents that work with your files anywhere on this Mac.",
             ),
         };
+        let a_while = allowed != Some(true) && waited.is_some_and(|waited| (MISSING_AFTER..WAITED).contains(&waited));
         Row {
             id,
             name: name.into(),
@@ -111,8 +122,8 @@ impl Permission {
             // to drag, with this line. Both go once no app is from before 0.8.0.
             by_hand: true,
             by_hand_line: HAND.into(),
-            waiting_line: Some(self.waiting(administrator)),
-            missing: (allowed != Some(true) && waited.is_some_and(|waited| (MISSING_AFTER..WAITED).contains(&waited))).then(|| Missing {
+            waiting_line: Some(self.waiting(administrator, a_while)),
+            missing: a_while.then(|| Missing {
                 line: "Not there?".into(),
                 link: "Drag it in from the Finder.".into(),
             }),
@@ -196,6 +207,23 @@ struct Later {
     later: BTreeSet<String>,
 }
 
+/// What Kuvo Helper says became of having its copy in Kuvo.app ask macOS. None from one that doesn't say
+/// (from before it could), or says what this doesn't know.
+fn copied(answer: &Map<String, Value>) -> Option<Copied> {
+    let said = answer.get("copy")?;
+    Some(Copied {
+        state: match said["state"].as_str()? {
+            "asked" => CopyState::Asked,
+            "missing" => CopyState::Missing,
+            "private" => CopyState::Private,
+            "foreign" => CopyState::Foreign,
+            "failed" => CopyState::Failed,
+            _ => return None,
+        },
+        why: said["why"].as_str().map(str::to_owned),
+    })
+}
+
 struct Service {
     home: PathBuf,
     own_mac: bool,
@@ -204,6 +232,8 @@ struct Service {
     disk: Mutex<()>,
     /// Since when each is waited for in System Settings.
     asked: Mutex<Vec<(Permission, Instant)>>,
+    /// What became of the copy of Kuvo Helper in Kuvo.app, when macOS was last asked.
+    copy: Mutex<Option<Copied>>,
 }
 impl Service {
     /// How long ago `permission` was first waited for, since Kuvo Helper started.
@@ -348,6 +378,7 @@ impl Service {
                     .to_string_lossy()
                     .into_owned()
             })),
+            copy: applies.then(|| self.copy.lock().ok()?.clone()).flatten(),
             list: permissions
                 .iter()
                 .map(|&permission| {
@@ -358,12 +389,10 @@ impl Service {
     }
     /// Has Kuvo Helper do one thing, as the program macOS knows. (One that can't, or is from before
     /// it could, leaves things as they are: what it says next is what counts.)
-    async fn tell_helper(&self, what: &str, given: Value, within: Duration) {
-        if let Some(interface) = &self.host
-            && let Ok(Some(host)) = interface.app_host()
-        {
-            let _ = tokio::time::timeout(within, interface.ask_host(&host, what, &given, true)).await;
-        }
+    async fn tell_helper(&self, what: &str, given: Value, within: Duration) -> Option<Map<String, Value>> {
+        let interface = self.host.as_ref()?;
+        let host = interface.app_host().ok()??;
+        tokio::time::timeout(within, interface.ask_host(&host, what, &given, true)).await.ok()?.ok()?
     }
     /// Has Kuvo Helper ask macOS for `permission`: macOS lists only a program that asked, so its
     /// list in System Settings is opened after this.
@@ -373,7 +402,15 @@ impl Service {
         // (With where Kuvo.app is: the copy of Kuvo Helper in it is what macOS lists for everyone on
         // this Mac, docs/architecture/mac-permissions.md.)
         let app = crate::mac_app::read(&self.home.join("run")).and_then(|app| app.desktop);
-        self.tell_helper("permissions/ask", json!({ "permission": permission, "app": app }), Duration::from_secs(8)).await;
+        let registered = app.is_some();
+        let answer = self.tell_helper("permissions/ask", json!({ "permission": permission, "app": app }), ASKS_WITHIN).await;
+        let copy = if registered { answer.as_ref().and_then(copied) } else { Some(Copied { state: CopyState::Unregistered, why: None }) };
+        if let Some(copy) = copy.as_ref().filter(|copy| copy.state != CopyState::Asked) {
+            eprintln!("Kuvo Helper's copy in Kuvo.app didn't ask macOS for {}: {:?} {}", permission.name(), copy.state, copy.why.as_deref().unwrap_or_default());
+        }
+        if let Ok(mut kept) = self.copy.lock() {
+            *kept = copy;
+        }
         self.read(None).await
     }
     fn applies(&self, permission: Permission) -> Result<(), Refusal> {
@@ -411,6 +448,7 @@ pub fn register(registry: &mut Registry, home: &Path, is_mac: bool) {
         host: own_mac.then(|| HostInterface::for_home(home, is_mac)),
         disk: Mutex::new(()),
         asked: Mutex::default(),
+        copy: Mutex::default(),
     });
     let reading = service.clone();
     registry.register::<read::Spec, _, _>(Access::Any, move |_| {
@@ -604,6 +642,22 @@ mod tests {
         assert!(missing(Some(false), Some(600)).is_none(), "given up on");
     }
 
+    /// It can be on in System Settings and refused all the same, where macOS kept the entry of another
+    /// build: nothing says so, so the row says what to do in that case, once it has waited a while.
+    #[test]
+    fn one_waited_for_a_while_says_what_to_do_where_its_on_already() {
+        let line = |permission: Permission, waited: Option<u64>| permission.row(Some(false), false, true, waited.map(Duration::from_secs)).waiting_line.unwrap();
+        for permission in Permission::ALL {
+            for waited in [None, Some(19), Some(600)] {
+                assert!(!line(permission, waited).contains('−'), "{waited:?}");
+            }
+            let said = line(permission, Some(20));
+            assert!(said.starts_with("Switch on Kuvo Helper in the list. If it’s on already, take it out with −, then press Open Again."), "{said}");
+            assert_eq!(said.contains("Quit & Reopen"), permission.reopens(), "{said}");
+        }
+        assert!(Permission::Accessibility.row(Some(false), false, false, Some(Duration::from_secs(20))).waiting_line.unwrap().ends_with("macOS asks for an administrator’s name and password."));
+    }
+
     #[test]
     fn one_allowed_while_waited_for_says_macos_still_asks_to_quit_and_reopen() {
         let reopens = |permission: Permission, allowed, waited: Option<u64>| permission.row(Some(allowed), false, true, waited.map(Duration::from_secs)).reopens;
@@ -617,7 +671,7 @@ mod tests {
 
     #[test]
     fn opening_the_list_again_goes_on_with_the_same_wait() {
-        let service = Service { home: PathBuf::new(), own_mac: true, host: None, disk: Mutex::new(()), asked: Mutex::default() };
+        let service = Service { home: PathBuf::new(), own_mac: true, host: None, disk: Mutex::new(()), asked: Mutex::default(), copy: Mutex::default() };
         assert_eq!(service.waited(Permission::Accessibility), None);
         let began = Instant::now().checked_sub(Duration::from_secs(30)).unwrap();
         service.asked.lock().unwrap().push((Permission::Accessibility, began));

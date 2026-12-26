@@ -19,7 +19,8 @@ const base = "kuvo/sessions/" + session;
 const folders = ["draft-receipts", "prompt-receipts"];
 const picture = Buffer.alloc(400_000, 7).toString("base64");
 const message = (id, text) => ({ id, text, message: { files: [{ name: "shot.png", uri: "data:image/png;base64," + picture }] } });
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+/** What an update can go back to: the last release that reads only those files, and the one before this. */
+const releases = [["0.8.0-beta.103", "KUVO_CONFORMANCE_BETA103_BOX_BIN"], ["the release before", "KUVO_CONFORMANCE_PREVIOUS_BOX_BIN"]];
 
 async function computerOn(t, name) {
   const { computer } = await bench(t, { agents: true });
@@ -108,38 +109,40 @@ async function onTrial(t, name) {
   return { here, mark, box, draft, sent };
 }
 
-test("an update that goes back still has what waited, and its agent hears it once", { skip: !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to the released kuvo-box.", timeout: 90000 }, async t => {
-  const { here, mark, box } = await onTrial(t, "goes-back-waiting");
-  const record = await box.ready();
-  await until(async () => (await here.agents.rows(record, session)).some(row => row.type === "idle"), "The first turn never ended.", 20000);
-  assert.equal((await request(record, "POST", base + "/stop", {}, desktop)).status, 200);
-  const waits = ["msg_first", "msg_second"].map(id => ({ id, words: "Waits as " + id, delivery: "queue" }));
-  for (const each of waits) assert.deepEqual((await request(record, "POST", base + "/send", each, desktop)).json, { waits: true });
-  const both = waits.map(each => [each.id, each.words]);
-  assert.deepEqual(await waiting(record), both);
-  await box.stop();
-  fs.rmSync(mark);
+for (const [name, variable] of releases) {
+  test(`an update that goes back to ${name} still has what waited, and its agent hears it once`, { skip: !process.env[variable] && `Set ${variable} to its kuvo-box.`, timeout: 90000 }, async t => {
+    const { here, mark, box } = await onTrial(t, "goes-back-waiting");
+    const record = await box.ready();
+    await until(async () => (await here.agents.rows(record, session)).some(row => row.type === "idle"), "The first turn never ended.", 20000);
+    assert.equal((await request(record, "POST", base + "/stop", {}, desktop)).status, 200);
+    const waits = ["msg_first", "msg_second"].map(id => ({ id, words: "Waits as " + id, delivery: "queue" }));
+    for (const each of waits) assert.deepEqual((await request(record, "POST", base + "/send", each, desktop)).json, { waits: true });
+    const both = waits.map(each => [each.id, each.words]);
+    assert.deepEqual(await waiting(record), both);
+    await box.stop();
+    fs.rmSync(mark);
 
-  const older = await here.start(boxBinary(previous)).ready();
-  assert.deepEqual(await waiting(older), both);
-  assert.equal((await request(older, "POST", base + "/queue/resume", {}, desktop)).status, 200);
-  await until(() => waits.every(each => heard(here, each.words)), "What waited never reached the agent.", 30000);
-  await delay(1000);
-  assert.deepEqual(waits.map(each => heard(here, each.words)), [1, 1]);
-});
+    const older = await here.start(boxBinary(process.env[variable])).ready();
+    assert.deepEqual(await waiting(older), both);
+    assert.equal((await request(older, "POST", base + "/queue/resume", {}, desktop)).status, 200);
+    await until(() => waits.every(each => heard(here, each.words)), "What waited never reached the agent.", 30000);
+    await delay(1000);
+    assert.deepEqual(waits.map(each => heard(here, each.words)), [1, 1]);
+  });
 
-test("an update that goes back knows what was sent while it was tried", { skip: !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to the released kuvo-box.", timeout: 90000 }, async t => {
-  const { here, mark, box, draft, sent } = await onTrial(t, "goes-back");
-  await box.stop();
-  fs.rmSync(mark);
-  const record = await here.start(boxBinary(previous)).ready();
-  const again = await offer(record, draft);
-  assert.equal(again.status, 200, again.text);
-  assert.deepEqual(again.json, sent.json);
-  assert.equal((await offer(record, { ...draft, text: "Other words" })).status, 409);
-  assert.deepEqual(await here.agents.users(record, session), [draft.id]);
-  assert.equal(heard(here, draft.text), 1);
-});
+  test(`an update that goes back to ${name} knows what was sent while it was tried`, { skip: !process.env[variable] && `Set ${variable} to its kuvo-box.`, timeout: 90000 }, async t => {
+    const { here, mark, box, draft, sent } = await onTrial(t, "goes-back");
+    await box.stop();
+    fs.rmSync(mark);
+    const record = await here.start(boxBinary(process.env[variable])).ready();
+    const again = await offer(record, draft);
+    assert.equal(again.status, 200, again.text);
+    assert.deepEqual(again.json, sent.json);
+    assert.equal((await offer(record, { ...draft, text: "Other words" })).status, 409);
+    assert.deepEqual(await here.agents.users(record, session), [draft.id]);
+    assert.equal(heard(here, draft.text), 1);
+  });
+}
 
 test("the records of earlier messages are taken in without their words and pictures, also after Kuvo ended halfway", { skip: process.platform === "win32", timeout: 300000 }, async t => {
   const { here, mark, box, draft, sent } = await onTrial(t, "earlier-records");

@@ -16,13 +16,13 @@
 #   scripts/build-desktop-app.sh
 #   VERSION     the version to stamp (default 0.0.0: a local build); a beta's is like 0.8.0-beta.1.
 #               A box takes the release an app carries only when it's newer than itself.
-#   APP_ID      the bundle ID (default run.kuvo.code, Kuvo's own: such a bundle installs into
-#               the real ~/.kuvo-code when it's opened, and `kuvo --install-status` from it stages
-#               its release there, so neither on a Mac in use; and macOS may open it for
-#               anything that asks for Kuvo by its ID, so don't keep it where Finder or
-#               Spotlight look: carry the zip to where it's tried, and remove the bundle). A copy
-#               of its own (run.kuvo.code.trial1) has its helper and kuvo-keys named after it too,
-#               and installs only into a root it's given (KUVO_DEMO_MACHINE_ROOT=<a folder's name>).
+#   APP_ID      the bundle ID (default run.kuvo.code.dev, a build's to try). A copy like it, or of
+#               another ID of its own (run.kuvo.code.trial1), has its helper and kuvo-keys named
+#               after it too, and installs only into a root it's given (KUVO_DEMO_MACHINE_ROOT=<a
+#               folder's name>). Kuvo's own, run.kuvo.code, is only for RELEASE or PRIVATE_FEED: such
+#               a bundle installs into the real ~/.kuvo-code when it's opened, macOS may open it for
+#               anything that asks for Kuvo by its ID, and what a Mac allowed the released Kuvo Helper
+#               is kept by that ID (docs/architecture/mac-permissions.md).
 #   OUT         where the bundle goes (default build)
 #   ZIP         1: <OUT>/Kuvo-<version>.zip too, to carry it to another Mac or account as it is
 #   KUVO_BOX_SIGNING_KEY   the box releases' key (PEM). Without it, the release is signed with a
@@ -45,8 +45,8 @@
 #               GitHub with Kuvo's own key, and is signed ad hoc until the release's signing step.
 #   PRIVATE_FEED 1: the user's own Kuvo (run.kuvo.code) before the first release with a feed,
 #               reading a private feed of its own (scripts/private-feed.sh, the only one to ask):
-#               FEED_URL (https) and UPDATE_PUBLIC_KEY, never the real ones, and SIGN_IDENTITY, a
-#               real identity (Apple Development) the helper, kuvo-keys and the app are signed with.
+#               FEED_URL (https) and UPDATE_PUBLIC_KEY, never the real ones, and SIGN_IDENTITY, the
+#               identity every release is signed with, for the helper, kuvo-keys and the app.
 #               For a copy of its own (private-feed.sh dry-run), any FEED_URL, and ad hoc or not.
 #   BUN, NODE   as scripts/box-release.sh takes them
 #   MIN_SYSTEM  the oldest macOS it runs on (default 26.0)
@@ -69,8 +69,9 @@ fi
 BOX_SIGNING_KEY="${KUVO_BOX_SIGNING_KEY:-}"
 unset KUVO_BOX_SIGNING_KEY
 IDENTITY="${SIGN_IDENTITY:--}"
+APP_ID="${APP_ID:-run.kuvo.code.dev}"
 if [ "${PRIVATE_FEED:-}" = 1 ]; then
-    if [ "$IDENTITY" = "-" ] && [ "${APP_ID:-run.kuvo.code}" = run.kuvo.code ]; then
+    if [ "$IDENTITY" = "-" ] && [ "$APP_ID" = run.kuvo.code ]; then
         echo "A private feed's build of Kuvo itself is signed with a real identity: SIGN_IDENTITY (scripts/private-feed.sh)." >&2
         exit 2
     fi
@@ -81,7 +82,6 @@ fi
 [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ] || { echo "The desktop app's bundle is built on a Mac with Apple silicon." >&2; exit 1; }
 VERSION="${VERSION:-0.0.0}"
 BUILD=$(./scripts/build-version.sh "$VERSION")
-APP_ID="${APP_ID:-run.kuvo.code}"
 case "$APP_ID" in
     *[!A-Za-z0-9.-]* | "" | .* | *.box) echo "Not a bundle ID for Kuvo: $APP_ID" >&2; exit 2 ;;
 esac
@@ -127,10 +127,8 @@ elif [ "${RELEASE:-}" = 1 ]; then
     [ "$LANE" != before ] || CURRENT_FEED_URL=""
     UPDATE_PUBLIC_KEY=$REAL_UPDATE_PUBLIC_KEY
 elif [ "$APP_ID" = run.kuvo.code ]; then
-    if [ -n "${FEED_URL:-}" ] || [ -n "${UPDATE_PUBLIC_KEY:-}" ]; then
-        echo "For Kuvo itself, use the private feed; FEED_URL and UPDATE_PUBLIC_KEY otherwise belong to a copy (APP_ID)." >&2
-        exit 2
-    fi
+    echo "Only a release is built as Kuvo itself ($APP_ID): leave APP_ID out for a build to try." >&2
+    exit 2
 else
     if { [ -n "${FEED_URL:-}" ] && [ -z "${UPDATE_PUBLIC_KEY:-}" ]; } || { [ -z "${FEED_URL:-}" ] && [ -n "${UPDATE_PUBLIC_KEY:-}" ]; }; then
         echo "A copy's feed takes both FEED_URL and UPDATE_PUBLIC_KEY." >&2

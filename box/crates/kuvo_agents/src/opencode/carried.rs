@@ -27,6 +27,8 @@ pub(super) struct Under {
     pub native: String,
     /// The folder it works in, as OpenCode knows the session by.
     pub directory: String,
+    /// It runs on the server for held projects.
+    pub held: bool,
     /// The message that began it, and those handed to it since.
     pub first: String,
     pub sent: Vec<String>,
@@ -79,7 +81,7 @@ impl Carried {
             earlier: Vec::new(),
             sent_at: None,
             state: Some(json!({
-                "native": under.native, "directory": under.directory, "first": under.first, "sent": under.sent, "compact": under.compact, "children": under.children,
+                "native": under.native, "directory": under.directory, "held": under.held, "first": under.first, "sent": under.sent, "compact": under.compact, "children": under.children,
             })),
         };
         self.turns().insert(under.session.clone(), note);
@@ -175,6 +177,7 @@ impl Under {
             turn: note.turn.clone()?,
             native: text("native")?,
             directory: text("directory")?,
+            held: state["held"] == true,
             first: text("first")?,
             sent: state["sent"]
                 .as_array()
@@ -202,6 +205,7 @@ mod tests {
             turn: "msg_1".into(),
             native: "ses_a".into(),
             directory: "/work".into(),
+            held: true,
             first: "msg_1".into(),
             sent: vec!["msg_1".into()],
             compact: false,
@@ -218,6 +222,7 @@ mod tests {
             (under.turn.as_str(), under.sent),
             ("msg_1", vec!["msg_1".to_owned(), "msg_2".to_owned()])
         );
+        assert!(under.held);
         assert!(
             Carried::load(folder.path()).all().is_empty(),
             "taken up once"

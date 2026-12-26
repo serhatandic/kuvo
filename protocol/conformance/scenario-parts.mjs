@@ -3,5 +3,6 @@
 export function scenarioParts(area) {
   if (area === "usage") return ["usage", "usage-accounts", "usage-insights"];
   if (area === "updates") return ["updates", "updates-switch", "updates-trial", "updates-install"];
+  if (area === "vault-list") return ["vault-list", "vault-list-imports", "vault-list-takeover", "vault-list-waits", "vault-list-back"];
   return [area];
 }

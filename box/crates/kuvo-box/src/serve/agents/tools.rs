@@ -36,7 +36,7 @@ impl EngineApi for EnginePort {
         Box::pin(async move {
             if let Some(bound) = self.opencode.get() {
                 let server = bound.upgrade().ok_or("OpenCode isn't running.")?;
-                let used = server.use_running().await.ok_or("OpenCode isn't running.")?;
+                let used = server.use_any_running().await.ok_or("OpenCode isn't running.")?;
                 return tokio::time::timeout(wait, used.call(method, path, body.as_ref(), None)).await
                     .map_err(|_| "OpenCode didn't answer in time.".to_owned())?
                     .map_err(|error| error.message);
@@ -46,7 +46,7 @@ impl EngineApi for EnginePort {
     }
 }
 
-/// The resident's relay, its address and keys kept in its run folder. Every
+/// The resident's relay, its keys kept in its run folder. Every
 /// resident runs in a box home of its own, a Mac's too: Kuvo's tools
 /// are the program the engine's settings name, and agents reach them through
 /// the box's forwarder, which waits for the relay through an update. (A
@@ -70,7 +70,7 @@ pub(in crate::serve) async fn relay(
         .is_none_or(|program| released_browser(&program.command, &program.args));
     let engine_port = Arc::new(EnginePort { legacy: engine, opencode: OnceLock::new() });
     let host = Arc::new(SettingsServers::new(home.to_owned(), engine_port.clone()));
-    let relay = ToolRelay::with_host(Some(home.join("run/agents/relay.json")), places, host)?;
+    let relay = ToolRelay::with_host(home.join("run/agents/relay.json"), places, host)?;
     // It listens from here on, for the agents kept through an update; what they ask of Kuvo's own
     // tools waits until the box has started (`ToolRelay::started`).
     relay.starting();
@@ -187,29 +187,41 @@ fn exec_words(script: &str) -> Option<Vec<String>> {
     (words.next()? == "exec").then(|| words.collect())
 }
 
+/// How soon it's tried again when not every agent could be read.
+const UNREAD: Duration = Duration::from_secs(30);
+/// How often it's looked whether an agent from before the update still runs.
+const TOLD: Duration = Duration::from_secs(10 * 60);
+
 /// As the resident starts: the relay at once where it was, with the keys of
 /// live held conversations. Only a complete inventory can revoke old keys.
 pub(in crate::serve) async fn take_up(relay: &ToolRelay, runtime: &Runtime) {
-    if let Err(error) = runtime.take_up_tools(relay).await {
-        eprintln!("Kuvo could not take up the tools relay: {error}");
+    let again = |result: io::Result<()>, relay: &ToolRelay| match result {
         // A partial holder inventory cannot revoke keys. Try again until the
         // inventory is complete, without leaving a task behind on shutdown.
-        let (relay, runtime) = (relay.clone(), runtime.clone());
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    () = relay.stopped() => return,
-                    () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::AgentToolExpiry, Duration::from_secs(30)) => {}
-                }
-                tokio::select! {
-                    () = relay.stopped() => return,
-                    result = runtime.take_up_tools(&relay) => {
-                        if result.is_ok() { return; }
-                    }
+        Err(error) => {
+            eprintln!("Kuvo could not take up the tools relay: {error}");
+            Some(UNREAD)
+        }
+        // (The old port closes with the last of them.)
+        Ok(()) => relay.told_port().map(|_| TOLD),
+    };
+    let Some(mut wait) = again(runtime.take_up_tools(relay).await, relay) else { return };
+    let (relay, runtime) = (relay.clone(), runtime.clone());
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                () = relay.stopped() => return,
+                () = kuvo_os::timer_fires::sleep(kuvo_os::timer_fires::Timer::AgentToolExpiry, wait) => {}
+            }
+            tokio::select! {
+                () = relay.stopped() => return,
+                result = runtime.take_up_tools(&relay) => match again(result, &relay) {
+                    Some(next) => wait = next,
+                    None => return,
                 }
             }
-        });
-    }
+        }
+    });
 }
 
 #[cfg(test)]

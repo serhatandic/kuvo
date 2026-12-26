@@ -143,6 +143,11 @@ test("an unreadable file credential never reaches an agent as an empty credentia
     }
     await claude.start();
     for (const [id, readable] of [["ses_missingFileCredential", false], ["ses_keptFileCredential", true]]) {
+      // (The project's servers are there once the person said yes to them.)
+      const dir = folder(claude.home, id), headers = { "x-kuvo-from": "app" };
+      const { entries } = (await request(claude.listener, "GET", `kuvo/project-starts?folder=${encodeURIComponent(dir)}`, undefined, headers)).json;
+      const said = await request(claude.listener, "POST", "kuvo/project-starts", { folder: dir, answers: entries.map(({ digest }) => ({ digest, answer: "yes" })) }, headers);
+      assert.equal(said.status, 200, said.text);
       const text = `go ${id}`;
       claude.script(text, [...streams("$UUID", [{ type: "text", text: "Hi." }]), result(["$UUID"])]);
       await claude.prompt(id, text);

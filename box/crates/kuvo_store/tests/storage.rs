@@ -655,7 +655,7 @@ fn declarations_cover_each_required_kind_and_family_with_queue_specific_authorit
         .flat_map(|row| row.families.iter().copied())
         .collect();
     assert_eq!(families, inventory);
-    assert_eq!(families.len(), 70);
+    assert_eq!(families.len(), 71);
 
     for (kind, family) in [
         ("group_chats", "Group chats"),
@@ -921,6 +921,35 @@ fn an_io_failure_is_not_missing_even_for_rebuildable_state() {
     assert!(files::read_state::<serde_json::Value>(&path).is_err());
     assert!(files::read_json::<serde_json::Value>(&path).is_err());
     assert!(path.is_dir());
+}
+
+/// Another part of Kuvo saves a record for the first time while it's read: it's absent or whole,
+/// never one that can't be read.
+#[test]
+fn a_record_saved_first_as_it_is_read_is_absent_or_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let (record, draft) = (root.path().join("record.json"), root.path().join("draft"));
+    let over = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let saves = std::thread::spawn({
+        let (record, over) = (record.clone(), over.clone());
+        move || {
+            for _ in 0..20_000 {
+                std::fs::write(&draft, "7").unwrap();
+                std::fs::rename(&draft, &record).unwrap();
+                std::fs::remove_file(&record).unwrap();
+            }
+            over.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
+    let mut wrong = None;
+    while !over.load(std::sync::atomic::Ordering::Relaxed) {
+        match kuvo_store::files::read_json::<u8>(&record) {
+            Ok(None | Some(7)) => {}
+            other => wrong = wrong.or(Some(format!("{other:?}"))),
+        }
+    }
+    saves.join().unwrap();
+    assert_eq!(wrong, None);
 }
 
 #[cfg(unix)]

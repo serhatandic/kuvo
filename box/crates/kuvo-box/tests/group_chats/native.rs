@@ -2872,6 +2872,9 @@ async fn a_part_the_leader_leaves_alone_is_over_and_you_hear_why() {
         let metadata = json!({"kuvo.archived":true}).as_object().cloned();
         a.agent.store.update(UNUSED, SessionPatch { title: None, permissions: None, metadata }).await.unwrap().unwrap();
         a.complete(BUILD).await;
+        // (A turn cut off says nothing of it.)
+        assert!(a.looks_after().await.contains("Unused was archived"));
+        a.cut(LEAD, Some("restart")).await;
         assert!(a.looks_after().await.contains("Unused was archived"));
         a.complete(LEAD).await;
         let told = a.told().await;
@@ -3620,6 +3623,269 @@ async fn a_part_its_conversation_never_takes_goes_back_to_the_leader() {
         assert_eq!(a.rows(&r).await[1].1, "Given to Builder, Unused couldn’t take it");
         a.complete(BUILD).await;
         a.told().await;
+    })
+    .await
+    .unwrap()
+}
+
+const PRIVATE: &str = "By the way, my sister’s number is 5550199.";
+impl Machine {
+    /// You write to it while it works, and it reads that in the same turn.
+    async fn steer(&self, session: &str) {
+        let n = self.agent.tick();
+        self.agent.store.write_messages(session, vec![
+            json!({"type":"user","id":format!("msg_{n}"),"text":PRIVATE,"delivery":"steer","time":{"created":n},"metadata":{"kuvo":{"person":true}}}),
+            json!({"type":"assistant","id":format!("msg_reply{n}"),"time":{"created":n},"content":[{"type":"text","text":"Noted: 5550199."}]}),
+        ]).await.unwrap();
+    }
+    /// Its turn doesn't end by itself. No `reason`: you stopped it.
+    async fn cut(&self, session: &str, reason: Option<&str>) {
+        let n = self.agent.tick();
+        let mut end = json!({"id":format!("idl_{n}"),"type":"idle","time":{"created":n},"outcome":"interrupted"});
+        if let Some(reason) = reason {
+            end["reason"] = reason.into();
+        }
+        self.agent.store.write_messages(session, vec![end]).await.unwrap();
+        self.agent.end(session);
+    }
+    /// What the chat says once it rests, and that nobody has a turn by then.
+    async fn stands(&mut self, r: &GroupChatRef) -> String {
+        self.wait_saved(r, |chat| chat.state == GroupChatState::Resting).await;
+        assert!(self.messages.try_recv().is_err());
+        self.detail_told(r).await["rest"]["words"].as_str().unwrap_or_default().to_owned()
+    }
+    /// How often `session` was given a turn by a group chat.
+    async fn turns_of(&self, session: &str) -> usize {
+        self.agent.recent(session, 100).await.unwrap().iter().filter(|row| row["metadata"]["kuvo"]["groupChatGrant"].is_object()).count()
+    }
+}
+const ENDED: &str = "Ivy ended its turn without asking anyone. A message takes it up again.";
+const STOPPED: &str = "Ivy’s turn was stopped before it asked anyone. A message takes it up again.";
+
+// Each of the leader's turns also gets a message of yours, before it does what the chat asks.
+#[tokio::test]
+async fn a_message_into_the_leaders_turn_doesnt_end_the_discussion() {
+    timeout(LIMIT, async {
+        let mut a = Machine::single().await;
+        let r = a.open("Which release?", json!([{"session":BUILD}])).await;
+        a.take(LEAD).await;
+        a.steer(LEAD).await;
+        a.call(LEAD, "group_chat_plan", json!({"points":[{"id":"p","question":"What changes the decision?","sources":[{"id":"a","role":"implementation"}]}]})).await;
+        a.complete(LEAD).await;
+        a.take(LEAD).await;
+        a.steer(LEAD).await;
+        a.call(LEAD, "group_chat_floor", json!({"point":"p","question":"What did you find?","member":{"session":BUILD},"needs":[need("a")]})).await;
+        a.complete(LEAD).await;
+        a.say(BUILD, "The feed is ready.").await;
+        a.take(LEAD).await;
+        a.steer(LEAD).await;
+        a.finish_now(json!({"summary":"This one.","decided":[{"point":"p","text":"This one.","why":"The feed is ready.","cites":{}}],"open":[]})).await;
+        a.complete(LEAD).await;
+        let chat = a.delivered(&r).await;
+        assert_eq!((chat.state, chat.result().unwrap().end), (GroupChatState::Resting, EndKind::Decided));
+        assert_eq!((a.turns_of(LEAD).await, a.turns_of(BUILD).await), (3, 1));
+        assert!(!json!(chat).to_string().contains("5550199"), "what you told the leader alone isn't in the chat");
+    })
+    .await
+    .unwrap()
+}
+
+// A member here and one on another computer.
+#[tokio::test]
+async fn a_message_into_a_members_turn_doesnt_lose_its_answer() {
+    timeout(LIMIT, async {
+        let (mut a, mut b, relay) = machines().await;
+        let r = a.open("Which release?", json!([{"session":BUILD},{"session":NEON}])).await;
+        a.plan(sources()).await;
+        a.joined(&r).await;
+        a.ask(json!({"session":BUILD}), need("a")).await;
+        a.take(BUILD).await;
+        a.steer(BUILD).await;
+        a.call(BUILD, "group_chat_say", json!({"text":"The feed is ready."})).await;
+        a.complete(BUILD).await;
+        a.ask(json!({"session":NEON}), need("b")).await;
+        b.take(NEON).await;
+        b.steer(NEON).await;
+        b.call(NEON, "group_chat_say", json!({"text":"It holds."})).await;
+        b.complete(NEON).await;
+        a.finish("This one.").await;
+        let chat = a.delivered(&r).await;
+        let said: Vec<_> = chat.messages.iter().filter(|m| m.kind == MessageKind::Speech).map(|m| m.text.as_str()).collect();
+        assert_eq!(said, ["The feed is ready.", "It holds."]);
+        assert!(chat.messages.iter().all(|m| m.kind != MessageKind::Notice), "{:?}", chat.messages);
+        assert!(!json!(chat).to_string().contains("5550199"));
+        relay.abort();
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_message_into_the_turn_of_a_part_doesnt_cancel_it() {
+    timeout(LIMIT, async {
+        let mut a = Machine::single().await;
+        let (text, marks) = yours();
+        let r = a.asks_for(&text, marks, json!([{"session":BUILD},{"session":UNUSED}])).await;
+        a.take(LEAD).await;
+        a.finish_now(json!({"summary":"Build then review","decided":[],"open":[],"go":true,
+            "assignments":[{"member":{"session":BUILD},"task":"Build"},{"member":{"session":UNUSED},"task":"Review","depends_on":[{"session":BUILD}]}]})).await;
+        a.take(BUILD).await;
+        a.steer(BUILD).await;
+        a.complete(BUILD).await;
+        a.take(UNUSED).await;
+        a.complete(UNUSED).await;
+        a.wait_saved(&r, |chat| chat.tasks().all(|t| t.status == TaskStatus::Completed)).await;
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_leader_that_ends_without_a_decision_gets_one_more_turn_and_then_the_chat_says_so() {
+    timeout(LIMIT, async {
+        // It makes something of the second one.
+        let mut a = Machine::single().await;
+        let r = a.open("Which release?", json!([{"session":BUILD},{"bot":"bot_expert"}])).await;
+        a.plan(sources()).await;
+        a.take(LEAD).await;
+        a.complete(LEAD).await;
+        a.ask(json!({"session":BUILD}), need("a")).await;
+        a.say(BUILD, "The feed is ready.").await;
+        a.finish("This one.").await;
+        assert_eq!(a.delivered(&r).await.result().unwrap().end, EndKind::Decided);
+
+        // It makes nothing of either. You take it up again, or another bot does.
+        for you in [true, false] {
+            let r = a.open("And the next?", json!([{"session":BUILD},{"bot":"bot_expert"}])).await;
+            a.plan(sources()).await;
+            for _ in 0..2 {
+                a.take(LEAD).await;
+                a.steer(LEAD).await;
+                a.complete(LEAD).await;
+            }
+            assert_eq!(a.stands(&r).await, ENDED);
+            let by = if you {
+                a.send(&r, "Go on.", json!([])).await;
+                LEAD
+            } else {
+                let body = json!({"groupChat":r,"operation":"lead","leader":"bot_expert"});
+                request(a.group_chats.clone(), a.here(), &format!("kuvo/group_chats/{}/lead", r.id), Some(body), 200).await;
+                EXPERT
+            };
+            a.take(by).await;
+            a.call(by, "group_chat_floor", json!({"point":"p","question":"What did you find?","member":{"session":BUILD},"needs":[need("a")]})).await;
+            a.complete(by).await;
+            a.say(BUILD, "The feed is ready.").await;
+            a.take(by).await;
+            a.call(by, "group_chat_finish", json!({"summary":"That one.","decided":[],"open":[]})).await;
+            a.complete(by).await;
+            assert!(a.delivered(&r).await.result().is_some());
+        }
+    })
+    .await
+    .unwrap()
+}
+
+// Send Now and a restart cut a turn off, and what was asked of it is still due. Your Stop is one.
+#[tokio::test]
+async fn a_turn_cut_off_is_given_again_and_one_you_stopped_isnt() {
+    timeout(LIMIT, async {
+        let mut a = Machine::single().await;
+        let r = a.open("Which release?", json!([{"session":BUILD}])).await;
+        a.plan(sources()).await;
+        a.take(LEAD).await;
+        a.cut(LEAD, Some("superseded")).await;
+        a.ask(json!({"session":BUILD}), need("a")).await;
+        // Its member can be asked the same again, and answers once.
+        a.take(BUILD).await;
+        a.cut(BUILD, Some("superseded")).await;
+        a.ask(json!({"session":BUILD}), need("a")).await;
+        a.say(BUILD, "The feed is ready.").await;
+        a.take(LEAD).await;
+        a.cut(LEAD, None).await;
+        assert_eq!(a.stands(&r).await, STOPPED);
+        a.send(&r, "Go on.", json!([])).await;
+        a.finish("This one.").await;
+        assert_eq!(a.delivered(&r).await.result().unwrap().end, EndKind::Decided);
+    })
+    .await
+    .unwrap()
+}
+
+// Kuvo stops just as the leader asks someone: before the chat has it, or right after.
+#[test]
+fn a_restart_while_the_leader_asks_someone_asks_them_once() {
+    for asked in [false, true] {
+        let (home, r) = run_cold(async {
+            let mut a = Machine::single().await;
+            let r = a.open("Which release?", json!([{"session":BUILD}])).await;
+            a.plan(sources()).await;
+            a.take(LEAD).await;
+            let ask = json!({"point":"p","question":"What did you find?","member":{"session":BUILD},"needs":[need("a")]});
+            a.step(LEAD, "group_chat_floor", &ask).await;
+            if asked {
+                a.runs(LEAD, "group_chat_floor", &ask).await;
+            }
+            (a.home, r)
+        });
+        run_cold(async {
+            let mut a = Machine::boot(home, true, false).await.0;
+            a.cut(LEAD, Some("restart")).await;
+            if !asked {
+                a.ask(json!({"session":BUILD}), need("a")).await;
+            }
+            // (It came before the restart or after it, and either way there's one.)
+            let turn = a.saved(&r).grant.unwrap().key.prompt;
+            let mut changes = a.agent.message_changes().unwrap();
+            while !a.agent.store.has_message(BUILD, &turn).await.unwrap() {
+                changes.changed().await.unwrap();
+            }
+            a.agent.start(BUILD);
+            a.call(BUILD, "group_chat_say", json!({"text":"The feed is ready."})).await;
+            a.complete(BUILD).await;
+            while timeout(LIMIT, a.messages.recv()).await.unwrap().unwrap().0 != LEAD {}
+            a.agent.start(LEAD);
+            a.finish_now(json!({"summary":"This one.","decided":[],"open":[]})).await;
+            assert_eq!((a.turns_of(BUILD).await, a.turns_of(LEAD).await), (1, if asked { 3 } else { 4 }));
+            let chat = a.saved(&r);
+            assert_eq!(chat.messages.iter().filter(|m| m.kind == MessageKind::Question).count(), 1);
+        });
+    }
+}
+
+// From its own conversation, the leader goes on where the chat stood still.
+#[tokio::test]
+async fn a_plan_from_the_leaders_own_turn_goes_on_with_what_was_answered() {
+    timeout(LIMIT, async {
+        for named in [false, true] {
+            let mut a = Machine::single().await;
+            let r = a.open("Which release?", json!([{"session":BUILD},{"session":UNUSED}])).await;
+            a.plan(json!([{"id":"a","role":"implementation","member":{"session":BUILD}},{"id":"b","role":"review","member":{"session":UNUSED}}])).await;
+            a.ask(json!({"session":BUILD}), need("a")).await;
+            a.say(BUILD, "The feed is ready.").await;
+            for _ in 0..2 {
+                a.take(LEAD).await;
+                a.complete(LEAD).await;
+            }
+            assert_eq!(a.stands(&r).await, ENDED);
+            a.write_to(LEAD, "Why does it stand still? Go on.").await;
+            // (Named again in other words, and its members by another name.)
+            let points = if named {
+                json!([{"id":"p","question":"What decides it?","sources":[{"id":"builder","role":"Builder","member":{"session":BUILD}},{"id":"b","role":"review","member":{"session":UNUSED}}]}])
+            } else {
+                json!([])
+            };
+            a.call(LEAD, "group_chat_plan", json!({"group_chat":r,"points":points})).await;
+            a.complete(LEAD).await;
+            let point = a.saved(&r).agenda.remove(0);
+            assert!(point.needs.iter().any(|o| o.need.source == "a" && o.settled.is_some()));
+            a.ask(json!({"session":UNUSED}), need("b")).await;
+            a.say(UNUSED, "It holds.").await;
+            a.finish("This one.").await;
+            assert_eq!(a.turns_of(BUILD).await, 1);
+            let chat = a.delivered(&r).await;
+            assert!(chat.result().unwrap().open.is_empty(), "{:?}", chat.result());
+        }
     })
     .await
     .unwrap()

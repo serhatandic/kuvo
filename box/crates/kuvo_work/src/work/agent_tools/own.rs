@@ -140,8 +140,9 @@ impl Work {
     /// claimed first, before anything that may have changed since it was done is looked at.
     async fn wake_command(&self, given: &Value) -> Result<(u8, String), Refusal> {
         let words: Vec<String> = serde_json::from_value(given["words"].clone()).unwrap_or_default();
-        let Some(asked) = command::parse(&words) else {
-            return Ok((2, command::USAGE.to_owned()));
+        let asked = match command::parse(&words) {
+            Ok(asked) => asked,
+            Err(why) => return Ok((2, why.to_owned())),
         };
         let operation = Operation::of(&self.messages, &HeaderMap::new(), given, "kuvo-wake")?.filter(|_| asked.verb != Verb::List);
         let Some(operation) = operation else {
@@ -186,12 +187,7 @@ impl Work {
                 None => UNKNOWN.to_owned(),
             });
         };
-        // (What a shell of another conversation was asked, or not, isn't this one's answer.)
-        let by = match self.root_of(&self.list.engine().work_engine(), given["session"].as_str()).await {
-            Some((typed_in, ..)) if typed_in == owner => By::Shell,
-            _ => By::Other,
-        };
-        let said = self.wakes_of(&owner, verb, names, by).await;
+        let said = self.wakes_of(&owner, verb, names, By::Other).await;
         (if said.refused { 2 } else { 0 }, said.text)
     }
 

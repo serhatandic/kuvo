@@ -1,4 +1,4 @@
 #!/bin/sh
-# Wake-ups and watches from a shell: asks the running Kuvo. See `kuvo-wake help`.
+# Wake-ups from a shell, and the watches there are: asks the running Kuvo. See `kuvo-wake help`.
 home=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
 KUVO_HOME=$home exec "$home/bin/kuvo-box" wake "$@"

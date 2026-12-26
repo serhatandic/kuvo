@@ -1,6 +1,6 @@
 //! Public Group chats examples go through the actual route table and wire codecs.
 use kuvo_protocol::group_chats::{
-    ClientCommand, MailKind, GroupChatDetail, GroupChatId, GroupChatMail, GroupChatState, GroupChatTool, ToolOutcome,
+    ClientCommand, MailKind, GroupChatDetail, GroupChatId, GroupChatMail, GroupChatState, GroupChatTool, Settlement, ToolOutcome,
 };
 use kuvo_protocol::route;
 use serde_json::{Value, json};
@@ -114,6 +114,19 @@ fn an_unknown_mail_version_cannot_deliver_a_recognized_action() {
     assert!(serde_json::from_value::<GroupChatMail>(request).is_err());
 }
 
+// The end of a turn goes to the chat's computer as before, and a few bytes more only where the turn
+// was cut off. A computer before that reads the same end, without the word.
+#[test]
+fn only_the_end_of_a_turn_that_was_cut_off_says_so() {
+    let key = json!({"groupChat":{"host":"A","id":"group_chat_test"},"revision":4,"grant":"g","member":{"session":"s"},"computer":"B","conversation":"s","prompt":"msg_1"});
+    let before = json!({"kind":"settle","key":key,"outcome":"cancelled"});
+    let end = |cut| MailKind::Settle { key: serde_json::from_value(key.clone()).unwrap(), outcome: Settlement::Cancelled, cut, unposted: None };
+    assert_eq!(serde_json::to_value(end(false)).unwrap(), before);
+    assert_eq!(serde_json::from_value::<MailKind>(before.clone()).unwrap(), end(false));
+    let bytes = |mail| serde_json::to_vec(&mail).unwrap().len();
+    assert_eq!(bytes(end(true)) - bytes(end(false)), r#","cut":true"#.len());
+}
+
 #[test]
 fn a_waiting_group_chat_stays_with_its_leader_in_list_and_stream() {
     let mail: GroupChatMail = serde_json::from_str(include_str!("group_chats/directory.json")).unwrap();
@@ -184,7 +197,7 @@ fn a_chat_says_what_goes_on_in_a_few_words() {
         (json!({"end":"decided","waitsForYou":2}), "Needs your answer"),
         (json!({"end":"open"}), "Still open"),
         (json!({"end":"stopped"}), "Stopped by you"),
-        (json!({"attention":"Mira stopped without a result."}), "Mira stopped without a result."),
+        (json!({"attention":"Mira ended its turn without asking anyone."}), "Mira ended its turn without asking anyone."),
         // (At rest with no result: the last thing said there.)
         (json!({}), "You: Go on"),
         (json!({"state":"discussing","status":"Neon is answering…","freshness":"unavailable","notice":"Studio is offline."}), "Studio is offline."),

@@ -75,7 +75,7 @@ pub trait Voice: Send + Sync {
         lead: Option<StartLead>,
     ) -> Pending<'_, AdmissionReceipt>;
     fn prompt(&self, grant: Grant, page: ReadPage) -> Pending<'_, ()>;
-    fn follow(&self, key: GrantKey) -> Pending<'_, Settlement>;
+    fn follow(&self, key: GrantKey) -> Pending<'_, TurnEnd>;
     /// What the member wrote for the chat in that turn, now over, that couldn't be posted.
     fn unposted(&self, _key: GrantKey) -> Pending<'_, Option<Unposted>> {
         Box::pin(async { Ok(None) })
@@ -117,7 +117,7 @@ pub enum Command {
     },
     Settled {
         key: GrantKey,
-        outcome: Settlement,
+        end: TurnEnd,
         /// What it wrote for the chat that never got there.
         unposted: Option<Unposted>,
     },

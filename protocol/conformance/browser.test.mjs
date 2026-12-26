@@ -130,8 +130,7 @@ test("the tool server lists browser and show tools and answers an attributed sho
   const resident = box.connect(await box.start().ready());
   assert.equal((await resident("GET","kuvo/info")).status,200);
   let client;
-  const record = JSON.parse(readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
-  client = launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,...toolDoor(box.home,record),KUVO_TOOL_RELAY_KEY:`Bearer ${record.keys["@engine"]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
+  client = launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,...toolDoor(box.home,"@engine"),KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
   t.after(()=>client.stop());
   const lines = createInterface({input:client.child.stdout})[Symbol.asyncIterator]();
   let id = 0;
@@ -311,8 +310,7 @@ async function browserMcp(box, session = "ses_browser", key = "@engine") {
   const { createInterface } = await import("node:readline");
   const fs = await import("node:fs");
   const binary=boxBinary();
-  const tools=JSON.parse(fs.readFileSync(path.join(box.home,"run","agents","relay.json"),"utf8"));
-  const client=launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,...toolDoor(box.home,tools),KUVO_TOOL_RELAY_KEY:`Bearer ${tools.keys[key]}`,KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
+  const client=launch(binary.file,["mcp"],{...box.env,KUVO_HOME:box.home,...toolDoor(box.home,key),KUVO_TOOL_TIMEOUT:"960000"},box.home,"pipe");
   const lines=createInterface({input:client.child.stdout})[Symbol.asyncIterator]();let next=0;
   async function mcp(method,params={},onProgress){const id=++next;client.child.stdin.write(JSON.stringify({jsonrpc:"2.0",id,method,params})+"\n");for(;;){const line=await lines.next();assert.ok(!line.done,client.log());const answer=JSON.parse(line.value);if(answer.method==="notifications/progress"){assert.ok(onProgress,line.value);onProgress(answer.params);continue;}assert.equal(answer.id,id,line.value);assert.ok(answer.result,line.value);return answer.result;}}
   await mcp("initialize",{protocolVersion:"2025-06-18"});
@@ -3764,6 +3762,36 @@ for (const approval of ["fullAccess", "askFirst"]) test(`A watch asks once for i
   const reading = () => wakesOf(box.home,session).watches[0]?.reading;
   await until(() => reading()?.last, "The approved command did not run after restart", 20000);
   assert.deepEqual(await sessionAsks(next,session),[]);
+});
+
+test("A subagent's watch is asked about in the conversation it works for, also with Full Access", async t => {
+  const { until } = await import("./adapter.mjs");
+  const { sessionAsks, answerSessionAsk } = await import("./claude.mjs");
+  const { wakesOf } = await import("./wakes.mjs");
+  const { computer } = await bench(t);
+  const box = await computer("Watch");
+  const session = "ses_watch", child = "ses_watchChild";
+  await confirmModes(box);
+  // (Its role asks before commands, which Full Access where it was started doesn't undo.)
+  saveSettings(box.home,{agents:{careful:{description:"Looks things up",mode:"subagent",permissions:[{action:"shell",resource:"*",effect:"ask"}]}}});
+  box.agents.seed(session, {directory:box.home, metadata:{kuvo:{approval:"fullAccess", applied:"fullAccess"}}});
+  box.agents.seed(child, {directory:box.home, parent:session, agent:"careful"});
+  const record = await box.start().ready(), ask = box.connect(record);
+  await ask("GET","kuvo/info");
+  const name = "watch_for_change", args = {every:"5m",check:"echo watched",note:"Tell me"};
+  await box.agents.holdTurn(session,{name,args});
+  for (const [answer, watches] of [["reject", 0], ["once", 1]]) {
+    const pending = ask("POST","kuvo/agent-tools",{session:child,name,arguments:args});
+    const card = await until(async () => (await sessionAsks(record,session))[0], "No watch approval", 10000);
+    assert.deepEqual(card.resources,[args.check]);
+    assert.equal(wakesOf(box.home,session).watches.length,0);
+    await answerSessionAsk(record,session,card.id,{answer});
+    const result = await pending;
+    assert.equal(result.json.isError,answer === "reject",result.text);
+    assert.equal(wakesOf(box.home,session).watches.length,watches);
+  }
+  assert.equal(wakesOf(box.home,child).watches.length,0);
+  await box.agents.finishTurn(session);
 });
 
 for (const approval of ["fullAccess", "askFirst"]) test(`Restoring an agent tab respects current permissions in ${approval}`, tabCases, async t => {
