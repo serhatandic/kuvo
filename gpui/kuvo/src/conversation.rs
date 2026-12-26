@@ -3428,7 +3428,7 @@ impl Render for ConversationView {
             let left = self.working_room.left(window, cx);
             // (A little more than the gap between messages, so the last one's Copy and Quote, drawn in
             // that gap, stay clear of the composer.)
-            let list = list.bottom_space(left + space::S2);
+            let list = list.track_text(&self.selection).bottom_space(left + space::S2);
             // One selection over all its messages: drag, double and triple click, shift-click, ⌘A
             // and ⌘C, and a right-click's Copy.
             let list = if find.is_some() { list.top_space(find::inset()) } else { list };

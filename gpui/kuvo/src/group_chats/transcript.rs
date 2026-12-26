@@ -308,7 +308,7 @@ impl Chat {
                 cx.defer(move |cx| data.update(cx, |data, cx| data.read_earlier(cx)));
             }
             view.read(cx).row(i, &view, cx)
-        });
+        }).track_text(&self.selection);
         // The status row has S8 below it. Without it, S3 stays below the messages.
         let list = if self.says_status() { list } else { list.bottom_space(S3 + self.working_room.left(window, cx)) };
         let scroll = self.list.clone();
