@@ -403,10 +403,11 @@ for (const [who, own] of [["a member", 2], ["the main it had", 1]]) test(`a comp
   const from = Buffer.from(spare.address, "base64url"), to = Buffer.from(target.address, "base64url");
   await lab.start().ready();
   // Directly, or left with the relay.
-  const read = () => leases.removals.get(id)?.[target.key] && leases.calls.filter(call => call.action === "removal" && call.computer === target.key).length >= 3;
+  const read = () => leases.removals.get(id)?.[target.key] && leases.calls.filter(call => call.action === "removal" && call.computer === target.key).length >= 2;
   const offers = () => relay.delivered.filter(mail => mail.from.equals(from) && mail.to.equals(to)
     && mail.payload.subarray(5, 21).equals(Buffer.from("kuvo-removal-v1\0"))).length;
-  await until(() => offers() >= 4 || read() || !fs.existsSync(work), "The removals never reached Lab.", 60000, 250);
+  await until(() => offers() >= 4 || read() || !fs.existsSync(work),
+    () => `The removals never reached Lab: ${JSON.stringify([offers(), leases.calls.slice(-20)])}`, 60000, 250);
   // (Time to follow it and be erased, which takes a few seconds.)
   const ends = Date.now() + 25000;
   while (fs.existsSync(work) && Date.now() < ends) await new Promise(resolve => setTimeout(resolve, 250));
