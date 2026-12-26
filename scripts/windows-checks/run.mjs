@@ -72,7 +72,7 @@ if (kind !== "conformance") throw new Error("Only native conformance checks are 
   }
   // The released machine homes the updates area's Linux installer cases start from, made from the
   // staged tags as the coverage map says.
-  if (!native && areas.includes("updates") && !process.env.KUVO_CONFORMANCE_RELEASED_MACHINES) {
+  if (!native && areas.includes("updates-install") && !process.env.KUVO_CONFORMANCE_RELEASED_MACHINES) {
     const cache = fs.mkdtempSync(path.join(process.env.TEMP, "released-machines-"));
     const generator = pathToFileURL(path.join(runner, "compat", "generate.mjs")).href;
     const made = spawnSync("node", ["--input-type=module", "-e",
