@@ -1,18 +1,24 @@
 //! The stdio MCP forwarder an agent starts in its sandbox (`kuvo-box mcp`):
 //! each message goes to the box's tools relay with this session's key, and
-//! each answer comes back on stdout. Only the relay's address and the key
-//! are given to it (`KUVO_TOOL_RELAY`, `KUVO_TOOL_RELAY_KEY`), with the
-//! longest a tool may take (`KUVO_TOOL_TIMEOUT`, milliseconds).
+//! each answer comes back on stdout. Only the relay's socket and the key
+//! are given to it (`KUVO_TOOL_SOCKET`, `KUVO_TOOL_RELAY_KEY`), with the
+//! longest a tool may take (`KUVO_TOOL_TIMEOUT`, milliseconds). The socket is
+//! this account's alone, so the key is never said to anyone but Kuvo.
 //!
 //! While the relay restarts (a box update), a call waits for it and is sent
 //! again with the same `kuvo.operation`, so the tool does it once. A browser
 //! call is not sent again: it may have acted already.
 
-use futures_util::StreamExt;
+use http::{Request, Response, Uri, header};
+use http_body_util::{BodyExt, Full};
+use hyper::body::{Bytes, Incoming};
+use hyper_util::rt::TokioIo;
+use kuvo_os::ipc::{Channel, Endpoint, LocalStream};
 use serde_json::{Map, Value, json};
 use std::{
     collections::HashMap,
     io,
+    path::Path,
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
@@ -27,16 +33,40 @@ use tokio_util::sync::CancellationToken;
 const RETRY_FOR: Duration = Duration::from_secs(80);
 const NOTIFY_WAIT: Duration = Duration::from_secs(5);
 
+/// What it's given: the relay's socket, this session's key, and the longest a tool may take.
+pub const SOCKET: &str = "KUVO_TOOL_SOCKET";
+pub const KEY: &str = "KUVO_TOOL_RELAY_KEY";
+pub const TIMEOUT: &str = "KUVO_TOOL_TIMEOUT";
+
 /// Where the relay is, and this session's key.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Relay {
-    pub url: String,
-    pub key: String,
+    at: At,
+    key: String,
     /// The longest one tool may take.
-    pub timeout: Duration,
+    timeout: Duration,
+}
+
+#[derive(Clone)]
+enum At {
+    Socket(Endpoint),
+    /// COMPAT(2027-03-26): What releases up to beta 104 gave an agent: one kept through an update may
+    /// still start this program with it. Goes when no supported predecessor's agent can remain.
+    Address { host: String, path: String },
 }
 
 impl Relay {
+    pub fn socket(path: &Path, key: String, timeout: Duration) -> io::Result<Self> {
+        Ok(Self { at: At::Socket(Endpoint::told(path, Channel::Tools)?), key, timeout })
+    }
+
+    pub fn address(url: &str, key: String, timeout: Duration) -> io::Result<Self> {
+        let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "KUVO_TOOL_RELAY isn't an address.");
+        let url: Uri = url.parse().map_err(|_| invalid())?;
+        let host = url.authority().ok_or_else(invalid)?.to_string();
+        Ok(Self { at: At::Address { host, path: url.path().to_owned() }, key, timeout })
+    }
+
     /// The relay as the agent's environment gives it.
     pub fn from_env() -> io::Result<Self> {
         let read = |name: &str| {
@@ -44,24 +74,73 @@ impl Relay {
                 io::Error::new(io::ErrorKind::InvalidInput, format!("{name} isn't set."))
             })
         };
-        Ok(Self {
-            url: read("KUVO_TOOL_RELAY")?,
-            key: read("KUVO_TOOL_RELAY_KEY")?,
-            // As the bridge's forwarder reads it: a missing or bad value
-            // leaves only the restart allowance.
-            timeout: Duration::from_millis(
-                std::env::var("KUVO_TOOL_TIMEOUT")
-                    .ok()
-                    .and_then(|value| value.trim().parse().ok())
-                    .unwrap_or(0),
-            ),
+        // As the bridge's forwarder reads it: a missing or bad value
+        // leaves only the restart allowance.
+        let timeout = Duration::from_millis(read(TIMEOUT).ok().and_then(|value| value.trim().parse().ok()).unwrap_or(0));
+        match std::env::var_os(SOCKET) {
+            Some(path) => Self::socket(Path::new(&path), read(KEY)?, timeout),
+            None => Self::address(&read("KUVO_TOOL_RELAY")?, read(KEY)?, timeout),
+        }
+    }
+
+    async fn connect(&self) -> io::Result<LocalStream> {
+        Ok(match &self.at {
+            At::Socket(endpoint) => endpoint.connect().await?,
+            At::Address { host, .. } => Box::new(tokio::net::TcpStream::connect(host).await?),
         })
+    }
+
+    fn request(&self, method: http::Method, session: Option<String>) -> http::request::Builder {
+        let (host, path) = match &self.at {
+            At::Socket(_) => ("kuvo", "/mcp"),
+            At::Address { host, path } => (host.as_str(), path.as_str()),
+        };
+        let request = Request::builder().method(method).uri(path)
+            .header(header::HOST, host)
+            .header(header::AUTHORIZATION, &self.key)
+            .header("X-Kuvo-Tool-Forwarder", "1");
+        match session {
+            Some(session) => request.header("Mcp-Session-Id", session),
+            None => request,
+        }
+    }
+
+    /// One request on a connection of its own, and its answer's beginning.
+    async fn ask(&self, request: http::request::Builder, body: String) -> Result<Response<Incoming>, Failed> {
+        let request = request.body(Full::new(Bytes::from(body))).map_err(|_| Failed::Sent)?;
+        let stream = self.connect().await.map_err(|_| Failed::Unreached)?;
+        let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(|_| Failed::Unreached)?;
+        // (It ends with the answer, or once nobody waits for that.)
+        tokio::spawn(connection);
+        sender.send_request(request).await.map_err(|_| Failed::Sent)
+    }
+}
+
+/// Why there's no answer.
+enum Failed {
+    /// Nobody was there: nothing was said.
+    Unreached,
+    /// It may have been heard.
+    Sent,
+}
+
+fn streams(response: &Response<Incoming>) -> bool {
+    response.headers().get(header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).is_some_and(|kind| kind.starts_with("text/event-stream"))
+}
+
+/// The next piece of an answer; none once it's over.
+async fn piece(answer: &mut Incoming) -> Result<Option<Bytes>, Failed> {
+    loop {
+        match answer.frame().await {
+            Some(Ok(frame)) => if let Ok(data) = frame.into_data() { return Ok(Some(data)) },
+            Some(Err(_)) => return Err(Failed::Sent),
+            None => return Ok(None),
+        }
     }
 }
 
 struct Shared {
     relay: Relay,
-    client: reqwest::Client,
     session: Mutex<Option<String>>,
     calls: Mutex<HashMap<String, CancellationToken>>,
     output: mpsc::Sender<Value>,
@@ -75,12 +154,6 @@ pub async fn forward(
     input: impl AsyncBufRead + Unpin,
     mut output: impl AsyncWrite + Unpin + Send + 'static,
 ) -> io::Result<()> {
-    // The relay is on this computer: never through a proxy.
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(io::Error::other)?;
     let (answers, mut written) = mpsc::channel::<Value>(64);
     let writer = tokio::spawn(async move {
         while let Some(answer) = written.recv().await {
@@ -94,7 +167,6 @@ pub async fn forward(
     let (listen, listening) = watch::channel(false);
     let shared = Arc::new(Shared {
         relay,
-        client,
         session: Mutex::new(None),
         calls: Mutex::new(HashMap::new()),
         output: answers,
@@ -227,22 +299,15 @@ impl Shared {
             }
         }
         loop {
-            let mut request = self.client.get(&self.relay.url)
-                .header("Authorization", &self.relay.key)
-                .header("X-Kuvo-Tool-Forwarder", "1")
-                .header("Accept", "text/event-stream");
             let session = self.session.lock().expect("the session is never poisoned").clone();
-            if let Some(session) = session {
-                request = request.header("Mcp-Session-Id", session);
-            }
-            if let Ok(response) = request.send().await
+            let request = self.relay.request(http::Method::GET, session).header(header::ACCEPT, "text/event-stream");
+            if let Ok(response) = self.relay.ask(request, String::new()).await
                 && response.status().is_success()
-                && response.headers().get("content-type").and_then(|v| v.to_str().ok())
-                    .is_some_and(|v| v.starts_with("text/event-stream"))
+                && streams(&response)
             {
-                let mut chunks = response.bytes_stream();
+                let mut chunks = response.into_body();
                 let mut pending = Vec::new();
-                while let Some(Ok(chunk)) = chunks.next().await {
+                while let Ok(Some(chunk)) = piece(&mut chunks).await {
                     pending.extend_from_slice(&chunk);
                     while let Some(end) = pending.iter().position(|byte| *byte == b'\n') {
                         let line: Vec<u8> = pending.drain(..=end).collect();
@@ -284,7 +349,7 @@ impl Shared {
                     }
                 }
                 Err(error) => {
-                    if !replay && !error.is_connect() {
+                    if !replay && matches!(error, Failed::Sent) {
                         break;
                     }
                 }
@@ -304,34 +369,26 @@ impl Shared {
         body: String,
         wait: Option<Duration>,
         initialize: Option<bool>,
-    ) -> Result<(u16, Option<Value>), reqwest::Error> {
+    ) -> Result<(u16, Option<Value>), Failed> {
         let browser_progress = serde_json::from_str::<Value>(&body).is_ok_and(|message| {
             message["method"] == "tools/call"
                 && kuvo_store::own_tools::runs(&message["params"]).is_some_and(|name| name.starts_with("browser_"))
                 && !message["params"]["_meta"]["progressToken"].is_null()
         });
-        let mut request = self
-            .client
-            .post(&self.relay.url)
-            .header("Content-Type", "application/json")
-            .header("Authorization", &self.relay.key)
-            .header("X-Kuvo-Tool-Forwarder", "1")
-            .body(body);
-        if browser_progress {
-            request = request.header("Accept", "application/json, text/event-stream");
-        }
         let session = self
             .session
             .lock()
             .expect("the session is never poisoned")
             .clone();
-        if let Some(session) = session {
-            request = request.header("Mcp-Session-Id", session);
+        let mut request = self.relay.request(http::Method::POST, session).header(header::CONTENT_TYPE, "application/json");
+        if browser_progress {
+            request = request.header(header::ACCEPT, "application/json, text/event-stream");
         }
-        if let Some(wait) = wait {
-            request = request.timeout(wait);
-        }
-        let response = request.send().await?;
+        let asked = self.relay.ask(request, body);
+        let response = match wait {
+            Some(wait) => tokio::time::timeout(wait, asked).await.map_err(|_| Failed::Sent)??,
+            None => asked.await?,
+        };
         let status = response.status();
         if !status.is_success() || initialize.is_none() {
             return Ok((status.as_u16(), None));
@@ -342,13 +399,11 @@ impl Shared {
             *self.session.lock().expect("the session is never poisoned") =
                 session.to_str().ok().map(str::to_owned);
         }
-        if response.headers().get("content-type").and_then(|v| v.to_str().ok())
-            .is_some_and(|v| v.starts_with("text/event-stream"))
-        {
-            let mut chunks = response.bytes_stream();
+        if streams(&response) {
+            let mut chunks = response.into_body();
             let mut pending = Vec::new();
-            while let Some(chunk) = chunks.next().await {
-                pending.extend_from_slice(&chunk?);
+            while let Some(chunk) = piece(&mut chunks).await? {
+                pending.extend_from_slice(&chunk);
                 while let Some(end) = pending.iter().position(|b| *b == b'\n') {
                     let line: Vec<u8> = pending.drain(..=end).collect();
                     let Some(data) = line.strip_prefix(b"data: ") else { continue; };
@@ -361,7 +416,8 @@ impl Shared {
             }
             return Ok((status.as_u16(), None));
         }
-        let answer = response.json::<Value>().await?;
+        let answer = response.into_body().collect().await.map_err(|_| Failed::Sent)?.to_bytes();
+        let answer = serde_json::from_slice(&answer).map_err(|_| Failed::Sent)?;
         Ok((status.as_u16(), Some(answer)))
     }
 }
@@ -409,12 +465,7 @@ mod tests {
         let (output, mut answers) = mpsc::channel(1);
         let waiting = CancellationToken::new();
         let shared = Arc::new(Shared {
-            relay: Relay {
-                url: "http://127.0.0.1:0".into(),
-                key: "fixture".into(),
-                timeout: Duration::from_secs(1),
-            },
-            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            relay: Relay::address("http://127.0.0.1:0", "fixture".into(), Duration::from_secs(1)).unwrap(),
             session: Mutex::new(None),
             calls: Mutex::new(HashMap::from([(key_of(&json!(1)), waiting.clone())])),
             output,

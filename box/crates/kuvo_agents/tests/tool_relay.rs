@@ -157,11 +157,7 @@ async fn a_running_stdio_agent_hears_that_its_integrations_changed() {
     let (mut send, input) = tokio::io::duplex(1 << 16);
     let (output, recv) = tokio::io::duplex(1 << 16);
     let forwarding = tokio::spawn(kuvo_agents::tool_forwarder::forward(
-        kuvo_agents::tool_forwarder::Relay {
-            url: tools.url.clone(),
-            key: tools.authorization,
-            timeout: tools.timeout,
-        },
+        kuvo_agents::tool_forwarder::Relay::address(&tools.url, tools.authorization, tools.timeout).unwrap(),
         BufReader::new(input),
         output,
     ));
@@ -239,6 +235,61 @@ async fn an_agent_that_outlived_its_resident_reaches_its_tools_at_the_same_addre
         assert_eq!(said(&answer), "ses_one");
         assert_eq!(call(&two, 2, None).await.0, 401);
         next.shutdown().await;
+    }
+}
+
+/// A run folder as a resident leaves it: its pipes on Windows are named by the key there.
+fn run_folder(home: &Path) -> PathBuf {
+    let record = home.join("run/agents/relay.json");
+    std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+    std::fs::write(home.join("run/socket.key"), "ab".repeat(32)).unwrap();
+    record
+}
+
+/// An agent's tools come by a socket of this account's alone. While Kuvo restarts somebody else has
+/// its old port: they hear nothing, and the call is answered once Kuvo is back. At a home whose
+/// path is longer than a socket's address, too.
+#[tokio::test]
+async fn a_call_during_a_restart_waits_for_kuvo_and_is_never_said_to_whoever_has_its_port() {
+    use kuvo_agents::{tool_forwarder::{Relay, forward}, tool_relay::AgentTools};
+    let scratch = tempfile::tempdir().unwrap();
+    for home in [scratch.path().join("short"), scratch.path().join("long".repeat(30))] {
+        let record = run_folder(&home);
+        let start = || {
+            let relay = ToolRelay::new(Some(record.clone()), program("said", None)).unwrap();
+            relay.set_forwarder(Some("kuvo-box".into()));
+            relay
+        };
+        let first = start();
+        let Some(AgentTools::Stdio { env, .. }) = first.agent_tools("ses_one", 1, true).await.unwrap() else { panic!("the forwarder") };
+        let given = |name: &str| env.get(std::ffi::OsStr::new(name)).map(|value| value.to_str().unwrap().to_owned());
+        assert_eq!(given("KUVO_TOOL_RELAY"), None, "no address anyone could take");
+        let port = first.port().await.unwrap();
+        let relay = Relay::socket(Path::new(&given("KUVO_TOOL_SOCKET").unwrap()), given("KUVO_TOOL_RELAY_KEY").unwrap(), Duration::from_secs(5)).unwrap();
+        let (mut send, input) = tokio::io::duplex(1 << 16);
+        let (output, replies) = tokio::io::duplex(1 << 16);
+        let forwarding = tokio::spawn(forward(relay, BufReader::new(input), output));
+        let mut replies = BufReader::new(replies).lines();
+        let mut ask = async |id: u64| send.write_all(format!("{}\n", json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":"show_in_panel","arguments":{}}})).as_bytes()).await.unwrap();
+        let mut answer = async || {
+            let line = tokio::time::timeout(Duration::from_secs(20), replies.next_line()).await.expect("no answer").unwrap().unwrap();
+            serde_json::from_str::<Value>(&line).unwrap()
+        };
+        ask(1).await;
+        assert_eq!(said(&answer().await), "ses_one");
+
+        first.shutdown().await;
+        drop(first);
+        let stranger = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+        ask(2).await;
+        assert!(tokio::time::timeout(Duration::from_secs(1), stranger.accept()).await.is_err(), "somebody else was called");
+        let next = start();
+        assert_ne!(next.port().await.unwrap(), port, "that port is still theirs");
+        let back = answer().await;
+        assert_eq!((back["id"].as_u64(), said(&back)), (Some(2), "ses_one"));
+        assert!(stranger.accept().now_or_never().is_none());
+        next.shutdown().await;
+        forwarding.abort();
     }
 }
 
@@ -1151,11 +1202,7 @@ impl Forwarded {
     fn start(server: &RelayedServer) -> Self {
         let (send, input) = tokio::io::duplex(1 << 16);
         let (output, replies) = tokio::io::duplex(1 << 16);
-        let relay = kuvo_agents::tool_forwarder::Relay {
-            url: server.url.clone(),
-            key: server.authorization.clone(),
-            timeout: server.timeout,
-        };
+        let relay = kuvo_agents::tool_forwarder::Relay::address(&server.url, server.authorization.clone(), server.timeout).unwrap();
         tokio::spawn(kuvo_agents::tool_forwarder::forward(relay, BufReader::new(input), output));
         Self { send, replies: BufReader::new(replies).lines() }
     }

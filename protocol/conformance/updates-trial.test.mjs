@@ -379,8 +379,11 @@ for (const matches of [true, false]) test(matches
   }
 });
 
-for (const rollback of [false, true]) test("a held forwarder keeps its tool connection through " +
-  (rollback ? "rollback" : "confirmation"), { timeout: 120000 }, async t => {
+// Through the tools' own socket, and by the address an agent was given before there was one.
+for (const door of ["socket", "address"]) for (const rollback of [false, true]) test("a held forwarder keeps its tool connection through " +
+  (rollback ? "rollback" : "confirmation") + (door === "address" ? ", at the address of an earlier release" : ""), {
+  timeout: 120000, skip: door === "socket" && process.platform === "win32" && "a pipe's name isn't its place",
+}, async t => {
   const { computer, relay } = await bench(t);
   const here = await computer("Forwarder");
   const { home, env } = here;
@@ -389,8 +392,10 @@ for (const rollback of [false, true]) test("a held forwarder keeps its tool conn
   assert.equal((await request(await first.ready(), "GET", "kuvo/info", undefined, headers)).status, 200);
   const tools = readJSON(path.join(home, "run/agents/relay.json"));
   assert.ok(tools.keys["@engine"]);
-  const client = launch(boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN || boxBinary().file).file, ["mcp"], {
-    ...env, KUVO_HOME: home, KUVO_TOOL_RELAY: `http://127.0.0.1:${tools.port}/mcp`,
+  const socketPath = path.join(home, "run/agents/tools.sock");
+  const program = door === "address" && process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN || boxBinary().file;
+  const client = launch(boxBinary(program).file, ["mcp"], {
+    ...env, KUVO_HOME: home, ...door === "socket" ? { KUVO_TOOL_SOCKET: socketPath } : { KUVO_TOOL_RELAY: `http://127.0.0.1:${tools.port}/mcp` },
     KUVO_TOOL_RELAY_KEY: `Bearer ${tools.keys["@engine"]}`, KUVO_TOOL_TIMEOUT: "960000",
   }, home, "pipe");
   t.after(() => client.stop());
@@ -415,8 +420,8 @@ for (const rollback of [false, true]) test("a held forwarder keeps its tool conn
   const trial = here.start(boxBinary(path.join(home, next, process.platform === "win32" ? "kuvo-box.exe" : "kuvo-box")));
   await health(here, trial);
   // A refused connection starts the released forwarder's 80 second retry
-  // timer. The old address must already accept connections with no dispatch.
-  const socket = createConnection(tools.port, "127.0.0.1");
+  // timer. The old place must already accept connections with no dispatch.
+  const socket = door === "socket" ? createConnection(socketPath) : createConnection(tools.port, "127.0.0.1");
   try { await once(socket, "connect"); } finally { socket.destroy(); }
   let answered = false;
   const call = ask(2, "tools/call", { name: "find_tools", arguments: { query: "schedule_wake_up" } })

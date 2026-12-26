@@ -1460,23 +1460,33 @@ impl Connections {
         Vec::new()
     }
 
-    pub async fn start_relay(self: &Arc<Self>) -> Result<RelayServer, std::io::Error> {
-        let before = self.stored_relay();
-        let key = before.as_ref().map(|r| r.key.clone()).unwrap_or_else(new_key);
-        let listener = match before.as_ref().map(|r| r.port) {
-            Some(p) => match TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], p))).await {
-                Ok(l) => l,
-                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?,
-                Err(e) => return Err(e),
-            },
-            None => TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?,
-        };
-        let port = listener.local_addr()?.port();
-        let rec = RelayRecord { port, key };
-        // A valid saved key is reused. Only a new listener address needs publication.
-        if before.is_none_or(|stored| stored.port != port) {
-            kuvo_store::files::write_atomic(&self.endpoint_file, &serde_json::to_vec(&rec).map_err(std::io::Error::other)?)?;
+    /// The tools kept from the last run, at this run's `port`.
+    fn move_tools_to(&self, port: u16) -> std::io::Result<()> {
+        let index = self.installations.marketplace_dir.join("mcp-tools-v1.json");
+        let Some(kept) = kuvo_store::files::read(&index)? else { return Ok(()) };
+        let moved = serde_json::from_slice::<Map<String, Value>>(&kept).ok().and_then(|mut tools| {
+            for tool in tools.values_mut().filter(|tool| !tool["url"].is_null()) {
+                let mut address = Url::parse(tool["url"].as_str()?).ok()?;
+                address.set_port(Some(port)).ok()?;
+                tool["url"] = json!(address.as_str());
+            }
+            serde_json::to_vec(&tools).ok()
+        });
+        match moved.map(|moved| kuvo_store::files::write_atomic(&index, &moved)) {
+            Some(Ok(())) => Ok(()),
+            // (Made again from what's installed: better none until then than an old address.)
+            _ => fs::remove_file(&index),
         }
+    }
+
+    pub async fn start_relay(self: &Arc<Self>) -> Result<RelayServer, std::io::Error> {
+        // An address of this run's own: the last one may be another account's by now, and nothing
+        // is ever sent there. What Kuvo calls is moved to the new one before anything reads it.
+        let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await?;
+        let port = listener.local_addr()?.port();
+        let rec = RelayRecord { port, key: self.stored_relay().map_or_else(new_key, |kept| kept.key) };
+        self.move_tools_to(port)?;
+        kuvo_store::files::write_atomic(&self.endpoint_file, &serde_json::to_vec(&rec).map_err(std::io::Error::other)?)?;
         if let Ok(mut g) = self.relay.lock() { *g = Some(rec); }
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
         let me = self.clone();

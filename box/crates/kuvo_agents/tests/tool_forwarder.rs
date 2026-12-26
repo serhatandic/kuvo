@@ -94,11 +94,7 @@ impl Agent {
 fn start(port: u16) -> Agent {
     let (input, agent_input) = tokio::io::duplex(1 << 16);
     let (agent_output, output) = tokio::io::duplex(1 << 16);
-    let relay = Relay {
-        url: format!("http://127.0.0.1:{port}/mcp"),
-        key: "Bearer fixture".into(),
-        timeout: Duration::from_secs(5),
-    };
+    let relay = Relay::address(&format!("http://127.0.0.1:{port}/mcp"), "Bearer fixture".into(), Duration::from_secs(5)).unwrap();
     tokio::spawn(forward(relay, BufReader::new(agent_input), agent_output));
     Agent { input, output: BufReader::new(output).lines() }
 }
