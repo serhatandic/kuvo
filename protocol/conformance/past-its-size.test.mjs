@@ -62,9 +62,9 @@ test("with every list far past its size commands start, messages are answered, a
     return fs.readdirSync(folder).filter(name => name.endsWith(".json")).map(name => readJSON(path.join(folder, name)));
   };
   const made = await ask("POST", "kuvo/sessions", { folder: lab.home, model: { providerID: claude.provider, id: "opus" }, approval: "fullAccess" });
-  const session = made.info?.id ?? made.id, over = path.join(lab.home, "../over");
+  const session = made.info?.id ?? made.id;
   await lab.prompt(session, "Begin.");
-  for (let n = 0; n < MANY; n++) await run(session, `: ${long}; while [ ! -e '${over}' ]; do sleep 1; done`);
+  for (let n = 0; n < MANY; n++) await run(session, `: ${long}; sleep 600`);
   lab.go("begun");
   await lab.idles(session);
   for (const [id, note] of [[session, "Look again tomorrow."], ["ses_helper", "Look at the release."]]) {
@@ -75,20 +75,20 @@ test("with every list far past its size commands start, messages are answered, a
   saveRunning(lab.home, { [session]: { commands: left } });
   const shown = async () => (await lab.work()).sessions[session]?.commands;
   let count;
-  const all = async () => (count = await shown()) === 2000 + MANY;
-  await until(all, () => `${count} are listed.`, 20000, 100);
+  const lists = (many, when) => until(async () => (count = await shown()) === many, () => `${count} are listed ${when}.`, 20000, 100);
+  await lists(2000 + MANY, "at first");
 
   await lab.stop();
   const grown = outgrow(lab.home);
   assert.ok(grown.length > 15, grown.join("\n"));
   await lab.start();
   assert.equal(commands().length, MANY);
-  await until(all, () => `${count} are listed after the restart.`, 20000, 100);
+  // (A restart ends Kuvo's own commands, and their conversation is told.)
+  await lists(2000, "after the restart");
   assert.equal((await ask("GET", "kuvo/sessions/list")).sessions[session].title !== undefined, true);
 
   await lab.prompt(session, "Go on.");
-  await lab.idles(session, 2);
-  assert.ok(claude.texts(await lab.rows(session)).includes("Answer 1."));
+  await until(async () => claude.texts(await lab.rows(session)).includes("Answer 1."), "The message wasn't answered.", 60000, 200);
   await run(session, "echo started");
   await until(() => commands().length === MANY + 1, "No command started.");
   const [wake] = wakesOf(lab.home, "bot_helper").wakes;
@@ -96,8 +96,7 @@ test("with every list far past its size commands start, messages are answered, a
   await ask("POST", "kuvo/wakes/ses_helper/now", { wake: wake.name });
   await lab.idles("ses_helper", 1, "The bot never woke.");
   assert.equal(wakesOf(lab.home, session).wakes.length, 1);
-  // Every command goes on as it was, and its end is told.
-  write(over, "");
-  await until(() => commands().every(command => command.state === "done" && command.woken), () => JSON.stringify(commands().map(({ state, woken }) => [state, woken])), 60000, 200);
+  // Every command's end is told: those the restart ended too.
+  await until(() => commands().every(command => command.state !== "running" && command.woken), () => JSON.stringify(commands().filter(command => !command.woken).map(({ state }) => state)), 60000, 200);
   assert.ok(!fs.existsSync(path.join(lab.home, "refused-writes.txt")));
 });
