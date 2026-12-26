@@ -453,6 +453,19 @@ async fn a_turn_that_begins_is_told_once_and_by_what_changed() {
 }
 
 #[tokio::test]
+async fn a_rename_is_one_message_with_the_name() {
+    let (two, ..) = both().await;
+    // (The newest, so that the announcement names it too.)
+    let last = lists("studio", 2, &[(299, Some("Another name"))]);
+    two.at(0).local(last.clone()).await;
+    let said = two.arrived(&[(0, &last)]).await;
+    let (list, agents) = (kinds(&said, 0, "setupListsDelta"), kinds(&said, 0, "agentsDelta"));
+    assert_eq!((list.len(), agents.len()), (1, 1), "{said:?}");
+    assert_eq!(list[0].2, agents[0].2, "one message: {said:?}");
+    assert!(list[0].2 < 700, "{said:?}");
+}
+
+#[tokio::test]
 async fn a_lost_change_is_made_good_within_minutes_and_a_quiet_hour_sends_nothing_whole() {
     let (two, _, lab) = both().await;
     let began = tokio::time::Instant::now();

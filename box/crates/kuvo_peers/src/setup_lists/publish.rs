@@ -631,9 +631,10 @@ async fn publish_round(
         let changed = needs("activity") || previous.activity.get(&peer.key).is_none_or(|(hash, _, checked)| {
             *hash != activity_digest || revisions && !checked
         });
-        // Goes along with what's at work, which changes with it, or this minute's mail.
+        // Goes along with what's at work, which changes with it, or this minute's mail, or else the
+        // change in the lists.
         let mut agents_change = None;
-        let joins = revisions && !forced && !away && (refresh.heartbeat || changed);
+        let joins = revisions && !forced && !away;
         if forced
             || before.is_none_or(|sent| {
                 &sent.digest != announcement_digest
@@ -860,6 +861,12 @@ async fn publish_round(
             } else {
                 send_activity(relay, &host, &activity, activity_digest, revisions, now, fields, previous).await;
             }
+        } else if agents_change.is_some() || lists_change.is_some() {
+            let mut fields = json!({"at": now});
+            for (field, change) in [("agentsDelta", agents_change), ("setupListsDelta", lists_change)] {
+                if let Some(change) = change { fields[field] = change; }
+            }
+            let _ = relay.mail(host, envelope(fields)).await;
         }
     }
     if let Some(bytes) = told_now {

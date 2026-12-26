@@ -230,7 +230,8 @@ that base with `setupListsAt`. Only an exact match renews it. Earlier delta read
 still get an empty delta each minute, and whole-list readers still get full copies.
 With `line.setup-list-rows`, bots and projects that changed go one by one: `botRows` and
 `projectRows`, with `botsGone` and `projectsGone` for the others. Projects are then in the order of
-their folders.
+their folders. With `line.setup-list-fields`, a session that changed goes in `sessionFields`: by its
+ID, each field that changed as it is now, or `null` where it's gone. A new one stays in `sessions`.
 
 A box that just started doesn't know what the others kept. With `line.setup-lists-check` it asks
 instead of sending everything: `setupListsCheck` has a digest of each section in `parts`, and in

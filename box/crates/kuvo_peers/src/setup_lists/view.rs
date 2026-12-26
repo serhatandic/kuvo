@@ -725,6 +725,7 @@ impl View {
         features.push(delta::REVISION);
         features.push(delta::CHECK);
         features.push(delta::ROWS);
+        features.push(delta::FIELDS);
         features.push(AGENTS_REVISION);
         features.push(AGENTS_DELTA);
         features.push(ARCHIVE_REVISION);
