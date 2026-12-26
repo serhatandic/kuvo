@@ -144,6 +144,67 @@ pub(crate) fn memory_work_queue_mails(payload: Value, at: i64) -> Option<Vec<Env
     queue_mails(payload, at, true)
 }
 
+/// What a computer answered another's request with, on its way back.
+pub struct Answered<'a> {
+    pub status: u16,
+    pub value: Value,
+    /// It may have changed something, so one that went well is never said to have failed.
+    pub changes: bool,
+    /// The computer that answers, by its name.
+    pub here: &'a str,
+}
+
+/// An answer to another computer's request, as mail (`payload`: how it's worded there). It always
+/// goes: one too large for mail is answered without what's large in it, as who asked would wait for
+/// it in vain, and ask again.
+pub fn answer_mails(answer: Answered, at: i64, payload: impl Fn(u16, Value) -> Value) -> Vec<Envelope> {
+    answered(answer, at, false, payload)
+}
+
+/// See [`memory_work_queue_mails`].
+pub(crate) fn memory_answer_mails(answer: Answered, at: i64, payload: impl Fn(u16, Value) -> Value) -> Vec<Envelope> {
+    answered(answer, at, true, payload)
+}
+
+fn answered(answer: Answered, at: i64, memory: bool, payload: impl Fn(u16, Value) -> Value) -> Vec<Envelope> {
+    queue_mails(payload(answer.status, answer.value.clone()), at, memory)
+        .or_else(|| {
+            let (status, value) = answer.shortened();
+            queue_mails(payload(status, value), at, memory)
+        })
+        .unwrap_or_default()
+}
+
+impl Answered<'_> {
+    /// The most one field of an answer too large to go may take, to stay in it.
+    const SHORT: usize = 64 * 1024;
+
+    fn shortened(self) -> (u16, Value) {
+        // (A tool's refusal is an answer that went well, and says so itself.)
+        let went = (200..300).contains(&self.status) && self.value["isError"] != true;
+        let too_large = format!("What {} answered is too large to send here. Open it there.", self.here);
+        if went && !self.changes {
+            return (413, json!({"message": too_large}));
+        }
+        let fields = match self.value {
+            Value::Object(fields) => fields,
+            _ => Default::default(),
+        };
+        let mut value: serde_json::Map<String, Value> = fields
+            .into_iter()
+            .filter(|(name, value)| name.len() + value.to_string().len() <= Self::SHORT)
+            .take(32)
+            .collect();
+        if went {
+            value.entry("text").or_insert_with(|| format!("Done on {}. Its answer is too large to send here.", self.here).into());
+        } else {
+            let said = if (200..300).contains(&self.status) { "text" } else { "message" };
+            value.entry(said).or_insert_with(|| too_large.into());
+        }
+        (self.status, value.into())
+    }
+}
+
 fn queue_mails(payload: Value, at: i64, memory: bool) -> Option<Vec<Envelope>> {
     if !payload.is_object() {
         return None;
@@ -190,6 +251,36 @@ mod tests {
             s: String::new(),
         };
         encoded.as_bytes().chunks(PART_BYTES).enumerate().map(part).collect()
+    }
+
+    /// Who asked reads the answer that came, never waits for one that couldn't be sent.
+    #[test]
+    fn an_answer_too_large_for_mail_goes_without_what_is_large_in_it() {
+        let large = "x".repeat(7_000_000);
+        let read = |mails: Vec<Envelope>| {
+            let mut parts = Parts::default();
+            mails.into_iter().find_map(|mail| match mail.0["workQueue"].get("part") {
+                Some(part) => parts.add(serde_json::from_value(part.clone()).unwrap()).map(|whole| serde_json::from_slice(&whole).unwrap()),
+                None => Some(mail.0["workQueue"].clone()),
+            }).expect("an answer")
+        };
+        let ask = |status, value: Value, changes| read(answer_mails(Answered { status, value, changes, here: "Studio" }, 42, |status, value| json!({"acted":{"id":"wqa_1","status":status,"value":value}})));
+
+        let kept = ask(200, json!({"notes":["y".repeat(2_000_000)]}), false);
+        assert_eq!(kept["acted"]["value"]["notes"][0].as_str().unwrap().len(), 2_000_000, "one that fits goes whole");
+        let looked = ask(200, json!({"notes":[large]}), false);
+        assert_eq!((&looked["acted"]["id"], &looked["acted"]["status"]), (&json!("wqa_1"), &json!(413)));
+        assert!(looked["acted"]["value"]["message"].as_str().unwrap().contains("Studio"));
+        let made = ask(200, json!({"createdItem":"wqi_1","isError":false,"text":large,"item":{"title":"Small"},"copy":{"notes":[large]}}), true);
+        let value = &made["acted"]["value"];
+        assert_eq!((&made["acted"]["status"], &value["createdItem"], &value["isError"]), (&json!(200), &json!("wqi_1"), &json!(false)), "it was done");
+        assert_eq!((&value["item"]["title"], value.get("copy")), (&json!("Small"), None), "what's small in it stays");
+        assert!(value["text"].as_str().unwrap().starts_with("Done on Studio"));
+        assert_eq!(ask(409, json!({"message":large}), true)["acted"]["status"], 409);
+        let refused = ask(200, json!({"isError":true,"text":large}), true);
+        let value = &refused["acted"]["value"];
+        assert_eq!((&refused["acted"]["status"], &value["isError"]), (&json!(200), &json!(true)));
+        assert!(value["text"].as_str().unwrap().contains("too large"), "a tool's refusal is never said to be done: {value}");
     }
 
     #[test]

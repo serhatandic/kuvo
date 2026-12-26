@@ -277,7 +277,7 @@ fn one_that_couldnt_start_says_why_and_tries_again(cx: &mut TestAppContext) {
 }
 
 /// Every computer on the same version: a refusal says the box's own words, or a plain explanation,
-/// never that a newer Kuvo Code is needed (nothing says that computer is behind).
+/// never that a newer Kuvo is needed (nothing says that computer is behind).
 #[gpui::test]
 fn a_refused_terminal_on_a_computer_as_new_says_the_boxs_words_never_newer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -347,4 +347,26 @@ fn closing_it_ends_its_shell_on_the_box(cx: &mut TestAppContext) {
     cx.update(|window, _| window.remove_window());
     cx.run_until_parked();
     assert!(stand_in.ptys().is_empty());
+}
+
+#[gpui::test]
+fn only_the_focused_terminal_in_the_active_window_can_copy(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let (view, cx) = open(cx, &stand_in);
+    view.update_in(cx, |_, window, _| window.activate_window());
+    cx.run_until_parked();
+    let print = |cx: &mut VisualTestContext| {
+        cx.write_to_clipboard(ClipboardItem::new_string("mine".into()));
+        stand_in.pty_print("pty_1", b"\x1b]52;c;Y29weQ==\x07\x1b]52;c;?\x07");
+        cx.run_until_parked();
+        assert!(stand_in.pty_typed("pty_1").is_empty());
+        cx.read_from_clipboard().and_then(|item| item.text()).unwrap()
+    };
+    assert_eq!(print(cx), "copy");
+    view.update_in(cx, |_, window, cx| window.blur(cx));
+    assert_eq!(print(cx), "mine");
+    view.update_in(cx, |view, window, cx| window.focus(&view.focus_handle(cx), cx));
+    assert_eq!(print(cx), "copy");
+    cx.deactivate_window();
+    assert_eq!(print(cx), "mine");
 }

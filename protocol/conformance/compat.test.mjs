@@ -301,7 +301,7 @@ test("a rename on a beta.1 machine is handed to the Mac that keeps its records",
     assert.match(isMac.json.message, /is a Mac: it goes by the name it has there\./);
     const older = await rename(roster.second.key, "Bench");
     assert.equal(older.status, 409, older.text);
-    assert.match(older.json.message, /needs a newer Kuvo Code to rename your machines\./);
+    assert.match(older.json.message, /needs a newer version of Kuvo to rename your machines\./);
     mac.send(recipient, seal({ at: at + 20, agents: { at: at + 20, list: [], features: ["computers.manage"] } }));
     await until(() => {
       const told = path.join(home, "run/peer-agents.json");

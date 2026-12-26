@@ -12,7 +12,7 @@ use crate::{
     tool_relay::TOOL_SERVER_NAME,
 };
 
-/// Kuvo Code's own tools by name, each with the arguments it takes, once they're known. Until then
+/// Kuvo's own tools by name, each with the arguments it takes, once they're known. Until then
 /// any name of the tool server's is taken as one of them, and a bare name as the agent's own.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct KnownTools(Option<HashMap<String, BTreeSet<String>>>);
@@ -36,7 +36,7 @@ impl KnownTools {
         self.0.as_ref().map(|tools| tools.contains_key(name))
     }
 
-    /// The app's name for a call an agent names only by the tool's own name, when Kuvo Code has a
+    /// The app's name for a call an agent names only by the tool's own name, when Kuvo has a
     /// tool by that name that takes these arguments (an agent's own tool can share its name).
     fn named(&self, name: &str, args: &Map<String, Value>) -> Option<String> {
         let known = self.0.as_ref()?.get(name)?;
@@ -265,7 +265,7 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
     {
         return (name.to_owned(), own_words());
     }
-    // One of Kuvo Code's, named with its server, or with server and tool in its input; its own
+    // One of Kuvo's, named with its server, or with server and tool in its input; its own
     // arguments where the agent wraps them in its call.
     let server = first(&[&raw["server"], &raw["server_name"], &raw["serverName"]]);
     let tool = first(&[&raw["tool"], &raw["tool_name"], &raw["toolName"]]).and_then(Value::as_str);
@@ -316,7 +316,7 @@ pub(crate) fn kuvo_tool(call: &Call, known: &KnownTools) -> (String, Value) {
 }
 
 /// What Antigravity's `call_mcp_tool` runs, from its input: the MCP server's tool it names and that
-/// tool's arguments. One of Kuvo Code's by the app's name, another server's by server and tool.
+/// tool's arguments. One of Kuvo's by the app's name, another server's by server and tool.
 fn called_mcp_tool(input: &Value) -> Option<(String, Value)> {
     let (server, tool) = (text(&input["ServerName"])?, text(&input["ToolName"])?);
     let server = if renamed(server) == Some("") { TOOL_SERVER_NAME } else { server };
@@ -335,14 +335,14 @@ fn renamed(name: &str) -> Option<&str> {
     digits.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')).then_some(rest)
 }
 
-/// The name of a tool that isn't Kuvo Code's: never one that reads as Kuvo's, as a server named
+/// The name of a tool that isn't Kuvo's: never one that reads as Kuvo's, as a server named
 /// `Kuvo`, or `kuvo_queue` with a tool `show`, would make.
 fn others_name(text: &str) -> String {
     let name = plain_name(text);
     if kuvo_store::own_tools::tool(&name).is_some() { format!("mcp_{name}") } else { name }
 }
 
-/// The tool of Kuvo Code's that one of `texts` names with its server.
+/// The tool of Kuvo's that one of `texts` names with its server.
 fn own_tool<'a>(texts: impl IntoIterator<Item = &'a str>, known: &KnownTools) -> Option<String> {
     texts
         .into_iter()
@@ -380,7 +380,7 @@ fn plain_name(text: &str) -> String {
     if name.is_empty() { "tool".into() } else { name.into() }
 }
 
-/// A tool of Kuvo Code's server named with it: `kuvo/show_widget`, `mcp__kuvo__…`, `mcp_kuvo_…`,
+/// A tool of Kuvo's server named with it: `kuvo/show_widget`, `mcp__kuvo__…`, `mcp_kuvo_…`,
 /// `Tool: kuvo.show_widget`, or with the server's old name (`kuvo-browser`) or Antigravity's
 /// (`renamed`). "kuvo" is a common
 /// word in paths (`Read kuvo/README`), so it names a tool that way only when it's one Kuvo has;
@@ -441,7 +441,7 @@ fn titled(title: &str) -> Option<&str> {
     plain.then_some(rest)
 }
 
-/// The kinds of access Kuvo Code knows an ask by.
+/// The kinds of access Kuvo knows an ask by.
 const CLASSIFIED: [&str; 12] = [
     "shell",
     "edit",
@@ -480,7 +480,7 @@ pub(crate) fn permission_action(call: &Call, name: &str) -> String {
     .into()
 }
 
-/// Whether Kuvo Code knows the kind of access an ask is for.
+/// Whether Kuvo knows the kind of access an ask is for.
 pub(crate) fn classified(action: &str) -> bool {
     if let Some(tool) = kuvo_store::own_tools::tool(action) {
         return !tool.starts_with("integration_") || tool == "integration_list";
@@ -534,7 +534,7 @@ pub(crate) fn refused_what(action: &str, resources: &[String]) -> String {
     }
 }
 
-/// A read Kuvo Code does for the agent (Antigravity's `client_view_file`), not its own
+/// A read Kuvo does for the agent (Antigravity's `client_view_file`), not its own
 /// `view_file`; one named only by what the model says it does could be either.
 pub(crate) fn client_read(call: &Call) -> bool {
     let named = format!(

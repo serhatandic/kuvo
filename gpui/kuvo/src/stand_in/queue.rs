@@ -59,7 +59,7 @@ pub struct Queue {
 
 const DEVBOX: (&str, &str, &str) = ("key_devbox", "devbox", "machine");
 const STUDIO: (&str, &str, &str) = ("key_studio", "studio-mini", "mac");
-/// A Mac on a Kuvo Code from before a client's changes went between boxes.
+/// A Mac on a Kuvo from before a client's changes went between boxes.
 const OLD: (&str, &str, &str) = ("key_old", "old-mini", "mac");
 /// A machine Macs of different setups share: it hands nothing on to another computer.
 const SHARED: (&str, &str, &str) = ("key_shared", "shared-box", "machine");
@@ -311,7 +311,7 @@ impl Queue {
         }
         // 262: deleted.
         add(&mut queue, "ses_mira", "A carousel on the home page", "backlog", 2.0 * DAY, &|item| item["due"] = json!(day(-5)));
-        // 228 and 229: on a computer that runs an older Kuvo Code, and on a machine shared outside
+        // 228 and 229: on a computer that runs an older Kuvo, and on a machine shared outside
         // your setup. Neither takes a change from here.
         for (number, title, computer) in [(228, "Rotate the signing certificate", OLD), (229, "Clean up the shared build cache", SHARED)] {
             queue.items.push(json!({
@@ -1181,8 +1181,8 @@ fn can(item: &Value) -> Value {
     let none = |why: String| json!({ "edit": false, "set": false, "assign": false, "close": false, "delete": false, "restore": false, "why": why });
     match item["computer"]["key"].as_str() {
         Some(key) if key == STUDIO.0 => return none(format!("{} isn't answering now (it may be asleep, off or offline): it can be changed once it's back.", STUDIO.1)),
-        Some(key) if key == SHARED.0 => return none(format!("{} needs a newer Kuvo Code to change this from here. It updates by itself: try again once it has.", SHARED.1)),
-        Some(key) if key == OLD.0 => return none(format!("{} needs a newer Kuvo Code to change this from here. It updates by itself: try again once it has.", OLD.1)),
+        Some(key) if key == SHARED.0 => return none(format!("{} needs a newer version of Kuvo to change this from here. It updates by itself: try again once it has.", SHARED.1)),
+        Some(key) if key == OLD.0 => return none(format!("{} needs a newer version of Kuvo to change this from here. It updates by itself: try again once it has.", OLD.1)),
         _ => {}
     }
     // (Who an item may be for are this box's bots: one another computer keeps is assigned there.)

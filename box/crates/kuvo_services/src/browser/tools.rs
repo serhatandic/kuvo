@@ -34,6 +34,9 @@ pub use kuvo_store::own_tools::BOT_ONLY;
 /// Whether a conversation is a bot's (or works for one, as its subagent does).
 pub trait BotSessions: Send + Sync {
     fn is_bot<'a>(&'a self, session: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+    fn is_root_bot<'a>(&'a self, root: &'a str) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>> {
+        self.is_bot(root)
+    }
 }
 
 /// How the box weighs one of its tools run through call_tool: as a direct call to it is, in the
@@ -207,9 +210,9 @@ impl ToolServer {
         }
     }
 
-    pub(super) async fn bot_session(&self, session: &str) -> bool {
+    pub(super) async fn root_bot(&self, root: &str) -> bool {
         match self.bots.get() {
-            Some(bots) => bots.is_bot(session).await,
+            Some(bots) => bots.is_root_bot(root).await,
             None => false,
         }
     }

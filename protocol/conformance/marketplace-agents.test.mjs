@@ -354,7 +354,7 @@ test("Add Agent offers the models that run here and makes its bot once, with its
   assert.match(wakes[0].name, /^\d+-[0-9a-f]{16}-1w$/);
   assert.deepEqual(JSON.parse(fs.readFileSync(path.join(folder, "workspace", ".kuvo-marketplace.json"), "utf8")),
     { agent: fixtureAgent.id, version: fixtureAgent.version, request: body.request, apps: [], skills: fixtureAgent.skills });
-  // Told who it is and what it does, in Kuvo Code's instructions for its conversation.
+  // Told who it is and what it does, in Kuvo's instructions for its conversation.
   const session = fs.readFileSync(path.join(folder, "session"), "utf8").trim();
   const kept = path.join(home, "agents", "sessions", session, "agent.json");
   const told = fs.existsSync(kept) ? JSON.parse(fs.readFileSync(kept, "utf8")).kuvoInstructions?.["kuvo.bot"] ?? "" : "";

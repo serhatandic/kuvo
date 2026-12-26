@@ -72,6 +72,9 @@ pub fn ensure_machine_id(home: &Home) -> Result<(), Error> {
 
 pub(super) const INVITE_LIFETIME: u64 = 15 * 60_000;
 pub(super) const CLAIM_LIFETIME: u64 = 24 * 60 * 60_000;
+/// How long after it's given an invitation may still let its computer in: taken up at its last
+/// moment, with the whole of its claim to finish.
+pub const INVITATION_LIVES: u64 = INVITE_LIFETIME + CLAIM_LIFETIME;
 const PREFIX: &str = "kuvo-add-1.";
 const CANCELLATION: &str = "kuvo-cancel-";
 pub(crate) const RECOVERY_ROUTE: &str = "kuvo/setup/installer-recovery";

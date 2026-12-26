@@ -52,7 +52,7 @@ for (const [name, providerID, id, scripted] of agents) {
       assert.equal(saved.metadata.kuvo.bot, bot.id);
       assert.equal(typeof saved.metadata.kuvo.approval, "string");
       assert.ok(saved.permissions.some(rule => rule.action === "external_directory" && rule.resource === path.join(folder, "*") && rule.effect === "allow"), JSON.stringify(saved.permissions));
-      // Told what it is, as its agent is told Kuvo Code's instructions.
+      // Told what it is, as its agent is told Kuvo's instructions.
       const agent = readJSON(path.join(harness.home, "agents", "sessions", session, "agent.json"));
       assert.match(agent.kuvoInstructions["kuvo.bot"], /Scout/);
       // It writes first: its greeting starts its turn.

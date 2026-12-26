@@ -302,7 +302,7 @@ impl Accounts {
         }
     }
 
-    /// The agents removed here, and the programs Kuvo Code installed.
+    /// The agents removed here, and the programs Kuvo installed.
     pub fn removed(&self) -> crate::removed::Removed {
         crate::removed::Removed::at(&self.root)
     }

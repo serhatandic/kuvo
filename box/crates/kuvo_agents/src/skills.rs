@@ -168,7 +168,7 @@ pub(crate) async fn native_fingerprint(home: &Home) -> io::Result<Option<String>
 /// What every agent is told, the same for each, where the user added skills in Kuvo that it may
 /// use on this computer (not removed, not switched off here). Their names and descriptions are
 /// in the agent's own list of skills, so they aren't said again.
-pub const SKILLS_TOLD: &str = "The user added skills in Kuvo Code for work like this: when one fits the task, use it without being asked, before you call the work done.";
+pub const SKILLS_TOLD: &str = "The user added skills in Kuvo for work like this: when one fits the task, use it without being asked, before you call the work done.";
 
 /// A read of one of the skills Kuvo delivers (its SKILL.md): the skill's name, for the step that
 /// says it was used, for agents that load a skill by reading it rather than with a tool of their

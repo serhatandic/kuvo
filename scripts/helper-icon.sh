@@ -1,5 +1,5 @@
 #!/bin/sh
-# Compiles Kuvo Code's icon (mac/AppIcon.icon, Icon Composer's format) into
+# Compiles Kuvo's icon (mac/AppIcon.icon, Icon Composer's format) into
 # <folder>/AppIcon.icns, for Kuvo Helper (scripts/build-helper.sh's ICON: what Login Items and
 # macOS's questions show for it), without building the desktop bundle.
 # Needs Xcode (actool).

@@ -647,6 +647,7 @@ impl Writer {
             && self.forward.admits(*key)
             && let Some(act) = Act::from_mail(envelope)
         {
+            let changes = !matches!(act.method, super::acts::records::Method::Get);
             if act.area.as_deref() == Some(MAIN_AREA) {
                 // (Made off the exchange, which goes on meanwhile. A resend while it's being made is left
                 // unanswered: the sender waits for the first's answer.)
@@ -662,7 +663,9 @@ impl Writer {
                         eprintln!("Work Queue write from another computer: {error}");
                         super::acts::records::Reply { status: 503, value: json!({"message":"The main computer couldn't save that. Try again in a moment."}) }
                     });
-                    writer.copies.reply(answering, peer, json!({"id":id,"status":answer.status,"value":answer.value})).await;
+                    let view = writer.peers.view();
+                    let answered = kuvo_peers::Answered { status: answer.status, value: answer.value, changes, here: &view.roster.name };
+                    writer.copies.reply(answering, peer, &id, answered).await;
                     writer.main_acts.lock().unwrap_or_else(|error| error.into_inner()).remove(&running);
                 });
                 return Ok(());
@@ -678,20 +681,14 @@ impl Writer {
                     }
                 }
             };
-            if let Some(mails) = kuvo_peers::work_queue_mails(
-                json!({"acted":{"id":id,"status":answer.status,"value":answer.value}}),
-                now,
-            ) {
-                for mail in mails {
-                    let _ = relay.sender.mail(peer.clone(), mail).await;
-                }
-            }
+            self.answer(relay, peer.clone(), &id, changes, answer, now).await;
         }
         if let Some(given) = queue.get("scopedAct")
             && self.forward.admits(*key)
             && let Some(given) = super::acts::scoped::Given::read(given)
         {
             let id = given.act.id.clone();
+            let changes = !matches!(given.act.method, super::acts::records::Method::Get);
             let answer = match self.respond_to_scoped(&by, given, now).await {
                 Ok(answer) => answer,
                 Err(error) => {
@@ -703,15 +700,8 @@ impl Writer {
                 }
             };
             // (One that isn't admitted here yet is left unanswered, and the member asks again.)
-            if let Some(answer) = answer
-                && let Some(mails) = kuvo_peers::work_queue_mails(
-                    json!({"acted":{"id":id,"status":answer.status,"value":answer.value}}),
-                    now,
-                )
-            {
-                for mail in mails {
-                    let _ = relay.sender.mail(peer.clone(), mail).await;
-                }
+            if let Some(answer) = answer {
+                self.answer(relay, peer.clone(), &id, changes, answer, now).await;
             }
         }
         // COMPAT(2027-03-11): (A computer still on an older version tells its own items: kept to show them until it
@@ -730,6 +720,15 @@ impl Writer {
             }
         }
         Ok(())
+    }
+
+    /// Answers another computer's operation `id`.
+    async fn answer(&self, relay: &RelayHandle, to: kuvo_wire::keys::Host, id: &str, changes: bool, answer: super::acts::records::Reply, now: i64) {
+        let view = self.peers.view();
+        let answered = kuvo_peers::Answered { status: answer.status, value: answer.value, changes, here: &view.roster.name };
+        for mail in kuvo_peers::answer_mails(answered, now, |status, value| json!({"acted":{"id":id,"status":status,"value":value}})) {
+            let _ = relay.sender.mail(to.clone(), mail).await;
+        }
     }
 
     /// Sends the writes waiting for the main, off the exchange (each waits for the main's answer).
@@ -1136,7 +1135,7 @@ impl Writer {
                         item.status.as_str()
                     } else {
                         saved["status"] = "todo".into();
-                        append_event(saved, json!({"at":now,"by":{"source":"kuvo","name":"Kuvo Code"},
+                        append_event(saved, json!({"at":now,"by":{"source":"kuvo","name":"Kuvo"},
                             "kind":"moved","from":item.status,"to":"todo"}));
                         "todo"
                     };

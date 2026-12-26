@@ -248,11 +248,9 @@ impl MarketplaceService {
             let mut value = json!({"keySupported":true,"kind":"web","ready":true,"title":app.title,"name":app.title,"id":id,"url":app.url,
                 "nameTaken":catalog_taken || installed_taken});
             if let Some(address) = super::super::integrations::display_address(&app.url) { value["address"] = json!(address); }
-            if let Ok(url) = Url::parse(&app.url) {
-                if let Some(host) = url.host_str() {
-                    value["host"] = json!(host);
-                    if let Some(item) = self.suggest_key(host.to_owned()).await { value["suggestedKey"] = item; }
-                }
+            if let Some(host) = crate::vault::site_of(&app.url) {
+                value["host"] = json!(host);
+                if let Some(item) = self.suggest_key(host).await { value["suggestedKey"] = item; }
             }
             if !duplicates.is_empty() { value["duplicates"] = json!(duplicates); }
             if !unchecked.is_empty() { value["uncheckedComputers"] = json!(unchecked); }

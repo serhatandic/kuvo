@@ -109,9 +109,9 @@ if [ -x "$K/bin/kuvo-box" ] && grep -q '^route|route-to)' "$K/bin/.kuvo-start-ke
   exec sh "$K/bin/.kuvo-start-keeper" {verb}
 fi
 if grep -q '^route|route-to)' "$K/bin/kuvo-start" 2>/dev/null; then exec sh "$K/bin/kuvo-start" {verb}; fi
-[ -f "$K/bin/kuvo-link.js" ] || {{ echo "Kuvo Code isn't set up on this machine." >&2; exit 3; }}
+[ -f "$K/bin/kuvo-link.js" ] || {{ echo "Kuvo isn't set up on this machine." >&2; exit 3; }}
 E=$(for d in "$K"/engine/*/; do [ -x "${{d}}opencode" ] && basename "$d"; done | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
-[ -n "$E" ] || {{ echo "Kuvo Code's engine isn't on this machine." >&2; exit 3; }}
+[ -n "$E" ] || {{ echo "Kuvo's engine isn't on this machine." >&2; exit 3; }}
 export XDG_DATA_HOME="$K/data" XDG_CONFIG_HOME="$K/config" XDG_STATE_HOME="$K/state" XDG_CACHE_HOME="$K/cache" KUVO_INTEGRATIONS="$K/integrations" TMPDIR="$K/tmp"
 cd "$K/workspace" 2>/dev/null || cd "$K" || exit 1
 export KUVO_HOME="$K" BUN_BE_BUN=1 BUN_RUNTIME_TRANSPILER_CACHE_PATH=0
@@ -134,7 +134,7 @@ exec "$K/engine/$E/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.
         if distro.len() > 80 || !distro.starts_with(|c: char| c.is_ascii_alphanumeric())
             || !distro.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"_.-".contains(&byte))
         {
-            return Err(Error::BadAnswer(format!("Kuvo Code on {} didn't answer as it should.", self.destination)));
+            return Err(Error::BadAnswer(format!("Kuvo on {} didn't answer as it should.", self.destination)));
         }
         let verb = if self.computer.is_some() { "route-to" } else { "route" };
         Ok(format!("wsl.exe -d {distro} --cd ~ --exec /bin/sh .kuvo-code/bin/kuvo-start {verb}"))
@@ -155,7 +155,7 @@ exec "$K/engine/$E/opencode" --config=/dev/null --no-env-file "$K/bin/kuvo-link.
         let mut command = Command::new(&self.program);
         // (`--`: a machine's name is never read as an option.)
         command.args(self.options()).arg("--").arg(&self.destination).arg(self.entry()?);
-        // Nothing of a Kuvo Code process's own goes along (ssh sends a machine only `LANG` and
+        // Nothing of a Kuvo process's own goes along (ssh sends a machine only `LANG` and
         // `LC_*`, but a stand-in runs here).
         for (name, _) in std::env::vars_os() {
             if name.to_string_lossy().starts_with("KUVO_") {
@@ -295,7 +295,7 @@ impl Running {
             return Err(match status.code() {
                 Some(255) | None => Error::Unreachable(format!("Couldn't reach {}.{}", self.destination, if said.is_empty() { String::new() } else { format!(" {said}") })),
                 Some(_) if !said.is_empty() => Error::Unreachable(said),
-                Some(code) => Error::Unreachable(format!("Kuvo Code on {} didn't answer ({code}).", self.destination)),
+                Some(code) => Error::Unreachable(format!("Kuvo on {} didn't answer ({code}).", self.destination)),
             });
         }
         Ok(())
@@ -355,7 +355,7 @@ impl SshBox {
 
     fn answer(&self, line: &str) -> Result<Routed> {
         let routed: Routed = serde_json::from_str(line)
-            .map_err(|_| Error::BadAnswer(format!("Kuvo Code on {} didn't answer as it should.", self.destination)))?;
+            .map_err(|_| Error::BadAnswer(format!("Kuvo on {} didn't answer as it should.", self.destination)))?;
         check_route_version(routed.route_version.as_ref().map(|value| value.as_str().unwrap_or("")))?;
         if let Some((key, _)) = &self.computer {
             if routed.computer.as_ref() != Some(key) {
@@ -396,7 +396,7 @@ impl SshBox {
         let body = match (routed.body_base64, routed.body) {
             (Some(encoded), _) => base64::engine::general_purpose::STANDARD
                 .decode(encoded)
-                .map_err(|_| Error::BadAnswer(format!("Kuvo Code on {} sent bytes that couldn't be read.", self.destination)))?,
+                .map_err(|_| Error::BadAnswer(format!("Kuvo on {} sent bytes that couldn't be read.", self.destination)))?,
             (None, Some(text)) => text.into_bytes(),
             (None, None) => Vec::new(),
         };

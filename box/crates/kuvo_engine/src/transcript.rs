@@ -396,7 +396,7 @@ fn user_message(output: &mut Markdown<'_>, message: &Message) {
         {
             return Some("Its sessions");
         }
-        note.map(|_| "Kuvo Code")
+        note.map(|_| "Kuvo")
     });
     if let Some(from) = from {
         output.say(from, written.trim().to_owned());

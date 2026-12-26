@@ -294,7 +294,7 @@ pub fn keys_gone_note(folder: &Path, config: &ConfigPaths, here: &str) -> String
     }
     if !upgrade::update_on_trial(&config.home) && still_names_own_key(folder) {
         note.push_str(&format!(
-            "\n\nYour folder's settings file ({}) still names a key of your own for a server, and Kuvo Code couldn't remove it (the file can't be read as JSON, opened or written). Tell the user next time you talk: once the file is put right or that server is taken out, the key goes the next time Kuvo Code starts on {here}.",
+            "\n\nYour folder's settings file ({}) still names a key of your own for a server, and Kuvo couldn't remove it (the file can't be read as JSON, opened or written). Tell the user next time you talk: once the file is put right or that server is taken out, the key goes the next time Kuvo starts on {here}.",
             settings_file_of(folder).display()
         ));
     }
@@ -315,7 +315,7 @@ pub fn drop_bots_own_servers(home: &Path, bots: &Path) -> (Vec<PathBuf>, Vec<Str
             Ok(gone) if !gone.is_empty() => changed.push(folder.clone()),
             Ok(_) => {}
             Err(error) => eprintln!(
-                "Kuvo Code: {name}'s folder's settings couldn't be put right, so its own keys stay: {error}"
+                "Kuvo: {name}'s folder's settings couldn't be put right, so its own keys stay: {error}"
             ),
         }
         if still_names_own_key(&folder) {

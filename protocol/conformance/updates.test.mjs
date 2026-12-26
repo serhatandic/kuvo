@@ -1088,7 +1088,7 @@ test("the update status reports the installed release and a keeper's failed tria
     last: {
       at: 1740000000000, result: "failed", to: "0.8.0", message: "0.8.0 didn't start here",
     },
-    updating: null, blocked: "Only a machine's own Kuvo Code folder updates itself.",
+    updating: null, blocked: "Kuvo updates automatically only in its usual folder on this computer.",
   });
   const refused = await request(ready, "POST", "kuvo/update", { now: true });
   assert.equal(refused.status, 409, refused.text);

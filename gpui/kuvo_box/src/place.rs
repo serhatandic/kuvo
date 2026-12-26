@@ -6,7 +6,7 @@
 //! - This Mac's box once it moved into a home of its own, `~/.kuvo-code` with `box/kind` `mac`,
 //!   whose helper keeps its server up, recorded the same way.
 //!
-//! Either takes Kuvo Code's app as its own client (`x-kuvo-from: app`). The password is read only
+//! Either takes Kuvo's app as its own client (`x-kuvo-from: app`). The password is read only
 //! from that record, as the app reads it, and only sent once the process the record names is the
 //! box's server: a record a crash left names a port anyone on this computer could take.
 

@@ -5,7 +5,7 @@ import os
 
 /// The host interface a Mac's box in a home of its own asks its helper for (KuvoLink's PROTOCOL.md,
 /// "Host interface" and "This Mac's box: its helper"), as it asked the app's keeper before: its keys
-/// in your Keychain (its integrations', its vault's values, its link's), opening Kuvo Code for its
+/// in your Keychain (its integrations', its vault's values, its link's), opening Kuvo for its
 /// agents' browser, and moving what it let go of to the Finder's Trash. The same calls, proofs and
 /// answers as the keeper's (`HostProof`); what only the open app answers (the panel's sites, a
 /// phone's ask of the Mac's own routes) says the app isn't open.
@@ -21,7 +21,7 @@ public final class BoxHelperHost {
     let keychain: HostKeychain
     /// Its items' prefix: its own bundle ID.
     let prefix: String
-    /// The app's bundle ID (`/app/open` opens only Kuvo Code).
+    /// The app's bundle ID (`/app/open` opens only Kuvo).
     let app: String
     private let password = HostProof.secret()
     /// Given to the box alone, on `serve`'s stdin (`BoxHelper`), for its vault's calls.
@@ -317,7 +317,7 @@ public final class BoxHelperHost {
         case "/sites/signed-in", "/link/route":
             // What only the open app answers: the box asks the app's own host for it, as the app
             // registered it (`kuvo/box/app`'s `host`, #333 piece 6b), never through here.
-            return Self.said(503, "Kuvo Code isn’t open on this Mac.")
+            return Self.said(503, "Kuvo isn’t open on this Mac.")
         default:
             return HTTPResponse(status: 404)
         }
@@ -425,14 +425,14 @@ public final class BoxHelperHost {
         return .json(given)
     }
 
-    /// Kuvo Code at `bundle`, opened in the background for its box's browser (the box decides when,
-    /// PROTOCOL.md, `app/open`): any copy of Kuvo Code signed by this helper's team (the box names
+    /// Kuvo at `bundle`, opened in the background for its box's browser (the box decides when,
+    /// PROTOCOL.md, `app/open`): any copy of Kuvo signed by this helper's team (the box names
     /// the one that registered with it; an ad hoc build, only one carrying this very helper), and
     /// one running already is left as it is (opening it again would bring its window up). 410 when
     /// it isn't there, 403 for another app, 502 with why it couldn't be opened.
     func openApp(_ bundle: URL) async -> HTTPResponse {
         guard FileManager.default.fileExists(atPath: bundle.path(percentEncoded: false)) else { return Self.said(410, "It isn’t there any more.") }
-        guard BoxHelperBundle.isKuvoCode(bundle, identifier: app) else { return Self.said(403, "That isn’t Kuvo Code.") }
+        guard BoxHelperBundle.isKuvoCode(bundle, identifier: app) else { return Self.said(403, "That isn’t Kuvo.") }
         if let executable = Bundle(url: bundle)?.executableURL, RunningApp.runs(executable) { return .json([:]) }
         do {
             let result = try await ShortCommand.run(opener, ["-g", "-j", "-a", bundle.path(percentEncoded: false), "--args", "--in-background"], limit: .seconds(20))

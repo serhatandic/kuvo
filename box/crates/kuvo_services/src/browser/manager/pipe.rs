@@ -19,6 +19,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::identity::{Host, Identity};
 use super::super::locale::PageLocale;
+use kuvo_os::chrome;
+use kuvo_protocol::settings_pages::computer::UnprotectedBrowser;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,6 +56,7 @@ pub(super) struct Pipe {
     stop: CancellationToken,
     pid: u32,
     finished: watch::Receiver<bool>,
+    pub(super) unprotected: Option<UnprotectedBrowser>,
     identity: Option<Arc<Identity>>,
     desktop: Desktop,
     locale: Arc<PageLocale>,
@@ -168,15 +171,46 @@ impl Pipe {
         drop(guard);
         result
     }
-    pub async fn launch(
-        home: &Path,
-        build: &Path,
-        sandbox: bool,
-        locale: &PageLocale,
-    ) -> io::Result<Self> {
-        platform::launch(home, build, sandbox, locale).await
+    pub async fn launch(home: &Path, build: &Path, locale: &PageLocale) -> io::Result<Self> {
+        if kuvo_os::platform::effective_user_id() == Some(0) {
+            let why = if chrome::container() { UnprotectedBrowser::Container } else { UnprotectedBrowser::Root };
+            return platform::launch(home, build, Some(why), locale).await.map_err(|e| e.cause);
+        }
+        let first = match platform::launch(home, build, None, locale).await {
+            Ok(pipe) => return Ok(pipe),
+            Err(error) if kuvo_os::platform::ON_WINDOWS => return Err(error.cause),
+            Err(error) => error,
+        };
+        // A full namespace quota can produce the same fatal message as a policy
+        // denial. Retry protected first, then require independent OS confirmation.
+        let second = match platform::launch(home, build, None, locale).await {
+            Ok(pipe) => return Ok(pipe),
+            Err(error) => error,
+        };
+        if first.no_sandbox && second.no_sandbox
+            && let Ok(Some(block)) = tokio::task::spawn_blocking(chrome::restriction).await
+        {
+            let why = match block {
+                _ if chrome::container() => UnprotectedBrowser::Container,
+                chrome::Restriction::Ubuntu => UnprotectedBrowser::Ubuntu,
+                _ => UnprotectedBrowser::Restricted,
+            };
+            return platform::launch(home, build, Some(why), locale).await.map_err(|_| first.cause);
+        }
+        Err(first.cause)
     }
 }
+
+struct LaunchError {
+    cause: io::Error,
+    no_sandbox: bool,
+}
+impl From<io::Error> for LaunchError {
+    fn from(cause: io::Error) -> Self {
+        Self { cause, no_sandbox: false }
+    }
+}
+
 struct Pending {
     send: mpsc::Sender<Command>,
     id: u64,
@@ -200,13 +234,13 @@ mod platform {
     pub async fn launch(
         home: &Path,
         build: &Path,
-        sandbox: bool,
+        unprotected: Option<UnprotectedBrowser>,
         locale: &PageLocale,
-    ) -> io::Result<Pipe> {
+    ) -> Result<Pipe, LaunchError> {
         let host = Host::current();
         let pinned = files::text_of(&build.join("chromium-version"))
             .and_then(|version| Identity::of(version.trim(), &host));
-        let (pipe, product) = start(home, build, sandbox, pinned.as_ref(), locale).await?;
+        let (pipe, product) = start(home, build, unprotected, pinned.as_ref(), locale).await?;
         let real = Identity::version_in(&product).and_then(|version| Identity::of(version, &host));
         if real == pinned {
             return Ok(Pipe {
@@ -215,7 +249,7 @@ mod platform {
             });
         }
         pipe.stop_and_wait().await;
-        let (pipe, _) = start(home, build, sandbox, real.as_ref(), locale).await?;
+        let (pipe, _) = start(home, build, unprotected, real.as_ref(), locale).await?;
         Ok(Pipe {
             identity: real.map(Arc::new),
             ..pipe
@@ -224,10 +258,10 @@ mod platform {
     async fn start(
         home: &Path,
         build: &Path,
-        sandbox: bool,
+        unprotected: Option<UnprotectedBrowser>,
         identity: Option<&Identity>,
         locale: &PageLocale,
-    ) -> io::Result<(Pipe, String)> {
+    ) -> Result<(Pipe, String), LaunchError> {
         let browser = home.join("browser");
         let profile = browser.join("profile");
         let own_home = browser.join("home");
@@ -267,8 +301,15 @@ mod platform {
                 "--disable-features=MediaRouter,DialMediaRouteProvider".into(),
             ]);
         }
-        if !sandbox {
+        if unprotected.is_some() {
             args.push("--no-sandbox".into());
+        }
+        if kuvo_os::platform::ON_LINUX {
+            // Chrome prefers namespaces and uses the helper only if it needs one.
+            spawn.env.remove(std::ffi::OsStr::new("CHROME_DEVEL_SANDBOX"));
+            if unprotected.is_none() && let Some(helper) = chrome::helper() {
+                spawn.env.insert("CHROME_DEVEL_SANDBOX".into(), helper.into_os_string());
+            }
         }
         if let Some(identity) = identity {
             args.push(identity.launch_argument().into());
@@ -347,6 +388,10 @@ mod platform {
             .create(true)
             .append(true)
             .open(home.join("run/browser.log"))?;
+        // Hold the file for this attempt only. Local setup, spawn errors and
+        // version changes must never consult another process's diagnostics.
+        let diagnostics = (kuvo_os::platform::ON_LINUX && unprotected.is_none())
+            .then(|| fs::File::open(home.join("run/browser.log")).ok()).flatten();
         spawn.stdout = Stdio::File(log.try_clone()?);
         spawn.stderr = Stdio::File(log);
         let (child, input, output) = spawn.spawn_debug_pipe()?;
@@ -362,6 +407,7 @@ mod platform {
             stop: stop.clone(),
             pid,
             finished: done,
+            unprotected,
             identity: None,
             desktop,
             locale: Arc::new(locale.clone()),
@@ -379,7 +425,15 @@ mod platform {
             Ok(version) => Ok((pipe, version["product"].as_str().unwrap_or_default().into())),
             Err(error) => {
                 pipe.stop_and_wait().await;
-                Err(error)
+                let no_sandbox = error.kind() != io::ErrorKind::TimedOut && diagnostics.is_some_and(|file| {
+                    use std::io::Read;
+                    let mut text = String::new();
+                    file.take(32 * 1024).read_to_string(&mut text).is_ok() && text.lines().any(|line| {
+                        line.contains("FATAL:") && line.contains("zygote_host_impl_linux.cc")
+                            && line.contains("] No usable sandbox!")
+                    })
+                });
+                Err(LaunchError { cause: error, no_sandbox })
             }
         }
     }
@@ -595,7 +649,7 @@ while (my $request = <$in>) {
         fs::write(&chrome, format!("#!{perl}\n{CHROME}")).unwrap();
         fs::set_permissions(&chrome, fs::Permissions::from_mode(0o700)).unwrap();
 
-        let pipe = Pipe::launch(&home, &build, true, locale).await.unwrap();
+        let pipe = Pipe::launch(&home, &build, locale).await.unwrap();
         pipe.present_as_chrome("page").await.unwrap();
         pipe.print("page").await.unwrap();
         pipe.stop_and_wait().await;
@@ -670,8 +724,7 @@ while (my $request = <$in>) {
             Some(version) => build_saying(&build, version, &home),
             None => build,
         };
-        let sandbox = kuvo_os::platform::effective_user_id() != Some(0);
-        let pipe = Pipe::launch(&home, &build, sandbox, &locale(&["tr-TR", "en-US"], None))
+        let pipe = Pipe::launch(&home, &build, &locale(&["tr-TR", "en-US"], None))
             .await
             .unwrap();
         let _cleanup = Cleanup(pipe.clone(), home.clone());

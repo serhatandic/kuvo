@@ -296,7 +296,9 @@ pub(crate) fn library_handovers(sessions_dir: &Path, bots_dir: &Path) -> Vec<Han
                 _ => {}
             }
         });
-        found.extend(handovers);
+        found.extend(handovers.into_iter().filter(|file| {
+            kuvo_os::given_path::check(Path::new(&file.path), dir.map(Path::new)).is_ok()
+        }));
     }
     found
 }

@@ -110,6 +110,7 @@ pub fn inline_bytes(file: &Value) -> Option<std::io::Result<(&str, String)>> {
     let uri = file["uri"].as_str().filter(|_| file["inline"] == true)?;
     let read = || {
         let path = url::Url::parse(uri).ok().and_then(|uri| uri.to_file_path().ok()).ok_or(std::io::ErrorKind::InvalidInput)?;
+        kuvo_os::given_path::check(&path, None)?;
         Ok(STANDARD.encode(std::fs::read(path)?))
     };
     Some(read().map(|data| (file["mime"].as_str().unwrap_or("application/octet-stream"), data)))
@@ -263,6 +264,7 @@ fn file_name(path: &str) -> &str {
 }
 
 async fn size_on_disk(path: &str) -> Option<u64> {
+    kuvo_os::given_path::check(Path::new(path), None).ok()?;
     tokio::fs::metadata(Path::new(path)).await.ok().filter(|metadata| metadata.is_file()).map(|metadata| metadata.len())
 }
 

@@ -244,7 +244,7 @@ fn a_file_a_bot_shows_before_its_computer_connection_arrives_reads_from_that_com
     two.agents("B", "agents.seed", json!([SESSION, {
         "title": "Content Bot", "directory": folder, "metadata": {"kuvo":{"bot":BOT}},
         "messages": [{"type":"assistant","content":[{"type":"tool","id":"call_show","name":"kuvo-browser_show_in_panel","state":{
-            "status":"completed","input":{"path":path},"output":format!("Sent: the file {} opens in Kuvo Code's side panel",path.display())
+            "status":"completed","input":{"path":path},"output":format!("Sent: the file {} opens in Kuvo's side panel",path.display())
         }}]}]
     }]));
     let (client, ready) = late_connection(&two);

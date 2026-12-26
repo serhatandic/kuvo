@@ -82,6 +82,7 @@ enum Said {
 pub(super) enum Asking { Api, File }
 
 pub(super) async fn get(client: &reqwest::Client, sign_in: &SignIn, url: &str, asking: Asking) -> Result<reqwest::Response, SkillFailure> {
+    super::look::check_link(url).await?;
     if let Some(token) = sign_in.held().await {
         match ask(client, url, asking, Some(&token)).await? {
             Said::Answered(answer) if answer.status() == StatusCode::UNAUTHORIZED => sign_in.turned_down(),
@@ -98,7 +99,7 @@ pub(super) async fn get(client: &reqwest::Client, sign_in: &SignIn, url: &str, a
 }
 
 async fn ask(client: &reqwest::Client, url: &str, asking: Asking, token: Option<&Token>) -> Result<Said, SkillFailure> {
-    let mut request = client.get(url).header(header::USER_AGENT, "Kuvo Code");
+    let mut request = client.get(url).header(header::USER_AGENT, "Kuvo");
     if asking == Asking::Api { request = request.header(header::ACCEPT, "application/vnd.github+json"); }
     // (`bearer_auth` marks it sensitive, and it's dropped where a redirect leaves this host.)
     if let Some(token) = token { request = request.bearer_auth(token.as_str()); }

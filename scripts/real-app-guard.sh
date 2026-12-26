@@ -1,5 +1,5 @@
 #!/bin/sh
-# Keeps tests, measurements and demo copies off the real Kuvo Code. A script that starts a copy of
+# Keeps tests, measurements and demo copies off the real Kuvo. A script that starts a copy of
 # the app or its engine checks what it would use first, and stops, naming itself, when that's the
 # real app's: its bundle ID (run.kuvo.code), its folder in Application Support (where its engine,
 # sessions and sign-ins are) or anything in it, the installed app in /Applications, or its folder
@@ -18,7 +18,8 @@ real_app_guard() {
     _guard_support=$(printf '%s' "$HOME/Library/Application Support/run.kuvo.code" | tr '[:upper:]' '[:lower:]')
     _guard_home=$(realpath "$HOME" 2>/dev/null || printf '%s' "$HOME")
     _guard_real_support=$(printf '%s' "$_guard_home/Library/Application Support/run.kuvo.code" | tr '[:upper:]' '[:lower:]')
-    _guard_app="/applications/kuvo code.app"
+    _guard_app="/applications/kuvo.app"
+    _guard_earlier="/applications/kuvo code.app"
     for _guard_value in "$@"; do
         [ -n "$_guard_value" ] || continue
         # As given, and with links and ".." resolved where it exists.
@@ -27,9 +28,9 @@ real_app_guard() {
             _guard_lower=$(printf '%s' "$_guard_candidate" | tr '[:upper:]' '[:lower:]')
             case "$_guard_lower" in
             run.kuvo.code | "$_guard_support" | "$_guard_support"/* | "$_guard_real_support" | "$_guard_real_support"/* | \
-                "$_guard_app" | "$_guard_app"/* | \
+                "$_guard_app" | "$_guard_app"/* | "$_guard_earlier" | "$_guard_earlier"/* | \
                 .kuvo-code | .kuvo-code/ | ./.kuvo-code | "~/.kuvo-code" | */.kuvo-code | */.kuvo-code/)
-                echo "$_guard_caller: refusing to start, because $_guard_value is the real Kuvo Code's." >&2
+                echo "$_guard_caller: refusing to start, because $_guard_value belongs to the installed Kuvo app." >&2
                 echo "  Use a copy of its own (run.kuvo.code.demo, .tests, .perf, .e2e or .shots) and its own folders and engine." >&2
                 return 1
                 ;;

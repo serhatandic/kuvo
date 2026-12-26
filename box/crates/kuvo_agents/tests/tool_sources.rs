@@ -1,6 +1,6 @@
 //! The computer's servers as its settings files have them, with your
 //! sign-ins (OpenCode's taken from its database) and a stand-in for OpenCode's
-//! API, and Kuvo Code's tools as an agent is given them.
+//! API, and Kuvo's tools as an agent is given them.
 
 use futures_util::{FutureExt, future::BoxFuture};
 use http::Method;

@@ -16,6 +16,10 @@ use tokio::sync::{mpsc, oneshot};
 mod tests;
 
 pub trait TurnPolicy: Send + Sync {
+    fn refuses_path(&self, _ask: &PermissionAsk) -> bool {
+        false
+    }
+
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight>;
 
     /// Leave the decision to the person when the current policy calls for
@@ -314,6 +318,9 @@ impl AskSink for AskPort {
         Box::pin(async move {
             if self.asks.is_ended() {
                 return Ok(PermissionReply::denied(None));
+            }
+            if self.policy.refuses_path(&ask) {
+                return Ok(PermissionReply::denied(Some(kuvo_os::given_path::REFUSAL.into())));
             }
             let mut approvals = None;
             match self.asks.replay_permission(&ask).await {

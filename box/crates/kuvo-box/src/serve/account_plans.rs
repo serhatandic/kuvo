@@ -25,6 +25,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 
+use super::rental_places::Enrolled;
+
 pub const FEATURE: &str = "account.plans";
 
 /// Values the account service may add later, as a newer plan id or sandbox state, reach this box
@@ -204,24 +206,13 @@ pub struct Account {
     changed: tokio::sync::watch::Sender<u64>,
     // Until when enrollment looks often: just after this setup rented a computer.
     enroll_soon: Arc<std::sync::Mutex<Option<Instant>>>,
+    // One change of what's enrolled at a time (`update_enrolled`).
+    enrolling: Arc<std::sync::Mutex<()>>,
     // Exports of ended rentals to files a client here picked.
     exports: super::rental_export::Exports,
     // The last availability read, when, and which plans had ended then: whether an ended plan
     // can be taken again (read again once another ends).
     availability: Arc<std::sync::Mutex<Option<(Instant, Value, Vec<String>)>>>,
-}
-
-/// What this setup itself rented and invited, kept beside its session. Only these rentals are
-/// enrolled, and only computers invited as rentals are ever removed on the service's word.
-#[derive(Default, Deserialize, Serialize)]
-struct Enrolled {
-    #[serde(default)]
-    holds: Vec<String>,
-    #[serde(default)]
-    invited: Vec<String>,
-    /// The name each rental was given here before it joined ("Sandbox", "Sandbox 2"…), by id.
-    #[serde(default)]
-    names: std::collections::BTreeMap<String, String>,
 }
 
 /// Whether `peer` is a rented computer of this setup whose plan ended (as last read).
@@ -301,6 +292,7 @@ impl Account {
             cache: Default::default(),
             changed,
             enroll_soon: Default::default(),
+            enrolling: Default::default(),
             exports: super::rental_export::Exports::new(move || told.send_modify(|stamp| *stamp = stamp.wrapping_add(1))),
             availability: Default::default(),
         };
@@ -392,13 +384,31 @@ impl Account {
         std::fs::read(self.enrolled_path(scope)).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
     }
 
-    fn save_enrolled(&self, scope: &Option<String>, enrolled: &Enrolled) -> bool {
+    /// Changes what's enrolled as it's saved now, so a checkout started meanwhile is never lost, and
+    /// saves it if `change` says there's something new. None: it couldn't be saved.
+    fn update_enrolled(&self, scope: &Option<String>, change: impl FnOnce(&mut Enrolled) -> bool) -> Option<Enrolled> {
+        let _one = self.enrolling.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let file = self.enrolled_path(scope);
-        serde_json::to_vec(enrolled).ok().is_some_and(|bytes| {
+        // (One that can't be read now isn't taken for an empty one and written over.)
+        let mut enrolled: Enrolled = match std::fs::read(&file) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Enrolled::default(),
+            Err(_) => return None,
+        };
+        if change(&mut enrolled) {
+            let bytes = serde_json::to_vec(&enrolled).ok()?;
             kuvo_store::files::create_private_dirs(file.parent().expect("account folder"))
                 .and_then(|_| kuvo_store::files::write_atomic(&file, &bytes))
-                .is_ok()
-        })
+                .ok()?;
+        }
+        Some(enrolled)
+    }
+
+    /// Whether the rented computer `id` is in this setup, as far as this computer knows.
+    fn is_here(&self, scope: &Option<String>, id: &str) -> bool {
+        let rows = self.cache(scope).known.rows.clone().unwrap_or_default();
+        rows.iter().find(|rental| rental.id == id).is_some_and(|rental| matches!(&rental.computer_key,
+            Some(kuvo_protocol::json::Nullable::Value(key)) if kuvo_wire::keys::decode_exact::<32>(key).is_some_and(|key| self.peers.view().roster.member(&key).is_some())))
     }
 
     fn cache(&self, scope: &Option<String>) -> std::sync::MutexGuard<'_, RentalCache> {
@@ -820,9 +830,18 @@ impl Account {
                     continue;
                 }
                 recent.push_back((*key, id.to_owned(), Instant::now()));
-                let (id, account, relay) = (id.to_owned(), this.clone(), relay.clone());
+                let (id, sender, account, relay) = (id.to_owned(), *key, this.clone(), relay.clone());
                 jobs.spawn(async move {
-                    let answer = account.local(call, Some(scope.clone()), false).await;
+                    // A sandbox can't rent more of them: each would be let in here.
+                    let rents = call.method == "POST" && call.path == "kuvo/account/holds";
+                    // (Invited here, or by the computer that was main before.)
+                    let sandbox = || known_rental(&account.home, &scope, &sender)
+                        || account.update_enrolled(&Some(scope.clone()), |_| false).is_none_or(|enrolled| enrolled.invited.contains(&encode(&sender)));
+                    let answer = if rents && sandbox() {
+                        Answer::error(409, "rent_elsewhere", "Rent a sandbox from one of your own computers.")
+                    } else {
+                        account.local(call, Some(scope.clone()), false).await
+                    };
                     let _ = relay
                         .sender
                         .mail(
@@ -1112,6 +1131,12 @@ impl Account {
                 request = request.header("kuvo-account-holder", format!("{id} {}", holder_hint(id, &key)));
             }
         }
+        // How many computers a checkout may let in: as chosen here, never as the service answers.
+        // (A plan taken again: its sandbox, if that never joined.)
+        let chosen = call.body.as_ref().map_or(0, |body| match body["resubscribe"].as_str() {
+            Some(again) => u64::from(!self.is_here(&scope, again)),
+            None => body["count"].as_u64().unwrap_or(1),
+        });
         if let Some(mut body) = call.body {
             if path == "signin/start" {
                 let id = body
@@ -1243,7 +1268,8 @@ impl Account {
             value = json!({"id":value["id"],"state":value["state"]});
         }
         // The service may add fields: drop those the route doesn't list, keep checking the rest.
-        if kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value, LENIENT).is_err() {
+        if !payment_link(&call.path, status, &mut value)
+            || kuvo_protocol::conform_answer(&call.method, &call.path, status, &mut value, LENIENT).is_err() {
             return Answer::unavailable();
         }
         if status == 200 && is_plan_change(&call.method, &call.path) {
@@ -1254,12 +1280,8 @@ impl Account {
         if status == 201 && call.method == "POST" && path == "holds" && self.rental_enrollment_enabled()
             && let Some(hold) = value["id"].as_str()
         {
-            let mut enrolled = self.enrolled(&scope);
-            if !enrolled.holds.iter().any(|known| known == hold) {
-                enrolled.holds.push(hold.to_owned());
-                if !self.save_enrolled(&scope, &enrolled) {
-                    return Answer::unavailable();
-                }
+            if self.update_enrolled(&scope, |enrolled| enrolled.started(hold, chosen, kuvo_store::now_ms_u64())).is_none() {
+                return Answer::unavailable();
             }
             *self.enroll_soon.lock().expect("enroll timer") = Some(Instant::now() + Duration::from_secs(30 * 60));
         }
@@ -1327,6 +1349,11 @@ impl Account {
                 timer.tick().await;
                 let Some(scope) = (account.setup)() else { continue };
                 let scoped = Some(scope.clone());
+                // (Each time, and also while signed out or following another main: a place is used up
+                // even by a computer that's removed soon after.)
+                let view = account.peers.view();
+                let member = |key: &str| kuvo_wire::keys::decode_exact::<32>(key).is_some_and(|key| view.roster.member(&key).is_some());
+                let Some(enrolled) = account.update_enrolled(&scoped, |enrolled| enrolled.note_joined(member)) else { continue };
                 if account.owner() != account.peers.view().roster.here || !account.session_path(&scoped).is_file() { continue; }
                 // A sandbox took main while this computer was away and has stopped since (asleep, or
                 // its plan ended): only it has what it wrote as main, so it's woken to hand main over.
@@ -1340,7 +1367,6 @@ impl Account {
                     handover_asked = Some(Instant::now());
                     let _ = account.rental_call(&scope, &rental.id, "/wake", Some(json!({"handover": true}))).await;
                 }
-                let mut enrolled = account.enrolled(&scoped);
                 if enrolled.holds.is_empty() { continue; }
                 // Often only while a rented computer is on its way in (just rented, or getting
                 // ready); otherwise every five minutes, for one that ended.
@@ -1358,21 +1384,23 @@ impl Account {
                 let Some(rows) = account.known_rentals() else { continue };
                 // Each new one is named here before it joins: "Sandbox", then "Sandbox 2"…, past
                 // every computer's name and every name given before.
-                let unnamed: Vec<_> = rows.iter().filter(|rental| rental.state != RentalState::Ended && !enrolled.names.contains_key(&rental.id)).map(|rental| rental.id.clone()).collect();
                 // (A name is free again once its rental is gone: its plan ended and its data window passed.)
                 // Compare the full timestamp with the export deadline.
                 let now = jiff::Timestamp::now();
-                let kept = enrolled.names.len();
-                enrolled.names.retain(|id, _| rows.iter().any(|rental| rental.id == *id && (rental.state != RentalState::Ended
-                    || matches!(&rental.export_until, Some(kuvo_protocol::json::Nullable::Value(until)) if until.parse::<jiff::Timestamp>().is_ok_and(|until| until > now)))));
-                if !unnamed.is_empty() || enrolled.names.len() != kept {
+                let named = account.update_enrolled(&scoped, |enrolled| {
+                    let unnamed: Vec<_> = rows.iter().filter(|rental| rental.state != RentalState::Ended && !enrolled.names.contains_key(&rental.id)).map(|rental| rental.id.clone()).collect();
+                    let kept = enrolled.names.len();
+                    enrolled.names.retain(|id, _| rows.iter().any(|rental| rental.id == *id && (rental.state != RentalState::Ended
+                        || matches!(&rental.export_until, Some(kuvo_protocol::json::Nullable::Value(until)) if until.parse::<jiff::Timestamp>().is_ok_and(|until| until > now)))));
+                    let news = !unnamed.is_empty() || enrolled.names.len() != kept;
                     let view = account.peers.view();
                     for id in unnamed {
                         let name = super::rental_shown::new_name(view.roster.members.iter().map(|member| member.name.as_str()).chain(enrolled.names.values().map(String::as_str)));
                         enrolled.names.insert(id, name);
                     }
-                    if !account.save_enrolled(&scoped, &enrolled) { continue; }
-                }
+                    news
+                });
+                let Some(enrolled) = named else { continue };
                 for rental in rows {
                     if !full && state(&rental).as_deref() != Some("starting") { continue; }
                     let id = rental.id;
@@ -1381,7 +1409,8 @@ impl Account {
                     // it, and this setup kept the hold. Another setup on the same account, or a
                     // service answering for rentals it never sold here, enrolls nothing.
                     if view["setupId"] != scope { continue; }
-                    if !view["holdId"].as_str().is_some_and(|hold| enrolled.holds.iter().any(|known| known == hold)) { continue; }
+                    let Some(hold) = view["holdId"].as_str().filter(|hold| enrolled.holds.iter().any(|known| known == hold)) else { continue };
+                    let now = kuvo_store::now_ms_u64();
                     let Some(key) = view["computerKey"].as_str().and_then(kuvo_wire::keys::decode_exact::<32>) else { continue };
                     let invited = enrolled.invited.iter().any(|known| *known == encode(&key));
                     if view["revoke"] == true {
@@ -1395,12 +1424,12 @@ impl Account {
                         if invited {
                             let _ = account.rental_call(&scope, &id, "/joined", Some(json!({"setupId":scope,"computerKey":encode(&key)}))).await;
                         }
-                    } else if view["invitationUntil"].as_i64().is_none_or(|until| until <= kuvo_peers::setup_lists::system_clock()) {
-                        // Remembered before the offer exists, so a computer let in is always one it may remove.
-                        if !invited {
-                            enrolled.invited.push(encode(&key));
-                            if !account.save_enrolled(&scoped, &enrolled) { continue; }
-                        }
+                    } else if view["invitationUntil"].as_i64().is_none_or(|until| until <= kuvo_store::now_ms()) {
+                        // Paid isn't enough: only a place a checkout here opened, saved as taken
+                        // before the offer exists.
+                        let mut place = false;
+                        let saved = account.update_enrolled(&scoped, |enrolled| { place = enrolled.take_place(hold, &encode(&key), now); place });
+                        if saved.is_none() || !place { continue; }
                         let name = enrolled.names.get(&id).cloned();
                         if let Ok((invitation, expiry)) = setup.rental_offer(key, &scope, name).await {
                             let _ = account.rental_call(&scope, &id, "/bind", Some(json!({"setupId":scope,"computerKey":encode(&key),"invitation":invitation,"invitationUntil":expiry}))).await;
@@ -1649,9 +1678,32 @@ fn account_message(reason: &str) -> &'static str {
     }
 }
 
+fn payment_link(path: &str, status: u16, value: &mut Value) -> bool {
+    if !(200..300).contains(&status) { return true; }
+    let field = match path {
+        // A grant opens no browser. The service supplies a return URL instead of a payment link.
+        "kuvo/account/holds" if value["state"] == "paid" => {
+            value["checkoutUrl"] = json!("");
+            return true;
+        }
+        "kuvo/account/holds" | "kuvo/account/licence/checkout" => "checkoutUrl",
+        "kuvo/account/billing/portal" => "url",
+        _ => return true,
+    };
+    let Some(url) = value[field].as_str().and_then(|text| reqwest::Url::parse(text).ok()) else { return false };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.port().is_some()
+        || !matches!(url.host_str(), Some("creem.io" | "www.creem.io" | "checkout.creem.io"))
+    {
+        return false;
+    }
+    value[field] = json!(url.as_str());
+    true
+}
+
 /// An answer the owning computer sent back. On another version it may list fields this one
 /// doesn't know: drop them, as from the service. One that doesn't fit is passed on as it came.
 fn forwarded(call: &Call, mut answer: Answer) -> Answer {
+    if !payment_link(&call.path, answer.status, &mut answer.value) { return Answer::unavailable(); }
     if answer.status < 400 {
         let mut known = answer.value.clone();
         if kuvo_protocol::conform_answer(&call.method, &call.path, answer.status, &mut known, LENIENT).is_ok() {
@@ -1896,6 +1948,31 @@ mod tests {
         assert!(erased_since(&mut exportable, &rows(None)), "revoked with erase: its computer is removed now");
         assert!(!erased_since(&mut exportable, &rows(None)), "once");
         assert!(!erased_since(&mut exportable, &[]), "no longer listed is not an erase");
+    }
+
+    #[test]
+    fn payment_links_from_an_older_owner_only_open_at_creem() {
+        for (path, key, status) in [("holds", "checkoutUrl", 201), ("licence/checkout", "checkoutUrl", 201), ("billing/portal", "url", 200)] {
+            let call = Call { method: "POST".into(), path: format!("kuvo/account/{path}"), body: None };
+            let send = |url: &str| forwarded(&call, Answer { status, value: json!({(key):url}) });
+            for bad in ["http://creem.io/pay", "https://creem.io.example.org", "https://creem.io:444/", "https://user@creem.io", "file:///payment"] {
+                assert_eq!(send(bad).status, 503, "{path} {bad}");
+            }
+            let url = if key == "url" { "https://creem.io/my-orders/login/abc" } else { "https://checkout.creem.io/ch_123" };
+            assert_eq!(send(url).value[key], url);
+        }
+    }
+
+    #[test]
+    fn a_paid_grant_needs_no_checkout_address() {
+        let call = Call { method: "POST".into(), path: "kuvo/account/holds".into(), body: None };
+        let reply = forwarded(&call, Answer { status: 201, value: json!({
+            "id":"grant", "plan":"pro", "billing":"monthly", "units":1, "expiresAt":"later",
+            "state":"paid", "checkoutUrl":"https://example.org/thanks"
+        }) });
+        assert_eq!(reply.status, 201);
+        assert_eq!(reply.value["state"], "paid");
+        assert_eq!(reply.value["checkoutUrl"], "");
     }
 
     #[test]

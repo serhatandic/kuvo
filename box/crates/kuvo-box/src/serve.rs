@@ -3,6 +3,7 @@ mod analytics;
 mod account_plans;
 pub(crate) mod rental;
 mod rental_export;
+mod rental_places;
 mod rental_shown;
 mod found;
 mod features;
@@ -173,7 +174,12 @@ pub async fn run(
     let rental_identity = relay_config.as_ref().filter(|_| {
         (roster.main.is_some() && roster.main != roster.here) || home.join("run/rental-broker.json").is_file()
     }).map(|config| config.key);
-    let relay = relay_config.map(Relay::start_resident).or_else(|| bootstrap.relay.map(Relay::start));
+    let messages = kuvo_store::messages::Messages::of(home);
+    let relay = match relay_config {
+        Some(config) => Some(Relay::start_resident(config, Some(messages))),
+        None => bootstrap.relay.map(|config| Relay::start_unmanaged(config, messages)),
+    };
+    let relay_numbers = relay.as_ref().map(Relay::handle);
     prepared.record_build(VERSION)?;
     kuvo_setup::set_up_on::note(home);
     let (tools, browser_tools, tool_engine) =
@@ -761,6 +767,12 @@ pub async fn run(
     setup_routes.register_management(&mut routes, Some(work_queue.record_edits()));
     setup.handle().register_add_page(&mut routes);
     let worktrees = kuvo_services::git::Worktrees::new(engine.clone(), home.to_owned());
+    kuvo_services::browser::register(&mut routes, home);
+    let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;
+    browser_install.register(&mut routes);
+    let browser_task = browser_install.browser_task(engine.clone(), browser_asks)?;
+    let browser = browser_task.browser();
+    browser.attach_vault(&vault);
     let archives = kuvo_services::settings::register(
         &mut routes,
         home.to_owned(),
@@ -778,6 +790,7 @@ pub async fn run(
         work_queue.archive_forward(),
         worktrees.clone(),
         library_artifacts.artifacts.clone(),
+        browser.unprotected(),
     );
     let auto_archive = tokio::spawn({
         let engine = engine.clone();
@@ -898,12 +911,6 @@ pub async fn run(
     }
     let terminals = kuvo_services::terminals::register(&mut routes, home, engine.folders().clone());
     kuvo_services::programs::register(&mut routes, account.clone());
-    kuvo_services::browser::register(&mut routes, home);
-    let browser_install = kuvo_services::browser::install::InstallTask::start(home.to_owned())?;
-    browser_install.register(&mut routes);
-    let browser_task = browser_install.browser_task(engine.clone(), browser_asks)?;
-    let browser = browser_task.browser();
-    browser.attach_vault(&vault);
     let browser_downloads = {
         let mut notes = browser.events();
         let library = library_artifacts.clone();
@@ -1947,6 +1954,10 @@ pub async fn run(
     drop(work_queue);
     let _ = queue_load.await;
     drop(setup);
+    // (Last, as no mail is taken after it.)
+    if let Some(relay) = relay_numbers {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), relay.keep_numbers()).await;
+    }
     result?;
     Ok(())
 }

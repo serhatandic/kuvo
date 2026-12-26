@@ -397,17 +397,35 @@ impl<R: Reach> Round<'_, R> {
     async fn watch(&self, place: &Place, session: &str, mut watch: Watch, env: &kuvo_os::platform::Environment) -> Kept<()> {
         let database = &self.places.database;
         if watch.reading.alert.is_none() {
-            let Some(period) = period(&watch.every).filter(|_| watch.reading.paused.is_none() && watch.next <= self.now) else { return Ok(()) };
+            use super::watch_policy::{PAUSED, weigh};
+            let paused = watch.reading.paused.as_deref() == Some(PAUSED);
+            let Some(period) = period(&watch.every).filter(|_| (paused || watch.reading.paused.is_none()) && watch.next <= self.now) else { return Ok(()) };
             kuvo_os::process::wait_for_background_memory().await;
-            let (check, run, env) = (watch.check.clone(), self.places.run.clone(), env.clone());
-            let folder = self.places.folder(place);
-            let directory = [place.directory.clone().into(), text(&folder.join("directory")).into(), folder, self.places.home.clone()]
-                .into_iter().find(|directory: &std::path::PathBuf| directory.is_absolute() && directory.is_dir()).unwrap_or_default();
-            let printed = tokio::task::spawn_blocking(move || check::run(&check, &directory, &run, &env)).await;
+            let Ok(Some(data)) = self.reach.session(session).await else { return Ok(()) };
+            let directory = self.places.watch_directory(place);
+            let weighed = weigh(&self.places.home, &data, directory.clone(), &watch.check).await;
+            let held = match weighed {
+                Ok(check) if check.consent.is_none() || check.consent == watch.reading.consent => None,
+                Ok(_) => Some("The user now asks before this check runs."),
+                Err(why) => Some(why),
+            };
+            if paused && held.is_some() { return Ok(()) }
             let mut token = [0u8; 16];
             getrandom::fill(&mut token).map_err(std::io::Error::other)?;
-            let output = printed.ok().and_then(|reading| if let Reading::Printed(output) = reading { Some(output) } else { None });
-            watch = looked(watch, period, output, &hex::encode(token), self.now);
+            let id = hex::encode(token);
+            if let Some(why) = held {
+                watch.reading.paused = Some(PAUSED.into());
+                watch.reading.alert = Some(Alert {
+                    id, sum: String::new(), observation: None, sending: None,
+                    message: format!("Your watch ({}) is paused: {why} It resumes when the rules allow it again.", watch.letters),
+                });
+            } else {
+                watch.reading.paused = None;
+                let (check, run, env) = (watch.check.clone(), self.places.run.clone(), env.clone());
+                let printed = tokio::task::spawn_blocking(move || check::run(&check, &directory, &run, &env)).await;
+                let output = printed.ok().and_then(|reading| if let Reading::Printed(output) = reading { Some(output) } else { None });
+                watch = looked(watch, period, output, &id, self.now);
+            }
             // (Cancelled as its check ran, it isn't brought back.)
             let there = database.write(|tables| {
                 let there = tables.watch(&place.id, &watch.letters)?.is_some();
@@ -444,7 +462,11 @@ impl<R: Reach> Round<'_, R> {
             kuvo_telemetry::routines::undelivered(kind);
             return Ok(());
         }
-        (watch.reading.last, watch.reading.seen, watch.reading.alert) = (Some(alert.sum), None, None);
+        if watch.reading.paused.as_deref() != Some(super::watch_policy::PAUSED) {
+            watch.reading.last = Some(alert.sum);
+            watch.reading.seen = None;
+        }
+        watch.reading.alert = None;
         database.write(|tables| match tables.watch(&place.id, letters)? {
             Some(_) => tables.put_watch(&place.id, &watch),
             None => Ok(()),

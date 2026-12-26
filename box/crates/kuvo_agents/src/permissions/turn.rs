@@ -199,6 +199,10 @@ pub(super) fn held(policy: &Policy) -> Vec<Rule> {
 }
 
 impl TurnPolicy for TurnRules {
+    fn refuses_path(&self, ask: &PermissionAsk) -> bool {
+        self.current.refuses_path(ask)
+    }
+
     fn recheck(&self, ask: &PermissionAsk, previous: usize) -> AdapterCall<'_, bool> {
         let ask = ask.clone();
         Box::pin(async move {
@@ -263,6 +267,9 @@ impl TurnPolicy for TurnRules {
 
     fn by_what_you_said(&self, ask: PermissionAsk) -> AdapterCall<'_, Preflight> {
         Box::pin(async move {
+            if self.refuses_path(&ask) {
+                return Ok(Preflight::PathRefused);
+            }
             let policy = self.made(false, true).await?;
             Ok(match self.evaluate(policy, ask, true, false, None).await? {
                 Some(Verdict::Deny) => Preflight::Deny,
@@ -274,6 +281,9 @@ impl TurnPolicy for TurnRules {
 
     fn preflight(&self, ask: PermissionAsk, native_plan: bool) -> AdapterCall<'_, Preflight> {
         Box::pin(async move {
+            if self.refuses_path(&ask) {
+                return Ok(Preflight::PathRefused);
+            }
             let through = through_call_tool(&ask);
             Ok(match self.resolve(ask, native_plan, false).await? {
                 Some(Verdict::Deny) => Preflight::Deny,

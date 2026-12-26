@@ -36,7 +36,7 @@ pub fn of_accounts(listed: &[Value], providers: Option<&[Value]>, ended: &serde_
 }
 
 /// The welcome's agents. `agents`: the coding agents' accounts as Accounts describes them, each
-/// with its `name` (and `removed` where it was taken out of Kuvo Code on this computer).
+/// with its `name` (and `removed` where it was taken out of Kuvo on this computer).
 /// `engine_ready`: whether one of OpenCode's providers is signed in (its accounts are OpenCode's);
 /// none where they couldn't be read just now (OpenCode then says it couldn't check).
 pub fn welcome(agents: &[Value], engine_ready: Option<bool>) -> Value {

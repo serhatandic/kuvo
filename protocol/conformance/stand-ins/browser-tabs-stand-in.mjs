@@ -7,10 +7,19 @@ import { until, write } from "../adapter.mjs";
 
 export const tabsChromeVersion = "158.0.8127.91";
 
-function tabsChrome() {
+function tabsChrome(failures) {
   return `#!${process.execPath}
 const fs=require("node:fs"),http=require("node:http");
 if(process.argv.includes("--version")){console.log("Google Chrome for Testing ${tabsChromeVersion}");process.exit(0);}
+const failures=${JSON.stringify(failures)};
+if (failures.length) {
+  const past = fs.existsSync("attempts") ? fs.readFileSync("attempts", "utf8").trim().split("\\n") : [];
+  fs.appendFileSync("attempts", process.argv.includes("--no-sandbox") ? "off\\n" : "on\\n");
+  if (past.length < failures.length) {
+    console.error(failures[past.length]);
+    process.exit(1);
+  }
+}
 const tabs=new Map(),calls={},fetchOutcomes=[],log=[],childSessions=new Set();
 let next=0,nextContext=0;
 const say=message=>fs.writeSync(4,JSON.stringify(message)+"\\0");
@@ -104,6 +113,7 @@ input.on("data",bytes=>{
 });
 input.on("end",()=>process.exit(0));
 const steps={
+  launch:()=>({protected:!process.argv.includes("--no-sandbox"),helper:process.env.CHROME_DEVEL_SANDBOX??null}),
   calls:()=>calls,
   text:({id})=>tabs.get(id).text??"",
   tabs:()=>[...tabs.values()].map(tab=>info(tab)),
@@ -146,10 +156,10 @@ control.listen(0,"127.0.0.1",()=>{fs.writeFileSync("tabs-control.tmp",String(con
 
 /** Puts it in `home` as the box's installed Chrome, before the box starts it. Each step goes to the
  * one running now. */
-export function tabsBrowser(home) {
+export function tabsBrowser(home, failures = []) {
   const build = path.join(home, "browser", "current"), port = path.join(home, "browser", "home", "tabs-control");
   write(path.join(build, "chromium-version"), tabsChromeVersion + "\n");
-  write(path.join(build, "chrome"), tabsChrome());
+  write(path.join(build, "chrome"), tabsChrome(failures));
   fs.chmodSync(path.join(build, "chrome"), 0o755);
   return {
     executable: path.join(build, "chrome"),

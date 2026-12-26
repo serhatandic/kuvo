@@ -1,4 +1,4 @@
-//! What a box makes its bots with and tells them: Kuvo Code's words for bots (`bin/bot-words.json`),
+//! What a box makes its bots with and tells them: Kuvo's words for bots (`bin/bot-words.json`),
 //! the box's own facts (its name, your time zone, the personalities you
 //! made); and whether a model runs with the coding agents.
 
@@ -6,9 +6,9 @@ use std::path::Path;
 
 use serde_json::{Map, Value, json};
 
-/// What's said while this box hasn't Kuvo Code's words for bots (an install that's missing them).
+/// What's said while this box hasn't Kuvo's words for bots (an install that's missing them).
 pub const NO_KIT: &str =
-    "Kuvo Code on this computer is missing its words for bots: update it, then try again.";
+    "Kuvo on this computer is missing its words for bots: update it, then try again.";
 
 /// The coding agents' providers: a bot on one of theirs runs with them.
 const AGENT_PROVIDERS: &[&str] = &[
@@ -98,7 +98,7 @@ fn is_falsy(value: &Value) -> bool {
 /// What this box makes bots with: its words, filled in for where it runs.
 #[derive(Clone, Debug)]
 pub struct Kit {
-    /// Kuvo Code's own personalities, each with what a bot is told.
+    /// Kuvo's own personalities, each with what a bot is told.
     pub personalities: Vec<Personality>,
     pub personality_words: String,
     pub looks: Looks,
@@ -273,7 +273,7 @@ impl Kit {
         })
     }
 
-    /// The personalities a bot made here can have: Kuvo Code's own, then yours (`library`).
+    /// The personalities a bot made here can have: Kuvo's own, then yours (`library`).
     pub fn personalities(&self, library: &[Value]) -> Vec<Personality> {
         let mut all = self.personalities.clone();
         all.extend(library.iter().map(|each| {
@@ -488,7 +488,7 @@ mod tests {
     #[test]
     fn a_machines_bot_is_told_where_it_runs_and_its_clock() {
         let told = kit(false, false).instructions_for("Ada", "/bots/bot_a", None, None, None);
-        assert!(told.contains("You are Ada, one of the user's bots in Kuvo Code"));
+        assert!(told.contains("You are Ada, one of the user's bots in Kuvo"));
         assert!(told.contains("the Linux machine \"lab\""), "{told}");
         assert!(told.contains("in the user's time zone, Asia/Tokyo"));
         assert!(told.contains("You have a web browser: one on this machine"));

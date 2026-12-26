@@ -830,11 +830,11 @@ fn explained(message: &str) -> Value {
 }
 
 /// What deleting a bot takes with it, in a box's words (PROTOCOL.md, `bots.deletes`): on
-/// `computer`, a Mac whose folder goes on to the Trash or a machine that keeps it in Kuvo Code's
+/// `computer`, a Mac whose folder goes on to the Trash or a machine that keeps it in Kuvo's
 /// trash folder; `watching`, how many things it watches where the box asked knows (its own bots).
 fn deletes(computer: &str, mac: bool, watching: Option<u64>) -> Value {
     let mut lines = vec![json!({ "what": "conversation", "words": "Its conversation is deleted." })];
-    lines.push(json!({ "what": "folder", "words": if mac { format!("Its folder, with its memory and what it made there, goes to the Trash on {computer}.") } else { format!("Its folder, with its memory and what it made there, goes to Kuvo Code’s trash folder on {computer}.") } }));
+    lines.push(json!({ "what": "folder", "words": if mac { format!("Its folder, with its memory and what it made there, goes to the Trash on {computer}.") } else { format!("Its folder, with its memory and what it made there, goes to Kuvo’s trash folder on {computer}.") } }));
     match watching {
         None => lines.push(json!({ "what": "wakes", "words": "Its wake-ups and watches are cancelled." })),
         Some(0) => {}

@@ -139,7 +139,7 @@ pub enum Refused {
     Unknown(String),
     /// This computer itself.
     Here,
-    /// What's kept of placements here is from a newer Kuvo Code, or damaged.
+    /// What's kept of placements here is from a newer Kuvo, or damaged.
     Unreadable,
     /// This computer doesn't know its setup's computers yet (it's starting).
     NotYet,
@@ -1738,7 +1738,7 @@ impl Placements {
         match link.ask(key, asked, FACTS_WITHIN).await {
             Ok(answer) => Ok(answer),
             Err(Unanswered::Refused(why)) => Err((409, why)),
-            Err(Unanswered::Older) => Err((409, "That computer needs a newer Kuvo Code.".into())),
+            Err(Unanswered::Older) => Err((409, "That computer needs a newer version of Kuvo.".into())),
             Err(_) => Err((503, "That computer isn't answering.".into())),
         }
     }
@@ -1776,7 +1776,7 @@ impl kuvo_engine::ProjectPlaces for Placements {
             Refused::Unknown(why) => refusal(StatusCode::NOT_FOUND, &why),
             // (This computer's own project: it's started here as any other is.)
             Refused::Here => refusal(StatusCode::CONFLICT, "That project is on this computer: start it by its folder."),
-            Refused::Unreadable => refusal(StatusCode::SERVICE_UNAVAILABLE, "What's kept of projects put here is from a newer Kuvo Code."),
+            Refused::Unreadable => refusal(StatusCode::SERVICE_UNAVAILABLE, "A newer version of Kuvo saved the projects on this computer."),
             Refused::NotYet => refusal(StatusCode::SERVICE_UNAVAILABLE, "This computer is still starting: try again in a moment."),
         })?;
         let folder = self.reserve(&placement.id)
@@ -1838,7 +1838,7 @@ impl From<Unanswered> for Pull {
     fn from(unanswered: Unanswered) -> Self {
         match unanswered {
             Unanswered::Away | Unanswered::Unknown => Self::Away,
-            Unanswered::Older => Self::Failed("The other computer needs a newer Kuvo Code.".into()),
+            Unanswered::Older => Self::Failed("The other computer needs a newer version of Kuvo.".into()),
             Unanswered::Refused(why) => Self::Failed(why),
         }
     }
