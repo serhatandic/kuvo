@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { isDeepStrictEqual } from "node:util";
 import { bench } from "./bench.mjs";
-import { boxBinary, readJSON, relayAddress, until } from "./adapter.mjs";
+import { readJSON, relayAddress, until } from "./adapter.mjs";
 import { hasWire, loadWire } from "./paired.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 
@@ -187,6 +187,19 @@ test("a login whose row was lost with the main stays on its computer and is adde
   assert.ok(await same(back, many[7]));
 });
 
+/** Their list back in the setup document, as the betas had it, while they're off. */
+function asInTheDocument(all, pausedItems = {}, pauseVersions = {}) {
+  const kept = file => readJSON(path.join(all[0].computer.home, "box/vault", file)).data;
+  const list = { items: kept("items.json").map(({ localOriginal, ...item }) => item), grants: kept("grants.json"), pausedItems, pauseVersions };
+  for (const each of all) {
+    const link = readJSON(linkFile(each));
+    delete link.shared.vaultList; delete link.setupReplica;
+    link.shared.vaultCatalog = { sequence: 1, value: list };
+    fs.writeFileSync(linkFile(each), JSON.stringify(link));
+    fs.rmSync(path.join(each.computer.home, "box/vault/lists"), { recursive: true });
+  }
+}
+
 // Until every computer reads it, a beta's list is in the document. Then it's moved in one change.
 test("a beta's list moves out of the setup document as it is, also where the box is killed over it", { timeout: 2 * LONG }, async t => {
   const fixture = await bench(t);
@@ -201,16 +214,7 @@ test("a beta's list moves out of the setup document as it is, also where the box
     .map(({ item, who, how }) => JSON.stringify([item, who.bots, how])).sort();
   const before = await grants(all[0]);
   for (const each of all) await each.process.stop();
-  // As the betas had it.
-  const kept = file => readJSON(path.join(all[0].computer.home, "box/vault", file)).data;
-  const list = { items: kept("items.json").map(({ localOriginal, ...item }) => item), grants: kept("grants.json"), pausedItems: { [stopped.id]: "Paused by you." }, pauseVersions: { [`item:${stopped.id}`]: "p1" } };
-  for (const each of all) {
-    const link = readJSON(linkFile(each));
-    delete link.shared.vaultList; delete link.setupReplica;
-    link.shared.vaultCatalog = { sequence: 1, value: list };
-    fs.writeFileSync(linkFile(each), JSON.stringify(link));
-    fs.rmSync(path.join(each.computer.home, "box/vault/lists"), { recursive: true });
-  }
+  asInTheDocument(all, { [stopped.id]: "Paused by you." }, { [`item:${stopped.id}`]: "p1" });
   // The main dies again and again at any point of it.
   for (let n = 0; n < 6; n++) {
     const each = await starts(all[0].computer);
@@ -233,6 +237,27 @@ test("a beta's list moves out of the setup document as it is, also where the box
   assert.ok(await same(all[1], "Shop 059"));
   await add(all[1], "After");
   await has(all[0], [...many, "After"], "a login after the move");
+});
+
+test("a beta's list that nobody changes moves by itself once every computer reads it", { timeout: 2 * LONG }, async t => {
+  const fixture = await bench(t);
+  let all = await joined(fixture);
+  await add(all[0], "By hand");
+  for (const each of all) await has(each, ["By hand"], "it never came");
+  for (const each of all) await each.process.stop();
+  asInTheDocument(all);
+  // As far as the main knows, the other one can't read it yet.
+  const kept = path.join(all[0].computer.home, "run/peer-agents.json"), known = announcedAgents(all[0].computer.home);
+  known[all[1].key].features = known[all[1].key].features.filter(feature => feature !== "vault.list");
+  fs.writeFileSync(kept, JSON.stringify(known));
+  fs.rmSync(path.join(all[0].computer.home, "run/peer-agents-changes.jsonl"), { force: true });
+  const main = await starts(all[0].computer);
+  await has(main, ["By hand"], "it isn't read where it was");
+  await new Promise(done => setTimeout(done, 5000));
+  assert.ok(shared(main).vaultCatalog && !shared(main).vaultList, "it moved before every computer reads it");
+  all = [main, await starts(all[1].computer)];
+  await until(() => all.every(each => shared(each).vaultList && !shared(each).vaultCatalog), () => `the list never moved: ${all.map(each => Object.keys(shared(each)))}`, 90_000);
+  for (const each of all) await has(each, ["By hand"], "not there after the move");
 });
 
 test("an import that's killed halfway ends with every login whole or not there, on both", { timeout: 2 * LONG }, async t => {
@@ -572,61 +597,6 @@ test("a list whose file is damaged comes back whole from another computer, and n
   assert.ok([200, 202].includes(left.status), left.text);
   const stays = () => fs.readdirSync(folder(all[1])).filter(name => name.startsWith(old.slice(0, -3)));
   await until(() => stays().length === 0, () => `its list stayed: ${stays()}`, 60_000, 500);
-});
-
-// With the released kuvo-box of a version that has no list beside the setup (0.8.0-beta.103).
-test("a computer older than the list loses no login it adds or had, and doesn't send it on and on", {
-  skip: !process.env.KUVO_TEST_BEFORE_LIST_BOX_BIN && "Give the released beta.103 box: KUVO_TEST_BEFORE_LIST_BOX_BIN", timeout: 3 * LONG,
-}, async t => {
-  const fixture = await bench(t);
-  const older = boxBinary(process.env.KUVO_TEST_BEFORE_LIST_BOX_BIN);
-  const [main, desk] = await joined(fixture);
-  await add(main, "First");
-  await has(desk, ["First"], "it never came");
-  assert.ok(shared(main).vaultList);
-  const { setup } = (await main.ask("GET", "kuvo/setup")).json;
-  const joins = async (name, own) => {
-    const computer = await fixture.computer(name, older);
-    if (own) {
-      const alone = await starts(computer);
-      await add(alone, own);
-      await alone.process.stop();
-    }
-    const invite = await main.ask("POST", "kuvo/computers/add/code", {}, { "x-kuvo-from": "mac" });
-    assert.equal(invite.status, 201, invite.text);
-    await until(() => fixture.leases.leaseFor(setup), "the main never claimed its lease", 30_000);
-    // (How it joined is another test’s: this version does that here.)
-    const answer = await computer.join(invite.json.code, { joinWith: boxBinary() });
-    assert.equal(answer.code, 0, answer.log);
-    const each = await starts(computer);
-    await until(async () => (await main.ask("GET", "kuvo/computers")).json?.computers?.some(row => row.key === each.key && row.reach === "connected" && row.features?.length), `${name} wasn't heard`, 60_000);
-    return each;
-  };
-  const [spare, attic] = [await joins("Spare"), await joins("Attic", "Own")];
-  const typed = await spare.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["example.test"], values: { password: secret("Typed") } }, app, 60_000);
-  assert.equal(typed.status, 409, typed.text);
-  assert.match(typed.json.message, /shows it once Kuvo updates/);
-  await has(main, ["First", "Typed"], "it wasn't taken");
-  assert.ok(await same(main, "Typed"));
-  assert.equal(pending(spare).length, 0);
-  const [once, now] = [await without(fixture, spare, main, /"kind":"propose"/, { lets: true }), await without(fixture, attic, main, /"kind":"propose"/, { lets: true })];
-  await new Promise(done => setTimeout(done, 60_000));
-  t.diagnostic(`sent in a minute: ${once.count} and ${now.count}`);
-  assert.equal(once.count, 0, "the taken one is still sent");
-  assert.ok(now.count <= 4, `its own was sent ${now.count} times`);
-  assert.equal(values(attic).length + pending(attic).length > 0, true, "its own login went");
-  once.release(); now.release();
-
-  const updated = [];
-  for (const each of [spare, attic]) {
-    await each.process.stop();
-    const process = each.computer.start(boxBinary());
-    updated.push({ ...each, process, ask: each.computer.connect(await process.ready()) });
-  }
-  for (const each of [main, desk, ...updated]) {
-    await has(each, ["First", "Own", "Typed"], "not all of them once it's updated", 120_000);
-    for (const name of ["Own", "Typed"]) assert.ok(await same(each, name), name);
-  }
 });
 
 test("a main that took over with an older list and changed nothing gives way to the later one", { timeout: 2 * LONG }, async t => {

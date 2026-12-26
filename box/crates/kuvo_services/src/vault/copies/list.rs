@@ -323,7 +323,7 @@ impl List {
         self.join()
     }
 
-    /// COMPAT(0.8.0 betas): the first list beside the document is the one that was in it, which this
+    /// COMPAT(2027-03-26): goes with `betas.rs`. The first list beside the document is the one that was in it, which this
     /// computer has. Answers whether it's that.
     pub fn from_document(&mut self, old: &Catalogue) -> Result<bool> {
         let Some(signed) = self.signed.as_ref().filter(|_| self.behind.is_some()) else { return Ok(false) };

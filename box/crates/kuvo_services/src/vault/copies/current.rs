@@ -36,6 +36,11 @@ impl Current {
         self.setup.value.is_some() || self.setup.list.is_some()
     }
 
+    /// Whether the list is still in the setup document, where a beta wrote it.
+    pub fn in_document(&self) -> bool {
+        self.setup.value.is_some() && self.setup.list.is_none()
+    }
+
     /// Whether this computer has it, or had one: the last whole list counts until the next is here.
     pub fn is_here(&self) -> bool {
         matches!(self.here, Ok(Some(_)))

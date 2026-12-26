@@ -30,8 +30,6 @@ pub const FEATURE: &str = "vault.copies";
 /// Reads the list beside the setup document.
 const LIST_FEATURE: &str = kuvo_setup::VAULT_LIST_FEATURE;
 const COPY_FEATURES: [&str; 3] = [FEATURE, "vault.grants-default", pause::PAUSE_FEATURE];
-/// A main that gives a new item to whom its Add chose (`Proposal::chosen`).
-const CHOSEN: &str = "vault.run";
 /// A computer that changes or deletes an item it alone keeps when another computer asks it to
 /// (#5646): the item's value never leaves it to do so.
 pub const HOLDER_CHANGES: &str = "vault.holder-changes";
@@ -56,7 +54,6 @@ mod rows;
 pub(super) use batches::{BYTES as BYTES_AT_ONCE, Batch, Copied, ITEMS as MOST_AT_ONCE};
 pub(super) use list::Closed;
 pub(super) use pause::{PauseChange, PauseTarget, PendingPause};
-use betas::TAKEN_THERE;
 use current::{Current, refused_for_good, waits_on};
 use list::{Ask, List, RowsPage, Signed};
 use rows::Late;
@@ -1211,19 +1208,6 @@ impl Fleet {
         .map_err(|_| offline())?
     }
 
-    /// The main computer's name where it's another computer older than `vault.run`: it would give
-    /// a new item its default (My Bots) instead of who was chosen, so nothing chosen goes to it.
-    fn main_without_chosen(&self, setup: &Current) -> Result<Option<String>> {
-        if setup.main_here {
-            return Ok(None);
-        }
-        let main = decode_exact::<32>(&setup.primary).ok_or_else(offline)?;
-        let view = self.peers.view();
-        Ok((!view.advertises(&main, CHOSEN)).then(|| {
-            view.roster.member(&main).map(|member| member.name.clone()).filter(|name| !name.is_empty()).unwrap_or_else(|| "Your main computer".into())
-        }))
-    }
-
     pub async fn edit(&self, resident: &Arc<Resident>, by: String, edit: Edit) -> Result<Value> {
         let conditional = matches!(&edit, Edit::Change(_, body) if body.contains_key("expectedChanged"));
         match self.edit_item(resident, by, edit).await {
@@ -1259,10 +1243,6 @@ impl Fleet {
             if !self.peers.view().advertises(&main, feature) {
                 return Err(Error::refused(409, "Try again after the main computer updates."));
             }
-        }
-        // (Said first, before waiting on the main for anything.)
-        if matches!(&edit, Edit::Add(_, Some(_))) && let Some(name) = self.main_without_chosen(&setup)? {
-            return Err(Error::refused(409, format!("{name} can take who may use it as it’s added once Kuvo updates, which it does by itself. Add it now without choosing, then choose who may use it.")));
         }
         let setup = self.prepare_catalogue(resident, &setup).await?;
         let catalogue = setup.catalogue()?;
@@ -1504,23 +1484,16 @@ impl Fleet {
                     return;
                 }
                 let revision = proposal.revision.clone();
-                let unread = self.current().is_some_and(|setup| self.reads_no_list(&setup, &key));
                 let result = async {
                     let setup = self.current()
                         .filter(|setup| setup.main_here && setup.id == proposal.setup)
                         .ok_or_else(offline)?;
-                    let setup = self.prepare_catalogue(resident, &setup).await?;
+                    self.prepare_catalogue(resident, &setup).await?;
                     if self.host(&key).is_none() {
                         return Err(offline());
                     }
-                    if unread {
-                        return self.decide_unread(resident, &setup, &encode(&key), proposal).await;
-                    }
                     self.decide(resident, &encode(&key), proposal).await
                 }.await;
-                if unread && result.as_ref().is_err_and(|error| ![TAKEN_THERE, current::REMOVED].contains(&&*error.message)) {
-                    return;
-                }
                 let (status, message) = match result {
                     Ok(()) => (200, String::new()),
                     Err(error) => (error.status, error.to_string()),
@@ -1700,6 +1673,8 @@ impl Fleet {
         });
         let unheard = self.unheard(&setup).await?;
         let mut again = later(self.keep_list(resident, &setup).await);
+        // (Nothing else says when the last computer's update is confirmed.)
+        again |= setup.main_here && setup.in_document();
         // (Each may have changed the list.)
         let setup = self.current().ok_or_else(offline)?;
         if setup.has_list() && !setup.is_here() {
@@ -1835,12 +1810,6 @@ impl Fleet {
                     // The reply is serviced by a separate event task. Do not
                     // await it while handling relay events.
                     if proposal.sender != here {
-                        continue;
-                    }
-                    // (An add that chose who may use it, kept from before the main changed to one
-                    // older than `vault.run`: that main would give its default, so it waits.)
-                    if proposal.chosen.is_some() && matches!(self.main_without_chosen(&setup), Ok(Some(_))) {
-                        again = true;
                         continue;
                     }
                     let asked = self.ask(&setup, &proposal).await;
