@@ -210,10 +210,9 @@ async fn only_authenticated_mail_from_the_roster_is_delivered() {
             .unwrap();
         let (kind, number, body) = test.frame().await;
         assert_eq!((kind, number), (Kind::Mail, 0));
-        assert_eq!(
-            Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap(),
-            mail
-        );
+        let mut opened = Envelope::open(&body, &PEER_KEY, &public(RUST_KEY)).unwrap();
+        assert!(opened.0.remove("n").unwrap().is_u64());
+        assert_eq!(opened, mail);
         drop(relay);
         assert!(matches!(
             observer.recv().await,
@@ -414,7 +413,7 @@ async fn a_computer_alone_sends_nothing_and_connects_once_there_is_somebody() {
     let mut alone = config(format!("ws://{}", listener.local_addr().unwrap()));
     let peers = std::mem::take(&mut alone.peers);
     let grants = std::mem::take(&mut alone.grants);
-    let mut relay = Relay::start_resident(alone);
+    let mut relay = Relay::start_resident(alone, None);
     stays_away(&listener).await;
     assert!(relay.events.try_recv().is_err(), "nothing was lost");
 
@@ -525,7 +524,9 @@ async fn a_file_goes_as_bytes_only_to_a_computer_that_reads_them() {
         let (kind, _, body) = frames::read_frame(&sent[17..]).unwrap();
         assert_eq!(kind, Kind::Mail);
         assert!(bytes.contains(&body.len()), "{}", body.len());
-        assert_eq!(Envelope::open(body, &key, &public(RUST_KEY)).unwrap(), mail);
+        let mut opened = Envelope::open(body, &key, &public(RUST_KEY)).unwrap();
+        assert!(opened.0.remove("n").unwrap().is_u64());
+        assert_eq!(opened, mail);
     }
     // Gone, it may come back as an earlier version.
     wire.send([&[7][..], &PEER_ADDRESS, &[1]].concat()).await;
@@ -3082,7 +3083,9 @@ mod reconnect {
         (resident, wire)
     }
 
-    fn mail(fields: Value) -> Vec<u8> {
+    /// Mail of a computer whose version doesn't number it yet, also when it sends back what it got.
+    fn mail(mut fields: Value) -> Vec<u8> {
+        fields.as_object_mut().unwrap().remove("n");
         frames::relay_send(&PEER_ADDRESS, &Envelope(fields.as_object().unwrap().clone())
             .seal(&PEER_KEY, &public(RUST_KEY)).unwrap())
     }
@@ -3096,6 +3099,12 @@ mod reconnect {
             bots: Some(Default::default()),
             ..Local::default()
         }
+    }
+
+    /// Taken in before anything else comes: what's on its way from the relay could be read first.
+    async fn no_archives(resident: &ResidentPeers) {
+        resident.archives(kuvo_peers::setup_lists::Archives { groups: vec![] }).await;
+        resident.local(Local::default()).await;
     }
 
     async fn seed(resident: &ResidentPeers, wire: &mut TestRelay) -> Value {
@@ -3229,7 +3238,7 @@ mod reconnect {
             let home = tempfile::tempdir().unwrap();
             let clock = Arc::new(AtomicI64::new(1_000_000));
             let (resident, mut wire) = start(home.path(), clock.clone()).await;
-            resident.archives(kuvo_peers::setup_lists::Archives { groups: vec![] }).await;
+            no_archives(&resident).await;
             wire.send(mail(json!({"ask":"agents","agents":{"at":1,"list":[],
                 "features":["line.merged-archives","line.merged-notices",
                             "notices.retained","line.activity-revisions"]}}))).await;
@@ -3268,7 +3277,7 @@ mod reconnect {
             let home = tempfile::tempdir().unwrap();
             let clock = Arc::new(AtomicI64::new(1_000_000));
             let (resident, mut wire) = start(home.path(), clock.clone()).await;
-            resident.archives(kuvo_peers::setup_lists::Archives { groups: vec![] }).await;
+            no_archives(&resident).await;
             wire.send(mail(json!({"ask":"agents","agents":{"at":1,"list":[],
                 "features":["line.merged-archives","line.archive-revision","line.merged-notices",
                             "notices.retained","line.activity-revisions"]}}))).await;
@@ -3693,4 +3702,84 @@ async fn a_resident_holds_its_announcement_until_its_routes_are_dispatched() {
     let announced = tokio::time::timeout(Duration::from_secs(5), wire.mailed("agents")).await.unwrap();
     let features = announced["features"].as_array().unwrap();
     assert!(features.contains(&json!("account.plans")), "{announced}");
+}
+
+/// The relay can't read or make mail, but it could deliver what it carried once more.
+#[tokio::test]
+async fn mail_delivered_again_counts_once_also_after_a_reconnect() {
+    let (mut relay, mut test, address, listener) = TestRelay::reconnecting(|_| {}).await;
+    let sealed = |n: u64| {
+        let mail = Envelope(json!({"at": n / 1000, "n": n, "vaultCopies": {"change": n}}).as_object().unwrap().clone());
+        frames::read_frame(&mail.seal(&PEER_KEY, &public(RUST_KEY)).unwrap()).unwrap().2.to_vec()
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as u64;
+    let (first, second, third) = (sealed(now), sealed(now + 1), sealed(now + 2));
+    tokio::time::timeout(Duration::from_secs(20), async {
+        for body in [&first, &second, &first, &second] { test.receive(PEER_ADDRESS, Kind::Mail, 0, body).await; }
+        test.heard().await;
+        test.0.close(None).await.unwrap();
+        let mut test = TestRelay::accept(&listener, RUST_SECRET).await;
+        for body in [&first, &third, &second] { test.receive(PEER_ADDRESS, Kind::Mail, 0, body).await; }
+        test.heard().await;
+        let mut came = Vec::new();
+        while came.last() != Some(&(now + 2)) {
+            match relay.events.recv().await.unwrap() {
+                Event::Mail { envelope, .. } => {
+                    assert!(!envelope.0.contains_key("n"));
+                    came.push(envelope.0["vaultCopies"]["change"].as_u64().unwrap());
+                }
+                Event::Connected(at) => assert_eq!(at, address),
+                _ => {}
+            }
+        }
+        assert_eq!(came, [now, now + 1, now + 2]);
+        // And its own goes with a number that rises, big or small.
+        let to = kuvo_wire::keys::Host { key: public(PEER_KEY), address: PEER_ADDRESS };
+        for text in ["x".repeat(60_000), "y".into()] {
+            relay.sender.mail(to.clone(), Envelope(json!({"docs": text}).as_object().unwrap().clone())).await.unwrap();
+        }
+        // (The peer was told of the refused on the first connection, and not again so soon.)
+        let (big, small) = (test.mailed("n").await.as_u64().unwrap(), test.mailed("n").await.as_u64().unwrap());
+        assert!(now <= big && big < small);
+    }).await.unwrap();
+}
+
+/// The same after Kuvo stopped and started, and after it crashed some seconds after the mail came.
+#[tokio::test]
+async fn mail_delivered_again_after_a_restart_doesnt_count() {
+    let home = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let start = || async {
+        let relay = Relay::start_resident(config(url.clone()), Some(kuvo_store::messages::Messages::of(home.path())));
+        let test = TestRelay::accept(&listener, RUST_SECRET).await;
+        (relay, test)
+    };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_micros() as u64;
+    let sealed = |n: u64| {
+        let mail = Envelope(json!({"at": n / 1000, "n": n, "vaultCopies": {"change": n}}).as_object().unwrap().clone());
+        frames::read_frame(&mail.seal(&PEER_KEY, &public(RUST_KEY)).unwrap()).unwrap().2.to_vec()
+    };
+    async fn change(relay: &mut Relay) -> u64 {
+        loop {
+            if let Event::Mail { envelope, .. } = relay.events.recv().await.unwrap() { return envelope.0["vaultCopies"]["change"].as_u64().unwrap(); }
+        }
+    }
+    tokio::time::timeout(WHOLE_TEST, async {
+        let (mut relay, mut test) = start().await;
+        test.receive(PEER_ADDRESS, Kind::Mail, 0, &sealed(now)).await;
+        assert_eq!(change(&mut relay).await, now);
+        relay.handle().keep_numbers().await;
+        drop(relay);
+        // Stopped cleanly.
+        let (mut relay, mut test) = start().await;
+        for n in [now, now + 1] { test.receive(PEER_ADDRESS, Kind::Mail, 0, &sealed(n)).await; }
+        assert_eq!(change(&mut relay).await, now + 1);
+        tokio::time::sleep(Duration::from_secs(12)).await;
+        drop(relay);
+        // Crashed.
+        let (mut relay, mut test) = start().await;
+        for n in [now + 1, now, now + 2] { test.receive(PEER_ADDRESS, Kind::Mail, 0, &sealed(n)).await; }
+        assert_eq!(change(&mut relay).await, now + 2);
+    }).await.unwrap();
 }

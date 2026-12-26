@@ -17,7 +17,10 @@ const REMOVAL: &[u8] = b"kuvo-removal-v1\0";
 const KEY_BYTES: usize = 32;
 const NOISE_OVERHEAD: usize = KEY_BYTES + 16;
 const FRAME_HEADER: usize = 5;
-pub const MAX_PLAINTEXT: usize = MAX_FRAME - FRAME_HEADER - NOISE_OVERHEAD;
+const MOST: usize = MAX_FRAME - FRAME_HEADER - NOISE_OVERHEAD;
+/// How long an envelope may be. The rest is for the number it gets as it's sealed
+/// (`kuvo_peers::relay`).
+pub const MAX_PLAINTEXT: usize = MOST - 32;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Envelope(pub Map<String, Value>);
@@ -84,7 +87,7 @@ impl Envelope {
     /// For a computer that names `BYTES`. What fits is the same as for any other.
     pub fn seal_bytes(&self, local: &[u8; 32], remote: &[u8; 32]) -> Result<Vec<u8>, Error> {
         let plain = self.encode();
-        if plain.len() > MAX_PLAINTEXT {
+        if plain.len() > MOST {
             return Err(Error::Size);
         }
         let bytes = if plain.len() < WORTH_IT { None } else { Some(self.encode_bytes()).filter(|bytes| bytes.len() < plain.len()) };
@@ -118,7 +121,7 @@ impl Envelope {
         } else {
             0
         };
-        if plaintext.len() > MAX_PLAINTEXT - hint {
+        if plaintext.len() > MOST - hint {
             return Err(Error::Size);
         }
         let (message, _) = match ephemeral {
