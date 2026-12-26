@@ -295,6 +295,58 @@ test("a moved Kuvo that never came up can be left for a new one, and one that di
   assert.ok((await (await request(await again.answers(), "GET", "kuvo/bots", undefined, { "x-kuvo-from": "app" })).json).bots.length, "its data is there");
 });
 
+test("a moved Kuvo that saved its setup and never came up leaves none of it to the new one", onMac, async () => {
+  const here = await earlier();
+  keysStay(here);
+  const before = here.all();
+  // Its first start ends right after its setup is saved, on a trial it never confirms.
+  const launchctl = path.join(here.account, "tools/launchctl"), works = fs.readFileSync(launchctl);
+  fs.writeFileSync(launchctl, "#!/bin/sh\n[ \"$1\" != print ] || exit 113\nexit 0\n");
+  assert.equal(run(here, "move").result, "done");
+  const made = { "run/setup.db": "a setup of its own", "run/setup.db-wal": "its last change", "run/setup.head": "x".repeat(32),
+    "run/link.json": JSON.stringify({ formatVersion: 2, key: "another" }), "run/previous": "bin/earlier", "run/keeper-rollback": "bin/later" };
+  for (const [name, text] of Object.entries(made)) write(path.join(here.home, name), text);
+  assert.deepEqual(here.ask("status").startFresh, question(here));
+  fs.writeFileSync(launchctl, works);
+  await startsFresh(here, before);
+  const reads = (folder, name) => { try { return fs.readFileSync(path.join(folder, name), "utf8"); } catch { return null; } };
+  for (const [name, text] of Object.entries(made)) assert.notEqual(reads(here.home, name), text, `${name} isn't the new one's`);
+  for (const name of ["run/previous", "run/keeper-rollback"]) assert.equal(reads(here.home, name), null, `no update waits to be confirmed: ${name}`);
+  const kept = fs.readdirSync(path.join(here.home, "trash")).map(name => path.join(here.home, "trash", name));
+  for (const [name, text] of Object.entries(made)) assert.ok(kept.some(folder => reads(folder, name) === text), `${name} is kept`);
+});
+
+test("what couldn't be put back is tried again at each start, until it's back", onMac, async () => {
+  const here = await earlier(), before = here.all(), keychain = here.env.KUVO_TEST_REHOME_KEYCHAIN;
+  killMove(here, "CredentialRetired");
+  const left = path.join(here.home, "updates/put-back.json"), history = path.join(here.account, ".claude/projects");
+  const again = async () => {
+    const { pid } = await here.answers();
+    const launchctl = path.join(here.account, "tools/launchctl");
+    spawnSync(launchctl, ["bootout", "all"], { env: here.env });
+    await until(() => !here.ours().length, () => `still running: ${here.ours()}`, 20000, 100);
+    spawnSync(launchctl, ["bootstrap", "all"], { env: here.env, stdio: "ignore" });
+    await here.answers(pid);
+  };
+  here.env.KUVO_TEST_REHOME_KEYCHAIN = path.join(here.root, "gone.keychain-db");
+  fs.chmodSync(history, 0o500);
+  const done = run(here, "fresh");
+  assert.deepEqual([done.code, done.result, done.started], [0, "done", true], JSON.stringify(done));
+  await again();
+  assert.ok(fs.existsSync(left), "it's still to be put back");
+  assert.equal(here.signIn(here.item), null);
+
+  // One of them can be, and the other isn't given up.
+  fs.chmodSync(history, 0o755);
+  await again();
+  await until(() => JSON.stringify(here.all()) === JSON.stringify(before), "the history has its name again", 20000);
+  assert.ok(fs.existsSync(left), "the sign-in is still to be put back");
+  here.env.KUVO_TEST_REHOME_KEYCHAIN = keychain;
+  await again();
+  await until(() => !fs.existsSync(left), "all of it is back", 20000);
+  await isFresh(here, before);
+});
+
 test("start fresh pressed twice, and once it's done", onMac, async () => {
   const here = await earlier(), before = here.all();
   killMove(here, "Placed");

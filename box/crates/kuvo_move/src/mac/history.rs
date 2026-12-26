@@ -1,5 +1,5 @@
 //! Move coding-agent histories with the folders used by their sessions.
-use super::{database::Rekey, paths::PathMap};
+use super::{database::Rekey, paths::PathMap, publication::given_back::tried_again};
 use crate::{Disk, Error, entries, metadata};
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
@@ -311,13 +311,16 @@ impl External {
         self.0.iter().rev().try_for_each(Relocation::undo)
     }
 
-    pub(super) fn put_back(&self, account: &Path) {
+    /// Whether there's nothing left to try again.
+    pub(super) fn put_back(&self, account: &Path) -> bool {
         let roots = agent_dirs(account);
+        let mut all = true;
         for entry in self.0.iter().rev() {
-            if let Err(error) = entry.validate(&roots).and_then(|()| entry.undo()) {
-                eprintln!("Starting fresh: {} stays: {error}", entry.to.display());
+            if let Err(error) = entry.named(&roots).and_then(|()| entry.undo()) {
+                all &= !tried_again(entry.to.display(), &error);
             }
         }
+        all
     }
 
     pub(super) fn retire_caches(&self) -> Result<(), Error> {
@@ -334,8 +337,18 @@ impl External {
     }
 }
 
+const INVALID: &str = "The saved move has an invalid coding-agent history path.";
+
 impl Relocation {
     fn validate(&self, roots: &[PathBuf]) -> Result<(), Error> {
+        self.named(roots)?;
+        if !self.from.parent().is_some_and(|parent| metadata(parent).is_ok_and(|meta| meta.is_some_and(|meta| meta.is_dir()))) {
+            return Err(super::invalid(INVALID));
+        }
+        Ok(())
+    }
+
+    fn named(&self, roots: &[PathBuf]) -> Result<(), Error> {
         let parent = self.from.parent().filter(|parent| parent.is_absolute());
         if parent != self.to.parent()
             || !roots.iter().any(|root| Some(root.as_path()) == parent)
@@ -344,13 +357,8 @@ impl Relocation {
                 .components()
                 .chain(self.to.components())
                 .any(|part| part == std::path::Component::ParentDir)
-            || parent.is_none_or(|path| {
-                !metadata(path).is_ok_and(|meta| meta.is_some_and(|meta| meta.is_dir()))
-            })
         {
-            return Err(super::invalid(
-                "The saved move has an invalid coding-agent history path.",
-            ));
+            return Err(super::invalid(INVALID));
         }
         Ok(())
     }

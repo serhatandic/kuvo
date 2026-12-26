@@ -44,8 +44,9 @@ impl Destination {
             };
             for item in entries(&folder)? {
                 let relative = Path::new(base).join(item.file_name());
-                // (What's being started fresh stays marked until it's done.)
-                if relative != Path::new(crate::mac::fresh::MARK) && archived_name(&relative).is_some() {
+                // (What's being started fresh stays marked until it's done, and what's still to be put back.)
+                let stays = relative == Path::new(crate::mac::fresh::MARK) || fresh && relative == Path::new(super::given_back::LEFT);
+                if !stays && archived_name(&relative).is_some() {
                     candidates.push(relative);
                 }
             }

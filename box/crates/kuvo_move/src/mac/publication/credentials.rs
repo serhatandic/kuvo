@@ -1,6 +1,6 @@
 //! Move credentials named by a Claude Code configuration directory.
 
-use super::{CutoverStep, Plan, invalid};
+use super::{CutoverStep, Plan, given_back::tried_again, invalid};
 use crate::{Disk, Error, entries, metadata};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -231,18 +231,24 @@ impl Credentials {
         self.0.iter().rev().try_for_each(|relocation| relocation.undo(plan, items))
     }
 
-    /// Undoes it, also where the originals were retired already: each goes back first.
-    pub(super) fn put_back(&self, plan: &Plan, items: &dyn KeychainItems) {
+    /// Undoes it, also where the originals were retired already: each goes back first. Whether there's nothing
+    /// left to try again. `in_use`: an account a new Kuvo has in the same folder keeps its sign-in.
+    pub(super) fn put_back(&self, plan: &Plan, items: &dyn KeychainItems, in_use: bool) -> bool {
+        let mut all = true;
         for relocation in self.0.iter().rev() {
+            if in_use && agents(plan).is_none_or(|agents| !matches!(metadata(&agents.to.join(&relocation.folder)), Ok(None))) {
+                continue;
+            }
             let result = relocation.restore(plan, items).and_then(|()| relocation.undo(plan, items));
             if let Err(error) = result {
-                eprintln!("Starting fresh: a Claude Code sign-in stays where it is: {error}");
+                all &= !tried_again("a Claude Code sign-in", &error);
                 // (A Keychain that doesn't answer isn't asked about each of them.)
                 if error.timed_out() {
-                    return;
+                    return false;
                 }
             }
         }
+        all
     }
 
     pub(super) fn retire(

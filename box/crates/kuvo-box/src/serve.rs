@@ -1808,6 +1808,22 @@ pub async fn run(
             }
         });
     }
+    #[cfg(target_os = "macos")]
+    {
+        let home = home.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let rest = || -> Result<(), Box<dyn std::error::Error>> {
+                let account = kuvo_os::platform::Account::current()?;
+                let profile = account.home_folder(kuvo_os::platform::Platform::Mac, &std::env::vars_os().collect())?;
+                let home = kuvo_store::home::Home::new(home)?;
+                kuvo_move::mac::put_back_the_rest(&home, &profile.canonicalize()?, &account.home.canonicalize()?)?;
+                Ok(())
+            };
+            if let Err(error) = rest() {
+                eprintln!("kuvo-box: putting back what a move changed: {error}");
+            }
+        });
+    }
     let queue_waiting_source = work_queue.follow_waiting(peers.clone());
     let list_kept = sessions.clone();
     let _ = account_dispatcher.set(dispatcher.clone());
