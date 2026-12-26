@@ -105,7 +105,7 @@ pub(super) fn admit_schema(source: &Path, work: &Path) -> Result<(), Error> {
         })?;
         if let Some(mark) = mark {
             return Err(invalid(&format!(
-                "Your sessions were last used by a version of Kuvo Code that this one doesn't know how to bring along ({mark}). Nothing was changed. Update Kuvo if a newer version is out, then try again."
+                "Kuvo can’t move sessions saved by that version ({mark}). Nothing was changed. Update Kuvo if a newer version is out, then try again."
             )));
         }
     }

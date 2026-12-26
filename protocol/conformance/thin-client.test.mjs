@@ -506,7 +506,7 @@ describe("a client with no rules of its own", () => {
     const updates = await client.settingsPage("updates");
     assert.equal(updates.status, 200, updates.text);
     const kuvo = drawn(updates).find(each => each.kind === "status" && each.title.endsWith(" doesn’t get updates"));
-    assert.equal(kuvo?.line, "Only a machine's own Kuvo Code folder updates itself.", updates.text);
+    assert.equal(kuvo?.line, "Kuvo updates automatically only in its usual folder on this computer.", updates.text);
   });
 
   test("says where the setup's update stands, each computer's status and who can become main, in the box's words", { timeout: 60000 }, async () => {

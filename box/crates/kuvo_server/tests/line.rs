@@ -298,7 +298,7 @@ async fn a_topic_refused_under_the_lines_identity_ends_while_other_topics_contin
     )
     .await;
     line.hello(true).await;
-    let words = "Open this from a paired Kuvo Code client.";
+    let words = "Open this from a paired Kuvo client.";
     assert_eq!(
         line.read().await,
         json!({"n":1,"t":"locked","refused":{"status":403,"message":words,"said":{"message":words}}})

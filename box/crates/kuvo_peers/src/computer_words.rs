@@ -27,7 +27,7 @@ use crate::{directory::UpdateFacts, manage::SetupFacts, reach::Millis};
 
 /// A feature the named computer cannot take yet.
 pub fn needs_newer_kuvo(name: &str, action: &str) -> String {
-    format!("{name} needs a newer Kuvo Code to {action}. It updates by itself: try again once it has.")
+    format!("{name} needs a newer version of Kuvo to {action}. It updates by itself: try again once it has.")
 }
 
 const HANDOVER: &str = "setup.handover";

@@ -2162,7 +2162,7 @@ test("a waiting Work Queue change the main refuses is kept locally and reported 
   assert.equal(notice.notice.data?.session, editor.id);
   assert.equal(notice.notice.data?.recovery, path.join(queueRoot(lab), "refused", file));
   assert.match(notice.notice.body, /^Studio didn't take a Work Queue change made while it was away: ./);
-  await until(() => lab.agents.prompts().some(text => text.includes("[Kuvo Code] Studio didn't take a Work Queue change")),
+  await until(() => lab.agents.prompts().some(text => text.includes("[Kuvo] Studio didn't take a Work Queue change")),
     () => `The conversation was never told: ${JSON.stringify(lab.agents.prompts())}`, 30000, 100);
   assert.equal(ownRows(studio).some(row => row.id === id
     || (row.notes ?? []).some(note => note.text === "Checked on Lab.")), false);
@@ -4719,7 +4719,7 @@ test("restoring a deleted item with a future status returns it to Todo and recor
   assert.equal(back.json.item.status, "todo");
   const saved = await ask("GET", route);
   const event = saved.json.item.events.at(-1);
-  assert.deepEqual([event.kind, event.from, event.to, event.by], ["moved", "triage", "todo", { source: "kuvo", name: "Kuvo Code" }]);
+  assert.deepEqual([event.kind, event.from, event.to, event.by], ["moved", "triage", "todo", { source: "kuvo", name: "Kuvo" }]);
   assert.equal(saved.json.item.removed, undefined);
 });
 

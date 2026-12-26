@@ -142,7 +142,7 @@ POST `.../save-token` with `{token, computers:[key]}` saves a token on each comp
   and answers. Nothing is written on the way or logged; the catalogue never holds it.
 - The answer is one row per computer: `signed-in`, or `failed` with that computer's reason in `line`
   (away, vault locked, integration not there yet, token refused or unreachable from there, an older
-  Kuvo Code, no answer), a `try-again` action and `pasteAgain`. No line asks for anything to be done
+  Kuvo, no answer), a `try-again` action and `pasteAgain`. No line asks for anything to be done
   on that computer: it may have no app.
 - The client keeps the pasted token only in the open sheet's masked field, until every computer
   ticked has saved it or the sheet closes; Try Again sends it again, and with the field empty the row

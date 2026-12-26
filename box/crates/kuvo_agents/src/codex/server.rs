@@ -508,7 +508,7 @@ impl Shared {
         let initialize = server.rpc.request(
             "initialize",
             Some(json!({
-                "clientInfo": {"name":"kuvo-code","title":"Kuvo Code","version":"1"},
+                "clientInfo": {"name":"kuvo-code","title":"Kuvo","version":"1"},
                 "capabilities": {"experimentalApi":true,"optOutNotificationMethods":["turn/diff/updated"]},
             })),
             Some(INITIALIZE),
@@ -867,7 +867,7 @@ impl Shared {
             } => {
                 // A tool of the app's: it gives Codex none.
                 if method == "item/tool/call" {
-                    let answer = json!({"success":false,"contentItems":[{"type":"inputText","text":"Kuvo Code has no such tool."}]});
+                    let answer = json!({"success":false,"contentItems":[{"type":"inputText","text":"Kuvo has no such tool."}]});
                     return server.rpc.answer(Asked { id, sequence }, Ok(answer)).await;
                 }
                 let thread = params["threadId"]

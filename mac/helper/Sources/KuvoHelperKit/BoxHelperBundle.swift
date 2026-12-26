@@ -99,7 +99,7 @@ public enum BoxHelperBundle {
         return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate), requirement) == errSecSuccess
     }
 
-    /// Kuvo Code itself at `url`, as the helper running now trusts it: signed by its team, or, for an
+    /// Kuvo itself at `url`, as the helper running now trusts it: signed by its team, or, for an
     /// ad hoc build where `adHoc` allows one, an app carrying this very helper (which anything could
     /// copy into an app of its own: an ad hoc build has no identity to go by).
     public static func isKuvoCode(_ url: URL, identifier: String, adHoc: Bool = true) -> Bool {

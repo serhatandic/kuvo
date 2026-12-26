@@ -1,7 +1,7 @@
-// Kuvo Code writes this each time its engine starts: changes here don't last.
+// Kuvo writes this each time its engine starts: changes here don't last.
 // The commands the agent runs get your own folders back (XDG_CONFIG_HOME and the like),
 // so tools find their sign-ins and settings, as in your own terminal, and not the
-// settings Kuvo Code gives the engine, with its keys.
+// settings Kuvo gives the engine, with its keys.
 const prefix = "KUVO_OWN_"
 const withheld = ["OPENCODE_CONFIG_CONTENT", "TMUX", "TMUX_PANE"]
 export default {

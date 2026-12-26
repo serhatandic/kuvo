@@ -1,7 +1,7 @@
-//! Kuvo Code's tools and the computer's MCP servers for the coding agents,
+//! Kuvo's tools and the computer's MCP servers for the coding agents,
 //! through the box's tools relay: the servers in the settings for a
 //! conversation's folder (with the box's own sign-ins, `kuvo_agents::mcp_oauth`),
-//! Kuvo Code's own as the engine's settings start them. What an agent is given of them is its adapter's to ask
+//! Kuvo's own as the engine's settings start them. What an agent is given of them is its adapter's to ask
 //! (`ToolRelay::agent_tools` and `relayed_servers`).
 
 use http::Method;
@@ -47,7 +47,7 @@ impl EngineApi for EnginePort {
 }
 
 /// The resident's relay, its address and keys kept in its run folder. Every
-/// resident runs in a box home of its own, a Mac's too: Kuvo Code's tools
+/// resident runs in a box home of its own, a Mac's too: Kuvo's tools
 /// are the program the engine's settings name, and agents reach them through
 /// the box's forwarder, which waits for the relay through an update. (A
 /// command's server runs as it is until the sandbox has a launcher for it.)
@@ -91,7 +91,7 @@ pub(in crate::serve) async fn relay(
     Ok((relay, native, engine_port))
 }
 
-/// Whether the engine's settings start Kuvo Code's released browser program for its tools: a
+/// Whether the engine's settings start Kuvo's released browser program for its tools: a
 /// runtime given `…/kuvo-browser.js mcp` (after its own options), directly or as the program the
 /// `sh -c` script the released settings start it with ends by `exec`ing (`engine-config tools`).
 /// The script is read as the shell would split it into words, never searched as text. Only

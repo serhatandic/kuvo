@@ -719,7 +719,7 @@ async fn a_reconnecting_computer_gets_signed_device_removal_from_a_member_while_
                 Some(pair(&grant_key, "Member's app")),
             ).await;
             assert_eq!(status, 403);
-            assert_eq!(denied["message"], "Only Kuvo Code on this computer adds itself to your devices.");
+            assert_eq!(denied["message"], "Only Kuvo on this computer can add it to your devices.");
         }
 
         let (status, _) = request(&member, "POST", "kuvo/phones/remove",

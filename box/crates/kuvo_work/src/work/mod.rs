@@ -629,7 +629,7 @@ impl Work {
                     if !Access::DesktopOrPaired.admits(&call.request.caller)
                         || call.request.caller.pairing().is_some_and(|pair| !pair.is_current())
                     {
-                        return Err(Refusal::new(StatusCode::FORBIDDEN, "Answer it from a paired Kuvo Code client."));
+                        return Err(Refusal::new(StatusCode::FORBIDDEN, "Answer it from a paired Kuvo client."));
                     }
                     if call.cancel.is_cancelled() {
                         return Err(Refusal::new(StatusCode::NOT_FOUND, "It isn't waiting any more."));

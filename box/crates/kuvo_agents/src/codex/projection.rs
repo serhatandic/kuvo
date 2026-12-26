@@ -565,7 +565,7 @@ impl Lane {
                     self.notice(parts.join(" — "));
                 }
             }
-            // Kuvo Code's own tools, there or not: the agent works without them.
+            // Kuvo's own tools, there or not: the agent works without them.
             "mcpServer/startupStatus/updated"
                 if params["name"] == TOOLS_SERVER && params["status"] == "failed" =>
             {
@@ -573,7 +573,7 @@ impl Lane {
                     .as_str()
                     .map(|error| format!(": {error}"))
                     .unwrap_or_default();
-                self.notice(format!("Kuvo Code's tools didn't start for Codex{why}."));
+                self.notice(format!("Kuvo's tools didn't start for Codex{why}."));
             }
             _ => {}
         }

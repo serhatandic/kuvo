@@ -1209,7 +1209,7 @@ async fn a_box_that_never_starts_ends_the_wait_for_its_tools_with_a_failure() {
     goes_by(given_up).await;
     assert_eq!(tokio::time::timeout(SOON, listing).await.unwrap().unwrap().0, 503);
     let unstarted = agent.answer().await;
-    assert_eq!(unstarted["error"]["message"], "Kuvo Code's tools didn't answer.", "{unstarted}");
+    assert_eq!(unstarted["error"]["message"], "Kuvo's tools didn't answer.", "{unstarted}");
     relay.shutdown().await;
     agent.ask(list_tools(2)).await;
     goes_by(given_up).await;

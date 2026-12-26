@@ -316,7 +316,7 @@ impl Work {
                     Some(_) if through => unseen.push(format!("{name} isn't answering, so only the latest sessions it told of are looked through: there may be older ones.")),
                     // (Its rows say it, where any are listed.)
                     Some(away) if nothing => unseen.push(format!("{name} isn't answering ({away}): nothing it last told of is on this page, and what's new there isn't known.")),
-                    None if through => unseen.push(format!("{name} has an older Kuvo Code, which tells only its latest sessions: there may be older ones. It updates by itself.")),
+                    None if through => unseen.push(format!("{name} runs an older version of Kuvo that lists only recent sessions. It updates automatically.")),
                     _ => {}
                 }
             }

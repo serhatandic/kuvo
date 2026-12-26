@@ -741,7 +741,7 @@ describe("a bot and the sessions it starts", () => {
   test("its message to the bot isn't delivered: it's told its report reaches it; to another agent it goes, and it's told so in its own instructions", async () => {
     const session = await start("Report by message", [say("Ready."), result(["$UUID"])]);
     await claude.idles(session, 1);
-    // Told in its own instructions, as its agent is told Kuvo Code's.
+    // Told in its own instructions, as its agent is told Kuvo's.
     const agent = JSON.parse(fs.readFileSync(path.join(claude.home, "agents", "sessions", session, "agent.json"), "utf8"));
     assert.match(agent.kuvoInstructions["kuvo.started"], /Your last message reaches Foreman by itself, once for each of Foreman's requests/);
     assert.match(agent.kuvoInstructions["kuvo.started"], /use your question tool/);

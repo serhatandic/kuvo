@@ -96,13 +96,13 @@ pub(super) fn answer(
             let what = format!("the {kind} {path}");
             said(match in_view {
                 Some(true) => format!(
-                    "Shown: {what} is open in Kuvo Code's side panel, beside this conversation."
+                    "Shown: {what} is open in Kuvo's side panel, beside this conversation."
                 ),
                 Some(false) => format!(
-                    "Kept for later: {what} opens in Kuvo Code's side panel when the user comes back to this conversation. They're in another one right now, so don't say it's open."
+                    "Kept for later: {what} opens in Kuvo's side panel when the user comes back to this conversation. They're in another one right now, so don't say it's open."
                 ),
                 None => format!(
-                    "Sent: {what} opens in Kuvo Code's side panel beside this conversation, at once if the user is looking at it, or else when they come back to it."
+                    "Sent: {what} opens in Kuvo's side panel beside this conversation, at once if the user is looking at it, or else when they come back to it."
                 ),
             })
         }

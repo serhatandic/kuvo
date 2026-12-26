@@ -2068,7 +2068,7 @@ describe("Codex in the session's modes, and MCP asks", () => {
     await box.codex.idles(id);
   });
 
-  test("Ask First: another server's MCP tool asks as a permission card (No declines it); Kuvo Code's own tools don't ask", { timeout: 60000 }, async () => {
+  test("Ask First: another server's MCP tool asks as a permission card (No declines it); Kuvo's own tools don't ask", { timeout: 60000 }, async () => {
     const { id } = await box.begin([mcpAsk("af1", "kuvo", "show_file"), mcpAsk("af2", "docs", "write_page")], { ask: true });
     assertMatch((await box.codex.answeredFor("af1")).result, { action: "accept" });
     const card = await until(async () => (await box.codex.permissions(id))[0], "No card for the other server's tool.");

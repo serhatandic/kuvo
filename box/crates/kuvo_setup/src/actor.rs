@@ -1156,7 +1156,7 @@ impl Owner {
                 if !submitter.current(&self.link) {
                     return Ok(Response {
                         status: 403,
-                        value: json!({"message": "Open this from a paired Kuvo Code client."}),
+                        value: json!({"message": "Open this from a paired Kuvo client."}),
                     });
                 }
                 let mut outgoing = edits::Outgoing::stage(

@@ -7227,8 +7227,8 @@ fn main() -> anyhow::Result<()> {
                 if screen.slug == "project-plus-elsewhere" {
                     let mini = stand_in.peer_box("key_devbox").expect("its peer");
                     mini.set_computer_name("mini-local");
-                    BoxClient::new(stand_in.clone()).make_project("/Users/sam/Desktop/main/kuvo-ai", Some("Kuvo Code"), &[]).expect("made here");
-                    BoxClient::new(mini).make_project("/Users/sam/Projects/kuvo-ai", Some("Kuvo Code"), &[]).expect("made there");
+                    BoxClient::new(stand_in.clone()).make_project("/Users/sam/Desktop/main/kuvo-ai", Some("Kuvo"), &[]).expect("made here");
+                    BoxClient::new(mini).make_project("/Users/sam/Projects/kuvo-ai", Some("Kuvo"), &[]).expect("made there");
                 }
                 if screen.slug.ends_with("-away") {
                     stand_in.setup_away("key_devbox", NOW - 20.0 * 60_000., false);
@@ -8593,7 +8593,7 @@ fn main() -> anyhow::Result<()> {
                     }
                     stand_in.set_output_computers("ses_signup", json!([
                         { "id": "key_here", "name": "MacBook Pro", "here": true, "state": "here" },
-                        { "id": "key_mini", "name": "mini-local", "state": "older", "message": "mini-local needs a newer Kuvo Code to show its outputs here. It updates by itself, then shows them." },
+                        { "id": "key_mini", "name": "mini-local", "state": "older", "message": "mini-local needs a newer version of Kuvo to show its outputs here. It updates by itself, then shows them." },
                         { "id": "key_lokum", "name": "lokum-tailscale", "state": "failed", "message": "lokum-tailscale’s outputs couldn’t be read. Try again in a moment." },
                     ]));
                     let at = |hours: f64| NOW / 1000. + hours * 3600.;
@@ -9499,7 +9499,7 @@ fn main() -> anyhow::Result<()> {
                     "projects-menu-read-all" | "projects-header-hover" => "header-projects",
                     "project-menu-read" => "project-Website",
                     "project-menu-elsewhere" => "project-Billing",
-                    _ => "project-Kuvo Code",
+                    _ => "project-Kuvo",
                 };
                 cx.update(|cx| cx.set_global(kuvo::shot_points::ShotPoints::default()));
                 cx.update_window(any, |_, window, _| window.refresh())?;
@@ -10129,7 +10129,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
     .collect();
     let stuck = "Kuvo was moving your sessions to their new place on this Mac and stopped part way. Try again to finish.";
     let two = "This Mac is set up as one of your machines, and has an earlier Kuvo Code's sessions too: putting them together isn't in this version yet.";
-    let dropped = "Websites you were signed in to in Kuvo Code's browser need signing in again. Your history and saved passwords come along.";
+    let dropped = "Your browsing history moves to Kuvo. You’ll need to sign in to websites again.";
     for slug in [
         "launch-reinstall", "launch-setting-up", "launch-setting-up-step", "launch-starting", "launch-done", "launch-failed", "launch-failed-narrow", "launch-not-running",
         "launch-moving", "launch-move-getting-ready", "launch-move-starting", "launch-move-refused", "launch-move-refused-narrow", "launch-move-refused-download", "launch-move-stuck", "launch-move-waiting-long", "launch-moved", "launch-moved-dropped", "launch-two", "launch-moved-allow",
@@ -10166,7 +10166,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
                     "launch-move-starting" => launch.show_move(Stage::Starting, Moving { steps, at: Some(11), of: Some(11), title: Some("Starting Kuvo on this Mac".into()), finishing: true, ..Moving::default() }, None, cx),
                     "launch-move-refused" | "launch-move-refused-narrow" => launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: not_yet.into(), note: None, download: None }, Moving { steps, at: Some(1), of: Some(11), stopped_at: Some(1), ..Moving::default() }, None, cx),
                     "launch-move-refused-download" => {
-                        let download = kuvo_box::install::Download { label: "Download Kuvo 0.8.0".into(), url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/KuvoCode.dmg".into() };
+                        let download = kuvo_box::install::Download { label: "Download Kuvo 0.8.0".into(), url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/Kuvo.dmg".into() };
                         launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.".into(), note: None, download: Some(download) }, Moving { steps, ..Moving::default() }, None, cx)
                     }
                     "launch-move-stuck" => launch.show_move(Stage::Stopped { line: "Couldn’t finish moving".into(), message: stuck.into(), note: None, download: None }, Moving { steps, at: Some(11), of: Some(11), stopped_at: Some(11), ..Moving::default() }, None, cx),

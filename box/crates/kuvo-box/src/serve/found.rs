@@ -1,4 +1,4 @@
-//! COMPAT(2027-03-11): 0.7's first launch: what this computer already has that Kuvo Code can use (`kuvo/accounts/found`),
+//! COMPAT(2027-03-11): 0.7's first launch: what this computer already has that Kuvo can use (`kuvo/accounts/found`),
 //! and a found key copied into the engine (`kuvo/accounts/found/use`). Names only: no key leaves
 //! the box. Goes on the user's word, once no Mac from before 1.0 connects.
 
@@ -11,7 +11,7 @@ use kuvo_protocol::routes::{get_kuvo_accounts_found as found, post_kuvo_accounts
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
 use serde_json::{Map, Value, json};
 
-/// A sign-in an opencode used apart from Kuvo Code keeps: a key can be copied in; a sign-in
+/// A sign-in an opencode used apart from Kuvo keeps: a key can be copied in; a sign-in
 /// renewing its own token can't (the two apps would sign each other out), so it's done again here.
 struct Kept {
     integration: String,

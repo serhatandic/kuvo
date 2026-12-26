@@ -1111,7 +1111,7 @@ impl Writer {
                         item.status.as_str()
                     } else {
                         saved["status"] = "todo".into();
-                        append_event(saved, json!({"at":now,"by":{"source":"kuvo","name":"Kuvo Code"},
+                        append_event(saved, json!({"at":now,"by":{"source":"kuvo","name":"Kuvo"},
                             "kind":"moved","from":item.status,"to":"todo"}));
                         "todo"
                     };

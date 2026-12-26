@@ -277,7 +277,7 @@ fn one_that_couldnt_start_says_why_and_tries_again(cx: &mut TestAppContext) {
 }
 
 /// Every computer on the same version: a refusal says the box's own words, or a plain explanation,
-/// never that a newer Kuvo Code is needed (nothing says that computer is behind).
+/// never that a newer Kuvo is needed (nothing says that computer is behind).
 #[gpui::test]
 fn a_refused_terminal_on_a_computer_as_new_says_the_boxs_words_never_newer(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);

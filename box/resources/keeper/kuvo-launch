@@ -205,7 +205,7 @@ if [ -z "$own_mac" ]; then
   [ -f "$K/keys/settings.json" ] && export OPENCODE_CONFIG="$K/keys/settings.json"
   [ -f "$K/box/opencode.json" ] && export OPENCODE_CONFIG="$K/box/opencode.json"
 fi
-# What the engine starts with, as its box gives it (its link's `engine-config`, with Kuvo Code's own
+# What the engine starts with, as its box gives it (its link's `engine-config`, with Kuvo's own
 # tools, which no app gives a box's engine any more), which also
 # puts what some providers need from the engine, as the box learned it, beside its
 # settings: after a restart with no Mac there too. A box too old to know it starts as before.

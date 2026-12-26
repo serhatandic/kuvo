@@ -1554,7 +1554,7 @@ fn a_usage_window_says_when_it_resets_from_an_older_box_too(cx: &mut TestAppCont
 fn a_described_list_search_filters_items_without_sending_a_change(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.add_settings_section(json!({"id":"listed","title":"Listed","group":"System","icon":"archive"}), json!({
-        "id":"listed","title":"Listed","groups":[{"id":"sessions","title":"Kuvo Code","rows":[{
+        "id":"listed","title":"Listed","groups":[{"id":"sessions","title":"Kuvo","rows":[{
             "id":"sessions","title":"Archived Sessions","kind":"list",
             "search":{"placeholder":"Search sessions…","empty":"No sessions match {query}."},
             "items":[{"id":"alpha","title":"Alpha","line":"First project","kind":"status","value":3}, {"id":"beta","title":"Beta","line":"Second project","kind":"status","value":4}]
@@ -1731,10 +1731,10 @@ fn single_line_text_trims_whitespace_and_refreshes_canonical_value(cx: &mut Test
 fn matching_list_heading_puts_search_first_without_a_duplicate_heading_row(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.add_settings_section(json!({"id":"listed","title":"Listed","group":"System","icon":"archive"}), json!({
-        "id":"listed","title":"Listed","groups":[{"id":"project-kuvo","title":"Kuvo Code","rows":[{
-            "id":"sessions","title":"Kuvo Code","kind":"list",
+        "id":"listed","title":"Listed","groups":[{"id":"project-kuvo","title":"Kuvo","rows":[{
+            "id":"sessions","title":"Kuvo","kind":"list",
             "search":{"placeholder":"Search archived sessions","empty":"No archived session matches “{query}”."},
-            "items":[{"id":"alpha","title":"Alpha","line":"Kuvo Code","kind":"status","value":3}]
+            "items":[{"id":"alpha","title":"Alpha","line":"Kuvo","kind":"status","value":3}]
         }]}]
     }));
     let (workspace, cx) = open(cx, stand_in.clone());

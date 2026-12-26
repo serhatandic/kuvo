@@ -145,7 +145,7 @@ impl SetupHandle {
                 ) {
                     return Err(Refusal::new(
                         StatusCode::FORBIDDEN,
-                        "Only Kuvo Code on this computer says it attached.",
+                        "Only Kuvo on this computer says it attached.",
                     ));
                 }
                 respond(setup.request(Command::Attached).await?)
@@ -918,7 +918,7 @@ fn personality_app(caller: &Caller) -> Result<(), Refusal> {
     } else {
         Err(Refusal::new(
             StatusCode::FORBIDDEN,
-            "Only Kuvo Code on this computer can do that.",
+            "Only Kuvo on this computer can do that.",
         ))
     }
 }
@@ -946,7 +946,7 @@ pub(crate) fn submitter(caller: &Caller) -> Result<Submitter, Refusal> {
         }),
         _ => Err(Refusal::new(
             StatusCode::FORBIDDEN,
-            "Open this from a paired Kuvo Code client.",
+            "Open this from a paired Kuvo client.",
         )),
     }
 }
