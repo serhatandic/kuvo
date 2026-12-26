@@ -46,6 +46,10 @@ pub fn inside(path: &Path, folder: &Path) -> bool {
     folder.components().all(|part| path.next().is_some_and(|own| same(own.as_os_str(), part.as_os_str()))) && path.next().is_some()
 }
 
+fn named(program: &Path, name: &str) -> bool {
+    program.file_name().is_some_and(|own| own.eq_ignore_ascii_case(name))
+}
+
 /// `folder`, and where it really is: Windows says a running program's path with every junction
 /// followed (a profile moved to another disk).
 fn spellings(folder: &Path) -> Vec<PathBuf> {
@@ -127,6 +131,17 @@ impl App {
     /// The processes running a program of this app, but for this one.
     pub fn running(&self) -> io::Result<Vec<u32>> {
         running_in(&self.folder)
+    }
+
+    /// The app's own programs that are open, with their paths: a version's, and never its launcher.
+    pub(crate) fn open_programs(&self) -> Vec<(u32, PathBuf)> {
+        let running = self.running().unwrap_or_default().into_iter().filter_map(|id| Some((id, program_of(id)?)));
+        running.filter(|(_, program)| self.version_of(program).is_some() && named(program, crate::PROGRAM)).collect()
+    }
+
+    /// Whether its launcher runs.
+    pub(crate) fn launcher_runs(&self) -> bool {
+        self.running().unwrap_or_default().into_iter().filter_map(program_of).any(|program| self.version_of(&program).is_none() && named(&program, crate::LAUNCHER))
     }
 
     /// The versions that are open, by their folders' names.

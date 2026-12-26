@@ -88,8 +88,12 @@ mod mac {
         let folder = std::fs::read_to_string(contents.join("Resources/test-app-folder")).ok()?;
         let app = if contents.join("Resources/test-admin").is_file() { App::mac_fixture(folder.trim()) } else { App::mac(folder.trim()) };
         let admin = |arguments: &[String]| match std::fs::read_to_string(contents.join("Resources/test-admin")) {
-            Ok(script) => Command::new(script.trim()).arg(own).arg(mac::AS_ADMIN).args(arguments).status().is_ok_and(|done| done.success()),
-            Err(_) => mac::ask_for_admin(&mac::as_admin_command(own, arguments)),
+            Ok(script) => {
+                let mut asks = Command::new(script.trim());
+                asks.arg(own).arg(mac::AS_ADMIN).args(arguments);
+                Some(asks)
+            }
+            Err(_) => mac::asks_for_admin(&mac::as_admin_command(own, arguments)),
         };
         let code = |code: i32| Some(ExitCode::from(u8::try_from(code).unwrap_or(1)));
         match arguments {
@@ -98,6 +102,13 @@ mod mac {
             [only] if only == "--another-account" => loop {
                 std::thread::sleep(Duration::from_secs(1));
             },
+            [first, rest @ ..] if first == mac::AS_ADMIN && contents.join("Resources/test-admin").is_file() => {
+                // (An administrator is another account.)
+                use std::io::Write as _;
+                let others = std::fs::File::options().create(true).append(true).open(app.folder().join("test-another-account"));
+                writeln!(others.ok()?, "{}", std::process::id()).ok()?;
+                return code(mac::put_in_place_as(App::mac_fixture, rest));
+            }
             [first, rest @ ..] if first == mac::AS_ADMIN => return code(mac::put_in_place_as_admin(rest)),
             _ => {}
         }

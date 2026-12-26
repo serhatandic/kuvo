@@ -52,7 +52,7 @@ impl Note {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     // The installed app is independent of kuvo_store.
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis() as u64)
 }
@@ -134,11 +134,12 @@ impl App {
         notes.iter().filter(|note| gone(note)).count() >= 2
     }
 
-    /// Whether the version that opens now was opened last and ended as it should.
-    pub(crate) fn was_closed(&self) -> bool {
-        let (notes, current) = (self.openings(), self.current());
+    /// Whether the app that began last ended as it should, where it began at `since` (ms since 1970) or later:
+    /// a person closed it.
+    pub(crate) fn closed_since(&self, since: u64) -> bool {
+        let notes = self.openings();
         let last = notes.iter().rev().find_map(|note| match note {
-            Note::Began { version, id, .. } if Some(version) == current.as_ref() => Some(*id),
+            Note::Began { id, at, .. } if *at >= since => Some(*id),
             _ => None,
         });
         last.is_some_and(|id| notes.contains(&Note::Ended { id }))

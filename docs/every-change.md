@@ -8,7 +8,9 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - Restart to Update brings Kuvo back within seconds, also while another account on your Mac has Kuvo open. The update goes in, and the other account’s Kuvo keeps running until it restarts.
-- If the update can’t go in, Kuvo opens as it was and says what’s in the way.
+- If another account on your Mac has Kuvo open, quit it there before you update from beta 104. Later updates don’t need that.
+- If the update can’t go in, Kuvo opens as it was and says what’s in the way. That includes a Mac administrator’s password nobody enters within two minutes.
+- If a new version of Kuvo crashes as it opens, the version before opens by itself, also while nothing else of Kuvo runs.
 - An app that’s older than your computers no longer calls them Unconfirmed. They show as up to date, and only the app is left to update.
 - Kuvo offers older saved logins on the same host and asks before using one on a different port. A login saved for that port takes priority.
 - Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.

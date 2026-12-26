@@ -352,6 +352,46 @@ test("where an administrator says no, the Mac's app comes back as it was and say
   fs.chmodSync(pc.applications, 0o755);
 });
 
+test("where no administrator answers, the Mac's app comes back as it was after two minutes", { skip: restartSkip, timeout: 400000 }, async t => {
+  const { pc, old, box } = await waits(t, { admin: true, passwordDelay: 1000 });
+  fs.chmodSync(pc.applications, 0o555);
+  await until(() => pc.read("updater.json")?.includes('"administrator":true'), () => `an administrator should be needed\n${pc.log()}`, 90000);
+  pc.ask(old, "restart");
+  await pc.gone(old);
+  await new Promise(resolve => setTimeout(resolve, 110000));
+  assert.equal(pc.opened().pid, old.pid, "an administrator has a while");
+  await comesBack(pc, old, "0.8.0");
+  await held(pc, box, /administrator’s approval/);
+  fs.chmodSync(pc.applications, 0o755);
+});
+
+test("with Kuvo open in another account, an administrator's update keeps the version it runs until it's closed", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old } = await waits(t, { admin: true });
+  const other = copy(t, pc);
+  fs.chmodSync(pc.applications, 0o555);
+  await until(() => pc.read("updater.json")?.includes('"administrator":true'), () => `an administrator should be needed\n${pc.log()}`, 90000);
+  const finished = times => until(() => fs.existsSync(path.join(pc.made, "admin.log")) && fs.readFileSync(path.join(pc.made, "admin.log"), "utf8").trim().split("\n").length === times, "what was run as an administrator should end", 30000);
+  const kept = path.join(pc.applications, ".kuvo-update");
+  pc.ask(old, "restart");
+  const now = await comesBack(pc, old, "0.8.1");
+  await pc.settled("0.8.1 should stay");
+  await finished(1);
+  assert.equal(other.runs(), true);
+  assert.equal(fs.existsSync(path.join(kept, "v_0.8.0/Contents/MacOS/kuvo")), true, "it goes on with its files");
+  // Closed since, it goes with the next one.
+  await other.close();
+  pc.offerMac("0.8.2");
+  pc.look();
+  await pc.on("0.8.2");
+  await pc.ready("0.8.2");
+  pc.ask(now, "restart");
+  await comesBack(pc, now, "0.8.2");
+  await pc.settled("0.8.2 should stay");
+  await finished(2);
+  assert.equal(fs.existsSync(kept), false);
+  fs.chmodSync(pc.applications, 0o755);
+});
+
 test("a Mac's app that doesn't know any more where it is comes back all the same", { skip: restartSkip, timeout: 300000 }, async t => {
   const { pc, old } = await waits(t);
   await pc.powerGoes();
@@ -510,9 +550,8 @@ test("a Mac app that was moved is updated where it is now", { skip, timeout: 300
 
 const adminSkip = skip || (APPLICATIONS && !REAL_ADMIN) && "an Applications folder that isn't the test's own is never made read-only";
 
-// The simulated password prompt outlasts the six-second opening deadline. To
-// outlast the restart helper's six-minute deadline too, run with KUVO_TEST_MAC_LONG_PROMPT=1.
-const passwordDelay = !REAL_ADMIN && process.env.KUVO_TEST_MAC_LONG_PROMPT === "1" ? 365 : 9;
+// The simulated password prompt outlasts the six-second opening deadline.
+const passwordDelay = 9;
 test("where only an administrator may change the Mac's app, Restart asks for one, and then it's as anywhere", { skip: adminSkip, timeout: REAL_ADMIN ? 900000 : 300000 + passwordDelay * 1000 }, async t => {
   const pc = await macComputer(t, { admin: true, passwordDelay });
   const old = await pc.open();

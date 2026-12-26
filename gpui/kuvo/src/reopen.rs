@@ -229,7 +229,7 @@ pub const PUTS_IN_PLACE: &str = "--put-in-place-after";
 pub fn mac_brings_back(goes: u32, reopen: bool) -> i32 {
     use kuvo_installed_app::mac;
     let (Some((app, _)), Ok(own)) = (mac_app(), std::env::current_exe()) else { return 1 };
-    mac::bring_back(&app, goes, reopen, &|arguments: &[String]| mac::ask_for_admin(&mac::as_admin_command(&own, arguments)))
+    mac::bring_back(&app, goes, reopen, &|arguments: &[String]| mac::asks_for_admin(&mac::as_admin_command(&own, arguments)))
 }
 
 /// This app as it's installed: how it restarts.

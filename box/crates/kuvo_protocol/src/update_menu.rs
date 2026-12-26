@@ -346,12 +346,12 @@ impl Read {
         let permissions = ["approval", "approval.fullAccess", "approval.default"];
         let names_all = || features.contains(&"update.fleet")
             && (!covers(target, "0.8.0-beta.65")
-                || permissions.iter().all(|name| features.contains(name)))
-            && crate::gate::compatibility(&features) == crate::gate::Compatibility::Open;
+                || permissions.iter().all(|name| features.contains(name)));
         if answer
             .server_generation
             .as_ref()
             .is_none_or(String::is_empty)
+            || crate::gate::compatibility_of(&features, Some(version), app) != crate::gate::Compatibility::Open
             || !crate::gate::newer(version, app) && !names_all()
         {
             return Status::features_unconfirmed(name, version);
@@ -798,6 +798,12 @@ mod tests {
             let ready = heading(NEXT, &Status::app(OLD, NEXT, Some(NEXT), None), Some(("Studio", &status)));
             assert_eq!(ready.title, format!("Restart Kuvo for {NEXT}"));
             assert_eq!(without(NEXT).status("Studio", NEXT, NEXT, NOW).label, "beta.65 · Unconfirmed", "{retired}");
+        }
+        // Nothing works without the first ones, whatever its version.
+        for needed in crate::BASELINE {
+            let mut lacks = answer(NEXT);
+            lacks.features.retain(|name| name != needed);
+            assert_eq!(Read::Answer(lacks).status("Studio", NEXT, OLD, NOW).label, "beta.65 · Unconfirmed", "{needed}");
         }
         let mut unanswered = answer(NEXT);
         unanswered.server_generation = None;

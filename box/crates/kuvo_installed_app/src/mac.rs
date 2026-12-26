@@ -29,10 +29,11 @@ use std::{
     io::Write as _,
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
 
-use crate::{App, version, versions};
+use crate::{App, openings, version, versions};
 
 pub mod deleted;
 
@@ -336,6 +337,12 @@ impl App {
         let mine = std::process::id();
         let helper = self.helper();
         all_processes().into_iter().filter(|(id, program)| *id != mine && Some(*id) != helper && ours(program)).collect()
+    }
+
+    /// Whether another account runs a program in `folder`. (This one's is the helper that waits here.)
+    fn another_runs_in(&self, folder: &Path) -> bool {
+        let (folder, account) = (folder.canonicalize().unwrap_or_else(|_| folder.to_owned()), self.account());
+        all_processes().into_iter().any(|(id, program)| id != std::process::id() && program.starts_with(&folder) && self.account_of(id) != Some(account))
     }
 
     /// The account whose app this is, by its folder: what an administrator runs isn't run as it.
@@ -693,6 +700,8 @@ const DECIDES: Duration = Duration::from_secs(6 * 60);
 const GONE: Duration = Duration::from_secs(3);
 /// How long the updater has to go back from a version that crashes, before this does.
 const GOES_BACK: Duration = Duration::from_secs(20);
+/// How long an administrator has to answer, before the app opens as it was.
+const ANSWERS: Duration = Duration::from_secs(2 * 60);
 /// How often the app is opened until it runs.
 const OPENS: u32 = 5;
 const LOOKS: Duration = Duration::from_millis(250);
@@ -701,7 +710,7 @@ const LOOKS: Duration = Duration::from_millis(250);
 /// in place only, as the app closes (`reopen` false). It's the app's own program, so macOS lets it change
 /// the app as it lets the app. It decides nothing that the updater does, in the app's folder. Whatever comes
 /// of the update, a person who pressed Restart has an app again ([`opens`]).
-pub fn bring_back(app: &App, goes: u32, reopen: bool, admin: &(dyn Fn(&[String]) -> bool + Sync)) -> i32 {
+pub fn bring_back(app: &App, goes: u32, reopen: bool, admin: &dyn Fn(&[String]) -> Option<Command>) -> i32 {
     if !reopen {
         return i32::from(!is_gone(goes, CLOSES) || !app.put_from_app());
     }
@@ -720,7 +729,7 @@ pub fn bring_back(app: &App, goes: u32, reopen: bool, admin: &(dyn Fn(&[String])
     let Some(bundle) = app.bundle().or_else(own_bundle) else { return 1 };
     let _ = fs::remove_file(app.folder.join(HELD));
     let _ = write_whole(&app.folder.join(HELPER), &format!("{}\n", std::process::id()));
-    let done = brought_back(app, &bundle, admin);
+    let done = brought_back(app, &bundle, &By { admin, open: &open, answers: ANSWERS });
     let _ = fs::remove_file(app.folder.join(HELPER));
     i32::from(!done)
 }
@@ -743,8 +752,40 @@ fn own_bundle() -> Option<PathBuf> {
     own.ancestors().find(|folder| folder.extension().is_some_and(|kind| kind == "app")).map(Path::to_path_buf)
 }
 
+/// What bringing the app back is done by.
+struct By<'a> {
+    /// The command that asks for an administrator's password, and is as long at it as what's run as one.
+    admin: &'a dyn Fn(&[String]) -> Option<Command>,
+    open: &'a dyn Fn(&Path),
+    answers: Duration,
+}
+
+/// An administrator who's asked.
+struct Asked(Child);
+
+impl Asked {
+    fn answered(&mut self) -> bool {
+        !matches!(self.0.try_wait(), Ok(None))
+    }
+
+    /// Takes the question away. (Where it's approved in this very moment, the swap waits for the app to be
+    /// closed, as it does for any that's open.)
+    fn end(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Whether what an administrator let in is at work: it holds the folder it keeps versions in.
+fn admin_works(bundle: &Path) -> bool {
+    use std::os::fd::AsRawFd as _;
+    let Some(kept) = bundle.parent().and_then(|parent| fs::File::open(parent.join(KEPT)).ok()) else { return false };
+    // SAFETY: an open folder's lock, let go with it.
+    unsafe { libc::flock(kept.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) != 0 }
+}
+
 /// Whether a person has an app now.
-fn brought_back(app: &App, bundle: &Path, admin: &(dyn Fn(&[String]) -> bool + Sync)) -> bool {
+fn brought_back(app: &App, bundle: &Path, by: &By) -> bool {
     // (Where only an administrator may change it, they're asked now, as a person pressed Restart. Not while
     // another copy of this account's is open: the swap would wait for that one.)
     let for_admin = (app.spot() == Spot::Administrator && app.mac_running().is_empty()).then(|| {
@@ -753,13 +794,11 @@ fn brought_back(app: &App, bundle: &Path, admin: &(dyn Fn(&[String]) -> bool + S
         let _ = app.note_placed(&[&have, &want]);
         Some(vec![app.folder().to_string_lossy().into_owned(), bundle.to_string_lossy().into_owned(), have, want])
     });
-    std::thread::scope(|scope| {
-        let asked = for_admin.flatten().map(|arguments| scope.spawn(move || admin(&arguments)));
-        match follow(app, bundle, asked.as_ref()) {
-            Came::Back | Came::Closed => true,
-            Came::NotYet => opens(app, bundle),
-        }
-    })
+    let asked = for_admin.flatten().map(|arguments| (by.admin)(&arguments).and_then(|mut command| command.spawn().ok()).map(Asked));
+    match follow(app, bundle, by, asked) {
+        Came::Back | Came::Closed => true,
+        Came::NotYet => opens(app, bundle, by),
+    }
 }
 
 /// How the app stands as nothing is left to follow.
@@ -774,17 +813,17 @@ enum Came {
 }
 
 fn open(bundle: &Path) {
-    let _ = std::process::Command::new("/usr/bin/open").arg(bundle).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    let _ = Command::new("/usr/bin/open").arg(bundle).stdout(Stdio::null()).stderr(Stdio::null()).status();
 }
 
 /// Opens the app until it runs: every way out that doesn't know of an app that does ends here.
-fn opens(app: &App, bundle: &Path) -> bool {
+fn opens(app: &App, bundle: &Path, by: &By) -> bool {
     use std::os::unix::process::CommandExt as _;
     for time in 1..=OPENS {
         // (Its own program at last, where macOS can't open the bundle.)
         match Info::of(bundle).filter(|_| time == OPENS) {
-            Some(info) => drop(std::process::Command::new(info.program(bundle)).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).process_group(0).spawn()),
-            None => open(bundle),
+            Some(info) => drop(Command::new(info.program(bundle)).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).process_group(0).spawn()),
+            None => (by.open)(bundle),
         }
         let until = Instant::now() + GONE;
         while Instant::now() < until {
@@ -798,17 +837,25 @@ fn opens(app: &App, bundle: &Path) -> bool {
 }
 
 /// Opens the app once the version that's chosen is in place, and again where the updater goes back.
-fn follow(app: &App, bundle: &Path, asked: Option<&std::thread::ScopedJoinHandle<'_, bool>>) -> Came {
-    let (mut began, mut seen) = (Instant::now(), Instant::now());
+/// (`asked`: where an administrator is needed, the one who was asked, if that could be.)
+fn follow(app: &App, bundle: &Path, by: &By, mut asked: Option<Option<Asked>>) -> Came {
+    let asks = Instant::now();
+    let since = openings::now();
+    let (mut began, mut seen) = (asks, asks);
     let mut opened: Option<(String, u32)> = None;
     let mut came = Came::NotYet;
     let mut held = InTheWay::NotOurs.words();
     let mut crashes: Option<Instant> = None;
     loop {
         // (Before what's in place is read: it may be put there as this ends.)
-        let answered = asked.is_none_or(|task| task.is_finished());
-        // The scoped thread waits for approval however long it takes. Keep
-        // following it so a late swap still gets an opening and a rollback.
+        let mut answered = asked.as_mut().is_none_or(|asked| asked.as_mut().is_none_or(Asked::answered));
+        if !answered && opened.is_none() && asks.elapsed() > by.answers && !admin_works(bundle)
+            && let Some(Some(asked)) = &mut asked
+        {
+            asked.end();
+            answered = true;
+        }
+        // (Waiting for a password uses up none of the time there is to decide.)
         if opened.is_none() && !answered {
             began = Instant::now();
         }
@@ -841,21 +888,23 @@ fn follow(app: &App, bundle: &Path, asked: Option<&std::thread::ScopedJoinHandle
                 // Only now can the trial open. Waiting for a password or copying the
                 // bundle must never use up the time it has to prove itself.
                 let _ = app.note_restarts();
-                open(bundle);
+                (by.open)(bundle);
                 opened = Some((at.clone(), 1));
-                seen = Instant::now();
+                (seen, came) = (Instant::now(), Came::NotYet);
             }
             (Some((version, times)), Some(at)) if !running && gone && (version != at || *times < 2 && !decided) => {
-                if version == at && app.was_closed() {
+                if version == at && app.closed_since(since) {
                     return Came::Closed;
                 }
                 *times = if version == at { *times + 1 } else { 1 };
                 *version = at.clone();
-                open(bundle);
-                seen = Instant::now();
+                (by.open)(bundle);
+                (seen, came) = (Instant::now(), Came::NotYet);
             }
             _ => {}
         }
+        // (By what's seen since it was opened last: what another version did says nothing of this one.)
+        let gone = seen.elapsed() > GONE;
         if decided && opened.as_ref().is_some_and(|(version, _)| Some(version) == at.as_ref()) && (running || gone) {
             return came;
         }
@@ -873,7 +922,7 @@ fn follow(app: &App, bundle: &Path, asked: Option<&std::thread::ScopedJoinHandle
             crashes = None;
         }
         if began.elapsed() > DECIDES {
-            return if running { Came::Back } else if app.was_closed() { Came::Closed } else { Came::NotYet };
+            return if running { Came::Back } else if app.closed_since(since) { Came::Closed } else { Came::NotYet };
         }
         std::thread::sleep(LOOKS);
     }
@@ -923,7 +972,7 @@ pub fn as_admin_command(program: &Path, arguments: &[String]) -> String {
     {
         return String::new();
     }
-    let Ok(shown) = std::process::Command::new("/usr/bin/codesign")
+    let Ok(shown) = Command::new("/usr/bin/codesign")
         .args(["-dv", "--verbose=4", &std::process::id().to_string()]).output() else { return String::new() };
     let text = String::from_utf8_lossy(&shown.stderr);
     let value = |key: &str| text.lines().find_map(|line| line.strip_prefix(key));
@@ -952,15 +1001,16 @@ fn signing_requirement(team: &str, id: &str) -> String {
 /// What the app's program is run with as an administrator.
 pub const AS_ADMIN: &str = "--put-in-place-as-admin";
 
-/// Asks for an administrator's password, as macOS does, and runs `command` as one. Whether it ran and
-/// ended well.
-pub fn ask_for_admin(command: &str) -> bool {
+/// What asks for an administrator's password, as macOS does, and runs `command` as one: it ends once that has.
+pub fn asks_for_admin(command: &str) -> Option<Command> {
     if command.is_empty() {
-        return false;
+        return None;
     }
     // Pass the command as data. Never interpolate paths into AppleScript.
     let script = "on run argv\n do shell script (item 1 of argv) with prompt \"Kuvo wants to install its update.\" with administrator privileges\nend run";
-    std::process::Command::new("/usr/bin/osascript").args(["-e", script, command]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|done| done.success())
+    let mut asks = Command::new("/usr/bin/osascript");
+    asks.args(["-e", script, command]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    Some(asks)
 }
 
 /// What an administrator runs ([`AS_ADMIN`]): `folder` is the app's, `bundle` where it is; `have` is there
@@ -969,8 +1019,13 @@ pub fn ask_for_admin(command: &str) -> bool {
 /// there now: what's taken from the account's folder is copied beside the app first, where the account
 /// can't change it, and checked there. Ends once it's decided, or after a while.
 pub fn put_in_place_as_admin(arguments: &[String]) -> i32 {
+    put_in_place_as(App::mac, arguments)
+}
+
+/// The same with the app `app` makes of its folder: a test's is [`App::mac_fixture`].
+pub fn put_in_place_as(app: impl Fn(PathBuf) -> App, arguments: &[String]) -> i32 {
     let [folder, bundle, have, want] = arguments else { return 2 };
-    let (app, bundle) = (App::mac(folder), PathBuf::from(bundle));
+    let (app, bundle) = (app(folder.into()), PathBuf::from(bundle));
     if !valid_bundle(&bundle.to_string_lossy()) || !version::valid(have) || !version::valid(want) || app.bundle().as_deref() != Some(bundle.as_path()) {
         return 2;
     }
@@ -1009,8 +1064,11 @@ pub fn put_in_place_as_admin(arguments: &[String]) -> i32 {
         let Some(at) = Info::of(&bundle).map(|info| info.version) else { return 1 };
         let chosen = app.current().filter(|chosen| chosen == have || chosen == want);
         if chosen.as_ref() == Some(&at) && app.previous().is_none() {
-            // It's decided, and in place: what was kept for it goes.
-            let _ = fs::remove_dir_all(&kept);
+            // It's decided, and in place: what was kept for it goes. Not under another account that has it
+            // open: it goes after the next update then.
+            if !app.another_runs_in(&kept) {
+                let _ = fs::remove_dir_all(&kept);
+            }
             return 0;
         }
         // (No lock of the account's is taken: nothing of an administrator's is left in its folder. Its
@@ -1051,7 +1109,7 @@ fn name_kept(kept: &Path) -> io::Result<()> {
 /// A newly copied bundle and a copy left by a previous attempt must satisfy
 /// the same checks. Do not follow symlinks when inspecting ownership or modes.
 fn protected_tree(path: &Path, me: u32) -> io::Result<()> {
-    let result = std::process::Command::new("/usr/bin/find")
+    let result = Command::new("/usr/bin/find")
         .arg("-P").arg(path)
         .args(["(", "!", "-user", &me.to_string(), "-o", "-acl", "-o", "(", "!", "-type", "l", "-a", "-perm", "+6022", ")", ")", "-print"])
         .output()?;
@@ -1102,7 +1160,7 @@ fn stage_as_admin(source: &Path, kept: &Path, ready: &Path, me: u32, check: impl
     let copy = || -> io::Result<()> {
         protected_tree(&private, me)?;
         let run = |tool: &str, arguments: &[&std::ffi::OsStr]| -> io::Result<()> {
-            let done = std::process::Command::new(tool).args(arguments).status()?;
+            let done = Command::new(tool).args(arguments).status()?;
             if done.success() { Ok(()) } else { Err(io::Error::other(format!("{tool} failed"))) }
         };
         run("/usr/bin/ditto", &["--noacl".as_ref(), "--noqtn".as_ref(), "--norsrc".as_ref(), "--noextattr".as_ref(), source.as_os_str(), staged.as_os_str()])?;
@@ -1158,7 +1216,7 @@ fn unsafe_getegid() -> u32 {
 
 /// The team a bundle is signed by; none where it's signed ad hoc, or not at all.
 fn team(bundle: &Path) -> Option<String> {
-    let shown = std::process::Command::new("/usr/bin/codesign").arg("-dv").arg(bundle).output().ok()?;
+    let shown = Command::new("/usr/bin/codesign").arg("-dv").arg(bundle).output().ok()?;
     shown.status.success().then_some(())?;
     String::from_utf8_lossy(&shown.stderr).lines().find_map(|line| line.strip_prefix("TeamIdentifier=").map(str::to_owned)).filter(|team| team != "not set" && team.bytes().all(|byte| byte.is_ascii_alphanumeric()))
 }
@@ -1179,7 +1237,7 @@ fn verify_with_team(new: &Path, old: &Path, expected: Option<&str>) -> Result<()
     if info.id != was.id || !valid_identifier(&info.id) {
         return Err(bad());
     }
-    let codesign = |arguments: &[&str]| std::process::Command::new("/usr/bin/codesign").args(arguments).output();
+    let codesign = |arguments: &[&str]| Command::new("/usr/bin/codesign").args(arguments).output();
     let checked = codesign(&["--verify", "--deep", "--strict", &new.to_string_lossy()]).map_err(|_| bad())?;
     if !checked.status.success() {
         return Err(bad());
@@ -1241,7 +1299,7 @@ fn sync(folder: &Path) {
 
 /// Finder and the Dock see the new version's icon and name.
 fn touch(bundle: &Path) {
-    let _ = std::process::Command::new("/usr/bin/touch").arg(bundle).status();
+    let _ = Command::new("/usr/bin/touch").arg(bundle).status();
 }
 
 fn writable(path: &Path) -> bool {
@@ -1331,7 +1389,6 @@ fn write_whole(file: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead as _, Read as _};
-    use std::process::Stdio;
 
     use super::*;
 
@@ -1403,7 +1460,7 @@ mod tests {
         let next = bundle(root, &plist.replace("0.8.1", "0.8.2"));
         for path in [&there, &next] {
             fs::copy(std::env::current_exe().unwrap(), path.join("Contents/MacOS/kuvo")).unwrap();
-            assert!(std::process::Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(path).status().unwrap().success());
+            assert!(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(path).status().unwrap().success());
         }
         fs::set_permissions(&there, fs::Permissions::from_mode(0o555)).unwrap();
         app.note_bundle(&there).unwrap();
@@ -1464,7 +1521,7 @@ mod tests {
         app.note_placed(&["0.8.1", "0.8.2"]).unwrap();
         let original = there.with_extension("original");
         fs::rename(&there, &original).unwrap();
-        assert!(std::process::Command::new("/usr/bin/ditto").arg(&original).arg(&there).status().unwrap().success());
+        assert!(Command::new("/usr/bin/ditto").arg(&original).arg(&there).status().unwrap().success());
         let copy = ReadOnlyFixture(fs::File::open(&there).unwrap());
         assert!(app.adopt().unwrap());
         assert!(app.put_in_place().is_err());
@@ -1554,7 +1611,7 @@ mod tests {
                 fs::write(ready.join("Contents/MacOS/kuvo"), "broken").unwrap();
             } else {
                 fs::write(ready.join("Contents/Info.plist"), PLIST.replace("26.0", "13.0").replace("0.8.1", "0.8.2").replace("run.kuvo.code", "run.kuvo.other")).unwrap();
-                assert!(std::process::Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&ready).status().unwrap().success());
+                assert!(Command::new("/usr/bin/codesign").args(["--force", "--sign", "-"]).arg(&ready).status().unwrap().success());
             }
             assert!(swap_as_admin(&app, &there, &kept, ("0.8.1", "0.8.2"), &first, effective_uid()).is_err());
             assert_eq!(Info::of(&there), Some(first));
@@ -1713,7 +1770,7 @@ mod tests {
     }
 
     /// A program that runs from `bundle` until it's killed.
-    struct Open(std::process::Child);
+    struct Open(Child);
 
     impl Open {
         fn from(bundle: &Path) -> Self {
@@ -1721,7 +1778,7 @@ mod tests {
             fs::remove_file(&program).unwrap();
             // (A copy of this one: macOS holds or ends a copy of one of its own as it starts, now and then.)
             fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-            let mut child = std::process::Command::new(&program)
+            let mut child = Command::new(&program)
                 .args(["--exact", "mac::tests::what_runs_as_the_open_app", "--ignored", "--nocapture"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
@@ -1737,6 +1794,74 @@ mod tests {
         fn drop(&mut self) {
             let _ = self.0.kill();
             let _ = self.0.wait();
+        }
+    }
+
+    /// No updater runs here: what one would decide, the test does.
+    fn trial(scratch: &Path) -> (App, PathBuf) {
+        let there = bundle(&scratch.join("Applications"), PLIST);
+        let app = App::mac_fixture(scratch.join("app"));
+        app.note_bundle(&there).unwrap();
+        assert!(app.adopt().unwrap());
+        chosen(&app, "0.8.2", "0.8.1");
+        (app, there)
+    }
+
+    #[test]
+    fn the_version_thats_gone_back_to_is_opened_until_it_runs() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there) = trial(scratch.path());
+        let (runs, tried) = (std::cell::RefCell::new(None), std::cell::Cell::new(0));
+        let open = |bundle: &Path| {
+            if Info::of(bundle).unwrap().version == "0.8.2" {
+                // It runs for a moment, and is gone back from.
+                let (app, brief) = (app.clone(), Open::from(bundle));
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(1));
+                    app.select("0.8.1", None).unwrap();
+                    drop(brief);
+                });
+                return;
+            }
+            tried.set(tried.get() + 1);
+            if tried.get() == 2 {
+                *runs.borrow_mut() = Some(Open::from(bundle));
+            }
+        };
+        assert!(brought_back(&app, &there, &By { admin: &|_| None, open: &open, answers: ANSWERS }));
+        assert_eq!((tried.get(), app.mac_running().len()), (2, 1), "macOS didn't open it the first time");
+        assert_eq!(Info::of(&there).unwrap().version, "0.8.1");
+    }
+
+    #[test]
+    fn an_administrator_who_doesnt_answer_doesnt_keep_the_app_closed() {
+        use std::os::unix::fs::PermissionsExt as _;
+        // (One who has answered is waited for: what's run as one holds its folder.)
+        for (works, takes) in [(false, 0..4), (true, 4..9)] {
+            let scratch = tempfile::tempdir().unwrap();
+            let (app, there) = trial(scratch.path());
+            let applications = there.parent().unwrap();
+            fs::create_dir(applications.join(KEPT)).unwrap();
+            let _held = works.then(|| {
+                use std::os::fd::AsRawFd as _;
+                let kept = fs::File::open(applications.join(KEPT)).unwrap();
+                // SAFETY: an open folder's lock, let go with it.
+                assert_eq!(unsafe { libc::flock(kept.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+                kept
+            });
+            fs::set_permissions(applications, fs::Permissions::from_mode(0o555)).unwrap();
+            let runs = std::cell::RefCell::new(None);
+            let admin = |_: &[String]| {
+                let mut asks = Command::new("/bin/sleep");
+                asks.arg("5");
+                Some(asks)
+            };
+            let began = Instant::now();
+            let back = brought_back(&app, &there, &By { admin: &admin, open: &|bundle| *runs.borrow_mut() = Some(Open::from(bundle)), answers: Duration::from_secs(1) });
+            let took = began.elapsed().as_secs();
+            fs::set_permissions(applications, fs::Permissions::from_mode(0o755)).unwrap();
+            assert!(back && takes.contains(&took), "{took} s");
+            assert_eq!((Info::of(&there).unwrap().version.as_str(), app.held().as_deref(), app.mac_running().len()), ("0.8.1", Some(NOT_APPROVED), 1));
         }
     }
 
