@@ -372,6 +372,41 @@ test("a member set aside by its main computer cannot pair a desktop", { timeout:
   assert.deepEqual([savedChanges(queue, "forward"), fs.existsSync(forwards) ? fs.readdirSync(forwards) : []], [[], []]);
 });
 
+// The relay says who holds the lease. Here it names a computer nobody in the setup ever let in, and
+// that one sends a removal of its own.
+test("a computer the relay names as main, unknown to the setup, neither leads a member nor erases it", {
+  skip: process.platform === "win32", timeout: 120000,
+}, async t => {
+  const { computer, relay, leases } = await bench(t);
+  const lab = await computer("Lab", undefined, undefined, { canonical: true });
+  const stranger = await computer("Spare");
+  const { main, member } = seedPeerSetup(lab.home, relay.url, 2, 2);
+  const { spare, rows } = seedPeerSetup(stranger.home, relay.url, 3, 3);
+  const link = box => readJSON(path.join(box.home, "run", "link.json"));
+  const { id } = link(lab).setup;
+  leases.seed({ id, primary: spare.key, sign: spare.sign }, Object.fromEntries(rows.map(row => [row.key, row.sign])), 1);
+  fs.rmSync(path.join(lab.home, "run", "engine.json"), { force: true });
+  const work = path.join(lab.home, "bots", "bot_retained", "notes.md");
+  write(work, "keep this work");
+
+  const ask = stranger.connect(await stranger.start().ready());
+  await until(() => link(stranger).setup.primary === spare.key, "The stranger never led its own copy.", 60000);
+  const operation = Buffer.alloc(16, 79).toString("base64url");
+  const sent = await ask("POST", `kuvo/computers/${member.key}/unlink-and-wipe`, { operation }, fromMac);
+  assert.equal(sent.status, 200, sent.text);
+  const from = Buffer.from(spare.address, "base64url"), to = Buffer.from(member.address, "base64url");
+  await lab.start().ready();
+  const offers = () => relay.delivered.filter(mail => mail.from.equals(from) && mail.to.equals(to)
+    && mail.payload.subarray(5, 21).equals(Buffer.from("kuvo-removal-v1\0"))).length;
+  await until(() => offers() >= 4 || !fs.existsSync(work), "The removals never reached Lab.", 60000, 250);
+  // (Time to follow it and be erased, which takes a few seconds.)
+  const ends = Date.now() + 25000;
+  while (fs.existsSync(work) && Date.now() < ends) await new Promise(resolve => setTimeout(resolve, 250));
+  assert.ok(fs.existsSync(work), "it was erased by a computer it never knew");
+  assert.deepEqual([link(lab).setup.primary, link(lab).setup.epoch], [main.key, 1], "it follows a computer it never knew");
+  assert.equal(link(lab).localWipe, undefined);
+});
+
 test("a live Unix member uninstalls after its main revokes the local desktop", {
   skip: process.platform === "win32", timeout: 60000,
 }, async t => {

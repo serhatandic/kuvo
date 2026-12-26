@@ -732,6 +732,8 @@ struct Owner {
     next_unlink: Instant,
     unlink_tries: u32,
     unlink_back: Option<Instant>,
+    /// Which tip a computer that's behind was sent, when last and how often.
+    tips_told: HashMap<[u8; 32], (String, Instant, u32)>,
 }
 
 impl Owner {
