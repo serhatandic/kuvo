@@ -34,8 +34,7 @@ const large = 16_000;
 /** What isn't right yet, by the file or the kind of mail (`name`), and where it isn't in every change (`on`).
  *  `sometimes`: it isn't seen in every run. */
 const known = [
-  { why: "The Vault's list is saved whole, twice", name: /^box\/vault\/(items\.json|transaction-v1)$/ },
-  { why: "A start saves the session list whole", on: /starts again/, name: /^run\/lists\/sessions\.json$/ },
+  { why: "After a start the usage index may look through the conversations again", on: /starts again/, name: /^(agents\/usage\/insights-2\.sqlite-wal|seat\.insights)$/, sometimes: true },
 ];
 /** The most a change of each kind may send and save, in bytes, and wait for the disks: all three computers
  *  together, without the files in `known`. About half more than measured, and room for what a minute's
@@ -52,13 +51,13 @@ const limits = {
   "a turn ends": [6_300, 210_000, 130],
   "a bot renamed": [3_500, 60_000, 130],
   "a wake-up added": [1_000, 35_000, 90],
-  "a Vault item added": [7_000, 300_000, 170],
-  "a Vault item renamed": [7_600, 300_000, 180],
+  "a Vault item added": [7_000, 300_000, 35],
+  "a Vault item renamed": [7_000, 300_000, 30],
   // The old limits excluded the entire setup. Count its pages separately so
   // the allowance for the other files stays exactly as tight as before.
   "a label added": [3_400, 35_000, 45, 35_000],
   "a setting changed": [6_800, 60_000, 70, 70_000],
-  "a computer starts again": [46_000, 200_000, 330],
+  "a computer starts again": [16_000, 70_000, 150],
 };
 
 const general = file => file.replace(/(ses|bot|wqi|gch|chat|msg|act|wak|usr)_[A-Za-z0-9_-]+/g, "$1_*").replace(/[A-Za-z0-9_-]{22,}/g, "*").replace(/\d{4,}/g, "*").replace(/\.kuvo-write-[^/]*$/, "");

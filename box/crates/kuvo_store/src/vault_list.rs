@@ -9,7 +9,7 @@
 //! A head is made from the digests of 256 groups of rows (by a hash of the row's ID), so a change
 //! reads one group, and two computers find what differs by comparing groups.
 
-use crate::sqlite;
+use crate::{row_groups::{self, Counted, GROUPS, Group, hex}, sqlite};
 pub use sqlite::Error;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,6 @@ pub const FAMILY: &str = "Vault list";
 /// What a list that can't be read any more is called.
 const ASIDE: &str = "damaged";
 const BUSY: Duration = Duration::from_secs(3);
-pub const GROUPS: usize = 256;
 /// The removals always kept, and how many days every one is: a computer that was away for longer
 /// can't tell a removed login from a lost one, and keeps its password unused.
 const REMOVALS: i64 = 1_000;
@@ -257,13 +256,7 @@ fn damaged(what: &str) -> Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("The Vault's list has an unreadable {what}.")).into()
 }
 
-pub fn part_of(id: &str) -> u8 {
-    Sha256::digest(id)[0]
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
+pub use row_groups::group_of as part_of;
 
 fn blob(bytes: Vec<u8>) -> Result<[u8; 32], Error> {
     bytes.try_into().map_err(|_| damaged("digest"))
@@ -391,9 +384,7 @@ impl VaultList {
                 put.execute(params![id, None::<String>])?;
             }
         }
-        transaction.execute_batch("SAVEPOINT tried")?;
-        let head = apply(&transaction, at)?;
-        transaction.execute_batch("ROLLBACK TO tried; RELEASE tried")?;
+        let head = head_after(&transaction, change, at)?;
         put_state(&transaction, "next", &head)?;
         crate::fence::check()?;
         transaction.commit()?;
@@ -565,17 +556,15 @@ impl VaultList {
     }
 
     /// Each group's digest and rows, of the rows themselves.
-    fn counted(&self) -> Result<Vec<([u8; 32], u64)>, Error> {
-        let mut groups = vec![(Sha256::new(), 0); GROUPS];
+    fn counted(&self) -> Result<Vec<Counted>, Error> {
+        let mut groups = vec![Group::default(); GROUPS];
         let mut query = self.connection.prepare_cached("SELECT id, json FROM row ORDER BY part, id")?;
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let (id, json) = (row.get_ref(0)?.as_str().map_err(|_| damaged("row"))?, row.get_ref(1)?.as_str().map_err(|_| damaged("row"))?);
-            let (group, count) = &mut groups[usize::from(part_of(id))];
-            hash_row(group, id, &Sha256::digest(json).into());
-            *count += 1;
+            groups[usize::from(part_of(id))].row(id, &Sha256::digest(json).into());
         }
-        Ok(groups.into_iter().map(|(group, count)| (group.finalize().into(), count)).collect())
+        Ok(groups.into_iter().map(Group::counted).collect())
     }
 }
 
@@ -591,27 +580,14 @@ fn put_state(connection: &Connection, name: &str, value: &impl Serialize) -> Res
     Ok(())
 }
 
-fn hash_row(group: &mut Sha256, id: &str, row: &[u8; 32]) {
-    group.update((id.len() as u64).to_be_bytes());
-    group.update(id);
-    group.update(row);
-}
-
-/// The groups in order, each as many bytes as the next, after the count: no two lists come to one.
-fn head_of(parts: &[([u8; 32], u64)], at: At) -> Head {
-    let count = parts.iter().map(|(_, rows)| rows).sum::<u64>();
-    let mut all = Sha256::new();
-    all.update(DOMAIN);
-    all.update(count.to_be_bytes());
-    for (digest, _) in parts {
-        all.update(digest);
-    }
-    Head { at, count, digest: hex(&all.finalize()) }
+fn head_of(parts: &[Counted], at: At) -> Head {
+    let (count, digest) = row_groups::all(DOMAIN, parts);
+    Head { at, count, digest }
 }
 
 /// Each group's digest and rows; an empty one's where nothing is kept of it.
-fn parts(connection: &Connection) -> Result<Vec<([u8; 32], u64)>, Error> {
-    let mut parts = vec![(Sha256::digest(b"").into(), 0); GROUPS];
+fn parts(connection: &Connection) -> Result<Vec<Counted>, Error> {
+    let mut parts = row_groups::none();
     let mut query = connection.prepare_cached("SELECT part, digest, rows FROM part")?;
     let mut rows = query.query([])?;
     while let Some(row) = rows.next()? {
@@ -640,6 +616,34 @@ fn branches(connection: &Connection) -> Result<Vec<Branch>, Error> {
     }
     let row: Option<String> = connection.prepare_cached("SELECT json FROM row WHERE part = ?1 AND id = ?2")?.query_row(params![part_of(BRANCHES), BRANCHES], |row| row.get(0)).optional()?;
     row.map_or(Ok(Vec::new()), |json| serde_json::from_str::<Branches>(&json).map(|row| row.from).map_err(|_| damaged("record")))
+}
+
+/// The head the list here comes to with this change, only read: putting the change in to see and
+/// taking it out again would write each of its pages one more time.
+fn head_after(connection: &Connection, change: &Change, at: At) -> Result<Head, Error> {
+    let mut parts = parts(connection)?;
+    let mut touched: BTreeMap<u8, BTreeMap<&str, Option<row_groups::Digest>>> = BTreeMap::new();
+    let put = change.rows.iter().map(|row| (row.id.as_str(), Some(Sha256::digest(&row.json).into())));
+    // (As they're kept in `next`: the last word on an ID counts.)
+    for (id, row) in put.chain(change.gone.iter().map(|id| (id.as_str(), None))) {
+        touched.entry(part_of(id)).or_default().insert(id, row);
+    }
+    let mut query = connection.prepare_cached("SELECT id, digest FROM row WHERE part = ?1")?;
+    for (part, changed) in touched {
+        let mut rows = query.query_map([part], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?
+            .map(|row| row.map_err(Error::from).and_then(|(id, digest)| Ok((id, blob(digest)?))))
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        for (id, row) in changed {
+            match row {
+                Some(row) => rows.insert(id.to_owned(), row),
+                None => rows.remove(id),
+            };
+        }
+        let mut group = Group::default();
+        rows.iter().for_each(|(id, row)| group.row(id, row));
+        parts[usize::from(part)] = group.counted();
+    }
+    Ok(head_of(&parts, at))
 }
 
 /// Puts what's staged into the list, in the transaction it's called in.
@@ -697,13 +701,13 @@ fn apply(connection: &Connection, at: At) -> Result<Head, Error> {
     let mut query = connection.prepare_cached("SELECT id, digest FROM row WHERE part = ?1 ORDER BY id")?;
     let mut keep = connection.prepare_cached("INSERT INTO part (part, digest, rows) VALUES (?1, ?2, ?3) ON CONFLICT (part) DO UPDATE SET digest = excluded.digest, rows = excluded.rows")?;
     for part in touched {
-        let (mut group, mut count) = (Sha256::new(), 0u64);
+        let mut group = Group::default();
         let mut rows = query.query([part])?;
         while let Some(row) = rows.next()? {
-            hash_row(&mut group, row.get_ref(0)?.as_str().map_err(|_| damaged("row"))?, &blob(row.get(1)?)?);
-            count += 1;
+            group.row(row.get_ref(0)?.as_str().map_err(|_| damaged("row"))?, &blob(row.get(1)?)?);
         }
-        keep.execute(params![part, group.finalize().as_slice(), count])?;
+        let (digest, count) = group.counted();
+        keep.execute(params![part, digest.as_slice(), count])?;
     }
     Ok(head_of(&parts(connection)?, at))
 }
@@ -755,6 +759,35 @@ mod tests {
         let mut rows = list.rows().unwrap();
         rows.sort();
         rows
+    }
+
+    /// Staging says what the list comes to without writing any of its rows.
+    #[test]
+    fn staging_writes_the_change_and_not_the_list() {
+        let (folder, [mut list]) = lists();
+        sign(&mut list, &put((0..2_000).map(|n| row(n, &"Login ".repeat(60)))));
+        let log = sqlite_log(&file(&folder.path().join("0"), "set_1"));
+        let mut written = |list: &mut VaultList, change: &Change| {
+            sqlite::empty_log(&list.connection).unwrap();
+            let next = list.signed().unwrap().unwrap().at.next(1);
+            let head = list.stage(change, next).unwrap();
+            let bytes = std::fs::metadata(&log).unwrap().len();
+            assert_eq!(list.settle(&head).unwrap(), Settled::Took);
+            assert!(list.whole().unwrap());
+            bytes
+        };
+        for change in [put([row(700, "Renamed")]), put([row(5_000, "New")]), take(9), removed(8, at(9), 1),
+            Change { gone: vec![row(3, "").id, row(4_000, "").id], ..put([row(3, "Both"), row(4, "Garden")]) }] {
+            let bytes = written(&mut list, &change);
+            // (`next`, `state` and the first page, which has the file's size.)
+            assert!(bytes <= 32 + 3 * 4_120, "{bytes} for {change:?}");
+        }
+    }
+
+    fn sqlite_log(path: &Path) -> std::path::PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push("-wal");
+        name.into()
     }
 
     #[test]

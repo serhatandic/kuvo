@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,8 @@ use super::{
 #[path = "store_copies.rs"]
 mod copies;
 use copies::Fence;
+#[path = "store_rows.rs"]
+mod rows;
 
 pub struct Vault {
     home: PathBuf,
@@ -25,6 +28,22 @@ pub struct Vault {
     fence: Option<Fence>,
     /// Whether what a stopped write left was cleared, once in a run.
     swept: bool,
+    /// A change that couldn't be finished, until whoever reads the vault may try it again.
+    unfinished: Option<Unfinished>,
+    /// Counts up as the items or permissions in `vault.db` change, for whoever shows them.
+    pub(super) changes: tokio::sync::watch::Sender<u64>,
+}
+
+/// How long the first look after a change couldn't be finished waits to try again, and the longest.
+const TRY_AGAIN: Duration = Duration::from_secs(2);
+const SELDOM: Duration = Duration::from_secs(60);
+
+struct Unfinished {
+    since: Instant,
+    wait: Duration,
+    /// What it's refused with.
+    status: u16,
+    why: std::borrow::Cow<'static, str>,
 }
 
 enum Backend {
@@ -142,7 +161,9 @@ struct Pause {
 
 /// One encrypted redo record covers the external value store and signed metadata.
 /// It is published before either changes, and removed only after both are durable.
-const TRANSACTION: &str = "box/vault/transaction-v1";
+/// COMPAT(2027-03-11): Only for a vault that isn't in `vault.db` yet: one an earlier version left, and one that's
+/// changed while an update is on trial. Goes with `items.json` and `grants.json` as files.
+pub(super) const TRANSACTION: &str = "box/vault/transaction-v1";
 const TRANSACTION_AAD: &str = "kuvo-vault-transaction-v1";
 
 #[derive(Serialize, Deserialize, Default)]
@@ -246,12 +267,14 @@ impl Vault {
             backend,
             fence: None,
             swept: false,
+            unfinished: None,
+            changes: Default::default(),
         }
     }
 
     /// Explicit stand-in for integration tests with disposable homes.
     pub fn open_fixture(home: &Path) -> Self {
-        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::fixture(home)), fence: None, swept: false }
+        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::fixture(home)), fence: None, swept: false, unfinished: None, changes: Default::default() }
     }
 
     /// A vault whose key is kept the given way, for tests.
@@ -259,7 +282,7 @@ impl Vault {
     pub(super) fn open_with_key(home: &Path, key: impl FnOnce(&Path) -> super::system_key::Store) -> Self {
         let folder = home.join("box/vault");
         let store = key(&folder);
-        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::with_store(folder, store)), fence: None, swept: false }
+        Self { home: home.to_owned(), signed: Signed::new(home), backend: Backend::Encrypted(Encrypted::with_store(folder, store)), fence: None, swept: false, unfinished: None, changes: Default::default() }
     }
 
     /// The refusal for a locked vault, with its reason when known.
@@ -365,8 +388,7 @@ impl Vault {
             store.prime();
         }
         if self.on_host() {
-            let pending_first = self.read_transaction()?
-                .map(|transaction| transaction.first_generations()).unwrap_or_default();
+            let pending_first = self.pending_first()?;
             if let Backend::Keychain(store) = &mut self.backend {
                 store.prime(&mut self.signed, &pending_first);
             }
@@ -399,7 +421,7 @@ impl Vault {
 
     fn read_values(&mut self, id: &str, expected: Option<&Item>) -> Result<Values> {
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+        self.recover_when_due()?;
         let items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         let item = items.iter().find(|item| item.id == id).filter(|item| self.fleet_visible(item)).ok_or_else(missing)?;
         if expected.is_some_and(|approved| approved.version() != item.version()) {
@@ -451,13 +473,22 @@ impl Vault {
         self.signed.read_for_change(file, &key)
     }
 
-    fn start_transaction(&mut self, transaction: &Transaction) -> Result<()> {
+    fn start_transaction(&mut self, transaction: Transaction) -> Result<()> {
         if !transaction.activity.is_empty() {
             Activity::new(&self.home).check(&transaction.activity)?;
         }
-        self.keep_transaction(transaction)?;
+        // (Also what this change leaves alone, as finishing it reads both: nothing is kept beside records
+        // that were lost or changed. Where only the permissions were, the person can still pause.)
+        let _: Option<Vec<Item>> = self.read_for_change(File::Items)?;
+        if transaction.items.is_some() || transaction.grants.is_some() || transaction.values.is_some() {
+            let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
+        }
+        if self.signed.in_rows()? {
+            return self.start_in_rows(transaction);
+        }
+        self.keep_transaction(&transaction)?;
         super::cut("intent kept")?;
-        self.apply_transaction(transaction)
+        self.apply_transaction(&transaction)
     }
 
     fn keep_transaction(&self, transaction: &Transaction) -> Result<()> {
@@ -485,6 +516,36 @@ impl Vault {
     /// Call under the one writer lock. Re-seal visible intent or absence
     /// before applying it or starting any later transaction.
     fn recover_locked(&mut self) -> Result<()> {
+        if self.signed.in_rows()? {
+            self.recover_in_rows()?;
+        } else {
+            self.recover_in_files()?;
+            self.bring_into_rows();
+        }
+        self.unfinished = None;
+        Ok(())
+    }
+
+    /// The same for who only reads, or brings over what another computer has. One that couldn't be
+    /// finished waits longer each time, however many ask meanwhile: they get what it was refused
+    /// with. (A change of the person's tries at once.)
+    fn recover_when_due(&mut self) -> Result<()> {
+        let wait = match &self.unfinished {
+            Some(last) if last.since.elapsed() < last.wait => {
+                if self.under_way()? {
+                    return Err(Error::refused(last.status, last.why.clone()));
+                }
+                TRY_AGAIN
+            }
+            Some(last) => (last.wait * 2).min(SELDOM),
+            None => TRY_AGAIN,
+        };
+        self.recover_locked().inspect_err(|error| {
+            self.unfinished = Some(Unfinished { since: Instant::now(), wait, status: error.status, why: error.message.clone() });
+        })
+    }
+
+    fn recover_in_files(&mut self) -> Result<()> {
         let path = self.home.join(TRANSACTION);
         let Some(transaction) = self.read_transaction()? else {
             return files::seal_state(&path).map_err(|error| Error::disk("Couldn't settle the vault transaction.", error));
@@ -497,9 +558,9 @@ impl Vault {
     }
 
     pub(super) fn recover_if_pending(&mut self) -> Result<()> {
-        if self.file_key().is_some() && self.read_transaction()?.is_some() {
+        if self.file_key().is_some() && self.under_way()? {
             let _writer = Writer::acquire(&self.home)?;
-            self.recover_locked()?;
+            self.recover_when_due()?;
         }
         Ok(())
     }
@@ -683,7 +744,7 @@ impl Vault {
         }
         let transaction = Transaction { items: Some(self.plan(File::Items, current)?), pause,
             grants: Some(self.plan(File::Grants, grants)?), values: Some(ValueChange::PutMany(puts)), activity };
-        self.start_transaction(&transaction)?;
+        self.start_transaction(transaction)?;
         Ok(results)
     }
 
@@ -717,7 +778,7 @@ impl Vault {
         let transaction = Transaction { items: Some(self.plan(File::Items, current)?), pause, grants,
             values: Some(ValueChange::Put { id: item.id.clone(), values }),
             activity: client_activity(if replacing { Action::Changed } else { Action::Added }, &item, by, now)?, ..Default::default() };
-        self.start_transaction(&transaction)?;
+        self.start_transaction(transaction)?;
         Ok(item)
     }
 
@@ -752,7 +813,7 @@ impl Vault {
         *current.iter_mut().find(|kept| kept.id == id).expect("known item") = item.clone();
         let transaction = Transaction { items: Some(self.plan(File::Items, current)?), values: edit,
             activity: client_activity(Action::Changed, &item, by, now)?, ..Default::default() };
-        self.start_transaction(&transaction)?;
+        self.start_transaction(transaction)?;
         Ok(item)
     }
 
@@ -782,7 +843,7 @@ impl Vault {
             grants: Some(self.plan(File::Grants, grants)?),
             values: Some(ValueChange::Remove {id: id.into()}),
             activity: client_activity(Action::Removed, &item, by, now)?, ..Default::default() };
-        self.start_transaction(&transaction)?;
+        self.start_transaction(transaction)?;
         Ok(item)
     }
 
@@ -794,7 +855,7 @@ impl Vault {
             item.used = Some(now);
         }
         let transaction = Transaction { items: Some(self.plan(File::Items, items)?), activity: vec![entry], ..Default::default() };
-        self.start_transaction(&transaction)
+        self.start_transaction(transaction)
     }
 
     pub fn grants(&mut self) -> Result<Vec<Grant>> {
@@ -835,7 +896,7 @@ impl Vault {
             });
         }
         let transaction = Transaction { grants: Some(self.plan(File::Grants, grants.clone())?), activity, ..Default::default() };
-        self.start_transaction(&transaction)?;
+        self.start_transaction(transaction)?;
         Ok(grants)
     }
 
@@ -1025,11 +1086,17 @@ mod durability_scenarios {
     use super::*;
     use serde_json::json;
 
+    /// While an update is on trial the vault is in the files an earlier version reads.
+    fn on_trial(home: &Path) {
+        std::fs::create_dir_all(home.join("run/previous")).unwrap();
+    }
+
     #[test]
     fn vault_replays_activity_across_metadata_and_journal_cuts() {
         for activity_written in [false, true] {
             let home = tempfile::tempdir().unwrap();
             let root = home.path();
+            on_trial(root);
             let mut vault = Vault::open(root, false, super::super::helper::Launch::default());
             let key = vault.make().unwrap();
             let now = 1_800_000_000_000;
@@ -1069,6 +1136,7 @@ mod durability_scenarios {
     fn vault_replays_values_and_metadata_after_interrupted_transaction() {
         let home = tempfile::tempdir().unwrap();
         let root = home.path();
+        on_trial(root);
         let mut vault = Vault::open(root, false, super::super::helper::Launch::default());
         let key = vault.make().unwrap();
         let given = json!({"kind":"login","name":"First","sites":["example.test"],"values":{"password":"initial"}});

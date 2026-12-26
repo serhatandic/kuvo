@@ -174,7 +174,7 @@ impl Fleet {
             .ok_or_else(offline)?;
         self.capable_setup(&setup)?;
         self.catalogue_available(resident, &setup).await?;
-        blocking(resident, |vault| vault.check_fleet_health()).await?;
+        blocking(resident, |vault| vault.check_fleet_pausable()).await?;
         if from != change.sender || decode_exact::<16>(&change.revision).is_none() {
             return Err(invalid());
         }

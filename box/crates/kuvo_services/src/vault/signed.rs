@@ -9,6 +9,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use kuvo_store::{
     files,
     locks::{FileLock, file_lock_within},
+    vault_rows::{self, Kept, Kind, VaultRows},
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -45,12 +46,37 @@ impl File {
             Self::Paused => "paused.json",
         }
     }
+
+    /// What it is in the Vault's records (`vault.db`). None: it's a file of its own.
+    pub(super) const fn kind(self) -> Option<Kind> {
+        match self {
+            Self::Items => Some(Kind::Items),
+            Self::Grants => Some(Kind::Grants),
+            Self::Paused => None,
+        }
+    }
+
+    pub(super) const fn of(kind: Kind) -> Self {
+        match kind {
+            Kind::Items => Self::Items,
+            Kind::Grants => Self::Grants,
+        }
+    }
 }
 
 pub type Generation = u64;
 
+/// What's left in the place of `items.json` and `grants.json` once they're in `vault.db`: a version
+/// that every earlier Kuvo refuses, so none takes the file for a new vault's. It also says that
+/// there is a `vault.db`: one that's missing beside it was lost.
+const MOVED: &[u8] = b"{\"v\":3,\"in\":\"vault.db\"}\n";
+
+/// The items and who may use them, in `vault.db` once they're in it, and until then in a signed
+/// file each. Which of the two counts is `in_rows`'s to say; the pause is always a file.
 pub struct Signed {
+    home: PathBuf,
     folder: PathBuf,
+    pub(super) rows: VaultRows,
     newest: BTreeMap<File, Generation>,
     tampered: BTreeSet<File>,
     seen: BTreeMap<File, Seen>,
@@ -78,15 +104,71 @@ struct Envelope {
 impl Signed {
     pub fn new(home: &Path) -> Self {
         Self {
+            home: home.to_owned(),
             folder: home.join("box/vault"),
+            rows: VaultRows::of(home),
             newest: BTreeMap::new(),
             tampered: BTreeSet::new(),
             seen: BTreeMap::new(),
         }
     }
 
+    /// Whether there ever was any of it. (Where that can't be told, there was.)
     pub fn exists(&self, file: File) -> bool {
-        self.folder.join(file.filename()).exists()
+        match (file.kind(), self.in_rows()) {
+            (Some(_), Err(_)) => true,
+            (Some(kind), Ok(true)) => match self.rows.head(kind) {
+                Ok(Some(head)) => head.number > 0,
+                Ok(None) => self.had_rows(kind).unwrap_or(true),
+                Err(_) => true,
+            },
+            _ => self.folder.join(file.filename()).exists(),
+        }
+    }
+
+    /// Whether the items and who may use them are in `vault.db`, or go there as the first are
+    /// kept. False: in the files earlier versions keep, also while an update is on trial, as the
+    /// version it may go back to reads only those.
+    pub(super) fn in_rows(&self) -> Result<bool> {
+        for file in [File::Items, File::Grants] {
+            if let Some(moved) = self.moved(file)? {
+                return Ok(moved);
+            }
+        }
+        let there = |path: &Path| path.try_exists().map_err(|error| Error::disk("Couldn't read the vault's metadata.", error));
+        // (A first change an earlier version, or this one on trial, didn't come to the end of.)
+        if there(&self.home.join(super::store::TRANSACTION))? {
+            return Ok(false);
+        }
+        Ok(there(&self.home.join(vault_rows::FILE))? || !kuvo_store::kuvo_updates::on_trial(&self.home))
+    }
+
+    /// Whether the file says it went to `vault.db`. None: there's no such file.
+    fn moved(&self, file: File) -> Result<Option<bool>> {
+        Ok(self.bytes(file)?.map(|bytes| {
+            bytes.len() < 1_000 && serde_json::from_slice::<Value>(&bytes).is_ok_and(|kept| kept.get("v") == Some(&Value::from(3)))
+        }))
+    }
+
+    /// Says in the files' places that `vault.db` has them now: the items' first, as that one counts.
+    pub(super) fn mark_moved(&self) -> Result<()> {
+        for file in [File::Items, File::Grants] {
+            if self.moved(file)? != Some(true) {
+                files::write_secret(&self.folder.join(file.filename()), MOVED)
+                    .map_err(|error| Error::disk("Couldn't write the vault's metadata.", error))?;
+                super::cut(match file { File::Items => "items moved", _ => "grants moved" })?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether a kind `vault.db` has nothing of was there before: both are from the first item on.
+    fn had_rows(&self, kind: Kind) -> Result<bool> {
+        if self.moved(File::Items)? == Some(true) || self.moved(File::Grants)? == Some(true) {
+            return Ok(true);
+        }
+        let other = match kind { Kind::Items => Kind::Grants, Kind::Grants => Kind::Items };
+        Ok(self.rows.head(other).map_err(unread)?.is_some())
     }
 
     pub fn tampered(&self) -> bool {
@@ -115,9 +197,13 @@ impl Signed {
         struct Kept {
             r#gen: Generation,
         }
+        let in_rows = self.in_rows().unwrap_or(false);
         File::ALL
             .into_iter()
             .map(|file| {
+                if let Some(kind) = file.kind().filter(|_| in_rows) {
+                    return (file.name().into(), self.rows.head(kind).ok().flatten().map_or(0, |head| head.number));
+                }
                 let generation = self
                     .bytes(file).ok().flatten()
                     .and_then(|bytes| serde_json::from_slice::<Kept>(&bytes).ok())
@@ -137,6 +223,15 @@ impl Signed {
         file: File,
         key: Option<&Key>,
     ) -> Result<Option<T>> {
+        if let Some(kind) = file.kind() {
+            if self.in_rows()? {
+                return self.read_rows(file, kind, key);
+            }
+            // (A file from before they went to `vault.db`, put back over what says so.)
+            if let Ok(Some(head)) = self.rows.head(kind) {
+                self.remember(file, head.number);
+            }
+        }
         let Some(bytes) = self.bytes(file)? else {
             if self.newest(file).is_some_and(|generation| generation > 0) {
                 self.mark_tampered(file);
@@ -187,6 +282,50 @@ impl Signed {
                 Ok(None)
             }
         }
+    }
+
+    fn read_rows<T: DeserializeOwned + Clone + Send + Sync + 'static>(&mut self, file: File, kind: Kind, key: Option<&Key>) -> Result<Option<T>> {
+        let kept = match self.rows.read(kind) {
+            Ok(Some(kept)) => kept,
+            Ok(None) => {
+                if self.newest(file).is_some_and(|generation| generation > 0) || self.had_rows(kind)? {
+                    self.mark_tampered(file);
+                }
+                self.seen.remove(&file);
+                return Ok(None);
+            }
+            Err(error) if vault_rows::is_damage(&error) => {
+                self.seen.remove(&file);
+                self.mark_tampered(file);
+                return Ok(None);
+            }
+            Err(error) => return Err(unread(error)),
+        };
+        let Some(key) = key else { return Ok(None) };
+        let Kept { head, rows } = kept;
+        let signed = rows_signature(key, kind, head.number, &head.digest);
+        if !bool::from(signed.as_bytes().ct_eq(head.signature.as_bytes())) || head.number < self.newest(file).unwrap_or_default() {
+            self.seen.remove(&file);
+            self.mark_tampered(file);
+            return Ok(None);
+        }
+        let hash: [u8; 32] = Sha256::digest(&signed).into();
+        let data = match self.seen.get(&file).filter(|seen| seen.bytes == hash).and_then(|seen| seen.data.downcast_ref::<T>()) {
+            Some(data) => data.clone(),
+            None => {
+                let text = format!("[{}]", rows.iter().map(|row| row.json.as_str()).collect::<Vec<_>>().join(","));
+                let Ok(data) = serde_json::from_str::<T>(&text) else {
+                    self.seen.remove(&file);
+                    self.mark_tampered(file);
+                    return Ok(None);
+                };
+                self.seen.insert(file, Seen { bytes: hash, key: signature(key, file, 0, ""), r#gen: head.number, digest: head.digest, data: Box::new(data.clone()) });
+                data
+            }
+        };
+        self.remember(file, head.number);
+        self.tampered.remove(&file);
+        Ok(Some(data))
     }
 
     /// Display can show an empty, tampered roster. A writer must distinguish
@@ -279,10 +418,34 @@ pub(super) fn digest(text: &str) -> String {
 }
 
 fn signature(key: &Key, file: File, generation: Generation, data: &str) -> String {
+    named_signature(key, file.filename(), generation, data)
+}
+
+/// Of what `vault.db` has of a kind, by what all its rows come to.
+pub(super) fn rows_signature(key: &Key, kind: Kind, number: Generation, digest: &str) -> String {
+    let name = match kind {
+        Kind::Items => "vault.db items",
+        Kind::Grants => "vault.db grants",
+    };
+    named_signature(key, name, number, digest)
+}
+
+/// `vault.db` can't be read now, or not by this version. (What's wrong in it is told by `is_damage`.)
+pub(super) fn unread(error: vault_rows::Error) -> Error {
+    if vault_rows::is_damage(&error) {
+        return Error::refused(409, super::TAMPERED);
+    }
+    match error {
+        vault_rows::Error::Format(error) => Error::refused(503, error.to_string()),
+        error => Error::disk("Couldn't read the vault's metadata.", error.into()),
+    }
+}
+
+fn named_signature(key: &Key, name: &str, generation: Generation, data: &str) -> String {
     URL_SAFE_NO_PAD.encode(*crypto::hmac(
         &**key,
         &[
-            file.filename().as_bytes(),
+            name.as_bytes(),
             b"\0",
             generation.to_string().as_bytes(),
             b"\0",
