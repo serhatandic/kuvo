@@ -41,6 +41,10 @@ const LONGEST: Duration = Duration::from_secs(3600);
 /// A newer release that switches within this is waited for, where the app is behind already: one
 /// download then, not two.
 const SOON_NEWER: i64 = 3_600_000;
+/// How long a Mac's app that restarts has to put its new version in place itself: one from before 0.8.0 waits
+/// for as long as another account has Kuvo open.
+#[cfg(target_os = "macos")]
+const BRINGS_BACK: Duration = Duration::from_secs(12);
 
 pub struct Desk {
     pub place: Arc<Place>,
@@ -61,6 +65,8 @@ pub struct Desk {
     /// A Mac's: the version that couldn't be put where the app is (macOS didn't let this), which the app's
     /// own program puts there at Restart instead.
     blocked: Option<String>,
+    /// A Mac's: since when the app's own program brings it back.
+    brings_back: Option<Instant>,
 }
 
 /// One opening of the version that's proving itself.
@@ -87,7 +93,7 @@ enum Verdict {
 impl Desk {
     pub fn new(place: Arc<Place>, timing: Timing) -> Self {
         let journal = Journal::read(&Journal::path(&place.app));
-        Self { place, timing, journal, began: now_ms(), with: super::this_updater(), watched: HashMap::new(), looked: Instant::now(), untidy: true, caught_up: false, trouble: None, blocked: None }
+        Self { place, timing, journal, began: now_ms(), with: super::this_updater(), watched: HashMap::new(), looked: Instant::now(), untidy: true, caught_up: false, trouble: None, blocked: None, brings_back: None }
     }
 
     fn app(&self) -> &App {
@@ -247,11 +253,12 @@ impl Desk {
     #[cfg(target_os = "macos")]
     fn mac_last(&mut self, next: Option<Duration>) -> Option<Duration> {
         let (Some(want), Some(at)) = (self.app().current(), self.app().bundle_info().map(|info| info.version)) else { return next };
+        self.brings_back = self.app().restarting().then(|| self.brings_back.unwrap_or_else(Instant::now));
         if want == at || self.app().spot() != kuvo_installed_app::mac::Spot::Writable || self.blocked.as_ref() == Some(&want) {
             return next;
         }
         // (The app's own program is bringing it back, and puts it in place itself.)
-        if self.app().restarting() {
+        if self.brings_back.is_some_and(|since| since.elapsed() < BRINGS_BACK) {
             return Some(next.map_or(SOON, |next| next.min(SOON)));
         }
         if !self.app().running().is_empty() {
@@ -626,7 +633,7 @@ impl Desk {
         let held = self.journal.refused.as_ref().filter(|refused| !refused.by_hand && installed.as_ref() == Some(&refused.from));
         let back = held.map(|refused| Back { from: refused.version.clone(), to: refused.from.clone() });
         let said = back.as_ref().map(Back::words);
-        View { installed, waiting, said: self.trouble.clone().or_else(|| self.journal.attempt.as_ref()?.said.clone()).or(said), back, preparing }
+        View { installed, waiting, said: self.trouble.clone().or_else(|| self.journal.attempt.as_ref()?.said.clone()).or(said), held: None, back, preparing }
     }
 }
 

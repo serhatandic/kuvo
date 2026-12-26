@@ -256,7 +256,7 @@ impl Render for Workspace {
         let column = layout.sidebar.map(|width| self.draw_column(width, window, cx));
         // (What was just done to a row is said over the page where the column has no room for it.)
         let toast = (compact || column.is_none() || self.settings_in_column()).then(|| sidebar::action_error(self, true, cx).or_else(|| self.column_toast(cx).map(IntoElement::into_any_element))).flatten();
-        let back = crate::restart::went_back(cx).filter(|_| !self.noted).map(|(version, words)| crate::restart::back_card(words, version, self.composer_in_view(cx), cx));
+        let back = (!self.noted).then(|| crate::restart::card(self.composer_in_view(cx), cx)).flatten();
         let docks = layout.docks;
         let activity = self.activity.as_ref().zip(layout.activity).map(|((_, card), width)| crate::work_bars::column(card, width));
         let panel = (self.panel_shown() && docks).then(|| self.panel_card(cx));

@@ -245,6 +245,17 @@ fn the_update_gate_uses_the_reported_features() {
 }
 
 #[test]
+fn a_newer_computer_isnt_behind_for_a_name_its_release_retired() {
+    let without = |name: &str| FEATURES.iter().copied().filter(|each| *each != name).collect::<Vec<_>>();
+    let judged = |name: &str, runs| gate::compatibility_of(&without(name), runs, "0.8.0-beta.103");
+    assert_eq!(judged("bots.state", Some("0.8.0-beta.104")), gate::Compatibility::Open);
+    for runs in [Some("0.8.0-beta.103"), Some("0.8.0-beta.65"), None] {
+        assert!(judged("bots.state", runs).is_behind(), "{runs:?}");
+    }
+    assert!(judged("messages.send", Some("0.8.0-beta.104")).is_held(), "what nothing works without");
+}
+
+#[test]
 fn a_typed_route_preserves_json_objects_and_distinguishes_them_from_arrays() {
     type Wakes = routes::get_kuvo_wakes::Status200;
     let object = json!({"sessions": []});

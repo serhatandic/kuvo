@@ -34,7 +34,11 @@ impl App {
     /// The versions that are open, by their folders' names.
     pub(crate) fn open_versions(&self) -> Vec<std::ffi::OsString> {
         let versions = self.versions().canonicalize().unwrap_or_else(|_| self.versions());
-        self.running().iter().filter_map(|(_, program)| Some(program.strip_prefix(&versions).or_else(|_| program.strip_prefix(self.versions())).ok()?.components().next()?.as_os_str().to_owned())).collect()
+        #[cfg(target_os = "macos")]
+        let running = if self.mac { self.mac_running_anywhere() } else { self.running() };
+        #[cfg(not(target_os = "macos"))]
+        let running = self.running();
+        running.iter().filter_map(|(_, program)| Some(program.strip_prefix(&versions).or_else(|_| program.strip_prefix(self.versions())).ok()?.components().next()?.as_os_str().to_owned())).collect()
     }
 
     pub fn is_open(&self) -> bool {

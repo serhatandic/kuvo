@@ -8,6 +8,11 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 ## Unreleased
 
 - A new sandbox installs Kuvo and joins your computers again. With beta 104 it never got past its first start.
+- Restart to Update brings Kuvo back within seconds, also while another account on your Mac has Kuvo open. The update goes in, and the other account’s Kuvo keeps running until it restarts.
+- If another account on your Mac has Kuvo open, quit it there before you update from beta 104. Later updates don’t need that.
+- If the update can’t go in, Kuvo opens as it was and says what’s in the way. That includes a Mac administrator’s password nobody enters within two minutes.
+- If a new version of Kuvo crashes as it opens, the version before opens by itself, also while nothing else of Kuvo runs.
+- An app that’s older than your computers no longer calls them Unconfirmed. They show as up to date, and only the app is left to update.
 - A new sandbox is ready in a few minutes. After five, Kuvo says it’s taking longer than expected; before, it waited half an hour to say so.
 - After an update, a resumed agent’s new answer can replace its unfinished draft, even when it starts with different words.
 - After a restart, several messages sent during one answer stay beside the right words. Kuvo counts finished steps and Claude Code charges once, even if the turn was interrupted.
