@@ -257,7 +257,7 @@ kuvo_mac() {
         fi
         [ "$(plutil -extract CFBundleIdentifier raw -o - "$there/Contents/Info.plist" 2>/dev/null)" = run.kuvo.code ] ||
             stop "There’s something else at $there, so nothing was installed. Move it or rename it, then run this again."
-        kuvo_mac_signed "$there" || stop "macOS doesn’t confirm that $there is Kuvo’s app. It wasn’t opened or changed. $nothing"
+        kuvo_mac_signed "$there" || stop "macOS doesn’t confirm that $there is Kuvo’s app. It wasn’t opened or changed. Move it out of Applications or rename it, then run this again. Your sessions and settings stay."
         say "Kuvo $(plutil -extract CFBundleShortVersionString raw -o - "$there/Contents/Info.plist") is on this Mac already, in ${there%/*}. It updates itself, so nothing was changed. Opening it…"
         open "$there" || stop "It couldn’t be opened. Move it to the Trash, then run this again: your sessions and settings stay."
         return

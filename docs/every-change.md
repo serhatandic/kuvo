@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If macOS can’t verify an installed Kuvo, the terminal installer explains how to replace it and keep your work.
 - Removing a computer clears its cached lists and conversation pages from the other computers.
 - The Vault pauses comparisons for a minute after repeated mismatches.
 - Kuvo reports a failed check if the update list goes missing or falls behind a release it has already seen.
