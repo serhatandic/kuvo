@@ -750,10 +750,13 @@ impl ToolRelay {
     /// while it's the one from then (its record is written as it starts). It's closed once none does.
     pub fn keep_told(&self, sessions: &BTreeSet<String>) -> io::Result<()> {
         let started = std::fs::metadata(self.0.record.with_file_name("opencode").join("server.json"))
-            .and_then(|record| record.modified()).ok();
+            .and_then(|record| record.modified()).ok()
+            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|at| at.as_millis());
         let mut state = self.state();
         let Some(port) = &mut state.port else { return Ok(()) };
-        let until = std::time::UNIX_EPOCH + Duration::from_millis(port.until);
+        // (Whole milliseconds, as `until` is.)
+        let until = u128::from(port.until);
         let before = port.keys.len();
         port.keys.retain(|_, session| match session.as_str() {
             ENGINE_SESSION => started.is_some_and(|started| started <= until),

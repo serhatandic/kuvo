@@ -337,6 +337,10 @@ async fn the_port_waits_for_agents_from_before_the_update_alone() {
             "program":"fixture", "started":started, "generation":1, "key":"fixture", "process":identity, "meta":{"session":"ses_one"}}).to_string()).unwrap();
     };
     let relay = ToolRelay::new(record.clone(), program("said", None)).unwrap();
+    relay.listen(None).await.unwrap();
+    // OpenCode's server wrote its record late in the last millisecond that counts.
+    let last = std::time::UNIX_EPOCH + Duration::from_millis(relay.told_port().unwrap()) + Duration::from_micros(900);
+    std::fs::File::options().append(true).open(&engine).unwrap().set_modified(last).unwrap();
     hold(1);
     runtime.take_up_tools(&relay).await.unwrap();
     assert_eq!(saved(&record)["keys"], json!({"@engine":"key-of-@engine","ses_one":"key-of-ses_one"}));
