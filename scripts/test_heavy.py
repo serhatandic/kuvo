@@ -1423,7 +1423,7 @@ class SharedCargoTests(unittest.TestCase):
                 checkout = root / name
                 scripts = checkout / "scripts"
                 scripts.mkdir(parents=True)
-                for script in ("heavy.sh", "cargo-box.sh", "cargo-locked.sh", "cargo-worktree.sh", "cargo-tests.mjs", "rustc-worktree.sh", "sccache-server.sh"):
+                for script in ("heavy.sh", "cargo-box.sh", "cargo-locked.sh", "cargo-worktree.sh", "compile-limit.sh", "cargo-tests.mjs", "rustc-worktree.sh", "sccache-server.sh"):
                     shutil.copy2(Path(HEAVY).with_name(script), scripts / script)
                 for workspace in ("box", "gpui"):
                     project = checkout / workspace
@@ -1604,6 +1604,62 @@ esac
                     cargo(b, "test", "--offline", "--test", "identity",
                           KUVO_SHARED_CARGO="0", EXPECTED_DEBUG="true")
                     self.assertTrue((b / "target/debug/deps").is_dir())
+
+
+# Stands in for a lint that never ends: it takes processor time, and HOLDS MB of memory.
+RUNAWAY = f"""#!{sys.executable}
+import os
+held = bytearray(os.urandom(1 << 20)) * int(os.environ.get("HOLDS", "1"))
+while True:
+    pass
+"""
+CRATE = "rustc --crate-name kuvo_probe src/lib.rs -C extra-filename=-1f --out-dir"
+
+
+class CompileLimitTests(unittest.TestCase):
+    """compile-limit.sh ends one crate's compile or lint past its limit, names the crate, and leaves
+    the rest of the command as it is."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder, ignore_errors=True)
+        self.lint = self.folder / "clippy-driver"
+        self.lint.write_text(RUNAWAY)
+        self.lint.chmod(0o755)
+        self.env = dict({k: v for k, v in clean_environment().items() if not k.startswith("KUVO_COMPILE_")})
+
+    def run_limited(self, script, *args, **env):
+        return subprocess.run([str(Path(HEAVY).with_name("compile-limit.sh")), "/bin/sh", "-c", script, *args],
+                              env=dict(self.env, **env), capture_output=True, text=True, timeout=60)
+
+    def test_a_lint_past_its_time_or_memory_ends_and_its_crate_is_named(self):
+        for limits, why in (({"KUVO_COMPILE_MINUTES": "0.05"}, "of processor time, over the limit of 0.05 min"),
+                            ({"KUVO_COMPILE_GB": "0.2", "HOLDS": "400"}, "GB of memory, over the limit of 0.2 GB")):
+            with self.subTest(why=why):
+                done = self.run_limited(f'"{self.lint}" {CRATE} "{self.folder}"; echo "answer $?"; exit 7', **limits)
+                self.assertEqual((done.returncode, done.stdout), (7, f"answer {128 + signal.SIGTERM}\n"))
+                self.assertIn("ended the lint of the crate kuvo_probe: it took ", done.stderr)
+                self.assertIn(why, done.stderr)
+
+    def test_a_compile_its_cache_server_runs_ends_too_and_anothers_goes_on(self):
+        """A compile cache's server isn't started by the command that waits for it: the compile is
+        found by its crate, build and folder. Another checkout's, in a folder of its own, isn't."""
+        def served(folder):
+            process = subprocess.Popen([str(self.lint), *CRATE.split(), folder], env=self.env)
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+            return process
+        ours, other = served("/checkout/a"), served("/checkout/b")
+        waits = self.run_limited(f'/bin/sh -c "sleep 10; exit 0" sccache {CRATE} /checkout/a', KUVO_COMPILE_MINUTES="0.05")
+        self.assertEqual(ours.wait(timeout=10), -signal.SIGTERM)
+        self.assertIn("ended the lint of the crate kuvo_probe", waits.stderr)
+        self.assertIsNone(other.poll(), "another checkout's compile was ended")
+
+    def test_a_command_within_its_limits_and_an_optimized_build_are_left_alone(self):
+        done = self.run_limited('echo out; echo err >&2; exit 3')
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (3, "out\n", "err\n"))
+        done = self.run_limited(f'"{self.lint}" {CRATE} x & sleep 7; kill -9 $!', "cargo", "--release", KUVO_COMPILE_MINUTES="0.01")
+        self.assertNotIn("ended the", done.stderr)
 
 
 # Stands in for sccache: its server is a file that holds the TMPDIR it started with, which every
