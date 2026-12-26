@@ -10,7 +10,7 @@
 //
 //   KUVO_BOX_BIN=… KUVO_CONFORMANCE_APP_BIN=<kuvo-app-stand-in> node --test --test-concurrency=1 protocol/conformance/app-updates-mac.test.mjs
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -223,6 +223,193 @@ test("pressed Restart to Update, the Mac's app comes back as the new version in 
   assert.deepEqual([after.installed, after.waiting, after.said], ["0.8.1", undefined, undefined]);
 });
 
+// MARK: Restart to Update always brings an app back
+
+const restartSkip = skip || (REAL_ADMIN || APPLICATIONS) && "its processes stand in for another account's";
+// (A person waits for it. The slowest of these waits 20 s for an app that never quits.)
+const SECONDS = 25000;
+
+/** A Mac whose app is open, with 0.8.1 ready and chosen. */
+async function waits(t, { opens = "stays", ...options } = {}) {
+  const pc = await macComputer(t, options);
+  const old = await pc.open();
+  pc.offerMac("0.8.1", opens);
+  pc.look();
+  const box = await pc.on("0.8.1");
+  await pc.ready("0.8.1");
+  await until(async () => (await pc.app_(box))?.waiting?.version === "0.8.1", () => `the app should be told 0.8.1 waits\n${pc.log()}`, 30000);
+  return { pc, old, box };
+}
+
+/** A copy of the app that stays open: another account's, as Kuvo is told, or this one's own. */
+function copy(t, pc, { account = "another" } = {}) {
+  const child = spawn(path.join(pc.app, "Contents/MacOS/kuvo"), ["--another-account"], { stdio: "ignore" });
+  const gone = new Promise(resolve => child.once("exit", resolve));
+  const close = () => { child.kill("SIGKILL"); return gone; };
+  t.after(close);
+  if (account === "another") write(path.join(pc.appFolder, "test-another-account"), `${child.pid}\n`);
+  return { child, close, runs: () => child.exitCode === null && child.signalCode === null };
+}
+
+/** The app is open again as `version`, by itself and within seconds. */
+async function comesBack(pc, old, version) {
+  await until(() => pc.read("open")?.startsWith(`${version} `) && pc.opened().pid !== old.pid && runs(pc.opened().pid), () => `${version} should open by itself\n${pc.log()}`, SECONDS);
+  assert.equal(runs(old.pid), false);
+  return pc.opened();
+}
+
+const held = async (pc, box, words) => until(async () => words.test((await pc.app_(box))?.held ?? ""), async () => `it should say what kept 0.8.1: ${JSON.stringify(await pc.app_(box))}\n${pc.log()}`, 30000);
+
+test("with Kuvo open in another account, the Mac's app restarts as the new version and that one goes on", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old, box } = await waits(t);
+  const other = copy(t, pc);
+  pc.ask(old, "restart");
+  await comesBack(pc, old, "0.8.1");
+  await pc.settled("0.8.1 should stay");
+  assert.equal(pc.at(), "0.8.1");
+  assert.equal(other.runs(), true);
+  // Its program stays on disk for as long as it runs, so macOS can still tell what it is.
+  await new Promise(resolve => setTimeout(resolve, 3000));
+  assert.deepEqual(pc.kept(), ["v_0.8.0"]);
+  execFileSync("/usr/bin/codesign", ["--verify", String(other.child.pid)], { stdio: "ignore" });
+  assert.deepEqual([(await pc.app_(box)).waiting, (await pc.app_(box)).held], [undefined, undefined]);
+  await other.close();
+  await until(() => pc.kept().length === 0, () => `the one before should go once nobody runs it\n${pc.log()}`, 90000);
+});
+
+test("with Kuvo open in another account, a new version that doesn't open is still put back", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old } = await waits(t, { opens: "crashes" });
+  const other = copy(t, pc);
+  pc.ask(old, "restart");
+  await until(() => pc.at() === "0.8.0" && pc.read("current") === "v_0.8.0" && pc.read("open")?.startsWith("0.8.0 ") && pc.opened().pid !== old.pid, () => `0.8.0 should be back\n${pc.log()}`, 60000);
+  assert.equal(other.runs(), true);
+});
+
+test("with Kuvo open in another account, the updater puts the new version in place once this one's app is closed", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old } = await waits(t);
+  copy(t, pc);
+  pc.ask(old, "close");
+  await pc.gone(old);
+  await until(() => pc.at() === "0.8.1", () => `0.8.1 should be put in place\n${pc.log()}`, 40000);
+});
+
+test("with a second copy open in the same account, the Mac's app comes back as it was and says why", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old, box } = await waits(t);
+  const second = copy(t, pc, { account: "this" });
+  pc.ask(old, "restart");
+  await until(() => /Another copy of Kuvo was still open/.test(pc.read("held") ?? ""), () => `it should note what was in the way\n${pc.log()}`, SECONDS);
+  assert.equal(pc.at(), "0.8.0");
+  await second.close();
+  const back = await pc.open(pc.app, { says: false }).then(() => comesBack(pc, old, pc.at()));
+  if (back.version === "0.8.0") await held(pc, box, /Another copy of Kuvo was still open/);
+  // Closed, it's updated as always, and nothing is said any more.
+  pc.ask(back, "close");
+  await until(() => pc.at() === "0.8.1", () => `0.8.1 should be put in place\n${pc.log()}`, 40000);
+  await pc.open();
+  await pc.settled("0.8.1 should stay");
+  assert.equal((await pc.app_(box)).held, undefined);
+});
+
+test("a Mac's app that never quits is ended, and comes back as the new version", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old } = await waits(t);
+  pc.ask(old, "restart-stuck");
+  await until(() => pc.read("open")?.startsWith("0.8.1 "), () => `0.8.1 should open\n${pc.log()}`, 40000);
+  assert.equal(runs(old.pid), false);
+});
+
+test("while something else holds the Mac's app, it comes back as it was and says why", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old, box } = await waits(t);
+  const holder = spawn(process.env.KUVO_CONFORMANCE_APP_BIN, ["--hold", pc.appFolder], { stdio: ["pipe", "ignore", "pipe"] });
+  t.after(() => holder.kill("SIGKILL"));
+  await new Promise(resolve => holder.stderr.once("data", resolve));
+  pc.ask(old, "restart");
+  await comesBack(pc, old, "0.8.0");
+  await held(pc, box, /busy with another change/);
+});
+
+test("where macOS refuses the exchange, the Mac's app comes back as it was and says why", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old, box } = await waits(t);
+  const ready = path.join(pc.appFolder, "versions/v_0.8.1/bundle");
+  // (Locked, as Finder locks a file: it can't be moved, whoever asks.)
+  execFileSync("/usr/bin/chflags", ["uchg", ready]);
+  t.after(() => spawnSync("/usr/bin/chflags", ["-R", "nouchg", ready]));
+  pc.ask(old, "restart");
+  await comesBack(pc, old, "0.8.0");
+  await held(pc, box, /App Management/);
+  execFileSync("/usr/bin/chflags", ["nouchg", ready]);
+  pc.ask(pc.opened(), "restart");
+  await until(() => pc.read("open")?.startsWith("0.8.1 "), () => `0.8.1 should open once it may\n${pc.log()}`, SECONDS);
+});
+
+test("where an administrator says no, the Mac's app comes back as it was and says why", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old, box } = await waits(t, { admin: true });
+  fs.chmodSync(pc.applications, 0o555);
+  write(pc.admin, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  await until(() => pc.read("updater.json")?.includes('"administrator":true'), () => `an administrator should be needed\n${pc.log()}`, 90000);
+  pc.ask(old, "restart");
+  await comesBack(pc, old, "0.8.0");
+  await held(pc, box, /administrator’s approval/);
+  fs.chmodSync(pc.applications, 0o755);
+});
+
+test("where no administrator answers, the Mac's app comes back as it was after two minutes", { skip: restartSkip, timeout: 400000 }, async t => {
+  const { pc, old, box } = await waits(t, { admin: true, passwordDelay: 1000 });
+  fs.chmodSync(pc.applications, 0o555);
+  await until(() => pc.read("updater.json")?.includes('"administrator":true'), () => `an administrator should be needed\n${pc.log()}`, 90000);
+  pc.ask(old, "restart");
+  await pc.gone(old);
+  await new Promise(resolve => setTimeout(resolve, 110000));
+  assert.equal(pc.opened().pid, old.pid, "an administrator has a while");
+  await comesBack(pc, old, "0.8.0");
+  await held(pc, box, /administrator’s approval/);
+  fs.chmodSync(pc.applications, 0o755);
+});
+
+test("with Kuvo open in another account, an administrator's update keeps the version it runs until it's closed", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old } = await waits(t, { admin: true });
+  const other = copy(t, pc);
+  fs.chmodSync(pc.applications, 0o555);
+  await until(() => pc.read("updater.json")?.includes('"administrator":true'), () => `an administrator should be needed\n${pc.log()}`, 90000);
+  const finished = times => until(() => fs.existsSync(path.join(pc.made, "admin.log")) && fs.readFileSync(path.join(pc.made, "admin.log"), "utf8").trim().split("\n").length === times, "what was run as an administrator should end", 30000);
+  const kept = path.join(pc.applications, ".kuvo-update");
+  pc.ask(old, "restart");
+  const now = await comesBack(pc, old, "0.8.1");
+  await pc.settled("0.8.1 should stay");
+  await finished(1);
+  assert.equal(other.runs(), true);
+  assert.equal(fs.existsSync(path.join(kept, "v_0.8.0/Contents/MacOS/kuvo")), true, "it goes on with its files");
+  // Closed since, it goes with the next one.
+  await other.close();
+  pc.offerMac("0.8.2");
+  pc.look();
+  await pc.on("0.8.2");
+  await pc.ready("0.8.2");
+  pc.ask(now, "restart");
+  await comesBack(pc, now, "0.8.2");
+  await pc.settled("0.8.2 should stay");
+  await finished(2);
+  assert.equal(fs.existsSync(kept), false);
+  fs.chmodSync(pc.applications, 0o755);
+});
+
+test("a Mac's app that doesn't know any more where it is comes back all the same", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old } = await waits(t);
+  await pc.powerGoes();
+  fs.rmSync(path.join(pc.appFolder, "where"));
+  pc.ask(old, "restart");
+  await comesBack(pc, old, "0.8.0");
+});
+
+test("a new version that crashes with no updater running gives way to the one before", { skip: restartSkip, timeout: 300000 }, async t => {
+  const { pc, old } = await waits(t, { opens: "crashes" });
+  await pc.powerGoes();
+  pc.ask(old, "restart");
+  await until(() => pc.at() === "0.8.0" && pc.read("open")?.startsWith("0.8.0 ") && pc.opened().pid !== old.pid, () => `0.8.0 should be back\n${pc.log()}`, 60000);
+  assert.equal(pc.read("current"), "v_0.8.0");
+});
+
+// MARK: The other ways it's updated
+
 test("nobody presses it: the Mac's app is the new version the next time it's opened", { skip, timeout: 300000 }, async t => {
   const pc = await macComputer(t);
   const old = await pc.open();
@@ -363,9 +550,8 @@ test("a Mac app that was moved is updated where it is now", { skip, timeout: 300
 
 const adminSkip = skip || (APPLICATIONS && !REAL_ADMIN) && "an Applications folder that isn't the test's own is never made read-only";
 
-// The simulated password prompt outlasts the six-second opening deadline. To
-// outlast the restart helper's six-minute deadline too, run with KUVO_TEST_MAC_LONG_PROMPT=1.
-const passwordDelay = !REAL_ADMIN && process.env.KUVO_TEST_MAC_LONG_PROMPT === "1" ? 365 : 9;
+// The simulated password prompt outlasts the six-second opening deadline.
+const passwordDelay = 9;
 test("where only an administrator may change the Mac's app, Restart asks for one, and then it's as anywhere", { skip: adminSkip, timeout: REAL_ADMIN ? 900000 : 300000 + passwordDelay * 1000 }, async t => {
   const pc = await macComputer(t, { admin: true, passwordDelay });
   const old = await pc.open();

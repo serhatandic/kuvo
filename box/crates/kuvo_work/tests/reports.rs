@@ -282,6 +282,13 @@ async fn fresh(agent: Arc<Agent>) -> Fixture {
     fixture(agent, Arc::new(tempfile::tempdir().unwrap())).await
 }
 
+/// Goes on as if `time` had passed.
+async fn later(time: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+}
+
 /// As a box finds it as it starts: what was told of the session (`its`), as kept.
 async fn started_with(agent: Arc<Agent>, its: Value) -> Fixture {
     started_as(agent, json!({ "since": 1, "sessions": { WORK: its } }), None).await
@@ -1134,9 +1141,16 @@ async fn a_session_whose_wake_ups_cant_be_read_is_told_of_after_a_while() {
     fixture.agent.end(None);
     fixture.holds().await;
     assert_eq!(fixture.told(), Vec::<String>::new());
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(31 * 60)).await;
-    tokio::time::resume();
+    later(Duration::from_secs(31 * 60)).await;
+    // (Kept as waiting a moment before its next look is set: one set only after that jump is a minute
+    // further on. Within an hour in all.)
+    for _ in 0..29 {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        if !fixture.told().is_empty() {
+            break;
+        }
+        later(Duration::from_secs(60)).await;
+    }
     fixture.hears(1).await;
     assert!(fixture.told()[0].contains("word-one"), "{:?}", fixture.told());
 }

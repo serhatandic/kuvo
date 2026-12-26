@@ -109,6 +109,7 @@ impl Updater for Installed {
                 automatic: true,
                 ready: update.and_then(|update| Some(update.waiting.as_ref()?.version.clone())),
                 notice: said.trouble.clone().or_else(|| update?.said.clone()),
+                held: update.and_then(|update| update.held.clone()),
                 back: update.and_then(|update| update.back.clone()).map(|back| (back.version, back.words)),
             }
         })

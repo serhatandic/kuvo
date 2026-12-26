@@ -104,6 +104,8 @@ struct Inner {
     told: Mutex<Told>,
     /// The bots as your other computers were last told of them, for one that moves away.
     told_there: Mutex<BTreeMap<String, ToldThere>>,
+    /// Where your other computers' bots were last shown.
+    places: Mutex<elsewhere::Places>,
     replies: replies::Replies,
     changes: watch::Sender<u64>,
     held: held::State,
@@ -179,6 +181,7 @@ impl Bots {
                 naming: Mutex::default(),
                 told: Mutex::new(Told::default()),
                 told_there: Mutex::default(),
+                places: Mutex::default(),
                 replies: replies::Replies::default(),
                 changes: watch::channel(0).0,
                 held: held::State::default(),
@@ -418,6 +421,7 @@ impl Bots {
                     here: &listed,
                     arriving: &arriving,
                     left: &left,
+                    places: &self.inner.places,
                 },
                 self.inner.peers.now(),
             );
