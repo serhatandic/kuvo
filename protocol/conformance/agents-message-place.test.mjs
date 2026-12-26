@@ -150,8 +150,8 @@ test("Codex: a message its turn never read is told to the next, once", { timeout
   await waits(codex);
   await accepted(codex, id);
   // Codex's history on disk, without a message it had only in memory.
-  const { threadId } = codex.sent("turn/steer")[0].params;
-  codex.go(`codex-steered-${threadId}.json`, JSON.stringify({ id: "before", status: "interrupted", items: [
+  const { threadId, expectedTurnId } = codex.sent("turn/steer")[0].params;
+  codex.go(`codex-steered-${threadId}.json`, JSON.stringify({ id: expectedTurnId, status: "interrupted", items: [
     { type: "userMessage", id: "first", clientId: "its-own", content: [] },
   ] }));
   await codex.stop();
