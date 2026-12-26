@@ -173,8 +173,12 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
             return down(&engine).await.reply();
         }
     }
+    let opens = lease.opens(&request.headers).await;
+    if !opens && !matches!(request.method, Method::GET | Method::HEAD | Method::DELETE) {
+        return Refusal::new(StatusCode::CONFLICT, "This project would start things of its own in OpenCode. Say yes or no to them in Kuvo first.").reply();
+    }
     let mut outgoing = lease.request(request.method.clone(), &request.path);
-    for &name in REQUEST_HEADERS {
+    for &name in REQUEST_HEADERS.iter().filter(|name| opens || **name != DIRECTORY) {
         if let Some(value) = request.headers.get(name).filter(|value| !value.is_empty()) {
             outgoing = outgoing.header(name, value);
         }

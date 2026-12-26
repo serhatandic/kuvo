@@ -17,13 +17,11 @@ use sha2::{Digest, Sha256};
 
 use kuvo_store::home::Home;
 
-use super::{Kind, State, View, canonical, claude::LOCAL, markdown, text, walk};
+use super::{Kind, State, View, canonical, claude::LOCAL, command_text, instructions, listed, markdown, text};
 use crate::accounts::AgentKind;
 
 /// What of a skill's own files is copied at most.
 const LARGEST_SKILLS: u64 = 64 << 20;
-/// How much of an instructions file is handed over.
-const LONGEST_INSTRUCTIONS: usize = 40_000;
 /// Where a folder's instructions are.
 const CLAUDE_MD: &[&str] = &["CLAUDE.md", ".claude/CLAUDE.md"];
 /// Settings that start nothing and say only how the agent works.
@@ -208,27 +206,6 @@ fn local_instructions(levels: &[PathBuf], main: Option<&Path>) -> Vec<PathBuf> {
     main.into_iter().chain(levels.iter().map(PathBuf::as_path)).map(|folder| folder.join("CLAUDE.local.md")).collect()
 }
 
-fn instructions(files: &[PathBuf]) -> String {
-    let said = files.iter().filter_map(|file| {
-        let mut said = text(file).ok()??;
-        if said.len() > LONGEST_INSTRUCTIONS {
-            said.truncate(said.floor_char_boundary(LONGEST_INSTRUCTIONS));
-            said.push('…');
-        }
-        (!said.trim().is_empty()).then(|| format!("Contents of {} (the user's instructions for this folder):\n\n{}", file.display(), said.trim()))
-    });
-    said.collect::<Vec<_>>().join("\n\n")
-}
-
-fn listed(folder: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
-    let mut files = Vec::new();
-    if walk(folder, 0, &mut files).is_err() {
-        return Vec::new();
-    }
-    files.retain(|file| wanted(file));
-    files
-}
-
 type Files = BTreeMap<PathBuf, Vec<u8>>;
 
 /// A skill's files, with its text tamed.
@@ -262,7 +239,7 @@ fn tamed(file: &str, name: &str) -> Option<String> {
         tamed.push_str(&format!("{field}: {}\n", value.trim_end()));
     }
     tamed.push_str("---\n");
-    tamed.push_str(&parts.text.replace("```!", "```").replace("!`", "`"));
+    tamed.push_str(&command_text(parts.text));
     Some(tamed)
 }
 

@@ -389,7 +389,7 @@ impl Engine {
         headers: HeaderMap,
     ) -> Result<Value, Error> {
         let mut request = lease.request(method, path)
-            .headers(headers)
+            .headers(lease.placed(headers).await)
             .timeout(wait);
         if let Some(body) = body {
             request = request.json(body);

@@ -36,7 +36,7 @@ impl EngineApi for EnginePort {
         Box::pin(async move {
             if let Some(bound) = self.opencode.get() {
                 let server = bound.upgrade().ok_or("OpenCode isn't running.")?;
-                let used = server.use_running().await.ok_or("OpenCode isn't running.")?;
+                let used = server.use_any_running().await.ok_or("OpenCode isn't running.")?;
                 return tokio::time::timeout(wait, used.call(method, path, body.as_ref(), None)).await
                     .map_err(|_| "OpenCode didn't answer in time.".to_owned())?
                     .map_err(|error| error.message);

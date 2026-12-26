@@ -237,13 +237,9 @@ impl Caller {
             // (No conversation: ambiguous, so only a grant that needs none lets it sign.)
             Registration::Clone { id, .. } => (format!("clone-{id}"), Vec::new(), true),
             Registration::OpenCode { id, .. } => {
-                let record: kuvo_agents::opencode::server::Record = serde_json::from_slice(
-                    &fs::read(resident.broker.home.join("run/agents/opencode/server.json")).ok()?,
-                )
-                .ok()?;
-                if record.ssh_registration.as_deref() != Some(id.as_str())
-                    || record.identity().state() != ProcessState::Live
-                {
+                let record = kuvo_agents::opencode::server::records(&resident.broker.home)
+                    .find(|record| record.ssh_registration.as_deref() == Some(id.as_str()))?;
+                if record.identity().state() != ProcessState::Live {
                     return None;
                 }
                 (

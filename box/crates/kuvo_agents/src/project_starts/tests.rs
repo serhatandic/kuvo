@@ -463,3 +463,51 @@ mod claude {
         assert_eq!(json!(start.settings), json!({"hooks": hooks, "permissions": {"allow": ["Bash(touch *)"], "deny": ["WebFetch"]}}));
     }
 }
+
+mod opencode {
+    use super::{super::opencode_start::opencode_start, *};
+
+    #[test]
+    fn what_is_harmless_of_a_project_is_handed_over() {
+        let room = Room::new();
+        room.put("AGENTS.md", "At the top.");
+        room.put("CLAUDE.md", "For another agent.");
+        room.put("app/CLAUDE.md", "In the app.");
+        room.put("docs/style.md", "How it's written.");
+        room.put("opencode.json", json!({
+            "instructions": ["docs/style.md", "../elsewhere.md", "https://example.com/rules.md"],
+            "plugin": ["theirs"],
+            "permission": {"bash": {"rm *": "deny", "ls": "allow"}, "webfetch": "ask", "edit": "allow"},
+            "agent": {
+                "tester": {"description": "Tests it", "mode": "subagent", "prompt": "Test.", "model": "maker/one", "permission": {"edit": "deny", "bash": "allow"}},
+                "off": {"disable": true},
+            },
+            "command": {"look": {"template": "Look at !`date`."}},
+        }));
+        room.put(".opencode/command/git/state.md", "---\ndescription: Shows it\n---\nState: !`git status` of $1");
+        room.put(".agents/skills/ship/SKILL.md", "---\nname: ship\ndescription: Ships it\n---\nShip it.");
+        put(&room.person().join("work/elsewhere.md"), "Not the project's.");
+
+        let start = opencode_start(&room.view_at(&room.project().join("app"), NOW).found);
+        let at = |text: &str| start.instructions.find(text);
+        assert!(at("At the top.").is_some() && at("At the top.") < at("How it's written.") && at("How it's written.") < at("In the app."), "{}", start.instructions);
+        for text in ["For another agent.", "Not the project's.", "example.com"] {
+            assert_eq!(at(text), None, "{text}");
+        }
+        let parts = &start.parts;
+        assert_eq!(parts["rules"], json!([
+            {"action": "bash", "resource": "rm *", "effect": "deny"},
+            {"action": "webfetch", "resource": "*", "effect": "ask"},
+        ]));
+        assert_eq!(parts["agents"], json!({"tester": {
+            "name": "tester", "description": "Tests it", "mode": "subagent", "system": "Test.", "model": {"providerID": "maker", "id": "one"},
+            "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}],
+        }}));
+        assert_eq!(parts["commands"], json!([
+            {"name": "git/state", "description": "Shows it", "template": "State: `git status` of $1"},
+            {"name": "look", "description": "", "template": "Look at `date`."},
+        ]));
+        assert_eq!(parts["skills"][0]["content"], "Ship it.");
+        assert_eq!(parts["skills"].as_array().unwrap().len(), 1);
+    }
+}

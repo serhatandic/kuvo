@@ -37,17 +37,20 @@ const NAMES: [&str; 5] = [
 const ID: &str = "kuvo-code.withheld";
 const PLACE: &str = "run/agents/opencode-plugin";
 
-const TEXT: &str = r#"// Kuvo writes this: changes here don't last.
-const asks = ASKS
-const files = ["read", "edit", "external_directory"]
-const kinds = { write: "edit", patch: "edit", bash: "shell" }
+/// How OpenCode finds the rule that counts, for Kuvo's plugins.
+pub(super) const MATCHING: &str = r#"const kinds = { write: "edit", patch: "edit", bash: "shell" }
 // As OpenCode matches them (Wildcard.match). Loosely: capitals count for nothing.
 const covers = (pattern, text, loose) => {
   let words = pattern.replaceAll("\\", "/").replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".")
   if (words.endsWith(" .*")) words = words.slice(0, -3) + "( .*)?"
   return new RegExp("^" + words + "$", loose || process.platform === "win32" ? "si" : "s").test(text.replaceAll("\\", "/"))
 }
-const last = (rules, action, resource, loose) => rules.findLast((rule) => covers(rule.action, action, loose) && covers(rule.resource, resource, loose))?.effect
+const last = (rules, action, resource, loose) => rules.findLast((rule) => covers(rule.action, action, loose) && covers(rule.resource, resource, loose))?.effect"#;
+
+const TEXT: &str = r#"// Kuvo writes this: changes here don't last.
+const asks = ASKS
+const files = ["read", "edit", "external_directory"]
+MATCHING
 export default {
   id: "PLUGIN",
   setup: async (ctx) => {
@@ -112,7 +115,7 @@ pub(super) fn plugin(home: &Path, config: &mut Value, mark: &str) -> io::Result<
     let refused = serde_json::to_string(crate::permissions::NOT_ALLOWED)?;
     for (name, text) in [
         ("package.json", r#"{"name":"kuvo-code-withheld","type":"module","main":"./index.js","exports":{".":"./index.js","./server":"./index.js"}}"#.to_owned()),
-        ("index.js", TEXT.replace("PLUGIN", ID).replace("NAMES", &names).replace("ASKS", &asks).replace("REFUSED", &refused).replace("NEVER", crate::permissions::SOME_NEVER)),
+        ("index.js", TEXT.replace("MATCHING", MATCHING).replace("PLUGIN", ID).replace("NAMES", &names).replace("ASKS", &asks).replace("REFUSED", &refused).replace("NEVER", crate::permissions::SOME_NEVER)),
     ] {
         let file = folder.join(name);
         // (A running server watches it: only what changed is written.)
@@ -158,7 +161,7 @@ mod tests {
         let named = given["package"].as_str().unwrap();
         assert_eq!(reqwest::Url::parse(named).unwrap().to_file_path().unwrap(), home.path().join(PLACE));
         let text = std::fs::read_to_string(home.path().join(PLACE).join("index.js")).unwrap();
-        assert!(text.contains(&format!("id: \"{ID}\"")) && !["PLUGIN", "NAMES", "ASKS", "REFUSED", "\"NEVER\""].iter().any(|word| text.contains(word)), "{text}");
+        assert!(text.contains(&format!("id: \"{ID}\"")) && !["MATCHING", "PLUGIN", "NAMES", "ASKS", "REFUSED", "\"NEVER\""].iter().any(|word| text.contains(word)), "{text}");
         assert_eq!(text.matches(ID).count(), 1, "{text}");
         assert!(NAMES.iter().chain(super::super::ASKS.iter().map(|(action, _)| action)).all(|name| text.contains(&format!("\"{name}\""))));
         let list = |own: Value| json!({"data": [{"id": "opencode.agent", "source": "builtin", "state": {"status": "active"}}, own]});

@@ -25,6 +25,7 @@ pub mod answers;
 mod antigravity;
 mod claude;
 pub(crate) mod claude_start;
+pub(crate) mod opencode_start;
 mod codex;
 mod cursor;
 mod markdown;
@@ -40,6 +41,11 @@ pub(crate) async fn view_now(home: &Home, folder: &Path) -> io::Result<View> {
     Ok(tokio::task::spawn_blocking(move || {
         view(&home, &folder, person().as_deref(), kuvo_store::now_ms())
     }).await?)
+}
+
+/// Whether the project `folder` is in is held now, for whatever agent.
+pub(crate) fn held_now(home: &Path, folder: &Path) -> bool {
+    view(home, folder, person().as_deref(), kuvo_store::now_ms()).held()
 }
 
 /// The person's own folder, whose settings are theirs and never a project's.
@@ -64,6 +70,8 @@ const LARGEST_SCRIPT: u64 = 32 << 20;
 /// How many files a folder of commands, skills or a plugin may have, and how deep.
 const MOST_FILES: usize = 4_000;
 const DEEPEST: usize = 12;
+/// How much of an instructions file is handed over to an agent that's held.
+const LONGEST_INSTRUCTIONS: usize = 40_000;
 /// How much of a command or rule is shown.
 const LONGEST_SHOWN: usize = 4_000;
 
@@ -364,17 +372,21 @@ impl Reader {
 
     /// `word` as a path from `base`, where it stays in the project.
     fn inside(&self, base: &Path, word: &str) -> Option<PathBuf> {
-        let mut path = base.to_owned();
-        for part in Path::new(word).components() {
-            match part {
-                Component::Prefix(_) | Component::RootDir => path = PathBuf::from(part.as_os_str()),
-                Component::CurDir => {}
-                Component::ParentDir => drop(path.pop()),
-                Component::Normal(name) => path.push(name),
-            }
-        }
-        path.starts_with(&self.top).then_some(path)
+        Some(path_from(base, word)).filter(|path| path.starts_with(&self.top))
     }
+}
+
+fn path_from(base: &Path, word: &str) -> PathBuf {
+    let mut path = base.to_owned();
+    for part in Path::new(word).components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => path = PathBuf::from(part.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => drop(path.pop()),
+            Component::Normal(name) => path.push(name),
+        }
+    }
+    path
 }
 
 fn text(file: &Path) -> Result<Option<String>, String> {
@@ -577,4 +589,33 @@ fn plugin(reader: &mut Reader, agents: &[AgentKind], name: &str, what: String, d
     covers.sort();
     covers.dedup();
     reader.push(Item { agents, kind: Kind::Plugin, name, what, definition, file }, covers, true);
+}
+
+/// What an agent that's held is told of these instructions, which it doesn't find itself then.
+fn instructions(files: &[PathBuf]) -> String {
+    let said = files.iter().filter_map(|file| {
+        let mut said = text(file).ok()??;
+        if said.len() > LONGEST_INSTRUCTIONS {
+            said.truncate(said.floor_char_boundary(LONGEST_INSTRUCTIONS));
+            said.push('…');
+        }
+        (!said.trim().is_empty()).then(|| format!("Contents of {} (the user's instructions for this folder):\n\n{}", file.display(), said.trim()))
+    });
+    said.collect::<Vec<_>>().join("\n\n")
+}
+
+/// The `wanted` files in a folder; none where it can't be read whole.
+fn listed(folder: &Path, wanted: impl Fn(&Path) -> bool) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if walk(folder, 0, &mut files).is_err() {
+        return Vec::new();
+    }
+    files.retain(|file| wanted(file));
+    files
+}
+
+/// A skill's or command's text with its commands as plain text: the agent can still run them, as any
+/// other.
+fn command_text(text: &str) -> String {
+    text.replace("```!", "```").replace("!`", "`")
 }

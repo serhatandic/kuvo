@@ -99,7 +99,8 @@ impl SettingsServers {
 impl ServerHost for SettingsServers {
     fn servers<'a>(&'a self, directory: &'a Path, fresh: bool) -> BoxFuture<'a, ComputerServers> {
         async move {
-            let stamp = kuvo_store::settings_store::times_changed(&self.home, kuvo_store::settings_store::SETTINGS);
+            let stamp = [kuvo_store::settings_store::SETTINGS, kuvo_store::settings_store::PROJECT_STARTS]
+                .iter().map(|area| kuvo_store::settings_store::times_changed(&self.home, area)).sum();
             let known = self.read.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(directory).cloned();
             if let Some((at, saved_stamp, servers)) = &known
                 && !fresh
@@ -196,7 +197,11 @@ impl ServerHost for SettingsServers {
             }
             let connect = format!("/api/experimental/mcp/{}/connect", encode(name));
             let wait = Duration::from_secs(30);
-            for path in [located(&connect, directory), connect] {
+            // (A held project isn't opened for it.)
+            let (home, folder) = (self.home.clone(), directory.to_owned());
+            let held = tokio::task::spawn_blocking(move || crate::project_starts::held_now(&home, &folder)).await.unwrap_or(true);
+            let there = (!held).then(|| located(&connect, directory));
+            for path in there.into_iter().chain([connect]) {
                 let _ = self.engine.call(Method::POST, &path, Some(json!({})), wait).await;
             }
         }
@@ -219,7 +224,12 @@ fn layers(home: &Path, folder: &Path) -> Result<Vec<Value>, String> {
         let settings = settings_object(text.as_bytes()).map_err(str::to_owned)?;
         layers.push(settings["mcp"]["servers"].clone());
     }
-    let files = project_layers(folder);
+    let mut files = project_layers(folder);
+    files.retain(|file| file.exists());
+    // (A held project's servers aren't there, before anything in them is filled in.)
+    if !files.is_empty() && crate::project_starts::held_now(home, folder) {
+        return Ok(layers);
+    }
     for file in files {
         let text = match std::fs::read_to_string(&file) {
             Ok(text) => text,

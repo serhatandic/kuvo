@@ -9,6 +9,7 @@ mod carried;
 pub mod from_agents;
 pub(crate) mod events;
 mod generate;
+mod held;
 mod native_sign_ins;
 mod migration;
 mod old_store;
@@ -105,40 +106,42 @@ pub struct OpenCodeFactory {
     feed: Option<crate::feed::Feed>,
     /// Its turns under way, for the next box if this one makes way while they run.
     carried: Arc<carried::Carried>,
-    /// OpenCode's titles, taken whenever it gives them.
-    titles: Option<Arc<titles::Titles>>,
-    /// The turns it begins by itself, found whenever it does.
-    own: Option<Arc<own_runs::OwnRuns>>,
+    /// OpenCode's titles, taken whenever it gives them, on either server.
+    titles: Vec<Arc<titles::Titles>>,
+    places: Option<Places>,
+}
+
+/// Its servers, each with the turns it begins by itself, found whenever it does.
+#[derive(Clone)]
+struct Places {
+    shared: thread::Place,
+    held: Option<thread::Place>,
 }
 
 impl OpenCodeFactory {
     /// `server`: the computer's one, where OpenCode is set up ([`Server::for_home`]).
     pub fn new(home: Home, server: Option<Server>) -> Self {
         let carried = Arc::new(carried::Carried::load(&home.run().join("agents/opencode")));
-        let (titles, own) = server
-            .clone()
-            .map(|server| {
-                let store =
-                    crate::session_store::SessionStore::new(home.root().join("agents/sessions"));
-                (
-                    titles::Titles::follow(server.clone(), store.clone()),
-                    own_runs::OwnRuns::follow(server, store),
-                )
-            })
-            .unzip();
+        let store = crate::session_store::SessionStore::new(home.root().join("agents/sessions"));
+        let mut titles = Vec::new();
+        let mut place = |server: &Server| {
+            titles.push(titles::Titles::follow(server.clone(), store.clone()));
+            thread::Place { server: server.clone(), own: own_runs::OwnRuns::follow(server.clone(), store.clone()) }
+        };
+        let places = server.as_ref().map(|server| Places { shared: place(server), held: server.held().map(&mut place) });
         Self {
             home,
             server,
             feed: None,
             carried,
             titles,
-            own,
+            places,
         }
     }
 
     /// Where its accounts say their models changed.
     pub fn with_feed(mut self, feed: crate::feed::Feed) -> Self {
-        if let Some(titles) = &self.titles {
+        for titles in &self.titles {
             titles.tell(feed.clone());
         }
         self.feed = Some(feed);
@@ -212,7 +215,7 @@ impl Factory for OpenCodeFactory {
             feed: self.feed.clone(),
             threads: Mutex::default(),
             carried: self.carried.clone(),
-            own: self.own.clone(),
+            places: self.places.clone(),
         }))
     }
 }
@@ -224,7 +227,7 @@ struct OpenCode {
     feed: Option<crate::feed::Feed>,
     threads: Mutex<HashMap<String, thread::Conversation>>,
     carried: Arc<carried::Carried>,
-    own: Option<Arc<own_runs::OwnRuns>>,
+    places: Option<Places>,
 }
 
 impl OpenCode {
@@ -380,9 +383,11 @@ impl Agent for OpenCode {
 
     fn open_thread(&self, context: SessionContext) -> AdapterCall<'_, Arc<dyn Thread>> {
         Box::pin(async move {
-            let server = self.installed().cloned().ok_or_else(not_set_up)?;
-            let own = self.own.clone().ok_or_else(not_set_up)?;
-            own.connect(context.own_turns.clone());
+            self.installed().ok_or_else(not_set_up)?;
+            let Places { shared, held } = self.places.clone().ok_or_else(not_set_up)?;
+            for place in [Some(&shared), held.as_ref()].into_iter().flatten() {
+                place.own.connect(context.own_turns.clone());
+            }
             let mut threads = self.threads.lock().await;
             let thread = threads
                 .entry(context.session_id.clone())
@@ -391,12 +396,12 @@ impl Agent for OpenCode {
                         file: self.catalog_file(),
                         feed: self.feed.clone(),
                     };
-                    thread::Conversation::new(
-                        server,
+                    thread::Conversation::on(
+                        shared,
+                        held,
                         context,
                         Box::new(move |used| keep.from(used)),
                         self.carried.clone(),
-                        own,
                     )
                 })
                 .clone();
@@ -601,14 +606,14 @@ pub(crate) async fn delete_native_without_roster(
     server: Option<&Server>,
     id: &str,
 ) {
-    delete_native_using(store, home, id, move || async move { server.ok_or_else(not_set_up)?.use_it().await }).await;
+    delete_native_using(store, home, id, move |directory| async move { server.ok_or_else(not_set_up)?.for_folder(&directory).await?.use_it().await }).await;
 }
 
 async fn delete_native_using<F: std::future::Future<Output=io::Result<server::Use>> + Send>(
     store: &crate::session_store::SessionStore,
     home: &Path,
     id: &str,
-    acquire: impl Fn() -> F + Send + Sync,
+    acquire: impl Fn(PathBuf) -> F + Send + Sync,
 ) {
     let result: io::Result<()> = async {
         let Some((directory, natives)) = natives(store, id).await? else {
@@ -616,7 +621,7 @@ async fn delete_native_using<F: std::future::Future<Output=io::Result<server::Us
         };
         for (native, earlier) in &natives {
             let owner = earlier.then_some(id);
-            if let Err(error) = delete_on_using(home, &directory, native, owner, acquire()).await {
+            if let Err(error) = delete_on_using(home, &directory, native, owner, acquire(directory.clone())).await {
                 eprintln!("Kuvo could not remove a native OpenCode conversation of {id}: {error}");
             }
         }
@@ -661,7 +666,7 @@ async fn natives(store: &crate::session_store::SessionStore, id: &str) -> io::Re
 }
 
 async fn delete_on(home: &Path, server: Option<&Server>, directory: &Path, native: &str, owner: Option<&str>) -> io::Result<()> {
-    delete_on_using(home, directory, native, owner, async { server.ok_or_else(not_set_up)?.use_it().await }).await
+    delete_on_using(home, directory, native, owner, async { server.ok_or_else(not_set_up)?.for_folder(directory).await?.use_it().await }).await
 }
 
 async fn delete_on_using(
@@ -955,7 +960,7 @@ mod tests {
         let server = &server;
         let delete = |id| {
             store.delete_with_native(id, delete_native_using(&store, home.path(), id,
-                move || async move { Ok(server::Use::test_http(server.clone(), port)) }))
+                move |_| async move { Ok(server::Use::test_http(server.clone(), port)) }))
         };
         // Both portable sessions reference the same native row. Serializing the lookup
         // and retire means the second deletion sees the first no longer referencing it.
@@ -990,13 +995,14 @@ mod tests {
             feed: None,
             threads: Mutex::default(),
             carried: Arc::new(carried::Carried::load(&folder)),
-            own: None,
+            places: None,
         };
         let running = |agent: &OpenCode| agent.carried.begun(&carried::Under {
             session: "ses_run".into(),
             turn: "turn_1".into(),
             native: "ses_run".into(),
             directory: scratch.path().to_string_lossy().into_owned(),
+            held: false,
             first: "msg_1".into(),
             sent: vec!["msg_1".into()],
             compact: false,

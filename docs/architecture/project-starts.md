@@ -84,3 +84,26 @@ uncommitted file back without them.
 What it's started with has a key (`claudeProject` in its holder's meta). When that changes at a turn, it
 starts again with `--resume`, as for changed skills. A change in what's left out changes nothing. While a
 command it left running is still at work, it goes on as it is until that ends.
+
+**OpenCode** (`opencode_start.rs`, `opencode/held.rs`) reads a project's settings for its whole server or
+not at all. So there's a second server for every held project, of the same program and with the same
+database, started with project settings off (`OPENCODE_CONFIG_PROJECT_DISABLE`). It starts with the first
+conversation that needs it and ends, updates and is taken up by the next box as the shared one is
+(`run/agents/opencode-held`).
+
+- The project's instructions go with Kuvo's own. Its skills, commands and agents, and what it denies or
+  has asked about, are in a file for each folder, which a plugin of Kuvo's on that server gives OpenCode
+  where it opens that folder. The plugin looks at each step OpenCode judges, so what the project denies
+  stays denied, though Kuvo's own rules come later in OpenCode's list. A subagent's session isn't given
+  the project's instructions there.
+- A conversation is on one server at a time and moves between turns. `opencodeHeld` in its state says it
+  was last on that one. It doesn't move while OpenCode is at work with it, or while a command it left
+  running still is.
+- OpenCode watches a folder it has open, and starts a plugin again as soon as it changes. So after a turn
+  Kuvo closes the folder of a project that has something of its own for OpenCode (`held::close`), unless
+  another conversation or a command still works there. A change then waits for the next turn, which asks.
+  A folder that's open for another reason is closed after 5 minutes in which nothing happens.
+- Nothing else opens a held project on the shared server: the engine's reads for its folder go without
+  the folder, and whatever would change something for it is refused (`kuvo_engine::ServerUse::opens`).
+- A Kuvo from before this doesn't know the second server. Gone back to while a turn runs there, it leaves
+  that server running until a newer Kuvo takes it up.

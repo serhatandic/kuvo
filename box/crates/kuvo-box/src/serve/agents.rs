@@ -164,11 +164,19 @@ pub(crate) struct OpenCodePort(pub kuvo_agents::opencode::Server);
 impl OpenCodePort {
     fn port(used: kuvo_agents::opencode::server::Use) -> kuvo_engine::ServerUse {
         let caller = used.caller();
+        let server = used.server().clone();
         kuvo_engine::ServerUse {
             pid: used.record.pid,
             port: used.record.port,
             version: used.record.version.clone(),
             requests: Arc::new(move |method, path| caller.request(method, path)),
+            opens: Arc::new(move |folder| {
+                let server = server.clone();
+                Box::pin(async move {
+                    // (One that can't be told is left closed.)
+                    server.for_folder(std::path::Path::new(&folder)).await.is_ok_and(|there| there.held().is_some())
+                })
+            }),
             held: Box::new(used),
         }
     }
