@@ -138,13 +138,14 @@ impl Owner {
             numbers,
             maintenance,
         } = watching;
-        // (A code that runs out here is the last reason to stay connected.)
-        let code_ends = self.code_until().map(|until| {
+        // (A code that runs out here, or the time a removed computer has to hear that it's done, is the
+        // last reason to stay connected.)
+        let stay_ends = [self.code_until(), self.unheard_until()].into_iter().flatten().min().map(|until| {
             Instant::now() + Duration::from_millis(until.saturating_sub(lease::wall()).max(1))
         });
         // (And one it told that it was removed may still answer.)
         self.unlink_answers = self.unlink_answers.filter(|until| *until > Instant::now());
-        let until = [self.next, self.next_edits, *maintenance, code_ends, self.unlink_answers, self.usage.quiet_until]
+        let until = [self.next, self.next_edits, *maintenance, stay_ends, self.unlink_answers, self.usage.quiet_until]
             .into_iter()
             .flatten()
             .min();

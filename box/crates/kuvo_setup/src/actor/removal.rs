@@ -696,13 +696,13 @@ impl Owner {
         self.tell_unlinks().await;
     }
 
-    /// Whether a removed computer that's done may not have heard that this one knows: it says so
+    /// Until when a removed computer that's done may not have heard that this one knows: it says so
     /// again until it does, and takes on nothing new before. One on a release that doesn't say it
     /// heard is given `HEARS_WITHIN`.
-    pub(super) fn recorded_unheard(&self) -> bool {
+    pub(super) fn unheard_until(&self) -> Option<u64> {
         let now = crate::lease::wall();
-        self.link.extra.get(UNHEARD).and_then(Value::as_object)
-            .is_some_and(|rows| rows.values().any(|until| until.as_u64().is_some_and(|until| now < until && until - now <= HEARS_WITHIN)))
+        self.link.extra.get(UNHEARD).and_then(Value::as_object)?.values()
+            .filter_map(Value::as_u64).filter(|until| now < *until && until - now <= HEARS_WITHIN).max()
     }
 
     /// The computers a removal is still to be told to, by where the relay has them, and whether this
