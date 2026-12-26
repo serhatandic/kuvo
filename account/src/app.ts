@@ -28,8 +28,10 @@ import { checkProviderAccess, checkProviderAlarms, endPause, openPause, openProv
 import { parseBilling, parsePlanId, type Billing, type PlanId } from "./plans.ts";
 import { acceptFeedback, retryFeedback } from "./feedback.ts";
 import { pruneRateCounters, spend } from "./rate-limits.ts";
+import { sendNext } from "./release-mail.ts";
 import {
   answerToken,
+  eraseReleaseLists,
   joinReleaseList,
   parseAnswerSystem,
   parseReleaseList,
@@ -180,6 +182,8 @@ export interface Service {
   /** The minute job: holds that ran out, subscriptions to read back, providers' alarms, old rows. */
   everyMinute(): Promise<void>;
   pendingRentalWakes(): Promise<void>;
+  /** The release email's next one, if the owner has started it and its limits allow (release-mail.ts). */
+  releaseMail(): Promise<void>;
   /** At start, with rentals on: what each provider's key may not read that the service uses. */
   checkAccess(): Promise<void>;
 }
@@ -571,6 +575,8 @@ export async function createService(deps: Deps): Promise<Service> {
 
     async pendingRentalWakes() { await rentals?.tickDemand(); },
 
+    releaseMail: () => sendNext(deps),
+
     async checkAccess() {
       if (rentals) await checkProviderAccess(deps);
     },
@@ -584,6 +590,7 @@ export async function createService(deps: Deps): Promise<Service> {
       await checkProviderAlarms(deps);
       pruneRateCounters(deps);
       pruneAnswerTokens(deps);
+      eraseReleaseLists(deps);
       pruneSignIn(deps);
       deps.db.run("UPDATE sessions SET revoked_at = ? WHERE token_hash GLOB 'web:*' AND created_at <= ? AND revoked_at IS NULL",
         deps.clock.now(), deps.clock.now() - WEB_LIFETIME);

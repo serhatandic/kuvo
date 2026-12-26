@@ -8,6 +8,7 @@ import { authenticate, revokeSession, WEB_LIFETIME, type Signedin } from "./sess
 import { normalizeEmail, startSignIn, verifySignIn } from "./signin.ts";
 import { notifyWaitlist } from "./waitlist.ts";
 import { loginPage, panel } from "./admin-pages.ts";
+import { goOnSending, pauseSending, releaseMailState, retryRefused, sendTest, startSending } from "./release-mail.ts";
 
 const COOKIE = "__Secure-kuvo-owner";
 const LOGIN = "/v1/signin/web";
@@ -78,6 +79,12 @@ export async function ownerPage(deps: Deps, request: Request, url: URL, owner: S
   if (request.method === "GET") {
     if (url.pathname === "/admin" || url.pathname === "/admin/") return panel(deps, owner, csrf, "Overview");
     if (url.pathname === "/admin/rentals") return panel(deps, owner, csrf, "Rentals", url.searchParams.get("page"));
+    if (url.pathname === "/admin/release") {
+      const page = panel(deps, owner, csrf, "Release email", url.searchParams.get("page"));
+      // The numbers move while it's being sent, and the panel has no scripts.
+      if (releaseMailState(deps).phase === "sending") page.headers.set("refresh", "15");
+      return page;
+    }
     if (url.pathname === "/admin/health") return panel(deps, owner, csrf, "Health");
     refuse();
   }
@@ -86,6 +93,11 @@ export async function ownerPage(deps: Deps, request: Request, url: URL, owner: S
   if (url.pathname === "/admin/signout") {
     revokeSession(deps, owner, owner.sessionId);
     return redirect(LOGIN, "");
+  }
+  if (url.pathname === "/admin/release") {
+    const problem = await releaseAction(deps, fields);
+    return problem ? panel(deps, owner, csrf, "Release email", null, 409, problem)
+      : new Response(null, { status: 303, headers: { location: "/admin/release" } });
   }
   const enabled = fields.get("enabled");
   if (url.pathname !== "/admin/rentals" || (enabled !== "on" && enabled !== "off")) refuse();
@@ -97,4 +109,17 @@ export async function ownerPage(deps: Deps, request: Request, url: URL, owner: S
     catch { console.error("Paid rentals reopened but waitlist notification failed"); }
   }
   return new Response(null, { status: 303, headers: { location: "/admin/rentals" } });
+}
+
+/** One press on Release email: null once it's done, or why it wasn't. */
+async function releaseAction(deps: Deps, fields: URLSearchParams): Promise<string | null> {
+  const stale = "Nothing changed. This is how it stands now.";
+  switch (fields.get("do")) {
+    case "test": return sendTest(deps);
+    case "send": return startSending(deps, Number(fields.get("until") ?? NaN)) ? null : stale;
+    case "pause": return pauseSending(deps) ? null : stale;
+    case "go-on": return goOnSending(deps) ? null : stale;
+    case "retry": return retryRefused(deps) ? null : stale;
+    default: refuse();
+  }
 }
