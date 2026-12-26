@@ -84,6 +84,20 @@ impl SessionStore {
         }).await?
     }
 
+    pub(crate) async fn last_turn_end(&self, id: &str) -> io::Result<Option<Value>> {
+        if self.edit_pending(id) {
+            return Err(ErrorKind::WouldBlock.into());
+        }
+        self.prepare(id).await;
+        let Some(folder) = self.folder(id) else { return Ok(None) };
+        tokio::task::spawn_blocking(move || {
+            Ok(match tail(&folder, None, true)? {
+                Tail::Idle(row) => Some(row),
+                _ => None,
+            })
+        }).await?
+    }
+
     // Queue recovery cannot assume the last header write succeeded, even
     // while the disk is still full and repair cannot write it again.
     pub(crate) async fn last_succeeded(&self, id: &str) -> io::Result<bool> {
@@ -201,6 +215,11 @@ fn tail(folder: &Path, exact: Option<&str>, last_only: bool) -> io::Result<Tail>
             return Some(Tail::Idle(row));
         }
         if last_only {
+            // A setting can change between turns. Its notice neither starts
+            // a turn nor makes an old queue recent again.
+            if matches!(row["type"].as_str(), Some("model-switched" | "agent-switched" | "system")) {
+                return None;
+            }
             return Some(Tail::Empty);
         }
         if begins_turn(&row) && exact.is_none_or(|id| row["id"].as_str() == Some(id)) {

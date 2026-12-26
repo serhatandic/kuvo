@@ -355,7 +355,9 @@ impl Projection {
             // Full replay normally regenerates the saved rows by ID. When its
             // beginning was evicted, keep those rows instead of overwriting
             // them with an unrelated suffix, and continue below a gap notice.
-            projection.close_prior().await?;
+            let mut closed = Vec::new();
+            projection.end_replay(&mut closed);
+            projection.write(closed).await?;
             projection.notice("Some agent output could not be replayed after reconnecting. The saved conversation is kept; the remaining output follows and may overlap it.".into()).await?;
         }
         if matches!(input.kind, TurnKind::Compact { .. }) {
@@ -444,22 +446,6 @@ impl Projection {
     /// continues this writer.
     pub(crate) async fn finish_attempt(&mut self, result: &TurnResult, why: Again) -> io::Result<()> {
         let result = &self.record_unread(result).await?;
-        // A process can die even while replaying a held turn. Preserve the
-        // rows already shown by the previous resident before starting afresh.
-        let mut preserved = Vec::new();
-        if why == Again::Switched || matches!(result.outcome, Outcome::AgentExited(_)) {
-            // If replay itself was interrupted, some already saved rows may
-            // have been only partially reproduced (or not yet reproduced).
-            // Keep those facts rather than shortening the earlier output.
-            preserved.extend(self.prior.iter().filter(|(id, row)| {
-                self.index(id).is_some_and(|index| index > self.next)
-                    || self.steps.iter().find(|step| &step.id == *id)
-                        .is_some_and(|step| covers_replay(row, &step.render(&self.agent)))
-            }).map(|(_, row)| row.clone()));
-            self.next = self.next.max(self.prior.keys().filter_map(|id| self.index(id)).max().unwrap_or(0));
-            let _ = close_rows(&mut preserved);
-            self.prior.clear();
-        }
         let error = match &result.outcome {
             Outcome::Failed(error) => Some(error.clone()),
             _ => None,
@@ -473,17 +459,7 @@ impl Projection {
             Again::Process => "The agent's process was interrupted.",
             Again::Switched => "Stopped to go on with another model.",
         }));
-        for saved in preserved {
-            rows.retain(|row| row["id"] != saved["id"]);
-            for told in &mut self.told {
-                if let Told::StepEnded { row, .. } = told
-                    && row["id"] == saved["id"]
-                {
-                    *row = saved.clone();
-                }
-            }
-            rows.push(saved);
-        }
+        self.end_replay(&mut rows);
         let last = if self.next == 0 {
             self.turn.clone()
         } else {
@@ -591,30 +567,6 @@ impl Projection {
         self.unsaved_since = None;
         self.keep_unsaved(rows);
         let mut rows = std::mem::take(&mut self.unsaved);
-        // All recovering adapters rebuild steps from their beginning. Even the
-        // first (live) StepStarted can precede replay. A second interruption
-        // must find the old row until the writer has reproduced its contents.
-        if !self.prior.is_empty() {
-            rows.retain_mut(|row| {
-                let Some(saved) = row["id"].as_str().and_then(|id| self.prior.get(id)) else {
-                    return true;
-                };
-                if row["type"] != "assistant" || saved["type"] != "assistant"
-                    || !covers_replay(saved, row)
-                {
-                    return true;
-                }
-                if row["time"]["completed"].is_null() {
-                    return false;
-                }
-                // Stop during replay can close a step before catching up.
-                if !covers_replay(row, saved) {
-                    *row = saved.clone();
-                    close_rows(std::slice::from_mut(row));
-                }
-                true
-            });
-        }
         let mut saved = true;
         // (Once its wait has ended, a save its turn waits for is tried for `WRITE_TRY` more.)
         let mut last: Option<tokio::time::Instant> = None;
@@ -659,7 +611,7 @@ impl Projection {
                 return Err(error);
             }
             if held == Held::Kept || ended {
-                self.keep_unsaved(rows);
+                self.unsaved = rows;
                 self.unsaved_since = Some(tokio::time::Instant::now());
                 saved = false;
                 break true;
@@ -682,7 +634,23 @@ impl Projection {
     }
 
     fn keep_unsaved(&mut self, rows: Vec<Value>) {
-        for row in rows {
+        for mut row in rows {
+            // Replayed steps start empty. Build on the last whole version of
+            // each row, including anything still waiting for its commit.
+            if let Some(saved) = row["id"].as_str().and_then(|id| self.prior.get_mut(id)) {
+                merge_replay(saved, &mut row);
+                for told in &mut self.told {
+                    if let Told::StepEnded { step, row: shown } = told
+                        && row["id"] == *step
+                    {
+                        *shown = row.clone();
+                    }
+                }
+                if *saved == row {
+                    continue;
+                }
+                *saved = row.clone();
+            }
             match self.unsaved.iter_mut().find(|kept| kept["id"] == row["id"]) {
                 Some(kept) => *kept = row,
                 None => self.unsaved.push(row),
@@ -1188,6 +1156,7 @@ impl Projection {
                     .collect::<Vec<_>>();
                 rows.extend(self.finish_step(None, None, error));
                 rows.extend(self.stop_tools(interrupted));
+                self.end_replay(&mut rows);
                 if self.summary {
                     let done = matches!(result.outcome, Outcome::Succeeded);
                     rows.push(json!({
@@ -1251,7 +1220,6 @@ pub(crate) async fn record_turned_away(
     error: TurnError,
 ) -> io::Result<()> {
     let mut projection = Projection::start(store, session, agent, input, shown, note).await?;
-    projection.close_prior().await?;
     projection
         .apply(&EventEnvelope {
             position: None,
@@ -1324,22 +1292,49 @@ fn saved_tool<'a>(row: Option<&'a Value>, id: &str, name: &str) -> Option<&'a Va
             || through.is_some_and(|server| part["name"].as_str().is_some_and(|saved| saved.starts_with(server)))))
 }
 
-/// The already saved assistant step contains the prefix this replay managed
-/// to reproduce. Do not replace a completed native tool with its older state.
-fn covers_replay(saved: &Value, current: &Value) -> bool {
-    let (Some(saved), Some(current)) = (saved["content"].as_array(), current["content"].as_array()) else {
-        return false;
-    };
-    saved.len() >= current.len() && saved.iter().zip(current).all(|(old, new)| {
-        old["type"] == new["type"] && match new["type"].as_str() {
-            Some("text" | "reasoning") => old["text"].as_str().zip(new["text"].as_str())
-                .is_some_and(|(old, new)| old.starts_with(new)),
-            Some("tool") => old["id"] == new["id"] && (old["state"] == new["state"]
-                || matches!(old["state"]["status"].as_str(), Some("completed" | "error"))
-                    && matches!(new["state"]["status"].as_str(), Some("streaming" | "running"))),
-            _ => old == new,
+fn tool_finished(part: &Value) -> bool {
+    matches!(part["state"]["status"].as_str(), Some("completed" | "error"))
+}
+
+/// A replay is evidence of progress, never of deletion. The saved parts
+/// remain until the replay reaches them, including the rest of this step.
+/// A tool's result and a step's completion belong to their original IDs.
+fn merge_replay(saved: &Value, row: &mut Value) {
+    if saved["type"] != row["type"] {
+        *row = saved.clone();
+        return;
+    }
+    if saved["type"] != "assistant" {
+        if !saved["time"]["completed"].is_null() {
+            *row = saved.clone();
         }
-    })
+        return;
+    }
+    if let (Some(before), Some(parts)) = (saved["content"].as_array(), row["content"].as_array_mut()) {
+        for (index, old) in before.iter().enumerate() {
+            let Some(part) = parts.get_mut(index) else {
+                parts.push(old.clone());
+                continue;
+            };
+            let advances = match old["type"].as_str() {
+                Some("tool") => old["id"] == part["id"]
+                    && !tool_finished(old)
+                    && !(old["state"]["status"] == "running" && part["state"]["status"] == "streaming"),
+                Some("text" | "reasoning") => old["text"].as_str().zip(part["text"].as_str())
+                    .is_some_and(|(before, new)| new.starts_with(before)
+                        && (before.len() < new.len() || old["time"]["completed"].is_null())),
+                _ => false,
+            };
+            if old["type"] != part["type"] || !advances {
+                *part = old.clone();
+            }
+        }
+    }
+    if !saved["time"]["completed"].is_null() {
+        let parts = row["content"].take();
+        *row = saved.clone();
+        row["content"] = parts;
+    }
 }
 
 fn saved_time(row: Option<&Value>, kind: &str) -> u64 {
@@ -1381,7 +1376,6 @@ impl TurnWriter for Projection {
             }
             let mut ended = None;
             if let TurnEvent::Finished(result) = &event.event {
-                self.drop_unreplayed().await?;
                 let result = self.record_unread(result).await?;
                 ended = Some(EventEnvelope { event: TurnEvent::Finished(result), ..event.clone() });
             }
@@ -1449,14 +1443,12 @@ impl TurnWriter for Projection {
 
     fn abandon<'a>(&'a mut self, error: &'a io::Error) -> AdapterCall<'a, ()> {
         Box::pin(async move {
-            self.close_prior().await?;
             self.apply(&failed(error)).await
         })
     }
 
     fn stopped(&mut self) -> AdapterCall<'_, ()> {
         Box::pin(async move {
-            self.close_prior().await?;
             self.apply(&EventEnvelope {
                 position: None,
                 delivery: crate::session::Delivery::Live,
@@ -1841,56 +1833,23 @@ fn runs_a_tool(step: &Step) -> bool {
 }
 
 impl Projection {
-    /// A recovered turn never taken up: what was shown of it stays, closed as
-    /// a crash leaves it, and its end follows.
-    async fn close_prior(&mut self) -> io::Result<()> {
-        if self.next == self.replay_from && !self.prior.is_empty() {
-            let mut rows = self.prior.values().cloned().collect::<Vec<_>>();
-            let closed = close_rows(&mut rows);
-            self.write(closed).await?;
-            self.next = self
-                .prior
-                .keys()
-                .filter_map(|id| self.index(id))
-                .max()
-                .unwrap_or(0);
-            self.prior.clear();
+    /// The end of an attempt comes after *all* its saved rows, even if
+    /// replay stopped before reaching the last of them. Close only work
+    /// still open in the combined history, in the same write as the end.
+    fn end_replay(&mut self, rows: &mut Vec<Value>) {
+        if self.prior.is_empty() {
+            return;
         }
-        Ok(())
+        self.keep_unsaved(std::mem::take(rows));
+        let prior = std::mem::take(&mut self.prior);
+        self.next = self.next.max(prior.keys().filter_map(|id| self.index(id)).max().unwrap_or(0));
+        *rows = close_rows(&mut prior.into_values().collect::<Vec<_>>());
     }
 
     fn index(&self, id: &str) -> Option<u64> {
         id.strip_prefix(&row_prefix(&self.turn))?.parse().ok()
     }
 
-    /// A recovered turn's rows its replay didn't write again: gone, so its
-    /// end and what it said are as the agent made them, once.
-    async fn drop_unreplayed(&mut self) -> io::Result<()> {
-        let stale = self
-            .prior
-            .keys()
-            .filter(|id| self.index(id).is_some_and(|index| index > self.next))
-            .cloned()
-            .collect::<Vec<_>>();
-        if stale.is_empty() {
-            return Ok(());
-        }
-        for id in &stale {
-            self.prior.remove(id);
-        }
-        loop {
-            let began = tokio::time::Instant::now();
-            match self.store.remove_messages(&self.session, stale.clone()).await {
-                Ok(_) => return Ok(()),
-                Err(error) => {
-                    if !self.still_held(&error, began) || self.waits.as_ref().is_some_and(Waits::ended) {
-                        return Err(error);
-                    }
-                }
-            }
-            self.held_again().await;
-        }
-    }
 }
 
 impl Projection {
@@ -2214,6 +2173,10 @@ fn tool(
     ran: Option<u64>,
     prior: Option<&Value>,
 ) -> Value {
+    // The live step and its stop notifications must agree with the saved result.
+    if let Some(done) = prior.filter(|part| tool_finished(part)) {
+        return done.clone();
+    }
     let now = now();
     let (mut state, running, completed) = match state {
         ToolState::Streaming(input) => (json!({"status":"streaming","input":input}), false, false),
@@ -2794,6 +2757,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cutting_replay_after_each_event_keeps_all_finished_tools_and_later_steps() {
+        let mut events = Vec::new();
+        for pair in [["first", "second"], ["third", "fourth"]] {
+            events.push(TurnEvent::StepStarted { model: None });
+            for id in pair {
+                for state in [
+                    ToolState::Running { input: json!({}) },
+                    ToolState::Completed { input: json!({}), content: vec![ToolOutput::Text(id.into())] },
+                ] {
+                    events.push(TurnEvent::Tool { id: id.into(), name: "shell".into(), state, metadata: Map::new() });
+                }
+            }
+            events.push(TurnEvent::StepEnded { usage: None, finish: Some("tool".into()), error: None });
+        }
+        for cut in 0..=events.len() {
+            let home = tempfile::tempdir().unwrap();
+            let store = SessionStore::new(home.path().to_owned());
+            let session = "ses_cut";
+            let mut input = input("msg_cut");
+            store.create(json!({
+                "id":session, "location":{"directory":home.path()},
+                "model":{"providerID":input.model.provider,"id":input.model.id},
+                "time":{"created":1,"updated":1}
+            }).as_object().unwrap().clone()).await.unwrap();
+            store.write_messages(session, vec![json!({"type":"user","id":input.id,"text":"Go","time":{"created":1}})]).await.unwrap();
+            let mut writer = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None).await.unwrap();
+            for event in &events {
+                writer.apply(&live(event.clone())).await.unwrap();
+            }
+            drop(writer);
+            let saved = store.turn_messages(session, row_prefix(&input.id)).await.unwrap();
+            assert_eq!(saved.len(), 2);
+            input.kind = TurnKind::Recover { note: crate::hold::TurnNote {
+                session:session.into(), from:0, turn:Some(input.id.clone()),
+                request:None, earlier:Vec::new(), sent_at:None, state:None, replay_gap:false,
+            }};
+            let mut replay = Projection::start(store.clone(), session.into(), "build".into(), &input, None, None).await.unwrap();
+            for event in &events[..cut] {
+                replay.apply(&EventEnvelope { event: event.clone(), position: None, delivery: crate::session::Delivery::Replay }).await.unwrap();
+            }
+            assert_eq!(store.turn_messages(session, row_prefix(&input.id)).await.unwrap(), saved, "during replay at {cut}");
+            replay.stopped().await.unwrap();
+            drop(replay);
+            let reopened = SessionStore::new(home.path().to_owned());
+            let mut rows = reopened.turn_messages(session, row_prefix(&input.id)).await.unwrap();
+            assert_eq!(rows.pop().unwrap()["outcome"], "interrupted");
+            assert_eq!(rows, saved, "stopped after event {cut}");
+        }
+    }
+
+    #[tokio::test]
     async fn repairing_an_idle_turn_recovers_the_outcome_after_a_header_failure() {
         let home = tempfile::tempdir().unwrap();
         let store = SessionStore::new(home.path().to_owned());
@@ -2804,7 +2818,8 @@ mod tests {
         }).as_object().unwrap().clone()).await.unwrap();
         store.write_messages(session, vec![
             json!({"type":"user","id":"msg_1","text":"Go","time":{"created":2}}),
-            json!({"type":"idle","id":"msg_2","outcome":"failed","time":{"created":5}})
+            json!({"type":"idle","id":"msg_2","outcome":"failed","time":{"created":5}}),
+            json!({"type":"model-switched","id":"msg_3","time":{"created":6}})
         ]).await.unwrap();
         assert!(!store.last_succeeded(session).await.unwrap());
         assert!(store.repair(session).await.unwrap());
