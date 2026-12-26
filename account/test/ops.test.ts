@@ -471,11 +471,14 @@ describe("migration order", () => {
       const path = built(scratch, files().slice(0, files().indexOf(named("owner_settings"))));
       const old = new DatabaseSync(path);
       old.exec("INSERT INTO feedback_receipts VALUES ('opaque', 1000)");
+      // Compare immediately around this migration. Later migrations change existing tables.
       const before = old.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all();
+      old.exec(readFileSync(join(ACCOUNT_DIR, "migrations", named("owner_settings")), "utf8"));
+      assert.deepEqual(old.prepare("SELECT name, sql FROM sqlite_schema WHERE name <> 'owner_settings' ORDER BY name").all(), before);
+      old.exec(`PRAGMA user_version = ${files().indexOf(named("owner_settings")) + 1}`);
       old.close();
       const db = new Db(path);
       try {
-        assert.deepEqual(db.all("SELECT name, sql FROM sqlite_schema WHERE name <> 'owner_settings' ORDER BY name"), before);
         assert.ok(db.get("SELECT 1 FROM feedback_receipts WHERE id='opaque'"));
         assert.ok(db.get("SELECT 1 FROM accounts WHERE email='owner@example.com'"));
         assert.deepEqual(db.all("SELECT * FROM owner_settings"), []);
@@ -483,6 +486,33 @@ describe("migration order", () => {
         assert.ok(db.get("SELECT 1 FROM owner_settings WHERE new_rentals = 'off'"));
         assert.throws(() => db.run("UPDATE owner_settings SET new_rentals = 'unknown'"));
         assert.deepEqual(db.all("PRAGMA foreign_key_check"), []);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it("an outstanding sign-in code still works when network limits are added", async () => {
+    const scratch = mkdtempSync(join(tmpdir(), "kuvo-signin-migrate-"));
+    try {
+      const path = built(scratch, files().slice(0, files().indexOf(named("signin_network"))));
+      const original = new DatabaseSync(path);
+      const deps = restoredDeps();
+      original.prepare(`INSERT INTO signin_challenges(id,email,code_hmac,idempotency_key,created_at,expires_at)
+        VALUES ('chl_before','owner@example.com',?,'request-before-migration',?,?)`)
+        .run(deps.hasher.hmac("code", "chl_before:ABCDEFGH"), clock.now(), clock.now() + 60_000);
+      original.close();
+      const db = new Db(path);
+      try {
+        const service = await createService({ ...deps, db });
+        const reply = await service.handle(new Request("http://account.local/v1/signin/verify", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ challengeId: "chl_before", code: "ABCDEFGH" }),
+        }), "127.0.0.1");
+        assert.equal(reply.status, 200);
+        assert.equal(db.get<{ account_id: string }>("SELECT account_id FROM sessions")?.account_id, "acc_1");
       } finally {
         db.close();
       }

@@ -152,9 +152,19 @@ for three checks (whether or not the relay holds back its reading). Everything w
 for all devices together, stays under 96 MB: past it, those with the most waiting are dropped first.
 
 One address gets 64 connections at once, and the relay 24,000 from everyone (4005). An IPv6
-address counts by its /64. One address may start 20 new setups (their first lease) an hour;
-computers on the relay's own host start setups freely. The relay keeps at most 100,000 setups'
-leases (past that, a new setup gets 503). An HTTP request must finish within 15 seconds, its
+address counts by its /64. Only a first lease counts toward the setup limits. One IPv4 address
+or IPv6 /64 can start 20 setups an hour (refilling evenly) and 40 per UTC day, with 100 a day
+across an IPv6 /48. Like the hourly limits these reset on a relay restart. Computers on the
+relay's own host are exempt. An idle single computer needs no lease. Inviting another computer
+or updating the roster after removal can still need one.
+
+The relay warns at 125,000 stored setups and refuses new ones at 250,000 (503). Keep room for
+250,000 inodes and about 1 GiB at 4 KiB per small file, or 3 GiB with every roster full, plus
+filesystem overhead. A sample first record is 268 bytes with one computer, 360 with two and
+11,952 with 128. Only the count stays in memory for inactive records. On Node 24, 100,000
+simulated active renewals used about 194 bytes each on the heap and 522 each during close
+(including serialization), about 125 MiB for 250,000 at close within the 1 GiB container.
+These are sizing estimates. Check actual disk space, inodes and memory at the warning. An HTTP request must finish within 15 seconds, its
 headers within 10. A device is told once when a device it sent to leaves
 (another connection took its address, or it closed); each connection keeps track of at most
 1,024 that sent to it and 256 it sent to, and past that those devices just aren't told.
