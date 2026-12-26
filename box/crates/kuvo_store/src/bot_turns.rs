@@ -304,7 +304,12 @@ pub fn told_unasked(rows: &[&Value], bot: bool) -> String {
     if groups && !(bot && rows.iter().any(|row| yours(row))) {
         return String::new();
     }
-    if bot { judged(rows, true).told } else { says_last(rows) }
+    if !bot {
+        return says_last(rows);
+    }
+    // (Their answer to a group chat's card has it go on there.)
+    let rows: Vec<&Value> = rows.iter().copied().filter(|row| !groups_answer(row)).collect();
+    judged(&rows, true).told
 }
 
 fn joined(words: &[Words]) -> String {

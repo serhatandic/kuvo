@@ -4924,6 +4924,16 @@ async fn nothing_is_suggested_where_it_should_not_be() {
     on.case.send(&child, "Fix the login", Delivery::Steer).await;
     turn_idle(&mut on.case.events, &child).await;
     on.nothing_for(&mut childs).await;
+    // They took its last messages back, and haven't written since.
+    let undone = on.case.create("ses_undone");
+    on.case.send(&undone, "Fix the login", Delivery::Steer).await;
+    on.case.settled(&undone, 1).await;
+    let file = on.case.root.join("agents/sessions").join(&undone).join("session.json");
+    let mut header: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    header["revert"] = json!({"messageID": "msg_1"});
+    std::fs::write(file, header.to_string()).unwrap();
+    let mut undones = on.suggestions.watch(&undone);
+    on.nothing_for(&mut undones).await;
     // An answer that isn't a message.
     on.case.with(|script| script.judgment = Some("NONE".into()));
     let asked = on.asked();

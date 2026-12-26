@@ -105,6 +105,14 @@ impl SessionStore {
     }
 }
 
+/// What the person wrote in `row`, without what Kuvo adds for the agent: who the named agents are,
+/// code review comments, where the files are.
+pub(crate) fn written(row: &Value) -> Option<&str> {
+    let words = row["metadata"]["kuvo"]["parts"]["words"].as_str().or_else(|| row["text"].as_str())?;
+    let begins = words.lines().next().unwrap_or_default().trim();
+    (!matches!(begins, "<attached-files>" | "<named-agents>" | "<from-phone>")).then_some(words)
+}
+
 fn first_words(row: &Value) -> Option<String> {
     static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
@@ -113,14 +121,7 @@ fn first_words(row: &Value) -> Option<String> {
     });
     const LIMIT: usize = 48;
     let parts = &row["metadata"]["kuvo"]["parts"];
-    let words = parts["words"].as_str().or_else(|| row["text"].as_str())?;
-    let mut line = words.lines().next()?.to_owned();
-    if matches!(
-        line.trim(),
-        "<attached-files>" | "<named-agents>" | "<from-phone>"
-    ) {
-        return None;
-    }
+    let mut line = written(row)?.lines().next()?.to_owned();
     // The attachments are ordered by their byte offsets in the displayed words.
     for file in row["attachments"].as_array().into_iter().flatten().rev() {
         let written = &file["written"];
