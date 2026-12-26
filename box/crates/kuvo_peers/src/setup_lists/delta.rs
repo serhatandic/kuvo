@@ -349,12 +349,25 @@ pub(super) struct Has {
     groups: BTreeSet<usize>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     rows: BTreeMap<String, String>,
+    /// The digests of the parts the check doesn't know yet: they needn't come once it does.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unread: BTreeMap<String, String>,
 }
 
 impl Has {
     pub fn same(&self) -> bool {
         self.parts.is_empty() && self.groups.is_empty()
     }
+}
+
+/// The parts a computer that just started may not have read yet, while the others keep them from
+/// before: none is said to be gone for that.
+fn unread(lists: &Lists) -> [(&'static str, bool); 3] {
+    [
+        ("agentSignedIn", lists.agent_signed_in.is_none()),
+        ("accounts", lists.accounts.is_none()),
+        ("asked", lists.asked.is_none()),
+    ]
 }
 
 /// Past this many sessions in the groups that differ, all the lists go again.
@@ -415,7 +428,10 @@ pub(super) fn compare(check: &Value, kept: Option<&Copy<Lists>>) -> Option<Has> 
         .filter(|(_, (mine, told))| digest(mine) != **told)
         .map(|(n, _)| n)
         .collect();
+    let none = digest(&None::<()>);
     let has = Has {
+        unread: unread(&kept.value).iter().filter(|(name, none_here)| !none_here && check.parts.get(*name) == Some(&none))
+            .map(|(name, _)| ((*name).to_owned(), mine[*name].clone())).collect(),
         at: check.at,
         base: kept.at,
         // (A part one of the two doesn't know differs.)
@@ -430,14 +446,8 @@ pub(super) fn compare(check: &Value, kept: Option<&Copy<Lists>>) -> Option<Has> 
 fn difference(lists: &Lists, check: &Check, has: &Has, at: Millis) -> Option<Delta> {
     let differs = |name: &str| has.parts.contains(name);
     // (A change says what a part is now, never that it's gone.)
-    let unsaid = [
-        ("agentSignedIn", lists.agent_signed_in.is_none()),
-        ("accounts", lists.accounts.is_none()),
-        ("asked", lists.asked.is_none()),
-        ("bots", lists.bots.is_none()),
-    ];
     if has.parts.iter().any(|name| !check.parts.contains_key(name))
-        || unsaid.iter().any(|(name, gone)| *gone && differs(name))
+        || lists.bots.is_none() && differs("bots")
         || has.groups.iter().any(|group| *group >= check.rows.len())
     {
         return None;
@@ -490,6 +500,8 @@ pub(super) struct SendState {
     latest_revision: Millis,
     // It asked while they were taken to be on their way: they go again if it doesn't confirm them.
     asked: bool,
+    // What it has of the parts that weren't read here yet when it compared.
+    unread: BTreeMap<String, String>,
     legacy: Option<([u8; 32], Millis)>,
 }
 impl SendState {
@@ -529,11 +541,32 @@ impl SendState {
         let at = now.max(self.latest_revision.saturating_add(1));
         // (The lists go whole at the next round otherwise.)
         let Some(delta) = difference(&lists, &check, has, at) else { return true };
+        self.unread = has.unread.clone();
+        if delta.empty() {
+            self.acknowledged = Some((has.base, lists));
+            self.checked = false;
+            return true;
+        }
         self.latest_revision = at;
         if send_content(relay, host, "setupListsDelta", &serde_json::to_value(delta).expect("delta serializes"), now, long).await {
             self.pending = Some((at, now, lists));
         }
         false
+    }
+
+    /// Takes a part that's read by now as told, where it's what the other computer kept.
+    fn read_since(&mut self, current: &Lists) {
+        let Some((_, told)) = self.acknowledged.as_mut().filter(|_| !self.unread.is_empty()) else { return };
+        for ((name, before), (_, now)) in unread(told).into_iter().zip(unread(current)) {
+            if !before || now { continue; }
+            let Some(theirs) = self.unread.remove(name) else { continue };
+            match name {
+                "agentSignedIn" if theirs == digest(&current.agent_signed_in) => Arc::make_mut(told).agent_signed_in = current.agent_signed_in,
+                "accounts" if theirs == digest(&current.accounts) => Arc::make_mut(told).accounts = current.accounts.clone(),
+                "asked" if theirs == digest(&current.asked) => Arc::make_mut(told).asked = current.asked.clone(),
+                _ => {}
+            }
+        }
     }
 
     /// Old peers get the original whole-copy spelling. Both formats share
@@ -631,6 +664,7 @@ impl SendState {
             Some((at, sent, pending)) => (*at, *sent, pending.clone()),
             None => (now.max(self.latest_revision.saturating_add(1)), now, current),
         };
+        self.read_since(&current);
         let (field, content) = if let Some((base, old)) = self.acknowledged.as_ref() {
             // Older readers age out the copy by its own receipt time, even while
             // receiving activity. Only they still need a periodic list revision.
@@ -647,6 +681,7 @@ impl SendState {
             let content = if peer.supports(FIELDS) { by_fields(&delta, old) } else { serde_json::to_value(delta).expect("delta serializes") };
             ("setupListsDelta", content)
         } else {
+            self.unread.clear();
             let mut value = serde_json::to_value(current.as_ref()).expect("lists serialize");
             value["at"] = json!(at);
             ("setupLists", value)
@@ -851,10 +886,25 @@ mod tests {
         made.sessions.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(made, now);
 
-        // What a change can't say, or too much of it, goes whole.
+        // What this computer hasn't read yet isn't gone: nothing goes for it, and nothing is lost.
         kept = now.clone();
         kept.agent_signed_in = Some(true);
-        assert!(sent(&now, &kept).is_none());
+        kept.asked = Some(Default::default());
+        let (rows, delta) = sent(&now, &kept).expect("a change, not all of it");
+        assert!(rows == 0 && delta.empty());
+        let told = compare(&json!(Check::of(&now, 90)), Some(&copy(&kept))).unwrap().unread;
+        let state = |current: &Lists| {
+            let mut state = SendState { acknowledged: Some((40, Arc::new(now.clone()))), unread: told.clone(), ..Default::default() };
+            state.read_since(current);
+            Delta::between(&state.acknowledged.unwrap().1, current, 40, 91)
+        };
+        // Read later, it goes only where it isn't what the other computer kept.
+        assert!(state(&kept).empty());
+        kept.agent_signed_in = Some(false);
+        let later = state(&kept);
+        assert!(later.agent_signed_in == Some(false) && later.asked.is_none());
+
+        // Too much of it goes whole.
         kept = now.clone();
         for row in &mut kept.sessions {
             Arc::make_mut(row).facts.title = Some("All of them".into());

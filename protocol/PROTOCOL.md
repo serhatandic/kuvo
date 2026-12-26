@@ -238,9 +238,11 @@ instead of sending everything: `setupListsCheck` has a digest of each section in
 `rows` one for each group of sessions (a session's group is the first four bytes of its ID's
 SHA-256, big-endian, modulo the number of groups). The answer `setupListsHas` names the revision
 kept (`base`), the `parts` and `groups` that differ, and each session kept in those groups with its
-digest. Nothing different: `base` is the acknowledged revision. Otherwise a `setupListsDelta` on
-`base` follows. A box that kept nothing, or too much of whose copy differs, answers
-`setupListsAck: 0` and gets a full copy, as does one that doesn't answer within a minute.
+digest. Accounts, sign-in and what was asked may not be read yet as a box starts: they aren't gone
+for that, and `unread` has the digests kept of them, so they go only where they turn out to differ.
+Nothing different: `base` is the acknowledged revision. Otherwise a `setupListsDelta` on `base`
+follows. A box that kept nothing, or too much of whose copy differs, answers `setupListsAck: 0` and
+gets a full copy, as does one that doesn't answer within a minute.
 
 What doesn't fit one mail goes in parts of 40,000 characters, and counts only once all of them are
 there. A box with `line.long-lists` takes up to 1,500 parts, about 45 MB. Any other takes 200, about
