@@ -2521,6 +2521,15 @@ const SCREENS: &[Screen] = &[
     Screen { slug: "pins-bots-failed", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-one-computer", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     Screen { slug: "pins-narrow", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    // One alone on top, in the middle: at each width, with a long name, with group chats below, another dragged beside it.
+    Screen { slug: "pins-alone", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-smallest", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-wide", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-strip", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-long-name", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-group-chats", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-dragging", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
+    Screen { slug: "pins-alone-then-two", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(pins::open) },
     // The + over the list, pressed.
     Screen { slug: "bots-add-menu", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
     Screen { slug: "bots-sidebar-states", width: 1280., height: 820., session: None, typed: None, empty: false, opens: &[], walks: 0, attach: &[], panel: Some(bots) },
@@ -6976,6 +6985,10 @@ const FIRST_RUN: &[FirstRunScreen] = &[
     FirstRunScreen { slug: "first-run-allow-unknown", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: |stand_in| stand_in.set_permissions(|permissions| permissions.known = false) },
     FirstRunScreen { slug: "first-run-allowed", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_allowed, then: past_welcome, after: |stand_in| stand_in.set_permissions(|permissions| (permissions.screen_recording, permissions.accessibility, permissions.full_disk_access) = (true, true, true)) },
     // Done: the window's own landing view, with its usual session default.
+    // Its end leads to Chief's conversation: still being made, then there.
+    FirstRunScreen { slug: "first-run-chief-coming", scenario: Scenario::Nothing, size: (1280., 820.), before: StandIn::chief_coming, then: past_welcome, after: nothing_before },
+    FirstRunScreen { slug: "first-run-chief", scenario: Scenario::Nothing, size: (1280., 820.), before: |stand_in| stand_in.with_chief(false), then: past_welcome, after: nothing_before },
+    FirstRunScreen { slug: "first-run-chief-coming-narrow", scenario: Scenario::Nothing, size: (720., 480.), before: StandIn::chief_coming, then: past_welcome, after: nothing_before },
     FirstRunScreen { slug: "first-run-landing", scenario: Scenario::Running, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
     FirstRunScreen { slug: "first-run-landing-nothing", scenario: Scenario::Nothing, size: (1280., 820.), before: nothing_before, then: past_welcome, after: nothing_before },
 ];
@@ -7028,6 +7041,12 @@ fn first_run_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path
             cx.run_until_parked();
             cx.update_window(any, |_, window, _| window.refresh())?;
             cx.run_until_parked();
+            if screen.slug.starts_with("first-run-chief-coming") {
+                // ("Loading…" is quiet its first moment, on the wall's clock: drawn past it.)
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                cx.update_window(any, |_, window, _| window.refresh())?;
+                cx.run_until_parked();
+            }
             let image = cx.capture_screenshot(any)?;
             let name = format!("screens-{}-{}.png", screen.slug, appearance.slug());
             image.save(out.join(&name))?;
@@ -7309,13 +7328,13 @@ fn main() -> anyhow::Result<()> {
                 use kuvo::yours::{Change, change};
                 change(Change::TextSize(text_size), cx);
                 let width = match screen.slug {
-                    "sidebar-wide" | "p1-cloud-wide" => 420.,
-                    "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" => 216.,
+                    "sidebar-wide" | "p1-cloud-wide" | "pins-alone-wide" => 420.,
+                    "sidebar-narrow-sessions" | "p1-cloud-narrow" | "subs-narrow-rest" | "subs-narrow-pointer" | "subs-narrow-unfolded" | "pins-alone-smallest" => 216.,
                     "site-hero" | "site-plans" => 228.,
                     // (Dragged as wide as it goes there.)
                     "insights-large-narrowest" => 440.,
                     slug if slug.starts_with("column-title-") && slug.contains("-smallest") => 440.,
-                    "sidebar-narrow-bots" | "p1-cloud-strip" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
+                    "sidebar-narrow-bots" | "p1-cloud-strip" | "whats-new-strip" | "whats-new-note-strip" | "column-narrow" | "column-full-screen-narrow" | "pins-narrow" | "pins-alone-strip" | "bots-compact-states" | "bots-resting-sessions-work-compact" | "calm-bots-compact" => kuvo::sidebar::COMPACT_WIDTH,
                     _ => kuvo::sidebar::WIDTH,
                 };
                 change(Change::SidebarWidth(width), cx);

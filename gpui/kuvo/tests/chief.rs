@@ -111,6 +111,70 @@ fn the_first_run_lands_in_chiefs_conversation_without_a_folder_step(cx: &mut Tes
     assert_eq!(title, (Some("Chief".into()), Some("This Mac".into())));
 }
 
+/// The first run had on a box whose Chief is still being made: the window waits for it.
+fn awaiting_chief(cx: &mut TestAppContext) -> (StandIn, Entity<Workspace>, &mut VisualTestContext) {
+    let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);
+    stand_in.chief_coming();
+    let (workspace, cx) = open(cx, stand_in.clone());
+    click(cx, "first-run-next");
+    assert!(shown(cx, "awaiting-chief") && !shown(cx, "composer-card"), "no empty view first");
+    assert!(shown(cx, "column-settings"), "the window is there around it");
+    assert!(!shown(cx, "bots-none"), "nor does the list say there are none");
+    (stand_in, workspace, cx)
+}
+
+#[gpui::test]
+fn a_chief_still_being_made_is_awaited_without_an_empty_view_first(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = awaiting_chief(cx);
+    // Read again without it, and typed into: still the same.
+    read_bots(&workspace, cx);
+    cx.simulate_input("hello");
+    assert!(shown(cx, "awaiting-chief"));
+    stand_in.with_chief(false);
+    read_bots(&workspace, cx);
+    assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
+    assert!(!shown(cx, "awaiting-chief") && shown(cx, "chief-sign-in"));
+    // It's where the window starts: there's nothing before it to go back to.
+    cx.simulate_keystrokes("cmd-[");
+    cx.run_until_parked();
+    assert_eq!(chat(&workspace, cx).as_deref(), Some("bot_chief"));
+}
+
+#[gpui::test]
+fn a_chief_that_does_not_come_leaves_a_new_session_to_start(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = awaiting_chief(cx);
+    cx.executor().advance_clock(std::time::Duration::from_secs(11));
+    cx.run_until_parked();
+    assert!(!shown(cx, "awaiting-chief") && shown(cx, "composer-card"));
+    let landing = workspace.read_with(cx, |workspace, _| workspace.landing().clone());
+    cx.simulate_input("Look at the login page");
+    assert_eq!(landing.read_with(cx, |composer, cx| composer.field().read(cx).text().to_owned()), "Look at the login page");
+    // Made after all, it's in the list, and takes nothing from what's being written.
+    stand_in.with_chief(true);
+    read_bots(&workspace, cx);
+    assert!(shown(cx, "pin-bot_chief"));
+    assert_eq!(chat(&workspace, cx), None);
+}
+
+#[gpui::test]
+fn a_setup_without_a_chief_opens_a_new_session_at_once(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
+    click(cx, "first-run-next");
+    assert!(!shown(cx, "awaiting-chief") && shown(cx, "composer-card") && shown(cx, "bots-none"));
+    assert_eq!(chat(&workspace, cx), None);
+}
+
+#[gpui::test]
+fn going_elsewhere_while_chief_is_awaited_stays_there(cx: &mut TestAppContext) {
+    let (stand_in, workspace, cx) = awaiting_chief(cx);
+    cx.simulate_keystrokes("cmd-n");
+    cx.run_until_parked();
+    assert!(!shown(cx, "awaiting-chief") && shown(cx, "composer-card"), "a new session was asked for");
+    stand_in.with_chief(true);
+    read_bots(&workspace, cx);
+    assert_eq!(chat(&workspace, cx), None);
+}
+
 #[gpui::test]
 fn skipping_sign_in_opens_chief_without_a_project(cx: &mut TestAppContext) {
     let stand_in = StandIn::first_run(Replies::Never, NOW, Scenario::Nothing);

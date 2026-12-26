@@ -7,7 +7,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
+    Animation, AnimationExt, AnyElement, App, ClickEvent, Div, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement,
     MouseButton, ParentElement, Pixels, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
     Window, div, prelude::FluentBuilder as _, px, relative,
 };
@@ -564,6 +564,19 @@ impl PinnedFace {
 /// The pinned faces, three across however many there are.
 pub fn pinned_faces() -> Div {
     div().w_full().grid().grid_cols(3).gap(space::S0_5).mb(space::S1_5)
+}
+
+/// How long a face takes to the middle as it's left alone, or back from it.
+pub const LONE_FACE_MOVES: std::time::Duration = crate::motion::MotionDuration::Slow.duration();
+
+/// One of the [`pinned_faces`], in the middle while it stands there `alone`. `from`: it's just
+/// come from that many places to the right (or, less than none, to the left), and moves from there.
+pub fn place_face(face: AnyElement, alone: bool, from: Option<f32>) -> AnyElement {
+    let cell = div().grid().grid_cols(1).min_w_0().when(alone, |cell| cell.col_start(2)).child(face);
+    let Some(from) = from else { return cell.into_any_element() };
+    cell.with_animation(("lone-face", usize::from(alone)), Animation::new(LONE_FACE_MOVES).with_easing(gpui::ease_out_quint()), move |cell, progress| {
+        cell.relative().left(relative(from * (1. - progress)))
+    }).into_any_element()
 }
 
 /// Where what's being dragged gets pinned, in a face's place.

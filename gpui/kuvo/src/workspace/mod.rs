@@ -462,9 +462,11 @@ pub struct Workspace {
     in_bot_chat: bool,
     /// Chiefs whose checklist × put away here: gone at once, the box told once.
     chief_dismissed: HashSet<String>,
-    /// The first run just finished: Chief's conversation opens once the box's bots name it,
-    /// while you're still where the first run left you.
-    chief_after_first_run: bool,
+    /// The window hasn't been anywhere yet (the first run just had, or nothing kept from last
+    /// time): it opens on Chief's conversation once the box's bots name it.
+    chief_first: bool,
+    /// Until when it waits for that at most, once it does.
+    chief_waits: Option<Task<()>>,
     /// The first run once it's over, while an install or a sign-in it started is still going.
     first_run_left: Option<(Entity<FirstRun>, Subscription)>,
     /// Bots (or ⇧⌘C) was asked for before its list was read: Chief opens once it is.
@@ -836,7 +838,8 @@ impl Workspace {
             moved_chat: None,
             in_bot_chat: false,
             chief_dismissed: HashSet::new(),
-            chief_after_first_run: false,
+            chief_first: false,
+            chief_waits: None,
             first_run_left: None,
             chief_when_listed: false,
             groups_on_screen: false,

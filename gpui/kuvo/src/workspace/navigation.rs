@@ -897,7 +897,9 @@ impl Workspace {
     /// Opens where this computer's window was last time, as kept under `key` in your settings
     /// (`yours::Place`), and keeps where it goes from now on. Called once, as the window makes it.
     pub fn restore(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
-        let spot = crate::yours::place(cx).computers.get(&key).cloned().unwrap_or_default();
+        let kept = crate::yours::place(cx).computers.get(&key).cloned();
+        self.chief_first = kept.is_none();
+        let spot = kept.unwrap_or_default();
         self.landing.update(cx, |landing, cx| landing.set_new_on(&key, cx));
         self.place_key = Some(key);
         self.folded = spot.sidebar_folded;
@@ -1057,7 +1059,8 @@ impl Workspace {
     /// Keeps where the window is now in your settings, for the next time it opens: what's still
     /// to be restored is kept as it was.
     pub(super) fn keep_place(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.place_key.clone() else { return };
+        // (Still on its way to where it opens first: closed now, it goes there the next time.)
+        let Some(key) = self.place_key.clone().filter(|_| !self.chief_first) else { return };
         // (What's New is read once: the window opens where you were before it.)
         if self.area != Area::WhatsNew {
             self.kept_area = Some(self.area.slug().to_owned());
@@ -1102,6 +1105,7 @@ impl Workspace {
     /// Where the window is now is kept as it settles (`keep_place`).
     pub(super) fn record(&mut self, nav: Nav, cx: &mut Context<Self>) {
         self.opening_session = None;
+        self.chief_first = false;
         // A move of yours in Sessions: the conversation it was to open again goes unopened.
         if !self.restoring_now && matches!(nav, Nav::Session(_) | Nav::List(_) | Nav::Landing) {
             self.restoring.session = None;
