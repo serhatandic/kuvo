@@ -25,7 +25,7 @@ const BOTS: [(&str, &str, [&str; 3], Option<&str>, &str); 9] = [
     ("bot_tester", "Checkout Tester", ["sky", "squircle", "curious"], Some(WINDOWS.1), "Bought a cactus five times. It works."),
     ("bot_support", "Support", ["mint", "pebble", "happy"], Some(SERVER.1), "The fern’s owner has her refund."),
     ("bot_growth", "Newsletter", ["coral", "dome", "bright"], None, "Friday’s letter is ready to read."),
-    ("bot_books", "Bookkeeper", ["lime", "gem", "calm"], None, "October adds up, to the cent."),
+    ("bot_books", "Bookkeeper", ["lime", "gem", "calm"], None, "November adds up, to the cent."),
     ("bot_server", "Server Keeper", ["orange", "loaf", "calm"], Some(SERVER.1), "Backups done, and one tried out."),
     ("bot_photos", "Photo Desk", ["pink", "capsule", "happy"], Some(WINDOWS.1), "All 48 plants have a new picture."),
 ];
