@@ -39,11 +39,11 @@ test("seeded resident crashes preserve confirmed work, messages, wakes and outpu
   write(path.join(artifactRoot, "key"), Buffer.alloc(32, 0x24));
   const entries = [];
   const fixtures = Array.from({length: rounds}, (_, i) => {
-    const doc = path.join(here.home, `output-${i}.md`);
+    const project = path.dirname(here.home), doc = path.join(project, `output-${i}.md`);
     const id = "art_" + sha(doc).slice(0, 24);
     write(doc, current);
     const a = { id, path: doc, name: path.basename(doc), kind: "document", type: "text/markdown",
-      where: { bots: [], project: here.home, sessions: [busy], groups: [] },
+      where: { bots: [], project, sessions: [busy], groups: [] },
       pinned: null, gone: null, updated: "2026-10-26T10:01:00.000Z" };
     for (const [n, bytes] of [[1, old], [2, current]]) {
       const digest = sha(bytes);
