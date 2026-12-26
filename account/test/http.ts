@@ -145,7 +145,7 @@ export function useService(env: Env = {}, withBoat = false, trustProxy = true, e
     };
     const service = await createService(deps);
     // Existing scenarios exercise sales, including legacy sales without a provider.
-    if (salesOpen) db.run("UPDATE owner_settings SET new_rentals = 'live'");
+    if (salesOpen) db.run("UPDATE owner_settings SET new_rentals = 'live', licence_sales = 'live'");
     const server = createHttpServer(service, { trustProxy });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     running = { folder, db, deps, service, server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, creem, boat };

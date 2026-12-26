@@ -31,8 +31,9 @@ Deploy the account service migration and routes before enabling recovery on desk
 
 A release resident talks to the live service at `https://api.kuvo.run`. A debug resident talks to
 nothing, except a loopback service (`http://127.0.0.1` only) named by `KUVO_TEST_ACCOUNT_URL` from a
-scratch home. While the service's sales are paused (`sales: paused` in availability), nothing can be
-bought, the licence included; clients show the prices as not on sale yet and keep the waitlist.
+scratch home. Sandboxes and the work licence are sold apart. While sandbox sales are paused (`sales: paused` in
+availability), clients show their prices as not on sale yet and keep the waitlist. Whether the licence
+can be bought is `licence.onSale` alone (a service without it: `licence.available`).
 
 ## App routes
 
@@ -52,14 +53,14 @@ still a 503.
 
 | Method / path | Request | Success |
 |---|---|---|
-| GET availability | — | 200: `sales: open / paused`, `plans[]` (id, name, units, currency, monthlyCents, yearlyCents, available, includesLicence; optional cpus, memoryGb, diskGb, launchPrice, and the words Plans shows: pitch, points[], note, recommended), `licence` (name, currency, monthlyCents, yearlyCents; optional launchPrice, available), optional sandboxLimit |
+| GET availability | — | 200: `sales: open / paused`, `plans[]` (id, name, units, currency, monthlyCents, yearlyCents, available, includesLicence; optional cpus, memoryGb, diskGb, and the words Plans shows: pitch, points[], note, recommended), `licence` (name, currency, monthlyCents, yearlyCents; optional available, onSale), optional sandboxLimit |
 | POST signin/start | email, optional idempotencyKey (stable across retry of the same send) | 202: challengeId, expiresAt, resendAt |
 | POST signin/verify | challengeId, code (8 characters) | 200: account {id,email,created?}, sessionId; never token |
 | GET me | — | 200: account {id,email} and sessionId; both null if signed out |
 | GET sessions | — | 200: sessions[] {id,label,createdAt,lastUsedAt,current} |
 | DELETE sessions/:id | — | 204; revoking current session signs the setup out |
-| POST holds | plan, billing | 201: id, plan, billing, units, expiresAt, checkoutUrl, optional state |
-| GET holds/:id | sandbox hold id or licence requestId | 200: id, state (pending / paid / declined / cancelled / expired) |
+| POST holds | plan, billing | 201: id, plan, billing, units, expiresAt, checkoutUrl, optional state, reservation {state (held / ended / none), secondsLeft?, room} |
+| GET holds/:id | sandbox hold id or licence requestId | 200: id, state (pending / paid / declined / cancelled / expired), optional reservation (as above; while pending). One that was charged is `paid` even while its sandbox waits for sales to reopen; unpaid ones, a licence's too, end after an hour. Count down from `secondsLeft` with a clock that only runs forward, never from `expiresAt`: the computer's date may be off |
 | DELETE holds/:id | hold id or licence requestId | 204 |
 | GET subscriptions | — | 200: subscriptions[] (see below) |
 | POST subscriptions/:id/change | billing and plan for a sandbox; omit plan for a licence | 200: updated subscription |
@@ -94,8 +95,9 @@ Computers rental from the accepted change immediately, including if the next lis
 other computers get the scheduled fields on their next successful subscription refresh.
 
 A licence included with a sandbox names that subscription by `subscriptionId`; find the sandbox
-name in the subscription list. All three live sandbox plans include the work licence. Once Creem confirms
-a sandbox payment, the account service schedules a separate licence to end at its paid-through
+name in the subscription list. A live Medium or Large includes the work licence; Small doesn't, except one
+bought while it did, until its plan changes. A plan moving to Small keeps it until the move. Once
+Creem confirms a payment for a plan with the licence, the account service schedules a separate licence to end at its paid-through
 date if the sandbox renews or its scheduled end reaches the licence renewal. If the person
 reactivates that licence in the portal, the service leaves its renewals alone. The minute job
 retries pending requests and checks coverage again just before sending each cancellation. Once

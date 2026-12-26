@@ -1197,6 +1197,10 @@ fn swap_as_admin(app: &App, bundle: &Path, kept: &Path, (at, chosen): (&str, &st
     // Check the actual replacement immediately before EVERY exchange, also
     // on rollback. A directory name is neither identity nor a signature.
     check(&ready)?;
+    // (Copying and checking take a while, and the app may have opened since: it goes in once that's closed.)
+    if !app.mac_running().is_empty() {
+        return Ok(());
+    }
     swap(bundle, &ready)?;
     fs::rename(&ready, kept.join(format!("v_{at}")))?;
     sync(kept);
@@ -1653,6 +1657,25 @@ mod tests {
     }
 
     #[test]
+    fn admin_never_swaps_under_an_app_that_opened_as_its_version_was_copied() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let scratch = tempfile::tempdir().unwrap();
+        let (app, there, _fixture) = shared_install(scratch.path());
+        fs::set_permissions(&there, fs::Permissions::from_mode(0o755)).unwrap();
+        let first = Info::of(&there).unwrap();
+        let kept = there.parent().unwrap().join(KEPT);
+        fs::create_dir(&kept).unwrap();
+        let swapped = || swap_as_admin(&app, &there, &kept, ("0.8.1", "0.8.2"), &first, effective_uid());
+        let open = Open::as_it_is(&there);
+        swapped().unwrap();
+        assert_eq!(Info::of(&there).unwrap().version, "0.8.1");
+        // It's ready, and goes in once the app is closed.
+        drop(open);
+        swapped().unwrap();
+        assert_eq!(Info::of(&there).unwrap().version, "0.8.2");
+    }
+
+    #[test]
     fn admin_staging_is_private_until_the_sanitized_copy_is_checked() {
         use std::os::unix::fs::PermissionsExt as _;
         let scratch = tempfile::tempdir().unwrap();
@@ -1778,7 +1801,12 @@ mod tests {
             fs::remove_file(&program).unwrap();
             // (A copy of this one: macOS holds or ends a copy of one of its own as it starts, now and then.)
             fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
-            let mut child = Command::new(&program)
+            Self::as_it_is(bundle)
+        }
+
+        /// The same where its program is one already.
+        fn as_it_is(bundle: &Path) -> Self {
+            let mut child = Command::new(bundle.join("Contents/MacOS/kuvo"))
                 .args(["--exact", "mac::tests::what_runs_as_the_open_app", "--ignored", "--nocapture"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

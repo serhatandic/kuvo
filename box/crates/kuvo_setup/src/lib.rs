@@ -66,6 +66,8 @@ pub enum Error {
     DevicePermission,
     #[error("This app was removed from your devices.")]
     DeviceRemoved,
+    #[error("The main computer needs its update first.")]
+    OlderMain,
     #[error("setup authority changed")]
     Conflict,
     #[error("Kuvo's relay can't be reached. Setup changes will resume when it reconnects.")]

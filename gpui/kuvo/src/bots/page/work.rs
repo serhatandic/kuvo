@@ -5,6 +5,7 @@ use crate::dots::Dot;
 use kuvo_box::bots::PageRow;
 use kuvo_box::display_words::{WAITING_ON_YOU, counted};
 use kuvo_box::wakes::Cancel;
+use kuvo_ui::summary::SummaryQuestion;
 
 impl BotsView {
     pub(super) fn heading(&mut self, id: String, title: String, note: Option<String>, first: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -53,6 +54,19 @@ impl BotsView {
                 .end_slot(Button::new("bot-stop", go).outlined().size(ButtonSize::Small).loading(stopping).disabled(stopping).on_click(cx.listener(move |this, _, _, cx| this.stop_waking(cancel.clone(), cx))))
                 .into_any_element();
         }
+        // (Asked and allowed only of a computer that's there: what it said before may be old.)
+        let allow = row.allow.clone().filter(|_| there && !self.read_only());
+        if let Some(allow) = allow.clone().filter(|_| self.overview.allowing.as_ref() == Some(&row.id)) {
+            let (keep, go, letters, check) = (cx.weak_entity(), cx.weak_entity(), row.id.clone(), allow.check.clone());
+            return div().py(space::S2).child(SummaryQuestion::allows(id, allow.question, allow.about, allow.check)
+                .on_keep(move |_, cx| {
+                    keep.update(cx, |this, cx| this.ask_to_allow(None, cx)).ok();
+                })
+                .on_go(move |_, cx| {
+                    go.update(cx, |this, cx| this.allow_watch(letters.clone(), check.clone(), cx)).ok();
+                }))
+                .into_any_element();
+        }
         let words = if there { row.detail.clone() } else { row.old.clone().unwrap_or_else(|| row.detail.clone()) };
         let waiting = (there && row.kind == "asking" && words.starts_with(WAITING_ON_YOU)).then(|| 0..WAITING_ON_YOU.len());
         let detail = div().text_ui(TypeSize::Small).text_color(c.text_muted).child(kuvo_ui::small::status_words(words.clone(), waiting, cx));
@@ -61,7 +75,11 @@ impl BotsView {
         let meta_id = format!("{id}-{meta}");
         let drawn = drawn(row.title.clone())
             .when(!words.is_empty(), |row| row.description_element(detail))
-            .when(!meta.is_empty(), |row| row.end_slot(div().debug_selector(move || meta_id).max_w(px(280.)).truncate().text_ui(TypeSize::Caption).text_color(c.text_faint).child(meta)));
+            .when(!meta.is_empty(), |row| row.end_slot(div().debug_selector(move || meta_id).max_w(px(280.)).truncate().text_ui(TypeSize::Caption).text_color(if allow.is_some() { c.warning_text } else { c.text_faint }).child(meta)))
+            .when(allow.is_some(), |drawn| {
+                let letters = row.id.clone();
+                drawn.end_slot(Button::new(SharedString::from(format!("{id}-allow")), "Allow…").size(ButtonSize::Small).loading(self.is_busy("stop")).disabled(self.is_busy("stop")).on_click(cx.listener(move |this, _, _, cx| this.ask_to_allow(Some(letters.clone()), cx))))
+            });
         if let Some(cancel) = stops {
             let label = if row.kind == "watch" { "Stop This Watch" } else { "Cancel This Wake-up" };
             let this = cx.entity();

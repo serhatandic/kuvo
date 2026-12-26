@@ -177,7 +177,7 @@ fn joined(later: &Value, other: &Value) -> Value {
     removed.extend(rows(&others["removed"]).into_iter().filter(|row| !rows(&devices["removed"]).iter().any(|has| same(has, row))));
     let mut phones = rows(&devices["phones"]);
     phones.extend(rows(&others["phones"]).into_iter().filter(|row| !rows(&devices["phones"]).iter().any(|has| has["key"] == row["key"])));
-    phones.retain(|row| !removed.iter().any(|gone| same(gone, row)));
+    phones.retain(|row| !removed.iter().any(|gone| same(gone, row)) && boxes.iter().any(|has| has["key"] == row["by"]));
 
     all["left"] = json!(left);
     all["boxes"] = json!(boxes);
@@ -191,7 +191,7 @@ fn joined(later: &Value, other: &Value) -> Value {
 #[test]
 fn whoever_either_list_removed_is_out_and_whoever_either_added_is_in() {
     let row = |n: &str| json!({"key": n, "sign": format!("sign-{n}"), "name": n});
-    let phone = |n: &str| json!({"key": n, "pairing": "p1", "name": n});
+    let phone = |n: &str| json!({"key": n, "pairing": "p1", "name": n, "by": if n == "losts" { "Lost" } else { "Studio" }});
     let list = |boxes: &[&str], left: &[&str], phones: &[&str], removed: &[&str]| json!({
         "boxes": boxes.iter().map(|n| row(n)).collect::<Vec<_>>(), "left": left, "moved": [],
         "devices": {"phones": phones.iter().map(|n| phone(n)).collect::<Vec<_>>(), "removed": removed.iter().map(|n| json!({"key": n, "pairing": "p1"})).collect::<Vec<_>>()},
@@ -199,10 +199,11 @@ fn whoever_either_list_removed_is_out_and_whoever_either_added_is_in() {
     // The backup has Lost and the old phone. Lost was removed, Desk added and the phone revoked after
     // it; put back, the main added Attic and paired another phone.
     let mut since = list(&["Studio", "Lab", "Desk"], &["Lost"], &[], &["old"]);
+    // (Lost's own app went with it.)
     since["computerHistory"] = json!({"setup": "set", "slots": [{"key": "Lost"}], "retiredSigns": ["sign-Lost"], "retiredNames": {"Lost": "Lost"}});
     since["removals"] = json!({"Lost": {"operation": "op"}});
     since["removalRevisions"] = json!({"Lost": 1});
-    let again = list(&["Studio", "Lab", "Lost", "Attic"], &[], &["old", "new"], &[]);
+    let again = list(&["Studio", "Lab", "Lost", "Attic"], &[], &["old", "new", "losts"], &[]);
     let keys = |of: &Value| of.as_array().unwrap().iter().map(|row| row["key"].as_str().unwrap().to_owned()).collect::<std::collections::HashSet<_>>();
     let set = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect::<std::collections::HashSet<_>>();
     for all in [joined(&since, &again), joined(&again, &since)] {

@@ -1073,18 +1073,22 @@ pub fn opened_file_stamp(file: &fs::File) -> io::Result<FileStamp> {
 /// The source is left in place. The caller owns the unpublished staging tree.
 /// Goes when all supported peers, clients and rollback releases use the replacement.
 #[cfg(target_os = "macos")]
-pub fn clone_mac_entry(from: &Path, to: &Path, allow_copy: bool) -> io::Result<()> {
+pub fn clone_mac_entry(
+    from: &Path,
+    to: &Path,
+    allow_copy: bool,
+    run: impl Fn(&mut std::process::Command) -> io::Result<std::process::Output>,
+) -> io::Result<()> {
     use std::process::{Command, Stdio};
 
     create_private_dirs(parent(to)?)?;
     let copy = |options| {
-        Command::new("/bin/cp")
+        run(Command::new("/bin/cp")
             .env_clear()
             .arg(options)
             .arg(from)
             .arg(to)
-            .stdin(Stdio::null())
-            .output()
+            .stdin(Stdio::null()))
     };
     let mut output = copy("-cRPp")?;
     if !output.status.success() && allow_copy {

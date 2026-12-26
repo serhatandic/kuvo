@@ -261,7 +261,7 @@ impl GroupChats {
         }
     }
 
-    pub(super) async fn hosted_tool(&self, sender: &str, call: ToolCall) -> Reply<ToolReceipt> {
+    pub(super) async fn hosted_tool(&self, sender: &str, mut call: ToolCall) -> Reply<ToolReceipt> {
         let group_chat = self.tool_group_chat(&call)?;
         if group_chat.host != self.here() || call.computer != sender {
             return Err(GroupChatError::Conflict);
@@ -280,6 +280,7 @@ impl GroupChats {
             }) {
                 return Err(GroupChatError::Refused("Only members can use this group chat.".into()));
             }
+            snapshot.pin_members(&mut call.tool);
             if !matches!(
                 call.tool,
                 GroupChatTool::GroupChatRead(_) | GroupChatTool::GroupChatRequestFloor(_)
@@ -295,7 +296,6 @@ impl GroupChats {
                 // The actor checks the current key *after* looking for an exact retry.
             }
         }
-        let mut call = call;
         self.fit(&mut call).await?;
         match self.submit(group_chat, Command::Tool(call)).await? {
             Outcome::Receipt(Response::Tool(receipt)) => Ok(receipt),

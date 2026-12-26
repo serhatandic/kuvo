@@ -1,7 +1,9 @@
-//! A turn's input and permission policy, read from the conversation's header.
+//! A turn's input and the start of its permission policy, read from the conversation's header.
+//! Neither says what it may do: that's this computer's to say too, as the turn begins and at each
+//! ask (`TurnRules`). Until then it asks about everything.
 
 use crate::{
-    permissions::{Policy, Rule},
+    permissions::{Effect, Policy, Rule},
     session::{ModelRef, PermissionMode, TurnInput, TurnKind},
 };
 use serde_json::{Map, Value};
@@ -42,23 +44,12 @@ pub(crate) fn turn_setup(
         .and_then(|meta| meta.get("kuvo"))
         .unwrap_or(&Value::Null);
     let applied = settings["applied"].as_str();
-    let permissions = if applied == Some("fullAccess") {
-        PermissionMode::ApproveAll
-    } else {
-        PermissionMode::AskFirst
-    };
     // Plan mode is gone: a conversation stored with agent "plan" (its `agent-switched` rows still
     // read) runs as Build, as every other conversation does.
     let plan = false;
     let mut policy = Policy::new(folder, None);
     policy.person_home = kuvo_os::platform::person_home();
-    policy.session_rules = header
-        .get("permissions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|rule| serde_json::from_value::<Rule>(rule.clone()).ok())
-        .collect();
+    policy.session_rules = vec![Rule::new("*", "*", Effect::Ask)];
     policy.auto_without_sandbox = applied == Some("auto");
     Ok((
         TurnInput {
@@ -66,7 +57,7 @@ pub(crate) fn turn_setup(
             kind,
             model: selected,
             instructions: String::new(),
-            permissions,
+            permissions: PermissionMode::AskFirst,
             plan,
             start_cancel: Default::default(),
             bot: false,

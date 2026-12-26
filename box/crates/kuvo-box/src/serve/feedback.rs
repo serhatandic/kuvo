@@ -34,13 +34,14 @@ fn random() -> io::Result<String> {
 
 struct Form {
     path: PathBuf,
-    environment: Environment,
+    /// None while this computer's version can't be read.
+    environment: Option<Environment>,
     endpoint: Option<(reqwest::Client, reqwest::Url)>,
 }
 
 impl Form {
     fn read(&self) -> io::Result<Local> {
-        let mut local = match files::read_json::<Local>(&self.path)? {
+        Ok(match files::read_json::<Local>(&self.path)? {
             Some(local) if local.format == 1 => local,
             Some(_) => return Err(io::Error::other("Newer feedback format")),
             None => Local {
@@ -50,13 +51,7 @@ impl Form {
                 last_sent: None,
                 draft: Draft::default(),
             },
-        };
-        // An upgrade never changes the details someone chose to share without asking again.
-        if local.draft.environment.as_ref().is_some_and(|old| old != &self.environment) {
-            local.key = random()?;
-            local.draft.environment = None;
-        }
-        Ok(local)
+        })
     }
 
     async fn keep(&self, local: &Local) -> io::Result<()> {
@@ -77,17 +72,18 @@ impl Form {
         if send && attempt.is_some() && local.last_sent == attempt {
             return Ok(outcome(State::Sent));
         }
-        let changed = draft.environment.as_ref().is_some_and(|env| env != &self.environment);
-        if changed {
-            draft.environment = None;
+        // What runs here now, whatever ran as it was written. (None where an app from before
+        // 0.8.0-beta.105 was told to leave them out.)
+        if draft.environment.is_some() {
+            draft.environment.clone_from(&self.environment);
         }
         if draft != local.draft {
-            local.key = random()?;
+            // The same words are the same message, also once Kuvo has updated between two tries.
+            if (&draft.message, &draft.reply_email) != (&local.draft.message, &local.draft.reply_email) {
+                local.key = random()?;
+            }
             local.draft = draft;
             self.keep(&local).await?;
-        }
-        if changed && send {
-            return Ok(outcome(State::DetailsChanged));
         }
         if !send {
             return Ok(outcome(State::Saved));
@@ -172,7 +168,7 @@ struct Reports {
 
 impl ReportPort for Reports {
     fn environment(&self) -> Environment {
-        (self.form)().environment
+        (self.form)().environment.unwrap_or_else(|| Environment { version: "dev".into(), os: os().into() })
     }
 
     fn send(&self, report: Draft, key: String) -> Later<'_, io::Result<Outcome>> {
@@ -180,6 +176,14 @@ impl ReportPort for Reports {
             let _guard = self.writes.lock().await;
             (self.form)().report(report, key).await
         })
+    }
+}
+
+fn os() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "macOS",
+        "windows" => "Windows",
+        _ => "Linux",
     }
 }
 
@@ -200,27 +204,24 @@ pub(super) fn register(
     let form = Arc::new(move || Form {
         path: path.clone(),
         endpoint: endpoint.clone(),
-        environment: Environment {
-            version: peers
-                .view()
-                .running_version()
-                .map(str::to_owned)
-                .or_else(|| kuvo_keeper::update_status::version(&home).ok().flatten())
-                .unwrap_or_else(|| "dev".into()),
-            os: match std::env::consts::OS {
-                "macos" => "macOS",
-                "windows" => "Windows",
-                _ => "Linux",
-            }
-            .into(),
-        },
+        environment: peers
+            .view()
+            .running_version()
+            .map(str::to_owned)
+            .or_else(|| Some(kuvo_keeper::update_status::version(&home).ok()?.unwrap_or_else(|| "dev".into())))
+            .map(|version| Environment { version, os: os().into() }),
     });
     let read = form.clone();
     routes.register::<get_kuvo_feedback::Spec, _, _>(Access::LocalApp, move |_| {
         let form = read();
         async move {
             let draft = form.read().map_err(internal)?.draft;
-            serde_json::from_value(json!({"draft": draft, "version": form.environment.version, "os": form.environment.os}))
+            let mut answer = json!({"draft": draft});
+            if let Some(Environment { version, os }) = form.environment {
+                answer["version"] = json!(version);
+                answer["os"] = json!(os);
+            }
+            serde_json::from_value(answer)
                 .map(RouteReply::json::<200>)
                 .map_err(internal)
         }

@@ -680,7 +680,7 @@ export async function scriptedCodex(fixture = {}) {
       scripts[text] = steps;
       write(path.join(base.HOME, "codex-script.json"), JSON.stringify(scripts));
     },
-    go: (name) => write(path.join(base.HOME, name), ""),
+    go: (name, text = "") => write(path.join(base.HOME, name), text),
     heard: () => fs.existsSync(heardFile)
       ? fs.readFileSync(heardFile, "utf8").split("\n").slice(0, -1).map((line) => JSON.parse(line)) : [],
     /** What Kuvo sent the stand-in, by method. */

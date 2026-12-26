@@ -180,6 +180,58 @@ test('a granted computer is on sale to its owner through the box while sales are
   }
 });
 
+test('an app that quits while a sandbox is paid for gives its spot back, though it never waits for the answer', {timeout:120000}, async () => {
+  clock.at=Date.now();
+  const binary=boxBinary(); assert.equal(binary.typescript,false);
+  const root=fs.realpathSync(scratch());
+  const dir=path.join(root,'Main'); fs.mkdirSync(dir,{recursive:true});
+  // The service, slow to take a checkout let go: a caller gone before then has asked for nothing.
+  let asked; const letGo=new Promise(resolve=>{asked=resolve;});
+  const slow=http.createServer((request,response)=>{
+    const body=[]; request.on('data',part=>body.push(part)).on('end',async()=>{
+      if(request.method==='DELETE'){
+        asked();
+        await new Promise(resolve=>setTimeout(resolve,1000));
+        if(response.destroyed) return;
+      }
+      const {host:_,...headers}=request.headers;
+      const answer=await fetch(serviceBase()+request.url,{method:request.method,headers,body:body.length?Buffer.concat(body):undefined});
+      response.writeHead(answer.status,{'content-type':answer.headers.get('content-type')??'application/json'});
+      response.end(Buffer.from(await answer.arrayBuffer()));
+    });
+  });
+  await new Promise(resolve=>slow.listen(0,'127.0.0.1',resolve));
+  const env={...isolatedEnv(dir),KUVO_SANDBOX:'off',KUVO_TEST_ACCOUNT_URL:`http://127.0.0.1:${slow.address().port}`};
+  const home=path.join(dir,'box'); privateHome(home);
+  const engine=await standInEngine(dir,env);
+  write(path.join(home,'folder-version.json'),'{"version":23}\n');
+  write(path.join(home,'run','engine.json'),JSON.stringify(engine.record));
+  write(path.join(home,'run','link.json'),JSON.stringify({phones:[],name:'Main'}));
+  const relayService=createRelay({leases:new SetupLeases(path.join(root,'relay'),()=>Date.now())});
+  await new Promise(resolve=>relayService.server.listen(0,'127.0.0.1',resolve));
+  const box=startBox({binary,home,env,relay:{url:`ws://127.0.0.1:${relayService.server.address().port}`}});
+  try {
+    const record=await box.ready();
+    const ask=(method,route,body)=>request(record,method,route,body,{'x-kuvo-from':'app'});
+    await setCapacity(boat().machines.size+1);
+    const email='quits@example.com';
+    const code=await ask('POST','kuvo/account/signin/start',{email});assert.equal(code.status,202,code.text);
+    assert.equal((await ask('POST','kuvo/account/signin/verify',{challengeId:code.json.challengeId,code:mail.codeFor(email)})).status,200);
+    const held=await ask('POST','kuvo/account/holds',{plan:'starter',billing:'monthly'});assert.equal(held.status,201,held.text);
+    assert.equal(held.json.reservation?.state,'held',held.text);
+    const state=async()=>(await ask('GET',`kuvo/account/holds/${held.json.id}`)).json;
+    const read=await ask('GET',`kuvo/account/holds/${held.json.id}`);assert.equal(read.json.reservation?.state,'held',read.text);
+    const app=new AbortController();
+    const quits=assert.rejects(request(record,'DELETE',`kuvo/account/holds/${held.json.id}`,undefined,{'x-kuvo-from':'app'},app.signal));
+    await letGo; app.abort(); await quits;
+    await until(async()=>(await state()).reservation?.state!=='held','the spot was given back',10000,100);
+  } finally {
+    await box.stop(); await stopFixtureHolders(home); await engine.close(); await relayService.close();
+    slow.closeAllConnections(); await new Promise(resolve=>slow.close(resolve));
+    fs.rmSync(root,{recursive:true,force:true,maxRetries:10,retryDelay:200});
+  }
+});
+
 // The account service alone can't add a computer: a checkout started on the main computer opens
 // one place for each computer it's for, and nothing else does.
 test('a checkout lets in the one computer it is for: neither another key the service names later, nor one named for a checkout an earlier version kept', {timeout:240000}, async () => {
