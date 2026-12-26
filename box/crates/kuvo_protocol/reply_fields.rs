@@ -432,10 +432,12 @@ fn ask_marks(answer: &mut Shape) -> Result<(), Box<dyn Error>> {
 /// reason (`why`, which `line` quotes), what it's `about` (for its icon: `command`, `files`,
 /// `folder`, `page`, `question`, `vault`, `integration`, `reset`, `delete`, a proposal's kind or
 /// `other`), whether something stands still for it (`waits`), since when (`at`), a `note` on what
-/// an answer does, when it ends by itself (`until`), and its buttons' words where it has no choices.
+/// an answer does, when it ends by itself (`until`), the open `page` of its computer's browser it's
+/// asked for (its tab's ID, as the browser view names it), and its buttons' words where it has no
+/// choices.
 /// `in` is the session that asks, where it shows in the conversation that started that one.
 pub(super) const SHOWN: &str = r#"{"object":{"title":"string","line?":"string","why?":"string","about":"string","waits":"bool","at?":"number",
-    "from?":{"object":{"name":"string","provider?":"string","bot?":"string"}},"in?":{"object":{"session":"string","title":"string"}},"note?":"string","until?":"number","yes?":"string","no?":"string"}}"#;
+    "from?":{"object":{"name":"string","provider?":"string","bot?":"string"}},"in?":{"object":{"session":"string","title":"string"}},"note?":"string","until?":"number","page?":"string","yes?":"string","no?":"string"}}"#;
 
 /// A proposal's card: what changes, as things are now, and the answers it takes. `accept` is
 /// absent where it can't be carried out now (`note` says why). `look` is a bot's face. `edit` opens the whole text of a

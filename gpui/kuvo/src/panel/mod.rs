@@ -673,6 +673,19 @@ impl SidePanel {
         self.after_move(cx);
     }
 
+    /// Shows the page an ask is about in the conversation's browser: the tab it has, or a new one.
+    pub fn show_asked_page(&mut self, page: &str, ask: &str, cx: &mut Context<Self>) {
+        self.open(Kind::Browser(0), cx);
+        if let Some(view) = self.browser() {
+            view.update(cx, |view, cx| view.show_for_ask(page, ask, cx));
+        }
+    }
+
+    /// Whether the browser page `target` is what's on screen here.
+    pub fn shows_page(&self, target: &str, cx: &App) -> bool {
+        self.shown && self.browser().is_some_and(|view| view.read(cx).page().is_some_and(|page| page.target_id == target))
+    }
+
     /// Shows a bot's job as a change of it left it, in the place of the one shown before.
     pub fn open_job(&mut self, view: Entity<job::JobView>, cx: &mut Context<Self>) {
         self.open(Kind::Job, cx);
@@ -694,6 +707,13 @@ impl SidePanel {
     /// Opens `path` from a conversation: a local `.html` or `.htm` regular file in the conversation
     /// computer's isolated Browser preview tab where it has one, any other file in its file viewer.
     pub fn open_file(&mut self, path: &str, cx: &mut Context<Self>) {
+        if kuvo_box::shown_files::is_page(path) {
+            self.open(Kind::Browser(0), cx);
+            if let Some(view) = self.browser() {
+                view.update(cx, |view, cx| view.show_open_page(path, cx));
+            }
+            return;
+        }
         let client = self.current().and_then(|conversation| conversation.client.clone()).unwrap_or_else(|| self.client.clone());
         let preview = client.advertises(kuvo_box::browser_view::FEATURE)
             && client.advertises(kuvo_box::browser_view::PREVIEW_TABS)

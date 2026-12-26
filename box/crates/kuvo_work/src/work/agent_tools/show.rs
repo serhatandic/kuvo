@@ -75,6 +75,18 @@ pub(super) fn answer(
         .unwrap_or_default();
     match name {
         "show_in_panel" => {
+            // (The app shows a page only if it's open there, so this is no way to go anywhere.)
+            if let Some(url) = args.get("url").and_then(Value::as_str).filter(|_| raw.is_empty()) {
+                if !(url.starts_with("https://") || url.starts_with("http://")) {
+                    return refused("Give the page's whole address, as browser_tabs lists it.");
+                }
+                let page = format!("if {url} is open in your browser, it shows in Kuvo's side panel");
+                return said(match in_view {
+                    Some(true) => format!("Sent: {page}, beside this conversation."),
+                    Some(false) => format!("Kept for later: {page} when the user comes back to this conversation. They're in another one right now, so don't say it's open."),
+                    None => format!("Sent: {page} beside this conversation, at once if the user is looking at it, or else when they come back to it."),
+                });
+            }
             if raw.is_empty() {
                 return refused("Missing path.");
             }
@@ -159,6 +171,14 @@ mod tests {
             assert!(reply.refused);
             assert_eq!(reply.text, kuvo_os::given_path::REFUSAL);
         }
+    }
+
+    #[test]
+    fn a_page_shows_by_its_address() {
+        let shown = |url: &str| answer("show_in_panel", &Map::from_iter([("url".into(), Value::from(url))]), None, Some(true));
+        let said = shown("https://bank.example/check");
+        assert!(!said.refused && said.text.contains("https://bank.example/check"), "{}", said.text);
+        assert!(shown("file:///etc/hosts").refused && shown("bank.example").refused);
     }
 
     #[test]

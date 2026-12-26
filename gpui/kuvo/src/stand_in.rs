@@ -2627,6 +2627,11 @@ impl StandIn {
         state.browser.say(browser::fact("Kuvo.pages", &pages));
     }
 
+    /// What waited on the person for a page (`id`) is over: its open socket says so.
+    pub fn browser_ask_closed(&self, id: &str) {
+        self.state().browser.say(browser::fact("Kuvo.askClosed", &json!({ "id": id })));
+    }
+
     /// A page's size is now `viewport` (`{targetId, width, height, scale, by}`): its open socket says so.
     pub fn browser_viewport(&self, viewport: Value) {
         let mut state = self.state();
@@ -3624,6 +3629,26 @@ impl StandIn {
         state.group_chat_rows = group_chats::sample(now);
         state.sync_bots();
     }
+}
+
+/// A step only the person can do on a page of its browser (`page`: its tab), as the box words it.
+pub fn page_step(id: &str, page: &str) -> Value {
+    let choice = |answer: &str, title: &str| json!({ "answer": answer, "title": title, "named": null, "placeholder": null, "help": null, "spoken": null });
+    json!({
+        "id": id, "kind": "permission", "keys": { "return": "once" }, "session": "ses_limits", "title": "Do one step on bank.example",
+        "message": "Approve the transfer in the security check", "command": null, "files": [], "resources": [],
+        "choices": [choice("once", "Done"), choice("reject", "I Can’t Now")],
+        "shown": { "about": "page", "why": "Approve the transfer in the security check", "page": page }
+    })
+}
+
+/// A code only the person has, for a page of its browser, as the box words it.
+pub fn page_code(page: &str) -> Value {
+    json!({
+        "kind": "browser", "id": "browser_code", "session": "ses_limits", "title": "Enter the code bank.example sent you",
+        "shown": { "about": "page", "yes": "Enter Code", "no": "I Can’t Now", "note": "The code goes into the page, not the chat.", "page": page },
+        "questions": [{ "key": "code", "question": "Code", "masked": false, "multiple": false, "required": true, "custom": true }]
+    })
 }
 
 /// A permission waiting in the rate limits' conversation: to install Redis's client.

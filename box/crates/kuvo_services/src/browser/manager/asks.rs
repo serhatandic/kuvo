@@ -67,6 +67,9 @@ fn card(at: u64, params: &Value) -> Option<ExternalCard> {
     if let Some(why) = said("prompt") {
         shown["shown"]["why"] = json!(why);
     }
+    if let Some(page) = said("targetId") {
+        shown["shown"]["page"] = json!(page);
+    }
     if code {
         shown["shown"]["until"] = json!(at + CODE_WAITS.as_millis() as u64);
     }
@@ -75,10 +78,16 @@ fn card(at: u64, params: &Value) -> Option<ExternalCard> {
 
 /// A step on a page only the person can do, or a sign-in this browser can't: nothing to type here.
 fn step(params: &Value) -> Option<PermissionCard> {
-    if params["passkey"] == true {
-        return passkey_card(params);
-    }
     let said = |field: &str| params[field].as_str().filter(|words| !words.trim().is_empty());
+    if params["passkey"] == true {
+        // (Another way to sign in is picked on the page.)
+        let mut card = serde_json::to_value(passkey_card(params)?).ok()?;
+        card["shown"] = json!({"title":card["title"],"about":"page","waits":true,"line":card["message"]});
+        if let Some(page) = said("targetId") {
+            card["shown"]["page"] = json!(page);
+        }
+        return serde_json::from_value(card).ok();
+    }
     let (host, instruction) = (said("host")?, said("instruction").filter(|_| params["kind"] == "action")?);
     let title = format!("Do one step on {host}");
     let choice = |answer, title| json!({"answer":answer,"title":title,"named":null,"placeholder":null,"help":null,"spoken":null});
@@ -86,6 +95,9 @@ fn step(params: &Value) -> Option<PermissionCard> {
         "title":title,"message":instruction,"command":null,"files":[],"resources":[],
         "choices":[choice("once", "Done"), choice("reject", NOT_NOW)],
         "shown":{"title":title,"about":"page","waits":true,"why":instruction}});
+    if let Some(page) = said("targetId") {
+        card["shown"]["page"] = json!(page);
+    }
     serde_json::from_value(card).ok()
 }
 
@@ -249,6 +261,16 @@ impl BrowserAsks {
             }
         }
         self.record(&state.waiting);
+    }
+    /// Nothing can be done on a page that's gone: its cards go too, and their agent goes on.
+    pub(super) fn page_closed(&self, target: &str) {
+        let gone: Vec<String> = {
+            let state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.waiting.iter().filter(|(_, ask)| ask.params["targetId"] == target).map(|(id, _)| id.clone()).collect()
+        };
+        for id in gone {
+            self.finish(&id, json!({"type":"closed"}), false);
+        }
     }
     pub(super) fn clear(&self) {
         let mut state = self.0.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -563,6 +585,34 @@ mod tests {
         assert_eq!(json!(card)["shown"]["why"], "Approve it on your phone");
         assert!(asks.answer_card("ses_fixture", &card.id, ExternalDecision::Once, None));
         assert_eq!(pending.await.unwrap()["type"], "done");
+    }
+
+    /// A card says which page it's for, and goes with that page alone.
+    #[tokio::test]
+    async fn a_card_names_its_page_and_goes_with_it() {
+        let home = tempfile::tempdir().unwrap();
+        let asks = BrowserAsks::for_home(home.path());
+        let sessions = ["ses_fixture".to_string()];
+        for (kind, passkey) in [("action", false), ("code", false), ("signIn", false), ("action", true)] {
+            if passkey { asks.mark_passkey("bank.example"); }
+            let mut changes = asks.changes();
+            let pending = tokio::spawn({
+                let asks = asks.clone();
+                async move { asks.ask(json!({"kind":kind,"session":"ses_fixture","host":"bank.example","instruction":"Approve it","password":true,"targetId":"BANK"}), &CancellationToken::new()).await }
+            });
+            changes.changed().await.unwrap();
+            let shown = match &asks.session_cards(&sessions)[0].card {
+                ExternalCard::Browser(card) => json!(card)["shown"].clone(),
+                ExternalCard::SignIn(card) => json!(card)["shown"].clone(),
+                _ => panic!(),
+            };
+            assert_eq!((&shown["page"], &shown["about"]), (&json!("BANK"), &json!("page")), "{kind}");
+            asks.page_closed("NEWS");
+            assert_eq!(asks.card_waiting().len(), 1);
+            asks.page_closed("BANK");
+            assert_eq!(pending.await.unwrap()["type"], "closed");
+            assert!(asks.card_waiting().is_empty());
+        }
     }
 
     #[tokio::test(start_paused = true)]

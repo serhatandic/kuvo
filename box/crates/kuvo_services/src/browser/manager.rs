@@ -1390,6 +1390,7 @@ impl Living {
                     tabs.frames.retain(|_, target| target != id);
                     tabs.notes.remove(id);
                     drop(tabs);
+                    self.asks.page_closed(id);
                     {
                         let mut rules = self
                             .preview_rules

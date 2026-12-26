@@ -11,6 +11,7 @@ mod fold;
 mod folder;
 mod integration;
 mod key;
+mod page;
 mod proposal;
 mod rest;
 mod several;
@@ -32,6 +33,7 @@ use kuvo_ui::{
     theme::space,
 };
 pub use fold::{Beside, on_box, open_over, over};
+pub use page::Pages;
 pub use several::Several;
 use sha2::{Digest as _, Sha256};
 
@@ -251,6 +253,10 @@ pub struct AskCard {
     answers: Option<Answers>,
     /// Opens a session one of these is asked in, where that isn't this conversation.
     opens: Option<Opens>,
+    /// How the page one of these is about opens beside the chat, where there's room for it.
+    pages: Option<Pages>,
+    /// The ask whose page the person went to from here.
+    went: Option<String>,
     /// The computer that asks, by its name.
     computer: Option<String>,
     /// Why nothing can be answered now, while that computer is away.
@@ -347,6 +353,8 @@ impl AskCard {
             faces: None,
             answers: None,
             opens: None,
+            pages: None,
+            went: None,
             tasks: Vec::new(),
             _words: subscription,
         }
@@ -968,6 +976,7 @@ impl AskCard {
             return;
         }
         match self.shown().cloned() {
+            Some(Ask::Permission(_)) if enter && !self.instead && self.page_first(cx) => self.open_page(window, cx),
             Some(ask @ (Ask::Permission(_) | Ask::Vault(_))) if enter && !self.instead => {
                 let choices = self.choices();
                 let marked = ask.keys().and_then(|keys| keys.of(key)).filter(|answer| *answer != "always");

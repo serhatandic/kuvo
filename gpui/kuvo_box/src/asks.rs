@@ -113,6 +113,9 @@ pub struct Shown {
     /// When it ends by itself (ms).
     #[serde(default)]
     pub until: Option<f64>,
+    /// The page of its computer's browser it's about, while that's open.
+    #[serde(default)]
+    pub page: Option<String>,
     /// Its buttons, where it has no choices of its own.
     #[serde(default)]
     pub yes: Option<String>,
