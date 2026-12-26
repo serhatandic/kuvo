@@ -396,7 +396,9 @@ for (const [who, own] of [["a member", 2], ["the main it had", 1]]) test(`a comp
   const ask = stranger.connect(await stranger.start().ready());
   await until(() => link(stranger).setup.primary === spare.key, "The stranger never led its own copy.", 60000);
   const operation = Buffer.alloc(16, 79).toString("base64url");
-  const sent = await ask("POST", `kuvo/computers/${target.key}/unlink-and-wipe`, { operation }, fromMac);
+  let sent;
+  // (It has just begun to lead: one sent in that moment is told to try again.)
+  await until(async () => (sent = await ask("POST", `kuvo/computers/${target.key}/unlink-and-wipe`, { operation }, fromMac)).status !== 409, () => sent.text, 20000);
   assert.equal(sent.status, 200, sent.text);
   const from = Buffer.from(spare.address, "base64url"), to = Buffer.from(target.address, "base64url");
   await lab.start().ready();
