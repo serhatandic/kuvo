@@ -1912,7 +1912,7 @@ test("a release prepared while the staging files are held is tried again by itse
 }, async t => {
   const binary = boxBinary();
   const { main, member } = await pairedUpdateComputers(t);
-  const { updateEnv, downloaded } = await fixtureReleaseFeed(t, Buffer.from("a pack that can't be unpacked"));
+  const { updateEnv, downloaded, releasePack } = await fixtureReleaseFeed(t, Buffer.from("a pack that can't be unpacked"), { holdPack: true });
   for (const peer of [main, member]) write(path.join(peer.home, "bin/box-version"), "0.8.0-beta.1\n");
   // (Held as a kernel lock by another process, as the keeper's repair holds it.)
   const lock = path.join(member.home, "run", ".release-staging.lock");
@@ -1922,9 +1922,11 @@ test("a release prepared while the staging files are held is tried again by itse
   await once(holder.stdout, "data");
   await Promise.all([main.start(binary, updateEnv).ready(), member.start(binary, updateEnv).ready()]);
   const failure = path.join(member.home, "run", "fleet-cannot.json");
-  await until(() => downloaded() >= 2, "both computers must fetch the release");
-  // Give the member time to meet the held lock.
-  await new Promise(resolve => setTimeout(resolve, 3000));
+  // The keeper marks the download before asking for the pack and clears the step after preparation.
+  const step = path.join(member.home, "run", "keeper-update-step");
+  await until(() => downloaded() >= 2 && fs.existsSync(step), "both computers must fetch the release");
+  releasePack();
+  await until(() => !fs.existsSync(step), "the member never finished its attempt with the staging lock held");
   const held = fs.existsSync(failure) ? readJSON(failure) : undefined;
   assert.notEqual(held?.reason, "operation would block", "a held lock must not be recorded as the release's failure");
   holder.stdin.end();

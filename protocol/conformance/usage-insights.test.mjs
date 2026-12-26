@@ -318,7 +318,8 @@ function antigravitySteps(home){
 async function insightsTokens(call){
   const response=await call('GET','kuvo/agents/api/kuvo/insights/summary?period=7&zone=UTC');
   assert.equal(response.status,200,response.text);
-  return response.json.data.totals.tokens;
+  const {settling,totals}=response.json.data;
+  return settling ? undefined : totals.tokens;
 }
 
 test('Each Antigravity call lands on the Kuvo step that made it, so no step is counted on top of agy’s own calls',async t=>{
@@ -339,9 +340,8 @@ test('An Antigravity history an earlier box counted is counted again once, as ag
   const earlier=box.start(boxBinary(process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN));
   const before=box.connect(await earlier.ready());
   let counted;
-  await until(async()=>(counted=await insightsTokens(before))>=3500,'The earlier box never counted the conversation');
-  await new Promise(resolve=>setTimeout(resolve,2000));
-  counted=await insightsTokens(before);
+  await until(async()=>(counted=await insightsTokens(before))>=3500,
+    ()=>'The earlier box never finished counting the conversation. Last settled count: '+counted);
   await earlier.stop();
   const call=box.connect(await box.start().ready());
   let last;
