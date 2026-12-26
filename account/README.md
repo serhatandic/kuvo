@@ -292,6 +292,10 @@ docker network connect edge-kuvoaccount <the edge proxy's container>   # or add 
 ```
 
 The edge project provisions the `edge-kuvoaccount` network in `scripts/create-networks.sh`.
+Before reloading the edge, enable Cloudflare Authenticated Origin Pulls on both relay
+names (`link.kuvo.run` and `kuvolink.porigam.com.tr`) and `sandbox-broker.kuvo.run`,
+as on `api.kuvo.run`. Check the edge's `cloudflare-aop.conf` on each host first.
+
 The server blocks in `nginx/kuvo-account.conf` use the shared http-level settings in
 `../relay/nginx/01-kuvo-common.conf`, the edge listen and TLS includes, and Let’s Encrypt
 certificates (the edge mounts `data/letsencrypt` at `/etc/letsencrypt`). HTTP serves ACME
