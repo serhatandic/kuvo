@@ -7,17 +7,20 @@ use std::path::Path;
 pub(crate) const UNREADABLE_JOURNAL: &str = "Kuvo was stopped part way through moving your sessions and can't tell how far it got, so it's changing nothing more. Try again; if this stays, send ~/.kuvo-code/updates/rehome/run.log to Kuvo's support.";
 const STEPS: &[(&str, &str)] = &[
     ("plan", "Checking this Mac"),
-    ("install", "Getting ready"),
-    ("keys", "Handing over your keys"),
     ("clone", "Copying your sessions and settings"),
     ("upgrade", "Bringing your settings along"),
     ("database", "Bringing your sessions up to date"),
     ("rewrite", "Pointing everything at its new place"),
     ("check", "Checking nothing is missing"),
+    ("install", "Getting ready"),
+    ("keys", "Handing over your keys"),
     ("place", "Putting everything in place"),
     ("fix", "Reconnecting your worktrees"),
     ("clear", "Finishing up"),
 ];
+/// The phase while macOS asks the person about this Mac's keys: the move waits for them.
+pub(crate) const ASKS: &str = "keys-asks";
+const ASKED: &str = "Kuvo is waiting for you: macOS asks whether it may use this Mac’s keys. Enter your Mac’s password and click Always Allow.";
 pub(crate) fn status(state: Option<&Value>) -> Value {
     let state = state.unwrap_or(&Value::Null);
     let overdue = matches!(state["state"].as_str(), Some("waiting" | "failed"))
@@ -93,7 +96,8 @@ pub fn rehome_status(home: &Home) -> Value {
             }
         }
         if journal["way"] == "move" && journal["run"].is_object() {
-            status["progress"] = progress(step);
+            let asks = step == "keys" && live_phase(home.root()).as_deref() == Some(ASKS);
+            status["progress"] = progress(if asks { ASKS } else { step });
         }
     } else {
         if status["state"] == "moving" {
@@ -153,6 +157,11 @@ pub fn progress(step: &str) -> Value {
     let count = STEPS.len();
     if step == "settle" {
         return json!({ "step": "done", "title": "Starting Kuvo on this Mac", "index": count, "of": count });
+    }
+    if step == ASKS {
+        let mut keys = progress("keys");
+        keys["waits"] = json!(ASKED);
+        return keys;
     }
     STEPS.iter().enumerate().find(|(_, (name, _))| *name == step)
         .map_or(Value::Null, |(index, (_, title))| json!({ "step": step, "title": title, "index": index + 1, "of": count }))

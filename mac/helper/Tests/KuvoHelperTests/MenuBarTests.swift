@@ -443,6 +443,18 @@ import Testing
         #expect(ServiceMark.image("../marks/claude") == nil)
     }
 
+    /// The desktop app says which file each service is drawn with (`MARKS`): the panel draws the same.
+    @Test @MainActor func theRingsUseTheDesktopAppsMarks() throws {
+        let gpui = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../../gpui").standardizedFileURL
+        let source = try String(contentsOf: gpui.appending(path: "kuvo_ui/src/icon.rs"), encoding: .utf8)
+        let marks = source.matches(of: /\("([a-z0-9-]+)", "(marks\/[a-z0-9-]+\.svg)", include_bytes!/)
+        #expect(marks.count >= 10, "the desktop app's list is found")
+        for mark in marks {
+            let drawn = NSImage(contentsOf: gpui.appending(path: "assets/\(mark.2)"))
+            #expect(drawn != nil && ServiceMark.image(String(mark.1))?.tiffRepresentation == drawn?.tiffRepresentation, "\(mark.1) is drawn with \(mark.2)")
+        }
+    }
+
     // MARK: Stand-in scenes (made-up names, never real data)
 
     static let standInAccounts: [AtWork.Account] = [

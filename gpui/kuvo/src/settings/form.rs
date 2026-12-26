@@ -341,7 +341,7 @@ impl FormSheet {
     /// from the page, it says so, and nothing's sent.
     fn read_again(&mut self, page: &kuvo_box::settings_pages::Page, saving: bool, cx: &mut Context<Self>) {
         self.rereads += 1;
-        self.page_read(page, cx);
+        self.offers_read(page, cx);
         let found = page.action(&self.target.row, &self.target.action).and_then(|(row, action)| Some((row, page.whole(action.form.as_ref()?))));
         let Some((row, mut fresh)) = found else {
             self.stale = true;
@@ -622,6 +622,66 @@ impl FormSheet {
     /// Show read goes from the sheet, and one still on its way never lands. Whether nothing's left
     /// to look at: a sheet with nothing to change here, whose row went or whose value moved.
     pub(super) fn page_read(&mut self, page: &kuvo_box::settings_pages::Page, cx: &mut Context<Self>) -> bool {
+        self.access_read(page, cx);
+        self.offers_read(page, cx)
+    }
+
+    /// Who may use an item, as the page has it now, under its open sheet: a row the person hasn't
+    /// touched is as it is now, one they changed keeps their choice, and bots heard of or gone since
+    /// come and go. Unless one they changed was changed there too (Save says so then), it's saved
+    /// against what it shows now.
+    fn access_read(&mut self, page: &kuvo_box::settings_pages::Page, cx: &mut Context<Self>) {
+        if !self.access_list() || self.sending {
+            return;
+        }
+        let Some((row, action)) = page.action(&self.target.row, &self.target.action) else { return };
+        let Some(mut fresh) = action.form.as_ref().map(|form| page.whole(form)).filter(|form| form.access_title.is_some()) else { return };
+        let was = fresh.revision.clone().unwrap_or_else(|| row.revision.clone());
+        if was == self.target.was && fresh.fields == self.form.fields && fresh.line == self.form.line {
+            return;
+        }
+        asks_first(&mut fresh, self.confirm.is_some(), &mut self.verified);
+        let mut both = false;
+        for field in &fresh.fields {
+            let then = as_opened(field);
+            let before = self.opened.get(&field.id).cloned();
+            let touched = before.is_some() && self.values.get(&field.id) != before.as_ref();
+            if touched {
+                both |= before.as_ref() != Some(&then);
+                continue;
+            }
+            if before.as_ref() != Some(&then) {
+                if let Some(opened) = self.verified.get_mut(&field.id) {
+                    *opened = field.value.clone().unwrap_or(Value::Null);
+                }
+                self.values.insert(field.id.clone(), then.clone());
+                self.opened.insert(field.id.clone(), then);
+            }
+        }
+        // (One that's gone and was given here stays to be seen, until it's saved or taken back.)
+        for field in std::mem::take(&mut self.form.fields) {
+            if fresh.fields.iter().any(|now| now.id == field.id) {
+                continue;
+            }
+            let value = self.values.get(&field.id);
+            if value != self.opened.get(&field.id) && value.is_some_and(|value| value != "no") {
+                both = true;
+                fresh.fields.push(field);
+            } else {
+                self.values.remove(&field.id);
+                self.opened.remove(&field.id);
+            }
+        }
+        if !both {
+            self.target.was = was;
+        }
+        self.form = fresh;
+        self.check_now(cx);
+        cx.notify();
+    }
+
+    /// What the form's fields offer from the page (an add's bots, where a kept value is read).
+    fn offers_read(&mut self, page: &kuvo_box::settings_pages::Page, cx: &mut Context<Self>) -> bool {
         // (Where it's read, not the check's words: an item renamed is still the same one.)
         fn place(shows: &Option<kuvo_box::settings_pages::Shows>) -> Option<(&str, &str, bool)> {
             shows.as_ref().map(|shows| (shows.route.as_str(), shows.field.as_str(), shows.local))
@@ -644,35 +704,16 @@ impl FormSheet {
                 self.values.entry(many.id.clone()).or_insert_with(|| json!([]));
                 cx.notify();
             }
+            // (Which computers haven't said their bots yet, where there's none to pick.)
+            if self.target.section == "vault" && field.id == "who" && let Some(ready) = current && ready.line != field.line {
+                field.line.clone_from(&ready.line);
+                cx.notify();
+            }
             let now = current.and_then(|now| now.shows.clone());
             if place(&field.shows) != place(&now) || (replaced && field.shows.is_some()) {
                 moved.push(field.id.clone());
             }
             field.shows = now;
-        }
-        // The bots an item's sheet can add, heard of or gone since: what's given or picked stays.
-        if self.access_list() && let Some(fresh) = fresh {
-            let has = |form: &Form, id: &str| form.fields.iter().any(|field| field.id == id);
-            let mut fields = Vec::new();
-            for field in &fresh.fields {
-                if let Some(at) = self.form.fields.iter().position(|had| had.id == field.id) {
-                    fields.push(self.form.fields.remove(at));
-                } else if field.id.starts_with("bot-") {
-                    self.set_up(field, cx);
-                    self.opened.insert(field.id.clone(), as_opened(field));
-                    fields.push(field.clone());
-                }
-            }
-            let gone = std::mem::take(&mut self.form.fields).into_iter().filter(|field| !has(fresh, &field.id));
-            let (kept, dropped): (Vec<_>, Vec<_>) = gone.partition(|field| !field.id.starts_with("bot-") || self.values.get(&field.id).is_some_and(|value| value != "no"));
-            for field in dropped {
-                self.values.remove(&field.id);
-                self.opened.remove(&field.id);
-            }
-            fields.extend(kept);
-            self.form.fields = fields;
-            self.form.line.clone_from(&fresh.line);
-            cx.notify();
         }
         for id in &moved {
             if self.showing.as_ref().is_some_and(|(reading, _)| reading == id) {

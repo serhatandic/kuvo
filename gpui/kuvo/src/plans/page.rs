@@ -516,7 +516,7 @@ impl PlansView {
                     .children(unheard.then(|| unheard_line(cx)))
                     .child(privacy(cx))
                     .button(close("Cancel"))
-                    .button(Button::new("plans-paying-again", "Reopen checkout").outlined().away()
+                    .button(Button::new("plans-paying-again", "Reopen Checkout").outlined().away()
                         .on_click(cx.listener(|this, _, _, cx| {
                             let Step::Paying { checkout, state: Pending, feedback, .. } = &mut this.step else { return };
                             let url = checkout.url.clone();
@@ -531,11 +531,11 @@ impl PlansView {
                 handoff("Payment received", line, check, self.order(cx), cx).child(privacy(cx))
             }
             Step::Paying { state: Declined, .. } => retry(
-                handoff("Card declined", "You weren’t charged. Try a different card.", StatusMark::failed(), self.order(cx), cx), "Try again"),
+                handoff("Card declined", "You weren’t charged. Try a different card.", StatusMark::failed(), self.order(cx), cx), "Try Again"),
             Step::Paying { state: Cancelled, .. } => retry(
-                handoff("Checkout cancelled", "If you already paid, it still counts. If not, close its page in your browser.", icon(IconName::Close), self.order(cx), cx), "Start again"),
+                handoff("Checkout cancelled", "If you already paid, it still counts. If not, close its page in your browser.", icon(IconName::Close), self.order(cx), cx), "Start Again"),
             Step::Paying { state: Expired, .. } => retry(
-                handoff("Checkout expired", "If you already paid, it still counts. If not, close its page in your browser and start again.", icon(IconName::Clock), self.order(cx), cx), "Start again"),
+                handoff("Checkout expired", "If you already paid, it still counts. If not, close its page in your browser and start again.", icon(IconName::Clock), self.order(cx), cx), "Start Again"),
         };
         Some(crate::overlay::sheet(
             "plans-sheet",

@@ -87,10 +87,59 @@ launchd() {
 # macOS runs what cron starts on the efficiency cores only, with everything that starts in turn. The
 # `@reboot` line's keeper would hold every agent and command there, for as long as the Mac is on.
 in_cron() { [ "$(uname -s)" = Darwin ] && launchd print "pid/$$" 2>/dev/null | grep -q 'name = com\.vix\.cron$'; }
+# Whether this runs at the low priority Kuvo gives agents: from an agent's shell. All it starts would too.
+lowered() {
+  set -- "${1:-$$}"
+  if [ -r "/proc/$1/stat" ]; then nice=$(sed 's/^.*) //' "/proc/$1/stat" | cut -d ' ' -f 17); else nice=$(ps -o nice= -p "$1" 2>/dev/null | tr -d ' '); fi
+  [ "${nice:-0}" -ge 15 ] 2>/dev/null
+}
+# Root can raise this very shell again. (Its disk access too, which the nice value doesn't bring back.)
+raise() { renice 0 -p $$ >/dev/null 2>&1; ionice -c 0 -p $$ >/dev/null 2>&1; ! lowered; }
+# Nobody else can on Linux: Kuvo's updater, which cron or the box started, starts the keeper anew then.
+# (`paused.low`: a stop from an agent's shell, after which the updater stays ten minutes for this alone.)
+# (One that's low itself would start the keeper low too: that one isn't asked.)
+updater_helps() {
+  local updater
+  updater=$(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' "$R/keeper-updater-owner" 2>/dev/null)
+  [ -n "$updater" ] && kill -0 "$updater" 2>/dev/null && ! lowered "$updater"
+}
+ask_updater() {
+  local moved new
+  [ -f "$R/paused.low" ] || updater_helps || return 1
+  # (It looks every five seconds, and renames the request as it takes it up. It's taken back the same way.)
+  echo $$ >"$R/keeper.asked" || return 1
+  another_keeper 10 asked; moved=$?
+  if [ "$moved" != 0 ] && ! mv "$R/keeper.asked" "$R/keeper.asked.$$" 2>/dev/null; then
+    # Its keeper is on its way, on a slow computer for a while. One that's too late doesn't come at all.
+    another_keeper 40 taken; moved=$?
+    new=$(cat "$R/keeper.taken" 2>/dev/null)
+    if [ "$moved" != 0 ] && [ "$new" != "$$" ] && keeper_verb "$new" keep; then kill "$new" 2>/dev/null; fi
+    rm -f "$R/keeper.taken"
+  fi
+  rm -f "$R/keeper.asked.$$"
+  return "$moved"
+}
+stopped_meanwhile() { [ -f "$R/off" ] || { [ -f "$R/paused" ] && [ "$(cat "$R/paused")" != "$stop" ]; }; }
+# Whether a keeper other than this one and the one before it has taken over within $1 seconds.
+# $2, after a request to the updater: `asked`, until it's taken up; `taken`, while the new keeper runs.
+# (By the clock: on a busy computer each look takes a while.)
+another_keeper() {
+  deadline=$(($(date +%s) + $1))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    other=$(cat "$R/box.pid" 2>/dev/null)
+    [ "$other" != "$$" ] && [ "$other" != "$before" ] && keeper_here "$other" && return 0
+    case "${2-}" in
+    asked) stopped_meanwhile && return 1; [ -f "$R/keeper.asked" ] || return 1 ;;
+    taken) stopped_meanwhile && return 1; other=$(cat "$R/keeper.taken" 2>/dev/null); [ "$other" = "$$" ] || keeper_verb "$other" keep || return 1 ;;
+    esac
+    sleep 0.1
+  done
+  return 1
+}
 xml() { printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
 # Has launchd start this keeper anew, in the account's background session: cron's own kind, there before
 # anyone signs in. The job only starts it, then takes itself away. False when no other keeper took over.
-leave_cron() {
+ask_launchd() {
   job="$R/keeper-job.plist"; domain="user/$(id -u)"; label=run.kuvo.code.keeper
   control=/bin/launchctl; [ -z "${KUVO_TEST_UNINSTALL_TOOLS-}" ] || control="$KUVO_TEST_UNINSTALL_TOOLS/launchctl"
   (
@@ -111,13 +160,7 @@ leave_cron() {
   started=$?
   rm -f "$job"
   [ "$started" -eq 0 ] || return 1
-  # (By the clock: on a busy Mac each look takes a while.)
-  deadline=$(($(date +%s) + 10))
-  while [ "$(date +%s)" -lt "$deadline" ]; do
-    other=$(cat "$R/box.pid" 2>/dev/null)
-    [ "$other" != "$$" ] && keeper_here "$other" && return 0
-    sleep 0.1
-  done
+  another_keeper 10 && return 0
   launchd bootout "$domain/$label" 2>/dev/null
   return 1
 }
@@ -362,8 +405,10 @@ box)
   env -i HOME="$HOME" PATH="$PATH" "$@" "$S" sh "$keeper" keep </dev/null >>"$log" 2>&1 9>&- &
   child=$!
   message="Kuvo couldn’t confirm its keeper started in time."
-  attempt=0
-  while [ "$attempt" -lt 100 ]; do
+  # A keeper from an agent's shell waits up to 50 seconds for another in its place: it's waited for
+  # while it's there, and 20 seconds after it left. (By the clock: on a slow computer each look takes a while.)
+  deadline=$(($(date +%s) + 90))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
     if keeper_here "$(cat "$R/box.pid" 2>/dev/null)"; then
       echo "Kuvo's keeper started." >&2
       exit 0
@@ -373,13 +418,13 @@ box)
         # A setsid implementation may fork and exit successfully while the
         # actual keeper is still starting. Its PID record is the confirmation.
         child=
+        deadline=$(($(date +%s) + 20))
       else
         status=$?
         message="Kuvo couldn’t start its keeper. The launch command exited with status $status."
         break
       fi
     fi
-    attempt=$((attempt + 1))
     sleep 0.1
   done
   message="$message See $log for details."
@@ -410,14 +455,23 @@ keep)
     (umask 077; printf '%s %s\n' "$$" "$KUVO_MACHINE_HELPER_PID" >"$R/machine-keeper.$$" && mv -f "$R/machine-keeper.$$" "$R/machine-keeper") || exit 1
   fi
   # (Also after an update, which this keeper goes on through: what it starts next is out of there.)
+  before=$(cat "$R/box.pid" 2>/dev/null)
   if [ -z "${KUVO_MACHINE_HELPER_PID-}" ] && in_cron; then
-    if leave_cron; then echo "Kuvo's keeper was started again outside cron." >&2; exit 0; fi
+    if ask_launchd; then echo "Kuvo's keeper was started again outside cron." >&2; exit 0; fi
     echo "Kuvo's keeper stays with cron, which macOS runs slower: launchd didn't start another." >&2
+  # (Not on a Mac's own box, whose Kuvo Helper brings its own keeper, nor in WSL, whose Windows task does.)
+  elif lowered && ! own_mac && [ ! -f "$R/wsl-task" ]; then
+    stop=$(cat "$R/paused" 2>/dev/null) elsewhere=
+    if [ "$(uname -s)" = Darwin ]; then ask_launchd && elsewhere=1; else raise || { ask_updater && elsewhere=1; }; fi
+    if [ -n "$elsewhere" ]; then echo "Kuvo's keeper was started again at the ordinary priority." >&2; exit 0; fi
+    # Stopped or turned off while it waited, when it wasn't the recorded keeper yet: that counts.
+    if stopped_meanwhile; then echo "Kuvo was stopped meanwhile." >&2; exit 0; fi
+    ! lowered || echo "Kuvo's keeper stays at the low priority of the agent that started it: nothing here could start another." >&2
   fi
   selected=$(bin_target)
   # A keeper starting is Kuvo on this Mac starting again (at login, or as the app opens): a stop
   # until then (`pause`) is over. Publish only once startup has succeeded.
-  rm -f "$R/paused" || { echo "Kuvo couldn’t clear the pause mark." >&2; exit 1; }
+  rm -f "$R/paused" "$R/paused.low" || { echo "Kuvo couldn’t clear the pause mark." >&2; exit 1; }
   echo $$ >"$R/box.pid" || { echo "Kuvo couldn’t record its keeper." >&2; exit 1; }
   echo "Kuvo's keeper is watching this computer." >&2
   # Keep the computer awake on power while its keeper runs, as before. (One that watches the keeper
@@ -749,14 +803,16 @@ pause)
   # opened or the computer restarts. WSL and a sandbox are started and stopped from outside.
   own_mac || { [ "$(uname -s)" = Linux ] && [ ! -f "$R/wsl-task" ] && [ -z "${KUVO_RENTAL_ID-}" ] && [ ! -f "$R/rental-broker.json" ]; } ||
     { echo "Kuvo can't be stopped until it next starts on this computer." >&2; exit 3; }
-  touch "$R/paused" || exit 1
+  if [ "$(uname -s)" = Linux ] && lowered && updater_helps; then touch "$R/paused.low" || exit 1; fi
+  # (Its number tells this stop from one before it, to a keeper that's still starting.)
+  echo $$ >"$R/paused" && rm -f "$R/keeper.asked" || exit 1
   stop_clients && stop_keeper || { echo "Kuvo couldn't finish stopping on this computer." >&2; exit 1; }
   echo "Kuvo is stopped on this computer until it next starts." >&2
   ;;
 off)
   # Used by removal and scratch installations: no worker may restart.
   touch "$R/off" || exit 1
-  rm -f "$R/link.needed" "$R/serve.needed" "$R/stopped"
+  rm -f "$R/link.needed" "$R/serve.needed" "$R/stopped" "$R/paused.low" "$R/keeper.asked"
   stop_clients && stop_keeper || { echo "Kuvo couldn't finish turning off on this computer." >&2; exit 1; }
   echo "Kuvo is turned off on this computer." >&2
   ;;

@@ -1,5 +1,5 @@
 //! Move coding-agent histories with the folders used by their sessions.
-use super::{database::Rekey, paths::PathMap};
+use super::{database::Rekey, paths::PathMap, publication::given_back::tried_again};
 use crate::{Disk, Error, entries, metadata};
 use kuvo_store::files;
 use serde::{Deserialize, Serialize};
@@ -8,6 +8,7 @@ use std::{
     collections::BTreeSet,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
 pub(super) fn folders(source: &Path, databases: &[Rekey]) -> Result<BTreeSet<String>, Error> {
@@ -288,25 +289,7 @@ impl External {
 
     pub(super) fn validate(&self, account: &Path) -> Result<(), Error> {
         let roots = agent_dirs(account);
-        for entry in &self.0 {
-            let parent = entry.from.parent().filter(|parent| parent.is_absolute());
-            if parent != entry.to.parent()
-                || !roots.iter().any(|root| Some(root.as_path()) == parent)
-                || entry
-                    .from
-                    .components()
-                    .chain(entry.to.components())
-                    .any(|part| part == std::path::Component::ParentDir)
-                || parent.is_none_or(|path| {
-                    !metadata(path).is_ok_and(|meta| meta.is_some_and(|meta| meta.is_dir()))
-                })
-            {
-                return Err(super::invalid(
-                    "The saved move has an invalid coding-agent history path.",
-                ));
-            }
-        }
-        Ok(())
+        self.0.iter().try_for_each(|entry| entry.validate(&roots))
     }
 
     pub(super) fn apply(&self, mut first: impl FnMut()) -> Result<(), Error> {
@@ -326,14 +309,20 @@ impl External {
     }
 
     pub(super) fn undo(&self) -> Result<(), Error> {
+        self.0.iter().rev().try_for_each(Relocation::undo)
+    }
+
+    /// Whether there's nothing left to try again. `in_use`: a new Kuvo's agents may have history in the same
+    /// folders since then, which keeps its name.
+    pub(super) fn put_back(&self, account: &Path, in_use: Option<SystemTime>) -> bool {
+        let roots = agent_dirs(account);
+        let mut all = true;
         for entry in self.0.iter().rev() {
-            if let (None, Some(to)) = (metadata(&entry.from)?, metadata(&entry.to)?)
-                && entry.matches(&to)
-            {
-                files::place_mac_entry(&entry.to, &entry.from)?;
+            if let Err(error) = entry.named(&roots).and_then(|()| if in_use.is_some_and(|since| changed_since(&entry.to, since)) { Ok(()) } else { entry.undo() }) {
+                all &= !tried_again(entry.to.display(), &error);
             }
         }
-        Ok(())
+        all
     }
 
     pub(super) fn retire_caches(&self) -> Result<(), Error> {
@@ -350,7 +339,47 @@ impl External {
     }
 }
 
+/// Whether something was written in a history folder since. (Not where that can't be told: it's tried again.)
+fn changed_since(folder: &Path, since: SystemTime) -> bool {
+    let changed = |path: &Path| std::fs::symlink_metadata(path).and_then(|meta| meta.modified()).is_ok_and(|at| at >= since);
+    changed(folder) || entries(folder).unwrap_or_default().iter().any(|entry| changed(&entry.path()))
+}
+
+const INVALID: &str = "The saved move has an invalid coding-agent history path.";
+
 impl Relocation {
+    fn validate(&self, roots: &[PathBuf]) -> Result<(), Error> {
+        self.named(roots)?;
+        if !self.from.parent().is_some_and(|parent| metadata(parent).is_ok_and(|meta| meta.is_some_and(|meta| meta.is_dir()))) {
+            return Err(super::invalid(INVALID));
+        }
+        Ok(())
+    }
+
+    fn named(&self, roots: &[PathBuf]) -> Result<(), Error> {
+        let parent = self.from.parent().filter(|parent| parent.is_absolute());
+        if parent != self.to.parent()
+            || !roots.iter().any(|root| Some(root.as_path()) == parent)
+            || self
+                .from
+                .components()
+                .chain(self.to.components())
+                .any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err(super::invalid(INVALID));
+        }
+        Ok(())
+    }
+
+    fn undo(&self) -> Result<(), Error> {
+        if let (None, Some(to)) = (metadata(&self.from)?, metadata(&self.to)?)
+            && self.matches(&to)
+        {
+            files::place_mac_entry(&self.to, &self.from)?;
+        }
+        Ok(())
+    }
+
     fn matches(&self, meta: &std::fs::Metadata) -> bool {
         self.device == meta.dev() && self.inode == meta.ino()
     }

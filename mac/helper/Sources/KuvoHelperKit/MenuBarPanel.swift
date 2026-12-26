@@ -16,13 +16,17 @@ public enum ServiceMark {
         #endif
     }()
 
+    /// The services drawn with another's mark, as the desktop app has them (`MARKS`, gpui/kuvo_ui/src/icon.rs:
+    /// a test holds these to it): Grok Build kept the id it had as Cursor.
+    private static let drawnAs = ["cursor": "grok"]
+
     @MainActor private static var loaded: [String: NSImage?] = [:]
 
     @MainActor public static func image(_ service: String) -> NSImage? {
         // (An id is the box's word: letters, digits and dashes, never a path.)
         guard !service.isEmpty, service.allSatisfy({ $0.isASCII && ($0.isLowercase || $0.isNumber || $0 == "-") }), let folder else { return nil }
         if let known = loaded[service] { return known }
-        let image = NSImage(contentsOf: folder.appending(path: "\(service).svg"))
+        let image = NSImage(contentsOf: folder.appending(path: "\(drawnAs[service] ?? service).svg"))
         image?.isTemplate = true
         loaded[service] = image
         return image

@@ -278,7 +278,7 @@ fn a_box_that_never_starts_is_said_and_tried_again(cx: &mut TestAppContext) {
     bundle.says("status", None, 0, &[r#"{"verdict":"ours","verb":null,"status":{}}"#]);
     here.answers(&StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
     click(cx, "launch-again");
-    assert_eq!(verbs(&bundle), ["status", "new", "new", "status"]);
+    assert_eq!(verbs(&bundle), ["status", "new", "new", "status", "status"]);
     assert!(opened(&launch, cx));
 }
 
@@ -573,7 +573,7 @@ fn a_mac_whose_kuvo_is_here_but_isnt_running_says_so_quietly(cx: &mut TestAppCon
     // Its helper wasn't in place: `new` starts it (the box's word), still with no card.
     bundle.says("status", None, 0, &[r#"{"verdict":"ours","verb":"new","status":{}}"#]).says("new", None, 0, &[r#"{"result":"nothing","verdict":"ours","started":true,"status":{}}"#]);
     click(cx, "launch-again");
-    assert_eq!(verbs(&bundle), ["status", "new", "status", "new"]);
+    assert_eq!(verbs(&bundle), ["status", "new", "status", "status", "new"], "(once more for what it offers)");
     assert!(!shown(cx, "first-run-card"));
     here.answers(&StandIn::at(Replies::Never, NOW));
     wait(cx, Duration::from_millis(500));
@@ -1051,4 +1051,91 @@ fn on_linux_and_windows_a_kuvo_that_hangs_is_restarted_from_the_same_card(cx: &m
     wait(cx, Duration::from_secs(1));
     assert_eq!(stands(&launch, cx), Stands::Running);
     assert!(!shown(cx, "fleet-chip-warning") && !shown(cx, "fleet-here-ways"));
+}
+
+const ASKS: &str = r#""startFresh":{"title":"Start fresh on this Mac?","says":["Kuvo opens empty, without your sessions and bots.","Nothing is deleted."],"confirm":"Start Fresh"}"#;
+
+fn failed_move() -> String {
+    format!(r#"{{"result":"failed","message":"Kuvo couldn't move your sessions this time.","verdict":"app-07",{ASKS},"status":{{{STEPS}}}}}"#)
+}
+
+/// What a move can't get past is left behind only on the person's word: asked first, gone back from,
+/// and then a new Kuvo is set up and opens.
+#[gpui::test]
+fn a_move_that_fails_offers_to_start_fresh_beside_try_again(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, installer) = carried(made.path());
+    bundle.says("status", None, 0, &[&to_move()]);
+    bundle.says("move", None, 1, &[&failed_move()]);
+    bundle.says("fresh", Some(1), 1, &[&format!(r#"{{"result":"failed","message":"This Mac is full.",{ASKS}}}"#)]);
+    bundle.says("fresh", None, 0, &[DONE]);
+    let here = Here::default();
+    let (launch, cx) = open(cx, installer, &here);
+    assert!(shown(cx, "launch-again") && shown(cx, "launch-fresh"));
+    // Return is Try Again's, not this.
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(verbs(&bundle), ["status", "move", "status", "move"]);
+    click(cx, "launch-fresh");
+    assert!(shown(cx, "launch-fresh-says") && !shown(cx, "launch-again") && !shown(cx, "launch-steps"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(shown(cx, "launch-steps") && shown(cx, "launch-again") && !shown(cx, "launch-fresh-says"));
+    click(cx, "launch-fresh");
+    click(cx, "launch-fresh-back");
+    assert!(shown(cx, "launch-again"));
+    assert_eq!(verbs(&bundle).len(), 4, "nothing ran on the question alone");
+    // It failed as well: said why, and asked again if it's wanted again.
+    click(cx, "launch-fresh");
+    click(cx, "launch-fresh-go");
+    assert_eq!(line(&launch, cx), "Couldn’t start fresh");
+    assert_eq!(message(&launch, cx).as_deref(), Some("This Mac is full."));
+    assert!(shown(cx, "launch-again") && shown(cx, "launch-fresh") && !shown(cx, "launch-fresh-says"));
+    here.answers(&StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
+    click(cx, "launch-fresh");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(verbs(&bundle)[4..], ["fresh", "fresh"]);
+    assert!(opened(&launch, cx));
+    assert!(shown(cx, "first-run"));
+}
+
+/// An installer that ends without a word (killed, or the Mac short of memory) can't offer it: the box is
+/// asked once that's drawn. So it is where a Kuvo just moved never answers.
+#[gpui::test]
+fn starting_fresh_is_offered_where_the_move_ended_without_a_word_or_its_kuvo_never_answers(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, installer) = carried(made.path());
+    bundle.says("status", Some(1), 0, &[&to_move()]);
+    bundle.says("status", None, 0, &[&format!(r#"{{"verdict":"stuck","verb":"move",{ASKS},"status":{{{STEPS}}}}}"#)]);
+    bundle.says("move", Some(1), 3, &["not an answer"]);
+    bundle.says("move", None, 0, &[DONE]);
+    bundle.says("new", None, 0, &[DONE]);
+    let here = Here::default();
+    let (launch, cx) = open(cx, installer, &here);
+    assert_eq!(line(&launch, cx), "Couldn’t move your sessions");
+    assert!(shown(cx, "launch-fresh"));
+    // Tried again it's done, but doesn't come up. Nothing is offered while it's waited for.
+    click(cx, "launch-again");
+    wait(cx, Duration::from_secs(30));
+    assert!(!shown(cx, "launch-fresh"));
+    for _ in 0..4 {
+        wait(cx, Duration::from_secs(60));
+    }
+    assert_eq!(line(&launch, cx), "Kuvo didn’t start");
+    assert!(shown(cx, "launch-again") && shown(cx, "launch-fresh"));
+}
+
+#[gpui::test]
+fn a_move_that_waits_for_the_mac_s_password_says_so_until_its_given(cx: &mut TestAppContext) {
+    let made = tempfile::tempdir().unwrap();
+    let (bundle, installer) = carried(made.path());
+    let at = |waits: &str| format!(r#"{{"verdict":"waits","verb":null,"status":{{"progress":{{"step":"check","title":"Checking nothing is missing","index":4,"of":5{waits}}},{STEPS}}}}}"#);
+    bundle.says("status", None, 0, &[&at(r#","waits":"Kuvo is waiting for you.""#)]);
+    let here = Here::default();
+    let (_launch, cx) = open(cx, installer, &here);
+    assert!(shown(cx, "launch-waits") && !shown(cx, "launch-fresh"));
+    bundle.says("status", None, 0, &[&at("")]);
+    wait(cx, Duration::from_secs(2));
+    assert!(!shown(cx, "launch-waits") && shown(cx, "launch-steps"));
 }

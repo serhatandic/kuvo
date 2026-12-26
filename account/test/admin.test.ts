@@ -532,7 +532,7 @@ for (const override of [false, true]) describe("test payments with override " + 
   it("never opens to the public and only lets the owner test with an explicit override", async () => {
     const { rentals, toggle } = await browser();
     assert.match(rentals.text, /test mode/);
-    assert.match(rentals.text, /New paid rentals are off\. Grants still start\./);
+    assert.match(rentals.text, /New paid rentals are off\. Grants and checkouts already opened still start\./);
     assert.equal((await toggle("on")).status, override ? 303 : 409);
     await setCapacity(4);
     const token = await signIn("other@example.test");

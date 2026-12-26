@@ -3982,6 +3982,46 @@ fn an_items_sheet_offers_the_pages_bots_and_those_heard_of_since(cx: &mut TestAp
     stand_in.with_vault(|vault| assert_eq!(vault.sent.last().expect("saved").2["bot-bot_31"], "ask"));
 }
 
+/// Access changed from another computer while an item's sheet is open: a row nobody touched here is
+/// as it is now, so saving never gives back what was just taken; one picked here keeps its pick.
+#[gpui::test]
+fn an_open_access_sheet_follows_what_changed_elsewhere(cx: &mut TestAppContext) {
+    let _asked = confirming(cx, true);
+    let (stand_in, _workspace, cx, view) = vault_page(cx, "three");
+    stand_in.with_vault(|vault| {
+        vault.access_list(2, false);
+        vault.bots_on_three(6, false);
+    });
+    view.update(cx, |view, cx| view.try_again_tab(cx));
+    park(cx);
+    let page: kuvo_box::settings_pages::Page = serde_json::from_value(stand_in.with_vault(|vault| vault.page())).unwrap();
+    let (row, who) = page.action("item-v_github0001", "who").expect("Who Can Use It…");
+    let form = who.form.clone().expect("its form");
+    view.update(cx, |view, cx| view.act(kuvo::settings::Act::Form { at: kuvo::settings::At::of("vault", row), action: "who".into(), form: form.into() }, cx));
+    park(cx);
+    let values = |cx: &mut VisualTestContext| {
+        let values = view.read_with(cx, |view, cx| view.form().expect("still open").read(cx).values(cx));
+        ["bot-bot_1", "bot-bot_3", "bot-bot_5"].map(|id| values[id].as_str().unwrap().to_owned())
+    };
+    assert_eq!(values(cx), ["own", "ask", "no"]);
+    let sheet = view.read_with(cx, |view, _| view.form().cloned()).unwrap();
+    sheet.update(cx, |sheet, cx| sheet.pick("bot-bot_5", json!("ask"), cx));
+    let change = |cx: &mut VisualTestContext, bot: &str, how: &str| {
+        stand_in.with_vault(|vault| vault.access_changed("item-v_github0001", bot, how));
+        view.update(cx, |view, cx| view.try_again_tab(cx));
+        park(cx);
+    };
+    change(cx, "bot_1", "ask");
+    assert_eq!(values(cx), ["ask", "ask", "ask"]);
+    // Taken away there: gone here too, and still among those that can be added.
+    change(cx, "bot_3", "no");
+    assert_eq!(values(cx), ["ask", "no", "ask"]);
+    assert!(shown(cx, "access-mode-bot-bot_1") && !shown(cx, "access-mode-bot-bot_3"));
+    click(cx, "settings-form-submit");
+    let sent = stand_in.with_vault(|vault| vault.sent.last().expect("saved").2.clone());
+    assert_eq!((&sent["bot-bot_1"], &sent["bot-bot_3"], &sent["bot-bot_5"]), (&json!("ask"), &json!("no"), &json!("ask")));
+}
+
 #[gpui::test]
 fn vault_access_list_adds_edits_and_removes_before_saving(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
