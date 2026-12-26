@@ -997,6 +997,39 @@ async fn a_leader_that_plans_as_it_opens_gets_one_answer_and_hears_later_news_fr
     .unwrap()
 }
 
+/// What the chat tells the leader of a member (its name, its conversation) names it in every action.
+#[tokio::test]
+async fn a_leader_names_a_member_as_the_group_chat_does_and_hears_what_comes_next() {
+    timeout(LIMIT, async {
+        let mut a = Machine::single().await;
+        let r = a.open_here("Which index?", json!([{"bot":"bot_expert"},{"session":BUILD}])).await;
+        let points = json!([{"id":"p","question":"Which?","sources":[
+            {"id":"a","role":"Archive","member":{"bot":"archive"},"essential":true},
+            {"id":"b","role":"Build","member":{"bot":"Builder"}},
+        ]}]);
+        let planned = a.answer(LEAD, "group_chat_plan", json!({"group_chat":r,"points":points})).await;
+        assert!(!planned.refused && planned.text.contains("End your turn now."), "{}", planned.text);
+        a.complete(LEAD).await;
+        a.ask(json!({"session":EXPERT}), need("a")).await;
+        a.say(EXPERT, "The archive says B-tree.").await;
+        let sources = a.saved(&r).agenda[0].plan.sources.iter().map(|s| s.member.clone()).collect::<Vec<_>>();
+        assert_eq!(sources, [Some(MemberId::Bot("bot_expert".into())), Some(MemberId::Session(BUILD.into()))]);
+        a.take(LEAD).await;
+        let ask = |member: Value| json!({"point":"p","question":"And you?","member":member});
+        let nobody = a.refused(LEAD, "group_chat_floor", ask(json!({"bot":"Nobody"}))).await;
+        assert!(nobody.contains("one of those in this group chat"), "{nobody}");
+        // Answered: what's left is someone else's, and it says what that is.
+        let answered = a.refused(LEAD, "group_chat_floor", ask(json!({"bot":"Archive"}))).await;
+        assert!(answered.contains("needs") && answered.contains(r#""source":"b""#), "{answered}");
+        // A question without its need goes for the one that's theirs.
+        a.call(LEAD, "group_chat_floor", ask(json!({"bot":"Builder"}))).await;
+        a.say(BUILD, "So does the code.").await;
+        assert!(a.saved(&r).messages.iter().any(|m| m.text == "So does the code."));
+    })
+    .await
+    .unwrap()
+}
+
 #[test]
 fn the_bot_you_asked_tells_you_the_first_result_once_even_after_another_leads() {
     let (home, r) = run_cold(async {
@@ -2817,6 +2850,10 @@ async fn a_part_for_a_bot_you_deleted_goes_back_to_the_leader() {
             assert!(a.take(LEAD).await["text"].as_str().unwrap().contains("Review"));
             a.complete(LEAD).await;
             assert!(a.told().await.contains(&format!("had it first: {name} was deleted.")));
+            // Its row among the members knows it too, rather than still looking for it.
+            let chat = a.detail_told(&r).await;
+            let row = chat["members"].as_array().unwrap().iter().find(|m| m["person"]["name"] == name).unwrap();
+            assert_eq!((&row["available"], &row["words"]), (&json!(false), &json!(format!("{name} was deleted."))));
             relay.abort();
         }
     })

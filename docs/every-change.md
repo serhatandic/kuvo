@@ -2498,3 +2498,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Something too large to send to another of your computers, like files over 12 MB together saved with a Work Queue item there, says so at once. Before, it could go on saying it was saving.
 - A bot being moved to another computer stays in its place in the sidebar, among your pins and in its open conversation the whole time, on every computer, and its row says where it’s going. Before, it was gone from the lists until the move was over. Bots are now in the order you made them, Chief first, whichever computer each is on.
 - After a bot moved to another computer, what it’s told about its memory there comes with the memory itself. Before, it could read as if its memory were empty. Its watches run in its own folder there at once.
+- A bot can be made, changed or suggested with an effort on a model of an OpenCode account, like OpenCode Go. Before, Kuvo said that the model’s efforts can’t be read now, or asked you to sign in.
+- When you tell Chief you’d like someone for work that repeats, it suggests a new bot on a card more reliably, instead of taking the work into its own job. The card’s job says where the bot finds its files.
+- In a group chat, the bot that leads finds its way faster: it may call the others by name, a question goes to what that member was to answer, and each step says what comes next.
+- A member of a group chat that was deleted is shown as deleted. Before, its row said “Checking…” for good.
