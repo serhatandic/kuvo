@@ -464,4 +464,23 @@ mod tests {
         allow(check).await.unwrap();
         assert_eq!(wakes.allow_watch("ses_a", "Nope", "make", || Ok(())).await.unwrap_err().status, StatusCode::NOT_FOUND);
     }
+
+    /// A conversation that's being deleted has no watch to ask about: it's gone, not one that asks first.
+    #[tokio::test]
+    async fn one_being_deleted_is_not_found_before_its_rules_are_looked_at() {
+        let home = tempfile::tempdir().unwrap();
+        let bot = home.path().join("bots/bot_a");
+        std::fs::create_dir_all(&bot).unwrap();
+        std::fs::write(bot.join("session"), "ses_a").unwrap();
+        let engine = kuvo_engine::Engine::new(home.path().to_owned(), Default::default()).unwrap();
+        let wakes = Wakes::new(home.path(), engine, Taken::No.go_on(home.path()).unwrap());
+        let rules = serde_json::json!({"permissions": [{"action": "shell", "resource": "make *", "effect": "ask"}]});
+        kuvo_store::settings::save(home.path(), rules.as_object().unwrap()).unwrap();
+        let set = async || wakes.add_watch("ses_a", "1h", "make all", None, "Say so.", By::Other).await.unwrap_err().status;
+        assert_eq!(set().await, StatusCode::CONFLICT);
+        let deleting = home.path().join("run/bots-deleting");
+        std::fs::create_dir_all(&deleting).unwrap();
+        std::fs::write(deleting.join("bot_a.json"), r#"{"id": "bot_a", "session": "ses_a", "trash": "bot-a", "retired": false, "groups": false, "conversation": false}"#).unwrap();
+        assert_eq!(set().await, StatusCode::NOT_FOUND);
+    }
 }
