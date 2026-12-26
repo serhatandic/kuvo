@@ -226,6 +226,28 @@ fn a_new_computer_gets_the_whole_list_in_pages_from_whoever_has_it() {
 }
 
 #[test]
+fn an_oversize_answer_is_reported_once_and_waits_for_a_new_list() {
+    let now = Instant::now();
+    let mut setup = Setup::of(2);
+    setup.add(0..30);
+    let around = setup.around(1);
+    setup.computers[1].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
+    let (from, ask) = setup.computers[1].list.asks(&around, later(now, 20)).unwrap().remove(0);
+    let ask: Ask = serde_json::from_value(ask["ask"].clone()).unwrap();
+    let mut answer = setup.computers[0].list.answers(&ask).unwrap().remove(0);
+    answer["page"]["of"] = json!(MOST_PAGES + 1);
+    let page = || serde_json::from_value(answer["page"].clone()).unwrap();
+    let list = &mut setup.computers[1].list;
+    assert!(list.given(from, page()).is_err());
+    assert!(!list.given(from, page()).unwrap());
+    assert!(list.asks(&around, later(now, 60)).unwrap().is_empty());
+    assert!(list.closed(&around, later(now, 60)).unwrap().is_some());
+    setup.add(30..31);
+    setup.share(later(now, 120));
+    assert_eq!(setup.has(1).len(), 31);
+}
+
+#[test]
 fn rows_a_member_made_up_or_left_out_are_never_taken() {
     let now = Instant::now();
     let mut setup = Setup::of(3);
