@@ -36,6 +36,8 @@ use tokio_util::sync::CancellationToken;
 /// How long a call keeps trying to reach a relay that's restarting.
 const RETRY_FOR: Duration = Duration::from_secs(80);
 const NOTIFY_WAIT: Duration = Duration::from_secs(5);
+/// How long it may be refused before it counts as not allowed (a sandbox the agent's team set, say).
+const REFUSED: Duration = Duration::from_secs(2);
 const TOOLS: &str = "Kuvo's tools";
 
 /// What it's given: the relay's socket, this session's key, and the longest a tool may take.
@@ -65,6 +67,8 @@ struct Unreached {
     why: Option<String>,
     /// Waiting for it doesn't help.
     known: bool,
+    /// Since when this program isn't allowed to.
+    refused: Option<Instant>,
 }
 
 #[derive(Clone)]
@@ -94,7 +98,7 @@ impl Relay {
 
     /// Kuvo knows why it can't be reached.
     pub fn with_problem(self, why: String) -> Self {
-        *self.unreached() = Unreached { why: Some(why), known: true };
+        *self.unreached() = Unreached { why: Some(why), known: true, refused: None };
         self
     }
 
@@ -174,7 +178,10 @@ impl Relay {
                     return Err(Failed::Known);
                 }
                 unreached.why = Some(error.to_string());
-                return Err(Failed::Unreached);
+                // (A socket just being made is refused for a moment.)
+                let since = (error.kind() == io::ErrorKind::PermissionDenied).then(|| unreached.refused.unwrap_or_else(Instant::now));
+                unreached.refused = since;
+                return Err(if since.is_some_and(|since| since.elapsed() >= REFUSED) { Failed::Known } else { Failed::Unreached });
             }
         };
         let (mut sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(stream)).await.map_err(|_| Failed::Unreached)?;

@@ -9,7 +9,7 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { crc32 } from "node:zlib";
-import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, request, scratch, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
+import { boxBinary, boxCommand, isolatedEnv, localRelay, openLine, privateHome, readJSON, request, scratch, toldHeader, until, write, yourInstructions } from "./adapter.mjs";
 import { askFirst, assertMatch, headers, holderRecords, idles, keptListener, sessionAsks, stopFixtureHolders, stopPids, texts, toolCalls, transcript, twoReleases } from "./claude.mjs";
 import { CURSOR_PROVIDER, cursorRuntimeFolder, resolveCursorBun, scriptedCursor, seedCursorAuth, seedCursorSession, writeStandInCursorSdk } from "./cursor.mjs";
 
@@ -839,4 +839,41 @@ test("Cursor does not send a prompt when its native conversation ID cannot be sa
   } finally {
     feed.close();
   }
+});
+
+// Its SDK starts the programs it's given with a run. Where they may not connect to the box (a team's
+// own rules can put them in a sandbox), the conversation says so, once, and goes on without them.
+test("Cursor reaches Kuvo's tools through a program it starts, and says when it can't", {
+  timeout: 90000,
+  skip: process.platform === "win32" || process.getuid?.() === 0 ? "A folder closed to its own user needs an unprivileged Unix process." : false,
+}, async (t) => {
+  const cur = await scriptedCursor({ released: true });
+  const closed = path.join(cur.control, "cursor-fenced");
+  t.after(async () => {
+    if (fs.existsSync(closed)) fs.chmodSync(closed, 0o700);
+    await cur.close();
+  });
+  const long = { steps: [{ type: "text-delta", text: "Done." }, { wait: 10500 }], result: { status: "finished" } };
+  cur.script("go", long);
+  for (const id of ["ses_reaches", "ses_fenced"]) cur.seed(id, { state: { cursorAskNoted: true } });
+  await cur.start();
+  const notices = async (id) => (await cur.rows(id)).filter((row) => row.type === "synthetic").map((row) => row.text);
+  const listed = () => cur.heard().filter((line) => line.op === "server" && line.name === "kuvo").at(-1);
+
+  await cur.prompt("ses_reaches", "go");
+  await cur.idles("ses_reaches");
+  assert.ok(listed().tools.includes("find_tools"), JSON.stringify(listed()));
+  assert.deepEqual(await notices("ses_reaches"), []);
+  assert.equal(readJSON(path.join(cur.home, "run/agents/relay.json")).port, undefined, "no port is opened for it");
+
+  fs.mkdirSync(closed);
+  fs.chmodSync(closed, 0);
+  await cur.prompt("ses_fenced", "go");
+  await cur.idles("ses_fenced");
+  await cur.prompt("ses_fenced", "go again");
+  const rows = await cur.idles("ses_fenced", 2);
+  assert.deepEqual(rows.filter((row) => row.type === "idle").map((row) => row.outcome), ["succeeded", "succeeded"]);
+  const said = await notices("ses_fenced");
+  assert.equal(said.length, 1, JSON.stringify(said));
+  assert.match(said[0], /^Grok Build couldn't reach Kuvo's tools or your MCP servers, so it worked without them\./);
 });

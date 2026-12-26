@@ -8,7 +8,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base64::Engine as _;
@@ -41,6 +41,9 @@ use super::{
 pub(crate) const ASKS_KUVO: Asks = Asks::NOTHING;
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How soon the programs it starts have reached the relay, where they may.
+const REACHES: Duration = Duration::from_secs(10);
 
 const WIRING: Wiring = Wiring { servers: true, brief: false };
 
@@ -199,6 +202,9 @@ struct Worker {
     agent_id: Option<String>,
     approving: Option<bool>,
     tools_hash: Option<String>,
+    /// When it was given what it reaches through the relay, and how often its conversation had asked
+    /// for something there by then. None once it's known whether it does.
+    asked_before: Option<(Instant, u64)>,
     credential: Option<String>,
     outdated: bool,
     replay_through: u64,
@@ -381,6 +387,7 @@ impl Actor {
                 .map(str::to_owned),
             approving: s.and_then(|v| v["approving"].as_bool()),
             tools_hash: s.and_then(|v| v["tools"].as_str()).map(str::to_owned),
+            asked_before: None,
             credential: s.and_then(|v| v["credential"].as_str()).map(str::to_owned),
             outdated: r.outdated,
             replay_through,
@@ -577,6 +584,9 @@ impl Actor {
                 )
                 .await?,
             );
+            if let (Some(worker), Some(relay), false) = (self.worker.as_mut(), &self.shared.relay, mcp.is_empty()) {
+                worker.asked_before = Some((Instant::now(), relay.asked(&self.session_id)));
+            }
         }
         drop(resolved_bun);
         if cancel.is_cancelled() {
@@ -767,6 +777,7 @@ impl Actor {
             agent_id: None,
             approving: Some(approving),
             tools_hash: Some(tools_hash),
+            asked_before: None,
             credential: Some(credential),
             outdated: false,
             replay_through: 0,
@@ -1150,6 +1161,9 @@ impl Actor {
                         };
                         live.finish_children().await;
                         self.commit_instructions(&mut live, took, &mut events).await;
+                        if let Some(words) = self.reached_nothing(&live, &events).await {
+                            events.insert(0, TurnEvent::Notice(words));
+                        }
                         emit_batch(&live.sink, events, Some(sequence), delivery).await;
                         self.after_turn_ended().await;
                     }
@@ -1257,6 +1271,35 @@ impl Actor {
                 }
             }
         }
+    }
+
+    /// What to say, once, of a turn it answered without its programs having reached Kuvo. They start
+    /// with its first one: one that's over at once says nothing about them yet.
+    async fn reached_nothing(&mut self, live: &LiveTurn, events: &[TurnEvent]) -> Option<String> {
+        if !events.iter().any(|event| matches!(event, TurnEvent::Finished(result) if matches!(result.outcome, Outcome::Succeeded))) {
+            return None;
+        }
+        let relay = self.shared.relay.as_ref()?;
+        let worker = self.worker.as_mut()?;
+        let (given, before) = worker.asked_before?;
+        let reached = relay.asked(&self.session_id) != before;
+        if !reached && given.elapsed() < REACHES {
+            return None;
+        }
+        worker.asked_before = None;
+        if reached || self.state.get("cursorToolsNoted") == Some(&Value::Bool(true)) {
+            return None;
+        }
+        let words = match relay.problem() {
+            Some(why) => format!("Grok Build couldn't reach Kuvo's tools or your MCP servers: Kuvo's private connection for them isn't open on this computer ({why})."),
+            None => "Grok Build couldn't reach Kuvo's tools or your MCP servers, so it worked without them. Your team's Cursor settings may not let programs it starts connect to Kuvo.".into(),
+        };
+        let mut state = self.state.clone();
+        state.insert("cursorToolsNoted".into(), json!(true));
+        if live.sink.save_state(state.clone()).await.is_ok() {
+            self.state = state;
+        }
+        Some(words)
     }
 
     async fn after_turn_ended(&mut self) {

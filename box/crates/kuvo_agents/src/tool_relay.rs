@@ -282,6 +282,8 @@ struct State {
     keys_unsaved: bool,
     sessions: HashMap<String, String>,
     port: Option<port::OldPort>,
+    /// How often each conversation's agent has asked for something.
+    asked: HashMap<String, u64>,
     holders: HashMap<String, HashSet<Holder>>,
     programs: HashMap<String, Arc<Program>>,
     servers: servers::Servers,
@@ -604,6 +606,15 @@ impl ToolRelay {
         Ok(env)
     }
 
+    /// Why the socket can't be reached, where that's known.
+    pub fn problem(&self) -> Option<String> { self.0.door.problem() }
+
+    /// How often `session`'s agent has asked for something: none since its start means it reaches
+    /// neither Kuvo's tools nor its servers.
+    pub fn asked(&self, session: &str) -> u64 {
+        self.state().asked.get(session).copied().unwrap_or_default()
+    }
+
     /// Keep the socket a running agent already has (and the port one of an earlier release was
     /// told of). Its forwarder can connect while the keeper decides, without starting a server,
     /// reading a call or publishing new keys. Dropping them rejects the
@@ -771,6 +782,7 @@ impl ToolRelay {
             if let Some(key) = state.keys.remove(session) {
                 state.sessions.remove(&key);
             }
+            state.asked.remove(session);
             state.integrations.forget(session);
             let mut stopping = state.servers.forget(session);
             stopping.extend(state.programs.remove(session));
@@ -929,6 +941,7 @@ impl ToolRelay {
         let Some(session) = key.and_then(|key| self.state().session_of(key, port)) else {
             return text(StatusCode::UNAUTHORIZED, "Not allowed.");
         };
+        *self.state().asked.entry(session.clone()).or_default() += 1;
         if request.method() == Method::GET && request.uri().path() == "/mcp" {
             return self.tool_events(session);
         }
