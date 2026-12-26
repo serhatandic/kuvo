@@ -424,6 +424,148 @@ impl Drop for ShellStop {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn nice(pid: u32) -> i64 {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    stat.rsplit_once(')').unwrap().1.split_whitespace().nth(16).unwrap().parse().unwrap()
+}
+
+/// `kuvo-start` from an agent's shell, which is at nice 15 with idle disk access. `may_raise`: as
+/// root, which can raise itself again; otherwise as anyone else, also where the test runs as root.
+#[cfg(target_os = "linux")]
+fn lowered_command(computer: &Computer, verb: &str, may_raise: bool) -> Command {
+    use std::os::unix::process::CommandExt as _;
+    let mut start = shell_command(computer, verb);
+    // SAFETY: only system calls, on the new child alone. (24 and 23: PR_CAPBSET_DROP, CAP_SYS_NICE.)
+    unsafe {
+        start.pre_exec(move || {
+            if !may_raise {
+                libc::prctl(24, 23, 0, 0, 0);
+            }
+            libc::syscall(libc::SYS_ioprio_set, 1, 0, 3 << 13);
+            if libc::setpriority(libc::PRIO_PROCESS, 0, 15) == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+        });
+    }
+    start
+}
+
+#[cfg(target_os = "linux")]
+fn from_an_agent(computer: &Computer, verb: &str, may_raise: bool) {
+    let done = lowered_command(computer, verb, may_raise).output().unwrap();
+    assert!(done.status.success(), "{done:?}");
+}
+
+/// The keeper and the resident that run now, each at the ordinary priority.
+#[cfg(target_os = "linux")]
+fn runs_at_ordinary_priority(computer: &Computer) {
+    let resident = computer.ready(None);
+    let keeper: u32 = fs::read_to_string(computer.home.join("run/box.pid")).unwrap().trim().parse().unwrap();
+    let log = fs::read_to_string(computer.home.join("run/keeper.log")).unwrap();
+    assert_eq!((nice(keeper), nice(resident.pid)), (0, 0), "{log}");
+    for pid in [keeper, resident.pid] {
+        // SAFETY: it only reads the disk class of a process of this test's.
+        let class = unsafe { libc::syscall(libc::SYS_ioprio_get, 1, pid) } >> 13;
+        assert_ne!(class, 3, "idle disk access");
+    }
+}
+
+/// An agent starts Kuvo without being root, so nothing it starts can raise itself: Kuvo's updater, which
+/// runs at the ordinary priority, starts the keeper instead.
+#[cfg(target_os = "linux")]
+#[test]
+fn kuvo_started_by_an_agent_runs_at_the_ordinary_priority() {
+    if kuvo_os::process::lowered() {
+        eprintln!("skipped: this test runs at an agent's low priority itself, and so would the updater");
+        return;
+    }
+    let computer = shell_computer(&[(INITIAL, "0.8.0-beta.1")]);
+    let run = computer.home.join("run");
+    let _off = ShellStop(shell_command(&computer, "off"));
+    let _updater = ChildGuard(
+        computer
+            .command()
+            .args(["keep", "updates"])
+            .env("PATH", "/usr/bin:/bin")
+            .env("KUVO_TEST_RELAY", "ws://127.0.0.1:9")
+            .env("KUVO_TEST_KEEP_ROUND", "1")
+            .env("KUVO_TEST_RELEASES", "http://127.0.0.1:9/releases")
+            .env("KUVO_TEST_RELEASE_KEY", "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo=")
+            .spawn()
+            .unwrap(),
+    );
+    until(Duration::from_secs(20), "the updater runs", || run.join("keeper-updater-owner").exists().then_some(()));
+    from_an_agent(&computer, "box", false);
+    runs_at_ordinary_priority(&computer);
+    assert!(!run.join("keeper.asked").exists());
+
+    // A request left behind doesn't replace a keeper that runs.
+    let keeper = fs::read_to_string(run.join("box.pid")).unwrap();
+    fs::write(run.join("keeper.asked"), std::process::id().to_string()).unwrap();
+    until(Duration::from_secs(15), "the updater looks", || (!run.join("keeper.asked").exists()).then_some(()));
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(fs::read_to_string(run.join("box.pid")).unwrap(), keeper);
+
+    // The agent stops Kuvo and starts it again, as a switch by hand does. A stop ends the updater too.
+    let first = computer.ready(None);
+    from_an_agent(&computer, "pause", false);
+    assert_eq!(first.state(), ProcessState::Stale);
+    until(Duration::from_secs(20), "the updater lets go", || (!run.join("keeper-updater-owner").exists()).then_some(()));
+    from_an_agent(&computer, "box", false);
+    runs_at_ordinary_priority(&computer);
+}
+
+/// Where nothing on the computer can start it at the ordinary priority, it starts all the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn kuvo_started_by_an_agent_starts_also_where_nothing_can_raise_it() {
+    let computer = shell_computer(&[(INITIAL, "0.8.0-beta.1")]);
+    let _off = ShellStop(shell_command(&computer, "off"));
+    from_an_agent(&computer, "box", false);
+    assert_eq!(nice(computer.ready(None).pid), 15);
+    assert!(fs::read_to_string(computer.home.join("run/keeper.log")).unwrap().contains("stays at the low priority"));
+}
+
+/// Kuvo is stopped or turned off while a keeper from an agent's shell still waits for another to start in
+/// its place: it stays so.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_holds_while_a_keeper_from_an_agent_still_waits() {
+    for verb in ["pause", "off"] {
+        let computer = shell_computer(&[(INITIAL, "0.8.0-beta.1")]);
+        let run = computer.home.join("run");
+        let _off = ShellStop(shell_command(&computer, "off"));
+        // (An agent's stop before it: the keeper waits for an updater, and none is there.)
+        fs::write(run.join("paused.low"), "").unwrap();
+        fs::write(run.join("paused"), "").unwrap();
+        let log = || fs::read_to_string(run.join("keeper.log")).unwrap_or_default();
+        thread::scope(|scope| {
+            let starts = scope.spawn(|| lowered_command(&computer, "box", false).output().unwrap());
+            until(Duration::from_secs(10), "it asks", || run.join("keeper.asked").exists().then_some(()));
+            assert!(shell_command(&computer, verb).status().unwrap().success());
+            until(Duration::from_secs(25), "it leaves", || log().contains("stopped meanwhile").then_some(()));
+            assert!(!starts.join().unwrap().status.success());
+        });
+        let mark = if verb == "off" { "off" } else { "paused" };
+        assert!(run.join(mark).exists() && !run.join("box.pid").exists() && !run.join("keeper.asked").exists());
+        assert!(!log().contains("is watching"), "{}", log());
+    }
+}
+
+/// As root, as on a rented computer, the keeper raises itself. (Run by `sudo` where the tests aren't root.)
+#[cfg(target_os = "linux")]
+#[test]
+fn kuvo_started_by_an_agent_as_root_raises_itself() {
+    // SAFETY: it only reads.
+    if unsafe { libc::geteuid() } != 0 {
+        eprintln!("skipped: only root can raise itself");
+        return;
+    }
+    let computer = shell_computer(&[(INITIAL, "0.8.0-beta.1")]);
+    let _off = ShellStop(shell_command(&computer, "off"));
+    from_an_agent(&computer, "box", true);
+    runs_at_ordinary_priority(&computer);
+}
+
 /// Quit Kuvo in the tray on Linux: all of it stops and stays so, the rescue job's rounds too, until
 /// Kuvo is opened, which starts it as it was.
 #[cfg(target_os = "linux")]

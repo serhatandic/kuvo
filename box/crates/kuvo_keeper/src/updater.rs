@@ -139,6 +139,16 @@ pub(crate) fn start_updater(
     launch.spawn()
 }
 
+async fn starts_keepers(home: &Home) {
+    #[cfg(unix)]
+    crate::shell_kept::start_when_asked(home).await;
+    #[cfg(not(unix))]
+    {
+        let _ = home;
+        std::future::pending::<()>().await;
+    }
+}
+
 /// Recovery is authorized only by a verified, due release, never merely by a
 /// process having opened the staging lock. A scheduled rescue tick can do this
 /// even when the update thread itself has stalled in staging.
@@ -1051,8 +1061,12 @@ impl Updater {
         tokio::select! {
             () = updater.run(lock, env.clone()) => {},
             () = crate::silence::watch_shell_kept(home) => {},
+            () = starts_keepers(home) => {},
         }
-        release_ownership(home)
+        release_ownership(home)?;
+        #[cfg(unix)]
+        crate::shell_kept::start_after_an_agents_stop(home).await;
+        Ok(())
     }
 
     /// Check and update until stopped, holding the updater lock. A newer keeper adopted for the

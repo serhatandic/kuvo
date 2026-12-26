@@ -22,9 +22,11 @@ pub use descriptors::{OPEN_FILES_WANTED, raise_open_files, raised_open_files};
 mod there;
 pub use there::working_in;
 mod priority;
+#[cfg(unix)]
+pub use priority::lowered;
 pub use priority::{
-    background_command, load, lower_this_thread, quiet_this_thread, wait_for_background_memory,
-    wait_for_background_memory_or_cancel,
+    background_command, load, lower_this_thread, quiet_this_thread, run_at_ordinary_priority,
+    wait_for_background_memory, wait_for_background_memory_or_cancel,
 };
 
 /// Milliseconds of awake time since boot, comparable across processes. Unlike
