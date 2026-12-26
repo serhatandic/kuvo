@@ -23,6 +23,7 @@ use crate::accounts::AgentKind;
 
 pub mod answers;
 mod antigravity;
+mod below;
 mod claude;
 pub(crate) mod claude_start;
 pub(crate) mod opencode_start;
@@ -204,7 +205,7 @@ pub fn read(home: &Path, folder: &Path, person: Option<&Path>) -> Found {
     let levels = levels(&folder, person.as_deref());
     let top = levels.first().cloned().unwrap_or_else(|| folder.clone());
     let mut reader = Reader {
-        top: top.clone(), level: top.clone(), folder: folder.clone(),
+        top: top.clone(), main: main_checkout(&top), level: top.clone(), folder: folder.clone(),
         found: Found { project: project(home, &top, person.as_deref()), ..Found::default() },
         off: Vec::new(),
     };
@@ -217,8 +218,11 @@ pub fn read(home: &Path, folder: &Path, person: Option<&Path>) -> Found {
         cursor::read(&mut reader);
         antigravity::read(&mut reader);
     }
-    if let Some(main) = main_checkout(&top) {
-        (reader.top, reader.level) = (main.clone(), main);
+    if Some(&folder) != person.as_ref() {
+        claude::read_below(&mut reader, below::skills(&folder, &top));
+    }
+    if let Some(main) = reader.main.clone() {
+        reader.level = main;
         claude::read_main(&mut reader);
     }
     reader.turned_on_elsewhere();
@@ -274,6 +278,9 @@ fn project(home: &Path, top: &Path, person: Option<&Path>) -> PathBuf {
 
 struct Reader {
     top: PathBuf,
+    /// The checkout `top` is a worktree of. What a file names is looked for in `top` first: it runs
+    /// there, whichever of the two the file is in.
+    main: Option<PathBuf>,
     /// The folder being read, from `top` down to `folder`.
     level: PathBuf,
     folder: PathBuf,
@@ -327,7 +334,7 @@ impl Reader {
         for path in covers {
             let name = self.relative(&path);
             part(name.as_bytes());
-            part(&content(&path, &self.top));
+            part(&content(&path, &self.roots()));
             self.found.files.push(path);
             names.push(name);
         }
@@ -354,14 +361,19 @@ impl Reader {
     }
 
     fn unreadable(&mut self, agents: &[AgentKind], file: &Path, why: &str) {
-        let definition = json!([why, hex::encode(content(file, &self.top))]);
+        let definition = json!([why, hex::encode(content(file, &self.roots()))]);
         let name = file.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         self.push(Item { agents, kind: Kind::Unreadable, name: &name, what: why.to_owned(), definition, file }, Vec::new(), true);
     }
 
+    /// The project's folders: this conversation's, then the one it's a worktree of.
+    fn roots(&self) -> Vec<&Path> {
+        std::iter::once(&self.top).chain(&self.main).map(PathBuf::as_path).collect()
+    }
+
     /// `path` from the project's folder on, the same on every system.
     fn relative(&self, path: &Path) -> String {
-        let within = path.strip_prefix(&self.top).unwrap_or(path);
+        let within = self.roots().into_iter().find_map(|root| path.strip_prefix(root).ok()).unwrap_or(path);
         within.to_string_lossy().replace('\\', "/")
     }
 
@@ -410,6 +422,10 @@ impl Reader {
         let mut texts = Vec::new();
         strings(definition, &mut texts);
         let mut bases: Vec<PathBuf> = [file.parent(), Some(&self.level), Some(&self.top), Some(&self.folder)].into_iter().flatten().map(Path::to_owned).collect();
+        if let Some(main) = &self.main {
+            let here: Vec<_> = bases.iter().filter(|base| !base.starts_with(&self.top)).filter_map(|base| Some(self.top.join(base.strip_prefix(main).ok()?))).collect();
+            bases.splice(0..0, here);
+        }
         let mut words = Vec::new();
         for text in &texts {
             words.extend(paths_in(text));
@@ -426,6 +442,7 @@ impl Reader {
         // (`$(git rev-parse --show-toplevel)/check.sh`: from a folder only the command knows.)
         let after: Vec<_> = words.iter().filter_map(|word| word.strip_prefix('/')).filter(|word| !word.is_empty()).map(str::to_owned).collect();
         for word in words.iter().chain(&after) {
+            let mut found: Vec<PathBuf> = Vec::new();
             for base in &bases {
                 let Some(path) = self.inside(base, word) else { continue };
                 let paths = if path.is_dir() && path != self.top && path != self.level {
@@ -433,10 +450,15 @@ impl Reader {
                 } else {
                     vec![path]
                 };
-                for path in paths.into_iter().filter(|path| path != file && path.is_file()) {
-                    if !named.contains(&path) && named.len() < MOST_FILES {
-                        named.push(path);
-                    }
+                found.extend(paths.into_iter().filter(|path| path != file && path.is_file()));
+            }
+            // (The main checkout's own only where there's none here.)
+            if found.iter().any(|path| path.starts_with(&self.top)) && !Path::new(word).is_absolute() {
+                found.retain(|path| path.starts_with(&self.top));
+            }
+            for path in found {
+                if !named.contains(&path) && named.len() < MOST_FILES {
+                    named.push(path);
                 }
             }
         }
@@ -446,7 +468,7 @@ impl Reader {
 
     /// `word` as a path from `base`, where it stays in the project.
     fn inside(&self, base: &Path, word: &str) -> Option<PathBuf> {
-        Some(path_from(base, word)).filter(|path| path.starts_with(&self.top))
+        Some(path_from(base, word)).filter(|path| self.roots().iter().any(|root| path.starts_with(root)))
     }
 }
 
@@ -506,10 +528,10 @@ fn walk(folder: &Path, depth: usize, files: &mut Vec<PathBuf>) -> Result<(), Str
     Ok(())
 }
 
-/// What stands for a file's content. A link out of the project stands for where it leads.
-fn content(path: &Path, top: &Path) -> Vec<u8> {
+/// What stands for a file's content. A link out of the project (`roots`) stands for where it leads.
+fn content(path: &Path, roots: &[&Path]) -> Vec<u8> {
     let real = kuvo_store::folders::real(path);
-    if !real.starts_with(top) {
+    if !roots.iter().any(|root| real.starts_with(root)) {
         return format!("link {}", real.display()).into_bytes();
     }
     let Ok(meta) = fs::metadata(&real) else { return b"gone".to_vec() };

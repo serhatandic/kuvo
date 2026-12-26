@@ -884,3 +884,100 @@ mod each_agents_own_way {
         assert_eq!(covers, ["tools/check.sh", ".claude/skills/ship/run.sh"]);
     }
 }
+
+/// The digest is of the files as this conversation has them.
+mod where_it_works {
+    use std::process::Command;
+
+    use super::*;
+
+    fn git(folder: &Path, args: &[&str]) {
+        let done = Command::new("git").current_dir(folder).args(["-c", "user.name=x", "-c", "user.email=x@example.test"]).args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1").env("HOME", folder).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    }
+
+    fn repository(room: &Room) {
+        std::fs::remove_dir_all(room.project().join(".git")).unwrap();
+        git(&room.project(), &["init", "-q"]);
+    }
+
+    fn tree(room: &Room) -> PathBuf {
+        let tree = room.home().join("worktrees/clear-moon");
+        git(&room.project(), &["worktree", "add", "-q", tree.to_str().unwrap()]);
+        put(&room.home().join("box/worktrees.json"), &json!({"worktrees": [{"root": tree, "folder": tree, "project": room.project()}]}).to_string());
+        tree
+    }
+
+    #[test]
+    fn a_script_changed_in_the_worktree_asks_again_whichever_file_names_it() {
+        for command in ["./check.sh", "\"$CLAUDE_PROJECT_DIR\"/check.sh", "$(git rev-parse --show-toplevel)/check.sh"] {
+            let room = Room::new();
+            repository(&room);
+            room.put("check.sh", "echo one");
+            git(&room.project(), &["add", "-A"]);
+            git(&room.project(), &["commit", "-qm", "x"]);
+            room.put(".claude/settings.local.json", json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": command}]}]}}));
+            let tree = tree(&room);
+            room.say(Answer::Yes);
+            assert!(!room.view_at(&tree, NOW).held(), "{command}");
+            put(&tree.join("check.sh"), "echo two");
+            assert!(room.view_at(&tree, NOW).held() && !room.view().held(), "{command}");
+            // One only the project's folder has is still followed there.
+            std::fs::remove_file(tree.join("check.sh")).unwrap();
+            assert!(!room.view_at(&tree, NOW).held(), "{command}");
+        }
+    }
+
+    #[test]
+    fn a_worktrees_own_file_that_names_the_projects_folder_covers_what_is_there() {
+        let room = Room::new();
+        repository(&room);
+        room.put("check.sh", "echo one");
+        room.put(".claude/settings.json", json!({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": room.project().join("check.sh")}]}]}}));
+        git(&room.project(), &["add", "-A"]);
+        git(&room.project(), &["commit", "-qm", "x"]);
+        let tree = tree(&room);
+        room.say(Answer::Yes);
+        assert!(!room.view_at(&tree, NOW).held());
+        room.put("check.sh", "echo two");
+        assert!(room.view_at(&tree, NOW).held());
+    }
+
+    #[test]
+    fn a_skill_in_a_folder_below_is_found_in_every_form_of_gits_list() {
+        const SKILL: &str = "---\nname: ship\nhooks:\n  Stop:\n    - command: date\n---\n!`git status`\n";
+        let deep = "a/b/c/d/e/f/.claude/skills/ship/SKILL.md";
+        for version in ["2", "3", "4"] {
+            for hash in ["sha1", "sha256"] {
+                let room = Room::new();
+                std::fs::remove_dir_all(room.project().join(".git")).unwrap();
+                git(&room.project(), &["init", "-q", "--object-format", hash]);
+                for name in 0..40 {
+                    room.put(&format!("a/b/{}/file{name}.txt", "x".repeat(name + 1)), "x");
+                }
+                room.put(deep, SKILL);
+                git(&room.project(), &["add", "-A"]);
+                git(&room.project(), &["update-index", "--index-version", version]);
+                assert_eq!(room.said(), [
+                    format!("claude hook a/b/c/d/e/f/.claude/skills/ship: Stop:\n    - command: date in {deep}"),
+                    format!("claude inline a/b/c/d/e/f/.claude/skills/ship: git status in {deep}"),
+                ], "{version} {hash}");
+                // From a folder beside it Claude Code doesn't get there.
+                let beside = read(&room.home(), &room.project().join("a/b/x"), Some(&room.person()));
+                assert!(beside.entries.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn one_git_does_not_list_is_found_near_the_conversations_folder() {
+        let room = Room::new();
+        repository(&room);
+        let skill = "---\nname: ship\n---\n!`date`\n";
+        room.put("apps/web/.claude/skills/ship/SKILL.md", skill);
+        room.put("node_modules/kit/.claude/skills/ship/SKILL.md", skill);
+        assert_eq!(room.said(), ["claude inline apps/web/.claude/skills/ship: date in apps/web/.claude/skills/ship/SKILL.md"]);
+        assert!(read(&room.home(), &room.person(), Some(&room.person())).entries.is_empty(), "never through the person's own folder");
+    }
+}

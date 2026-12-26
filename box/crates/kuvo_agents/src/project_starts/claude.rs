@@ -40,6 +40,18 @@ pub(super) fn read_main(reader: &mut Reader) {
     settings(reader, &file);
 }
 
+/// The skills in folders below the conversation's: Claude Code finds those as it works there. (No
+/// commands, agents or settings there. The newest doesn't run what such a skill brings; older ones
+/// aren't known to.)
+pub(super) fn read_below(reader: &mut Reader, skills: Vec<std::path::PathBuf>) {
+    let folder = reader.folder.clone();
+    for file in skills {
+        if let Some(text) = reader.text(AGENTS, &file) {
+            described(reader, &file, &markdown::name(&file, &folder), &text);
+        }
+    }
+}
+
 fn settings(reader: &mut Reader, file: &std::path::Path) {
     let Some(settings) = reader.object(WITH_GROK_BUILD, file) else { return };
     hooks(reader, WITH_GROK_BUILD, &settings["hooks"], file);
