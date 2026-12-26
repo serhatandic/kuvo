@@ -16,9 +16,11 @@ case "$lane" in
     *) exit 64 ;;
 esac
 "$scripts/sccache-server.sh"
+# Each crate's compile or lint has a limit of its own (one that never ends once took all memory).
+limited="$scripts/compile-limit.sh"
 case "${1:-}" in
     build|check|test|run) ;;
-    *) exec cargo "$@" ;;
+    *) exec "$limited" cargo "$@" ;;
 esac
 if [ "$(uname -s)" != Darwin ] ||
    [ "${CI:-}" != "" ] ||
@@ -26,13 +28,13 @@ if [ "$(uname -s)" != Darwin ] ||
    [ "$(pwd -P)" != "$(dirname "$scripts")/$workspace" ] ||
    [ ! -f Cargo.toml ] ||
    [ "${CARGO_TARGET_DIR+x}${CARGO_BUILD_TARGET_DIR+x}${CARGO_BUILD_BUILD_DIR+x}${CARGO_BUILD_TARGET+x}${RUSTC_WORKSPACE_WRAPPER+x}${CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER+x}" != "" ]; then
-    exec cargo "$@"
+    exec "$limited" cargo "$@"
 fi
 for arg do
     case "$arg" in
         --) break ;;
         --release|-r|--target|--target=*|--target-dir|--target-dir=*|--build-dir|--build-dir=*|--profile|--profile=*|--manifest-path|--manifest-path=*|--config|--config=*|--artifact-dir|--artifact-dir=*|--out-dir|--out-dir=*|-Z* )
-            exec cargo "$@" ;;
+            exec "$limited" cargo "$@" ;;
     esac
 done
 
@@ -82,7 +84,7 @@ if [ "$free" -lt "${KUVO_HEAVY_TIGHT:-40}" ]; then
     echo "Memory is tight ($free% free): building with $CARGO_BUILD_JOBS jobs." >&2
 fi
 status=0
-cargo "$@" || status=$?
+"$limited" cargo "$@" || status=$?
 # The finished command has released Cargo's locks, and heavy.sh still owns
 # the lane. If it was cancelled, the next job performs the same pruning.
 prune_cache

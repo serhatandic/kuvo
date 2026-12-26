@@ -286,6 +286,29 @@ fn former_asks_go_unless_settings_has_them() {
     assert!(!has_former_asks(&rules[2..], &[]));
 }
 
+/// A conversation whose rules nobody made yet has a mode chosen, or is taken over with the one it has.
+#[test]
+fn what_a_session_holds_back_of_its_own_stays_when_a_mode_is_chosen() {
+    let (_home, approvals) = machine(Some(json!({"permissions": [{"action": "shell", "resource": "rm *", "effect": "deny"}]})));
+    let own = [rule("read", "*", "ask"), rule("shell", "dd *", "deny")];
+    let mut data = json!({"id": "ses_a", "time": {"created": 1}, "permissions": own, "metadata": {"kuvo": {}}});
+    for wanted in [Approval::AcceptEdits, Approval::AskFirst] {
+        let change = service::change_for(&approvals, &data, wanted).expect("a change");
+        let kept = json!(change.permissions.expect("rules"));
+        for rule in &own {
+            assert!(kept.as_array().unwrap().contains(&json!(rule)), "{wanted:?}: {rule:?} in {kept}");
+        }
+        data["permissions"] = kept;
+        for (key, value) in change.kuvo {
+            data["metadata"]["kuvo"][key] = value.expect("a note");
+        }
+        assert!(service::change_for(&approvals, &data, wanted).is_none(), "nothing more to change");
+        // (Its rules made anew at a turn have them too.)
+        let now = kuvo_store::session_rules::now(&data, &approvals.here());
+        assert!(own.iter().all(|rule| now.contains(rule)), "{now:?}");
+    }
+}
+
 /// Auto can't be had on any computer in 0.8: Windows says it's coming there, and nowhere else does.
 #[test]
 fn auto_says_windows_only_on_windows() {

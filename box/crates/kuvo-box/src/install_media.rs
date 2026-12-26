@@ -26,6 +26,10 @@ use serde_json::{Value, json};
 const CHANGING: Duration = Duration::from_secs(90);
 /// How long a first start after a move may bring data over before starting fresh is offered.
 const FIRST_START: Duration = Duration::from_secs(30 * 60);
+/// Held while this puts a release or a home in place.
+const LOCK: &str = ".install-media.lock";
+/// How long `status` may hold that, to see whether it's held.
+const LOOKED_AT: Duration = Duration::from_secs(3);
 const STARTS_ONLY_THERE: &str = "It's made, and starts by itself only in ~/.kuvo-code.";
 
 /// What the installer was asked to do on this Mac.
@@ -168,6 +172,12 @@ impl Place {
     }
 }
 
+/// Whether an installer is at work here: what it does hasn't failed.
+pub fn installing(home: &Home) -> bool {
+    let lock = home.updates().join(LOCK);
+    lock.exists() && locks::try_file_lock(&lock).is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+}
+
 /// What the app asks before it starts fresh, where that's possible (`startFresh`): said with every answer
 /// that went no further, and by `status`, for an app whose installer was stopped. `app`: the earlier app's
 /// folder.
@@ -268,7 +278,7 @@ fn install(source: &Path, root: &Path, bundle: &Path, asked: Asked) -> Answered 
     let verified = || verified(source, &keys);
     if restart && before.verdict == Verdict::Ours {
         files::create_private_dirs(&home.updates())?;
-        let _lock = locks::try_file_lock(&home.updates().join(".install-media.lock"))?;
+        let _lock = locks::file_lock_within(&home.updates().join(LOCK), LOOKED_AT)?;
         if kuvo_setup::wipe::installer_wipe(home.root(), false)?.waiting() {
             return Ok(wipe_waiting(home, restart));
         }
@@ -320,7 +330,7 @@ fn install(source: &Path, root: &Path, bundle: &Path, asked: Asked) -> Answered 
             "download":{"label":format!("Download Kuvo {requires}"), "url":kuvo_keeper::stone::mac_installer_url(requires)}})));
     }
     files::create_private_dirs(&home.updates())?;
-    let _lock = locks::try_file_lock(&home.updates().join(".install-media.lock"))?;
+    let _lock = locks::file_lock_within(&home.updates().join(LOCK), LOOKED_AT)?;
     if kuvo_setup::wipe::installer_wipe(home.root(), false)?.waiting() {
         return Ok(wipe_waiting(home, restart));
     }
@@ -460,7 +470,7 @@ fn start_fresh(source: &Path, bundle: &Path, place: &Place, wiped: Option<&Reins
     // (A damaged copy of the app changes nothing.)
     let (signed, envelope) = verified(source, &release_keys(*real))?;
     files::create_private_dirs(&home.updates())?;
-    let _lock = locks::try_file_lock(&home.updates().join(".install-media.lock"))?;
+    let _lock = locks::file_lock_within(&home.updates().join(LOCK), LOOKED_AT)?;
     let steps = Cell::new(0);
     let step = || {
         steps.set(steps.get() + 1);

@@ -318,7 +318,13 @@ impl External {
         let roots = agent_dirs(account);
         let mut all = true;
         for entry in self.0.iter().rev() {
-            if let Err(error) = entry.named(&roots).and_then(|()| if in_use.is_some_and(|since| changed_since(&entry.to, since)) { Ok(()) } else { entry.undo() }) {
+            let back = entry.named(&roots).and_then(|()| match in_use {
+                // (An index of the history before doesn't go beside the new Kuvo's.)
+                Some(_) if entry.cache => entry.retire(),
+                Some(since) if changed_since(&entry.to, since)? => Ok(()),
+                _ => entry.undo(),
+            });
+            if let Err(error) = back {
                 all &= !tried_again(entry.to.display(), &error);
             }
         }
@@ -326,12 +332,7 @@ impl External {
     }
 
     pub(super) fn retire_caches(&self) -> Result<(), Error> {
-        for entry in self.0.iter().filter(|entry| entry.cache) {
-            if metadata(&entry.to)?.is_some_and(|to| entry.matches(&to)) {
-                files::remove_file_synced(&entry.to)?;
-            }
-        }
-        Ok(())
+        self.0.iter().filter(|entry| entry.cache).try_for_each(Relocation::retire)
     }
 
     pub(super) fn actions(&self) -> impl Iterator<Item = Value> {
@@ -339,10 +340,22 @@ impl External {
     }
 }
 
-/// Whether something was written in a history folder since. (Not where that can't be told: it's tried again.)
-fn changed_since(folder: &Path, since: SystemTime) -> bool {
-    let changed = |path: &Path| std::fs::symlink_metadata(path).and_then(|meta| meta.modified()).is_ok_and(|at| at >= since);
-    changed(folder) || entries(folder).unwrap_or_default().iter().any(|entry| changed(&entry.path()))
+/// Whether something was written in a history folder since, however deep. An error where that can't be told.
+fn changed_since(path: &Path, since: SystemTime) -> Result<bool, Error> {
+    let Some(meta) = metadata(path)? else {
+        return Ok(false);
+    };
+    if meta.modified()? >= since {
+        return Ok(true);
+    }
+    if meta.is_dir() {
+        for entry in entries(path)? {
+            if changed_since(&entry.path(), since)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 const INVALID: &str = "The saved move has an invalid coding-agent history path.";
@@ -376,6 +389,13 @@ impl Relocation {
             && self.matches(&to)
         {
             files::place_mac_entry(&self.to, &self.from)?;
+        }
+        Ok(())
+    }
+
+    fn retire(&self) -> Result<(), Error> {
+        if metadata(&self.to)?.is_some_and(|to| self.matches(&to)) {
+            files::remove_file_synced(&self.to)?;
         }
         Ok(())
     }

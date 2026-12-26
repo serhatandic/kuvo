@@ -40,6 +40,8 @@ mod usage_card;
 mod plan_caps;
 
 /// The bots and group chats pinned on top of the list, in every state (`pins-*`).
+#[path = "shots/group_faces.rs"]
+mod group_faces;
 #[path = "shots/pins.rs"]
 mod pins;
 
@@ -75,6 +77,8 @@ mod every_account;
 mod everywhere;
 #[path = "shots/updates.rs"]
 mod every_updates;
+#[path = "shots/project_starts.rs"]
+mod project_starts;
 #[path = "shots/permissions.rs"]
 mod every_permission;
 #[path = "shots/own.rs"]
@@ -7184,13 +7188,13 @@ macro_rules! setup_screens {
 }
 
 fn screens(only: &[String]) -> impl Iterator<Item = &'static Screen> + '_ {
-    SCREENS.iter().filter(move |screen| only.is_empty() || only.iter().any(|slug| slug == screen.slug))
+    SCREENS.iter().chain(project_starts::SCREENS).filter(move |screen| only.is_empty() || only.iter().any(|slug| slug == screen.slug))
 }
 
 #[test]
 fn every_shot_name_resolves() {
-    assert_eq!(screens(&[]).count(), 1515);
-    for screen in SCREENS {
+    assert_eq!(screens(&[]).count(), 1528 + project_starts::SCREENS.len());
+    for screen in SCREENS.iter().chain(project_starts::SCREENS) {
         let only = [screen.slug.to_owned()];
         let mut found = screens(&only);
         assert!(std::ptr::eq(found.next().unwrap(), screen), "{}", screen.slug);
@@ -7327,6 +7331,13 @@ fn main() -> anyhow::Result<()> {
             // (After your settings are read: the theme named, for light and dark.)
             cx.update(|cx| Theme::set_picks(kuvo_ui::ThemePicks { light: theme.map(Into::into), dark: theme.map(Into::into) }, cx));
             let stand_in = if screen.slug.starts_with("held-box") { StandIn::held_older(Replies::Never) } else if screen.empty { StandIn::empty(Replies::Never) } else if screen.slug == "column-first-day" { column::first_day(NOW) } else { StandIn::at(Replies::Never, NOW) };
+            if screen.slug.starts_with("project-starts-") {
+                project_starts::fill(&stand_in);
+                if screen.slug.starts_with("project-starts-away") {
+                    stand_in.share_setup_lists();
+                    project_starts::fill(&stand_in.peer_box("key_devbox").unwrap());
+                }
+            }
             // (Kept to print into a terminal once the screen has opened it.)
             let shell = stand_in.clone();
             // (Kept to print on into the running-output screens' command.)
@@ -9114,6 +9125,9 @@ fn main() -> anyhow::Result<()> {
                     }
                     if let Some(view) = workspace.conversation() {
                         let card = view.read(cx).asks().clone();
+                        if let Some(scene) = screen.slug.strip_prefix("project-starts-") {
+                            project_starts::draw(&card, scene, cx);
+                        }
                         if screen.slug == "asking-failed" {
                             agents.set_down(true);
                         }
@@ -9142,7 +9156,7 @@ fn main() -> anyhow::Result<()> {
                             view.update(cx, |view, cx| view.change_answer("msg_ask_a", window, cx));
                         }
                         // (It asked, then its computer went away.)
-                        if screen.slug == "asking-away" {
+                        if screen.slug == "asking-away" || screen.slug.starts_with("project-starts-away") {
                             agents.peer_box("key_devbox").expect("devbox").set_down(true);
                             agents.setup_away("key_devbox", NOW - 23. * 60_000., false);
                             let nearest = workspace.client().clone();
@@ -9174,6 +9188,9 @@ fn main() -> anyhow::Result<()> {
                     }
                     if let Some(panel) = screen.panel {
                         panel(workspace, window, cx);
+                        if let Some(state) = screen.slug.strip_prefix("project-starts-settings-") {
+                            project_starts::permission_state(workspace, state, cx);
+                        }
                     }
                 });
             })?;
@@ -10070,6 +10087,23 @@ fn main() -> anyhow::Result<()> {
                 cx.run_until_parked();
                 println!("{}: a frame in {:?}", screen.slug, started.elapsed());
             }
+            if screen.slug.starts_with("project-starts-focus") {
+                cx.update_window(any, |root, window, cx| {
+                    let workspace = root.downcast::<Workspace>().expect("the workspace");
+                    let card = workspace.read(cx).conversation().unwrap().read(cx).asks().clone();
+                    card.update(cx, |card, cx| card.open(window, cx));
+                })?;
+                cx.run_until_parked();
+                // The fold control, then Keep Off.
+                for _ in 0..2 {
+                    cx.update_window(any, |_, window, cx| {
+                        let keystroke = gpui::Keystroke::parse("tab").unwrap();
+                        window.dispatch_keystroke(keystroke.clone(), cx);
+                        mouse(window, cx, gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }));
+                    })?;
+                    cx.run_until_parked();
+                }
+            }
             if screen.slug == "chrome-menu" || screen.slug == "chrome-maximized" {
                 cx.update_window(any, |_, window, cx| {
                     if screen.slug == "chrome-menu" {
@@ -10142,7 +10176,7 @@ fn main() -> anyhow::Result<()> {
     usage_card::shots(&mut cx, &only, &out)?;
     plan_caps::shots(&mut cx, &only, &out)?;
     joined::shots(&mut cx, &only, &out)?;
-    group_faces_shots(&mut cx, &only, &out)?;
+    group_faces::shots(&mut cx, &only, &out)?;
     let later = StandIn::drift_since(said);
     if !later.is_empty() {
         drifted.push(("first run, launch, home, dots, pieces or group faces", later));
@@ -10163,47 +10197,6 @@ fn stopped_on_drift(drifted: &[(&str, Vec<String>)]) -> anyhow::Result<()> {
         }
     }
     anyhow::bail!("{} drew what the box can't send: the stand-in has drifted from the box", if drifted.len() == 1 { "A screen".to_owned() } else { format!("{} screens", drifted.len()) })
-}
-
-/// Group chats' faces in the Bots sidebar (`faces1128-groups`): chats of 3 bots (unread), 2 and
-/// 5 (one on another computer), in light and dark.
-fn group_faces_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Path) -> anyhow::Result<()> {
-    let slug = "faces1128-groups";
-    if !only.is_empty() && !only.iter().any(|wanted| wanted == slug) {
-        return Ok(());
-    }
-    for appearance in [Appearance::Light, Appearance::Dark] {
-        cx.update(|cx| {
-            Theme::set_appearance(appearance, cx);
-            use kuvo::yours::{Change, change};
-            change(Change::TextSize(kuvo::yours::TextSize::Default), cx);
-            change(Change::SidebarWidth(kuvo::sidebar::WIDTH), cx);
-        });
-        let stand_in = StandIn::at(Replies::Never, NOW);
-        stand_in.set_usage_sample(UsageSample::Cards);
-        let client = BoxClient::new(stand_in);
-        let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| cx.new(|cx| Workspace::new(client, false, window, cx)))?;
-        let any = window.into();
-        cx.update_window(any, |root, window, cx| {
-            let workspace = root.downcast::<Workspace>().expect("the workspace");
-            workspace.update(cx, |workspace, cx| {
-                workspace.set_now(NOW, cx);
-                workspace.read_at_once(cx);
-                pick(workspace, Area::Bots, "bot:bot_mira", window, cx);
-            });
-        })?;
-        cx.run_until_parked();
-        cx.advance_clock(kuvo_ui::motion::MotionDuration::Fast.duration());
-        cx.update_window(any, |_, window, _| window.refresh())?;
-        cx.run_until_parked();
-        let image = cx.capture_screenshot(any)?;
-        let name = format!("{slug}-{}.png", appearance.slug());
-        image.save(out.join(&name))?;
-        println!("{name}: {}x{}", image.width(), image.height());
-        cx.update_window(any, |_, window, _| window.remove_window())?;
-        cx.run_until_parked();
-    }
-    Ok(())
 }
 
 /// The quiet dots (`dots1127-*`): the sidebar's foot with a grey dot, a blue dot and none; the Bots list;

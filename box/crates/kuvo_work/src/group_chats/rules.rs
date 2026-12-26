@@ -43,8 +43,12 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan, fresh: bool) -> R
         group_chat.scopes.retain(|s| *s > scope);
     }
     group_chat.alone = 0;
-    if plan.points.is_empty() {
-        require(group_chat.agenda.is_empty(), "Name the points that changed.")?;
+    group_chat.again = None;
+    if plan.points.is_empty() && !group_chat.agenda.is_empty() {
+        // Taken up again as it stands.
+        plan.points = group_chat.agenda.iter().filter(|p| fresh && p.recorded.is_none()).map(|p| p.plan.clone()).collect();
+        require(!plan.points.is_empty(), "Name the points that changed.")?;
+    } else if plan.points.is_empty() {
         plan.points.push(Point {
             id: "main".into(),
             question: group_chat.purpose.clone().unwrap_or_default(),
@@ -67,13 +71,20 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan, fresh: bool) -> R
         });
     }
     let mut ids = HashSet::new();
-    for point in &plan.points {
+    for point in &mut plan.points {
         require(
             !point.id.trim().is_empty()
-                && ids.insert(&point.id)
+                && ids.insert(point.id.clone())
                 && !point.question.trim().is_empty(),
             "Each point needs a different ID and a question.",
         )?;
+        // Named again from a turn of its own, a point that's still open goes on where it was.
+        let open = group_chat.agenda.iter().find(|p| p.plan.id == point.id && p.recorded.is_none())
+            .filter(|p| fresh && (scope.is_none() || kuvo_engine::folded(&p.plan.question) == kuvo_engine::folded(&point.question)))
+            .cloned();
+        if let Some(open) = &open {
+            open.name_as_before(point);
+        }
         let mut sources = HashSet::new();
         let mut needs = vec![];
         for source in &point.sources {
@@ -110,10 +121,16 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan, fresh: bool) -> R
             decision: None,
             recorded: None,
         };
-        group_chat.go_without(|r| r.needs.iter().any(|n| n.point == point.id));
+        let entry = match open {
+            Some(open) => open.taken_up(entry),
+            None => {
+                group_chat.go_without(|r| r.needs.iter().any(|n| n.point == point.id));
+                group_chat.requests.retain(|r| r.point != point.id);
+                entry
+            }
+        };
         if let Some(previous) = group_chat.agenda.iter_mut().find(|p| p.plan.id == point.id) {
             *previous = entry;
-            group_chat.requests.retain(|r| r.point != point.id);
         } else {
             group_chat.agenda.push(entry);
         }
@@ -125,10 +142,72 @@ pub(super) fn plan(group_chat: &mut GroupChat, mut plan: Plan, fresh: bool) -> R
 }
 
 impl AgendaPoint {
+    /// Who was asked for what `source` is to say or said it, else who it's kept for.
+    fn whose<'a>(&'a self, source: &'a Source) -> Option<&'a MemberId> {
+        self.asked_for(&source.id).and_then(|o| o.member.as_ref()).or(source.member.as_ref())
+    }
+
+    fn asked_for(&self, source: &str) -> Option<&Obligation> {
+        self.needs.iter().find(|o| o.need.source == source && o.need.objection.is_none() && (o.grant.is_some() || o.settled.is_some()))
+    }
+
+    /// `point` names this one again. A source is the one its member had here, whatever it's called
+    /// now, else the one of that name nobody else spoke for. One that was asked stays though it
+    /// isn't named.
+    fn name_as_before(&self, point: &mut Point) {
+        let mut before = self.plan.sources.clone();
+        let mut take = |source: &mut Source, same: &dyn Fn(&Source, &Source) -> bool| {
+            let Some(at) = before.iter().position(|old| same(old, source)) else { return false };
+            let old = before.remove(at);
+            source.id = old.id;
+            source.member = source.member.take().or(old.member);
+            true
+        };
+        let theirs = |old: &Source, new: &Source| new.member.is_some() && self.whose(old) == new.member.as_ref();
+        let open = |old: &Source, new: &Source| old.id == new.id && (new.member.is_none() || self.asked_for(&old.id).is_none());
+        let mut new = vec![];
+        for source in &mut point.sources {
+            if !take(source, &|old, new| old.id == new.id && theirs(old, new)) && !take(source, &theirs) {
+                new.push(source);
+            }
+        }
+        new.retain_mut(|source| !take(source, &open));
+        for source in new {
+            while self.plan.sources.iter().any(|old| old.id == source.id) {
+                source.id.push_str("_new");
+            }
+        }
+        let begun = |source: &Source| self.needs.iter().any(|o| o.need.source == source.id && (o.grant.is_some() || o.settled.is_some() || !o.missed.is_empty()));
+        point.sources.extend(before.into_iter().filter(begun));
+    }
+
+    /// This point as `named` has it now, with who was asked and what they said. Whoever didn't
+    /// answer can be asked again, and someone new is asked before it goes on.
+    fn taken_up(mut self, named: Self) -> Self {
+        self.needs.retain(|o| named.plan.sources.iter().any(|source| source.id == o.need.source));
+        for o in self.needs.iter_mut().filter(|o| o.settled.is_none()) {
+            o.missed.iter_mut().for_each(|missed| missed.again = true);
+        }
+        for new in named.needs {
+            match self.needs.iter_mut().find(|o| o.need == new.need) {
+                Some(o) if o.grant.is_none() && o.settled.is_none() => o.member = new.member,
+                Some(_) => {}
+                None => {
+                    self.needs.push(new);
+                    self.stage = Stage::Gather;
+                    self.decision = None;
+                }
+            }
+        }
+        self.plan = named.plan;
+        self.scope_message = named.scope_message.or(self.scope_message);
+        self
+    }
+
     fn available(&self, o: &Obligation) -> bool {
         o.grant.is_none()
             && o.settled.is_none()
-            && !(o.need.rebuttal && !o.missed.is_empty())
+            && !(o.need.rebuttal && o.missed.iter().any(|missed| !missed.again))
             // One question at a time for each source.
             && !(o.need.objection.is_none()
                 && self.needs.iter().any(|other| {

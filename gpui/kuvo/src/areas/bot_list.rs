@@ -360,7 +360,8 @@ impl AreaView {
 
     // MARK: Drawing
 
-    fn draw_face(&self, entry: &Entry, size: Pixels, still: bool, cx: &App) -> AnyElement {
+    /// `marked` where its mark lies over the face's corner.
+    fn draw_face(&self, entry: &Entry, size: Pixels, still: bool, marked: bool, cx: &App) -> AnyElement {
         let c = &cx.theme().colors;
         match &entry.face {
             Face::Bot(look) if still => crate::bot_face::still_bot_face(&entry.id, look, size),
@@ -369,7 +370,7 @@ impl AreaView {
             Face::Chat(places) => {
                 let (rest, hovered) = if entry.selected { (c.selected, c.selected) } else { (c.sidebar, c.hover) };
                 let behind = avatars::Behind { rest: c.sidebar.blend(rest), hovered: c.sidebar.blend(hovered), group: faces_group(&entry.id) };
-                avatars::pair(&entry.id, places.clone(), size, &behind, cx)
+                avatars::crew(&entry.id, places.clone(), size, marked, &behind, cx)
             }
         }
     }
@@ -398,7 +399,7 @@ impl AreaView {
         let behind = entry.selected.then(|| c.sidebar.blend(c.selected));
         let on = behind.unwrap_or(c.sidebar);
         let moving = self.moving_target(entry, cx).and_then(|target| self.moves.as_ref()?.read(cx).row_status(target, cx));
-        let face = self.draw_face(entry, px(BOT_FACE), moving.is_some(), cx);
+        let face = self.draw_face(entry, px(BOT_FACE), moving.is_some(), false, cx);
         let avatar = crate::bot_face::sidebar_avatar(&entry.id, &entry.name, face, entry.mark.as_ref());
         let trailing = entry.mark.as_ref().map(|mark| {
             let mark_selector = format!("{}-{}", entry.selector, mark.slug());
@@ -436,7 +437,7 @@ impl AreaView {
         let still = self.is_moving(entry, cx);
         let cell = PinnedFace {
             selector: format!("pin-{}", entry.id),
-            face: self.draw_face(entry, PINNED_FACE, still, cx),
+            face: self.draw_face(entry, PINNED_FACE, still, entry.mark.is_some(), cx),
             mark: self.corner(entry, behind, cx),
             name: entry.name.clone(),
             beside: entry.computer.clone().filter(|_| twin),
@@ -457,7 +458,7 @@ impl AreaView {
             Marked::Picked => entry.selected,
         };
         let behind = selected.then(|| c.sidebar.blend(c.selected));
-        let face = self.draw_face(entry, NARROW_FACE, self.is_moving(entry, cx), cx);
+        let face = self.draw_face(entry, NARROW_FACE, self.is_moving(entry, cx), entry.mark.is_some(), cx);
         let (on, over) = (format!("bot-avatar-face-{}", entry.key), format!("bot-avatar-{}-selected", entry.key));
         let face = div().debug_selector(move || on).child(face);
         let face = div().when(selected, |d| d.debug_selector(move || over)).child(face).into_any_element();

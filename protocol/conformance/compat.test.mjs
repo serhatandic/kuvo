@@ -486,6 +486,11 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     const list = new DatabaseSync(path.join(vaultLists, listName));
     list.exec(readFileSync(new URL("../../box/crates/kuvo_store/src/vault_list.rs", import.meta.url), "utf8").match(/CREATE TABLE row \([^]+?WITHOUT ROWID;"/)[0].slice(0, -1) + " PRAGMA user_version = 1;");
     list.close();
+    // So did the Vault's records: as they are where the older files couldn't be taken in yet.
+    const vaultRecords = path.join(home, "box/vault/vault.db");
+    const records = new DatabaseSync(vaultRecords);
+    records.exec(readFileSync(new URL("../../box/crates/kuvo_store/src/vault_rows.rs", import.meta.url), "utf8").match(/CREATE TABLE row \([^]+?sealed TEXT NOT NULL\);"/)[0].slice(0, -1) + " PRAGMA user_version = 1;");
+    records.close();
     // The capture's wake-up, on a conversation that still has it and at a time to come.
     const wakeFolder = path.join(home, "wakes/ses_golden"), wakeFile = "4102444800-3e5c1f7281e20bca-1w";
     write(path.join(wakeFolder, "session"), "ses_golden");
@@ -596,8 +601,10 @@ test("the current TypeScript beta's durable records survive opening at layout 23
     const transcript = new DatabaseSync(path.join(home, "agents/sessions/ses_golden/messages-v1.sqlite"), { readOnly: true });
     const insights = new DatabaseSync(path.join(home, "agents/usage/insights.sqlite"), { readOnly: true });
     const keptList = new DatabaseSync(path.join(vaultLists, listName), { readOnly: true });
+    const keptRecords = new DatabaseSync(vaultRecords, { readOnly: true });
     try {
       assert.equal(keptList.prepare("PRAGMA user_version").get().user_version, 1);
+      assert.equal(keptRecords.prepare("PRAGMA user_version").get().user_version, 1);
       const messages = transcript.prepare("SELECT body FROM message ORDER BY position").all().map(row => JSON.parse(row.body));
       assert.equal(messages.length, 2);
       assert.deepEqual(messages[0], originalMessage);
@@ -613,6 +620,7 @@ test("the current TypeScript beta's durable records survive opening at layout 23
       transcript.close();
       insights.close();
       keptList.close();
+      keptRecords.close();
     }
   } finally {
     await proc?.stop();

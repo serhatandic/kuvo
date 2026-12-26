@@ -1,6 +1,7 @@
-use gpui::{AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, div, prelude::FluentBuilder as _, px, svg};
+use gpui::{AnyElement, App, AssetSource as _, Context, InteractiveElement, IntoElement, ParentElement, Styled, Window, canvas, div, prelude::FluentBuilder as _, px, svg};
 use kuvo_ui::{
     ActiveTheme, Icon, IconName, IconSize, StyledType, TextRole, TypeSize,
+    bot::{Manner, Motion, Shape, State, paint_bot},
     row::{NavRow, SectionHeader},
     small::{count_badge, status_words},
     theme::{radius, space},
@@ -22,6 +23,7 @@ pub fn page(_window: &mut Window, cx: &mut Context<Gallery>) -> AnyElement {
             // (kuvo_ui::icon::STROKE_PX, as the sizes' test holds it.)
             section("One line at every size: 1.4 px on screen", weights(cx), cx),
             section("Where each size goes", in_place(cx), cx),
+            section("Logos beside a bot, as large by eye", beside_a_bot(cx), cx),
             section("The type ramp, by role", ramp(cx), cx),
             section("In a sidebar", in_use(cx), cx),
             section("Every icon, at 14 px", grid(cx), cx),
@@ -91,6 +93,22 @@ fn in_place(cx: &App) -> impl IntoElement {
         .child(frame("Title bar 18 in 32", 32., IconSize::Large, IconName::ArrowLeft, false))
         .child(frame("Toolbar 16 in 24", 24., IconSize::Medium, IconName::Plus, false))
         .child(frame("Row 14", 20., IconSize::Nav, IconName::Folder, false))
+}
+
+/// Every logo Kuvo has at a bot's size, one bot before each eleven of them.
+fn beside_a_bot(cx: &App) -> impl IntoElement {
+    let c = &cx.theme().colors;
+    let logos = kuvo_ui::icon::Assets.list("marks/").unwrap_or_default().into_iter().filter(|path| path.ends_with(".svg"));
+    let bot = || {
+        let pose = Motion::settled_in(1, "calm", State::Idle, Manner::Calm).pose(24.);
+        canvas(|_, _, _| (), move |bounds, _, window, cx| paint_bot(bounds, Shape::Round, "coral", &pose, &cx.theme().colors.art.bot, window)).size(px(24.)).into_any_element()
+    };
+    let faces = logos.enumerate().flat_map(|(ix, path)| {
+        // (Its names live as long as the app: the gallery has the only list of them.)
+        let path: &'static str = Box::leak(path.to_string().into_boxed_str());
+        (ix % 11 == 0).then(bot).into_iter().chain([kuvo_ui::sight::matched(path, px(24.), c.text, cx).into_any_element()])
+    });
+    div().flex().flex_wrap().gap(space::S2).children(faces.collect::<Vec<_>>())
 }
 
 fn ramp(cx: &App) -> impl IntoElement {

@@ -60,7 +60,7 @@ export function seedPeerSetup(home, relay, own = 1, count = 2, retired, addition
     : write(path.join(home, file), JSON.stringify(value));
   save("folder-version.json", { version: 23 });
   save("run/setup-checkpoints/" + hash + ".json", checkpoint);
-  save("run/link.json", {
+  seedEarlierSetup(path.join(home, "run/link.json"), {
     formatVersion: 1, key: here.seed, sign: here.seed, name: here.row.name, secret: here.secret, phones: [], relay,
     setup: { ...setup, managed: true, checkpointed: true, role: own === 1 ? "primary" : "member", sign: main.row.sign },
     sharedSetup: id, shared, leadership: { 1: main.signed("leadership", { setup, relayTerm: 1, checkpoint: hash }) },

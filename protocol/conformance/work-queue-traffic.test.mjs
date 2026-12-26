@@ -16,6 +16,8 @@ import { seedPeerSetup } from "./peer-fixture.mjs";
 import { forgetActs, forgetSteps, savedChanges, savedRows, savedState, savedSteps, saveItems, saveOlderItems } from "./queue-store.mjs";
 
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
+/** The last release that keeps the queue in files. */
+const inFiles = process.env.KUVO_CONFORMANCE_BETA103_BOX_BIN;
 const root = box => path.join(box.home, "run", "work-queue");
 const stamp = { at: 1, by: { user: true } }, session = "ses_LabWorker";
 const item = (n, more = {}) => ({ id: "wqi_" + String(n).padStart(20, "0"), owner: "usr_you", title: "Made up " + n, number: n, order: n, status: "todo",
@@ -36,7 +38,8 @@ async function setUp(t, items, { others = [], away = [], main, member, spare } =
   const who = address => names.find(name => address.equals(addresses[name])), addresses = address;
   for (const to of names) relay.intercept(null, address[to], packet => { sent.push({ from: who(packet.from), to, bytes: packet.payload.length }); return false; });
   boxes.Lab.agents.seed(session, { title: "Worker" });
-  (main ? saveOlderItems : saveItems)(root(boxes.Studio), "usr_you", items);
+  if (main) saveOlderItems(root(boxes.Studio), "usr_you", items, main);
+  else saveItems(root(boxes.Studio), "usr_you", items);
   const versions = { Studio: main, Lab: member, Spare: spare };
   const runs = Object.fromEntries(names.filter(name => !away.includes(name)).map(name =>
     [name, boxes[name].start(versions[name] && boxBinary(versions[name]), { KUVO_TEST_RELAY_TRAFFIC: "1" })]));
@@ -273,8 +276,8 @@ test("the whole queue goes only to a computer that has none, or was away longer 
 });
 
 for (const [name, versions] of [["another computer", {}], ["a computer on the release before", { member: previous }]]) {
-  test(`a main that's updated without its list gets it back from ${name}`, { timeout: 240000, skip: !previous && "Supply a released executable in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN." }, async t => {
-    const { boxes, runs, start, ask, level, logs } = await setUp(t, [item(1, { sessions: [] }), item(2, { sessions: [] })], { main: previous, ...versions });
+  test(`a main that's updated without its list gets it back from ${name}`, { timeout: 240000, skip: !(previous && inFiles) && "Supply released executables in KUVO_CONFORMANCE_PREVIOUS_BOX_BIN and KUVO_CONFORMANCE_BETA103_BOX_BIN." }, async t => {
+    const { boxes, runs, start, ask, level, logs } = await setUp(t, [item(1, { sessions: [] }), item(2, { sessions: [] })], { main: inFiles, ...versions });
     const app = { "x-kuvo-from": "app" };
     const edit = await ask.Studio("PATCH", "kuvo/work-queue/items/1", { operation: "op-before", title: "Changed before" }, app);
     assert.ok(edit.status < 300, edit.text);

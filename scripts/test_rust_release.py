@@ -128,7 +128,7 @@ class ReleaseBuild(unittest.TestCase):
         (self.repo / "scripts").mkdir(parents=True)
         (self.repo / "box").mkdir(parents=True)
         self.marketplace_key = marketplace_fixture.pin_marketplace_key(self.repo, self.home)
-        for name in ("rust-release.sh", "marketplace-pin.sh", "marketplace-list.mjs", "cargo-box.sh", "cargo-worktree.sh", "sccache-server.sh", "heavy.sh", "release-version.mjs"):
+        for name in ("rust-release.sh", "marketplace-pin.sh", "marketplace-list.mjs", "cargo-box.sh", "cargo-worktree.sh", "compile-limit.sh", "sccache-server.sh", "heavy.sh", "release-version.mjs"):
             shutil.copy2(ROOT / "scripts" / name, self.repo / "scripts" / name)
         git_env = {
             "HOME": str(self.home),

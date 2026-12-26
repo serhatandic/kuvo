@@ -123,6 +123,11 @@ process priority; `KUVO_HEAVY_LOW=1` requests lower process priority.
 `KUVO_HEAVY_LIMIT` sets the command's time limit (`90m`, `600s`, `2h` or
 `0` for none). Keep demo and test runs in their own app copies and box homes.
 
+Both Cargo wrappers end a compile or lint that takes over 15 minutes of processor time or 10 GB of
+memory for one crate, and name the crate (`scripts/compile-limit.sh`; `KUVO_COMPILE_MINUTES` and
+`KUVO_COMPILE_GB` change that, `0` for none). Optimized builds and CI have no such limit. Where you
+run Cargo without a wrapper, put the script before it: `scripts/compile-limit.sh cargo clippy`.
+
 #### Route scenarios
 
 The native conformance runner reads `box/test/fixtures/routes/*.json` and the

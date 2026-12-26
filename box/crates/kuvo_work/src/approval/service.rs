@@ -117,34 +117,7 @@ impl ApprovalService {
 
     /// The rules and notes a conversation gets for `wanted`; none where they're already so.
     fn change_for(&self, at: &Found, wanted: Approval) -> Option<NoteEdits> {
-        let current: Vec<Rule> = at.data["permissions"]
-            .as_array()
-            .map(|rules| rules.iter().filter_map(Rule::of).collect())
-            .unwrap_or_default();
-        let (approval, _) = self.approvals.effective(wanted);
-        let held = kuvo_store::session_rules::brought(&at.data);
-        let permissions = self.approvals.rules(approval, &current, &held);
-        let kuvo = &at.data["metadata"]["kuvo"];
-        if json!(permissions) == at.data["permissions"]
-            && kuvo["approval"] == json!(wanted)
-            && kuvo["applied"] == json!(approval)
-        {
-            return None;
-        }
-        Some(NoteEdits {
-            kuvo: [
-                ("approval".to_owned(), Some(json!(wanted))),
-                ("applied".to_owned(), Some(json!(approval))),
-            ]
-            .into(),
-            permissions: Some(
-                permissions
-                    .iter()
-                    .map(crate::bots::tell::permission)
-                    .collect(),
-            ),
-            ..NoteEdits::default()
-        })
+        change_for(&self.approvals, &at.data, wanted)
     }
 
     /// The conversation changed in its turn, as `wanted` says for it as it is then. Whether it's so.
@@ -465,6 +438,33 @@ fn save_refusal(error: std::io::Error) -> Refusal {
 
 fn id_of(data: &Value) -> &str {
     data["id"].as_str().unwrap_or_default()
+}
+
+/// `ApprovalService::change_for` the conversation `data`. What it holds back of its own is kept with it.
+pub(super) fn change_for(approvals: &Approvals, data: &Value, wanted: Approval) -> Option<NoteEdits> {
+    let (approval, _) = approvals.effective(wanted);
+    let held = kuvo_store::session_rules::all_own(data, &approvals.permissions_here().unwrap_or_default());
+    let permissions = approvals.rules(approval, &rules_of(data), &held);
+    let kuvo = &data["metadata"]["kuvo"];
+    if json!(permissions) == data["permissions"]
+        && kuvo["approval"] == json!(wanted)
+        && kuvo["applied"] == json!(approval)
+    {
+        return None;
+    }
+    let mut notes: std::collections::BTreeMap<_, _> = [
+        ("approval".to_owned(), Some(json!(wanted))),
+        ("applied".to_owned(), Some(json!(approval))),
+    ]
+    .into();
+    if held != kuvo_store::session_rules::brought(data) {
+        notes.insert("held".to_owned(), Some(json!(held)));
+    }
+    Some(NoteEdits {
+        kuvo: notes,
+        permissions: Some(permissions.iter().map(crate::bots::tell::permission).collect()),
+        ..NoteEdits::default()
+    })
 }
 
 fn rules_of(data: &Value) -> Vec<Rule> {

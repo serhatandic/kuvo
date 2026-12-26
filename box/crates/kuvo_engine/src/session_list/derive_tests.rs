@@ -304,6 +304,49 @@ async fn the_list_kept_from_changes_is_the_list_made_again_and_changes_only_what
     assert_eq!(said(&renamed), fresh(&engine, "the project's new name", named).await);
 }
 
+/// Kuvo starts again: only what changed while it was stopped is a change. Every other row keeps the
+/// number it had, so it's neither saved again nor sent again to whoever has it.
+#[tokio::test]
+async fn a_start_changes_only_the_rows_that_changed_while_it_was_stopped() {
+    let home = tempfile::tempdir().unwrap();
+    let stand = Arc::new(Stand::new());
+    let ran = |title: &str, model: &str| header("ses_ran", title, "/scratch/ran", json!({
+        "time": {"created": 1_700_000_000_000u64, "activity": 1_700_000_100_000u64, "idle": 1_700_000_100_000u64},
+        "model": {"providerID": "claude-code", "id": model},
+    }));
+    stand.write(ran("Has run", "opus"));
+    stand.write(header("ses_new", "Never run", "/scratch/new", json!({"model": {"providerID": "openai", "id": "gpt"}})));
+    stand.write(header("ses_bot", "A bot", "/scratch/bot", json!({
+        "metadata": {"kuvo": {"bot": "bot_lead"}}, "model": {"providerID": "claude-code", "id": "opus"},
+    })));
+    stand.write(header("ses_help", "A helper", "/scratch/ran", json!({"parentID": "ses_ran", "model": {"providerID": "auto", "id": "auto"}})));
+    stand.write(header("ses_chat", "A chat", "/scratch/chat", json!({})));
+    let start = || LocalSessions::start(Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand.clone()));
+    let list = start();
+    let before = until(&list, "every conversation", |list| list.rows().count() == 5).await;
+    let model = before.bot_model("ses_bot").cloned();
+    assert_eq!(model.as_ref().unwrap()["id"], "opus");
+    list.flush().await;
+    drop(list);
+
+    stand.write(header("ses_chat", "Renamed meanwhile", "/scratch/chat", json!({})));
+    let list = start();
+    let after = until(&list, "the new title", |list| list.title("ses_chat") == Some("Renamed meanwhile")).await;
+    assert_eq!(moved(&before, &after), BTreeSet::from(["ses_chat".to_owned()]));
+    assert_eq!(after.bot_model("ses_bot").cloned(), model, "and what isn't kept is read again");
+
+    // The bot's conversation switched: whoever follows its model hears of it, though its row says the same.
+    let mut heard = list.clone();
+    let _ = tokio::time::timeout(Duration::from_millis(50), heard.changed_beyond_moments()).await;
+    stand.write(header("ses_bot", "A bot", "/scratch/bot", json!({
+        "metadata": {"kuvo": {"bot": "bot_lead"}}, "model": {"providerID": "claude-code", "id": "sonnet"},
+    })));
+    list.refresh();
+    assert!(tokio::time::timeout(Duration::from_secs(10), heard.changed_beyond_moments()).await.unwrap());
+    let switched = until(&list, "the bot's new model", |list| list.bot_model("ses_bot").is_some_and(|model| model["id"] == "sonnet")).await;
+    assert_eq!(moved(&after, &switched), BTreeSet::new());
+}
+
 /// Every chat has a folder of its own, and they're one group, newest first: "Chats". Projects keep
 /// a group each.
 #[tokio::test]

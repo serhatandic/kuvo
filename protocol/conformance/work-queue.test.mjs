@@ -159,7 +159,7 @@ test("a Work Queue saved by a later version is left as it is, and the computer s
   saveItems(queueRoot(studio), "usr_you", [{ id: "wqi_abcdefghijklmnopqrst", title: "From a later version", status: "todo" }]);
   const file = path.join(queueRoot(studio), "queue.db");
   const db = new DatabaseSync(file);
-  db.exec("PRAGMA user_version = 2; PRAGMA wal_checkpoint(TRUNCATE);");
+  db.exec("PRAGMA user_version = 3; PRAGMA wal_checkpoint(TRUNCATE);");
   db.close();
   const bytes = readFileSync(file);
   const ask = studio.connect(await studio.start().ready());
@@ -168,7 +168,7 @@ test("a Work Queue saved by a later version is left as it is, and the computer s
     return !queueOpening(answer) && answer;
   }, "The queue never left the opening state", 20000);
   assert.equal(refused.status, 409, refused.text);
-  assert.match(refused.json.message, /Work Queue format version 2 is unsupported/);
+  assert.match(refused.json.message, /Work Queue format version 3 is unsupported/);
   assert.equal((await ask("GET", "kuvo/setup")).status, 200);
   assert.deepEqual(readFileSync(file), bytes);
 });
@@ -1837,7 +1837,7 @@ test("a new main keeps a confirmed edit from another copy at the same count", { 
     const row = { id, owner: "usr_you", number: 1, title, status: "todo", order: 1, created: stamp(8), updated: stamp(at) };
     const mark = { setup: setup.id, main: main.key, term: 1, seq: 7 };
     if (peer === spare && process.env.KUVO_LEAD_BIN) {
-      saveOlderItems(queueRoot(peer), "usr_you", [row], { place: "copy", mark });
+      saveOlderItems(queueRoot(peer), "usr_you", [row], process.env.KUVO_LEAD_BIN, { place: "copy", mark });
     } else {
       saveItems(queueRoot(peer), "usr_you", [row], "copy");
       saveState(queueRoot(peer), "copy", mark);
@@ -3015,8 +3015,12 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
   await first.stop();
+  // (Nor does it read the setup where this version keeps it.)
+  const link = path.join((older === "main" ? studio : lab).home, "run/link.json");
+  seedEarlierSetup(link, readSetup(link));
   for (const each of [studio, lab]) rmSync(queueRoot(each), { recursive: true, force: true });
-  (older === "main" ? saveOlderItems : saveItems)(queueRoot(studio), "usr_you", [own, far, shared]);
+  if (older === "main") saveOlderItems(queueRoot(studio), "usr_you", [own, far, shared], released.file);
+  else saveItems(queueRoot(studio), "usr_you", [own, far, shared]);
   const mainRecord = await studio.start(older === "main" ? released : undefined).ready(), main = await connectQueue(studio, mainRecord);
   const member = await connectQueue(lab, await lab.start(older === "member" ? released : undefined).ready());
   const status = async (ask, row) => (await ask("GET", "kuvo/work-queue/items/" + row.id)).json?.item?.status;
@@ -5557,9 +5561,12 @@ async function mainOfTwelveHundred(t, { body = unpacked, older = false } = {}) {
   const packets = [];
   relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), ({ payload }) => {
     packets.push({ at: performance.now(), bytes: payload.length });
-    return false;
+    return payload.length >= 20000 && parts().length > most;
   });
   const parts = () => packets.filter(packet => packet.bytes >= 20000);
+  // No part after the next `count` reaches Lab, until it's asked for all: the mail stays part way.
+  let most = Infinity;
+  const only = count => { most = parts().length + count; };
   // (Each request names itself if it fails.)
   const named = (name, call) => async (method, route, ...rest) => {
     const started = performance.now();
@@ -5591,7 +5598,7 @@ async function mainOfTwelveHundred(t, { body = unpacked, older = false } = {}) {
     assert.equal(reply.status, 200, reply.text);
     return { started, answered: performance.now(), took: performance.now() - started };
   };
-  return { studio, lab, items, ask, start, crash, parts, labState, caughtUp, sameQueue, edit };
+  return { studio, lab, items, ask, start, crash, parts, only, labState, caughtUp, sameQueue, edit };
 }
 
 test("a main's Work Queue writes answer while it mails a member its whole queue of 1,200 items, and the member ends with the main's queue", { timeout: 240000 }, async t => {
@@ -5633,21 +5640,24 @@ test("a main's Work Queue writes answer while it mails a member its whole queue 
 
 test("a main or member switched off while the main mails the whole queue still ends with the main's queue on both", { timeout: 300000 }, async t => {
   const setting = await mainOfTwelveHundred(t);
-  const { studio, lab, items, start, crash, parts, labState, caughtUp, sameQueue, edit } = setting;
+  const { studio, lab, items, start, crash, parts, only, labState, caughtUp, sameQueue, edit } = setting;
   let ask = setting.ask;
+  only(10);
   await start("Lab", lab);
   // Studio is switched off part way through mailing Lab the queue, just after a change.
   await until(() => parts().length >= 10, "Studio never mailed Lab its queue.", 60000, 5);
   await edit(ask, items[0], { title: "Changed before Studio went off" });
   assert.equal(labState(), undefined, "Lab took its copy before Studio went off");
   await crash("Studio");
+  const before = parts().length;
+  only(10);
   ask = await start("Studio", studio);
   // Lab asks the restarted Studio again; part way through, Lab is switched off, just after a change.
-  const before = parts().length;
   await until(() => parts().length >= before + 10, "Studio never mailed Lab its queue again.", 90000, 5);
   await edit(ask, items[1], { title: "Changed before Lab went off" });
   assert.equal(labState(), undefined, "Lab took its copy before it went off");
   await crash("Lab");
+  only(Infinity);
   await edit(ask, items[2], { title: "Changed while Lab was off" });
   const far = await start("Lab", lab);
   await edit(ask, items[3], { title: "Changed as Lab came back" });

@@ -26,6 +26,9 @@ models and sign-ins are read.
   conversation releases its hold after three minutes, then the server parks after the shared
   five-second release grace. Active turns and their operations keep their holds
   (`opencode/server.rs`, `session_runs.rs`).
+- **A second one while a project is held.** Conversations in a project whose own files would start
+  programs run on a server of their own until the person has said yes to those
+  (`project-starts.md`). It lives as this one does, with the same database.
 - **Its settings, however long** (`opencode/told.rs`). OpenCode takes settings that stand over a
   person's own (`OPENCODE_CONFIG` too) and a project's in one environment variable,
   `OPENCODE_CONFIG_CONTENT`, and in no other way. Linux allows 131,072 bytes for it, Windows 32,767
