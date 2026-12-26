@@ -52,7 +52,7 @@ describe("template build", () => {
   beforeEach(() => {
     folder = mkdtempSync(join(tmpdir(), "kuvo-template-test-"));
     boat.machines.clear(); boat.saved.clear(); boat.calls.length = 0; boat.setupResult = boat.checkResult = "done"; boat.failSaves.clear(); boat.failNext = null;
-    boat.finishSaves(); boat.speak(); boat.buildState = boat.stopState = boat.loseAfterClear = ""; boat.keepSandboxes = false;
+    boat.finishSaves(); boat.speak(); boat.asBuilt(); boat.buildState = boat.stopState = boat.loseAfterClear = ""; boat.keepSandboxes = false;
   });
   const env = (key: string) => ({ HOME: folder, BOAT_API_BASE: boat.base, BOAT_BUILD_KEY: boat.key, KUVO_TEST_TEMPLATE_KEY: key, KUVO_TEST_TEMPLATE_POLL_MS: "10" });
 
@@ -265,6 +265,34 @@ describe("template build", () => {
       assert.equal((await build(env(key), ["--clear"])).code, 0);
       assert.equal(boat.machines.size, 0);
       assert.equal(boat.saved.get("kuvo-rental")?.status, "ready");
+    } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
+
+  it("waits for the image's rules, which boat starts late, and says which step of the check failed", async () => {
+    try {
+      const { file, key } = feed(folder);
+      const starting = (seconds: number) => Array.from({ length: seconds }, () => "activating");
+      boat.image.firewall = [...starting(60), "active"];
+      const slow = await build(env(key), ["--feed", file]);
+      assert.equal(slow.code, 0, slow.err);
+      const faults: [RegExp, Partial<typeof boat.image>][] = [
+        [/service: .* \(exit code 21\)/, { enabled: false }],
+        [/firewall: .* \(exit code 22\)/, { firewall: ["inactive", "activating", "failed", "active"] }],
+        [/firewall: .* \(exit code 22\)/, { firewall: [...starting(61), "active"] }],
+        [/clean: .* \(exit code 23\)/, { clean: false }],
+        [/install: .* \(exit code 24\)/, { installs: false }],
+        [/version: .* \(exit code 25\)/, { version: "1.2.2" }],
+        [/selftest: .* \(exit code 26\)/, { selftest: false }],
+      ];
+      for (const [reason, fault] of faults) {
+        earlier();
+        boat.asBuilt();
+        Object.assign(boat.image, fault);
+        const run = await build(env(key), ["--feed", file]);
+        assert.equal(run.code, 1);
+        assert.match(run.err, new RegExp(`the check failed on bx_\\d+ at ${reason.source}`));
+        asBefore();
+      }
     } finally { rmSync(folder, { recursive: true, force: true }); }
   });
 

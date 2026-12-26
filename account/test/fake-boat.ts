@@ -2,13 +2,64 @@
 // in boat-samples/. Time and failures are controlled by the scenario; no provider credentials or
 // network calls outside loopback.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFile } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { createHash } from "node:crypto";
 import { zstdCompressSync } from "node:zlib";
 
 const sample = (name: string) => JSON.parse(readFileSync(new URL(`./boat-samples/${name}.json`, import.meta.url), "utf8"));
+
+/**
+ * A sandbox from the image: its firewall service's states second by second (the last one stays), and
+ * whether each of the check's other steps is as it should be.
+ */
+const AS_BUILT = {
+  // As measured on boat: the image's services start some seconds after the setup script.
+  firewall: ["inactive", "inactive", "activating", "activating", "activating", "active"],
+  enabled: true, clean: true, installs: true, version: "", selftest: true,
+};
+
+/** Runs the check's own script against stand-ins for that sandbox's commands, and gives its exit code. */
+function runCheck(script: string, built: string, image: typeof AS_BUILT): Promise<number> {
+  const root = mkdtempSync(join(tmpdir(), "kuvo-check-"));
+  const [bin, home, media] = [join(root, "bin"), join(root, "home/kuvo"), join(root, "opt/kuvo-rental/media")];
+  for (const folder of [bin, home, media]) mkdirSync(folder, { recursive: true });
+  const program = (path: string, body: string) => { writeFileSync(path, `#!/bin/bash\n${body}\n`); chmodSync(path, 0o700); };
+  const version = image.version || /^echo "kuvo rental template ready: (.+)"$/m.exec(built)![1];
+  if (!image.clean) mkdirSync(join(home, ".kuvo-code"));
+  writeFileSync(join(root, "seconds"), "0");
+  program(join(bin, "sleep"), `echo $(($(cat ${root}/seconds) + $1)) > ${root}/seconds`);
+  program(join(bin, "systemctl"), `states=(${image.firewall.join(" ")})
+case "$*" in
+"is-enabled --quiet kuvo-rental.service") ${image.enabled ? "exit 0" : "exit 1"} ;;
+"is-active --quiet kuvo-firewall.service" | "is-active kuvo-firewall.service") ;;
+*) exit 2 ;;
+esac
+second=$(cat ${root}/seconds)
+[ "$second" -lt "\${#states[@]}" ] || second=$((\${#states[@]} - 1))
+[[ "$*" == *--quiet* ]] || echo "\${states[$second]}"
+[ "\${states[$second]}" = active ] || exit 3`);
+  // As root or as kuvo, on this folder's paths. What it runs as kuvo comes after \`timeout <seconds>\`.
+  program(join(bin, "sudo"), `if [ "$1" = -H ]; then while [ "$1" != timeout ]; do shift; done; shift 2; fi
+args=()
+for arg in "$@"; do case "$arg" in /home/kuvo* | /opt/kuvo-rental*) arg="${root}$arg" ;; esac; args+=("$arg"); done
+exec "\${args[@]}"`);
+  program(join(media, "kuvo-install-bin"), `[ "$*" = "install-linux hold ${media} .kuvo-code" ] || exit 64
+${image.installs ? "" : "exit 1"}
+mkdir -p "${home}/.kuvo-code/versions/${version}-0"
+ln -s "versions/${version}-0" "${home}/.kuvo-code/bin"
+printf '#!/bin/bash\n[ "$*" = selftest ] && exit ${image.selftest ? 0 : 1}\nexit 64\n' > "${home}/.kuvo-code/bin/kuvo-box"
+chmod 700 "${home}/.kuvo-code/bin/kuvo-box"`);
+  writeFileSync(join(root, "check.sh"), script);
+  return new Promise((resolve) => execFile("bash", [join(root, "check.sh")], { env: { PATH: `${bin}:${process.env.PATH}` }, timeout: 20_000 }, (error) => {
+    rmSync(root, { recursive: true, force: true });
+    resolve(error ? (typeof error.code === "number" ? error.code : 137) : 0);
+  }));
+}
 
 export class FakeBoat {
   readonly machines = new Map<string, any>();
@@ -54,6 +105,8 @@ export class FakeBoat {
   finishResumes() { for (const machine of this.machines.values()) if (machine.state === "resuming") machine.state = "ready"; }
   /** How a template build's setup script ends. */
   setupResult: "done" | "failed" | "running" = "done";
+  /** What the check on a sandbox from the new image meets there; `checkResult` "done" runs it (`runCheck`). */
+  image = { ...AS_BUILT };
   /** How the check on a sandbox started from the new image ends. */
   checkResult: "done" | "failed" | "running" = "done";
   /** Images whose next save fails: the name keeps the image it had. */
@@ -71,6 +124,7 @@ export class FakeBoat {
   keepSandboxes = false;
   /** This image goes as soon as a build has cleared up. */
   loseAfterClear = "";
+  asBuilt() { this.image = { ...AS_BUILT }; }
   private made = 0;
   private createGate: { arrived: () => void; release: Promise<void> } | null = null;
   pauseNextCreate() {
@@ -161,6 +215,10 @@ export class FakeBoat {
           return void req.socket.destroy();
         }
         this.machines.set(id, machine);
+        if (body.from !== undefined && machine.setupStatus === "done") {
+          machine.setupStatus = "running";
+          void runCheck(body.setupScript, this.saved.get(body.from).script, this.image).then((code) => Object.assign(machine, code ? { setupStatus: "failed", setupError: `exit code ${code}` } : { setupStatus: "done" }));
+        }
         return reply(202, { ...sample("create-sandbox.202"), ttlSeconds: body.ttlSeconds, sandbox: shown(machine) });
       }
       assert.ok(String(req.headers["idempotency-key"]).startsWith(`${body.labels["kuvo-rental"]}.`));

@@ -38,7 +38,7 @@ import { createPublicKey, verify, createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { staged } from "../../scripts/release-lanes.mjs";
-import { TARGET, SETUP_SCRIPT_LIMIT, checkScript, manifestPack, setupScript } from "./setup-script.ts";
+import { TARGET, CHECK_STEPS, SETUP_SCRIPT_LIMIT, checkScript, manifestPack, setupScript } from "./setup-script.ts";
 
 const RELEASES = "https://github.com/serhatandic/kuvo/releases/download";
 
@@ -189,7 +189,7 @@ async function running(id, what) {
 }
 
 /** A sandbox of this build, once its setup script has ended well. */
-async function sandbox(what, more) {
+async function sandbox(what, more, steps = {}) {
   goesOn();
   const id = (await boat("POST", "/sandboxes", { type: "small", ttlSeconds: 3600, noEnv: true, labels: { [LABEL]: given.name }, ...more })
     .catch((error) => { unanswered ||= error.passing; throw error; })).sandbox.id;
@@ -199,7 +199,11 @@ async function sandbox(what, more) {
     const seen = await running(id, what);
     return seen.setupStatus === "done" || seen.setupStatus === "failed" ? seen : undefined;
   });
-  if (ended.setupStatus !== "done") throw new Error(`${what} failed on ${id} (${plain(ended.setupError) || "no detail"})`);
+  if (ended.setupStatus !== "done") {
+    const detail = plain(ended.setupError) || "no detail";
+    const step = steps[/\b\d+\b/.exec(detail)?.[0]];
+    throw new Error(`${what} failed on ${id}${step ? ` at ${step}` : ""} (${detail})`);
+  }
   return id;
 }
 
@@ -361,7 +365,7 @@ try {
   await until(async () => (await running(builder, "saving it")).state === "archived" ? true : undefined);
   await save(next);
   console.log("Starting a sandbox from it and installing Kuvo there…");
-  await sandbox("the check", { name: `${given.name}-check-${Date.now().toString(36)}`, from: next, setupScript: checkScript(found) });
+  await sandbox("the check", { name: `${given.name}-check-${Date.now().toString(36)}`, from: next, setupScript: checkScript(found) }, CHECK_STEPS);
   console.log(`Saving it as ${given.name}…`);
   await save(given.name);
 } catch (error) { problem = error.message; }

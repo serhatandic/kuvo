@@ -699,7 +699,8 @@ scripts/release.sh image <version> --clear   # makes none, only deletes what an 
    `nft -c`, and `kuvo-firewall.service`) and `kuvo-rental.service` with its `prepare` and `run`
    helpers, all enabled. The builder starts the rules and checks rootless Docker and Compose.
 3. It saves the builder's disk as `kuvo-rental-next`, starts a sandbox from that and installs Kuvo
-   there with the command a rental's first start gives (`checkScript`).
+   there with the command a rental's first start gives (`checkScript`). boat starts the image's services a few
+   seconds late, so the check waits up to a minute for the outbound rules. If it fails, the reason names the step.
 4. Only then does it save the disk as `kuvo-rental`. boat keeps the image that was there until the
    new one is ready, so the service needs no change, and a failed build leaves the last good one.
 
