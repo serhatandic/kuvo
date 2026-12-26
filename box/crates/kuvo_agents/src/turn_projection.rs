@@ -93,7 +93,7 @@ pub(crate) struct Projection {
     waits: Option<Waits>,
     accepted_start: Option<AcceptedStart>,
     /// Its agent showed that it has the message the turn starts with (`Line::starting`).
-    heard: bool,
+    pub(crate) heard: bool,
     /// What its agent took and won't say when it reads, in the order it took it.
     unread: Vec<Unread>,
     /// What its agent said it read.
@@ -1344,7 +1344,7 @@ impl TurnWriter for Projection {
             let accepted = match &event.event {
                 TurnEvent::TextDelta { delta, .. } => !delta.is_empty(),
                 TurnEvent::Tool { .. } | TurnEvent::PromptStarted => true,
-                TurnEvent::Finished(result) => result.took_prompt,
+                TurnEvent::Finished(result) => result.took_prompt || matches!(result.outcome, Outcome::Succeeded),
                 _ => false,
             };
             // (An agent's start going well only says that the message was written to it.)
@@ -1360,9 +1360,14 @@ impl TurnWriter for Projection {
                     self.store.confirm_start(&self.session, &self.model.provider, &self.turn).await?;
                 }
                 self.started(false).await;
+                #[cfg(debug_assertions)]
+                kuvo_store::test_stop::at("start-settled");
             }
             let mut ended = None;
             if let TurnEvent::Finished(result) = &event.event {
+                if self.delivery == PromptDelivery::Unconfirmed {
+                    self.store.unconfirmed_start(&self.session, &self.turn).await?;
+                }
                 self.drop_unreplayed().await?;
                 let result = self.record_unread(result).await?;
                 ended = Some(EventEnvelope { event: TurnEvent::Finished(result), ..event.clone() });
@@ -1409,7 +1414,7 @@ impl TurnWriter for Projection {
             if accepted && saved {
                 self.settle_start().await;
             }
-            if finished {
+            if finished && self.delivery != PromptDelivery::Unconfirmed {
                 self.started(true).await;
             }
             self.leave_recorded().await;

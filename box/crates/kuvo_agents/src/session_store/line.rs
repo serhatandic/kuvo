@@ -3,7 +3,7 @@
 pub(super) mod kept;
 
 use super::{SessionStore, read_header};
-use crate::inbox::{Delivery, Input, Left, Start, StartState};
+use crate::inbox::{Delivery, IfAbsent, Input, Left, Start, StartState};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::io::{self, ErrorKind};
@@ -38,6 +38,11 @@ pub struct Line {
     sent: Vec<String>,
     #[serde(skip)]
     seen: Vec<(String, String)>,
+    /// Changes to delivery facts written before this edit releases a start.
+    #[serde(skip)]
+    missed: Vec<String>,
+    #[serde(skip)]
+    handing: Option<(String, String)>,
     #[serde(skip)]
     child: bool,
 }
@@ -63,12 +68,33 @@ impl Line {
 
     /// The turn `turn` starts with was stopped: no restart begins it again.
     pub(crate) fn stop_start(&mut self, turn: &str) -> bool {
-        let starting = self.settle_start(turn);
-        let waiting = self.find_mut(turn).is_some_and(|input| {
+        if let Some(input) = self.starting.as_mut().filter(|input| input.id == turn) {
+            if let Some(start) = input.starts.as_mut().filter(|start| !start.handed.is_empty()) {
+                // It can still answer. Keep the proof or the uncertainty.
+                return std::mem::replace(&mut start.if_absent, IfAbsent::Carry) != IfAbsent::Carry;
+            }
+            self.missed.push(turn.to_owned());
+            return self.settle_start(turn);
+        }
+        self.find_mut(turn).is_some_and(|input| {
+            if let Some(start) = input.starts.as_mut().filter(|start| !start.handed.is_empty()) {
+                return std::mem::replace(&mut start.if_absent, IfAbsent::Wait) != IfAbsent::Wait;
+            }
             input.held &= input.starts.is_none();
             input.starts.take().is_some()
-        });
-        starting || waiting
+        })
+    }
+
+    /// A stopped write known not to have arrived. Do not take a
+    /// replacement start if the person already chose to send it again.
+    pub(crate) fn declined_stop(&mut self, id: &str, start: &Start) -> bool {
+        if self.find(id).is_some_and(|input| input.begins_unanswered() && input.starts.as_ref() == Some(start)) {
+            self.take(id);
+            self.missed.push(id.to_owned());
+            self.sent.push(id.to_owned());
+            return true;
+        }
+        false
     }
 
     /// The message `turn` starts with, where it waits in the line for its agent to take it.
@@ -99,9 +125,13 @@ impl Line {
     /// Nothing in the line is to begin by itself any more.
     pub(crate) fn stop_starts(&mut self) -> bool {
         let turn = self.starting.as_ref().map(|starting| starting.id.clone());
-        let mut changed = turn.is_some_and(|turn| self.settle_start(&turn));
+        let mut changed = turn.is_some_and(|turn| self.stop_start(&turn));
         for input in &mut self.inputs {
-            changed |= input.starts.take().is_some();
+            if let Some(start) = input.starts.as_mut().filter(|start| !start.handed.is_empty()) {
+                changed |= std::mem::replace(&mut start.if_absent, IfAbsent::Wait) != IfAbsent::Wait;
+            } else {
+                changed |= input.starts.take().is_some();
+            }
         }
         changed
     }
@@ -127,7 +157,13 @@ impl Line {
                 let starts = Some(Start { agent: agent.clone(), ..Start::default() });
                 self.starting = Some(Input { starts, ..input });
             }
-            Left::Starts(_) | Left::Unread | Left::Began => self.sent.push(id.to_owned()),
+            Left::Starts(_) => {
+                // Stop won the race between staging the row and leaving
+                // the line. The row now exists and still needs a recipient.
+                self.missed.push(id.to_owned());
+                self.sent.push(id.to_owned());
+            }
+            Left::Unread | Left::Began => self.sent.push(id.to_owned()),
         }
         true
     }
@@ -222,19 +258,49 @@ impl SessionStore {
             .map(drop)
     }
 
-    /// The message `turn` starts with goes to its agent now, as `prompt`: a restart after this
-    /// can't tell without asking the agent.
-    pub(crate) async fn start_handing(&self, session: &str, turn: &str, prompt: &str) -> io::Result<()> {
-        let (turn, prompt) = (turn.to_owned(), prompt.to_owned());
+    pub(crate) async fn native_thread(&self, session: &str, provider: &str) -> io::Result<Option<String>> {
+        let Some(provider) = crate::accounts::Provider::of_model(provider) else { return Ok(None) };
+        let Some(state) = self.saved_state(session, &provider.to_string()).await? else { return Ok(None) };
+        Ok(super::native_delete::identity(provider.kind, &state).map(str::to_owned))
+    }
+
+    /// Each retry can go to a different agent under a different native ID.
+    /// Replace the previous attempt only once its outcome was settled.
+    pub(crate) async fn start_handing(
+        &self, session: &str, turn: &str, attempt: Start, carries: bool,
+    ) -> io::Result<()> {
+        let turn = turn.to_owned();
         self.edit_line(session, move |line| {
             let starting = if line.starting.as_ref().is_some_and(|starting| starting.id == turn) {
                 line.starting.as_mut()
             } else {
                 line.begins(&turn)
             };
-            let start = starting.and_then(|starting| starting.starts.as_mut())
-                .filter(|start| !start.handed.contains(&prompt));
-            ((), start.map(|start| start.handed.push(prompt)).is_some())
+            let Some(start) = starting.and_then(|input| input.starts.as_mut()) else {
+                return ((), false);
+            };
+            *start = attempt;
+            if carries {
+                let handoff = start.handed.first().map(|message| (turn, message.clone()));
+                line.handing = handoff;
+            }
+            ((), true)
+        }).await.map(drop)
+    }
+
+    /// The adapter ended without a receipt. Keep a visible Send Again
+    /// in the same line a restart would restore, before writing the idle row.
+    pub(crate) async fn unconfirmed_start(&self, session: &str, turn: &str) -> io::Result<()> {
+        let turn = turn.to_owned();
+        self.edit_line(session, move |line| {
+            if line.starting.as_ref().is_some_and(|input| input.id == turn) {
+                line.take_start_back();
+            }
+            let Some(start) = line.begins(&turn).and_then(|input| input.starts.as_mut()) else {
+                return ((), false);
+            };
+            start.if_absent = IfAbsent::Wait;
+            ((), true)
         }).await.map(drop)
     }
 

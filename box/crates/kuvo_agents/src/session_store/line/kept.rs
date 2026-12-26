@@ -326,9 +326,17 @@ impl KeptLines {
             }
             let (value, changed) = change(&mut line, known);
             if changed {
-                if !line.seen.is_empty() {
+                if !line.seen.is_empty() || !line.missed.is_empty() || line.handing.is_some() {
                     let mut agent = read_agent(&folder)?;
                     line.note_seen(&folder, &header, &mut agent)?;
+                    for id in &line.missed {
+                        if read_row(&folder, id)?.is_some_and(|row| row["type"] == "user") {
+                            super::super::handover::receipts::missed(&mut agent, id);
+                        }
+                    }
+                    if let Some((id, message)) = &line.handing {
+                        super::super::handover::receipts::handing(&mut agent, id, message);
+                    }
                     write(&folder, &agent)?;
                 }
                 if whole.behind {

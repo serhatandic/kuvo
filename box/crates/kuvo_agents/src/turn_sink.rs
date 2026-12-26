@@ -85,6 +85,7 @@ impl EventWrite {
 pub(crate) struct Submission {
     pub sent: AtomicBool,
     pub carries: AtomicBool,
+    thread: OnceLock<String>,
 }
 
 pub struct ResidentSink {
@@ -219,6 +220,12 @@ impl TurnSink for ResidentSink {
                 fresh,
                 self.roster.as_deref(),
             ).await?;
+            // Only a continuation can rely on a prior turn. In particular,
+            // a person's Send Again can be behind a later turn's cursor.
+            handover.has_prompt &= anchor.is_some();
+            if let Some(native) = handover.native.take() {
+                let _ = self.submission.thread.set(native);
+            }
             self.submission.carries.store(handover.carries, Ordering::Release);
             handover.process_recovery = anchor.is_some_and(|(.., why)| *why == crate::session::Again::Process);
             #[cfg(debug_assertions)]
@@ -237,15 +244,29 @@ impl TurnSink for ResidentSink {
             }
             let turn = self.port.asks.turn();
             let prompt = self.recovery_anchor.as_ref().map_or(turn, |(id, ..)| id.as_str());
-            self.store.start_handing(&self.session, turn, prompt).await?;
+            #[cfg(debug_assertions)]
+            if self.recovery_anchor.is_none() && std::env::var("KUVO_TEST_LOSE_INITIAL_START").as_deref() == Ok(turn) {
+                return Err(crate::session::process_lost("Process exited before the write"));
+            }
+            let carries = self.submission.carries.load(Ordering::Acquire);
+            let start = crate::inbox::Start {
+                agent: self.provider.clone(),
+                thread: self.submission.thread.get().cloned(),
+                handed: vec![prompt.to_owned()],
+                ..Default::default()
+            };
+            self.store.start_handing(&self.session, turn, start, carries).await?;
+            if self.startup.get().is_some_and(|stop| stop.is_cancelled()) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             #[cfg(debug_assertions)]
             kuvo_store::test_stop::at("start-handing");
-            self.submission.sent.store(true, Ordering::Release);
             #[cfg(debug_assertions)]
             if std::env::var("KUVO_TEST_RETRY_HANDOVER").as_deref() == Ok(turn) {
-                // Lose the process at the write. The retry mustn't inherit this send.
+                // The process is known gone before the write.
                 return Err(crate::session::process_lost("Process ended during startup"));
             }
+            self.submission.sent.store(true, Ordering::Release);
             Ok(())
         })
     }
