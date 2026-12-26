@@ -153,6 +153,9 @@ Our test builds refuse a file or a table that isn’t here, or one past its size
 | `search-index/conversations.sqlite` | by rows | — | Kuvo's folder: there's one |
 | `desktop/` | by others | — | Kuvo's folder: there's one |
 | `updates/` | by others | — | The next version |
+| `updates/start-fresh` | whole | 4 KB | The fresh home is whole |
+| `updates/rehome/never-up` | whole | 1 KB | The Kuvo the move made has come up |
+| `updates/put-back.json` | whole | 4 MB | All of it is back, the earlier app's folder is gone, or 30 days |
 | `run/.*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `run/.*/*` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
 | `run/*.lock` | one each | 4 KB | Empty or its holder's line; the lock itself stays |
