@@ -167,7 +167,7 @@ struct Behind {
     since: Instant,
     asked: HashMap<ComputerKey, Instant>,
     // A limit is not evidence that the signed rows no longer exist.
-    refused: bool,
+    refused_any: bool,
     without: HashSet<ComputerKey>,
     /// What was given didn't come to it: all of it is asked for, not what differs.
     whole: bool,
@@ -205,7 +205,7 @@ pub(super) struct List {
 
 impl Behind {
     fn new(at: At, since: Instant) -> Self {
-        Self { at, signed: Instant::now(), since, asked: HashMap::new(), refused: false, without: HashSet::new(), whole: false, pages: HashMap::new() }
+        Self { at, signed: Instant::now(), since, asked: HashMap::new(), refused_any: false, without: HashSet::new(), whole: false, pages: HashMap::new() }
     }
 }
 
@@ -388,13 +388,12 @@ impl List {
     /// in turn. Nobody while a large change is still on its way.
     pub fn asks(&mut self, around: &Around, now: Instant) -> Result<Vec<(ComputerKey, Value)>> {
         let (Some(signed), Some(behind)) = (&self.signed, &mut self.behind) else { return Ok(Vec::new()) };
-        if behind.refused { return Ok(Vec::new()); }
-        let main = around.main.filter(|main| around.reachable.contains(main));
+        let main = around.main.filter(|main| around.reachable.contains(main) && !behind.without.contains(main));
         if main.is_some() && signed.recent.last().is_some_and(|last| last.change.is_none()) && now.duration_since(behind.signed) < ASKING_AGAIN && now.duration_since(behind.since) < UNANSWERED {
             return Ok(Vec::new());
         }
         let waits = |key: &ComputerKey| behind.asked.get(key).is_some_and(|asked| now.duration_since(*asked) < ASKING_AGAIN);
-        let next = match main.filter(|main| !behind.without.contains(main)) {
+        let next = match main {
             Some(main) => Some(main),
             None => {
                 let mut left: Vec<_> = around.reachable.iter().filter(|key| !behind.without.contains(*key)).copied().collect();
@@ -453,9 +452,10 @@ impl List {
             Ok(Some(rows)) => rows,
             Ok(None) => return Ok(false),
             Err(error) => {
-                behind.refused = true;
-                behind.asked.clear();
-                behind.pages.clear();
+                behind.refused_any = true;
+                behind.without.insert(from);
+                behind.asked.remove(&from);
+                behind.pages.remove(&from);
                 return Err(error);
             }
         };
@@ -492,7 +492,7 @@ impl List {
     pub fn closed(&self, around: &Around, now: Instant) -> Result<Option<Closed>> {
         let (Some(signed), Some(behind)) = (&self.signed, &self.behind) else { return Ok(None) };
         let main = around.main.is_some_and(|main| around.reachable.contains(&main) && !behind.without.contains(&main));
-        if !behind.refused && (main || around.reachable.iter().any(|key| !behind.without.contains(key)) && now.duration_since(behind.since) < UNANSWERED) {
+        if !behind.refused_any && (main || around.reachable.iter().any(|key| !behind.without.contains(key)) && now.duration_since(behind.since) < UNANSWERED) {
             return Ok(None);
         }
         let here = self.db.head().map_err(broken)?.map_or(At::default(), |head| head.at);
@@ -503,7 +503,7 @@ impl List {
     /// that signed the last one has said they haven't its rows, or it's been long enough.
     pub fn goes_back(&self, around: &Around, now: Instant) -> bool {
         let (Some(signed), Some(behind)) = (&self.signed, &self.behind) else { return false };
-        if behind.refused { return false; }
+        if behind.refused_any { return false; }
         if !self.db.head().is_ok_and(|head| head.is_some()) {
             // (It has nothing to go back to: not while any computer may still have the list.)
             return around.main.is_none() && around.all.iter().all(|key| behind.without.contains(key));

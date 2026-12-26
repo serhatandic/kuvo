@@ -248,6 +248,32 @@ fn an_oversize_answer_is_reported_once_and_waits_for_a_new_list() {
 }
 
 #[test]
+fn an_oversize_answer_leaves_the_other_computers_to_ask() {
+    let now = Instant::now();
+    let mut setup = Setup::of(3);
+    setup.away.insert(2);
+    setup.add(0..30);
+    setup.share(later(now, 20));
+    assert_eq!(setup.has(1).len(), 30);
+    setup.away.clear();
+    let around = setup.around(2);
+    setup.computers[2].list.follow(Signed::read(&setup.signed).unwrap()).unwrap();
+    let (from, ask) = setup.computers[2].list.asks(&around, later(now, 20)).unwrap().remove(0);
+    assert_eq!(from, setup.computers[0].key);
+    let ask: Ask = serde_json::from_value(ask["ask"].clone()).unwrap();
+    let mut answer = setup.computers[0].list.answers(&ask).unwrap().remove(0);
+    answer["page"]["of"] = json!(MOST_PAGES + 1);
+    let page = serde_json::from_value(answer["page"].clone()).unwrap();
+    assert!(setup.computers[2].list.given(from, page).is_err());
+    assert!(setup.computers[2].list.closed(&around, later(now, 21)).unwrap().is_some());
+    let next = setup.computers[2].list.asks(&around, later(now, 21)).unwrap();
+    assert_eq!(next.len(), 1);
+    assert_eq!(next[0].0, setup.computers[1].key);
+    setup.answer(2, next[0].0, &next[0].1);
+    assert_eq!(setup.has(2).len(), 30);
+}
+
+#[test]
 fn rows_a_member_made_up_or_left_out_are_never_taken() {
     let now = Instant::now();
     let mut setup = Setup::of(3);

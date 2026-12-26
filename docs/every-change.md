@@ -11,7 +11,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.
 - Kuvo keeps updating when it can’t read or save the last update check.
 - Kuvo can open and update while macOS asks about moving saved sign-ins.
-- If a Work Queue or Vault list is too large to sync, Kuvo tells you once and waits for the list to change before asking for it again.
+- When a Work Queue or Vault list is too large, Kuvo tells you once and waits for a change before asking that computer again. The Vault can still get the list from another computer.
 - Project copies explain the size limit and how to fit. Bring Back uses the available disk space if your work has grown past that limit.
 - Bringing over saved sign-ins from Kuvo 0.7 continues past conflicting passwords and leaves the originals in Keychain.
 - Grok Build can still use an earlier copy of the same SDK while its update is unavailable.
