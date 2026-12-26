@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- When a command an agent runs on a Mac wants to control another app, macOS asks you once for each app. Before, it could refuse without asking.
 - A new sandbox installs Kuvo and joins your computers again. With beta 104 it never got past its first start.
 - Restart to Update brings Kuvo back within seconds, also while another account on your Mac has Kuvo open. The update goes in, and the other account’s Kuvo keeps running until it restarts.
 - If another account on your Mac has Kuvo open, quit it there before you update from beta 104. Later updates don’t need that.

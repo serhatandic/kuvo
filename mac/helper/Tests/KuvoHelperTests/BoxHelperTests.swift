@@ -1494,7 +1494,7 @@ private final class InTheTests {}
         #expect(info["CFBundleShortVersionString"] as? String == "0.0.4")
         #expect(info["CFBundleVersion"] as? String == "4")
         // What macOS says as it asks, in the helper's own words (no app's are read).
-        for key in ["NSCalendarsFullAccessUsageDescription", "NSRemindersFullAccessUsageDescription", "NSMicrophoneUsageDescription"] {
+        for key in ["NSCalendarsFullAccessUsageDescription", "NSRemindersFullAccessUsageDescription", "NSMicrophoneUsageDescription", "NSAppleEventsUsageDescription"] {
             #expect((info[key] as? String)?.isEmpty == false, "\(key)")
         }
         #expect(text(helperInApp.appending(path: "Contents/Resources/AppIcon.icns")) == "icon")
@@ -1503,6 +1503,7 @@ private final class InTheTests {}
         #expect(signature.errors.contains("runtime"), "the hardened runtime, as notarizing asks")
         #expect(signature.output.contains("com.apple.security.personal-information.calendars"))
         #expect(signature.output.contains("com.apple.security.device.audio-input"), "the microphone, as the app's keeper has it")
+        #expect(signature.output.contains("com.apple.security.automation.apple-events"), "other apps, for an agent's osascript")
         #expect(BoxHelperBundle.isGenuine(helperInApp, identifier: Self.helperID, signer: .adHoc, adHocMatch: true))
         #expect(!BoxHelperBundle.isGenuine(helperInApp, identifier: Self.helperID, signer: .adHoc), "ad hoc, only what's proved this very build")
         #expect(!BoxHelperBundle.isGenuine(helperInApp, identifier: Self.helperID, signer: nil), "nothing when who signed this can't be told")
