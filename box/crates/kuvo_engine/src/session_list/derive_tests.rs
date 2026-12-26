@@ -279,6 +279,26 @@ async fn the_list_kept_from_changes_is_the_list_made_again_and_changes_only_what
     assert_eq!(said(&renamed), fresh(&engine, "the project's new name", named).await);
 }
 
+/// A start that finds every conversation as it was changes no row: each kept its revision, so
+/// nothing of the kept list is written again, however long it is.
+#[tokio::test]
+async fn a_list_begun_again_changes_no_row_that_stayed_as_it_was() {
+    let home = tempfile::tempdir().unwrap();
+    let stand = Arc::new(Stand::new());
+    let model = json!({"model": {"providerID": "claude-code", "id": "opus"}, "time": {"created": 1_700_000_000_000u64, "activity": 1_700_000_100_000u64, "idle": 1_700_000_100_000u64}});
+    stand.write(header("ses_chat", "A chat", "/scratch/chat", model.clone()));
+    stand.write(header("ses_bot", "A bot", &home.path().join("bots/bot_ada").to_string_lossy(), model));
+    let begin = || Engine::new(home.path().to_owned(), Default::default()).unwrap().with_agent_sessions(stand.clone());
+    let both = |list: &SessionCatalog| list.rows().count() == 2;
+    let list = LocalSessions::start(begin());
+    let first = until(&list, "both conversations", both).await;
+    list.flush().await;
+    drop(list);
+    let again = until(&LocalSessions::start(begin()), "both conversations again", both).await;
+    assert!(again.revision().unwrap().seq > first.revision().unwrap().seq);
+    assert_eq!(moved(&first, &again), BTreeSet::new());
+}
+
 /// Every chat has a folder of its own, and they're one group, newest first: "Chats". Projects keep
 /// a group each.
 #[tokio::test]

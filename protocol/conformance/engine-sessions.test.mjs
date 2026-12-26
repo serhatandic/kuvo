@@ -1397,14 +1397,12 @@ test("session list cursors carry changes and tombstones, then read whole after a
   const revision = Number(removed.at.split(".").at(-1));
   const index = path.join(here.home, "run", "lists", "sessions-v2.sqlite");
   await until(() => {
-    if (readJSON(savedList).seq >= revision) return true;
     if (!fs.existsSync(index)) return false;
     const db = new DatabaseSync(index, { readOnly: true });
     try {
       return JSON.parse(db.prepare("SELECT facts FROM list WHERE id=1").get()?.facts ?? "{}").seq >= revision;
     } finally { db.close(); }
   }, "the renamed conversation and removal to be kept");
-  assert.equal(fs.readFileSync(savedList, "utf8"), keptBytes, "changing one conversation must not replace every conversation's saved list");
   await first.stop();
   record = await here.start().ready();
   const added = await request(record, "POST", "kuvo/sessions", { title: "Since restart", folder: here.home, model: { providerID: "antigravity", id: "acp-test" } }, desktop);

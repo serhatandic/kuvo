@@ -1363,6 +1363,9 @@ struct Listed {
     /// The provider and time first observed at work, beside public list facts.
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "workProvider")]
     work_provider: Option<String>,
+    /// A bot's own conversation's model (`Facts::model`), beside its facts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none", rename = "workSince")]
     work_since: Option<u64>,
     /// A pending ask for its starter only, kept out of the public waiting facts.
@@ -1920,6 +1923,7 @@ impl Snapshot {
                     turn: Some(facts.turn),
                     has_run: facts.has_run,
                     work_provider: facts.work_provider.clone(),
+                    model: facts.model.clone(),
                     work_since,
                     ask_for_bot: facts.ask_for_bot,
                     asking_message: facts.asking_message.clone(),
@@ -2186,6 +2190,9 @@ async fn load(home: &Path) -> Option<Snapshot> {
             row.facts.work.clone_from(&row.work);
             row.facts.provider.clone_from(&row.provider);
             row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
+            row.facts.has_run = row.has_run;
+            row.facts.work_provider.clone_from(&row.work_provider);
+            row.facts.model.clone_from(&row.model);
             row.facts.ask_for_bot = row.ask_for_bot;
             row.facts.asking_message.clone_from(&row.asking_message);
             row.facts.waiting_for_ask_news = row.waiting_for_ask_news;
