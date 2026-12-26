@@ -3009,6 +3009,9 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   await first.stop();
   for (const each of [studio, lab]) rmSync(queueRoot(each), { recursive: true, force: true });
   saveItems(queueRoot(studio), "usr_you", [own, far, shared]);
+  // (Only the join needed this version: a released one has its whole setup in one file.)
+  const link = path.join((older === "main" ? studio : lab).home, "run", "link.json");
+  seedEarlierSetup(link, readSetup(link));
   const mainRecord = await studio.start(older === "main" ? released : undefined).ready(), main = await connectQueue(studio, mainRecord);
   const member = await connectQueue(lab, await lab.start(older === "member" ? released : undefined).ready());
   const status = async (ask, row) => (await ask("GET", "kuvo/work-queue/items/" + row.id)).json?.item?.status;

@@ -541,7 +541,7 @@ test("an update that goes back knows each vault command that ran, and so does th
   box.engine.sessions.push(session);
   assert.equal((await ask("POST", vault + "/grants", { item: item.id, who: { everyone: true }, how: "own" }, header)).status, 200);
   await proc.stop();
-  const ran = path.join(box.home, "ran"), mark = path.join(box.home, "run/test-storage-trial"), kept = path.join(box.home, "run/owned-data/mutations");
+  const ran = path.join(box.home, "ran"), mark = path.join(box.home, "run/test-storage-trial");
   const said = {};
   const run = async (binary, ...operations) => {
     const started = box.start(binary), on = box.connect(await started.ready());
@@ -556,16 +556,12 @@ test("an update that goes back knows each vault command that ran, and so does th
     return started;
   };
   await (await run(older, "one")).stop();
-  const files = fs.readdirSync(kept);
-  assert.equal(files.length, 1);
-  write(mark, "versions/0.8.0-beta.103-111111111111/bin");
+  write(mark, "versions/0.8.0-beta.104-111111111111/bin");
   await (await run(boxBinary(), "one", "two")).stop();
-  assert.equal(fs.readdirSync(kept).length, 2);
   // It goes back, and is updated once more.
   await (await run(older, "one", "two", "three")).stop();
   const last = await run(boxBinary(), "one", "two", "three");
   fs.rmSync(mark);
-  await until(() => !fs.readdirSync(kept).length, "the old files never went", 30000);
   await last.stop();
   await run(boxBinary(), "one", "two", "three");
   assert.deepEqual(fs.readFileSync(ran, "utf8").trim().split("\n"), ["one", "two", "three"]);

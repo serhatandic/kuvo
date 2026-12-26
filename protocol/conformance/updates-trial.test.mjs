@@ -15,6 +15,7 @@ import { boxBinary, boxCommand, launch, queueReady, readJSON, request, until, wr
 import { bench } from "./bench.mjs";
 import { headers, keptListener, stopPids, twoReleases } from "./claude.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
+import { chosen } from "./settings-store.mjs";
 import { setWakes, wakesOf } from "./wakes.mjs";
 
 const session = "ses_trial", clock = "ses_alarm", composer = "ses_composer";
@@ -278,10 +279,10 @@ test("an update refused while opening its stores leaves the older files in charg
   const { home, env } = here;
   const { old, next } = twoReleases(boxBinary(), home, env, relay, null);
   const previous = path.join(home, "run/previous"), selected = path.join(home, "active-release");
-  const settings = path.join(home, "box/kuvo-settings-v1.json");
+  const settings = path.join(home, "box/agents-update-themselves.json");
   const folder = path.join(home, "wakes", clock);
   const wake = path.join(folder, "wakes", Math.floor(Date.now() / 1000 + 3600) + "-Once01");
-  write(settings, JSON.stringify({ branch_prefix: "before/" }));
+  write(settings, "true");
   write(path.join(folder, "session"), clock);
   write(path.join(folder, "directory"), home);
   write(wake, "Before the trial");
@@ -300,15 +301,14 @@ test("an update refused while opening its stores leaves the older files in charg
   assert.notEqual((await candidate.exited).code, 0, candidate.log());
   assert.equal(fs.readFileSync(wake, "utf8"), "Before the trial");
   // The earlier release can still change either source. A later trial must see both.
-  write(settings, JSON.stringify({ branch_prefix: "later/" }));
+  write(settings, "false");
   write(wake, "After going back");
   write(previous, old);
   write(selected, next);
   const retry = here.start(program);
-  const record = await health(here, retry);
+  await health(here, retry);
   fs.unlinkSync(previous);
-  const config = await request(record, "GET", "kuvo/config", undefined, headers);
-  assert.equal(config.json.branch_prefix, "later/");
+  assert.equal(chosen(home, "agent-updates").themselves, false);
   assert.deepEqual(wakesOf(home, clock).wakes.map(row => row.note), ["After going back"]);
 });
 

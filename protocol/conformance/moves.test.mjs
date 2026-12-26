@@ -3445,8 +3445,8 @@ test("a chat's wake-ups stay held until its new computer owns it", {
   assert.equal(first.json.state, "done", first.text);
   const left = readJSON(path.join(here.home, "run/moves/left.json")).find(row => row.id === id);
   assert.equal(wakesOf(here.home, session).there, false);
-  const leftNote = () => fs.readFileSync(path.join(left.trash, "wakes/4102444800-Keep01-1w"), "utf8");
-  assert.equal(leftNote(), wake);
+  const leftWakes = () => readJSON(path.join(left.trash, "wakes.json")).wakes.map(row => [row.name, row.note]);
+  assert.deepEqual(leftWakes(), [["4102444800-Keep01-1w", wake]]);
   assert.equal(readJSON(path.join(left.trash, "conversation", session, "session.json")).id, session);
   assert.deepEqual(as(wakesOf(there.home, session)), kept(path.join(there.home, "chats")));
 
@@ -3480,7 +3480,7 @@ test("a chat's wake-ups stay held until its new computer owns it", {
     .catch(error => { throw new Error("Starting the return move\n" + dstProcess.log(), { cause: error }); });
   assert.equal(back.status, 202, back.text);
   await until(() => returnSwitch, "The returning copy did not reach its activation");
-  assert.equal(leftNote(), wake);
+  assert.deepEqual(leftWakes(), [["4102444800-Keep01-1w", wake]]);
   releaseReturn();
   incoming.send({ move: returnSwitch });
   await moveRetired(there, back.json.move.id, logs);
