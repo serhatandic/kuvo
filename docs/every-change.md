@@ -67,7 +67,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Moving a conversation with many subagents takes fewer disk writes on the receiving computer.
 - Moving a conversation waits on fewer disk writes while keeping the original safe through the handoff.
 - Restarting Kuvo skips disk writes for unchanged bot files and an up-to-date conversation list.
-- Adding or changing something in your Vault saves only that, however much the Vault holds. After this update has settled in, versions up to beta 104 can’t open the Vault on that computer: they say so and leave it as it is.
+- Adding or changing something in your Vault saves only that, however much the Vault holds. After this update has settled in, beta 104 and earlier can’t read the Vault on that computer any more, and leave it as it is.
 - Starting and stopping Kuvo saves only the conversations that changed, not the whole list.
 
 - Changes you make while Kuvo checks an update wait until it knows which version will keep them. A failed update could lose a Work Queue note, a group message or a setting that appeared to be saved.

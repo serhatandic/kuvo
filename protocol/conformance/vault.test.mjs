@@ -16,6 +16,7 @@ import { allDone, doneRows } from "./done-store.mjs";
 import { sessionOf } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { saveSettings } from "./settings-store.mjs";
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 import { copyRows, foldRows, vaultFile, vaultRows } from "./vault-rows.mjs";
 
 const run = promisify(execFile);
@@ -278,9 +279,14 @@ test("a vault goes back and forth with the release before while an update is on 
   await during(undefined, async ({ add }) => { await add("Confirmed"); });
   assert.deepEqual(vaultRows(box.home, "items").map(item => item.name), ["First, on trial", "Second, on trial", "Gone back", "Older", "Confirmed"]);
 
-  // Somebody puts the older one over it by hand: it finds a vault it can't read, and touches nothing.
+  // Somebody puts the older one over it by hand: it doesn't start with this setup. Where it has one of
+  // its own, it finds a vault it can't read. It touches nothing either way.
   const files = ["items.json", "grants.json", "vault.db"].map(name => path.join(folder, name));
   const before = files.map(file => fs.readFileSync(file)), values = fs.readdirSync(path.join(folder, "values")).sort();
+  await assert.rejects(box.start(older).ready(), /unsupported link state format/);
+  assert.deepEqual(files.map(file => fs.readFileSync(file)), before);
+  const link = path.join(box.home, "run/link.json");
+  seedEarlierSetup(link, readSetup(link));
   const proc = box.start(older);
   const ask = box.connect(await proc.ready());
   const shown = await ask("GET", vault, undefined, header);
@@ -598,8 +604,8 @@ for (const step of ["vault-claimed", "vault-done"])
     checkNoPlaintext(box.home, [secret, key]);
   });
 
-const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
-test("an update that goes back knows each vault command that ran, and so does the next one", { timeout: 120000, skip: !previous && "Set KUVO_CONFORMANCE_PREVIOUS_BOX_BIN to a released kuvo-box from before the database." }, async t => {
+const previous = process.env.KUVO_CONFORMANCE_BETA103_BOX_BIN;
+test("an update that goes back knows each vault command that ran, and so does the next one", { timeout: 120000, skip: !previous && "Set KUVO_CONFORMANCE_BETA103_BOX_BIN to beta.103's kuvo-box, the last from before the database." }, async t => {
   const older = boxBinary(previous), { computer } = await bench(t);
   const box = await computer("Vault", older, () => ({ KUVO_VAULT_AGENTS: "1", KUVO_TEST_LOGIN_ENV: "off" }));
   const secret = value(), { ask, proc, key, item } = await create(box, secret);
