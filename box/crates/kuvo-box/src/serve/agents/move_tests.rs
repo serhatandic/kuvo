@@ -729,10 +729,9 @@ async fn source_deadline(deadline: SourceDeadline) {
             .unwrap();
         assert_eq!(second["generation"], 2);
         assert_ne!(second["hash"], offer["hash"]);
-        tokio::time::pause();
         for seconds in [61, 122] {
             clock.store(1_000_000 + seconds * 1000, Ordering::Relaxed);
-            wire.advance_alive(Duration::from_secs(61)).await;
+            wire.pass_alive(Duration::from_secs(61)).await;
             let retried = tokio::time::timeout(Duration::from_secs(12), wire.move_step("offer"))
                 .await
                 .unwrap();
@@ -748,9 +747,8 @@ async fn source_deadline(deadline: SourceDeadline) {
                 .find(|row| row["id"] == id)
                 .map(|row| row["waiting"] == true)
         };
-        tokio::time::pause();
         clock.store(1_094_000, Ordering::Relaxed);
-        wire.advance_alive(Duration::from_secs(94)).await;
+        wire.pass_alive(Duration::from_secs(94)).await;
         tokio::time::timeout(Duration::from_secs(12), async {
             while waiting(&wire.moving().await) != Some(true) {}
         })
@@ -765,7 +763,7 @@ async fn source_deadline(deadline: SourceDeadline) {
     }
 
     clock.store(1_699_000, Ordering::Relaxed);
-    wire.advance_alive(Duration::from_secs(605)).await;
+    wire.pass_alive(Duration::from_secs(605)).await;
     tokio::time::timeout(Duration::from_secs(12), async {
         while !outcome.exists() {
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -1151,9 +1149,8 @@ async fn destination_import(scenario: DestinationCase) {
             proof
         );
     } else {
-        tokio::time::pause();
         for _ in 0..23 {
-            wire.advance_alive(Duration::from_secs(75)).await;
+            wire.pass_alive(Duration::from_secs(75)).await;
             assert_eq!(
                 tokio::time::timeout(Duration::from_secs(2), wire.move_step("working"))
                     .await
@@ -1161,7 +1158,7 @@ async fn destination_import(scenario: DestinationCase) {
                 id
             );
         }
-        wire.advance_alive(Duration::from_secs(76)).await;
+        wire.pass_alive(Duration::from_secs(76)).await;
         let failed = tokio::time::timeout(Duration::from_secs(10), wire.move_step("failed"))
             .await
             .unwrap();
@@ -1173,9 +1170,6 @@ async fn destination_import(scenario: DestinationCase) {
                 .unwrap()
                 .contains("too long to set up")
         );
-        // Local disk operations are on blocking workers, so don't let an
-        // auto-advanced timeout beat their real completion.
-        tokio::time::resume();
         tokio::time::timeout(Duration::from_secs(10), async {
             while journal(id).exists() {
                 tokio::time::sleep(Duration::from_millis(10)).await;
