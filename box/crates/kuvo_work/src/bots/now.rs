@@ -289,6 +289,8 @@ impl Told {
         let since = match (state, before) {
             (State::Done, _) => counts.unseen.unwrap_or(at),
             (_, Some((was, since))) if *was == state => *since,
+            // (Seen first as Kuvo starts, at rest since its last work: a start is no news of a bot.)
+            (State::Idle | State::Asleep, None) => counts.finished.unwrap_or(at),
             _ => at,
         };
         self.states.insert(id.to_owned(), (state, since));
@@ -488,5 +490,11 @@ mod tests {
                 .since,
             10
         );
+        // Kuvo starting is no news of a bot at rest: every start says the same time.
+        let rested = Counts { finished: Some(7), ..Counts::default() };
+        for at in [10, 90] {
+            assert_eq!(Told::default().now_of("bot_x", rested.clone(), Rest::default(), at).since, 7);
+        }
+        assert_eq!(Told::default().now_of("bot_x", Counts { asking: 1, ..Counts::default() }, Rest::default(), 90).since, 90);
     }
 }
