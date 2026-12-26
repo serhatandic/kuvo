@@ -88,7 +88,7 @@ impl Card {
     }
 
     /// A slim band across its top, a hairline under it: what holds for this card alone, said
-    /// before it (a plan's "Launch price"), and optionally at its end what marks it out
+    /// before it ("New"), and optionally at its end what marks it out
     /// ("Recommended"). Tinted with the accent, solid on a [`Card::featured`] one. Cards side by
     /// side all have one or none, so what's under them starts level. Never for a problem (that's
     /// a [`crate::Notice`]).

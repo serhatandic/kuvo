@@ -194,7 +194,7 @@ export class FakeCreem {
         product: checkout.productId,
         request_id: checkout.requestId,
         metadata: checkout.metadata,
-        checkout_url: `https://checkout.creem.test/${checkout.id}`,
+        checkout_url: `https://checkout.creem.io/${checkout.id}`,
       };
     }
     if (method === "GET" && path === "/v1/checkouts") {
@@ -239,7 +239,7 @@ export class FakeCreem {
       return { status: answer === "pending" ? "pending" : answer === "failed" ? "failed" : "succeeded", transaction_id: payment.id, amount: payment.amount_paid, currency: payment.currency };
     }
     if (method === "POST" && path === "/v1/customers/billing") {
-      return { customer_portal_link: `https://creem.test/portal/${body!.customer_id}` };
+      return { customer_portal_link: `https://creem.io/portal/${body!.customer_id}` };
     }
     return null;
   }

@@ -63,6 +63,9 @@ const LENIENT: &[kuvo_protocol::Lenient] = {
                 (".subscriptions[].sandboxes[].pendingBilling", None),
             ],
         },
+        // (A spot in a state it doesn't know isn't one to count on. Its checkout goes on.)
+        Lenient { route: "POST kuvo/account/holds", left_out: &[], neutral: &[(".reservation.state", Some("ended"))] },
+        Lenient { route: "GET kuvo/account/holds/:id", left_out: &[], neutral: &[(".reservation.state", Some("ended"))] },
         Lenient { route: "POST kuvo/account/subscriptions/:id/change", left_out: &[], neutral: SANDBOX },
         Lenient { route: "POST kuvo/account/subscriptions/:id/cancel", left_out: &[], neutral: SANDBOX },
     ]
@@ -1214,7 +1217,7 @@ impl Account {
                     return Answer::me_signed_out();
                 }
             }
-            return refusal(status, &value);
+            return refusal(path, status, &value);
         }
         if path == "signin/verify" {
             let Some(token) = value
@@ -1262,10 +1265,6 @@ impl Account {
         {
             let _ = std::fs::remove_file(&file);
             self.signed_out(&scope);
-        }
-        // Hold status is a small stable contract, not the service's full checkout record.
-        if call.method == "GET" && path.starts_with("holds/") {
-            value = json!({"id":value["id"],"state":value["state"]});
         }
         // The service may add fields: drop those the route doesn't list, keep checking the rest.
         if !payment_link(&call.path, status, &mut value)
@@ -1645,10 +1644,10 @@ fn account_mail(field: &str, value: Value) -> Envelope {
 }
 
 /// The app's answer for a refusal from the service: its code, the words for it, and only the
-/// known nonsecret diagnostic fields.
-fn refusal(status: u16, value: &Value) -> Answer {
+/// known nonsecret diagnostic fields. `path` is what was asked, under `kuvo/account/`.
+fn refusal(path: &str, status: u16, value: &Value) -> Answer {
     let reason = value["error"].as_str().unwrap_or("account_unavailable");
-    let mut answer = Answer::error(status, reason, account_message(reason));
+    let mut answer = Answer::error(status, reason, account_message(path, reason));
     if let Some(seconds) = value["retryAfterSeconds"].as_u64() {
         answer.value["retryAfterSeconds"] = json!(seconds);
     }
@@ -1658,8 +1657,13 @@ fn refusal(status: u16, value: &Value) -> Answer {
     answer
 }
 
-fn account_message(reason: &str) -> &'static str {
+fn account_message(path: &str, reason: &str) -> &'static str {
     match reason {
+        // (Refused before anything was charged.)
+        "sold_out" if path.ends_with("/change") => "There isn’t room for a bigger plan right now. This sandbox keeps its plan, and you weren’t charged.",
+        "sales_paused" if path.ends_with("/change") => "Bigger plans aren’t on sale right now. This sandbox keeps its plan, and you weren’t charged.",
+        // (Its waitlist is for sandboxes.)
+        "sales_paused" if path == "licence/checkout" => "The work licence isn’t on sale right now.",
         "account_mismatch" => "Use the email address for the Kuvo Account on your other computer.",
         "signed_out" => "Sign in to Kuvo Account first.",
         "sold_out" => "That plan is sold out. You can join the waitlist.",
@@ -1672,8 +1676,9 @@ fn account_message(reason: &str) -> &'static str {
         "licence_active" => "You already have a work licence.",
         "payments_unavailable" => "Payment isn't available right now. Try again later.",
         "sandbox_limit" => "You’ve reached your sandbox limit.",
+        // (From a service before reservations: a new checkout takes the open one's place since.)
         "hold_open" => "You already have a checkout open. Finish it in your browser, or try again in an hour.",
-        "too_many_holds" => "You’ve started too many checkouts in the last hour. Try again later.",
+        "too_many_holds" => "You’ve started too many checkouts in a short time. Try again later.",
         _ => "Kuvo Account couldn’t complete that request. Try again.",
     }
 }
@@ -1785,13 +1790,14 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
             let remote_change = is_plan_change(R::ROUTE.method, &call.request.path)
                 && owner != account.peers.view().roster.here;
             let revision = remote_change.then(|| account.cache(&scope).revision);
-            let answer = account
-                .call(Call {
-                    method: R::ROUTE.method.into(),
-                    path: call.request.path.clone(),
-                    body,
-                })
-                .await;
+            let asked = Call { method: R::ROUTE.method.into(), path: call.request.path.clone(), body };
+            let answer = if asked.method == "DELETE" && asked.path.starts_with("kuvo/account/holds/") {
+                // (An app that quits lets its checkout go and doesn't wait: its spot is given back all the same.)
+                let account = account.clone();
+                tokio::spawn(async move { account.call(asked).await }).await.unwrap_or_else(|_| Answer::unavailable())
+            } else {
+                account.call(asked).await
+            };
             if (account.setup)() == scope
                 && answer.status < 400
                 && matches!(
@@ -1824,7 +1830,9 @@ fn route<R: RouteSpec>(registry: &mut Registry, account: &Account) {
                 account.remember_availability(answer.value.clone());
             }
             let rented = (call.request.path == "kuvo/account/availability").then(|| account.rented(&scope)).flatten();
-            if answer.status < 400 {
+            // (A checkout asked about every few seconds changes no list until it's paid.)
+            let waits = R::ROUTE.method == "GET" && call.request.path.starts_with("kuvo/account/holds/") && answer.value["state"] != "paid";
+            if answer.status < 400 && !waits {
                 account.rentals();
             }
             let mut answer = answer;
@@ -2004,6 +2012,23 @@ mod tests {
         json!({"id":id,"kind":"sandbox","status":"active","billing":"monthly","periodEnd":null,"sandbox":sandbox})
     }
 
+    /// A checkout's spot reaches the app; one from a service before reservations, or with a state
+    /// added later, never stops its checkout from being read.
+    #[test]
+    fn a_checkouts_spot_reaches_the_app_and_never_stops_the_checkout() {
+        let read = |spot: serde_json::Value| conform("GET", "kuvo/account/holds/hld_1", json!({"id":"hld_1","state":"pending","reservation":spot}));
+        for spot in [json!({"state":"held","secondsLeft":252,"room":true}), json!({"state":"ended","room":false}), json!({"state":"none","room":true})] {
+            assert_eq!(read(spot.clone()).expect("read")["reservation"], spot);
+        }
+        assert_eq!(read(json!({"state":"queued","room":true})).expect("read")["reservation"], json!({"state":"ended","room":true}));
+        let before = json!({"id":"hld_1","state":"pending"});
+        assert_eq!(conform("GET", "kuvo/account/holds/hld_1", before.clone()), Some(before));
+        let mut started = json!({"id":"hld_1","plan":"pro","billing":"monthly","units":2,"expiresAt":"2026-12-03T12:05:00.000Z","checkoutUrl":"https://checkout.creem.io/ch_1","reservation":{"state":"held","secondsLeft":299,"room":true}});
+        let sent = started.clone();
+        assert!(kuvo_protocol::conform_answer("POST", "kuvo/account/holds", 201, &mut started, super::LENIENT).is_ok());
+        assert_eq!(started, sent);
+    }
+
     #[test]
     fn a_plan_the_service_adds_later_is_left_out_and_the_others_show() {
         let licence = json!({"name":"Work licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000});
@@ -2034,7 +2059,7 @@ mod tests {
     /// plans, and words of another type are a broken answer.
     #[test]
     fn a_plans_words_reach_the_app_as_the_service_says_them() {
-        let licence = json!({"name":"Work licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000,"available":false});
+        let licence = json!({"name":"Work licence","currency":"USD","monthlyCents":1200,"yearlyCents":12000,"available":false,"onSale":true});
         let offer = |plans: Vec<serde_json::Value>| json!({"sales":"paused","plans":plans,"licence":licence});
         let mut pro = plan("pro");
         pro["pitch"] = json!("For running several agents at once.");
@@ -2113,20 +2138,26 @@ mod tests {
     fn a_refused_checkout_says_which_limit_stopped_it() {
         let generic = "Kuvo Account couldn’t complete that request. Try again.";
         // As the service sends them (account/src/errors.ts): `{error}` with its status.
-        let open = super::refusal(409, &json!({"error":"hold_open"}));
+        let open = super::refusal("holds", 409, &json!({"error":"hold_open"}));
         assert_eq!((open.status, &open.value["reason"]), (409, &json!("hold_open")));
         assert_eq!(open.value["message"], "You already have a checkout open. Finish it in your browser, or try again in an hour.");
-        let hourly = super::refusal(429, &json!({"error":"too_many_holds"}));
+        let hourly = super::refusal("holds", 429, &json!({"error":"too_many_holds"}));
         assert_eq!((hourly.status, &hourly.value["reason"]), (429, &json!("too_many_holds")));
-        assert_eq!(hourly.value["message"], "You’ve started too many checkouts in the last hour. Try again later.");
+        assert_eq!(hourly.value["message"], "You’ve started too many checkouts in a short time. Try again later.");
 
-        let sold_out = super::refusal(409, &json!({"error":"sold_out"}));
+        let sold_out = super::refusal("holds", 409, &json!({"error":"sold_out"}));
         assert_eq!(sold_out.value, json!({"reason":"sold_out","message":"That plan is sold out. You can join the waitlist."}));
-        let limited = super::refusal(429, &json!({"error":"rate_limited","retryAfterSeconds":30,"secret":"x"}));
+        let licence = super::refusal("licence/checkout", 409, &json!({"error":"sales_paused"}));
+        assert_eq!(licence.value["message"], "The work licence isn’t on sale right now.");
+        for (reason, words) in [("sold_out", "There isn’t room for a bigger plan right now."), ("sales_paused", "Bigger plans aren’t on sale right now.")] {
+            let kept = super::refusal("subscriptions/sub_1/change", 409, &json!({"error":reason}));
+            assert_eq!(kept.value["message"], format!("{words} This sandbox keeps its plan, and you weren’t charged."));
+        }
+        let limited = super::refusal("holds", 429, &json!({"error":"rate_limited","retryAfterSeconds":30,"secret":"x"}));
         assert_eq!(limited.value, json!({"reason":"rate_limited","message":generic,"retryAfterSeconds":30}));
-        let wrong = super::refusal(400, &json!({"error":"wrong_code","attemptsLeft":2}));
+        let wrong = super::refusal("holds", 400, &json!({"error":"wrong_code","attemptsLeft":2}));
         assert_eq!(wrong.value, json!({"reason":"wrong_code","message":"That code doesn't match. Try again.","attemptsLeft":2}));
-        let unsaid = super::refusal(502, &json!({}));
+        let unsaid = super::refusal("holds", 502, &json!({}));
         assert_eq!(unsaid.value, json!({"reason":"account_unavailable","message":generic}));
     }
 
@@ -2136,7 +2167,7 @@ mod tests {
             let (method, path) = rule.route.split_once(' ').expect("METHOD path");
             let route = kuvo_protocol::route(method, path).unwrap_or_else(|| panic!("{}", rule.route));
             assert_eq!((route.method, route.path), (method, path));
-            assert!(route.answer(200).is_some(), "{}", rule.route);
+            assert!(route.answer(200).or(route.answer(201)).is_some(), "{}", rule.route);
         }
     }
 

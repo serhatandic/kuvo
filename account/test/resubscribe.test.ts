@@ -92,11 +92,11 @@ it("a paid sandbox resubscribed through Creem inside its window comes back; afte
   const held = await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } });
   assert.equal(held.status, 201, held.text);
   assert.ok(held.json.checkoutUrl, "a paid plan goes through Creem's checkout");
-  const calls = creem().calls.length;
-  const duplicate = await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } });
-  assert.equal(duplicate.json.error, "hold_open");
-  assert.equal(creem().calls.length, calls);
-  const again = await paid(token, held.json);
+  // Asked again (the app was closed meanwhile): a checkout of its own, and the first gives up its spot.
+  const second = await call("POST", "/v1/holds", { token, body: { plan: "pro", billing: "monthly", resubscribe: sandboxId } });
+  assert.equal(second.status, 201, second.text);
+  assert.equal((await call("GET", `/v1/holds/${held.json.id}`, { token })).json.state, "cancelled");
+  const again = await paid(token, second.json);
   assert.equal(again.sandboxId, sandboxId);
   assert.notEqual(again.subscriptionId, subscriptionId);
   assert.equal(db().get<{ plan: string; state: string }>("SELECT plan, state FROM sandboxes WHERE id = ?", sandboxId)?.plan, "pro");

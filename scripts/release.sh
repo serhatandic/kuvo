@@ -488,11 +488,7 @@ sign_box() {
     [[ "$id" == - ]] || args+=(--timestamp)
     codesign "${args[@]}" "$helper"
     codesign --verify --strict --deep "$helper"
-    local entitlements
-    entitlements=$(codesign -d --entitlements - --xml "$helper" 2>/dev/null)
-    for name in personal-information.calendars device.audio-input; do
-        grep -q "$name" <<< "$entitlements" || die "Kuvo Helper lost its $name entitlement."
-    done
+    ./scripts/check-helper.sh "$helper" || die "this Kuvo Helper couldn't ask macOS for what agents reach."
     [[ -n "$TEST" ]] || ./scripts/helper-requirement.sh "$helper" ||
         die "this Kuvo Helper couldn't read the Keychain items of the Macs that run Kuvo."
     say "  signed Kuvo Helper ($APP_ID.box)"

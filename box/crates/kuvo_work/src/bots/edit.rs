@@ -755,7 +755,7 @@ impl Bots {
         };
         let here = self.here();
         let id = model["id"].as_str().unwrap_or_default();
-        let models = reach::usable_agent_models(&self.inner.engine.work_engine()).await;
+        let models = reach::usable_models_with(&self.inner.engine.work_engine(), model).await;
         let Some(listed) = reach::model_named(model, &models) else {
             if models.is_empty() {
                 return no(

@@ -2,7 +2,7 @@
 import { randomId, secretsEqual } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
-import { isOwner, setPaidSales } from "./owner-settings.ts";
+import { isOwner, setSales, type Sale } from "./owner-settings.ts";
 import { spend } from "./rate-limits.ts";
 import { authenticate, revokeSession, WEB_LIFETIME, type Signedin } from "./sessions.ts";
 import { normalizeEmail, startSignIn, verifySignIn } from "./signin.ts";
@@ -78,7 +78,7 @@ export async function ownerPage(deps: Deps, request: Request, url: URL, owner: S
   const csrf = deps.hasher.hmac("csrf", `${owner.sessionId}:${deps.config.creem.mode}`);
   if (request.method === "GET") {
     if (url.pathname === "/admin" || url.pathname === "/admin/") return panel(deps, owner, csrf, "Overview");
-    if (url.pathname === "/admin/rentals") return panel(deps, owner, csrf, "Rentals", url.searchParams.get("page"));
+    if (url.pathname === "/admin/rentals") return panel(deps, owner, csrf, "Sales", url.searchParams.get("page"));
     if (url.pathname === "/admin/release") {
       const page = panel(deps, owner, csrf, "Release email", url.searchParams.get("page"));
       // The numbers move while it's being sent, and the panel has no scripts.
@@ -100,10 +100,11 @@ export async function ownerPage(deps: Deps, request: Request, url: URL, owner: S
       : new Response(null, { status: 303, headers: { location: "/admin/release" } });
   }
   const enabled = fields.get("enabled");
-  if (url.pathname !== "/admin/rentals" || (enabled !== "on" && enabled !== "off")) refuse();
+  const sale: Sale | undefined = ({ "/admin/rentals": "rentals", "/admin/licence": "licence" } as const)[url.pathname];
+  if (!sale || (enabled !== "on" && enabled !== "off")) refuse();
   const seenRun = fields.get("failureRun");
-  if (!setPaidSales(deps, enabled === "on", seenRun)) return panel(deps, owner, csrf, "Rentals", null, 409);
-  if (enabled === "on" && seenRun) {
+  if (!setSales(deps, sale, enabled === "on", seenRun)) return panel(deps, owner, csrf, "Sales", null, 409);
+  if (sale === "rentals" && enabled === "on" && seenRun) {
     // Reopening has already committed. Don't report a failed save or log private details.
     try { await notifyWaitlist(deps); }
     catch { console.error("Paid rentals reopened but waitlist notification failed"); }

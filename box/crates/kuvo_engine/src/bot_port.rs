@@ -405,16 +405,18 @@ impl BotEngine {
         self.engine.agent_sessions.get().is_some()
     }
 
-    /// The models the coding agents run here, as the picker lists them; none where they can't
-    /// say.
-    pub async fn agent_models(&self) -> Vec<Value> {
-        let Some(models) = self.engine.agent_models.as_ref() else {
-            return Vec::new();
-        };
-        match models.catalog(false).await {
-            Ok(catalog) => catalog.models().collect(),
-            Err(_) => Vec::new(),
-        }
+    /// Every model that runs here, as the picker lists them: the coding agents' own, then those
+    /// of OpenCode's providers. None where nobody can say.
+    pub async fn models(&self) -> Vec<Value> {
+        let mut models = self.engine.offered_models().await.models;
+        models.sort_by_key(|model| model["side"] == "engine");
+        models
+    }
+
+    /// The same, to look `wanted` up: OpenCode is started for it where it never said what it has.
+    pub async fn models_with(&self, wanted: &Value) -> Vec<Value> {
+        let _running = crate::start_session::start_unknown(&self.engine, Some(wanted)).await;
+        self.models().await
     }
 
     /// The coding agents, where `session` is one of their conversations.

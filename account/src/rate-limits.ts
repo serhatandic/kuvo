@@ -4,7 +4,7 @@
 import { addressGroup } from "../../relay/src/address.ts";
 import { DAY, MINUTE } from "./clock.ts";
 import type { Deps } from "./deps.ts";
-import { ApiError, secondsUntil } from "./errors.ts";
+import { ApiError, secondsUntil, type ErrorCode } from "./errors.ts";
 
 const FIFTEEN_MINUTES = 15 * 60_000;
 
@@ -17,6 +17,8 @@ export const RATE_RULES = {
   waitlist_join_ip: { limit: 10, windowMs: FIFTEEN_MINUTES },
   // The two questions after a join, each one click that can be changed: room for changing them.
   waitlist_answers_ip: { limit: 30, windowMs: FIFTEEN_MINUTES },
+  // Checkouts one account opens at Creem, so a script can't open them without end.
+  sandbox_checkout_account: { limit: 10, windowMs: FIFTEEN_MINUTES },
   licence_checkout_account: { limit: 5, windowMs: FIFTEEN_MINUTES },
 } as const;
 
@@ -24,13 +26,13 @@ export type RateRule = keyof typeof RATE_RULES;
 
 const LONGEST_WINDOW_MS = Math.max(DAY, ...Object.values(RATE_RULES).map((r) => r.windowMs));
 
-/** Counts one use against `rule` for `subject`; refuses with rate_limited once the window's limit is passed. */
-export function spend(deps: Deps, rule: RateRule, subject: string): void {
+/** Counts one use against `rule` for `subject`; refuses with `refusal` once the window's limit is passed. */
+export function spend(deps: Deps, rule: RateRule, subject: string, refusal: ErrorCode = "rate_limited"): void {
   const { limit, windowMs } = RATE_RULES[rule];
   const now = deps.clock.now();
   const key = rule.endsWith("_ip") ? addressGroup(subject) : subject;
   if (count(deps, rule, key, now, windowMs) > limit) {
-    throw new ApiError("rate_limited", { retryAfterSeconds: secondsUntil(now - now % windowMs + windowMs, now) });
+    throw new ApiError(refusal, { retryAfterSeconds: secondsUntil(now - now % windowMs + windowMs, now) });
   }
 }
 

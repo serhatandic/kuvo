@@ -1,7 +1,7 @@
 import { DAY, iso } from "./clock.ts";
 import type { Deps } from "./deps.ts";
 import { html } from "./html.ts";
-import { failureRun, paidSalesOpen, openingProblem } from "./owner-settings.ts";
+import { failureRun, openingProblem, salesOpen } from "./owner-settings.ts";
 import { downloadLink } from "./mail.ts";
 import { listPauses, listProviderPauses } from "./pauses.ts";
 import { PLAN_IDS, PLANS, type PlanId } from "./plans.ts";
@@ -143,12 +143,31 @@ function rentalList(deps: Deps, page: number): string {
     ${previous || next ? `<div class="line">${previous}${next}</div>` : ""}</section>`;
 }
 
+/** What pauses every sale, whichever switch it's shown under. */
+function pauseLines(deps: Deps): string[] {
+  return listPauses(deps).filter(pause => pause.endedAt === null)
+    .map(pause => `<p>Sales paused at ${utc(Date.parse(pause.startedAt))} UTC. ${escape(pause.reason)}</p>`);
+}
+
+/** The work licence's own switch: rentals and their providers don't come into it. */
+function licence(deps: Deps, owner: Signedin, hidden: string): string {
+  const on = salesOpen(deps, "licence", owner.accountId);
+  const problem = openingProblem(deps, "licence");
+  const pauses = pauseLines(deps);
+  const hint = problem ?? (deps.config.creem.mode === "test" ? "Payments are in test mode. Only the owner can use checkout."
+    : "Licences already bought keep working when this is off.");
+  return `<section class="summary switch"><div><h2>The work licence is ${on ? "on sale" : "not on sale"}${on && pauses.length ? ", but sales are paused" : ""}</h2>
+    <p>${hint}</p>${pauses.join("")}</div>
+    ${problem && !on ? "" : `<form method="post" action="/admin/licence">${hidden}
+      <button name="enabled" value="${on ? "off" : "on"}">${on ? "Stop selling the licence" : "Sell the licence"}</button></form>`}</section>`;
+}
+
 function rentals(deps: Deps, owner: Signedin, hidden: string, page: number): string {
   const run = failureRun(deps);
-  const on = paidSalesOpen(deps, owner.accountId);
+  const on = salesOpen(deps, "rentals", owner.accountId);
   const providerPauses = listProviderPauses(deps).filter(pause => pause.endedAt === null && pause.kind !== "failures");
-  const problem = openingProblem(deps);
-  const pauses = listPauses(deps).filter(pause => pause.endedAt === null);
+  const problem = openingProblem(deps, "rentals");
+  const pauses = pauseLines(deps);
   const hint = problem ?? (deps.config.creem.mode === "test" ? "Payments are in test mode. Only the owner can use checkout."
     : run ? "" : "Existing rentals keep running when paid sales are off.");
   const state = on
@@ -159,12 +178,13 @@ function rentals(deps: Deps, owner: Signedin, hidden: string, page: number): str
     ${hint ? `<p>${hint}</p>` : ""}
     ${providerPauses.map(pause => `<p>${escape(pause.provider)} paused at ${utc(Date.parse(pause.startedAt))} UTC. ${escape(pause.reason)}</p>`).join("")}
     ${activeAlerts(deps).filter(alert => alert.kind === "provider_scope").map(alert => `<p>${escape(alert.summary)}. Last seen at ${utc(Date.parse(alert.seenAt))} UTC.</p>`).join("")}
-    ${pauses.map(pause => `<p>Sales paused at ${utc(Date.parse(pause.startedAt))} UTC. ${escape(pause.reason)}</p>`).join("")}</div>
+    ${pauses.join("")}</div>
     ${problem && !on ? "" : `<form method="post" action="/admin/rentals">${hidden}
       ${run ? `<input type="hidden" name="failureRun" value="${escape(run.id)}">` : ""}
       ${on ? '<button name="enabled" value="off">Turn off paid rentals</button>' : ""}
       ${!problem && (!on || run) ? `<button name="enabled" value="on">${run ? "Reopen" : "Turn on"} paid rentals</button>` : ""}
     </form>`}</section>
+    ${licence(deps, owner, hidden)}
     ${rentalList(deps, page)}`;
 }
 
@@ -237,10 +257,10 @@ function takes({ takes, nextTotal }: ReleaseMailState): string {
   return `At this pace it takes about ${takes.days === 1 ? "a day" : `${count(takes.days)} days`}.`;
 }
 
-export function panel(deps: Deps, owner: Signedin, csrf: string, tab: "Overview" | "Rentals" | "Release email" | "Health",
+export function panel(deps: Deps, owner: Signedin, csrf: string, tab: "Overview" | "Sales" | "Release email" | "Health",
   page: string | null = null, status = 200, problem = ""): Response {
   const hidden = `<input type="hidden" name="csrf" value="${csrf}">`;
-  const tabs = { Overview: "/admin", Rentals: "/admin/rentals", "Release email": "/admin/release", Health: "/admin/health" };
+  const tabs = { Overview: "/admin", Sales: "/admin/rentals", "Release email": "/admin/release", Health: "/admin/health" };
   const navigation = Object.entries(tabs).map(([name, path]) =>
     `<a href="${path}"${name === tab ? ' aria-current="page"' : ""}>${name}</a>`).join("");
   const content = tab === "Overview" ? summary(deps) : tab === "Health" ? health()

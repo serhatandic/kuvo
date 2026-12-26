@@ -85,10 +85,10 @@ pub struct Cloud {
     pub sandboxes: Vec<Sandbox>,
     /// Defaults to five for the sample account.
     pub sandbox_limit: Option<u64>,
-    /// Sales paused (`sales: paused`): nothing on sale yet, the licence included.
+    /// Sandboxes not on sale (`sales: paused`), nor the licence unless `licence_sold` says so.
     pub paused: bool,
-    /// No price marked as a launch price (`launchPrice: false`).
-    pub no_launch_prices: bool,
+    /// Whether the licence is on sale by its own switch (none: a service from before it had one).
+    pub licence_sold: Option<bool>,
     /// Joining a waitlist is refused (the service unreachable).
     pub refuse_waitlist: bool,
     /// Starting a checkout is refused, as the box says it: status, reason and words.
@@ -103,6 +103,11 @@ pub struct Cloud {
     pub granted: Option<&'static str>,
     /// How every checkout stands when it's read (`pending` until a test moves it on).
     pub checkout: &'static str,
+    /// A sandbox checkout's spot, as the service says it (none: a service before reservations):
+    /// `held` with the seconds left, `ended` or `none`, and whether there's room.
+    pub reservation: Option<(&'static str, Option<u32>, bool)>,
+    /// How a checkout stands can't be read (this computer offline).
+    pub refuse_state: bool,
     /// The checkouts asked for, by plan (or `licence`), and those let go.
     pub holds: Vec<String>,
     /// How many each checkout asked for (one where it said none).
@@ -174,6 +179,17 @@ fn say_plans(availability: &mut Value, rented: u64) {
 }
 
 impl Cloud {
+    /// A checkout's answer with its spot, where the service says one.
+    fn with_spot(&self, mut answer: Value) -> Value {
+        if let Some((state, left, room)) = self.reservation {
+            answer["reservation"] = json!({ "state": state, "room": room });
+            if let Some(left) = left {
+                answer["reservation"]["secondsLeft"] = json!(left);
+            }
+        }
+        answer
+    }
+
     /// Signed in, with `sandboxes` and the licence held as `licence`.
     pub fn signed_in(sandboxes: Vec<Sandbox>, licence: Licence) -> Cloud {
         Cloud { signed_in: true, licence, sandboxes, checkout: "pending", ..Cloud::default() }
@@ -187,7 +203,7 @@ impl Cloud {
         let plan = |id: &str, name: &str, monthly: u64, licence: bool| {
             let (cpus, memory, disk) = size(id);
             let granted = self.signed_in && self.granted == Some(id);
-            let mut plan = json!({ "id": id, "name": name, "units": cpus / 2, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": (!self.paused && self.sold_out != Some(id)) || granted, "includesLicence": licence, "launchPrice": !self.no_launch_prices, "cpus": cpus, "memoryGb": memory, "diskGb": disk });
+            let mut plan = json!({ "id": id, "name": name, "units": cpus / 2, "currency": "USD", "monthlyCents": monthly, "yearlyCents": monthly * 10, "available": (!self.paused && self.sold_out != Some(id)) || granted, "includesLicence": licence, "cpus": cpus, "memoryGb": memory, "diskGb": disk });
             if !self.no_words {
                 plan["paused"] = json!(self.paused && !granted);
             }
@@ -200,13 +216,16 @@ impl Cloud {
             }
             plan
         };
-        let mut licence = json!({ "name": "Work Licence", "currency": "USD", "monthlyCents": 1200, "yearlyCents": 12000, "launchPrice": !self.no_launch_prices });
+        let mut licence = json!({ "name": "Work Licence", "currency": "USD", "monthlyCents": 1200, "yearlyCents": 12000 });
         if !self.no_words {
-            licence["available"] = json!(!self.paused);
+            licence["available"] = json!(!self.paused && self.licence_sold.unwrap_or(true));
+        }
+        if let Some(sold) = self.licence_sold {
+            licence["onSale"] = json!(sold);
         }
         let open = !self.paused || (self.signed_in && self.granted.is_some());
         let mut availability = json!({ "sales": if open { "open" } else { "paused" }, "sandboxLimit": self.sandbox_limit.unwrap_or(5),
-            "plans": [plan("starter", "Small", 1900, true), plan("pro", "Medium", 4900, true), plan("max", "Large", 9900, true)],
+            "plans": [plan("starter", "Small", 1900, false), plan("pro", "Medium", 4900, true), plan("max", "Large", 9900, true)],
             "licence": licence });
         if !self.no_words {
             let rented = if self.signed_in { self.sandboxes.iter().filter(|sandbox| sandbox.state != "ended" && !self.cancelled.contains(&format!("sub_{}", sandbox.name))).count() as u64 } else { 0 };
@@ -367,7 +386,8 @@ impl Cloud {
                 self.resubscribed.extend(body["resubscribe"].as_str().map(str::to_owned));
                 ((201, json!({ "id": format!("hold_{}", self.holds.len()), "plan": plan, "billing": body["billing"], "units": 1, "expiresAt": "2026-12-03T12:30:00.000Z", "checkoutUrl": "https://api.kuvo.run/v1/sandbox/paid", "state": "paid" })), false)
             }
-            ("POST", "holds" | "licence/checkout") if self.paused => ((409, json!({ "reason": "sales_paused", "message": "It isn’t on sale right now. You can join the waitlist." })), false),
+            ("POST", "holds") if self.paused => ((409, json!({ "reason": "sales_paused", "message": "It isn’t on sale right now. You can join the waitlist." })), false),
+            ("POST", "licence/checkout") if !self.licence_sold.unwrap_or(!self.paused) => ((409, json!({ "reason": "sales_paused", "message": "The work licence isn’t on sale right now." })), false),
             ("POST", "holds") if self.refuse_hold.is_some() => {
                 let (status, reason, message) = self.refuse_hold.unwrap_or_default();
                 ((status, json!({ "reason": reason, "message": message })), false)
@@ -377,15 +397,17 @@ impl Cloud {
                 self.holds.push(plan.clone());
                 self.counts.push(body["count"].as_u64().unwrap_or(1));
                 self.resubscribed.extend(body["resubscribe"].as_str().map(str::to_owned));
-                ((201, json!({ "id": format!("hold_{}", self.holds.len()), "plan": plan, "billing": body["billing"], "units": 1, "expiresAt": "2026-12-03T12:30:00.000Z", "checkoutUrl": format!("https://checkout.example/hold_{}", self.holds.len()) })), false)
+                ((201, self.with_spot(json!({ "id": format!("hold_{}", self.holds.len()), "plan": plan, "billing": body["billing"], "units": 1, "expiresAt": "2026-12-03T12:30:00.000Z", "checkoutUrl": format!("https://checkout.example/hold_{}", self.holds.len()) }))), false)
             }
             ("POST", "licence/checkout") => {
                 self.holds.push("licence".into());
                 ((201, json!({ "requestId": format!("lic_{}", self.holds.len()), "checkoutUrl": format!("https://checkout.example/lic_{}", self.holds.len()) })), false)
             }
+            ("GET", hold) if hold.starts_with("holds/") && self.refuse_state => ((503, json!({ "reason": "account_unavailable", "message": "Kuvo Account isn’t available right now." })), false),
             ("GET", hold) if hold.starts_with("holds/") => {
                 let id = hold.trim_start_matches("holds/");
-                ((200, json!({ "id": id, "state": self.checkout })), false)
+                let answer = json!({ "id": id, "state": self.checkout });
+                ((200, if self.checkout == "pending" && id.starts_with("hold_") { self.with_spot(answer) } else { answer }), false)
             }
             ("DELETE", hold) if hold.starts_with("holds/") => {
                 self.released.push(hold.trim_start_matches("holds/").to_owned());
@@ -403,6 +425,10 @@ impl Cloud {
             ("POST", change) if change.starts_with("subscriptions/") && change.ends_with("/change") => {
                 let id = change.trim_start_matches("subscriptions/").trim_end_matches("/change").to_owned();
                 let plan = body["plan"].as_str().unwrap_or_default().to_owned();
+                // (A bigger one with no room for it, refused as the service does.)
+                if self.sold_out == Some(plan.as_str()) {
+                    return Some(((409, json!({ "reason": "sold_out", "message": "There isn’t room for a bigger plan right now. This sandbox keeps its plan, and you weren’t charged." })), false));
+                }
                 self.changed.push((id.clone(), plan));
                 let subscription = self.subscriptions().into_iter().find(|subscription| subscription["id"] == json!(id)).unwrap_or(Value::Null);
                 ((200, subscription), true)
