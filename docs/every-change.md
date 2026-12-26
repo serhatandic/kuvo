@@ -7,6 +7,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- Renaming a conversation updates its title in Insights without reading its messages again. Choosing a different model leaves earlier usage with the model that produced it.
 - You can stop a Codex command even when only its process ID is known. Switching agents lets a waiting message go. Stop and Send Now leaves newer commands alone, and retrying a message stops no background commands.
 - A second interruption while Kuvo resumes a turn keeps the results of tools that finished before the update. A restart also recovers the last turn’s outcome if only its transcript was saved.
 - Kuvo waits less for the disk while a reply streams. If the computer loses power, the unfinished part of the current step may be missing. Sent messages and finished steps stay saved.

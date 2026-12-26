@@ -1744,7 +1744,7 @@ mod transcripts_opened {
         for title in ["Apple", "Yak", "Bear"] {
             let before = computer.sequence();
             computer.called(&id(0), title);
-            computer.look(Some(&BTreeSet::from([id(0)])));
+            assert_eq!(computer.look(Some(&BTreeSet::from([id(0)]))), 0, "the title needs no transcript");
             assert_eq!(computer.sequence(), before + 1, "one record is written again");
             assert_eq!(computer.asked(View::Sessions)["sessions"][0]["title"], title);
             let summary = computer.service.summary([("period", "30"), ("zone", "UTC")].map(|(k, v)| (k.into(), v.into())).into()).unwrap();
@@ -1764,6 +1764,50 @@ mod transcripts_opened {
         assert_eq!(computer.asked(View::Sessions)["sessions"][0]["title"], "Bear");
     }
 
+    #[tokio::test]
+    async fn changing_conversation_facts_leaves_usage_alone_until_the_next_step() {
+        use kuvo_agents::session_store::SessionPatch;
+        let mut computer = Computer::with(1).await;
+        let session = id(0);
+        let store = SessionStore::new(computer.temp.path().join("agents/sessions"));
+        let changed = BTreeSet::from([session.clone()]);
+        computer.write(&session, vec![json!({"type":"user","id":"msg_user","time":{"created":computer.now - 4000}})]).await;
+        let mut db = computer.service.open().unwrap();
+        computer.service.scan(&mut db, computer.now).unwrap();
+        let before = get(&db, "sequence").unwrap().unwrap().as_u64().unwrap();
+        let pages = db.total_changes();
+        let check = |db: &mut Connection| {
+            computer.service.scan_changed(db, computer.now, Some(&changed), false).unwrap();
+            assert_eq!(db.total_changes(), pages, "no usage data changed");
+        };
+        let opened = computer.service.transcripts_opened.load(Relaxed);
+        for key in ["kuvo.pinned", "kuvo.archived"] {
+            let metadata = Some([(key.to_owned(), json!(true))].into_iter().collect());
+            store.update(&session, SessionPatch { metadata, ..Default::default() }).await.unwrap().unwrap();
+            check(&mut db);
+        }
+        store.view(&session, Some(computer.now as u64)).await.unwrap();
+        check(&mut db);
+        assert_eq!(computer.service.transcripts_opened.load(Relaxed), opened);
+        // These leave notices in the transcript. They can require checking its
+        // revision, but do not change any earlier message's attribution.
+        store.select_agent(&session, "review").await.unwrap().unwrap();
+        check(&mut db);
+        for provider in ["codex-cli", "claude-code"] {
+            let model = json!({"providerID":provider,"id":"next"});
+            store.select_model(&session, model, None, true).await.unwrap().unwrap();
+            check(&mut db);
+        }
+        drop(db);
+        computer.restart();
+        computer.called(&session, "A new name");
+        computer.write(&session, vec![step("msg_next", computer.now - 1000)]).await;
+        assert_eq!(computer.look(Some(&changed)), 1);
+        assert_eq!(computer.calls(&session), 3);
+        assert_eq!(computer.sequence(), before + 1);
+        assert_eq!(computer.asked(View::Sessions)["sessions"][0]["title"], "A new name");
+    }
+
     /// A bot's name is the bot's: renamed, none of its records is written again.
     #[tokio::test]
     async fn a_bot_renamed_writes_none_of_its_records_again() {
@@ -1774,7 +1818,7 @@ mod transcripts_opened {
         computer.look(None);
         let before = computer.sequence();
         computer.bot(&id(0), "Ada");
-        assert_eq!(computer.look(None), 1, "its conversation is looked at");
+        assert_eq!(computer.look(None), 0, "its name needs no transcript");
         assert_eq!(computer.sequence(), before);
         let named = || {
             let seen = computer.asked(View::Overview);
