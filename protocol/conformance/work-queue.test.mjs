@@ -13,7 +13,7 @@ import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { stopFixtureHolders } from "./claude.mjs";
 import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { hasWire, relayDesktop } from "./paired.mjs";
 import { editItem, forgetActs, refuseSaves, saveChange, saveItems, saveOlderItems, saveState, savedChanges, savedFence, savedItem, savedItems,
@@ -1955,7 +1955,9 @@ for (const wentOn of [false, true]) {
     const ask = await connectQueue(studio, await later.ready());
     const edited = await ask("PATCH", items + "/" + old, { title: "Changed since" }, app);
     assert.equal(edited.status, 200, edited.text);
-    const since = await add(ask, "Made since");
+    // (Several: the main has their numbers in reserve once it's put back, and gives none of them out again.)
+    await add(ask, "Made since"); await add(ask, "Made since 2");
+    const since = await add(ask, "Made since 3");
     await until(() => copyRows(lab).some(row => row.id === since) && copyRows(lab).some(row => row.title === "Changed since"), "Lab did not take what changed.", 60000, 100);
     await later.stop();
     if (wentOn) await labProcess.stop();
@@ -1963,20 +1965,22 @@ for (const wentOn of [false, true]) {
     for (const [name, bytes] of earlier) write(path.join(queue, name), bytes);
     const back = studio.start();
     const again = await connectQueue(studio, await back.ready());
-    const expected = ["Changed since", "Made since", "Same"];
+    const made = ["Made since", "Made since 2", "Made since 3"], expected = ["Changed since", ...made, "Same"];
     if (wentOn) {
       await add(again, "By itself");
       const renamed = await again("PATCH", items + "/" + same, { title: "Same, renamed" }, app);
       assert.equal(renamed.status, 200, renamed.text);
-      expected.splice(0, 3, "By itself", "Changed since", "Made since", "Same, renamed");
+      expected.splice(0, expected.length, "By itself", "Changed since", ...made, "Same, renamed");
       await connectQueue(lab, await lab.start().ready());
     }
     const titles = rows => rows.map(row => row.title).sort();
     await until(() => [ownRows(studio), copyRows(lab)].every(rows => JSON.stringify(titles(rows)) === JSON.stringify(expected)),
       () => `Not everything is there: ${JSON.stringify([titles(ownRows(studio)), titles(copyRows(lab))])}\n${back.log().slice(-3000)}`, 90000, 100);
     await until(() => ownRows(studio).every(row => row.number), "An item never got its number.", 20000, 100);
+    await add(again, "Made after");
+    await until(() => ownRows(studio).length === expected.length + 1 && ownRows(studio).every(row => row.number), "The one made after never got its number.", 20000, 100);
     const given = ownRows(studio).map(row => row.number);
-    assert.equal(new Set(given).size, expected.length, "Each has a number of its own: " + given);
+    assert.equal(new Set(given).size, given.length, "Each has a number of its own: " + given);
   });
 }
 
@@ -2281,7 +2285,7 @@ test("a waiting Work Queue change the main refuses is kept locally and reported 
   assert.equal(notice.notice.data?.session, editor.id);
   assert.equal(notice.notice.data?.recovery, path.join(queueRoot(lab), "refused", file));
   assert.match(notice.notice.body, /^Studio didn't take a Work Queue change made while it was away: ./);
-  await until(() => lab.agents.prompts().some(text => text.includes("[Kuvo Code] Studio didn't take a Work Queue change")),
+  await until(() => lab.agents.prompts().some(text => text.includes("[Kuvo] Studio didn't take a Work Queue change")),
     () => `The conversation was never told: ${JSON.stringify(lab.agents.prompts())}`, 30000, 100);
   assert.equal(ownRows(studio).some(row => row.id === id
     || (row.notes ?? []).some(note => note.text === "Checked on Lab.")), false);
@@ -4811,7 +4815,7 @@ test("restoring a deleted item with a future status returns it to Todo and recor
   assert.equal(back.json.item.status, "todo");
   const saved = await ask("GET", route);
   const event = saved.json.item.events.at(-1);
-  assert.deepEqual([event.kind, event.from, event.to, event.by], ["moved", "triage", "todo", { source: "kuvo", name: "Kuvo Code" }]);
+  assert.deepEqual([event.kind, event.from, event.to, event.by], ["moved", "triage", "todo", { source: "kuvo", name: "Kuvo" }]);
   assert.equal(saved.json.item.removed, undefined);
 });
 
@@ -5347,7 +5351,7 @@ test("a label restore preview returns promptly when the relay cannot reach the m
   const [ar, br] = await Promise.all([a.ready(), b.ready()]);
   await Promise.all([connectQueue(studio, ar), connectQueue(lab, br)]);
   await until(() => {
-    try { return JSON.parse(readFileSync(path.join(lab.home, "run", "peer-agents.json")))[main.key]?.features?.includes("work-queue.labels.restore.preview"); }
+    try { return announcedAgents(lab.home)[main.key]?.features?.includes("work-queue.labels.restore.preview"); }
     catch { return false; }
   }, "The preview capability did not arrive.", 30000);
   const file = path.join(lab.home, "labels-preview.json");
@@ -5400,7 +5404,7 @@ test("a provisional label preview restores the saved definitions of 344 items on
   const paths = [studio,lab].map(box => path.join(box.home,"restore-labels.json"));
   for (const input of paths) write(input,JSON.stringify({labels:library,removed:[]}));
   await until(() => {
-    try { return JSON.parse(readFileSync(path.join(lab.home,"run","peer-agents.json")))[main.key]?.features?.includes("work-queue.labels.restore.preview"); }
+    try { return announcedAgents(lab.home)[main.key]?.features?.includes("work-queue.labels.restore.preview"); }
     catch { return false; }
   },"Preview capability did not arrive.",30000);
   const command = (box,index,...flags) => box.command(["box","labels","restore",paths[index],...flags]);

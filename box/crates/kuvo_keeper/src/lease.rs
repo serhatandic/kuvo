@@ -249,7 +249,7 @@ fn legacy_resident(home: &Home, name: &str) -> io::Result<Option<Record>> {
     let resident = worker
         .as_ref()
         .and_then(|row| serde_json::from_value::<ProcessIdentity>(row["identity"].clone()).ok());
-    let serve = files::read_state::<kuvo_server::ServeRecord>(&home.run().join("serve.json"))
+    let serve = files::read_process::<kuvo_server::ServeRecord>(&home.run().join("serve.json"))
         .ok()
         .flatten()
         .and_then(|record| ProcessIdentity::read(record.pid).ok().flatten());
@@ -439,7 +439,7 @@ fn recover_at(home: &Home, name: &'static str, observe_legacy: bool, now: i64) -
     {
         return Ok(false);
     }
-    let served = files::read_state::<kuvo_server::ServeRecord>(&home.run().join("serve.json"))
+    let served = files::read_process::<kuvo_server::ServeRecord>(&home.run().join("serve.json"))
         .ok()
         .flatten()
         .is_some_and(|serve| serve.pid == record.identity.pid);

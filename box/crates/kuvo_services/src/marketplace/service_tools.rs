@@ -155,7 +155,7 @@ impl MarketplaceService {
     }
 
     /// `service_add`: always a card.
-    pub async fn add_service(&self, args: &serde_json::Map<String, Value>) -> Result<Came, String> {
+    pub async fn add_service(&self, args: &serde_json::Map<String, Value>, access: crate::tool_access::ToolAccess) -> Result<Came, String> {
         let word = |field: &str| args.get(field).and_then(Value::as_str).map(str::trim).filter(|given| !given.is_empty());
         let from = word("from").filter(|from| from.len() <= TEXT).ok_or("Give from: the service's https address, the command that runs it, or its name in Kuvo's list.")?;
         let (name, reason) = (word("name").map(str::to_owned), word("why").map(str::to_owned));
@@ -170,6 +170,7 @@ impl MarketplaceService {
         let state = self.read_state().map_err(message)?;
         // (By name, one of Kuvo's list.)
         if let Some(app) = self.catalog.offered_apps().into_iter().find(|app| app.id.eq_ignore_ascii_case(from) || app.title.eq_ignore_ascii_case(from)) {
+            access.website(&app.url).await?;
             return self.known_card(&state, &app.id, reason);
         }
         if from.contains("://") && !from.contains(char::is_whitespace) {
@@ -180,6 +181,7 @@ impl MarketplaceService {
             if let Pasted::Repository(_) | Pasted::Owner(_) | Pasted::Zip(_) = pasted::pasted(from) {
                 return Err("That's where its code is, not the service. Read its README for its address or the command that runs it, and give that. If it holds skills, use skill_add.".into());
             }
+            access.website(url.as_str()).await?;
             return self.address_card(&state, &url, name, reason).await;
         }
         match pasted::pasted(from) {
@@ -187,6 +189,7 @@ impl MarketplaceService {
             Pasted::Words(words) if !words.contains(' ') => return Err(format!("Kuvo's list has no service called {words}. Find its address, or the command that runs it, and give that.")),
             _ => {}
         }
+        access.check("shell", vec![from.into()]).await?;
         let wanted = word("computer");
         let computer = self.peers.computers(&self.computer_name).into_iter()
             .find(|computer| wanted.map_or(computer.here, |wanted| computer.key == wanted || computer.name.eq_ignore_ascii_case(wanted)))
@@ -406,6 +409,11 @@ impl MarketplaceService {
 
     async fn service_apply(&self, act: Act, answer: Answer) -> Result<Done, Refusal> {
         let here = &self.computer_name;
+        match &act {
+            Act::Add { url, .. } => answer.source_access(&self.home).await?.website(url).await.map_err(conflict)?,
+            Act::Command { input, .. } => answer.source_access(&self.home).await?.check("shell", vec![input.clone()]).await.map_err(conflict)?,
+            _ => {}
+        }
         Ok(match act {
             // (An app from before `goes` answers instead of opening it.)
             Act::Connect { title, .. } => return Err(conflict(format!("Open Marketplace and connect {title} there. This card closes by itself once it’s connected."))),

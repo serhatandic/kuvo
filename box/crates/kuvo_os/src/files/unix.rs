@@ -267,11 +267,16 @@ pub fn sync_file_system(path: &Path) -> io::Result<bool> {
 /// cache until `settle_disks`, which waits once for all of them: asking it to empty that cache
 /// for every file of a large tree takes many minutes. Elsewhere this is the whole flush.
 pub fn write_out(path: &Path, _folder: bool) -> io::Result<()> {
-    let file = File::open(path)?;
+    write_out_file(&File::open(path)?, || {})
+}
+
+/// Like `write_out`, retaining the writer's handle for delayed write errors.
+pub fn write_out_file(file: &File, flushed: impl FnOnce()) -> io::Result<()> {
     #[cfg(target_os = "macos")]
-    return Ok(rustix::fs::fsync(&file)?);
+    let result = rustix::fs::fsync(file).map_err(io::Error::from);
     #[cfg(not(target_os = "macos"))]
-    file.sync_all()
+    let result = file.sync_all();
+    result.map(|()| flushed())
 }
 
 /// After `write_out`s and `sync_dir`s: the disks holding `paths` keep everything they were handed,
@@ -476,10 +481,13 @@ impl super::PinnedDirectory {
             if let Some(bits) = permissions {
                 set_mode(&file, u32::from(bits & 0o777))?;
             }
+            super::note_wait(&self.path);
             file.sync_all()?;
             self.check()?;
             check()?;
             let flags = if replace { RenameFlags::empty() } else { RenameFlags::NOREPLACE };
+            #[cfg(debug_assertions)]
+            super::said::writing(&self.path.join(name), bytes);
             renameat_with(dir, draft.as_str(), dir, name, flags)?;
             Ok(())
         })();
@@ -487,6 +495,7 @@ impl super::PinnedDirectory {
             let _ = unlinkat(dir, draft.as_str(), AtFlags::empty());
         }
         result?;
+        super::note_wait(&self.path);
         dir.sync_all()
     }
 }

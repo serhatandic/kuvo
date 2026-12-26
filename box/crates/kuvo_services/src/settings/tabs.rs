@@ -248,6 +248,19 @@ async fn read(ctx: &Context, (id, sections): &(&str, &[Section])) -> Value {
         .clone()
 }
 
+/// The overview can change just its introductory line. Compare the rest, including
+/// pending reads, before omitting it. The caller replaces the previous value either way.
+fn line_update(previous: &mut Value, next: &Value) -> Option<Value> {
+    let section = previous.get_mut("sections")?.get_mut(0)?.as_object_mut()?;
+    let line = next.get("sections")?.get(0)?.get("line");
+    match line {
+        Some(line) => section.insert("line".into(), line.clone()),
+        None => section.remove("line"),
+    };
+    (previous == next).then(|| json!({"id":next["id"],"sections":[], "retryAfter":next["retryAfter"],
+        "firstLine":line.and_then(Value::as_str).unwrap_or_default()}))
+}
+
 pub(super) fn status(id: &str, title: &str, problem: Option<&str>) -> Value {
     match problem {
         Some(why) => json!({"id":id,"title":title,"kind":"status","tone":"warning","line":why}),
@@ -298,12 +311,14 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
         let ctx = Context::new(settings.clone(), &call);
         async move {
             let tab = tab(&decoded(call.param("tab")))?;
+            let lines = tab.0 == "overview" && call.request.path.ends_with("?lines=1");
             let mut ctx = ctx.for_tab(tab.0).await;
             let mut completed = ctx.parts.as_ref().map(|p| p.changed.subscribe());
             let mut changed = ctx.settings.changed.subscribe();
             use kuvo_store::settings_store::{APPROVAL, SETTINGS, WORK};
             let mut chosen = kuvo_store::settings_store::changes(&ctx.settings.home, &[SETTINGS, WORK, APPROVAL]);
             let mut agent = matches!(tab.0, "accounts" | "agents").then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
+            let mut browser = (tab.0 == "overview").then(|| ctx.settings.browser.clone());
             let mut merges = matches!(tab.0, "storage" | "overview").then(|| ctx.settings.worktrees.merges.changed.subscribe());
             let mut old = (tab.0 == "storage").then(|| ctx.settings.old_sessions.changed.subscribe());
             let mut room = (tab.0 == "storage").then(|| ctx.settings.worktrees.job_changes());
@@ -336,7 +351,8 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
                     if ctx.request.caller.pairing().is_some_and(|pair| !pair.is_current()) { break; }
                     let words = words_change_in(&answer, kuvo_store::now_ms());
                     if previous.as_ref() != Some(&answer) {
-                        let line = serde_json::from_value(answer.clone()).map_err(io::Error::other).and_then(JsonLine::new);
+                        let update = previous.as_mut().filter(|_| lines).and_then(|before| line_update(before, &answer));
+                        let line = serde_json::from_value(update.unwrap_or_else(|| answer.clone())).map_err(io::Error::other).and_then(JsonLine::new);
                         previous = Some(answer);
                         yield line;
                     }
@@ -351,6 +367,7 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
                         _ = chosen.changed() => {},
                         _ = agent_events(&mut agent) => {},
                         _ = watched(&mut merges) => {},
+                        _ = watched(&mut browser) => ctx.refresh = false,
                         _ = watched(&mut old) => {},
                         _ = watched(&mut room) => {},
                         _ = watched(&mut sizes) => {},
@@ -381,6 +398,23 @@ pub(super) fn register(routes: &mut Registry, settings: Arc<Settings>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn overview_sends_only_the_changed_line_even_with_thousands_of_rows() {
+        let rows = (0..5000).map(|i| json!({"id":format!("row-{i}"),"title":"a long history ".repeat(25)})).collect::<Vec<_>>();
+        let mut tab = json!({"id":"overview","sections":[{"id":"computer","groups":[{"id":"computer","rows":rows}]}],"retryAfter":10000});
+        let mut shown = tab.clone();
+        let message = "The browser here runs without Chrome's own protection. Run Kuvo outside the container as a regular user.";
+        shown["sections"][0]["line"] = json!(message);
+        let update = line_update(&mut tab.clone(), &shown).unwrap();
+        assert_eq!(update["firstLine"], message);
+        assert_eq!(serde_json::to_vec(&update).unwrap().len(), 65 + message.len());
+        let clear = line_update(&mut shown.clone(), &tab).unwrap();
+        assert_eq!(clear["firstLine"], "");
+        assert_eq!(serde_json::to_vec(&clear).unwrap().len(), 65);
+        tab["sections"][0]["groups"][0]["rows"][0]["title"] = json!("changed");
+        assert!(line_update(&mut shown, &tab).is_none());
+    }
 
     #[tokio::test]
     async fn concurrent_requests_share_the_snapshot_only_until_it_finishes() {

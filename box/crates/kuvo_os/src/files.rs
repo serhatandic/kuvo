@@ -8,6 +8,9 @@ mod imp;
 #[cfg(windows)]
 #[path = "files/windows.rs"]
 mod imp;
+#[cfg(debug_assertions)]
+#[path = "files/said.rs"]
+mod said;
 
 pub use imp::*;
 
@@ -16,6 +19,38 @@ use std::{
     io,
     path::{Path, PathBuf},
 };
+
+/// Puts `from` in the place of `to`, whatever is there.
+pub fn replace(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(debug_assertions)]
+    said::replacing(from, to);
+    imp::replace(from, to)
+}
+
+/// Hands a file's or a folder's writes to its disk (see each system's own).
+pub fn write_out(path: &Path, folder: bool) -> io::Result<()> {
+    note_wait(path);
+    imp::write_out(path, folder)
+}
+
+/// Hands the names in a folder to its disk, as `write_out` does.
+pub fn sync_dir(folder: &Path) -> io::Result<()> {
+    note_wait(folder);
+    imp::sync_dir(folder)
+}
+
+/// For the scenarios that count what's saved: a debug build says a wait for the disk made
+/// elsewhere than here.
+pub fn note_wait(_path: &Path) {
+    #[cfg(debug_assertions)]
+    said::waited(_path);
+}
+
+/// As `note_wait`, for bytes added to a file that stays.
+pub fn note_added(_path: &Path, _bytes: usize) {
+    #[cfg(debug_assertions)]
+    said::added(_path, _bytes);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {

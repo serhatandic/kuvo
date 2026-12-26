@@ -28,6 +28,16 @@ fn matches(item: &vault::Item, host: &str) -> bool {
         && item.sites.iter().any(|site| site == host)
 }
 
+// Older keys kept just the host. Their approval already covers the full URL,
+// including its port. Never use the old spelling for a new selection.
+pub(in crate::marketplace) fn approved(item: &vault::Item, app: &InstalledApp) -> bool {
+    item.integration_approvals.contains(&approval(app))
+        && vault::site_of(&app.url).is_some_and(|site| {
+            matches(item, &site)
+                || site.split_once(':').is_some_and(|(host, _)| matches(item, host))
+        })
+}
+
 pub(in crate::marketplace) fn read(
     v: &mut Vault,
     app: &InstalledApp,
@@ -36,15 +46,13 @@ pub(in crate::marketplace) fn read(
     let missing =
         || vault::Error::refused(409, "Waiting for the current API key on this computer.");
     let key = app.vault_header.as_ref().ok_or_else(missing)?;
-    let host = vault::site_of(&app.url).ok_or_else(missing)?;
-    let item = v
-        .item(&key.item)?
-        .filter(|i| matches(i, &host))
-        .ok_or_else(missing)?;
-    if selected.map_or_else(
-        || !item.integration_approvals.contains(&approval(app)),
-        |at| item.changed != at,
-    ) || v.paused_for(None, None)?.is_some()
+    let item = v.item(&key.item)?.ok_or_else(missing)?;
+    let allowed = match selected {
+        Some(at) => item.changed == at
+            && vault::site_of(&app.url).is_some_and(|site| matches(&item, &site)),
+        None => approved(&item, app),
+    };
+    if !allowed || v.paused_for(None, None)?.is_some()
         || v.item_paused(&item.id)?.is_some()
     {
         return Err(missing());

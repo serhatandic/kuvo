@@ -220,23 +220,24 @@ impl Service {
                     filter.args(),
                     |r| metrics(r, 0),
                 )?;
-                let mut query=db.prepare(&format!("SELECT session,MAX(title),MAX(last),MAX(latest_computer),{METRICS} FROM (SELECT event.*,FIRST_VALUE(computer) OVER(PARTITION BY session ORDER BY last DESC,key) AS latest_computer FROM {records} WHERE {where_sql}) GROUP BY session ORDER BY MAX(last) DESC,session LIMIT 51 OFFSET {offset}"))?;
+                let mut query=db.prepare(&format!("SELECT session,MAX(last),MAX(latest_computer),{METRICS} FROM (SELECT event.*,FIRST_VALUE(computer) OVER(PARTITION BY session ORDER BY last DESC,key) AS latest_computer FROM {records} WHERE {where_sql}) GROUP BY session ORDER BY MAX(last) DESC,session LIMIT 51 OFFSET {offset}"))?;
                 let rows = query.query_map(filter.args(), |row| {
                     Ok((
                         row.get::<_, String>(0)?,
-                        row.get::<_, Option<String>>(1)?,
-                        row.get::<_, i64>(2)?,
-                        row.get::<_, String>(3)?,
-                        metrics(row, 4)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, String>(2)?,
+                        metrics(row, 3)?,
                     ))
                 })?;
+                let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+                let titles = newest::titles(&db, rows.iter().map(|row| row.0.as_str()), &keys, true)?;
                 let mut sessions = vec![];
                 let homes = self.bot_homes();
                 for row in rows {
-                    let (id, title, at, computer, m) = row?;
+                    let (id, at, computer, m) = row;
                     let mut row = json!(m);
                     row["session"] = json!(id);
-                    row["title"] = json!(title);
+                    row["title"] = json!(titles.get(&id));
                     row["at"] = json!(at);
                     row["computer"] = json!(computer);
                     row["home"] = json!(homes.get(&id).unwrap_or(&computer));
@@ -290,11 +291,32 @@ impl Service {
         };
         let providers = grouped("provider", "", "1")?;
         let models = grouped("COALESCE(model,'Unknown model')", "", "1,provider")?;
-        let agents = grouped(
-            "COALESCE(MAX(bot_name),agent,provider)",
+        let bots = lineage::Bots::read(&self.home);
+        let elsewhere = self
+            .peer_bots()
+            .into_iter()
+            .filter_map(|(_, bot)| Some((bot.id?, bot.name)))
+            .collect::<BTreeMap<_, _>>();
+        // (As it's called now; one that's nowhere, as its newest record has it.)
+        let bot_named = |id: &str| -> Result<String> {
+            let live = bots.appearance(id).map(|(name, _)| name);
+            Ok(match live.or(elsewhere.get(id).map(String::as_str)) {
+                Some(name) => name.to_owned(),
+                None => newest::bot_name(&db, id, true)?.unwrap_or_else(|| id.to_owned()),
+            })
+        };
+        // (A bot is told from an agent of the same name by the mark before its ID.)
+        const BOT: char = '\u{1}';
+        let mut agents = grouped(
+            "COALESCE(char(1)||bot,agent,provider)",
             "",
             "COALESCE(bot,agent,provider),CASE WHEN bot IS NULL THEN provider END",
         )?;
+        for row in &mut agents {
+            if let Some(id) = row["name"].as_str().and_then(|name| name.strip_prefix(BOT)) {
+                row["name"] = json!(bot_named(id)?);
+            }
+        }
         let skills = grouped("skill.value", ",json_each(event.skills) AS skill", "1")?;
         let days_shared = daily
             .iter()
@@ -377,16 +399,20 @@ impl Service {
             .map(|(key, name)| json!({"key":key,"name":name}))
             .collect::<Vec<_>>();
         let bot_choices = {
-            let mut query=db.prepare(&format!("SELECT bot,COALESCE(MAX(bot_name),bot) FROM {records} WHERE bot IS NOT NULL AND computer IN (SELECT value FROM json_each(?)) GROUP BY bot ORDER BY 2 COLLATE NOCASE,bot"))?;
+            let mut query=db.prepare(&format!("SELECT DISTINCT bot FROM {records} WHERE bot IS NOT NULL AND computer IN (SELECT value FROM json_each(?))"))?;
             let rows = query.query_map([serde_json::to_string(&keys)?], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                r.get::<_, String>(0)
             })?;
-            let mut choices = vec![];
-            for row in rows {
-                let (key, name) = row?;
-                choices.push(json!({"key":key,"name":name}));
+            let mut named = vec![];
+            for bot in rows {
+                let bot = bot?;
+                named.push((bot_named(&bot)?, bot));
             }
-            choices
+            named.sort_by_cached_key(|(name, bot)| (name.to_ascii_lowercase(), bot.clone()));
+            named
+                .into_iter()
+                .map(|(name, key)| json!({"key":key,"name":name}))
+                .collect::<Vec<_>>()
         };
         let state = if !self.ready() || !pending.is_empty() {
             "loading"

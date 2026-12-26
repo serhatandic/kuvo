@@ -7,7 +7,6 @@
 
 use std::{collections::BTreeSet, fs, path::Path, time::SystemTime};
 
-use kuvo_agents::permissions::Standing;
 use kuvo_engine::{Unreachable, WakeDelivered, WakeEngine};
 use kuvo_store::wakes::{self as kept, Alert, Database, Observation, Place, Sent, Waits, Wake, Watch, from_files};
 use serde_json::Value;
@@ -18,6 +17,7 @@ use super::{
     folder::{self, names, text},
     listing,
     places::{Kept, Places},
+    watch_policy::weigh,
 };
 
 /// What a round needs of the engine; `WakeEngine` in the resident, a stand-in in tests.
@@ -413,13 +413,9 @@ impl<R: Reach> Round<'_, R> {
             // Each time by the mode and rules its conversation goes by here now, as its agent's own
             // commands. (One that can't be read, or checked, waits for the next round.)
             let Ok(Some(found)) = self.reach.session(session).await else { return Ok(()) };
-            let waits = match check::standing(&self.places.home, &found, &watch.check).await? {
-                Standing::Allowed | Standing::AsBefore => None,
-                Standing::Asks if watch.reading.asked => None,
-                Standing::Asks => Some(Waits::Asks),
-                Standing::Refused => Some(Waits::Refused),
-            };
-            if let Some(why) = waits {
+            let directory = self.places.watch_directory(place);
+            let weighed = weigh(&self.places.home, &found, directory.clone(), &watch.check).await?;
+            if let Some(why) = weighed.waits(&watch.reading) {
                 let told = watch.reading.waits == Some(why);
                 watch = waiting(watch, why, (!told).then_some(token), self.now);
                 if !self.keep(place, &watch)? || told {
@@ -430,9 +426,6 @@ impl<R: Reach> Round<'_, R> {
             watch.reading.waits = None;
             kuvo_os::process::wait_for_background_memory().await;
             let (check, run, env) = (watch.check.clone(), self.places.run.clone(), env.clone());
-            let folder = self.places.folder(place);
-            let directory = [place.directory.clone().into(), text(&folder.join("directory")).into(), folder, self.places.home.clone()]
-                .into_iter().find(|directory: &std::path::PathBuf| directory.is_absolute() && directory.is_dir()).unwrap_or_default();
             let printed = tokio::task::spawn_blocking(move || check::run(&check, &directory, &run, &env)).await;
             let output = printed.ok().and_then(|reading| if let Reading::Printed(output) = reading { Some(output) } else { None });
             watch = looked(watch, period, output, &token, self.now);
@@ -507,7 +500,7 @@ fn waiting(mut watch: Watch, why: Waits, id: Option<String>, now: i64) -> Watch 
     let (letters, every, note) = (&watch.letters, &watch.every, &watch.note);
     let check_line = watch.check.split('\n').next().unwrap_or_default();
     let why_and_until = match why {
-        Waits::Asks => format!("this conversation asks before running commands on this computer, and the user hasn't approved its check, {check_line}. It goes on by itself once this conversation has Full Access here. To go on without that, cancel {letters} and set it again with the shell command kuvo-wake watch, which asks them"),
+        Waits::Asks => format!("its check, {check_line}, needs the user's OK on this computer. It goes on by itself once they allow it, under Wake-ups in this conversation. Tell them if it matters now"),
         Waits::Refused => format!("Settings › Permissions on this computer don't let its check run, {check_line}. It goes on by itself once they do"),
     };
     let message = format!("Your watch ({letters}, every {every}) is paused: {why_and_until}. It was for: {note}\n");

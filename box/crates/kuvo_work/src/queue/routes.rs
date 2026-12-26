@@ -61,11 +61,12 @@ pub async fn register(
     })
     .await??;
 
+    // The engine counts saved items. Only the queue's view follows turns, which own the engine.
     engine.attach_queue_items(Arc::new(super::waiting::Kept(store.clone())));
+    let store = store.with_turns(super::turns::Turns::new(engine.clone(), sessions.clone(), peers.clone(), home.to_owned()));
     let ready = store.clone();
     let computers = peers.clone();
     let kind = if kuvo_os::mac_box::is_mac(home) { "mac" } else { "machine" };
-    let _ = store.turns.set(super::turns::Turns::new(engine.clone(), sessions.clone(), peers.clone(), home.to_owned()));
     Ok(registry.guarded(move |route, request| {
         // These read their own small records, not the queue's items. In particular
         // a held agent must still discover the Work Queue's tools during startup.

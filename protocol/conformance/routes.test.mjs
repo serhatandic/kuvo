@@ -187,7 +187,7 @@ async function run(t, scenario, kind, features, worktrees) {
       const kept = async () => {
         if (wanted.method === "PATCH" && !action) return [readJSON(path.join(folder, "session.json"))];
         if (wanted.method === "POST" && action === "model") return [{ model: readJSON(path.join(folder, "session.json")).model }];
-        // (Kuvo Code's instructions for it, kept with its agent's.)
+        // (Kuvo's instructions for it, kept with its agent's.)
         if (wanted.method === "PUT" && entry) {
           const agent = fs.existsSync(path.join(folder, "agent.json")) ? readJSON(path.join(folder, "agent.json")) : {};
           return [{ value: agent.kuvoInstructions?.[entry] }];

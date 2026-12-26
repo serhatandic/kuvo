@@ -94,7 +94,7 @@ const ASK_FIRST: &[&str] = &[
     "external_directory",
     "kuvo_browser_save_pdf",
     "kuvo_browser_upload",
-    "kuvo_watch_for_change",
+    // A watch asks about its actual shell command when created.
 ];
 const EDITS: &[&str] = &["edit", "write", "patch"];
 
@@ -217,11 +217,15 @@ pub fn held_back(rules: &[Rule]) -> Vec<Rule> {
 /// machine's are once their file is there): a conversation then goes by those it has.
 pub fn yours(home: &Path, mac: bool) -> Option<Vec<Rule>> {
     let settings = crate::settings::load(home, mac).ok()?;
+    from_settings(settings.as_ref(), mac)
+}
+
+/// The same decision from the settings already read for Blocks.
+pub fn from_settings(settings: Option<&serde_json::Map<String, Value>>, mac: bool) -> Option<Vec<Rule>> {
     if settings.is_none() && !mac {
         return None;
     }
-    let settings = settings.unwrap_or_default();
-    let rules = settings.get("permissions").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    let rules = settings.and_then(|settings| settings.get("permissions")).and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
     (rules.is_empty() || rules.iter().any(is_readable)).then(|| read(rules))
 }
 
@@ -257,7 +261,11 @@ enum Before {
 impl Here {
     /// As `home` has it. Where its approvals can't be read, nothing is confirmed.
     pub fn read(home: &Path, mac: bool) -> Self {
-        let settings = yours(home, mac);
+        Self::with(home, yours(home, mac))
+    }
+
+    /// The same, with your rules already read (`from_settings`).
+    pub fn with(home: &Path, settings: Option<Vec<Rule>>) -> Self {
         let kept = match new_sessions::read_approvals(home) {
             Ok(kept) => kept,
             Err(error) => {

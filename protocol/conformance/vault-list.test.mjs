@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { bench } from "./bench.mjs";
 import { boxBinary, readJSON, relayAddress, until } from "./adapter.mjs";
 import { hasWire, loadWire } from "./paired.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 
 const app = { "x-kuvo-from": "app" };
 const VAULT = "kuvo/vault";
@@ -520,7 +520,7 @@ test("a login that waited for the main stays while the main can't take it, and c
   assert.equal(typed.status, 200, typed.text);
   await main.process.stop();
   const file = path.join(main.computer.home, "run/peer-agents.json");
-  const heard = readJSON(file), was = heard[desk.key];
+  const heard = announcedAgents(main.computer.home), was = heard[desk.key];
   fs.writeFileSync(file, JSON.stringify({ ...heard, [desk.key]: { ...was, features: was.features.filter(name => name !== "vault.grants-default") } }));
   main = await starts(main.computer);
   const refused = await without(fixture, main, desk, /"kind":"answer".*"status":409/, { lets: true });

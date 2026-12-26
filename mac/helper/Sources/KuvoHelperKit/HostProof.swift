@@ -45,7 +45,7 @@ public enum HostProof {
         return samePassword(String(authorization.dropFirst(7)), password)
     }
 
-    /// The names it answers for: Kuvo Code's own keys (`KUVO_KEY_…`).
+    /// The names it answers for: Kuvo's own keys (`KUVO_KEY_…`).
     public static func isKey(_ name: String) -> Bool {
         name.hasPrefix("KUVO_KEY_") && name.count > "KUVO_KEY_".count
             && name.unicodeScalars.allSatisfy { ("A"..."Z").contains($0) || ("0"..."9").contains($0) || $0 == "_" }

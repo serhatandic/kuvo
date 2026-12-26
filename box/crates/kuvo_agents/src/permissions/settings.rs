@@ -63,9 +63,16 @@ async fn made_now(
     let home = home.to_owned();
     tokio::task::spawn_blocking(move || {
         let here = kuvo_store::session_rules::Here::read(&home, matches!(location, ConfigLocation::Desktop));
-        make(&session, &here).into_iter()
-            .filter_map(|rule| serde_json::to_value(rule).and_then(serde_json::from_value).ok()).collect()
+        converted(make(&session, &here))
     }).await.map_err(Into::into)
+}
+
+pub(super) fn converted(rules: Vec<kuvo_store::session_rules::Rule>) -> Vec<Rule> {
+    rules.into_iter().map(|r| Rule::new(r.action, r.resource, match r.effect.as_str() {
+        "allow" => Effect::Allow,
+        "ask" => Effect::Ask,
+        _ => Effect::Deny,
+    })).collect()
 }
 
 async fn read_rules(
@@ -88,7 +95,7 @@ async fn read_rules(
     .await?
 }
 
-fn read(path: &Path, rules: &mut Vec<Rule>, kind: &str) -> io::Result<bool> {
+pub(super) fn read(path: &Path, rules: &mut Vec<Rule>, kind: &str) -> io::Result<bool> {
     let Some(bytes) = files::read(path)? else {
         return Ok(false);
     };
@@ -102,7 +109,7 @@ fn read(path: &Path, rules: &mut Vec<Rule>, kind: &str) -> io::Result<bool> {
     Ok(true)
 }
 
-fn append_rules(info: &Value, rules: &mut Vec<Rule>, kind: &str) {
+pub(super) fn append_rules(info: &Value, rules: &mut Vec<Rule>, kind: &str) {
     rules.extend(
         info["policies"]
             .as_array()

@@ -6,10 +6,11 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { gzipSync } from "node:zlib";
-import { boxBinary, isolatedEnv, launch, localRelay, readJSON, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
+import { boxBinary, isolatedEnv, launch, localRelay, queueReady, readJSON, request, scratch, startBox, typescriptRuntime, until, windowsRuntimeFiles, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { headers, holderRecords, result, seedSession, settingsEngine, startClaudeBridge, stopFixtureHolders } from "./claude.mjs";
 import { agentsOn } from "./acp.mjs";
@@ -1437,7 +1438,7 @@ test("an installer over a moved home without programs offers the required downlo
   const mac = process.platform === "darwin";
   const windows = process.platform === "win32";
   const bundle = mac && macInstallerBundle(env.HOME, "run.kuvo.code.kept-fixture");
-  const asset = mac ? "KuvoCode.dmg" : windows ? `KuvoSetup-${process.arch}.exe` : undefined;
+  const asset = mac ? "Kuvo.dmg" : windows ? `KuvoSetup-${process.arch}.exe` : undefined;
   const link = asset ? `download/v0.8.0/${asset}` : "tag/v0.8.0";
   for (const verb of mac ? ["new"] : ["status", "new"]) {
     const args = mac ? ["install-media", release, ".kuvo-code", bundle, "--start"]
@@ -1490,13 +1491,13 @@ test("the Mac installer of a release after 0.8.0 leaves an earlier app's home to
   assert.deepEqual(replies, [
     [0, "app-07", "move", undefined, undefined],
     [1, "app-07", "refused", "This Mac has an earlier Kuvo Code: it moves to Kuvo 0.8.0 first, then updates to this version.",
-      { label: "Download Kuvo 0.8.0", url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/KuvoCode.dmg" }],
-    [1, "app-07", "refused", "Kuvo Code has your sessions and settings on this Mac already: they move into their new place instead.", undefined],
+      { label: "Download Kuvo 0.8.0", url: "https://github.com/serhatandic/kuvo/releases/download/v0.8.0/Kuvo.dmg" }],
+    [1, "app-07", "refused", "This Mac already has your Kuvo sessions and settings. Move them to their new folder instead.", undefined],
   ]);
   // (That's where scripts/release.sh publishes a release's disk image, and its appcast names it.)
   const script = fs.readFileSync(new URL("../../scripts/release.sh", import.meta.url), "utf8");
   assert.match(script, /^GITHUB=https:\/\/github\.com\/serhatandic\/kuvo\/releases$/m);
-  assert.match(script, /"\$ADDRESS\/download\/v\$VERSION\/KuvoCode\.dmg"/);
+  assert.match(script, /"\$ADDRESS\/download\/v\$VERSION\/Kuvo\.dmg"/);
   assert.deepEqual(inventory(legacy), before, "the earlier app's home is as it was");
   assert.equal(fs.existsSync(home), false, "nothing of the newer release's is made");
 });
@@ -1826,7 +1827,7 @@ test("the Mac installer offers a move when the earlier app still has work", t =>
     assert.equal(status.verb, "move");
     assert.deepEqual(macInstallerRequest(fixture, bundle, "new"), [1, {
       result: "refused", verdict, status: status.status,
-      message: "Kuvo Code has your sessions and settings on this Mac already: they move into their new place instead.",
+      message: "This Mac already has your Kuvo sessions and settings. Move them to their new folder instead.",
     }]);
     assert.equal(fs.readFileSync(notes, "utf8"), "an earlier conversation");
     assert.equal(fs.existsSync(path.join(env.HOME, ".kuvo-code")), false);
@@ -1890,7 +1891,7 @@ test("the Mac installer keeps a home whose sessions were moved back", t => {
   for (const verb of ["move", "new"]) {
     assert.deepEqual(macInstallerRequest(fixture, bundle, verb), [1, {
       result: "refused", verdict: "back", status: status.status,
-      message: "Kuvo Code's sessions on this Mac were moved back: they move again when you ask.",
+      message: "Your sessions on this Mac were moved back. You can move them to Kuvo again when you’re ready.",
     }]);
   }
   assert.equal(fs.readFileSync(record, "utf8"), saved);
@@ -2111,8 +2112,6 @@ esac
       BUN_OPTIONS: "--preload=" + preload, KUVO_TEST_REHOME_KEYCHAIN: path.join(root, "no-keychain"), KUVO_TEST_RELEASE_KEY: key.key,
       KUVO_TEST_RELEASE_FEED: base + "/boxes.json", KUVO_TEST_KEEP_ROUND: "1", KUVO_TEST_PATH_ONLY: "1",
       KUVO_TEST_PRICE_FEEDS: "off", KUVO_TEST_RELAY: "ws://127.0.0.1:1", KUVO_RELAY_URL: "ws://127.0.0.1:1" };
-    const agents = agentsOn(home, env);
-    Object.assign(env, agents.env, { PATH: tools + ":" + agents.env.PATH, KUVO_SANDBOX: "off" });
     const began = performance.now();
     const installer = launch("/bin/sh", [path.join(media, "kuvo-install"), "move", "--app", app.bundle], env, app.home, "pipe");
     let output = "";
@@ -2124,6 +2123,11 @@ esac
       assert.equal(digest(fs.readFileSync(path.join(home, "bin/kuvo-link.js"))), digest(fs.readFileSync(releasedFixture("kuvo-link.js"))));
       t.diagnostic(tag + " authenticated repair installed the released bridge in " + Math.round(performance.now() - began) + " ms");
     } finally { await installer.stop(); }
+
+    // Repair replaces the destination home. Sign in the stand-in on the
+    // installed bridge so its profile is there when the companion starts.
+    const agents = agentsOn(home, env);
+    Object.assign(env, agents.env, { PATH: tools + ":" + agents.env.PATH, KUVO_SANDBOX: "off" });
 
     // The OS's launcher is stood in, not the release updater. It starts the
     // installed keeper and replaces its foreground service whenever the
@@ -2158,6 +2162,10 @@ esac
       const added = await request(old, "POST", "kuvo/work-queue/items", { title: "Repaired work", operation: "repaired-work" }, headers);
       assert.equal(added.status, 200, added.text);
       const item = added.json.item.id;
+      const route = "kuvo/work-queue/items/" + item;
+      const onBridge = await request(old, "GET", route, undefined, headers);
+      assert.equal(onBridge.status, 200, onBridge.text);
+      assert.equal(onBridge.json.item.title, "Repaired work");
       const bot = "bot_bridge_rehearsal";
       write(path.join(home, "bots", bot, "bot.json"), encode({ kuvo: 1, id: bot, name: "Bridge rehearsal bot" }));
       write(path.join(home, "bots", bot, "session"), "ses_bridge_rehearsal");
@@ -2174,12 +2182,23 @@ esac
       const token = oldRows.filter(row => row.type === "user").at(-1).text;
       const oldHolders = holderRecords(home).map(({ id, pid, child }) => ({ id, pid, child }));
       assert.ok(oldHolders.length, "the installed bridge holds an actual running turn");
+      // 0.7.2 had no Work Queue. Items made on the short-lived bridge stay
+      // in its files. The public update starts a new, empty queue.
+      const queue = path.join(run, "work-queue");
+      const files = fs.readdirSync(queue, { recursive: true })
+        .map(name => path.join(queue, name)).filter(file => fs.statSync(file).isFile())
+        .map(file => [file, fs.readFileSync(file)]);
+      assert.ok(files.some(([, bytes]) => bytes.includes(item)), "the bridge saved the item on disk");
       const switching = performance.now();
       publish = true; for (const res of pending) res.end(signed);
       const current = await healthy(version);
       await until(() => !fs.existsSync(path.join(run, "previous")), log, keeperTrialMs);
       assert.notEqual(current.pid, old.pid);
-      assert.equal((await request(current, "GET", "kuvo/work-queue/items/" + item)).json?.item?.title, "Repaired work");
+      const list = await queueReady((method, route) => request(current, method, route, undefined, headers), "kuvo/work-queue?owner=all");
+      assert.deepEqual(list.json.items, []);
+      const missing = await request(current, "GET", route, undefined, headers);
+      assert.equal(missing.status, 404, missing.text);
+      for (const [file, bytes] of files) assert.deepEqual(fs.readFileSync(file), bytes, path.relative(queue, file));
       const newSetup = (await request(current, "GET", "kuvo/setup")).json;
       assert.equal(newSetup.you?.key, oldSetup.you?.key);
       assert.equal(newSetup.setup, oldSetup.setup);
@@ -2187,6 +2206,20 @@ esac
       assert.equal(readJSON(path.join(home, "agents/sessions/ses_bridge_rehearsal/session.json")).id, "ses_bridge_rehearsal");
       assert.equal(fs.readFileSync(path.join(app.S, "Chats/c1/notes.md"), "utf8"), original);
       assert.deepEqual(fs.readFileSync(path.join(app.S, "phone-link.json")), originalLink);
+      assert.equal(fs.readFileSync(path.join(home, "chats/c1/notes.md"), "utf8"), original);
+      // Check the earlier app's conversations, project rule and sign-ins in
+      // the new home, independently of the turn we started on the bridge.
+      const db = new DatabaseSync(path.join(home, "data/opencode/opencode.db"), { readOnly: true });
+      try {
+        assert.deepEqual(db.prepare("SELECT title FROM session_v2 ORDER BY title").all().map(row => row.title),
+          ["chat", "chat (fork #1)", "git edit", "in worktree", "plain"]);
+        assert.equal(db.prepare("SELECT count(*) AS n FROM session_message").get().n, 13);
+        assert.ok(db.prepare("SELECT 1 FROM permission WHERE id='psv_kept1' AND action='edit'").get());
+        assert.ok(db.prepare("SELECT 1 FROM credential WHERE id='crd_1' AND label='Work'").get());
+        assert.ok(db.prepare("SELECT 1 FROM account WHERE id='acc_1'").get());
+      } finally {
+        db.close();
+      }
       const rows = await until(async () => {
         const read = await agents.rows(current, runningSession);
         return read.some(row => row.type === "user" && row.text?.includes(token)) && read;

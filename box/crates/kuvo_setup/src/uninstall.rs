@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Error,
-    actor::{LINK, validate_disk},
+    actor::validate_disk,
     cleanup,
     model::{Link, Role},
     storage::Files,
@@ -31,13 +31,13 @@ mod resident;
 #[cfg(unix)]
 pub use resident::wait_for_stop;
 
-const STOPPED: &str = "Kuvo Code is stopped on this computer and won't start again. Its folder stays, with your sessions and settings.";
-const DESKTOP: &str = "Kuvo Code couldn’t delete this desktop’s local identity.";
+const STOPPED: &str = "Kuvo is stopped on this computer and won't start again. Its folder stays, with your sessions and settings.";
+const DESKTOP: &str = "Kuvo couldn’t delete this desktop’s local identity.";
 const CREDENTIALS: &str =
-    "Kuvo Code couldn’t clear all its keys and sign-ins. Run uninstall again.";
+    "Kuvo couldn’t clear all its keys and sign-ins. Run uninstall again.";
 const MAIN_UNINSTALL: &str = "Choose another main computer first.";
 const DESKTOP_NOT_REVOKED: &str =
-    "Kuvo Code couldn’t confirm that your main computer revoked this desktop’s access.";
+    "Kuvo couldn’t confirm that your main computer revoked this desktop’s access.";
 
 pub(crate) const KEEPER: &str = "keeper";
 const PROCESSES: &[(&str, &str)] = &[
@@ -71,7 +71,7 @@ pub fn run(
 ) -> Outcome {
     if app_owned(home.root()) {
         return refusal(
-            "Kuvo on this Mac runs in Kuvo Code's own folder: remove Kuvo Code itself (its background work goes with it).",
+            "Remove Kuvo from this Mac to stop its background work and remove its files.",
         );
     }
     match stopped_machine(home, check, startup) {
@@ -128,14 +128,14 @@ fn stopped_machine(
 ) -> Result<Outcome, Error> {
     let root = home.root();
     if !home.bin().join("kuvo-start").is_file() && !home.run().is_dir() {
-        return Ok(refusal("There’s no Kuvo Code box in this folder."));
+        return Ok(refusal("Kuvo isn’t installed in this folder."));
     }
     if !fs::symlink_metadata(root).is_ok_and(|entry| entry.is_dir())
         || !fs::symlink_metadata(home.run()).is_ok_and(|entry| entry.is_dir())
         || layout::inspect(home)? != Layout::Current
     {
         return Ok(refusal(
-            "Kuvo Code couldn’t confirm this installation’s folder.",
+            "Kuvo couldn’t confirm which folder it’s installed in.",
         ));
     }
     let files = Files::new(root.canonicalize().map_err(|source| at(root, source))?);
@@ -148,7 +148,7 @@ fn stopped_machine(
         });
     }
     validate_disk(&files)?;
-    if let Some(link) = files.read::<Link>(LINK)?
+    if let Some(link) = files.link::<Link>()?
         && needs_handover(&link)?
     {
         return Ok(refusal(MAIN_UNINSTALL));
@@ -156,24 +156,24 @@ fn stopped_machine(
     let owner = files.path("run/.client-owner");
     let Ok(_owner) = OwnedLock::acquire(&owner, Duration::ZERO) else {
         return Ok(refusal(
-            "Kuvo Code is still running. Stop it before uninstalling.",
+            "Kuvo is still running. Stop it before uninstalling.",
         ));
     };
     let _link = claim(&files, "run/.link.lock")?;
     if layout::inspect(home)? != Layout::Current {
         return Ok(refusal(
-            "Kuvo Code couldn’t confirm this installation’s folder.",
+            "Kuvo couldn’t confirm which folder it’s installed in.",
         ));
     }
     validate_disk(&files)?;
     let running = live_processes(&files)?;
     if !running.is_empty() {
         return Ok(refusal(
-            "Kuvo Code is still running. Stop it before uninstalling.",
+            "Kuvo is still running. Stop it before uninstalling.",
         ));
     }
     let mac = kuvo_os::mac_box::mac_home(files.root());
-    let link: Option<Link> = files.read(LINK)?;
+    let link: Option<Link> = files.link()?;
     if let Some(link) = link {
         // A member may have joined since the read before we obtained the lock.
         if needs_handover(&link)? {
@@ -184,13 +184,13 @@ fn stopped_machine(
         }
         if removal_in_progress(&link) {
             return Ok(refusal(
-                "Kuvo Code couldn’t confirm this computer’s removal had finished.",
+                "Kuvo couldn’t confirm this computer’s removal had finished.",
             ));
         }
     }
     if files.path("run/host.json").exists() {
         return Ok(refusal(
-            "Kuvo Code couldn’t confirm it had stopped this Mac’s background work.",
+            "Kuvo couldn’t confirm it had stopped this Mac’s background work.",
         ));
     }
     // Fence periodic rescue before removing startup entries. An already-started
@@ -251,7 +251,7 @@ fn remove_startup_entries(
     mac: bool,
     startup: impl FnOnce(bool) -> io::Result<StartupEntries>,
 ) -> Result<Result<StartupEntries, &'static str>, Error> {
-    const UNCONFIRMED: &str = "Kuvo Code couldn’t confirm its startup entries were removed.";
+    const UNCONFIRMED: &str = "Kuvo couldn’t confirm its startup entries were removed.";
     let entries = startup(false).map_err(|source| at(files.root(), source))?;
     // WSL 2's Windows sign-in task removes its record once it's gone.
     if files.path("run/wsl-task").exists() {
@@ -259,7 +259,7 @@ fn remove_startup_entries(
     }
     if mac && entries.launch_agent.is_none() {
         return Ok(Err(
-            "Kuvo Code couldn’t confirm it had stopped this Mac’s background work.",
+            "Kuvo couldn’t confirm it had stopped this Mac’s background work.",
         ));
     }
     if files.path("bin/kuvo-start").exists()
@@ -320,7 +320,7 @@ fn needs_handover(link: &Link) -> Result<bool, Error> {
 }
 
 fn run_check(files: &Files, home: &Path, entries: StartupEntries) -> Result<Value, Error> {
-    let link: Link = files.read(LINK)?.unwrap_or_default();
+    let link: Link = files.link()?.unwrap_or_default();
     let computers = link
         .member_list()
         .map_or(0, |roster| roster.boxes.len().saturating_sub(1));
@@ -427,10 +427,23 @@ fn named(name: &str, prefix: &str) -> bool {
         .is_some_and(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_alphanumeric()))
 }
 
+#[test]
+fn empty_resident_records_do_not_block_uninstall() {
+    let root = tempfile::tempdir().unwrap();
+    let files = Files::new(root.path().into());
+    fs::create_dir(files.path("run")).unwrap();
+    for name in ["run/serve.json", "run/link.pid"] {
+        fs::write(files.path(name), "").unwrap();
+    }
+    assert!(live_processes(&files).unwrap().is_empty());
+    fs::write(files.path("run/engine.json"), "").unwrap();
+    assert!(live_processes(&files).is_err());
+}
+
 pub(crate) fn live_processes(files: &Files) -> Result<Vec<&'static str>, Error> {
     let mut running = Vec::new();
     for (file, role) in PROCESSES {
-        let Some(record) = files.read::<Value>(file)? else {
+        let Some(record) = files.read_process::<Value>(file)? else {
             continue;
         };
         let Some(pid) = record

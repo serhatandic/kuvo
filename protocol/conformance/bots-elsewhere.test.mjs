@@ -78,7 +78,7 @@ test("each computer lists the bots the other told it of, with their look, job an
   assert.match(farThere.line?.words ?? "", /^(On Studio|Last active .+ · Studio)$/, JSON.stringify(farThere));
   assert.equal(farThere.mark, undefined, JSON.stringify(farThere));
   assert.deepEqual(farThere.deletes.map(line => line.what), ["conversation", "folder", "wakes", "groups", "sessions"]);
-  assert.match(farThere.deletes[1].words, /^Its folder, with its memory and what it made there, goes to (the Trash|Kuvo Code’s trash folder) on Studio\.$/);
+  assert.match(farThere.deletes[1].words, /^Its folder, with its memory and what it made there, goes to (the Trash|Kuvo’s trash folder) on Studio\.$/);
   assert.equal(farThere.deletes[2].words, "Its wake-ups and watches are cancelled.");
   assert.equal(farThere.deletes[3].words, "It leaves the group chats on Studio.");
   assert.ok((await ask("GET", "kuvo/bots")).json.bots.some(each => each.id === "bot_both1"));
@@ -91,5 +91,5 @@ test("each computer lists the bots the other told it of, with their look, job an
   assert.deepEqual(nearThere.look, near);
   assert.equal(nearThere.job, "Keeps the lab tidy");
   assert.equal(nearThere.computer, "Lab");
-  assert.equal(nearThere.deletes[1].words, "Its folder, with its memory and what it made there, goes to Kuvo Code’s trash folder on Lab.");
+  assert.equal(nearThere.deletes[1].words, "Its folder, with its memory and what it made there, goes to Kuvo’s trash folder on Lab.");
 });

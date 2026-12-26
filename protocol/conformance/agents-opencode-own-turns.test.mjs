@@ -389,3 +389,16 @@ test("a message behind a run nobody follows shows what that run asks, and none o
     assert.deepEqual(await asks(), []);
   }, {KUVO_TEST_TURN_START_MS: "3000"});
 });
+
+test("Send Now leaves a first message still in OpenCode's inbox to OpenCode", {skip, timeout: 90000}, async () => {
+  await scripted(async ({log, heard, waits, send}) => {
+    write(log + ".start-stall", "");
+    await send("msg_stalled");
+    await waits(() => heard("start-stalled").length, "OpenCode didn't admit the first message.");
+    await send("msg_now", "now");
+    const next = await waits(() => heard("prompt").find(row => row.id === "msg_now"), "The next message never arrived.");
+    assert.equal(prompts(heard, "msg_stalled"), 1);
+    assert.deepEqual(heard("take-back"), []);
+    assert.ok(!next.text.includes("The words of msg_stalled."), next.text);
+  });
+});

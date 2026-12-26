@@ -45,8 +45,8 @@ pub struct Elsewhere {
 fn folder_goes(computer: &str, trash: Option<&str>) -> String {
     match trash {
         Some("trash") => format!("goes to the Trash on {computer}"),
-        Some(_) => format!("goes to Kuvo Code’s trash folder on {computer}"),
-        None => format!("goes to the Trash on {computer}, or to Kuvo Code’s trash folder there"),
+        Some(_) => format!("goes to Kuvo’s trash folder on {computer}"),
+        None => format!("goes to the Trash on {computer}, or to Kuvo’s trash folder there"),
     }
 }
 
@@ -265,12 +265,12 @@ mod tests {
         );
         assert_eq!(
             folder(Some("kuvo"))[1].1,
-            "Its folder, with its memory and what it made there, goes to Kuvo Code’s trash folder on Studio."
+            "Its folder, with its memory and what it made there, goes to Kuvo’s trash folder on Studio."
         );
         let unsaid = folder(None);
         assert_eq!(
             unsaid[1].1,
-            "Its folder, with its memory and what it made there, goes to the Trash on Studio, or to Kuvo Code’s trash folder there."
+            "Its folder, with its memory and what it made there, goes to the Trash on Studio, or to Kuvo’s trash folder there."
         );
         // (Its wake-ups aren't told between computers: said without a count.)
         assert_eq!(

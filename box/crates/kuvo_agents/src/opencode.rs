@@ -93,7 +93,7 @@ const CATALOG: &str = "opencode";
 fn not_set_up() -> io::Error {
     io::Error::new(
         io::ErrorKind::NotFound,
-        "Kuvo Code hasn't set OpenCode up on this computer yet.",
+        "Kuvo hasn't set OpenCode up on this computer yet.",
     )
 }
 
@@ -147,7 +147,7 @@ impl OpenCodeFactory {
 }
 
 impl Server {
-    /// The computer's one, given Kuvo Code's tools from `relay`.
+    /// The computer's one, given Kuvo's tools from `relay`.
     pub fn for_home(home: &Home, program: OpenCodeProgram, relay: Option<ToolRelay>) -> Self {
         let server = Self::new(home.root(), program);
         if let Some(relay) = relay {
@@ -273,7 +273,7 @@ impl OpenCode {
 }
 
 /// The providers whose sign-ins signing out of OpenCode takes, of the integrations it lists: not
-/// an integration's server, a search service or Kuvo Code's GitHub for Work Queue. None listed
+/// an integration's server, a search service or Kuvo's GitHub for Work Queue. None listed
 /// yet (its plugins still loading) is said, never taken as nothing to keep.
 fn signed_out_providers(integrations: &[Value]) -> io::Result<Vec<&str>> {
     if integrations.is_empty() {
@@ -473,7 +473,7 @@ impl Agent for OpenCode {
 
     /// Signed out of each of its providers, on its server as OpenCode signs out of one: only a
     /// credential of a provider it lists now, never an integration's server's sign-in, a search
-    /// service's key, Kuvo Code's own GitHub for Work Queue, or one whose integration it doesn't
+    /// service's key, Kuvo's own GitHub for Work Queue, or one whose integration it doesn't
     /// list (said, rather than guessed, when it lists none yet). Its accounts are its providers.
     fn sign_out(&self) -> AdapterCall<'_, ()> {
         Box::pin(async {

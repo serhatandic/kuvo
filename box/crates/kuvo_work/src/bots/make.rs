@@ -359,7 +359,7 @@ impl Bots {
                 });
                 match known {
                     Some(project) => Some(project.to_owned()),
-                    None => return no(400, "That project isn’t in Kuvo Code."),
+                    None => return no(400, "That project isn’t in Kuvo."),
                 }
             }
             None => None,

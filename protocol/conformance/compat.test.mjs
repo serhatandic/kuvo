@@ -14,7 +14,7 @@ import { standInEngine } from "./engine.mjs";
 import { providers, seedAcpSession } from "./acp.mjs";
 import { generateCurrent, generateRelease } from "./compat/generate.mjs";
 import { fixed, runSync, tags, withTag } from "./compat/tagged.mjs";
-import { publicKey } from "./peer-fixture.mjs";
+import { announcedAgents, publicKey } from "./peer-fixture.mjs";
 import { saveItems, savedItems } from "./queue-store.mjs";
 import { wakesOf } from "./wakes.mjs";
 import { savedQueue } from "./line.mjs";
@@ -203,7 +203,7 @@ test("the beta.1 Mac alone replaces its peer list, even before its address is kn
       () => "unexpected computer roster: " + JSON.stringify(readJSON(file)), 10000);
     const heard = async (peer, at) => until(() => {
       const entries = path.join(home, "run/peer-agents.json");
-      return existsSync(entries) && readJSON(entries)[peer]?.at === at;
+      return existsSync(entries) && announcedAgents(home)[peer]?.at === at;
     }, "peer announcement did not arrive");
     await waitFor([roster.own.key]);
     send(mac, roster.added);
@@ -301,11 +301,11 @@ test("a rename on a beta.1 machine is handed to the Mac that keeps its records",
     assert.match(isMac.json.message, /is a Mac: it goes by the name it has there\./);
     const older = await rename(roster.second.key, "Bench");
     assert.equal(older.status, 409, older.text);
-    assert.match(older.json.message, /needs a newer Kuvo Code to rename your machines\./);
+    assert.match(older.json.message, /needs a newer version of Kuvo to rename your machines\./);
     mac.send(recipient, seal({ at: at + 20, agents: { at: at + 20, list: [], features: ["computers.manage"] } }));
     await until(() => {
       const told = path.join(home, "run/peer-agents.json");
-      return existsSync(told) && readJSON(told)[key]?.features?.includes("computers.manage");
+      return existsSync(told) && announcedAgents(home)[key]?.features?.includes("computers.manage");
     }, "the Mac's features did not arrive");
     // The received announcement is saved before the in-memory view is
     // published. The route exposes that view's list of advertised features.

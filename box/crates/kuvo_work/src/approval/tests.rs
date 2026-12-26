@@ -33,7 +33,7 @@ fn ask_first_asks_before_everything_and_keeps_settings_and_its_folders() {
     let made = refreshed_rules(&current, &settings);
     let asks: Vec<_> = made
         .iter()
-        .take(8)
+        .take(7)
         .map(|rule| rule.action.as_str())
         .collect();
     assert_eq!(
@@ -46,12 +46,11 @@ fn ask_first_asks_before_everything_and_keeps_settings_and_its_folders() {
             "webfetch",
             "kuvo_browser_save_pdf",
             "kuvo_browser_upload",
-            "kuvo_watch_for_change"
         ],
         "outside folders aren't asked about where Settings doesn't allow them everywhere"
     );
     assert_eq!(
-        made[8..],
+        made[7..],
         [
             rule("external_directory", "/bots/bot_a/*", "allow"),
             rule("external_directory", "/work/**", "allow"),

@@ -1287,7 +1287,7 @@ fn agent_shows(workspace: &Entity<Workspace>, machine: &StandIn, session: &str, 
 fn agent_shows_a(workspace: &Entity<Workspace>, machine: &StandIn, session: &str, id: &str, what: &str, path: &str, cx: &mut VisualTestContext) {
     machine.add_message(session, json!({ "type": "assistant", "id": format!("msg_{id}"), "time": { "created": NOW, "completed": NOW + 1000.0 }, "agent": "build", "finish": "stop", "content": [
         { "type": "tool", "id": id, "name": "kuvo-browser_show_in_panel", "state": { "status": "completed", "input": { "path": path },
-            "content": [{ "type": "text", "text": format!("Sent: the {what} {path} opens in Kuvo Code's side panel beside this conversation, at once if the user is looking at it, or else when they come back to it.") }] } },
+            "content": [{ "type": "text", "text": format!("Sent: the {what} {path} opens in Kuvo's side panel beside this conversation, at once if the user is looking at it, or else when they come back to it.") }] } },
     ] }));
     let conversation = kuvo::conversation::read_now(&BoxClient::new(machine.clone()), session).expect("the conversation");
     let view = workspace.read_with(cx, |workspace, _| workspace.bot_chat().map(|(_, view)| view.clone()).or_else(|| workspace.conversation().cloned())).expect("in view");

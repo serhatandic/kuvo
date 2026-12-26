@@ -1,4 +1,4 @@
-# Writing tests in Kuvo Code
+# Writing tests in Kuvo
 
 Read this before writing a test. Tests are the main automated guard (an AI review runs only where
 a mistake could lose someone's data or break updates; the user tests by hand). A test is worth having only if it fails when the feature breaks
@@ -122,6 +122,8 @@ scripts/test-box.sh -p kuvo_store --test golden
 cd gpui && ../scripts/cargo-locked.sh test -p kuvo --test send_while_working
 ```
 
+From the repository root, `bash scripts/heavy.sh box node --test scripts/test_product_name.mjs` checks the name Kuvo in the app, agent instructions and guides. Its exceptions cover earlier releases and names that existing installations still use.
+
 Older releases are stored artifacts, never rebuilt from source; use the stored bridge folder for cases that need its wire codec or process.
 
 Run compile checks for what you touched (`cargo-locked.sh check` or `cargo-box.sh check`).
@@ -173,11 +175,13 @@ KUVO_BOX_BIN=box/target/debug/kuvo-box KUVO_CONFORMANCE_BRIDGE=/path/to/stored/b
 
 Run the tagged-home and holder cases with `KUVO_CONFORMANCE_AREA=compat` and `KUVO_CONFORMANCE_AREA=holder`; see [fixture generation and reproduction](../protocol/conformance/compat/README.md).
 
-The full Linux round schedules each scenario file separately. Usage spans `usage`, `usage-accounts` and `usage-insights`. Updates span `updates`, `updates-switch` and `updates-install`. Each part uses its own homes, so the parts can run side by side. Selecting `usage` or `updates` through the directory entry or the Windows runner still runs the whole area.
+`protocol/conformance/what-a-change-costs.test.mjs` holds what one change of each kind sends to the other computers and saves on the disks, with short lists and with long ones (about three minutes, a debug box). It's red when a file is written the same again, when a small change writes a large file whole, when longer lists make a change dearer, and past each kind's limit. A new kind of change gets its line in `limits`: `KUVO_CHANGE_COSTS=print` shows every number. `known` has what isn't right yet, and a fix takes its line out.
+
+The full Linux round schedules each scenario file separately. Usage spans `usage`, `usage-accounts` and `usage-insights`. Updates span `updates`, `updates-switch`, `updates-trial` and `updates-install`. Each part uses its own homes, so the parts can run side by side. Selecting `usage` or `updates` through the directory entry or the Windows runner still runs the whole area.
 
 For a release switch, run the live-turn continuity scenarios for all five coding agents (`protocol/conformance/agents-*.test.mjs`) with the previous released executable (`KUVO_CONFORMANCE_PREVIOUS_BOX_BIN`) and the candidate (`KUVO_BOX_BIN`), both copied to scratch folders: two installs of the same executable can't show backward compatibility of holder records.
 
-Before a release, run `updates.test.mjs`, `updates-switch.test.mjs`, `updates-install.test.mjs` and `compat-repair.test.mjs` through `scripts/heavy.sh box node --test --test-concurrency=1` with the released programs copied to scratch folders (never run from where a release is staged). The cases that need one skip or fail naming the variable they need (`KUVO_CONFORMANCE_BRIDGE`, `…_PREVIOUS_BOX_BIN`, `…_KEEPER_BIN`, `…_OPENCODE`, `…_BETA56_BOX_BIN`, `…_BETA66_BOX_BIN`, `…_BETA102_BOX_BIN`, `…_BUN`). Run them on a quiet Mac.
+Before a release, run `updates.test.mjs`, `updates-switch.test.mjs`, `updates-trial.test.mjs`, `updates-install.test.mjs`, `compat-repair.test.mjs` and `mail-numbers.test.mjs` (`npm ci` in `relay/` first) through `scripts/heavy.sh box node --test --test-concurrency=1` with the released programs copied to scratch folders (never run from where a release is staged). The `mail-numbers` area requires both `KUVO_CONFORMANCE_BETA103_BOX_BIN` and `KUVO_CONFORMANCE_BETA104_BOX_BIN` and the relay packages. Each case fails if its program or the packages are missing. The other cases that need a program skip or fail naming the variable they need (`KUVO_CONFORMANCE_BRIDGE`, `…_PREVIOUS_BOX_BIN`, `…_KEEPER_BIN`, `…_OPENCODE`, `…_BETA56_BOX_BIN`, `…_BETA66_BOX_BIN`, `…_BETA102_BOX_BIN`, `…_BUN`). Run them on a quiet Mac.
 
 Also before a release, on the release box: `KUVO_BOX_BIN=<release kuvo-box> scripts/heavy.sh box node scripts/check-idle-box.mjs` (about five minutes). It fails when a box with thousands of old sessions keeps the processor busy or starts Git again and again while there is little to do.
 

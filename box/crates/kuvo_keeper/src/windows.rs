@@ -199,7 +199,7 @@ impl StartupTask {
         let result = tokio::time::timeout(Duration::from_secs(25), async {
             loop {
                 let current: Option<kuvo_server::ServeRecord> =
-                    crate::read_record(&run.join("serve.json"))?;
+                    files::read_process(&run.join("serve.json"))?;
                 if let Some(record) = current
                     && matches!(ProcessIdentity::read(record.pid), Ok(Some(_)))
                     && readiness::probe(&client, &run, record.pid).await?.is_some()

@@ -959,7 +959,7 @@ impl Actor {
         if let Some(path) = crate::login_path::agent_path() {
             config.insert("shell_environment_policy.set.PATH".into(), json!(path));
         }
-        // A bot has one memory, Kuvo Code's, whichever agent runs it: Codex's own memories are
+        // A bot has one memory, Kuvo's, whichever agent runs it: Codex's own memories are
         // off for its thread (neither used nor made from it), and only for bots.
         if bot {
             config.insert("features.memories".into(), json!(false));
@@ -987,7 +987,7 @@ impl Actor {
             let wired = relay.wire(&self.session, self.holder, &self.directory, wiring).await?;
             tools_key = wired.tools_key().map(str::to_owned);
             servers_key = wired.servers_key;
-            // Kuvo Code's own tools, as the engine's models have them (for this thread alone).
+            // Kuvo's own tools, as the engine's models have them (for this thread alone).
             if let Some(tools) = wired.tools {
                 let entry = match tools {
                     AgentTools::Http { url, headers, timeout, .. } => {
@@ -1803,7 +1803,7 @@ impl Actor {
         let (child, sink) = match (theirs, &self.active) {
             (Some((native, sink)), _) => (Some(native), sink),
             (None, Some(active)) if active.stopping => {
-                let _ = step.answer.send(Some("Kuvo Code stopped this.".into()));
+                let _ = step.answer.send(Some("Kuvo stopped this.".into()));
                 return;
             }
             (None, Some(active)) => (None, active.sink.clone() as Arc<dyn crate::session::AskSink>),
@@ -1823,6 +1823,7 @@ impl Actor {
                     Ok(match sink.by_what_you_said(ask.clone()).await? {
                         Preflight::NoOverride => (None, false),
                         Preflight::Deny => (refused(None), false),
+                        Preflight::PathRefused => (Some(kuvo_os::given_path::REFUSAL.into()), false),
                         Preflight::Ask => {
                             let reply = sink.permission(ask).await?;
                             let why = (reply.decision == Decision::Reject)
@@ -1889,7 +1890,7 @@ impl Actor {
                     // (The resident is going away: the hook asks the next one.)
                     Err(_) if self.closing => Ok(()),
                     Err(error) => {
-                        let why = "Kuvo Code couldn't check this step against your settings.";
+                        let why = "Kuvo couldn't check this step against your settings.";
                         let shown = self.refused(child.as_deref(), &ask, why).await;
                         let _ = hook.send(Some(why.into()));
                         shown.and(Err(error))

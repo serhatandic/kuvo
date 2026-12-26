@@ -3,12 +3,12 @@ import Darwin
 import Foundation
 import Security
 
-/// `kuvo-keys`: the one-time hand-over of Kuvo Code's own Keychain items to this Mac's box, as the
-/// box moves into a home of its own (protocol/PROTOCOL.md, "This Mac's box: its helper"). Kuvo Code
-/// carries it, signed with Kuvo Code's own identifier and team, which is what the items it made
+/// `kuvo-keys`: the one-time hand-over of Kuvo's own Keychain items to this Mac's box, as the
+/// box moves into a home of its own (protocol/PROTOCOL.md, "This Mac's box: its helper"). Kuvo
+/// carries it, signed with Kuvo's own identifier and team, which is what the items it made
 /// before go by: it reads them without macOS asking, as the app that made them would. The box's
 /// move runs it; no app's window does Keychain work. It reaches only this account's `~/.kuvo-code`.
-/// Signed differently from the Kuvo Code that made them (an Apple Development build after a
+/// Signed differently from the Kuvo that made them (an Apple Development build after a
 /// Developer ID one: the items' list names that one's certificate, not only its team), it isn't
 /// one the items name, so reading each, macOS asks you whether `kuvo-keys` may (Always Allow): those
 /// reads alone may ask, nothing else it does, and never to unlock a locked Keychain.
@@ -58,7 +58,7 @@ public enum KeysTool {
         var keychain = HostKeychain()
         #if DEBUG
         // Tests alone: a keychain file of their own, and the app they stand for (a debug build is
-        // never signed as Kuvo Code).
+        // never signed as Kuvo).
         let pinned = false
         // (No one is there to answer macOS in a test.)
         let asks = false
@@ -69,12 +69,12 @@ public enum KeysTool {
         let pinned = true
         let asks = true
         // Who it is, is what it's signed as: nothing it's told. And signed by a team: one signed
-        // ad hoc (a local build) could be anyone's, and is never Kuvo Code to your Keychain.
-        guard case .team? = BoxHelperBundle.Signer.ofThisProgram else { usage("kuvo-keys runs signed by Kuvo Code’s team.") }
+        // ad hoc (a local build) could be anyone's, and is never Kuvo to your Keychain.
+        guard case .team? = BoxHelperBundle.Signer.ofThisProgram else { usage("kuvo-keys runs signed by Kuvo’s team.") }
         let named = BoxHelperBundle.identifier()
         #endif
         guard let app = named, !app.isEmpty, BoxHelperBundle.appID(ofHelper: app) == nil else {
-            usage("kuvo-keys runs signed as Kuvo Code itself.")
+            usage("kuvo-keys runs signed as Kuvo itself.")
         }
         let helper = BoxHelperBundle.helperID(ofApp: app)
         let home: URL
@@ -96,7 +96,7 @@ public enum KeysTool {
                 // being made. (A program of yours outside the sandbox can: left for a decision, #713 §8e.)
                 guard let helperBundle, helperBundle.hasPrefix("/"), let trusted = inside(home, helperBundle, under: ["bin", "updates/install"]),
                       BoxHelperBundle.isGenuine(trusted, identifier: helper, adHocMatch: !pinned), let seal = BoxHelperBundle.cdhash(trusted) else {
-                    usage("Copying needs \(BoxHelperBundle.name) itself, in this Mac’s box and signed by Kuvo Code’s team: --helper <its bundle>.")
+                    usage("Copying needs \(BoxHelperBundle.name) itself, installed on this Mac and signed by Kuvo’s team: --helper <its bundle>.")
                 }
                 let copied = try move.copy(trusting: trusted, askingIfNeeded: asks)
                 // The same helper still, now that each copy names it: one changed meanwhile is said
@@ -213,7 +213,7 @@ public enum KeysTool {
     ///
     /// They're said only down a pipe to the move that runs this (which holds them in memory and
     /// gives each to the box's own server): never written to a file, where any program of yours
-    /// outside the sandbox could read what the Keychain kept from all but Kuvo Code.
+    /// outside the sandbox could read what the Keychain kept from all but Kuvo.
     static func savedSignIns(keychain: HostKeychain, askingIfNeeded: Bool = false) throws -> [String: Any] {
         guard !keychain.isLocked else { throw KeychainMove.Failure.locked("your saved sign-ins") }
         let found: [HostKeychain.InternetPassword]

@@ -61,7 +61,7 @@ pub(super) fn locked_script(wait: u8, script: &str) -> String {
         r#"A="$HOME/{RESERVATION}"
 claimed() {{ [ -e "$A" ] || [ -L "$A" ]; }}
 if [ -L "$A.lock" ] || {{ [ -e "$A.lock" ] && [ ! -f "$A.lock" ]; }}; then
-  echo 'The Kuvo Code account lock must be a regular file.' >&2
+  echo 'The Kuvo account lock must be a regular file.' >&2
   exit {BAD_ACCOUNT}
 fi
 (umask 077; : >>"$A.lock") || exit {BAD_ACCOUNT}

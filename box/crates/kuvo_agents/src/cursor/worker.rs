@@ -110,7 +110,7 @@ async function answer(method, params) {
   if (method === "answer") {
     const agent = await sdk.Agent.create(made({
       model: params.model,
-      name: "Kuvo Code: check",
+      name: "Kuvo: check",
       mode: "agent",
       apiKey: params.apiKey,
       local: {
@@ -141,7 +141,7 @@ async function answer(method, params) {
   if (method === "login_start") {
     const pending = new sdk.InMemoryCredentialStore(), abort = new AbortController()
     activeLogin = abort
-    sdk.Cursor.auth.login({ openBrowser: false, store: pending, signal: abort.signal, apiKeyName: "Kuvo Code", onLoginUrl: (url) => send({ method: "login_url", params: { url } }) })
+    sdk.Cursor.auth.login({ openBrowser: false, store: pending, signal: abort.signal, apiKeyName: "Kuvo", onLoginUrl: (url) => send({ method: "login_url", params: { url } }) })
       .then(async () => {
         const credentials = await pending.load()
         if (!credentials) throw new Error("Grok Build didn't hand over the sign-in.")
@@ -442,7 +442,7 @@ pub(crate) async fn start_login(
     let status = Arc::new(Plain::new(Status::Pending {
         page: Page {
             url: String::new(),
-            instructions: "Finish signing in to Grok Build in your browser. It makes an API key for Kuvo Code, kept on the computer it runs on.".into(),
+            instructions: "Finish signing in to Grok Build in your browser. It makes an API key for Kuvo, kept on the computer it runs on.".into(),
             mode: Mode::Auto, accepts_code: false, user_code: None,
         },
     }));

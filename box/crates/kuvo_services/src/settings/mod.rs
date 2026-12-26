@@ -163,6 +163,7 @@ impl Section {
 }
 
 struct Settings {
+    browser: watch::Receiver<Option<kuvo_protocol::settings_pages::computer::UnprotectedBrowser>>,
     tabs: tabs::Reads,
     home: PathBuf,
     account: PathBuf,
@@ -775,9 +776,11 @@ pub fn register(
     archive_forward: Arc<dyn ArchiveForward>,
     worktrees: crate::git::Worktrees,
     artifacts: crate::artifacts::ArtifactStore,
+    browser: watch::Receiver<Option<kuvo_protocol::settings_pages::computer::UnprotectedBrowser>>,
 ) -> ArchiveHandle {
     claude::register(routes, home.clone(), account.clone(), is_mac);
     let settings = Arc::new(Settings {
+        browser,
         tabs: Default::default(),
         home,
         account,
@@ -872,6 +875,7 @@ pub fn register(
             let mut agent = matches!(section, Section::Accounts | Section::EveryAccount | Section::Updates | Section::Permissions | Section::Models | Section::Agents | Section::NewSessions).then(|| ctx.settings.agent_feed.as_ref().map(|feed| feed.subscribe())).flatten();
             let mut vault = matches!(section, Section::Vault | Section::Mcp).then(|| ctx.settings.vault.changes());
             let mut asks = (section == Section::Vault).then(|| ctx.settings.vault.session_waiting());
+            let mut browser = (section == Section::Computer).then(|| ctx.settings.browser.clone());
             let mut checks = matches!(section, Section::Storage | Section::Computer).then(|| ctx.settings.worktrees.merges.changed.subscribe());
             let mut sizes = (section == Section::Storage).then(|| ctx.settings.measurement.changes());
             let mut artifacts = (section == Section::Storage).then(|| ctx.settings.artifacts.subscribe());
@@ -904,6 +908,7 @@ pub fn register(
                         _ = watched(&mut vault) => {},
                         _ = watched(&mut asks) => {},
                         _ = watched(&mut checks) => {},
+                        _ = watched(&mut browser) => {},
                         _ = watched(&mut sizes) => {},
                         _ = async { match &mut artifacts { Some(changes) => drop(changes.recv().await), None => std::future::pending().await } } => {},
                         _ = agent_events(&mut agent) => {},

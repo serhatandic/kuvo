@@ -441,8 +441,8 @@ mod tests {
             assert_eq!(check(&delegate, Some(missed)).as_deref(), Some(SECOND));
             // The disk image too, but nothing that isn't among the releases.
             for (asked, gets) in [
-                ("https://github.com/serhatandic/kuvo/releases/download/v0.8.1/KuvoCode.dmg", "https://updates.kuvo.run/releases/download/v0.8.1/KuvoCode.dmg"),
-                ("https://example.com/KuvoCode.dmg", "https://example.com/KuvoCode.dmg"),
+                ("https://github.com/serhatandic/kuvo/releases/download/v0.8.1/Kuvo.dmg", "https://updates.kuvo.run/releases/download/v0.8.1/Kuvo.dmg"),
+                ("https://example.com/Kuvo.dmg", "https://example.com/Kuvo.dmg"),
             ] {
                 let url = NSURL::URLWithString(&NSString::from_str(asked)).unwrap();
                 let class = AnyClass::get(c"NSMutableURLRequest").unwrap();

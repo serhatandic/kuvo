@@ -5,7 +5,7 @@ use jiff::{Timestamp, civil::DateTime, tz::TimeZone};
 
 use kuvo_store::wakes::{Contents, Waits};
 
-use super::{Wakes, changes::{Not, Noted}, clock, fire::{now, period}};
+use super::{Wakes, changes::{Not, Noted}, clock, fire::{now, period}, watch_policy::By};
 
 /// What's asked.
 #[derive(Debug, PartialEq, Eq)]
@@ -19,8 +19,6 @@ pub enum Verb {
     Watch {
         every: String,
         check: String,
-        /// Whether the person was asked about the check.
-        asked: bool,
         summary: Option<String>,
         note: String,
     },
@@ -178,7 +176,7 @@ fn listed(all: &Contents, zone: &TimeZone) -> String {
     let watches = all.watches.iter().map(|watch| {
         let paused = match (&watch.reading.paused, watch.reading.waits) {
             (Some(_), _) => " (paused: its check prints something new every run)",
-            (None, Some(Waits::Asks)) => " (paused: the user hasn't approved its check on this computer)",
+            (None, Some(Waits::Asks)) => " (paused until the user allows its check, under Wake-ups in this conversation)",
             (None, Some(Waits::Refused)) => " (paused: Settings › Permissions don't let its check run)",
             (None, None) => "",
         };
@@ -212,7 +210,7 @@ pub struct WakeResult {
 impl Wakes {
     /// `verb` for the conversation `session` (its bot's, if it's one's): what it says, or why it was
     /// refused.
-    pub async fn run_verb(&self, session: &str, verb: Verb, names: &Names, result: &mut WakeResult) -> Result<String, String> {
+    pub(crate) async fn run_verb(&self, session: &str, verb: Verb, names: &Names, result: &mut WakeResult, by: By<'_>) -> Result<String, String> {
         // (A conversation with none yet has none.)
         let said = |not: Not| not.words.unwrap_or_else(|| crate::bots::BOT_GONE.to_owned());
         let places = self.places();
@@ -264,7 +262,7 @@ impl Wakes {
                     .unwrap_or_default();
                 Ok(format!("Scheduled {} for {}{then}.", wake.name, readable(&zone, due)))
             }
-            Verb::Watch { every, check, asked, summary, note } => {
+            Verb::Watch { every, check, summary, note } => {
                 if period(&every).is_none() {
                     return Err(format!("Couldn't read how often, \"{every}\". Use 5m or more, 2h or 1d."));
                 }
@@ -275,7 +273,7 @@ impl Wakes {
                 if note.is_empty() {
                     return Err("Add a note for yourself: what to do when it changes.".into());
                 }
-                let letters = self.add_watch(session, &every, &check, summary, &note, asked).await.map_err(said)?;
+                let letters = self.add_watch(session, &every, &check, summary, &note, by).await.map_err(said)?;
                 result.set = Some(letters.clone());
                 Ok(format!(
                     "Watching ({letters}): every {every} the check runs, without you, and when what it prints changes (not the first time), you wake up with the new output. Cancel it with: {} {letters}",
@@ -327,7 +325,7 @@ mod tests {
         let (_home, wakes) = home();
         let ids = regex::Regex::new(r"(?m)([0-9]{10}-|\(|cancel |^)[A-Za-z0-9]{6}\b( for|\)|$|-|  )").unwrap();
         let said = async |names: &Names, verb: Verb| {
-            let said = wakes.run_verb("ses_a", verb, names, &mut WakeResult::default()).await;
+            let said = wakes.run_verb("ses_a", verb, names, &mut WakeResult::default(), By::Shell).await;
             let plain = |text: String| ids.replace_all(&text, "${1}ID$2").replace(|c: char| c == '\n', " | ");
             said.map(plain).map_err(plain)
         };
@@ -335,7 +333,7 @@ mod tests {
             when: when.into(), every: every.map(Into::into), summary: Some("CI".into()), note: note.into(),
         };
         let watch = |every: &str, check: &str| Verb::Watch {
-            every: every.into(), check: check.into(), asked: true, summary: None, note: "Say what changed.".into(),
+            every: every.into(), check: check.into(), summary: None, note: "Say what changed.".into(),
         };
         let (typed, tools) = (Names::command(None), Names::tools());
         for (verb, expected) in [
@@ -359,7 +357,7 @@ mod tests {
         );
         let id = wakes.places().database.read(|tables| tables.wakes("bot_a")).unwrap()[0].letters.clone();
         let mut result = WakeResult::default();
-        assert_eq!(wakes.run_verb("ses_a", Verb::Cancel { id: id.clone() }, &tools, &mut result).await.unwrap(), format!("Canceled {id} (CI)."));
+        assert_eq!(wakes.run_verb("ses_a", Verb::Cancel { id: id.clone() }, &tools, &mut result, By::Shell).await.unwrap(), format!("Canceled {id} (CI)."));
         assert_eq!((result.cancel_summary.as_deref(), result.canceled), (Some("CI"), Some(id)));
         let gone = async |names| said(names, Verb::Cancel { id: "nope".into() }).await.unwrap_err();
         assert_eq!(gone(&typed).await, "No wake-up \"nope\". See kuvo-wake list.");

@@ -138,7 +138,7 @@ fn with_one_computer_there_is_no_runs_on(cx: &mut TestAppContext) {
     assert!(!shown(cx, "runs-on-chip"));
 }
 
-// Two computers each with a project called "Kuvo Code", in a folder of its own on each: this
+// Two computers each with a project called "Kuvo", in a folder of its own on each: this
 // computer's, and devbox's (listed as `key_devbox:<folder>`).
 const HERE_KUVO: &str = "/Users/sam/Desktop/main/kuvo-ai";
 const DEVBOX_KUVO: &str = "/Users/sam/Projects/kuvo-ai";
@@ -147,8 +147,8 @@ fn two_kuvo_codes() -> (StandIn, StandIn) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.share_setup_lists();
     let devbox = stand_in.peer_box("key_devbox").unwrap();
-    BoxClient::new(stand_in.clone()).make_project(HERE_KUVO, Some("Kuvo Code"), &[]).unwrap();
-    BoxClient::new(devbox.clone()).make_project(DEVBOX_KUVO, Some("Kuvo Code"), &[]).unwrap();
+    BoxClient::new(stand_in.clone()).make_project(HERE_KUVO, Some("Kuvo"), &[]).unwrap();
+    BoxClient::new(devbox.clone()).make_project(DEVBOX_KUVO, Some("Kuvo"), &[]).unwrap();
     (stand_in, devbox)
 }
 
@@ -173,7 +173,7 @@ fn the_plus_on_another_computers_project_starts_a_session_there_in_its_folder(cx
     assert!(shown(cx, &format!("new-in-{HERE_KUVO}")));
     click(cx, &format!("new-in-{}", devbox_kuvo()));
     assert_eq!(runs_on(&workspace, cx).as_deref(), Some("key_devbox"), "it runs on devbox");
-    assert_eq!(place(&workspace, cx), StartIn::Project(devbox_kuvo()), "in devbox's Kuvo Code");
+    assert_eq!(place(&workspace, cx), StartIn::Project(devbox_kuvo()), "in devbox's Kuvo");
 
     write(&workspace, cx, "Look at the deploy logs");
     let started = devbox.seen_at("POST", "kuvo/sessions");
@@ -222,19 +222,19 @@ fn an_away_computers_project_has_its_plus_off_saying_why(cx: &mut TestAppContext
 fn choosing_another_computer_with_kuvo_code_picked_starts_in_that_computers_kuvo_code(cx: &mut TestAppContext) {
     let (stand_in, devbox) = two_kuvo_codes();
     let (workspace, cx) = open(cx, stand_in.clone());
-    // This computer's Kuvo Code, from the project chip.
+    // This computer's Kuvo, from the project chip.
     click(cx, "project-chip");
     click(cx, &format!("start-in-{HERE_KUVO}"));
     assert_eq!(place(&workspace, cx), StartIn::Project(HERE_KUVO.to_owned()));
-    // Then devbox under Runs on: its own Kuvo Code, never this computer's folder.
+    // Then devbox under Runs on: its own Kuvo, never this computer's folder.
     click(cx, "runs-on-chip");
     click(cx, "menu-item-devbox");
-    assert_eq!(place(&workspace, cx), StartIn::Project(devbox_kuvo()), "devbox's Kuvo Code");
+    assert_eq!(place(&workspace, cx), StartIn::Project(devbox_kuvo()), "devbox's Kuvo");
     // And so it stays as New Session opens again.
     workspace.update_in(cx, |workspace, window, cx| workspace.new_session(None, window, cx));
     cx.run_until_parked();
     assert_eq!(runs_on(&workspace, cx).as_deref(), Some("key_devbox"));
-    assert_eq!(place(&workspace, cx), StartIn::Project(devbox_kuvo()), "still devbox's Kuvo Code");
+    assert_eq!(place(&workspace, cx), StartIn::Project(devbox_kuvo()), "still devbox's Kuvo");
 
     write(&workspace, cx, "Look at the deploy logs");
     assert_eq!(started_in(&devbox), vec![json!(DEVBOX_KUVO)], "started on devbox, in its folder");

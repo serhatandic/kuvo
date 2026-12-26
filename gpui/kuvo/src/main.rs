@@ -37,7 +37,7 @@ fn main() {
     // What this computer holds, as the installer the bundle carries says it, and nothing more: no
     // window, nothing set up, moved or started (`kuvo --install-status`, for checking a built
     // bundle). As when the app opens, `status` first stages the release and the engine in the
-    // box's home (`updates/install`): for Kuvo Code itself that's the real `~/.kuvo-code`.
+    // box's home (`updates/install`): for Kuvo itself that's the real `~/.kuvo-code`.
     if arguments().into_iter().any(|argument| argument == "--install-status") {
         std::process::exit(install_status());
     }
@@ -469,7 +469,7 @@ fn stand_in() -> bool {
 }
 
 /// How this build sets up and reaches this computer's Kuvo: the installer the app's bundle
-/// carries (none for a build run outside one, which only attaches), and its own folders. Kuvo Code
+/// carries (none for a build run outside one, which only attaches), and its own folders. Kuvo
 /// itself keeps to `~/.kuvo-code`; a copy of the app (a demo's) to the root it's given
 /// (`KUVO_DEMO_MACHINE_ROOT`, a folder's name in your home folder) and its own bundle ID.
 fn opens() -> Opens {

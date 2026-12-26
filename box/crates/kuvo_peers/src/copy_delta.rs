@@ -23,7 +23,7 @@ enum Piece {
     Add(String),
 }
 
-fn digest(bytes: &[u8]) -> String {
+pub fn digest(bytes: &[u8]) -> String {
     encode(&Sha256::digest(bytes))
 }
 
@@ -127,8 +127,15 @@ fn narrowed(old: &[u8], pieces: Vec<Piece>) -> Vec<Piece> {
 }
 
 pub fn apply(old: &[u8], delta: Value) -> Option<Vec<u8>> {
+    let (out, is) = follow(old, &digest(old), delta)?;
+    (digest(&out) == is).then_some(out)
+}
+
+/// What `delta` makes of `old`, whose digest is `was`, with the digest it says that has: for one of
+/// many in a row, of which only the last is held against its digest.
+pub fn follow(old: &[u8], was: &str, delta: Value) -> Option<(Vec<u8>, String)> {
     let delta: Delta = serde_json::from_value(delta).ok()?;
-    if digest(old) != delta.base {
+    if was != delta.base {
         return None;
     }
     let mut out = Vec::new();
@@ -143,5 +150,5 @@ pub fn apply(old: &[u8], delta: Value) -> Option<Vec<u8>> {
         }
         out.extend_from_slice(bytes);
     }
-    (digest(&out) == delta.result).then_some(out)
+    Some((out, delta.result))
 }

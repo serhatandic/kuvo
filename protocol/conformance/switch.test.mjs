@@ -62,7 +62,7 @@ async function turnRows(agents, listener, token) {
   return rows.slice(start);
 }
 
-test("a beta home switches to Rust with everything kept and its running turn ended once", { skip, timeout: 240000 }, async t => {
+test("a beta home with a separately imported Work Queue switches to Rust with its running turn ended once", { skip, timeout: 240000 }, async t => {
   const reference = boxBinary(referenceFile ?? releasedFixture("kuvo-link.js"));
   const root = fs.realpathSync(scratch());
   const golden = path.join(root, "golden");
@@ -120,8 +120,8 @@ test("a beta home switches to Rust with everything kept and its running turn end
   assert.deepEqual(readJSON(path.join(copy, "agents", "sessions", turnID, "session.json")).id, turnID);
   assert.deepEqual(fs.readFileSync(path.join(copy, "run", "link.json")), fs.readFileSync(path.join(home, "run", "link.json")));
 
-  // The beta's Work Queue is in files; what moves it into the database runs once, before the Rust
-  // box first starts here, as Kuvo itself doesn't read those files.
+  // Simulate a separate, one-time import for an existing beta setup.
+  // The public update doesn't import the bridge's Work Queue files.
   const workQueue = path.join(home, "run", "work-queue");
   saveItems(workQueue, "usr_you", readJSON(path.join(workQueue, "queues", "usr_you.json")).items);
 

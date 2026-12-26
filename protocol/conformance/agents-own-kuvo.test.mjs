@@ -12,7 +12,7 @@ import { describe, test } from "node:test";
 import { isolatedEnv, readJSON, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
 import { installOpenCode, openCodeConfig, openCodeEnv, STAND_IN, standInModel, standInSettings } from "./opencode-model.mjs";
-import { seedPeerSetup } from "./peer-fixture.mjs";
+import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
 const app = { "x-kuvo-from": "app" };
@@ -258,7 +258,7 @@ test("how a turn ended on another computer is read by letter", { timeout: 180000
   await b.ready();
   const logs = () => a.log() + "\n" + b.log();
   await until(() => {
-    try { return readJSON(path.join(studio.home, "run/peer-agents.json"))[member.key]?.features?.includes("letters-read.stopped"); } catch { return false; }
+    try { return announcedAgents(studio.home)[member.key]?.features?.includes("letters-read.stopped"); } catch { return false; }
   }, logs, 30000);
   let said;
   await until(async () => (said = (await ask("POST", "kuvo/agent-tools", { name: "read_conversation", arguments: { of: "Long build", stopped: true }, session: "ses_asks" }, {}, 90000)).json?.text)?.startsWith("On Lab: "), () => said + logs(), 60000);

@@ -98,7 +98,7 @@ test("words given back because the agent needs a sign-in are given back again, a
 /** A computer whose update is on trial, with a message sent meanwhile. */
 async function onTrial(t, name) {
   const here = await computerOn(t, name);
-  const mark = path.join(here.home, "run", "previous");
+  const mark = path.join(here.home, "run", "test-storage-trial");
   write(mark, "versions/0.8.0-beta.103-000000000000/bin\n");
   const box = here.start();
   const draft = message("msg_trial", "Sent while the update was tried");
@@ -182,7 +182,7 @@ test("the records of earlier messages are taken in without their words and pictu
 
 test("a message sent while an update is on trial loses its words and picture once that's confirmed", { timeout: 90000 }, async t => {
   const here = await computerOn(t, "long-trial");
-  const mark = path.join(here.home, "run", "previous");
+  const mark = path.join(here.home, "run", "test-storage-trial");
   write(mark, "versions/0.8.0-beta.103-000000000000/bin\n");
   const record = await here.start().ready();
   // (After Kuvo first looked for records to take in, ten seconds in.)
@@ -201,7 +201,7 @@ test("a message sent while an update is on trial loses its words and picture onc
 /** A paused conversation with a message waiting in it, sent while an update was on trial: its record is whole. */
 async function waitingWhole(t, name) {
   const here = await computerOn(t, name);
-  const mark = path.join(here.home, "run", "previous");
+  const mark = path.join(here.home, "run", "test-storage-trial");
   write(mark, "versions/0.8.0-beta.103-000000000000/bin\n");
   const box = here.start();
   const record = await box.ready();

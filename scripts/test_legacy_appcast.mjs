@@ -23,10 +23,11 @@ test("0.7.2 and beta.1 read Latest through the last beta and the stable release"
   env.SPARKLE_PRIVATE_KEY = fs.readFileSync(path.join(keys, "sparkle.seed"), "utf8");
   const key = fs.readFileSync(path.join(keys, "release.pem"));
   const testKeys = JSON.parse(fs.readFileSync(path.join(keys, "keys.json")));
-  const dmg = path.join(root, "KuvoCode.dmg");
   const feed = version => {
+    const name = ["0.7.2", "0.8.0-beta.1"].includes(version) ? "KuvoCode.dmg" : "Kuvo.dmg";
+    const dmg = path.join(root, name);
     fs.writeFileSync(dmg, version);
-    return run("appcast.sh", version, dmg, address + "/download/v" + version + "/KuvoCode.dmg");
+    return run("appcast.sh", version, dmg, address + "/download/v" + version + "/" + name);
   };
   const publish = version => {
     const stage = path.join(root, "test-releases", version), dir = path.join(stage, "release");
@@ -81,9 +82,13 @@ test("0.7.2 and beta.1 read Latest through the last beta and the stable release"
   assert.equal(read(latest), current);
   const stone = publish("0.8.0");
   assert.throws(retry, /Latest must offer/);
+  const url = new URL(stone.match(/<enclosure url="([^"]+)"/)[1]);
+  assert.equal(url.pathname, "/download/v0.8.0/Kuvo.dmg");
+  assert.equal(read(path.join(site, url.pathname)), "0.8.0");
+  assert.equal(read(path.join(site, "download/v0.8.0/KuvoCode.dmg")), "0.8.0");
   for (const file of [latest, channel]) {
     assert.equal(read(file), stone);
-    for (const installed of ["0.7.0", "0.7.1", "0.7.2", "0.8.0-beta.1", "0.8.0-beta.101"]) {
+    for (const installed of ["0.7.0", "0.7.1", "0.7.2", "0.8.0-beta.1", "0.8.0-beta.49", "0.8.0-beta.103"]) {
       for (const betas of [false, true]) assert.equal(offer(file, installed, betas), "0.8.0");
     }
   }

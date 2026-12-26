@@ -390,7 +390,7 @@
      "asking": 0,
      "finished": 1000,
      "state": "asleep",
-     "since": 1800000000000
+     "since": 1000
     },
     "turns": null
    }
@@ -609,7 +609,7 @@
      "asking": 0,
      "finished": 920,
      "state": "idle",
-     "since": 1800000000000
+     "since": 920
     },
     "turns": null
    }
@@ -721,7 +721,7 @@
      "asking": 0,
      "finished": 950,
      "state": "idle",
-     "since": 1800000000000
+     "since": 950
     },
     "turns": null
    }
@@ -754,7 +754,7 @@
      "asking": 0,
      "finished": 900,
      "state": "idle",
-     "since": 1800000000000
+     "since": 900
     },
     "turns": null
    }
@@ -828,7 +828,7 @@
      "asking": 0,
      "finished": 1000,
      "state": "idle",
-     "since": 1800000000000
+     "since": 1000
     },
     "turns": null
    }

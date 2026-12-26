@@ -66,6 +66,32 @@ export async function loadWire(home, env) {
   }
 }
 
+/** Mail exchanged by two scratch computers. A retry keeps the request, but the sender
+ * gives each transmission a new number, just as it does in relay/door.rs. */
+export function mailBetween(relay, codec, sender, recipient) {
+  const link = computer => readJSON(path.join(computer.home, "run/link.json"));
+  const source = link(sender), destination = link(recipient);
+  const address = link => relayAddress(Buffer.from(link.secret, "base64url"));
+  const from = address(source), to = address(destination);
+  const own = Buffer.from(source.key, "base64url"), other = Buffer.from(destination.key, "base64url");
+  const sourceKey = codec.publicOf(own), destinationKey = codec.publicOf(other);
+  const read = packet => {
+    if (!packet.from.equals(from) || !packet.to.equals(to)) return;
+    const frame = codec.readFrame(packet.payload);
+    if (frame?.kind === codec.Frame.mail) return JSON.parse(codec.openOneWay(frame.body, other, sourceKey).payload);
+  };
+  const sent = (since = 0) => relay.delivered.slice(since).map(read).filter(Boolean);
+  const send = fields => {
+    // Use the next free number after what arrived, leaving the live sender's clock ahead.
+    const last = sent().reduce((n, mail) => Math.max(n, mail.n ?? 0), 0);
+    const at = Date.now(), n = last ? last + 1 : at * 1000;
+    const bytes = Buffer.from(JSON.stringify({ at, ...fields, n }));
+    const { message } = codec.sealOneWay(bytes, own, destinationKey);
+    relay.replay({ from, to, payload: codec.frame(codec.Frame.mail, 0, message) });
+  };
+  return { read, sent, send };
+}
+
 /** Pairs a desktop with `computer` (its local `ask`) under `secret`, and opens a session `session`
  * to it through `relay`: `ask(method, route, body, headers)` answers `{ status, json }`. */
 export async function relayDesktop(t, relay, computer, ask, secret, session, name, { relaySecret, pairOn } = {}) {

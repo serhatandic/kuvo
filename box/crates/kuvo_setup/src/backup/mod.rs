@@ -144,7 +144,7 @@ impl Backups {
 /// Identity checked by the computer that was explicitly selected for an SSH deposit.
 pub fn ssh_identity(home: &Path) -> Result<String> {
     let kept: crate::model::Link = crate::storage::Files::new(home.to_owned())
-        .read(crate::actor::LINK)
+        .link()
         .map_err(|error| Error::Detail(error.to_string()))?
         .ok_or(Error::Message(
             "The computer’s backup identity is unavailable.",

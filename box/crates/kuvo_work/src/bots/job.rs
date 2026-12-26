@@ -81,6 +81,20 @@ pub fn project_job(folder: &Path, job: &Job) -> io::Result<()> {
     kuvo_store::files::write_atomic_through(&file, &serde_json::to_vec_pretty(&value)?, folder)
 }
 
+/// On startup the caller holds the bot's claim. A completed projection and
+/// matching copy need no repair. A pending job still needs its barriers,
+/// even if the last attempt made the new bytes visible.
+pub(super) fn repair_job(here: &BotHere) -> io::Result<()> {
+    let Some(job) = here.described.get("offlineJob") else { return Ok(()) };
+    if here.described.get("jobPending") != Some(&Value::Bool(true))
+        && here.described.get("jobProjected") == Some(job)
+        && read_job(&here.folder)? == Some(checked(job, true)?)
+    {
+        return Ok(());
+    }
+    project_saved_job(&here.folder).map(drop)
+}
+
 /// Reconcile the projection from a fresh description under its writer lock.
 pub(super) fn project_saved_job(folder: &Path) -> io::Result<Job> {
     let _lock = kuvo_store::locks::OwnedLock::acquire(&folder.join(".bot.lock"), std::time::Duration::from_secs(10))?;

@@ -135,8 +135,10 @@ async fn this_computer(engine: &Engine) -> (Option<[u8; 32]>, Option<String>) {
     let (key, name) = match engine.ownership.as_ref().and_then(|ownership| ownership.here()) {
         Some(here) => (here.key, Some(here.name)),
         None => {
-            let link = disk::read::<kuvo_store::link::Link>(&engine.home.join(kuvo_store::link::PATH))
-                .await.inspect_err(|error| eprintln!("{error}")).ok().flatten().unwrap_or_default();
+            let path = engine.home.join(kuvo_store::link::PATH);
+            let link = tokio::task::spawn_blocking(move || kuvo_store::link::read::<kuvo_store::link::Link>(&path))
+                .await.unwrap_or_else(|error| Err(error.into()))
+                .inspect_err(|error| eprintln!("{error}")).ok().flatten().unwrap_or_default();
             let key = link.key.as_deref()
                 .and_then(keys::decode_exact::<32>)
                 .map(|key| keys::Identity::from_bytes(key, [0; 32]).public());
@@ -380,6 +382,13 @@ async fn create_as(
                 Some(_) => bad(format!("Say where it works on {here}: one of its projects (project, from list_projects with this computer), a folder there (folder, a full path), or chat.")),
                 None => bad("Give the folder it works in (folder), as a full path."),
             })?;
+        // A named project has already been chosen here. An agent-supplied folder hasn't.
+        if !person && string("folder").is_some()
+            && kuvo_os::given_path::check(&path, parent.as_ref().map(|p| Path::new(p.directory()))).is_err()
+            && !projects.iter().any(|project| kuvo_os::given_path::check(&path, Some(&project.directory)).is_ok())
+        {
+            return Err(bad(kuvo_os::given_path::REFUSAL));
+        }
         if !path.is_absolute() || !fs::metadata(&path).await.is_ok_and(|meta| meta.is_dir()) {
             return Err(bad(format!(
                 "{} isn't a folder on {name}. Give a full path to one.",
@@ -1385,7 +1394,7 @@ fn permissions(
             "external_directory",
             "kuvo_browser_save_pdf",
             "kuvo_browser_upload",
-            "kuvo_watch_for_change",
+            // A watch asks about its actual shell command when created.
         ] {
             if action == "external_directory" && !outside {
                 continue;

@@ -143,9 +143,47 @@ struct Led { trail: Vec<(String, String)>, offers: Vec<Offer>, others: usize, li
 
 type Packages = Vec<(String, Result<SkillPackage, SkillFailure>)>;
 
+// Only the lookup for an agent's proposal carries the caller's rules.
+// Card preparation reads the package twice. Both reads and every redirect
+// belong to the same step, including work on the blocking pool.
+tokio::task_local! {
+    pub(crate) static SOURCE: crate::tool_access::ToolAccess;
+    // Only set on the blocking pool while reading an agent-supplied folder.
+    // Restoring a managed skill also walks a package, on the async thread.
+    static LOCAL_SOURCE: crate::tool_access::ToolAccess;
+}
+
+pub(crate) async fn check_link(address: &str) -> Result<(), SkillFailure> {
+    if let Ok(access) = SOURCE.try_with(Clone::clone) {
+        access.website(address).await.map_err(|why| SkillFailure::new(403, why))?;
+    }
+    Ok(())
+}
+
+fn local_read<T: Send + 'static>(read: impl FnOnce() -> T + Send + 'static) -> tokio::task::JoinHandle<T> {
+    let source = SOURCE.try_with(Clone::clone).ok();
+    tokio::task::spawn_blocking(move || match source {
+        Some(access) => LOCAL_SOURCE.sync_scope(access, read),
+        None => read(),
+    })
+}
+
+/// Called only by the blocking local package reader, before opening an entry.
+pub(super) fn check_file(path: &Path) -> Result<(), SkillFailure> {
+    LOCAL_SOURCE.try_with(|access| {
+        tokio::runtime::Handle::current().block_on(access.files("read", &[path.to_owned()]))
+            .map_err(|why| SkillFailure::new(403, why))
+    }).unwrap_or(Ok(()))
+}
+
 impl SkillLibrary {
     /// What `text` leads to. `account_home`: what `~` stands for.
     pub(crate) async fn look(&self, text: &str, account_home: &Path) -> Result<Look, SkillFailure> {
+        // A permission card waits for a person. The individual network
+        // requests still have their own deadlines.
+        if SOURCE.try_with(|access| access.holds("read") || access.holds("webfetch") || access.holds("external_directory")).unwrap_or(false) {
+            return self.look_now(text, account_home).await;
+        }
         tokio::time::timeout(LONGEST, self.look_now(text, account_home)).await
             .unwrap_or_else(|_| Err(SkillFailure::new(504, "That took too long. Check this computer’s connection and try again.")))
     }
@@ -157,7 +195,7 @@ impl SkillLibrary {
             Pasted::Command(line) => return Ok(Look { found: Found::Command(line), ..Look::default() }),
             Pasted::Local(path) => {
                 let path = local_path(&path, account_home);
-                let offers = tokio::task::spawn_blocking(move || local_offers(&path)).await.map_err(|e| SkillFailure::new(502, e.to_string()))??;
+                let offers = local_read(move || local_offers(&path)).await.map_err(|e| SkillFailure::new(502, e.to_string()))??;
                 (There::Has { trail: vec![], offers, others: 0 }, None)
             }
             Pasted::Repository(place) => {
@@ -165,6 +203,7 @@ impl SkillLibrary {
                 (walk.repository(place, STEPS).await?, url)
             }
             Pasted::Owner(owner) => {
+                check_link(&format!("https://github.com/{owner}")).await?;
                 let url = Url::parse(&format!("https://github.com/{owner}")).ok();
                 (walk.owner(&owner).await?, url)
             }
@@ -218,7 +257,7 @@ impl SkillLibrary {
         let folder = word("folder").unwrap_or_default().to_owned();
         if let Some(path) = word("local").map(PathBuf::from) {
             let from = shown_path(&path);
-            let package = tokio::task::spawn_blocking(move || local_packages(&path)).await.map_err(|e| SkillFailure::new(502, e.to_string()))??
+            let package = local_read(move || local_packages(&path)).await.map_err(|e| SkillFailure::new(502, e.to_string()))??
                 .into_iter().find(|(at, _)| *at == folder).map(|(_, package)| package)
                 .ok_or_else(|| SkillFailure::new(404, "That skill isn’t in the folder any more."))??;
             return Ok((package, from));
@@ -355,6 +394,12 @@ fn local_path(text: &str, account_home: &Path) -> PathBuf {
 
 /// The skills in a folder or ZIP on this computer, each with its folder in there.
 fn local_packages(path: &Path) -> Result<Packages, SkillFailure> {
+    if let Ok(access) = LOCAL_SOURCE.try_with(Clone::clone) {
+        tokio::runtime::Handle::current().block_on(access.folder(path)).map_err(|why| SkillFailure::new(403, why))?;
+    } else {
+        kuvo_os::given_path::check(path, None).map_err(|e| SkillFailure::new(422, e.to_string()))?;
+    }
+    check_file(path)?;
     let name = shown_path(path);
     let meta = std::fs::metadata(path).map_err(|e| if e.kind() == std::io::ErrorKind::PermissionDenied {
         SkillFailure::new(403, format!("Kuvo isn’t allowed to read {name}. Move it to another folder, or choose it with Add › Folder or ZIP."))
@@ -376,6 +421,7 @@ fn local_packages(path: &Path) -> Result<Packages, SkillFailure> {
 }
 
 fn walk_folder(root: &Path, folder: &Path, depth: usize, entries: &mut usize, found: &mut Packages) {
+    if let Err(why) = check_file(folder) { found.push((String::new(), Err(why))); return; }
     let Ok(listed) = std::fs::read_dir(folder) else { return };
     let mut inside: Vec<_> = listed.flatten().collect();
     inside.sort_by_key(std::fs::DirEntry::file_name);

@@ -496,7 +496,7 @@ fn unpacking(pack: &Path, into: &Path, cancel: &AtomicBool) -> io::Result<Manife
     if cancelled(cancel) { return Err(stopped()); }
     let manifest: Manifest = serde_json::from_slice(&std::fs::read(into.join("manifest.json"))?)?;
     if manifest.format_version != 1 || !manifest.files.keys().all(|path| safe_path(path)) {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "A pack from a newer Kuvo Code, or a damaged one."));
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "The project archive is damaged or came from a newer version of Kuvo."));
     }
     Ok(manifest)
 }

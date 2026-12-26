@@ -1261,7 +1261,7 @@ pub(crate) fn follow_lines_filter_map<T: serde::de::DeserializeOwned + Send + 's
     follow_lines_with(client, events, take, false)
 }
 
-fn follow_lines_with<T: serde::de::DeserializeOwned + Send + 'static>(client: &BoxClient, events: String, take: impl FnMut(T) -> Option<T> + Send + 'static, says_unready: bool) -> Follow<Followed<T>> {
+pub(crate) fn follow_lines_with<T: serde::de::DeserializeOwned + Send + 'static>(client: &BoxClient, events: String, take: impl FnMut(T) -> Option<T> + Send + 'static, says_unready: bool) -> Follow<Followed<T>> {
     let line = client.line();
     let take = Mutex::new(take);
     let asked = Request::get(events.clone());

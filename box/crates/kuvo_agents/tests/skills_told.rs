@@ -29,7 +29,7 @@ use std::{
     time::Duration,
 };
 
-const TOLD: &str = "The user added skills in Kuvo Code for work like this: when one fits the task, use it without being asked, before you call the work done.";
+const TOLD: &str = "The user added skills in Kuvo for work like this: when one fits the task, use it without being asked, before you call the work done.";
 
 /// What the stand-in agent was given, turn by turn.
 #[derive(Default)]

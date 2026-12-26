@@ -2043,13 +2043,45 @@ test("durability: a saved Send Now intent is taken after restart without another
 }, async t => {
   const session = "ses_savedNow";
   const id = "msg_savedNow";
-  const { here } = await onAgents(t, "durable-send-now", [session], { start: false });
+  // Beta 103 dated the conversation rows, leaving the inbox entry itself undated.
+  const { here } = await onAgents(t, "durable-send-now", [[session, {
+    messages: finished(Date.now()),
+  }]], { start: false });
   write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
     inbox: [{ id, text: "Send now", delivery: "steer", sendNow: true }],
   }));
   const record = await here.start().ready();
-  await until(() => firstTold(here.agents.prompts()[0], "Send now"), "The saved intent did not go.", 15000);
-  assert.equal((await userRows(here, record, session, 1)).filter(row => row.id === id).length, 1);
+  await until(() => here.agents.inputs().length, "The saved intent did not go.", 15000);
+  assert.deepEqual(here.agents.inputs(), ["Send now"]);
+  assert.equal((await userRows(here, record, session, 2)).filter(row => row.id === id).length, 1);
+});
+
+test("durability: a Send Now without a known time waits for Resume after restart", {
+  timeout: 45000,
+}, async t => {
+  const session = "ses_undatedNow";
+  const id = "msg_undatedNow";
+  const text = "Send after Resume";
+  const { here } = await onAgents(t, "durable-undated-now", [session], { start: false });
+  write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
+    inbox: [{ id, text, delivery: "steer", sendNow: true }],
+  }));
+  const record = await here.start().ready();
+  const route = `kuvo/sessions/${session}/queue`;
+  const queue = await until(async () => {
+    const reply = await request(record, "GET", route + "?items=1", undefined, desktop);
+    return reply.json?.items && (reply.json.paused || here.agents.prompts().length) && reply.json;
+  }, "The undated message did not pause.", 15000);
+  assert.equal(queue.paused, true);
+  assert.equal(queue.bar.idle.go.id, "resume");
+  assert.deepEqual(queue.items.map(item => [item.id, item.words]), [[id, text]]);
+  assert.deepEqual(here.agents.prompts(), []);
+  const resumed = await request(record, "POST", route + "/resume", {}, desktop);
+  assert.equal(resumed.status, 200, resumed.text);
+  await until(() => firstTold(here.agents.prompts()[0], text), "Resume did not send the waiting message.", 15000);
+  await until(async () => (await queueItems(record, session)).length === 0, "The message stayed in the queue.", 15000);
+  assertPrompts(here.agents.prompts(), [text]);
+  assert.deepEqual(await here.agents.users(record, session), [id]);
 });
 
 test("durability: the committed hold wins over the agent's stale selection marker after restart", {
@@ -2079,7 +2111,7 @@ test("durability: a Send Now staged in the transcript but not handed to its adap
   const id = "msg_stagedSend";
   const text = "Staged before adapter";
   const { here } = await onAgents(t, "durable-staged-send", [[session, {
-    messages: [{ id, type: "user", text }],
+    messages: [{ id, type: "user", text, time: { created: Date.now() } }],
   }]], { start: false });
   write(path.join(here.home, "agents/sessions", session, "agent.json"), JSON.stringify({
     inbox: [{ id, text, delivery: "steer", sendNow: true, held: true, startState: "preparing" }],

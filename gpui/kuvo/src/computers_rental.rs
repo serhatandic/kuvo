@@ -96,7 +96,7 @@ fn write(client: BoxClient, id: String, path: PathBuf, cx: &mut App) {
     let work = cx.background_executor().spawn(async move {
         let Ok(created) = std::fs::File::create(&file) else {
             let name = file.file_name().map_or_else(|| file.to_string_lossy().into_owned(), |name| name.to_string_lossy().into_owned());
-            return Some(format!("Kuvo Code couldn’t write “{name}” there. Pick another folder."));
+            return Some(format!("Kuvo couldn’t write “{name}” there. Pick another folder."));
         };
         let mut out = std::io::BufWriter::new(created);
         let streamed = client.export_rental(&rental, &mut out, &|closer| {

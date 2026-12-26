@@ -41,7 +41,8 @@ export async function accountStandIn(t, rental = undefined) {
       if (paused) return reply(409,{error:"sales_paused"});
       if (body.plan && soldOut) return reply(409,{error:"sold_out"});
       const id = "checkout-" + ++counter;
-      const hold = {id, ...body, state:"pending", expiresAt:end, units:2, checkoutUrl:"https://checkout.example.invalid/"+id};
+      // The box checks the payment host even here. Only pay() below advances a test checkout.
+      const hold = {id, ...body, state:"pending", expiresAt:end, units:2, checkoutUrl:"https://checkout.creem.io/"+id};
       holds.set(id,hold);
       return reply(201,body.plan ? hold : {requestId:id,checkoutUrl:hold.checkoutUrl});
     }
@@ -77,7 +78,7 @@ export async function accountStandIn(t, rental = undefined) {
     }
     if (route === "POST /v1/waitlist") { waiting=true; return reply(202,{joined:true}); }
     if (route === "DELETE /v1/waitlist") { waiting=false; return reply(204); }
-    if (route === "POST /v1/billing/portal") return reply(200,{url:"https://billing.example.invalid"});
+    if (route === "POST /v1/billing/portal") return reply(200,{url:"https://creem.io/my-orders/login/fixture"});
     return reply(404,{error:"not_found"});
   });
   await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));

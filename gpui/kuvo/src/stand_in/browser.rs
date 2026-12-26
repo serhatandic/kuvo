@@ -7,7 +7,7 @@ use kuvo_box::transport::SocketMessage;
 use serde_json::{Value, json};
 
 /// Its words, as a Mac's box says why it has no live view.
-pub const NO_VIEW_ON_MAC: &str = "Kuvo on a Mac has no browser of its own yet: its agents browse in Kuvo Code's panel on that Mac.";
+pub const NO_VIEW_ON_MAC: &str = "Agents on this Mac use Kuvo’s browser panel.";
 
 pub struct Browser {
     pub overview: bool,

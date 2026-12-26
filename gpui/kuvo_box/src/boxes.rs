@@ -48,7 +48,7 @@ pub enum Reach {
     /// This computer is checking a pairing it already knows.
     Waiting(String),
     Readd(crate::Refusal),
-    /// The list doesn't say where it is (its Kuvo Code is older, or it's known only by another
+    /// The list doesn't say where it is (its Kuvo is older, or it's known only by another
     /// computer's word): it can't be reached from here.
     Unreached,
 }

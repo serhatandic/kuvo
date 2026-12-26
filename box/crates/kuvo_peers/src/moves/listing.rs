@@ -90,7 +90,7 @@ pub(crate) fn is_mac(run: &Path) -> bool {
 }
 
 pub(super) fn checkpointed(run: &Path) -> bool {
-    match kuvo_store::link::read::<kuvo_store::link::Link>(&run.join("link.json")) {
+    match kuvo_store::link::read::<kuvo_store::link::Link>(&run.join(kuvo_store::link::NAME)) {
         Ok(link) => link.and_then(|link| link.setup)
             .is_some_and(|setup| setup.checkpointed && !setup.aside),
         Err(error) => {
@@ -455,7 +455,7 @@ pub(crate) fn register_start(
             }
             let busy=lane && { let agents=engine.agent_move().expect("agent conversation"); family.iter().any(|id| agents.running(id)) };
             let waits = if busy { super::TURN_RUNS } else { "" };
-            let trash = if is_mac(&look.run) { "the Trash" } else { "Kuvo Code’s trash folder" };
+            let trash = if is_mac(&look.run) { "the Trash" } else { "Kuvo’s trash folder" };
             let accepted = checkpointed(&look.run);
             let places: Vec<_> = view.roster.members.iter().filter(|peer| Some(peer.key) != view.roster.here).map(|peer| {
                 let key = kuvo_wire::keys::encode(&peer.key);
@@ -475,9 +475,9 @@ pub(crate) fn register_start(
                         }
                     }
                     else if !supports_moves(&view, &key, accepted) || lane && !supports_agent_moves(&view,&key) {
-                        Some((needs_update(if view.local_work_admitted() { name } else { "This computer" }), "Needs a newer Kuvo Code"))
+                        Some((needs_update(if view.local_work_admitted() { name } else { "This computer" }), "Needs a Kuvo update"))
                     } else if !sides.is_empty() && !view.advertises(&peer.key, super::SIDE_CHATS_MOVE) {
-                        Some((super::driver::sides_need_update(name, &what), "Needs a newer Kuvo Code"))
+                        Some((super::driver::sides_need_update(name, &what), "Needs a Kuvo update"))
                     } else if !standby && view.reach.peer_is_away(&key, entry.and_then(|entry| entry.heard), look.now()) {
                         Some((format!("{name} isn’t connected. Connect to it, then try again."), "Can’t be reached"))
                     } else { None };

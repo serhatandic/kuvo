@@ -84,7 +84,13 @@ test("the released beta.1 MachineBox command runs through the installed engine a
       assert.equal(actual.status, expected.status, verb);
       if (expected.settings) for (const key of Object.keys(expected.settings)) assert.deepEqual(actual.settings[key], expected.settings[key], verb);
       if ("own" in expected) assert.equal(actual.own, expected.own);
-      if (expected.body) assert.deepEqual(JSON.parse(actual.body).bots, JSON.parse(expected.body).bots);
+      if (expected.body) {
+        // The current resident can have added Chief by the time beta.1 asks for its bots.
+        const { bots, primaryBot } = JSON.parse(actual.body);
+        const added = bots.filter(bot => bot.id === primaryBot);
+        if (added.length) assert.deepEqual(added.map(bot => bot.name), ["Chief"]);
+        assert.deepEqual(bots.filter(bot => bot.id !== primaryBot), JSON.parse(expected.body).bots);
+      }
     }
     assert.equal(fs.readFileSync(path.join(home, "box/keys/KUVO_KEY_NOTION"), "utf8"), "fixture-value");
     // beta.1's Personalities.Library, met with the machine's own. The moved machine leads its
@@ -99,7 +105,7 @@ test("the released beta.1 MachineBox command runs through the installed engine a
     for (const args of [["setup"], ["leave", "a".repeat(43)], ["box", "bot-keys-refresh"], ["box", "key"]]) {
       const result = spawnSync(installedEngine, [path.join(home, "bin/kuvo-link.js"), ...args], { env: bunEnv, cwd: home, input: "", encoding: "utf8", timeout: 30000 });
       assert.equal(result.status, 2, args.join(" "));
-      assert.equal(result.stderr.trim(), "Update Kuvo Code on this Mac to use this computer.");
+      assert.equal(result.stderr.trim(), "Update Kuvo on this Mac to use this computer.");
     }
   } finally {
     await proc?.stop();

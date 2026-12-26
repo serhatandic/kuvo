@@ -712,9 +712,9 @@ fn an_item_on_a_computer_thats_away_says_so_and_offers_nothing(cx: &mut TestAppC
     assert_eq!(menu(&page, cx), Some(Field::Priority));
     keys(cx, "escape");
 
-    // One on a computer that runs an older Kuvo Code, and one on a machine shared outside your
+    // One on a computer that runs an older Kuvo, and one on a machine shared outside your
     // setup: read there, and neither takes a change from here. Each says why, as the box does.
-    for (item, why) in [("wqi_228", "old-mini needs a newer Kuvo Code to change this from here. It updates by itself: try again once it has."), ("wqi_229", "shared-box needs a newer Kuvo Code to change this from here. It updates by itself: try again once it has.")] {
+    for (item, why) in [("wqi_228", "old-mini needs a newer version of Kuvo to change this from here. It updates by itself: try again once it has."), ("wqi_229", "shared-box needs a newer version of Kuvo to change this from here. It updates by itself: try again once it has.")] {
         click(cx, "item-back");
         assert!(shown(cx, &format!("item-{item}-why")) && !shown(cx, &format!("item-{item}-more")));
         click(cx, &format!("item-{item}-why-retry"));

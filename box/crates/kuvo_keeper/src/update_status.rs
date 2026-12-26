@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::{Release, SELECTOR, fleet, prepare_command::version_order};
 
-const BLOCKED: &str = "Only a machine's own Kuvo Code folder updates itself.";
+const BLOCKED: &str = "Kuvo updates automatically only in its usual folder on this computer.";
 const STATE: ObjectFormat = ObjectFormat::additive("Box update state");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

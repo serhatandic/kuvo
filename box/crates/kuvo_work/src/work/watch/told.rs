@@ -911,7 +911,8 @@ impl Kept {
 
     fn change_told_now(&self, change: impl FnOnce(&mut Value), from: Option<&str>, until: u64) {
         // (What happened before a box followed any session isn't news.)
-        let mut told = self.told_now().unwrap_or_else(|| {
+        let kept = self.told_now();
+        let mut told = kept.clone().unwrap_or_else(|| {
             json!({ "since": until, "allKept": { "from": until, "since": until }, "sessions": {} })
         });
         let all_kept = all_kept_since(&told);
@@ -953,7 +954,9 @@ impl Kept {
             told_object.shift_remove("heardSince");
         }
         told["allKept"] = json!({ "from": all_kept, "since": told["since"] });
-        self.write("told.json", &told);
+        if kept.as_ref() != Some(&told) {
+            self.write("told.json", &told);
+        }
     }
 
     /// What's noted of `session` as it's told, as the latest told of.

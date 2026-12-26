@@ -166,6 +166,7 @@ pub(crate) fn pending_wipes(link: &Link) -> Vec<PendingWipe> {
                 || record.delivered
                 || (!local && !removed)
                 || record.resolution().is_some()
+                || left::over(link, &record, crate::lease::wall())
             {
                 return None;
             }

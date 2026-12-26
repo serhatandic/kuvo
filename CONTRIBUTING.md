@@ -1,6 +1,6 @@
-# Contributing to Kuvo Code
+# Contributing to Kuvo
 
-Kuvo Code does not accept outside pull requests or code contributions.
+Kuvo does not accept outside pull requests or code contributions.
 Bug reports and ideas are welcome as [GitHub issues](https://github.com/serhatandic/kuvo/issues).
 Report security vulnerabilities privately as described in [SECURITY.md](SECURITY.md).
 
@@ -10,7 +10,7 @@ current architecture. Keep the desktop native and put shared behavior in the box
 
 - **Native first.** Build the desktop UI in GPUI.
 - **OpenCode stays unmodified.** It is one of the coding agents, the computer's own
-  install, run through its server. Kuvo Code changes how working with an agent looks
+  install, run through its server. Kuvo changes how working with an agent looks
   and feels. Changes to how the agent itself behaves (its tools, prompts or
   providers) belong in [opencode](https://github.com/anomalyco/opencode).
 - **Few dependencies.** Lean on the system frameworks.
@@ -39,7 +39,7 @@ See [releases](docs/releases.md).
 The desktop app as a Mac bundle, for trying it on a Mac: `scripts/build-desktop-app.sh` builds
 `build/Kuvo.app` (the app, `kuvo-keys`, the icon, and the box's release with Kuvo Helper in its
 pack), signed ad hoc by default, and `scripts/check-desktop-app.sh` checks one (`--run`: a dry run
-of a copy with another bundle ID, in a home of its own). With Kuvo Code's own bundle ID (the
+of a copy with another bundle ID, in a home of its own). With Kuvo's own bundle ID (the
 default) it installs into the real `~/.kuvo-code` when opened, so open it only on a Mac or in an
 account kept for that. See [release verification](docs/releases.md) for signing and publication status.
 
@@ -47,6 +47,8 @@ The keeper's plain files are in `box/resources/keeper`. Keep the compatibility
 engine marker `@ENGINE@` where the packager expects it.
 
 ### Tests
+
+Run `node --test scripts/test_product_name.mjs` after changing text the app or agents use.
 
 Read [the testing guide](docs/testing.md) and run focused checks for the area you change and its callers:
 
@@ -201,5 +203,5 @@ and the lists they add to merge line by line:
 
 ## License
 
-Kuvo Code is source-available for noncommercial use under the
+Kuvo is source-available for noncommercial use under the
 [PolyForm Noncommercial License](LICENSE).

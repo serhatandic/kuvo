@@ -423,10 +423,10 @@ describe("Claude Code's subagents", () => {
   });
 });
 
-describe("Kuvo Code's tools for Claude Code", () => {
+describe("Kuvo's tools for Claude Code", () => {
   const box = resident();
 
-  test("before your message reaches it, Claude Code is told Kuvo Code's tools over its pipe, never on its command line, and they answer", async () => {
+  test("before your message reaches it, Claude Code is told Kuvo's tools over its pipe, never on its command line, and they answer", async () => {
     const { id } = await box.begin([...streams("$UUID", [{ type: "text", text: "Hi." }]), result(["$UUID"])]);
     await box.claude.idles(id);
     const heard = box.claude.heard();
@@ -443,7 +443,7 @@ describe("Kuvo Code's tools for Claude Code", () => {
     // (Its key stays off the command line, where any process could read it.)
     const started = heard.find(line => line.pid === pid && line.argv);
     assert.ok(!started.argv.includes("--mcp-config"), started.argv.join(" "));
-    // What Claude Code reaches with it: the relay, listing Kuvo Code's tools for that key.
+    // What Claude Code reaches with it: the relay, listing Kuvo's tools for that key.
     const [url, key] = tools.type === "http"
       ? [tools.url, tools.headers?.Authorization]
       : [tools.env?.KUVO_TOOL_RELAY, tools.env?.KUVO_TOOL_RELAY_KEY];
@@ -468,15 +468,15 @@ describe("Kuvo Code's tools for Claude Code", () => {
 });
 
 // A released box's launcher exports the engine's tools setting (`kuvo-link.js engine-config tools`),
-// which starts Kuvo Code's browser program through `sh -c`: the resident still serves Kuvo Code's
+// which starts Kuvo's browser program through `sh -c`: the resident still serves Kuvo's
 // tools itself, and Claude Code reaches them.
 const releasedTools = JSON.stringify({ mcp: { servers: { "kuvo-browser": { codemode: false, command: ["sh", "-c",
   'K="$HOME/.kuvo-code"; E="$K/engine/2.2.6/opencode"; KUVO_HOME="$K" BUN_BE_BUN=1 exec "$E" --config=/dev/null --no-env-file "$HOME/.kuvo-code/bin/kuvo-browser.js" mcp'] } } } });
 
-describe("Kuvo Code's tools for Claude Code, as a released box starts", () => {
+describe("Kuvo's tools for Claude Code, as a released box starts", () => {
   const box = resident({ env: { OPENCODE_CONFIG_CONTENT: releasedTools } });
 
-  test("with the released engine settings, Claude Code's Kuvo Code tools answer", async () => {
+  test("with the released engine settings, Claude Code's Kuvo tools answer", async () => {
     const { id } = await box.begin([...streams("$UUID", [{ type: "text", text: "Hi." }]), result(["$UUID"])]);
     await box.claude.idles(id);
     const told = box.claude.heard().filter(line => line.type === "control_request" && line.request?.subtype === "mcp_set_servers");
@@ -1224,7 +1224,7 @@ describe("Claude Code, instructions that changed as its conversation goes on", (
     const pid = box.claude.heard().filter(line => line.type === "user" && line.message.content.some(part => part.type === "text" && part.text.includes(id))).at(-1)?.pid;
     return box.claude.heard().filter(line => line.pid === pid);
   };
-  /** Kuvo Code's instructions for the session, as the box has them from its next start. */
+  /** Kuvo's instructions for the session, as the box has them from its next start. */
   async function instruct(id, entries) {
     await box.claude.stop();
     const file = path.join(box.claude.home, "agents/sessions", id, "agent.json");
@@ -1276,7 +1276,7 @@ describe("Claude Code, instructions that changed as its conversation goes on", (
     assert.equal(lastSent(id), `third ${id}`);
   });
 
-  test("a conversation from before Kuvo Code kept what it was told hears its instructions as they are now, once", async () => {
+  test("a conversation from before Kuvo kept what it was told hears its instructions as they are now, once", async () => {
     const { id } = box.next();
     await instruct(id, { "kuvo.moved": "You moved to this computer from the Old Mac." });
     await answered(id, "first", 1);
@@ -1620,7 +1620,7 @@ describe("Claude Code's background commands", () => {
   });
 
   // (claude.test.ts: "a command it leaves running shows in the bar; when it ends, the turn it starts
-  // on its own shows too"; #5205: every tool of that turn was refused, "Kuvo Code's settings don't
+  // on its own shows too"; #5205: every tool of that turn was refused, "Kuvo's settings don't
   // allow this", in a conversation with nothing asked first.)
   test("when a command it left running ends after the turn, the turn Claude Code begins on its own shows, and its tools run", async () => {
     const { id } = box.next();

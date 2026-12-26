@@ -298,7 +298,7 @@ impl Service {
         targets
     }
     pub(super) fn save_peers(&self, book: &Book) {
-        if let Err(error) = book.store(&self.peer_file) {
+        if let Err(error) = serde_json::to_vec(book).map_err(std::io::Error::other).and_then(|bytes| self.peer_file.save(&bytes)) {
             eprintln!("Couldn't keep peer limits: {error}");
         }
     }

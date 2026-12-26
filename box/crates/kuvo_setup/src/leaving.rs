@@ -12,7 +12,7 @@
 //! `install.sh --uninstall`) is this removal, asked from outside the app.
 //!
 //! What works without Kuvo stays (#5626): project folders and their branches, and the coding
-//! agents' programs on the computer's PATH (even one Kuvo Code's Install put there) and their own
+//! agents' programs on the computer's PATH (even one Kuvo's Install put there) and their own
 //! sign-ins, which the terminal shares. Kuvo never signs an agent out; only its own copies of the
 //! agents, in its folder, go with All Data.
 //!
@@ -112,7 +112,7 @@ impl Job {
             .map_err(io::Error::other)?;
         match job {
             Some(job) if job.format_version > 1 => Err(io::Error::other(
-                "This removal was asked by a newer Kuvo Code.",
+                "A newer version of Kuvo requested this removal.",
             )),
             job => Ok(job),
         }
@@ -482,7 +482,7 @@ fn carry_out(places: &Places, choice: Choice, backup: Option<&Value>, startup: S
     let mut again = Ok(());
     let mut report = Report { choice: Some(choice), ..Report::default() };
     if fs::symlink_metadata(&places.home).is_err() {
-        return Err(io::Error::other("There’s no Kuvo Code folder here."));
+        return Err(io::Error::other("There’s no Kuvo folder here."));
     }
     let records = places.files();
     // (Nothing is touched while anything of Kuvo's still runs here.)
@@ -885,7 +885,7 @@ fn output(tool: &Path, args: &[&str]) -> io::Result<String> {
 
 /// Whether the Kuvo in `home` has other computers in its setup, as it last noted them.
 pub fn in_a_setup(home: &Path) -> bool {
-    let link: Option<crate::model::Link> = Files::new(home.to_owned()).read(crate::actor::LINK).ok().flatten();
+    let link: Option<crate::model::Link> = Files::new(home.to_owned()).link().ok().flatten();
     link.is_some_and(|link| link.setup().is_ok() && link.member_list().is_ok_and(|members| members.boxes.len() > 1))
 }
 

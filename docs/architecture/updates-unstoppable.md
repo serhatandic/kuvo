@@ -17,8 +17,62 @@ Update below the running box. Each computer's own keeper (`kuvo_keeper`) fetches
 - A computer prepared with a Rust pack keeps a second signed keeper that released Macs never replace; the manifest keeps the signed single `pack` field so older readers still work. The shell launcher starts only Rust. A released TypeScript beta still calls the staged launcher for its one-time switch: the signed `kuvo-switch-from-beta` helper saves that home and stops its old writers before selecting Rust. Its ordinary starts and stops stay with the beta’s own keeper.
 - Local state: the keeper stores the latest verified signed offer in `run/keeper-feed.json`. Feed checking and preparation/selection loops are independent, so an unanswered feed can't block a cached, verified selection. Residents publish the keeper's status and can request a feed check. They cannot authorize a switch, request a peer release or clear a trial refusal. The `kuvo-keeper` binary and the compatible `kuvo-box keep` entrypoint share the code; old supervisors start the updater through `kuvo-box keep updates`.
 - **Retries.** A failed box preparation (`run/fleet-cannot.json`, with its time) is retried by itself after 60 s (the loop wakes every 30 s). A keeper refusal (`run/update-cannot`) doesn't expire: that digest is skipped until a later release is confirmed, which clears it. Try Again in Updates (`updater::try_again`) lets go of a failed preparation and asks for a look, so a person who just freed the disk doesn't wait for the next try; a refused release has no such button, as taking it again could break the computer. The old route for it still answers 409 ("The keeper retries updates on its own."). The app's own preparation retries as described below.
-- **Failed trial evidence** stays for diagnosis: `run/update-cannot` (time, version, first 12 hex digits of the pack digest), `update-cannot-reason`, `update-cannot-log`, `update-startup-progress`. The evidence stays until a confirmed release clears it or a trial fails again. These are diagnostics, never admission checks.
+- **Failed trial evidence** stays for diagnosis: `run/update-cannot` (time, version, first 12 hex digits of the pack digest), `update-cannot-reason`, `update-cannot-log`, `update-startup-progress`. The evidence stays until a confirmed release clears it or a trial fails again. The reason, log and progress are diagnostic. The shell also leaves the refusal itself when the first Rust release fails with its program still selected.
 - **Cleaning old releases:** take the exclusive lease first, skip current, staged and trial releases, rename an unleased old release to a private `.retired-` folder, then delete only that tree. Running programs and peer transfers hold shared leases.
+
+## When the new release can take work
+
+`kuvo-box/src/serve.rs` waits at one point before it starts the resident’s services.
+On an ordinary start there is no wait, watcher or extra health request. On a trial,
+`kuvo_keeper::Admission` records which `run/previous` and selected program it started with.
+The keeper can check this resident locally using the existing authenticated request, PID,
+generation and build. A Mac with its keys in the Helper also requires the selected Helper.
+No client, relay connection, lease from another computer or release feed is needed.
+
+The local listener holds ordinary calls without dispatch. The app’s own info request waits
+for a complete answer. SSH waits at the listener. The tools relay binds its previous
+local port so a held forwarder can connect without exhausting its restart allowance.
+The socket waits in the listen queue. There is no tool handler, peer link,
+reminder delivery or other background work yet. Running agents keep talking to their holders,
+which journal their output just as during any restart. The winning resident adopts them.
+On failure the connections close without a save or send acknowledgement. The caller keeps
+its input and its operation ID. Older SSH commands that write the home directly fail before
+taking input. Direct settings writes check again under the keeper’s selection lock.
+
+The native keeper removes `run/previous` last while holding the selection lock. The resident
+takes that lock and checks the selection again. On Unix the shell instead selects by the
+`bin` link. A failed first switch from beta 49 keeps Rust selected and records
+`run/update-cannot` before removing `previous`. This process must leave. The next ordinary
+start owns the retained home. A different trial, rollback in progress, replaced generation
+or changed selection never admits a waiting process. The resident flushes the decision’s
+directory before starting work. A missed notification leads to another check, never to
+permission to start.
+
+### What can move before confirmation
+
+* The installed home must already have the current folder layout. A standalone installer
+  moves older layouts with the writers stopped. The bridge saves the beta home under
+  `backups/before-rust` before the one-way switch. A trial cannot rewrite an older layout.
+* `Settings::stage` copies earlier settings into `box/settings.db` in one transaction.
+  The earlier files stay in place. The previous release can use them immediately and
+  another trial compares their recorded contents again. A settled database already
+  belongs to both releases. A pending replacement of damaged settings refuses the trial
+  so the previous writer can finish it.
+* `Taken::stage` copies earlier wake-ups and watches into `wakes.db` as `tried`.
+  They do not fire. The old release still has the originals and the next trial takes
+  them in again. For an earlier completed import, leftover file cleanup also waits.
+  Both imports stay reversible even if rollback removes the marker during a copy.
+* The setup, local identity and existing messages database are checked without conversion.
+  On a Mac with a setup the local Helper answers `/link/inspect` in place of the usual
+  identity request. It neither creates keys nor promotes a pending key. The identity
+  must match the saved membership or pass the earlier setup’s local conversion checks.
+  Discovery, startup progress, the build stamp and locks are local control records.
+  Each start publishes its own. They contain no accepted work.
+
+After confirmation Kuvo can retire old files, finish the setup conversion, move stored
+messages and receipts, open the Work Queue, bring over group chats and bot memory,
+and tidy projects. Future changes that the previous release cannot read belong here.
+No rollback copies a snapshot over a newer writer.
 
 ## Recovery from stuck processes
 

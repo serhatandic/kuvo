@@ -727,7 +727,7 @@ impl Follows {
             _ => {
                 return refused(
                     StatusCode::FORBIDDEN,
-                    "Open the conversation from Kuvo Code.",
+                    "Open the conversation from Kuvo.",
                 );
             }
         };
@@ -757,7 +757,7 @@ impl Follows {
         {
             return refused(
                 StatusCode::SERVICE_UNAVAILABLE,
-                &format!("{} needs a newer Kuvo Code to follow it from here. It updates by itself: try again once it has.", peer.name),
+                &format!("{} needs a newer version of Kuvo to follow it from here. It updates by itself: try again once it has.", peer.name),
             );
         }
         // The newest page is kept as it's carried, and answered from there while its computer

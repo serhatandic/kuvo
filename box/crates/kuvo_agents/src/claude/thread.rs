@@ -810,7 +810,7 @@ struct Actor {
     /// The account's models, for how much each holds.
     models: Catalog,
     provider: String,
-    /// The resident's, for Kuvo Code's tools and the computer's MCP servers.
+    /// The resident's, for Kuvo's tools and the computer's MCP servers.
     relay: Option<ToolRelay>,
     /// Its hold on them there.
     holder: Holder,
@@ -1112,7 +1112,7 @@ impl Actor {
         }
     }
 
-    /// Kuvo Code's tools and the computer's MCP servers, told to its Claude Code over its pipe
+    /// Kuvo's tools and the computer's MCP servers, told to its Claude Code over its pipe
     /// (never on its command line, where any process could read their keys): once for each
     /// Claude Code, and again when they change.
     async fn tell_tools(&mut self) -> io::Result<()> {
@@ -1130,7 +1130,7 @@ impl Actor {
         let request = json!({ "subtype":"mcp_set_servers", "servers":servers });
         if matches!(self.control(request).await?, wire::ReplyBody::Error) {
             // (An older Claude Code goes on without them, and is asked again next turn.)
-            eprintln!("Claude Code didn't take Kuvo Code's tools.");
+            eprintln!("Claude Code didn't take Kuvo's tools.");
         } else {
             self.pipe.as_mut().ok_or_else(stopped)?.tools = Some(key);
         }
@@ -4283,7 +4283,7 @@ fn turn_launch(
         .or_insert_with(|| "sdk-ts".into());
     env.insert("CLAUDE_CODE_SDK_READS_SESSION_STATE".into(), "1".into());
     env.insert("OPENCODE_SESSION_ID".into(), session.clone().into());
-    // A bot has one memory, Kuvo Code's, whichever agent runs it: Claude Code's own (auto memory,
+    // A bot has one memory, Kuvo's, whichever agent runs it: Claude Code's own (auto memory,
     // its MEMORY.md and memory folder for the workspace) is off for this run, and only for bots.
     if bot {
         env.insert("CLAUDE_CODE_DISABLE_AUTO_MEMORY".into(), "1".into());
@@ -4338,7 +4338,7 @@ fn turn_launch(
     ))
 }
 
-/// The servers Claude Code is told (`mcp_set_servers`): Kuvo Code's tools, and the computer's
+/// The servers Claude Code is told (`mcp_set_servers`): Kuvo's tools, and the computer's
 /// MCP servers through the relay; and what tells one set of them from another.
 async fn tool_servers(
     relay: &ToolRelay,

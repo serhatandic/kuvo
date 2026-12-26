@@ -10,6 +10,8 @@ pub(super) const REVISION: &str = "line.setup-lists-revision";
 pub(super) const CHECK: &str = "line.setup-lists-check";
 /// Reads which bots and projects changed, where one before gets all of them (`Delta::by_rows`).
 pub(super) const ROWS: &str = "line.setup-list-rows";
+/// Reads what changed of a session, where one before gets its whole row (`fields`).
+pub(super) const FIELDS: &str = "line.setup-list-fields";
 
 /// (Which sessions are at work, and what waits for the person since when, are said whether or not
 /// somebody looks: the Work Queue of every computer shows its items' statuses by it.)
@@ -101,6 +103,84 @@ fn differing<'a, T: PartialEq>(was: &BTreeMap<&'a str, &'a T>, now: &BTreeMap<&'
         now.iter().filter(|(name, row)| was.get(*name) != Some(*row)).map(|(name, row)| (*name, *row)).collect(),
         was.keys().filter(|name| !now.contains_key(*name)).copied().collect(),
     )
+}
+
+/// What `after` says otherwise than `before`: each field as it's now, or null where it's gone. None
+/// where that can't say it.
+fn changed_fields(before: &Value, after: &Value) -> Option<Value> {
+    fn changed(before: &Value, after: &Value) -> Value {
+        let (Some(was), Some(now)) = (before.as_object(), after.as_object()) else { return after.clone() };
+        let gone = was.keys().filter(|name| !now.contains_key(*name)).map(|name| (name.clone(), Value::Null));
+        gone.chain(now.iter().filter(|(name, value)| was.get(*name) != Some(*value))
+            .map(|(name, value)| (name.clone(), was.get(name).map_or_else(|| value.clone(), |was| changed(was, value))))).collect()
+    }
+    let fields = changed(before, after);
+    let mut made = before.clone();
+    set_fields(&mut made, fields.clone());
+    (made == *after).then_some(fields)
+}
+
+fn set_fields(row: &mut Value, fields: Value) {
+    match (row, fields) {
+        (Value::Object(row), Value::Object(fields)) => for (name, value) in fields {
+            if value.is_null() {
+                row.shift_remove(&name);
+            } else {
+                set_fields(row.entry(name).or_insert(Value::Null), value);
+            }
+        },
+        (row, value) => *row = value,
+    }
+}
+
+/// `delta` as it's sent to one that reads what changed of a session: `sessionFields`, by its id.
+fn by_fields(delta: &Delta, before: &Lists) -> Value {
+    let mut said = serde_json::to_value(delta).expect("delta serializes");
+    let was: BTreeMap<_, _> = {
+        let changed: BTreeSet<_> = delta.sessions.iter().map(|row| row.id.as_str()).collect();
+        before.sessions.iter().filter(|row| changed.contains(row.id.as_str())).map(|row| (row.id.as_str(), row)).collect()
+    };
+    let mut fields = serde_json::Map::new();
+    if let Some(rows) = said.get_mut("sessions").and_then(Value::as_array_mut) {
+        rows.retain(|row| {
+            let id = row["id"].as_str().unwrap_or_default();
+            let changed = was.get(id).and_then(|was| changed_fields(&serde_json::to_value(was).ok()?, row));
+            let whole = changed.is_none();
+            if let Some(changed) = changed {
+                fields.insert(id.to_owned(), changed);
+            }
+            whole
+        });
+    }
+    if !fields.is_empty() {
+        said["sessionFields"] = Value::Object(fields);
+    }
+    said
+}
+
+/// The rows that `sessionFields` makes of those here, among the others told. False where one isn't here.
+fn whole_rows(said: &mut Value, copy: &Copy<Lists>) -> bool {
+    let Some(Value::Object(mut fields)) = said.as_object_mut().and_then(|said| said.shift_remove("sessionFields")) else { return true };
+    if said["base"].as_i64() != Some(copy.at) {
+        return true; // (Not taken: it's from before, or made of something else.)
+    }
+    let mut rows = Vec::with_capacity(fields.len());
+    for row in &copy.value.sessions {
+        if let Some(changed) = fields.shift_remove(&row.id) {
+            let Ok(mut row) = serde_json::to_value(row) else { return false };
+            set_fields(&mut row, changed);
+            rows.push(row);
+        }
+    }
+    // (One a later Kuvo tells in a way this one can't read was left out, and stays so.)
+    if !fields.is_empty() && copy.short.is_none() {
+        return false;
+    }
+    match said.get_mut("sessions").and_then(Value::as_array_mut) {
+        Some(sessions) => sessions.extend(rows),
+        None => said["sessions"] = Value::Array(rows),
+    }
+    true
 }
 
 impl Delta {
@@ -269,12 +349,25 @@ pub(super) struct Has {
     groups: BTreeSet<usize>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     rows: BTreeMap<String, String>,
+    /// The digests of the parts the check doesn't know yet: they needn't come once it does.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    unread: BTreeMap<String, String>,
 }
 
 impl Has {
     pub fn same(&self) -> bool {
         self.parts.is_empty() && self.groups.is_empty()
     }
+}
+
+/// The parts a computer that just started may not have read yet, while the others keep them from
+/// before: none is said to be gone for that.
+fn unread(lists: &Lists) -> [(&'static str, bool); 3] {
+    [
+        ("agentSignedIn", lists.agent_signed_in.is_none()),
+        ("accounts", lists.accounts.is_none()),
+        ("asked", lists.asked.is_none()),
+    ]
 }
 
 /// Past this many sessions in the groups that differ, all the lists go again.
@@ -335,7 +428,10 @@ pub(super) fn compare(check: &Value, kept: Option<&Copy<Lists>>) -> Option<Has> 
         .filter(|(_, (mine, told))| digest(mine) != **told)
         .map(|(n, _)| n)
         .collect();
+    let none = digest(&None::<()>);
     let has = Has {
+        unread: unread(&kept.value).iter().filter(|(name, none_here)| !none_here && check.parts.get(*name) == Some(&none))
+            .map(|(name, _)| ((*name).to_owned(), mine[*name].clone())).collect(),
         at: check.at,
         base: kept.at,
         // (A part one of the two doesn't know differs.)
@@ -350,14 +446,8 @@ pub(super) fn compare(check: &Value, kept: Option<&Copy<Lists>>) -> Option<Has> 
 fn difference(lists: &Lists, check: &Check, has: &Has, at: Millis) -> Option<Delta> {
     let differs = |name: &str| has.parts.contains(name);
     // (A change says what a part is now, never that it's gone.)
-    let unsaid = [
-        ("agentSignedIn", lists.agent_signed_in.is_none()),
-        ("accounts", lists.accounts.is_none()),
-        ("asked", lists.asked.is_none()),
-        ("bots", lists.bots.is_none()),
-    ];
     if has.parts.iter().any(|name| !check.parts.contains_key(name))
-        || unsaid.iter().any(|(name, gone)| *gone && differs(name))
+        || lists.bots.is_none() && differs("bots")
         || has.groups.iter().any(|group| *group >= check.rows.len())
     {
         return None;
@@ -410,6 +500,8 @@ pub(super) struct SendState {
     latest_revision: Millis,
     // It asked while they were taken to be on their way: they go again if it doesn't confirm them.
     asked: bool,
+    // What it has of the parts that weren't read here yet when it compared.
+    unread: BTreeMap<String, String>,
     legacy: Option<([u8; 32], Millis)>,
 }
 impl SendState {
@@ -449,11 +541,32 @@ impl SendState {
         let at = now.max(self.latest_revision.saturating_add(1));
         // (The lists go whole at the next round otherwise.)
         let Some(delta) = difference(&lists, &check, has, at) else { return true };
+        self.unread = has.unread.clone();
+        if delta.empty() {
+            self.acknowledged = Some((has.base, lists));
+            self.checked = false;
+            return true;
+        }
         self.latest_revision = at;
         if send_content(relay, host, "setupListsDelta", &serde_json::to_value(delta).expect("delta serializes"), now, long).await {
             self.pending = Some((at, now, lists));
         }
         false
+    }
+
+    /// Takes a part that's read by now as told, where it's what the other computer kept.
+    fn read_since(&mut self, current: &Lists) {
+        let Some((_, told)) = self.acknowledged.as_mut().filter(|_| !self.unread.is_empty()) else { return };
+        for ((name, before), (_, now)) in unread(told).into_iter().zip(unread(current)) {
+            if !before || now { continue; }
+            let Some(theirs) = self.unread.remove(name) else { continue };
+            match name {
+                "agentSignedIn" if theirs == digest(&current.agent_signed_in) => Arc::make_mut(told).agent_signed_in = current.agent_signed_in,
+                "accounts" if theirs == digest(&current.accounts) => Arc::make_mut(told).accounts = current.accounts.clone(),
+                "asked" if theirs == digest(&current.asked) => Arc::make_mut(told).asked = current.asked.clone(),
+                _ => {}
+            }
+        }
     }
 
     /// Old peers get the original whole-copy spelling. Both formats share
@@ -551,6 +664,7 @@ impl SendState {
             Some((at, sent, pending)) => (*at, *sent, pending.clone()),
             None => (now.max(self.latest_revision.saturating_add(1)), now, current),
         };
+        self.read_since(&current);
         let (field, content) = if let Some((base, old)) = self.acknowledged.as_ref() {
             // Older readers age out the copy by its own receipt time, even while
             // receiving activity. Only they still need a periodic list revision.
@@ -564,11 +678,10 @@ impl SendState {
                 return confirm.then_some(*base);
             }
             let delta = if peer.supports(ROWS) { delta.by_rows(old) } else { delta };
-            (
-                "setupListsDelta",
-                serde_json::to_value(delta).expect("delta serializes"),
-            )
+            let content = if peer.supports(FIELDS) { by_fields(&delta, old) } else { serde_json::to_value(delta).expect("delta serializes") };
+            ("setupListsDelta", content)
         } else {
+            self.unread.clear();
             let mut value = serde_json::to_value(current.as_ref()).expect("lists serialize");
             value["at"] = json!(at);
             ("setupLists", value)
@@ -694,7 +807,10 @@ pub(super) fn take(
     copies: &mut BTreeMap<ComputerKey, Arc<Copy<Lists>>>,
     journals: &mut Journals,
 ) -> io::Result<Option<Millis>> {
-    let Some(said) = whole(key, value, pending) else { return Ok(None) };
+    let Some(mut said) = whole(key, value, pending) else { return Ok(None) };
+    if copies.get(&key).is_some_and(|copy| !whole_rows(&mut said, copy)) {
+        return Ok(Some(0));
+    }
     let (delta, partly) = later::partly(|| Delta::deserialize(&said));
     let Ok(delta) = delta else { return Ok(None) };
     if let Some(before) = copies.get(&key) {
@@ -716,6 +832,14 @@ pub(super) fn take(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[allow(clippy::too_many_arguments)]
+    fn take_copy(
+        run: &Path, key: ComputerKey, file: &str, value: Option<Value>, seen: Millis,
+        parts: &mut BTreeMap<ComputerKey, Parts>, copies: &mut BTreeMap<ComputerKey, Arc<Copy<Lists>>>,
+    ) -> io::Result<Option<Millis>> {
+        super::super::take_copy(key, value, seen, parts, copies, |copy| copy.keep(&copy_path(run, &key, file)))
+    }
 
     fn inventory() -> Lists {
         let local = json!({
@@ -770,15 +894,69 @@ mod tests {
         made.sessions.sort_by(|a, b| a.id.cmp(&b.id));
         assert_eq!(made, now);
 
-        // What a change can't say, or too much of it, goes whole.
+        // What this computer hasn't read yet isn't gone: nothing goes for it, and nothing is lost.
         kept = now.clone();
         kept.agent_signed_in = Some(true);
-        assert!(sent(&now, &kept).is_none());
+        kept.asked = Some(Default::default());
+        let (rows, delta) = sent(&now, &kept).expect("a change, not all of it");
+        assert!(rows == 0 && delta.empty());
+        let told = compare(&json!(Check::of(&now, 90)), Some(&copy(&kept))).unwrap().unread;
+        let state = |current: &Lists| {
+            let mut state = SendState { acknowledged: Some((40, Arc::new(now.clone()))), unread: told.clone(), ..Default::default() };
+            state.read_since(current);
+            Delta::between(&state.acknowledged.unwrap().1, current, 40, 91)
+        };
+        // Read later, it goes only where it isn't what the other computer kept.
+        assert!(state(&kept).empty());
+        kept.agent_signed_in = Some(false);
+        let later = state(&kept);
+        assert!(later.agent_signed_in == Some(false) && later.asked.is_none());
+
+        // Too much of it goes whole.
         kept = now.clone();
         for row in &mut kept.sessions {
             Arc::make_mut(row).facts.title = Some("All of them".into());
         }
         assert!(sent(&now, &kept).is_none());
+    }
+
+    /// What changed of a session goes, and makes the same row there.
+    #[test]
+    fn a_changed_session_tells_its_changed_fields() {
+        let scratch = tempfile::tempdir().unwrap();
+        let key = [1; 32];
+        let (mut parts, mut copies, mut journals) = (BTreeMap::new(), BTreeMap::new(), Journals::default());
+        let before = inventory();
+        let mut full = serde_json::to_value(&before).unwrap();
+        full["at"] = json!(10);
+        take_copy(scratch.path(), key, LIST_FILE, Some(full), 10, &mut parts, &mut copies).unwrap();
+        let mut after = before.clone();
+        Arc::make_mut(&mut after.sessions[7]).facts.title = Some("Another name".into());
+        Arc::make_mut(&mut after.sessions[8]).facts.title = None;
+        let mut new = (*after.sessions[9]).clone();
+        new.id = "ses_9999".into();
+        after.sessions.push(Arc::new(new));
+        after.sessions.remove(20);
+        let told = by_fields(&Delta::between(&before, &after, 10, 11), &before);
+        assert_eq!(told["sessionFields"]["ses_0007"], json!({"facts":{"title":"Another name"}}));
+        assert_eq!(told["sessions"].as_array().unwrap().len(), 1, "a new one goes whole");
+        assert_eq!(told["gone"], json!(["ses_0020"]));
+        let take = |told: Value, parts: &mut _, copies: &mut _, journals: &mut _| take(scratch.path(), key, told, 11, parts, copies, journals).unwrap();
+        // Made of something else, or of one that isn't here: it asks for all.
+        let mut other = told.clone();
+        other["base"] = json!(9);
+        assert_eq!(take(other, &mut parts, &mut copies, &mut journals), Some(0));
+        let mut other = told.clone();
+        other["sessionFields"]["ses_unknown"] = json!({"place":"bridge"});
+        assert_eq!(take(other, &mut parts, &mut copies, &mut journals), Some(0));
+        assert_eq!(take(told.clone(), &mut parts, &mut copies, &mut journals), Some(11));
+        assert_eq!(copies[&key].value, after);
+        assert_eq!(take(told, &mut parts, &mut copies, &mut journals), Some(11), "the same mail again");
+        // What's kept is as any Kuvo reads it.
+        assert!(!fs::read_to_string(copy_path(scratch.path(), &key, JOURNAL_FILE)).unwrap().contains("sessionFields"));
+        // A field that's null can't be told so: that row goes whole.
+        assert!(changed_fields(&json!({"a":{"b":1}}), &json!({"a":{"b":null}})).is_none());
+        assert_eq!(changed_fields(&json!({"a":[1],"c":2}), &json!({"a":[1,2]})), Some(json!({"a":[1,2],"c":null})));
     }
 
     /// A computer that updates tells its rows' coding agents as any changed row: they're kept, and

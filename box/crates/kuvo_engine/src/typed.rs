@@ -256,7 +256,7 @@ pub(crate) fn author(caller: &Caller) -> Result<String, Refusal> {
         ) => Ok("computer".into()),
         Caller::Local(_) => Err(Refusal::new(
             StatusCode::FORBIDDEN,
-            "Open the conversation as a paired Kuvo Code client.",
+            "Open the conversation as a paired Kuvo client.",
         )),
     }
 }

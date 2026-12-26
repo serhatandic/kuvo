@@ -142,7 +142,9 @@ impl Owner {
         let code_ends = self.code_until().map(|until| {
             Instant::now() + Duration::from_millis(until.saturating_sub(lease::wall()).max(1))
         });
-        let until = [self.next, self.next_edits, *maintenance, code_ends, self.usage.quiet_until]
+        // (And one it told that it was removed may still answer.)
+        self.unlink_answers = self.unlink_answers.filter(|until| *until > Instant::now());
+        let until = [self.next, self.next_edits, *maintenance, code_ends, self.unlink_answers, self.usage.quiet_until]
             .into_iter()
             .flatten()
             .min();
@@ -217,6 +219,9 @@ impl Owner {
         }
         if self.pending_maintenance() && maintenance.is_none() {
             *maintenance = Some(Instant::now() + Duration::from_secs(2));
+        }
+        if self.lease.removals_done && let Err(error) = self.look_at_removals().await {
+            eprintln!("asking what a removed computer said: {error}");
         }
         // (With no lease to keep, `tick` ends its own timer once it has run. Ended here, a look still
         // due would never happen: the first one, when a request comes before it.)

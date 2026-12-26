@@ -1043,7 +1043,7 @@ impl Lanes {
         let run = self.engine.home.join("run");
         let mut routing = kuvo_os::watch::FileSet::new(hub);
         routing.set_targets(
-            vec![run.join("link.json")],
+            vec![run.join(kuvo_store::link::NAME)],
             vec![
                 (run.join("moves"), false),
                 (run.join("moves/decisions"), false),
@@ -2200,7 +2200,7 @@ pub(crate) fn register(engine: &Engine, list: LocalSessions, routes: &mut Regist
             let changed = || Refusal::new(StatusCode::CONFLICT, "Open the conversation on its current computer to send this message.");
             let target = Target::for_session(&here, &call, &session).map_err(|error| {
                 if error.reply().status == StatusCode::NOT_FOUND { changed() } else {
-                    Refusal::new(StatusCode::FORBIDDEN, "Open this from a paired Kuvo Code client.")
+                    Refusal::new(StatusCode::FORBIDDEN, "Open this from a paired Kuvo client.")
                 }
             })?;
             if target.owner == "here" { return Err(changed()); }

@@ -72,6 +72,8 @@ struct Script {
     gate: Option<Arc<Notify>>,
     /// Its thread opens (its agent started) only once this says so.
     opening: Option<Arc<Notify>>,
+    /// The next turn waits for cancellation before it can send its prompt.
+    starting: Option<Arc<Notify>>,
     /// Its turns say their first words only once this says so, and say so back once they're
     /// answered (saved, or kept to be).
     words: Option<Arc<Notify>>,
@@ -123,6 +125,7 @@ fn script() -> Shared {
         missed: Vec::new(),
         gate: None,
         opening: None,
+        starting: None,
         words: None,
         spoke: 0,
         resolve: None,
@@ -274,6 +277,12 @@ impl Thread for StandThread {
     ) -> AdapterCall<'_, Arc<dyn ActiveTurn>> {
         let script = self.0.clone();
         Box::pin(async move {
+            let starting = script.lock().unwrap().starting.take();
+            if let Some(starting) = starting {
+                starting.notify_one();
+                input.start_cancel.cancelled().await;
+                return Err(std::io::ErrorKind::Interrupted.into());
+            }
             let continuity = script.lock().unwrap().continuity;
             let text = match &input.kind {
                 TurnKind::Prompt(prompt) if continuity => {

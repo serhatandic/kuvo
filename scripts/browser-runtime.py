@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Pins the browser Kuvo Code runs on machines: on Linux in box/resources/browser/linux.json,
+"""Pins the browser Kuvo runs on machines: on Linux in box/resources/browser/linux.json,
 on Macs in mac.json beside it. Each box sets it up itself from these (KuvoLink's PROTOCOL.md, "The
 browser on a machine"): rebuild the Rust box after running this.
 

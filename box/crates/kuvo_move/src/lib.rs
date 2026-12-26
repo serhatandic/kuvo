@@ -181,12 +181,11 @@ pub fn open_with_released_launch(
 
 fn check_writers(disk: &Disk) -> Result<(), Error> {
     let link = disk.path("run/link.pid")?;
-    let link_pid = files::read(&link)?
-        .and_then(|bytes| String::from_utf8_lossy(&bytes).trim().parse::<u32>().ok());
+    let link_pid = files::read_process(&link)?;
     require_stopped(link, link_pid)?;
     for relative in ["run/serve.json", "run/bridge.json"] {
         let record = disk.path(relative)?;
-        let pid = json_at::<ValueWithPid>(&record)?.and_then(|value| value.pid);
+        let pid = files::read_process::<ValueWithPid>(&record)?.and_then(|value| value.pid);
         require_stopped(record, pid)?;
     }
     Ok(())
@@ -212,7 +211,7 @@ struct Journal {
 }
 
 fn app_source(app: &Path) -> Result<Option<install::Verdict>, Error> {
-    for file in ["setup-card.json", "link.json", "serve.json", "keeper.json"] {
+    for file in ["setup-card.json", kuvo_store::link::NAME, "serve.json", "keeper.json"] {
         if metadata(&app.join("box/run").join(file))?.is_some() {
             return Ok(Some(install::Verdict::AppBox));
         }

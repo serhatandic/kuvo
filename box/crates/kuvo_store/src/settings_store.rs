@@ -332,9 +332,23 @@ impl Settings {
     /// The running Kuvo starts with them. What an earlier version kept in files is brought in
     /// first, all of it or nothing.
     pub fn start(&self) -> io::Result<()> {
+        self.bring_in(crate::kuvo_updates::on_trial(&self.home))
+    }
+
+    /// A rollback can remove the trial marker while SQLite waits. The
+    /// import must still leave the earlier files authoritative. A pending
+    /// replacement of unreadable settings belongs to the previous writer.
+    pub fn stage(&self) -> io::Result<()> {
+        if start_over::begun(&self.home)? {
+            return Err(io::Error::other("The previous settings replacement is still pending."));
+        }
+        self.bring_in(true)
+    }
+
+    fn bring_in(&self, on_trial: bool) -> io::Result<()> {
         self.with(|db| {
             let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            earlier_files::bring_all(&transaction, &self.home)?;
+            earlier_files::bring_all(&transaction, &self.home, on_trial)?;
             #[cfg(debug_assertions)]
             stop_for_test("before-commit", "start", true);
             transaction.commit()?;

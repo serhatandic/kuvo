@@ -112,10 +112,11 @@ pub struct Reading {
     /// When a change was first seen (s): a second look is to agree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seen: Option<i64>,
-    /// The person was asked about its check on this computer, before a conversation that asks before
-    /// commands set it. (Only here: it doesn't go along when they move.)
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub asked: bool,
+    /// What the person allowed its check with (a digest of the command, its folder and your rules
+    /// that ask about it), where one is needed. (Only on this computer: it doesn't go along when
+    /// they move.)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consent: Option<String>,
     /// Why its check may not run on its own now (its conversation was told), until it may.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub waits: Option<Waits>,
@@ -130,7 +131,7 @@ pub struct Reading {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Waits {
-    /// Its conversation asks before commands here, and nobody was asked about this one.
+    /// Its conversation, or a rule of the person's, asks before this command, and they didn't allow it.
     Asks,
     /// The person's rules here refuse it.
     Refused,

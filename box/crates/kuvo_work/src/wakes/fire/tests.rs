@@ -117,6 +117,12 @@ fn watch(check: &str) -> Watch {
 }
 
 impl Home {
+    /// What the person's yes to `check` is kept as, for the watch of `place` in `session`.
+    async fn yes(&self, place: &str, session: &Value, check: &str) -> Option<String> {
+        let place = self.places.database.read(|tables| tables.place(place)).unwrap().unwrap();
+        weigh(self.root.path(), session, self.places.watch_directory(&place), check).await.unwrap().consent
+    }
+
     fn chat(&self, session: &str, wakes: &[Wake]) {
         self.keep(Place { id: session.into(), session: Some(session.into()), directory: "/work".into(), ..Place::default() }, wakes);
     }
@@ -660,11 +666,12 @@ async fn a_watch_the_person_was_asked_about_runs_where_they_were() {
     let env = check::environment();
     let home = home();
     home.chat("ses_ada", &[]);
-    let asked = Watch { reading: kept::Reading { asked: true, ..Default::default() }, ..watch("echo same") };
-    home.put_watch("ses_ada", &asked);
     let engine = engine_with(&[("ses_ada", in_mode("ses_ada", "askFirst"))]);
+    let yes = home.yes("ses_ada", &engine.sessions["ses_ada"], "echo same").await;
+    assert!(yes.is_some());
+    home.put_watch("ses_ada", &Watch { reading: kept::Reading { consent: yes.clone(), ..Default::default() }, ..watch("echo same") });
     home.round(&engine, NOW).watches(&env).await;
-    assert_eq!((home.watch("ses_ada").reading.last, home.watch("ses_ada").reading.asked), (Some(check::sum("same")), true));
+    assert_eq!((home.watch("ses_ada").reading.last, home.watch("ses_ada").reading.consent), (Some(check::sum("same")), yes));
     kuvo_store::settings::save(home.root.path(), json!({"permissions": [{"action": "shell", "resource": "echo *", "effect": "deny"}]}).as_object().unwrap()).unwrap();
     home.round(&engine, NOW + 300).watches(&env).await;
     assert_eq!(home.watch("ses_ada").reading.waits, Some(Waits::Refused));
@@ -672,7 +679,7 @@ async fn a_watch_the_person_was_asked_about_runs_where_they_were() {
     let (carried, all) = (tempfile::tempdir().unwrap(), home.places.database.read(|tables| tables.all("ses_ada")).unwrap().unwrap());
     all.save_as_files(carried.path()).unwrap();
     let there = kept::Contents::carried(carried.path(), "ses_ada").unwrap().unwrap();
-    assert_eq!((there.watches[0].check.as_str(), there.watches[0].reading.asked, there.watches[0].reading.waits), ("echo same", false, None));
+    assert_eq!((there.watches[0].check.as_str(), there.watches[0].reading.consent.clone(), there.watches[0].reading.waits), ("echo same", None, None));
 }
 
 /// A conversation that can't be read just now says nothing of its mode: its watch waits a round.
@@ -689,4 +696,38 @@ async fn a_watch_waits_while_its_conversation_cant_be_read() {
     engine.down = false;
     home.round(&engine, NOW).watches(&check::environment()).await;
     assert!(home.watch("bot_ada").reading.last.is_some());
+}
+
+/// Their yes was to one command in one folder, for the rules that asked: a rule about it that's new
+/// asks again, and what it last heard stays meanwhile.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_new_rule_about_an_allowed_check_asks_again() {
+    let env = check::environment();
+    for (approval, effect) in [("fullAccess", "deny"), ("fullAccess", "ask"), ("askFirst", "deny"), ("askFirst", "ask")] {
+        let home = home();
+        let folder = home.bot("bot_ada", "ses_ada", &[]);
+        let mut session = in_mode("ses_ada", approval);
+        session["directory"] = json!(folder);
+        let engine = engine_with(&[("ses_ada", session.clone())]);
+        let settings = |permissions: Value| kuvo_store::settings::save(home.root.path(), json!({"permissions": permissions}).as_object().unwrap()).unwrap();
+        settings(json!([]));
+        let consent = home.yes("bot_ada", &session, "echo ran >> ran").await;
+        assert_eq!(consent.is_some(), approval == "askFirst");
+        home.put_watch("bot_ada", &Watch { reading: kept::Reading { consent, ..Default::default() }, ..watch("echo ran >> ran") });
+        let runs = || fs::read_to_string(folder.join("ran")).unwrap_or_default().lines().count();
+        home.round(&engine, NOW).watches(&env).await;
+        let last = home.watch("bot_ada").reading.last;
+        assert_eq!((runs(), last.is_some()), (1, true));
+        settings(json!([{"action": "shell", "resource": "echo ran*", "effect": effect}]));
+        for time in [NOW + 300, NOW + 600] {
+            home.round(&engine, time).watches(&env).await;
+            let kept = home.watch("bot_ada").reading;
+            assert_eq!((runs(), &kept.last, engine.sent.lock().unwrap().len()), (1, &last, 1), "{approval} {effect}");
+            assert_eq!(kept.waits, Some(if effect == "deny" { Waits::Refused } else { Waits::Asks }));
+        }
+        settings(json!([]));
+        home.round(&engine, NOW + 900).watches(&env).await;
+        assert_eq!((runs(), home.watch("bot_ada").reading.waits, engine.sent.lock().unwrap().len()), (2, None, 1));
+    }
 }
