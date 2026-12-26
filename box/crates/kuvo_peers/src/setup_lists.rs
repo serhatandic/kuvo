@@ -811,6 +811,7 @@ impl Resident {
         roster: Roster,
         endpoint: Option<Arc<relay::Endpoint>>,
     ) -> Self {
+        prune_copies(&run, &roster);
         let mut lists = read_copies(&run, &roster, LIST_FILE);
         let mut list_journals = delta::Journals::default();
         list_journals.replay(&run, &mut lists);
@@ -1266,6 +1267,33 @@ impl Resident {
                     beat = true;
                 },
             }
+            // Only a changed accepted membership retires copies. Going offline never does.
+            let removed = {
+                let before = publish.borrow();
+                !Arc::ptr_eq(&before.roster, &self.view.roster)
+                    && before.roster.members.iter().any(|old| self.view.roster.member(&old.key).is_none())
+            };
+            if removed {
+                let roster = self.view.roster.clone();
+                let member = |key: &ComputerKey| roster.member(key).is_some();
+                self.view.lists.retain(|key, _| member(key));
+                self.view.models.retain(|key, _| member(key));
+                self.view.earlier_accounts.retain(|key, _| member(key));
+                self.view.notice_copies.retain(|key, _| member(key));
+                self.view.archive_copies.retain(|key, _| member(key));
+                self.view.activities.retain(|key, _| member(key));
+                self.agents_told.retain(|key, _| member(key));
+                self.list_parts.retain(|key, _| member(key));
+                self.notice_parts.retain(|key, _| member(key));
+                self.bell_parts.retain(|key, _| member(key));
+                self.bell_revisions.retain(|key, _| member(key));
+                self.archive_parts.retain(|key, _| member(key));
+                self.activity_parts.retain(|key, _| member(key));
+                self.model_parts.retain(|key, _| member(key));
+                self.models_asked.retain(|key, _| member(key));
+                let run = self.run.clone();
+                let _ = tokio::task::spawn_blocking(move || prune_copies(&run, &roster)).await;
+            }
             // Only a changed view is told to those who follow it: every mail from another computer
             // woke them all to work out what they show again (#5165, #5276). One that judges the
             // others by the clock wakes for that itself (`View::next_shown_change`); the minute's
@@ -1711,7 +1739,25 @@ async fn relay_event(relay: &mut Option<Relay>) -> Option<relay::Event> {
     }
 }
 
-fn copy_path(run: &Path, key: &ComputerKey, file: &str) -> PathBuf {
+/// The only entries we own here are cache directories named by canonical computer keys.
+fn prune_copies(run: &Path, roster: &Roster) {
+    let root = run.join("peers");
+    if !root.symlink_metadata().is_ok_and(|entry| entry.is_dir()) { return; }
+    let Ok(entries) = fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(key) = kuvo_wire::keys::decode_exact::<32>(name) else { continue };
+        if encode(&key) != name || roster.member(&key).is_some() || !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        if let Err(error) = kuvo_store::files::remove_tree_synced(&entry.path()) {
+            eprintln!("Removing old peer copies: {error}");
+        }
+    }
+}
+
+pub(crate) fn copy_path(run: &Path, key: &ComputerKey, file: &str) -> PathBuf {
     run.join("peers").join(encode(key)).join(file)
 }
 
@@ -2036,6 +2082,31 @@ mod announced_tests {
         let first = include_str!("setup_lists/told_first.txt").lines().collect::<Vec<_>>();
         assert!(first.len() <= 300, "{} names told first", first.len());
         for name in told.iter().filter(|name| first.contains(name)) { assert!(read.contains(name), "{name} is past what it reads"); }
+    }
+
+    #[tokio::test]
+    async fn cached_pages_follow_membership_across_restarts_and_removal() {
+        let home = tempfile::tempdir().unwrap();
+        let run = home.path().join("run");
+        let file = |key| copy_path(&run, &key, "reads/page.json");
+        for key in [[7; 32], [8; 32]] {
+            let path = file(key);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"{}").unwrap();
+        }
+        let mut roster = other_computer();
+        roster.here = Some([1; 32]);
+        let peers = ResidentPeers::start(home.path(), roster.clone(), None, None, Arc::new(|| 1000)).await.unwrap();
+        assert!(file([7; 32]).exists(), "an offline member stays");
+        assert!(!file([8; 32]).exists(), "removed before restart");
+        let mut reader = peers.reader();
+        roster.members.clear();
+        let (_send, rosters) = watch::channel(Some(Arc::new(roster)));
+        peers.follow_setup_roster(rosters).await;
+        while !reader.view().roster.members.is_empty() {
+            reader.changed().await.unwrap();
+        }
+        assert!(!file([7; 32]).exists(), "removed while running");
     }
 
     fn other_computer() -> Roster {

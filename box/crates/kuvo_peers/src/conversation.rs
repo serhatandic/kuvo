@@ -1,11 +1,10 @@
 //! The last page of a conversation carried from a peer, without large inline attachments.
 
 use std::{
-    fs, io,
+    io,
     path::{Path, PathBuf},
 };
 
-use kuvo_wire::keys::encode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -31,7 +30,7 @@ pub fn valid_session(id: &str) -> bool {
 }
 
 fn folder(run: &Path, key: &ComputerKey) -> PathBuf {
-    run.join("peers").join(encode(key)).join("conversations")
+    crate::setup_lists::copy_path(run, key, "conversations")
 }
 
 pub fn load(run: &Path, key: &ComputerKey, session: &str) -> Option<Page> {
@@ -61,26 +60,7 @@ pub fn keep(run: &Path, key: &ComputerKey, session: &str, mut page: Page) -> io:
     }
     page.data.truncate(count);
     kept::write(&path, &page)?;
-    let mut copies: Vec<_> = fs::read_dir(directory)?
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-        .collect();
-    if copies.len() > MAX_PAGES {
-        copies.sort_by_key(|entry| {
-            (
-                entry
-                    .metadata()
-                    .and_then(|metadata| metadata.modified())
-                    .ok(),
-                entry.file_name(),
-            )
-        });
-        let prune = copies.len() - MAX_PAGES;
-        for entry in copies.into_iter().take(prune) {
-            fs::remove_file(entry.path())?;
-        }
-    }
-    Ok(())
+    kept::trim_pages(&directory, MAX_PAGES, &[&path])
 }
 
 fn without_inline(value: &mut Value) -> usize {
