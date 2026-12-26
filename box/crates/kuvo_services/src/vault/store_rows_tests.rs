@@ -1,7 +1,7 @@
 //! What must hold of `vault.db` whatever happens: stopped or refused at any step, a full disk, a
 //! Keychain that won't, a file that's lost, damaged or old, and the way there from the files.
 use super::*;
-use crate::vault::{cut_at, helper::Launch};
+use crate::vault::{copies::{Catalogue, Returned}, cut_at, helper::Launch};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use kuvo_store::vault_rows::VaultRows;
 use serde_json::json;
