@@ -24,8 +24,8 @@ const ELSEWHERE: &str = "That conversation asks before running commands, and a w
 pub(crate) enum By<'a> {
     /// The tool, called by its conversation or a subagent of it: Kuvo asks them.
     Tool(&'a str, &'a CancellationToken),
-    /// `kuvo-wake`, typed in the conversation itself: what asks before its commands asked them about
-    /// that one, which has the check written out.
+    /// `kuvo-wake`, typed in the conversation itself: Kuvo asks them there. (What asks before its
+    /// commands may have been told Always for `kuvo-wake`, whatever the check.)
     Shell,
     /// Anyone else: nobody was asked.
     Other,
@@ -122,8 +122,7 @@ impl Wakes {
         }
         let (caller, cancel) = match by {
             By::Tool(caller, cancel) if weighed.consent.is_some() || caller != session => (caller, cancel.clone()),
-            // (A rule about the check itself always gets its own answer.)
-            By::Shell if weighed.ruled => (session, CancellationToken::new()),
+            By::Shell if weighed.consent.is_some() => (session, CancellationToken::new()),
             By::Other if weighed.consent.is_some() => return Err(Not::now(ELSEWHERE)),
             _ => return Ok(weighed),
         };
