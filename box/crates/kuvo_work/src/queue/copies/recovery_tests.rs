@@ -348,3 +348,24 @@ fn a_later_beta_edit_of_a_different_field_does_not_redate_the_title() {
     assert!(kept.item["notes"].to_string().contains("Second"));
     assert_eq!(kept.item["priority"], "high");
 }
+
+#[test]
+fn an_unstamped_title_does_not_inherit_a_beta_priority_edits_time() {
+    let mut restored = base();
+    let mut current = restored.clone();
+    for (at, title) in [(2, "Y"), (3, "Z")] {
+        let was = current.item.clone();
+        current.item["title"] = title.into();
+        current.item["updated"]["at"] = at.into();
+        reconcile::record(&was, &mut current.item, "member", at);
+    }
+    restored.item["priority"] = "high".into();
+    restored.item["events"] = json!([{"kind":"edited","by":{"user":true},"fields":["priority"],"at":9}]);
+    restored.item["updated"]["at"] = 9.into();
+    let kept = reconcile::join(&current, &restored);
+    assert_eq!(kept.item["title"], "Z");
+    assert_eq!(kept.item["priority"], "high");
+    assert!(kept.item["notes"].to_string().contains("Sow"));
+    assert_eq!(reconcile::join(&restored, &kept), kept);
+    assert_eq!(reconcile::join(&kept, &current), kept);
+}

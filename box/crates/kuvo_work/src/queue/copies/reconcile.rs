@@ -195,7 +195,7 @@ fn version(item: &Value, key: &str, value: &Value) -> Stamp {
             return saved;
         }
         // A beta 104 writer preserved a stamp on a value it replaced.
-        let edited = last_edit(item, key).map(time).unwrap_or_else(|| clock(item));
+        let edited = last_edit(item, key).map(time).unwrap_or_default();
         return Stamp(edited.max(saved.0.saturating_add(1)), String::new(), hash, saved.2);
     }
     let event = last_edit(item, key);
@@ -203,10 +203,12 @@ fn version(item: &Value, key: &str, value: &Value) -> Stamp {
         time(event)
     } else if key.starts_with("n:") {
         time(value)
-    } else if item[CLOCK].is_object() {
-        time(&item["created"])
+    } else if key == "removed" && value.is_object() {
+        time(value)
     } else {
-        time(&item["updated"]).max(time(&item["removed"]))
+        // An earlier release dates the row even for a change to another field.
+        // Without a corresponding event we know only when the field was born.
+        time(&item["created"])
     };
     Stamp(at, String::new(), hash, String::new())
 }
@@ -268,8 +270,11 @@ impl Merge<'_> {
         if won.2 != lost.2
             && won.3 != lost.2
             && (!key.starts_with("n:") || a[0]["text"] != b[0]["text"])
-            && (!lost.3.is_empty() || last_edit(loser, key).is_some())
-            && (!won.3.is_empty() || last_edit(winner, key).is_some())
+            // A real value on the original item is evidence too. It can predate
+            // stamps or outlive the 50 events through which we knew its author.
+            && (!lost.3.is_empty() || last_edit(loser, key).is_some() || !old.is_null())
+            && (!won.3.is_empty() || last_edit(winner, key).is_some()
+                || winner["created"] == loser["created"] && !words(key, if take { b } else { a }).is_null())
             && (matches!(
                 key,
                 "title"
