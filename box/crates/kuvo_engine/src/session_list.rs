@@ -1049,7 +1049,14 @@ impl Checkpoint {
                 } else if let Some(old) = old {
                     let (changed, gone) = writing.sessions.rows.changed_since(&old.sessions.rows, Arc::ptr_eq);
                     for (id, row) in changed {
-                        rows.push((id.clone(), Some(serde_json::to_string(row)?)));
+                        let text = serde_json::to_string(row)?;
+                        // (One changed only in what isn't saved stays as it is.)
+                        if match old.sessions.get(id) {
+                            Some(old) => serde_json::to_string(old)? != text,
+                            None => true,
+                        } {
+                            rows.push((id.clone(), Some(text)));
+                        }
                     }
                     rows.extend(gone.into_iter().map(|id| (id.clone(), None)));
                 }
@@ -1722,7 +1729,8 @@ struct Facts {
     has_run: bool,
     #[serde(skip)]
     work_provider: Option<String>,
-    /// A bot's own conversation's model, for what keeps it with the bot.
+    /// A bot's own conversation's model, for what keeps it with the bot. It isn't saved, so it's
+    /// none after a start until it's read again.
     #[serde(skip)]
     model: Option<Value>,
     #[serde(skip)]
@@ -2047,6 +2055,12 @@ impl Snapshot {
                 }
             }
             let place = "bridge";
+            // (A bot's model is no part of its row, neither shown nor saved: whoever follows it hears
+            // of another, and the row keeps its number.)
+            if self.sessions.get(&id).is_some_and(|row| row.facts.model != facts.model) {
+                self.sessions.update(&id, |row| row.facts.model.clone_from(&facts.model));
+                changed = true;
+            }
             if let Some(row) = self.sessions.get(&id) {
                 if row.facts == facts && row.place.as_deref() == Some(place) {
                     continue;
@@ -2334,6 +2348,8 @@ async fn load(home: &Path) -> Option<Snapshot> {
             row.facts.work.clone_from(&row.work);
             row.facts.provider.clone_from(&row.provider);
             row.facts.turn = row.turn.unwrap_or_else(|| row.facts.flag("running"));
+            row.facts.has_run = row.has_run;
+            row.facts.work_provider.clone_from(&row.work_provider);
             row.facts.ask_for_bot = row.ask_for_bot;
             row.facts.asking_message.clone_from(&row.asking_message);
             row.facts.waiting_for_ask_news = row.waiting_for_ask_news;
