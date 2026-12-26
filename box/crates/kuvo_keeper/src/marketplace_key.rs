@@ -6,7 +6,7 @@
 
 /// The raw 32-byte Ed25519 public half, base64 encoded. `scripts/make-marketplace-key.sh` prints
 /// the one to put here.
-pub const MARKETPLACE_KEY: &str = "quJk7DosqcpEetRCgGclAyh+6I5h+YTzI5yxyqrs6m0=";
+pub const MARKETPLACE_KEY: &str = "5ImBPRxpaWPM+jTJztiQmLNKLlxNGZOTzY+TM5quUME=";
 /// A placeholder whose private half was thrown away. No release can be built with it.
 pub const TEST_MARKETPLACE_KEY: &str = "quJk7DosqcpEetRCgGclAyh+6I5h+YTzI5yxyqrs6m0=";
 
