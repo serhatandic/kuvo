@@ -29,6 +29,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 #[path = "inbox/now.rs"]
 mod now;
+#[path = "inbox/outstanding.rs"]
+mod outstanding;
 #[path = "inbox/queue.rs"]
 mod queue;
 #[path = "inbox/reads.rs"]
@@ -281,9 +283,13 @@ impl Thread for StandThread {
         Box::pin(async move {
             let starting = script.lock().unwrap().starting.take();
             if let Some(starting) = starting {
+                let (release, released) = oneshot::channel();
+                script.lock().unwrap().release.push(release);
                 starting.notify_one();
-                input.start_cancel.cancelled().await;
-                return Err(std::io::ErrorKind::Interrupted.into());
+                tokio::select! {
+                    _ = input.start_cancel.cancelled() => return Err(std::io::ErrorKind::Interrupted.into()),
+                    _ = released => return Err(std::io::Error::other("Lost the connection before the write")),
+                }
             }
             let continuity = script.lock().unwrap().continuity;
             let text = match &input.kind {
@@ -349,9 +355,12 @@ async fn run(
     };
     if mode == Mode::NeverStarts {
         // The adapter can take controls, but it never reports a native start.
-        let _ = stopped.recv().await;
+        let outcome = tokio::select! {
+            _ = stopped.recv() => Outcome::Interrupted,
+            outcome = released => outcome.unwrap_or(Outcome::Interrupted),
+        };
         let _ = sink.event(say(TurnEvent::Finished(TurnResult {
-            outcome: Outcome::Interrupted,
+            outcome,
             took_prompt: false,
             missed: Vec::new(),
         }))).await;
@@ -453,7 +462,7 @@ impl ActiveTurn for StandTurn {
                 }
                 Steering::InDoubt => Steer::InDoubt(SteerReceipt {
                     thread: "native".into(),
-                    turn: "turn".into(),
+                    turn: if script.receipts { "turn".into() } else { String::new() },
                     message: prompt.id,
                     holder: None,
                 }),
