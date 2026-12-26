@@ -4014,8 +4014,7 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   const outgoing = mailBetween(relay, codec, here, there);
   const incoming = mailBetween(relay, codec, there, here);
   const from = Buffer.from(main.address, "base64url"), to = Buffer.from(member.address, "base64url");
-  const announcements = [];
-  let first, retry, lastReceipt, acceptedReceipts = 0, announced = false, blockAccepted = true;
+  let first, retry, lastReceipt, acceptedReceipts = 0, blockAccepted = true;
   t.after(relay.intercept(from, to, packet => {
     const letter = outgoing.read(packet)?.letter;
     if (letter?.id === id) first ??= letter;
@@ -4023,10 +4022,6 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   }));
   t.after(relay.intercept(to, from, packet => {
     const mail = incoming.read(packet);
-    if (mail?.agents || mail?.agentsDelta) {
-      announcements.push(mail);
-      if (announcedBy(announcements).at(-1).list?.some(agent => agent.session === recipient)) announced = true;
-    }
     const receipt = mail?.delivered;
     if (receipt?.id === id) {
       lastReceipt = receipt;
@@ -4079,10 +4074,13 @@ test("a letter survives a failed lookup and a restart after agent acceptance", {
   assert.ok(fs.existsSync(pending), "The source still has no acknowledgment of the agent's accepted prompt");
   await targetProcess.stop();
   await until(() => !relay.has(to), "The stopped destination stayed on the relay");
-  announced = false;
+  const afterStop = relay.delivered.length;
   const restarted = there.start();
   await restarted.ready();
-  await until(() => announced, () => "The restarted destination did not announce its conversation\n" + restarted.log(), 15000);
+  // (Where nothing changed, it only says that what it told before still holds.)
+  await until(() => toldAgain(here, member, incoming, afterStop)
+    && announcedAgents(here.home)[member.key].list.some(agent => agent.session === recipient),
+    () => "The source did not hear that the restarted destination has the conversation\n" + restarted.log(), 15000);
   assert.ok(fs.existsSync(pending), "The successful receipt stays blocked until the destination is back");
   const beforeReplay = acceptedReceipts;
   blockAccepted = false;
