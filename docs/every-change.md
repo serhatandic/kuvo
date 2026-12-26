@@ -103,7 +103,7 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 - Moving a conversation with many subagents takes fewer disk writes on the receiving computer.
 - Moving a conversation waits on fewer disk writes while keeping the original safe through the handoff.
 - Restarting Kuvo skips disk writes for unchanged bot files and an up-to-date conversation list.
-- Adding or changing something in your Vault saves only that, however much the Vault holds. After this update has settled in, beta 104 and earlier can’t read the Vault on that computer any more, and leave it as it is.
+- Adding or changing something in your Vault saves only that, however much the Vault holds. After this update has settled in, beta 104 and earlier can’t read the Vault on that computer any more, and leave its items as they are.
 - When this computer’s Vault files are damaged, Kuvo says that nothing can be added and that your passwords are left as they are, instead of asking you to add everything again.
 - A Vault change that can’t be finished, because the Keychain refuses or the disk is full, is tried again less and less often, not without a pause.
 - Starting and stopping Kuvo saves only the conversations that changed, not the whole list.

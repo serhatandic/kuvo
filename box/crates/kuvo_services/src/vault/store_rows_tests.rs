@@ -366,17 +366,13 @@ fn a_login_to_give_back_isnt_given_up_while_the_vault_cant_say_what_it_has() {
     item.revision = Some("AAAAAAAAAAAAAAAAAAAAAA".into());
     let values = vault.values(&own.id).unwrap();
     vault.install_many(vec![(item.clone(), values)], &Catalogue::default(), Vec::new(), &BTreeSet::new(), "studio").unwrap();
-    let gives = |vault: &mut Vault| {
-        let mut other = item.clone();
-        other.id = "v_0000000002".into();
-        let lost = [item.clone(), other].map(|item| Returned { item, grants: Vec::new(), paused: None, changed: None });
-        vault.prepare_fleet_returns("setup", "lab", lost.into(), None, None, 1 << 20).map(|(made, without)| (made.into_iter().map(|made| made.id).collect::<Vec<_>>(), without))
-    };
+    let gives = |vault: &mut Vault| gives_back(vault, &item, &["v_0000000001", "v_0000000002"]);
     let whole = (vec!["v_0000000001".to_owned()], vec!["v_0000000002".to_owned()]);
     assert_eq!(gives(&mut vault).unwrap(), whole);
     let from = keychain.lock().unwrap().calls;
     keychain.lock().unwrap().refuses = Some((from, false));
-    assert_eq!(gives(&mut vault).err().unwrap().status, 503, "the Keychain refuses");
+    assert_eq!(gives_back(&mut vault, &item, &["v_0000000001"]).err().unwrap().status, 503, "the Keychain refuses");
+    assert_eq!(gives(&mut vault).unwrap(), (Vec::new(), vec!["v_0000000002".to_owned()]), "that says nothing of the one it has");
     keychain.lock().unwrap().refuses = None;
     assert_eq!(gives(&mut vault).unwrap(), whole);
     drop(vault);
@@ -386,6 +382,42 @@ fn a_login_to_give_back_isnt_given_up_while_the_vault_cant_say_what_it_has() {
     assert_eq!(gives(&mut on_mac(home.path())).err().unwrap().status, 409, "the database is damaged");
     std::fs::write(&file, bytes).unwrap();
     assert_eq!(gives(&mut on_mac(home.path())).unwrap(), whole);
+}
+
+/// What it gives back to the main of these, all like `item`; and which it says aren't here.
+fn gives_back(vault: &mut Vault, item: &Item, ids: &[&str]) -> Result<(Vec<String>, Vec<String>)> {
+    let lost = ids.iter().map(|id| Returned { item: Item { id: (*id).into(), ..item.clone() }, grants: Vec::new(), paused: None, changed: None }).collect();
+    vault.prepare_fleet_returns("setup", "lab", lost, None, None, 1 << 20).map(|(made, without)| (made.into_iter().map(|made| made.id).collect(), without))
+}
+
+/// The same with the passwords in files: one that can't be read now is still to be given back, and
+/// holds up no other. Only one that isn't there, or isn't what was kept, isn't here.
+#[cfg(unix)]
+#[test]
+fn a_password_file_that_cant_be_read_now_isnt_a_login_that_isnt_here() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let home = tempfile::tempdir().unwrap();
+    let mut vault = fixture(home.path());
+    vault.make().unwrap();
+    let mut item = vault.add_for(login("Own", "own-secret"), 1, Some("mac".into()), None).unwrap();
+    item.fleet_setup = Some("setup".into());
+    item.revision = Some("AAAAAAAAAAAAAAAAAAAAAA".into());
+    let ids = ["v_0000000001", "v_0000000002", "v_0000000003"];
+    let copies = ids.map(|id| (Item { id: id.into(), name: id.into(), ..item.clone() }, vault.values(&item.id).unwrap()));
+    vault.install_many(copies.into(), &Catalogue::default(), Vec::new(), &BTreeSet::new(), "studio").unwrap();
+    let all: Vec<String> = ids.map(Into::into).into();
+    assert_eq!(gives_back(&mut vault, &item, &ids).unwrap(), (all.clone(), vec![]));
+    let file = |id: &str| home.path().join("box/vault/values").join(id);
+    let mode = |mode| fs::set_permissions(file(ids[0]), fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o000);
+    if fs::read(file(ids[0])).is_ok() { return } // (As root nothing is refused.)
+    assert_eq!(gives_back(&mut vault, &item, &ids).unwrap(), (all[1..].to_vec(), vec![]), "neither given back nor given up");
+    assert_eq!(gives_back(&mut vault, &item, &ids[..1]).err().unwrap().status, 503, "it's for later");
+    mode(0o600);
+    assert_eq!(gives_back(&mut vault, &item, &ids).unwrap(), (all.clone(), vec![]));
+    fs::remove_file(file(ids[1])).unwrap();
+    fs::write(file(ids[2]), "something else").unwrap();
+    assert_eq!(gives_back(&mut vault, &item, &ids).unwrap(), (all[..1].to_vec(), all[1..].to_vec()));
 }
 
 /// Once a password is changed or an item removed, neither the sealed password there was nor the
@@ -547,6 +579,26 @@ fn a_missing_damaged_or_changed_database_is_refused_and_left_as_it_is() {
         vault.set_paused(true, Some("bot_one"), "Wait", entry).unwrap();
         assert!(vault.state(false).unwrap().paused_bots.contains_key("bot_one"), "{what}: the person can still pause");
         assert!(vault.grants().unwrap().is_empty() && vault.state(false).unwrap().tampered, "{what}: and it stays refused");
+        // Nothing else is started that couldn't be finished then, or the Vault would stay at it for good.
+        type Act = fn(&mut Vault, &str) -> Result<()>;
+        let acts: [(&str, Act); 4] = [
+            ("a password", |vault, id| vault.change_logged(id, given(json!({"values":{"password":"other-secret"}})), 9, Some("mac".into())).map(drop)),
+            ("a name", |vault, id| vault.change_logged(id, given(json!({"name":"Other"})), 9, Some("mac".into())).map(drop)),
+            ("a login for nobody", |vault, _| vault.add_for(login("New", "new-secret"), 9, Some("mac".into()), Some(&[])).map(drop)),
+            ("a removal", |vault, id| vault.remove_logged(id, Some("mac".into()), 9).map(drop)),
+        ];
+        for (act, change) in acts {
+            cut_at(Some("intent kept"));
+            let refused = change(&mut vault, &id).err().unwrap();
+            cut_at(None);
+            assert_eq!(refused.status, 409, "{what}: {act}: {refused}");
+            drop(vault);
+            vault = fixture(home.path());
+            assert_eq!(vault.items().unwrap().len(), 2, "{what}: {act}");
+            assert!(vault.grants().unwrap().is_empty() && vault.state(false).unwrap().tampered, "{what}: {act}");
+            let entry = Entry::client(Action::Paused, None, Some("bot_two".into()), None, "mac".into(), 9).unwrap();
+            vault.set_paused(true, Some("bot_two"), "Wait", entry).unwrap();
+        }
     }
     // Put back to what they were a change ago, while Kuvo runs.
     let home = copy_of(made.path());

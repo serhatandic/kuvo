@@ -477,9 +477,12 @@ impl Vault {
         if !transaction.activity.is_empty() {
             Activity::new(&self.home).check(&transaction.activity)?;
         }
-        // (Also for a change that leaves the items alone: nothing is kept beside a list of them that was
-        // lost or changed. Where only the permissions were, the person can still pause.)
+        // (Also what this change leaves alone, as finishing it reads both: nothing is kept beside records
+        // that were lost or changed. Where only the permissions were, the person can still pause.)
         let _: Option<Vec<Item>> = self.read_for_change(File::Items)?;
+        if transaction.items.is_some() || transaction.grants.is_some() || transaction.values.is_some() {
+            let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
+        }
         if self.signed.in_rows()? {
             return self.start_in_rows(transaction);
         }

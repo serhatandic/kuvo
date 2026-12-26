@@ -31,5 +31,11 @@ export function copyRows(home, kind) {
   }) };
 }
 
+/** Changes who may use the items, from outside: from then on that counts for nothing. */
+export const changeGrants = home => open(home, db => {
+  const { changes } = db.prepare("UPDATE row SET json = replace(json, '\"bots\"', '\"everyone\"') WHERE kind = ?").run(kinds.grants);
+  if (!changes) throw new Error("There are no permissions to change.");
+});
+
 /** Folds the log of a stopped computer's file into it, so the file alone is all there is. */
 export const foldRows = home => open(home, db => db.exec("PRAGMA wal_checkpoint(TRUNCATE)"));
