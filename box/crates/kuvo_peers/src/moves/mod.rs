@@ -259,18 +259,24 @@ pub fn away_sessions(run: &Path) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
-/// The bots moving away from here that have reached the computer they go to, by the key of the
-/// box each goes to: listed by that computer alone, whatever this or another still says.
-pub fn bots_gone_to(run: &Path) -> BTreeMap<String, String> {
-    journal_rows(run)
+/// The computer a bot that lived here went to and when (none: its move is still finishing here):
+/// from the moment that one has it, for as long as this one remembers the move of its
+/// conversation. None once it came back.
+pub fn bot_gone_to(run: &Path, bot: &str, session: &str) -> Option<(String, Option<i64>)> {
+    let finishing = journal_rows(run).filter_map(Result::ok).find(|record| {
+        record.kind == Some(Kind::Bot)
+            && record.thing == bot
+            && record.role == Role::From
+            && record.stage == Stage::Finishing
+    });
+    if let Some(record) = finishing {
+        return Some((record.to.unwrap_or(record.peer), None));
+    }
+    departure_rows(run)
         .filter_map(Result::ok)
-        .filter(|record| {
-            record.kind == Some(Kind::Bot)
-                && record.role == Role::From
-                && record.stage == Stage::Finishing
-        })
-        .filter_map(|record| Some((record.thing, record.to?)))
-        .collect()
+        .find(|row| row.session == session && row.queue.is_none())
+        .filter(|row| row.arrived != Some(true))
+        .map(|row| (row.key, Some(row.at)))
 }
 
 /// Where `bot` is going while this computer takes part in a move of it, from when the move starts

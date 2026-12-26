@@ -73,9 +73,9 @@ test("what's pinned is the same on every computer, and nothing is lost while the
   // Pinned on Lab, it's pinned on the others, and Lab says nothing of waiting.
   bot(b, "bot_near", "Near");
   await until(async () => (await studio("GET", "kuvo/bots")).json.elsewhere?.some(row => row.id === "bot_near"), "Studio never listed Lab's bot.", slow, 200);
-  // Every computer lists the bots in one order: by computer, the first made first.
+  // Every computer lists the bots in one order: the first made first, wherever it lives.
   for (const ask of [studio, lab.ask, attic.ask]) {
-    await until(async () => JSON.stringify((await ask("GET", "kuvo/bots")).json.order) === JSON.stringify(["bot_near", "bot_otto", "bot_mira", "bot_juno"]), "The bots aren't in the same order.", slow, 200);
+    await until(async () => JSON.stringify((await ask("GET", "kuvo/bots")).json.order) === JSON.stringify(["bot_otto", "bot_mira", "bot_juno", "bot_near"]), "The bots aren't in the same order.", slow, 200);
   }
   await pin(lab.ask, "bot_near", "bot_mira");
   for (const ask of [studio, attic.ask]) await shows(ask, ["bot_otto", "bot_near", "bot_mira"], "Lab's pin never came.");

@@ -1,5 +1,6 @@
 // The main and departing computer use real residents. The private relay lets
 // the test hold the removed computer offline while the main commits.
+import { readSetup } from "./setup-store.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
@@ -65,7 +66,7 @@ test("an offline wipe stays pending across a restart until a lost disk is record
     assert.equal(joined.code, 0, joined.log);
   }
   const copy = workshop.connect(await workshop.start().ready());
-  const state = () => readJSON(path.join(studio.home, "run", "link.json"));
+  const state = () => readSetup(path.join(studio.home, "run", "link.json"));
   const roster = () => state().shared.membershipAndAccess.value;
   const source = roster().boxes.find(peer => peer.name === "Lab");
   const key = source.key;
@@ -159,10 +160,10 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false, stays 
       disk: fs.statSync(path.dirname(disk)).dev, projects: [],
     }), { mode: 0o600 });
   }
-  const state = () => readJSON(path.join(leader.home, "run", "link.json"));
+  const state = () => readSetup(path.join(leader.home, "run", "link.json"));
   const roster = () => state().shared.membershipAndAccess.value;
   const target = roster().boxes.find(peer => peer.name === "Lab");
-  const original = readJSON(path.join(lab.home, "run", "link.json"));
+  const original = readSetup(path.join(lab.home, "run", "link.json"));
   const oldAddress = Buffer.from(target.address, "base64url");
   const operation = Buffer.alloc(16, 78).toString("base64url");
   const route = `kuvo/computers/${target.key}/unlink-and-wipe`;
@@ -210,7 +211,7 @@ async function unixMemberWipe(t, { makesBackup = false, handover = false, stays 
     const diagnostic = path.join(lab.home, "run", "uninstall.log");
     await until(() => fs.existsSync(diagnostic) && fs.readFileSync(diagnostic, "utf8").includes(disk),
       "The source did not record the unavailable backup disk.", 18000);
-    const sourceLink = readJSON(path.join(lab.home, "run", "link.json"));
+    const sourceLink = readSetup(path.join(lab.home, "run", "link.json"));
     assert.equal(sourceLink.localWipe.operation, operation);
     assert.equal(sourceLink.localWipe.prepared, undefined);
     assert.equal(fs.readFileSync(savedWork, "utf8"), "retire only this work");
@@ -288,7 +289,7 @@ async function cancelHeldWipe(t, { relayBackup = false } = {}) {
   await until(() => leases.leaseFor(setup), "Studio did not obtain the relay lease.");
   const joined = await lab.join(offer.json.code);
   assert.equal(joined.code, 0, joined.log);
-  const read = box => readJSON(path.join(box.home, "run", "link.json"));
+  const read = box => readSetup(path.join(box.home, "run", "link.json"));
   const session = path.join(lab.home, "agents/sessions/ses_retained/messages.json");
   write(session, "saved work");
   const config = path.join(lab.home, "backup", "configuration.json");
@@ -385,7 +386,7 @@ for (const [who, own] of [["a member", 2], ["the main it had", 1]]) test(`a comp
   const { main, member } = seedPeerSetup(lab.home, relay.url, own, 2);
   const target = own === 2 ? member : main;
   const { spare, rows } = seedPeerSetup(stranger.home, relay.url, 3, 3);
-  const link = box => readJSON(path.join(box.home, "run", "link.json"));
+  const link = box => readSetup(path.join(box.home, "run", "link.json"));
   const { id } = link(lab).setup;
   leases.seed({ id, primary: spare.key, sign: spare.sign }, Object.fromEntries(rows.map(row => [row.key, row.sign])), 1);
   fs.rmSync(path.join(lab.home, "run", "engine.json"), { force: true });
@@ -432,6 +433,10 @@ test("a live Unix member uninstalls after its main revokes the local desktop", {
   const privateKey = desktop.privateKey.export({ format: "der", type: "pkcs8" }).subarray(-32).toString("base64url");
   const paired = await member("POST", "kuvo/devices/pair", { key, name: "Local desktop", kind: "desktop" }, { "x-kuvo-from": "app" });
   assert.equal(paired.status, 200, paired.text);
+  // The receipt for pairing can arrive before the list that grants
+  // access. Exercise uninstall with a desktop the member actually knows.
+  await until(() => readSetup(path.join(lab.home, "run/link.json")).shared.membershipAndAccess.value.devices.phones
+    .some(row => row.key === key), "Lab never learned of the desktop it paired.");
   const identity = path.join(lab.home, "desktop", "identity");
   write(identity, `${privateKey}.${Buffer.alloc(32, 123).toString("base64url")}`, { mode: 0o600 });
   // The selected area uses an idle engine stand-in. Its process belongs to the
@@ -443,7 +448,7 @@ test("a live Unix member uninstalls after its main revokes the local desktop", {
   assert.equal(outcome.code, 0, outcome.text + outcome.log);
   assert.equal(JSON.parse(outcome.text).result, "uninstalled");
   assert.equal((await live.exited).code, 0);
-  const saved = readJSON(path.join(studio.home, "run", "link.json")).shared.membershipAndAccess.value;
+  const saved = readSetup(path.join(studio.home, "run", "link.json")).shared.membershipAndAccess.value;
   assert.ok(saved.devices.removed.some(revoked => revoked.key === key));
   assert.ok(!saved.devices.phones.some(device => device.key === key));
   assert.equal(fs.existsSync(identity), false);
@@ -863,7 +868,7 @@ printf 'keychain %s\\n' "$5" >> '${steps}'
     assert.equal(fs.readFileSync(steps, "utf8"), "helper\nkeeper\n" + identityCleared);
     assert.equal(readJSON(marker).phase, "stopping");
     assert.equal(fs.readFileSync(work, "utf8"), "old app data");
-    const point = readJSON(path.join(home, "run", "link.json")).localWipe.backup;
+    const point = readSetup(path.join(home, "run", "link.json")).localWipe.backup;
     const archive = path.join("kuvo-backups", backupSource, `${point.id}.kuvo`);
     const saved = fs.readFileSync(path.join(unplugged, archive));
     await resident.exited;
@@ -890,7 +895,7 @@ printf 'keychain %s\\n' "$5" >> '${steps}'
     `helper\n${resumeWithoutHelper ? "keeper-blocked" : "keeper"}\n${identityCleared.repeat(diskDisconnects ? 2 : 1)}`);
   if (member) {
     const primaryLink = path.join(studio.home, "run", "link.json");
-    await until(() => readJSON(primaryLink).shared.membershipAndAccess.value.removals[you.key]?.delivered,
+    await until(() => readSetup(primaryLink).shared.membershipAndAccess.value.removals[you.key]?.delivered,
       "The main did not accept the app member's completion.");
     await until(() => !fs.existsSync(path.join(receipts, `${operation}.json`)), "The app member did not retire its acknowledgment.", 25000);
     assert.equal(sawCompletion, true);
@@ -1025,7 +1030,7 @@ test("the main revokes an offline computer once and keeps the unlink receipt aft
   const joined = await other.join(code.json.code);
   assert.equal(joined.code, 0, joined.log);
   // The resident on Lab has never started, so it cannot acknowledge the operation yet.
-  const link = () => readJSON(path.join(main.home, "run", "link.json"));
+  const link = () => readSetup(path.join(main.home, "run", "link.json"));
   const view = await ask("GET", "kuvo/setup");
   const key = view.json.computers.find(computer => computer.name === "Lab").key;
   const operation = Buffer.alloc(16, 55).toString("base64url");
@@ -1074,7 +1079,7 @@ test("a member forwards an unlink and receives the main’s saved decision", { t
     .map(relative => path.join(other.home, relative));
   for (const file of work) write(file, "local work");
   const target = other.connect(await other.start().ready());
-  const load = home => readJSON(path.join(home, "run", "link.json"));
+  const load = home => readSetup(path.join(home, "run", "link.json"));
   const mainState = () => load(main.home).shared.membershipAndAccess;
   const [studio, workshop, lab] = mainState().value.boxes;
   assert.deepEqual([studio.name, workshop.name, lab.name], ["Studio", "Workshop", "Lab"]);
@@ -1139,7 +1144,7 @@ test("unlinking the main of two computers hands its role to the other, which unl
   assert.equal(unlinked.status, 202, unlinked.text);
   assert.deepEqual(unlinked.json, { primary: labKey, epoch: accepted.epoch + 1, unlinking: true,
     removal: { state: "handing-over", accessRemoved: false }, message: "Lab is becoming the main computer. Then Studio is unlinked." });
-  const labLink = () => readJSON(path.join(lab.home, "run", "link.json"));
+  const labLink = () => readSetup(path.join(lab.home, "run", "link.json"));
   await until(() => {
     const roster = labLink().shared?.membershipAndAccess?.value;
     return roster && !roster.boxes.some(peer => peer.key === accepted.you.key) && roster.left?.includes(accepted.you.key);
@@ -1192,7 +1197,7 @@ test("a paired device unlinks a computer through a member, decided once on the m
   assert.deepEqual(again.json, decision.answer.value);
   // The main hears first that the device lost access, before Workshop does: it decides the
   // device's next unlink once, as refused, and Shed stays.
-  const secretOf = home => Buffer.from(readJSON(path.join(home, "run", "link.json")).secret, "base64url");
+  const secretOf = home => Buffer.from(readSetup(path.join(home, "run", "link.json")).secret, "base64url");
   const resume = relay.intercept(relayAddress(secretOf(main.home)), relayAddress(secretOf(member.home)), () => true);
   const late = Buffer.alloc(16, 153).toString("base64url");
   try {
@@ -1225,7 +1230,7 @@ test("a released computer enrolls again, keeping work done after unlink", {
   await until(() => leases.leaseFor(setup), "The main computer did not claim a relay lease.");
   const first = await other.join(firstCode.json.code);
   assert.equal(first.code, 0, first.log);
-  const readLink = home => readJSON(path.join(home, "run", "link.json"));
+  const readLink = home => readSetup(path.join(home, "run", "link.json"));
   const database = path.join(other.home, "data", "opencode", "opencode.db");
   fs.mkdirSync(path.dirname(database), { recursive: true });
   const initialize = new DatabaseSync(database);
@@ -1344,7 +1349,7 @@ test("a Mac that left while its main computer was away tells it once it's back, 
   assert.equal(joined.code, 0, joined.log);
   let resident = member.start();
   const key = (await member.connect(await resident.ready())("GET", "kuvo/setup")).json.you.key;
-  const state = () => readJSON(path.join(member.home, "run", "link.json"));
+  const state = () => readSetup(path.join(member.home, "run", "link.json"));
   // (A journal that can't be cleaned up holds its leaving until the main computer has gone.)
   const journal = path.join(member.home, "data", "opencode", "opencode.db-journal");
   write(path.join(member.home, "data", "opencode", "opencode.db"), "");
@@ -1362,7 +1367,7 @@ test("a Mac that left while its main computer was away tells it once it's back, 
   await resident.ready();
   await main.start().ready();
   await until(() => !state().localUnlink
-    && readJSON(path.join(main.home, "run", "link.json")).shared.membershipAndAccess.value.removals[key].delivered,
+    && readSetup(path.join(main.home, "run", "link.json")).shared.membershipAndAccess.value.removals[key].delivered,
   () => `The main computer was not told.\n${resident.log()}`, 45000);
 });
 
@@ -1399,9 +1404,9 @@ test("a departing member clears credentials and keeps its work before acknowledg
   const removed = await ask("POST", `kuvo/computers/${key}/unlink`, {}, fromMac);
   assert.equal(removed.status, 200, removed.text);
   if (!applicant.typescript) {
-    await until(() => readJSON(path.join(member.home, "run", "link.json")).localUnlink,
+    await until(() => readSetup(path.join(member.home, "run", "link.json")).localUnlink,
       () => `The member did not save the unlink fence.\n${resident.log()}`);
-    assert.equal(readJSON(path.join(main.home, "run", "link.json"))
+    assert.equal(readSetup(path.join(main.home, "run", "link.json"))
       .shared.membershipAndAccess.value.removals[key].delivered, undefined);
     await resident.stop();
     fs.rmdirSync(journal);
@@ -1409,8 +1414,8 @@ test("a departing member clears credentials and keeps its work before acknowledg
     await resident.ready();
   }
   await until(() => {
-    const mainState = readJSON(path.join(main.home, "run", "link.json"));
-    const state = readJSON(path.join(member.home, "run", "link.json"));
+    const mainState = readSetup(path.join(main.home, "run", "link.json"));
+    const state = readSetup(path.join(member.home, "run", "link.json"));
     return state.setup.role === "primary" && state.setup.id !== initial.setup
       && !state.localUnlink && mainState.shared.membershipAndAccess.value.removals[key].delivered;
   }, () => `Unlink did not finish.\n${resident.log()}`, 30000);
@@ -1449,7 +1454,7 @@ test("a departing member clears credentials and keeps its work before acknowledg
   const rejoined = await member.join(next.json.code, { resident: joinWith.typescript, joinWith });
   assert.equal(rejoined.code, 0, rejoined.log);
   if (!joinWith.typescript) assert.equal(fs.readFileSync(lateArtifact, "utf8"), '{"title":"Written after unlink"}');
-  const returned = readJSON(path.join(member.home, "run", "link.json"));
+  const returned = readSetup(path.join(member.home, "run", "link.json"));
   assert.equal(returned.setup.id, initial.setup);
   assert.equal(returned.setup.role, "member");
   assert.notEqual(returned.key, key);

@@ -59,8 +59,8 @@ pub(super) fn add(
 
 /// What a running turn is doing: its line, as its parts and (`title`, `mark`) as one sentence for
 /// apps from before them, how long it has been at it (ms) and the steps it has taken
-/// (`session.activity.updated` says the same); the higher `order` is the newer.
-const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","order":"number","line?":{"object":{"step":"string","verb?":"string","object?":"string","running":"bool","look":"string","nods":"number","note?":"string","timed?":"string","from?":"number","elapsed?":"number"}}}}"#;
+/// (`session.activity.updated` says the same); `unasked`: a bot is at it by itself; the higher `order` is the newer.
+const ACTIVITY: &str = r#"{"object":{"phase":"string","mark":"string","title":"string","elapsed?":"number","steps?":"number","unasked?":"bool","order":"number","line?":{"object":{"step":"string","verb?":"string","object?":"string","running":"bool","look":"string","nods":"number","note?":"string","timed?":"string","from?":"number","elapsed?":"number"}}}}"#;
 
 /// A bot's ended session, as its conversation's Activity lists it (`kuvo/work?bot=`'s row).
 pub(super) const FINISHED: &str = r#"{"list":{"object":{"session":"string","title":"string","folder":"string","project?":"string","provider?":"string","startedBy":"string","depth":"number","model?":{"object":{"id":"string","providerID":"string","variant?":"string"}},"mode?":"string","acknowledged?":"bool","group?":{"oneOf":[{"literal":"failed"},{"literal":"new"},{"literal":"earlier"}]},"state":{"oneOf":[{"literal":"finished"},{"literal":"failed"},{"literal":"stopped"}]},"started":"number","tokens":"number","cost?":"number"}}}"#;
@@ -117,7 +117,7 @@ fn settings_rows(answer: &mut Shape, path: &[&str]) -> Result<(), Box<dyn Error>
 const WELCOME: &str = r#"{"object":{"title":"string","line?":"string","agents":{"list":{"object":{"id":"string","name":"string","icon?":"string","state":{"oneOf":[{"literal":"ready"},{"literal":"signedOut"},{"literal":"notInstalled"}]},"words":"string","action?":{"object":{"id":{"oneOf":[{"literal":"signIn"},{"literal":"install"}]},"label":"string","busy":"string","here?":{"literal":true}}}}}},"readyFold?":{"object":{"after":"number","words":"string"}},"installFold?":{"object":{"words":"string"}},"next":{"object":{"label":"string","quiet":"bool"}}}}"#;
 
 /// One of a waiting message's actions, or the queue's (#5616).
-const ACTION: &str = r#"{"object":{"id":"string","title":"string","tooltip?":"string"}}"#;
+const ACTION: &str = r#"{"object":{"id":"string","title":"string","tooltip?":"string","stop?":"string"}}"#;
 
 /// What's offered in one of a conversation's states: a line, the main action and the rest.
 fn state() -> String {

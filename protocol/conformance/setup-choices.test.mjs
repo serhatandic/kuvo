@@ -7,6 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { boxBinary, readJSON, until, write } from "./adapter.mjs";
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 import { bench } from "./bench.mjs";
 import { choose as chooseBeside, chosen, saveSettings } from "./settings-store.mjs";
 
@@ -285,6 +286,10 @@ test("a choice made while the main computer is on an earlier Kuvo counts here, a
   let main = a.start();
   const lab = await joins(leases, a.connect(await main.ready()), b);
   await main.stop();
+  // Only the join needed the newer debug installer. Give the simulated
+  // earlier main the complete version it would have saved itself.
+  const file = path.join(a.home, "run/link.json");
+  seedEarlierSetup(file, readSetup(file));
   main = a.start(boxBinary(previous));
   await main.ready();
   await choose(lab.ask, "new-sessions", "branch-prefix", "lab/");

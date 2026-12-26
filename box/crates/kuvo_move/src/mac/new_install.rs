@@ -105,7 +105,7 @@ fn check(
     let run = app_box.join("run");
     // (Starting fresh leaves that data where it is.)
     if !fresh && (database
-        || ["setup-card.json", kuvo_store::link::NAME, "serve.json", "keeper.json"]
+        || kuvo_store::link::HOME_MARKERS
             .iter()
             .any(|name| run.join(name).exists()))
     {

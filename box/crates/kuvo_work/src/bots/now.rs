@@ -91,6 +91,8 @@ pub trait Facts {
     fn fact(&self, name: &str) -> Option<&Value>;
     fn kind(&self) -> &str;
     fn updated(&self) -> Option<i64>;
+    /// Whether its last turn failed.
+    fn failed(&self) -> bool;
 }
 
 impl Facts for kuvo_engine::ListedRow<'_> {
@@ -103,6 +105,9 @@ impl Facts for kuvo_engine::ListedRow<'_> {
     fn updated(&self) -> Option<i64> {
         Some(kuvo_engine::ListedRow::updated(self) as i64)
     }
+    fn failed(&self) -> bool {
+        kuvo_engine::ListedRow::failed(self)
+    }
 }
 
 impl Facts for &Value {
@@ -114,6 +119,9 @@ impl Facts for &Value {
     }
     fn updated(&self) -> Option<i64> {
         number(&self["updated"])
+    }
+    fn failed(&self) -> bool {
+        self["failed"] == true
     }
 }
 
@@ -198,9 +206,10 @@ pub fn counts<'a, F: Facts>(
                 newest_blocked.insert(bot.to_owned(), updated);
                 now.blocked_by = Some(by);
             }
-        } else if stands.is_none() && news && blocked.is_none() {
+        } else if stands.is_none() && news && blocked.is_none() && !facts.failed() {
             // (A turn that stopped on an error or a limit finished nothing: it isn't news for its
-            // bot, however often it fails again, #5749. It shows on its own row.)
+            // bot, however often it fails again, #5749, also between a limit let go and its next turn.
+            // It shows on its own row.)
             now.unseen = Some(now.unseen.unwrap_or(0).max(unread.unwrap_or_default()));
             now.own_unseen |= is_own(bot);
         }
@@ -443,6 +452,17 @@ mod tests {
         assert_eq!(now(done(19_300_000), 19_300_000), None);
         // One whose work this resident never saw says nothing of it.
         assert_eq!(told.now_of("other", done(5), Rest::default(), 900_000).long_work, None);
+    }
+
+    /// A session's limit was let go and its next turn hasn't begun: nothing blocks it, and it has
+    /// finished nothing.
+    #[test]
+    fn a_failed_turn_is_never_a_bots_news_whatever_blocks_it_still() {
+        let of = |failed: bool| {
+            let row = json!({"kind": "project", "bot": "bot_ada", "updated": 9, "unread": 9, "atWork": false, "failed": failed});
+            state(&counts([("ses_a", &row)], &HashMap::new(), &HashMap::new())["bot_ada"], Rest::default(), 0)
+        };
+        assert_eq!((of(true), of(false)), (State::Idle, State::Done));
     }
 
     #[test]

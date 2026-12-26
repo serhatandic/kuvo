@@ -126,7 +126,9 @@ impl Chat {
             rows.insert(0, Row { key: EARLIER.into(), message: None, drawn: None });
         }
         // Keep one stable final row outside the selectable message history.
-        if data.says_status(d) {
+        let status = data.says_status(d);
+        self.working_room.update(self.says_status(), status);
+        if status {
             rows.push(Row { key: STATUS.into(), message: None, drawn: None });
         }
         // (As a conversation's: the reader stays on the first message under it as the page before comes.)
@@ -298,7 +300,7 @@ impl Chat {
         self.rows.last().is_some_and(|r| r.key == STATUS)
     }
 
-    pub(super) fn transcript(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity();
         let list = chat_list(&self.list, move |i, _, cx| {
             if view.read(cx).rows.get(i).is_some_and(|row| row.key == EARLIER) {
@@ -306,8 +308,9 @@ impl Chat {
                 cx.defer(move |cx| data.update(cx, |data, cx| data.read_earlier(cx)));
             }
             view.read(cx).row(i, &view, cx)
-        });
-        let list = if self.rows.last().is_some_and(|row| row.key == STATUS) { list } else { list.bottom_space(S3) };
+        }).track_text(&self.selection);
+        // The status row has S8 below it. Without it, S3 stays below the messages.
+        let list = if self.says_status() { list } else { list.bottom_space(S3 + self.working_room.left(window, cx)) };
         let scroll = self.list.clone();
         dock::transcript(
             "group-chat-transcript",
