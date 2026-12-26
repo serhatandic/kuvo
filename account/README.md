@@ -333,8 +333,9 @@ docker compose build account && docker compose up -d --no-deps --force-recreate 
 
 ### Marketplace list
 
-Every Kuvo can read `https://api.kuvo.run/v1/marketplace` without an account. nginx serves
-the file `/root/projects/edge-proxy/nginx/marketplace/index.json` on the VPS directly (the
+Every Kuvo can read `https://api.kuvo.run/v1/marketplace/signed` without an account, and takes the
+list only with a good signature by the Marketplace key (or the offline update key). nginx serves
+the file `/root/projects/edge-proxy/nginx/marketplace/signed.json` on the VPS directly (the
 edge mounts the directory read-only at `/opt/edge/nginx/marketplace`). It uses ETags, a
 five-minute cache, noindex and no request address logging. A missing file answers 404.
 Install `nginx/kuvo-account.conf` and the `$kuvoaccount_log_limited` map from
@@ -342,21 +343,42 @@ Install `nginx/kuvo-account.conf` and the `$kuvoaccount_log_limited` map from
 the access log. Validate the edge configuration and reload as usual. Publishing the list
 needs no reload or account service rebuild.
 
-From the repository checkout on the VPS, install the publish command and make the catalog
-available:
+**The key.** Its owner makes it once, in Terminal on a Mac: `scripts/make-marketplace-key.sh`. The
+private half goes from the clipboard into the owner's Vault, as the API key `KUVO_MARKETPLACE_KEY`;
+the command prints the public half, which is pinned as `MARKETPLACE_KEY` in
+`box/crates/kuvo_keeper/src/marketplace_key.rs`. Until then a test key is pinned there, and no
+release can be built, signed or published.
+
+**Signing.** On a computer that has the Vault item, from a checkout with the list to publish, run
+through Kuvo's `vault_run` with `variables: { KUVO_MARKETPLACE_KEY: "KUVO_MARKETPLACE_KEY" }`:
 
 ```sh
-git sparse-checkout add catalog
-install -m 755 account/scripts/kuvo-marketplace /usr/local/sbin/kuvo-marketplace
-kuvo-marketplace check catalog/index.json     # validate without publishing
-kuvo-marketplace publish catalog/index.json   # save the current file and publish the new one
-kuvo-marketplace status                       # current and previous files, HTTP status and ETag
-kuvo-marketplace rollback                     # restore the previous file (again to swap back)
-kuvo-marketplace unpublish                    # return 404, keeping the removed file for rollback
+node scripts/marketplace-list.mjs sign   # catalog/index.json, into ~/.kuvo-code-build/marketplace/signed.json
 ```
 
+It refuses a key that isn't pinned. The key is never on the VPS: copy `signed.json` there.
+
+**Publishing.** From the repository checkout on the VPS, install the publish command, then:
+
+```sh
+install -m 755 account/scripts/kuvo-marketplace /usr/local/sbin/kuvo-marketplace
+kuvo-marketplace check signed.json     # validate without publishing
+kuvo-marketplace publish signed.json   # save the current file and publish the new one
+kuvo-marketplace status                # current and previous files, HTTP status and ETag
+kuvo-marketplace rollback              # restore the previous file (again to swap back)
+kuvo-marketplace unpublish             # return 404, keeping the removed file for rollback
+```
+
+A Kuvo never goes back to a lower revision: to take back an entry, sign and publish a list
+with a higher one.
+
+COMPAT(2027-03-11): Kuvo up to 0.8.0-beta.104 reads the list without its signature at
+`https://api.kuvo.run/v1/marketplace`. The publish command writes that file (`index.json`) from
+the signed one each time. It goes with the other code for those betas: `plain` in the command, its
+nginx location and log line, and the file.
+
 On the VPS the command uses Python 3, `flock`, standard Linux file utilities and `curl`.
-It checks JSON up to 2 MiB, format 1, a positive 64-bit revision and the three arrays
+It checks a list of up to 2 MiB, format 1, a positive 64-bit revision and the three arrays
 (`apps`, `agents` and `skills`). Each can hold up to 100 entries with distinct IDs.
 Any one can be empty, but the catalog must contain at least one entry. Check the
 [contents and revision order](../catalog/CONTRIBUTING.md) before publishing.
