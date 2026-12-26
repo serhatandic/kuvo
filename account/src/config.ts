@@ -24,6 +24,15 @@ export interface Thresholds {
   disputesPerDay: number;
 }
 
+/** How fast the "Kuvo is out" email goes, and how much of Resend's limits it may use up. */
+export interface ReleaseMailPace {
+  perMinute: number;
+  /** It stops for the day once this many emails went out since midnight UTC, by Resend's count too. */
+  perDay: number;
+  /** The same over 31 days, longer than any billing month. */
+  perMonth: number;
+}
+
 export interface Config {
   port: number;
   host: string;
@@ -61,6 +70,7 @@ export interface Config {
   /** The website itself: links in mail, and the page an unsubscribe link lands on. */
   websiteUrl: URL;
   thresholds: Thresholds;
+  releaseMail: ReleaseMailPace;
   /** Optional, write-only client on our private OpenPanel network. */
   openPanel: OpenPanelConfig | null;
   /** Rented computers: null when off. */
@@ -82,15 +92,15 @@ export function creemWebhookConfigured(secret: string): boolean {
   return creemWebhookStatus(secret) === "configured";
 }
 
-/** Payment settings that can pass parsing but cannot be used for checkout. */
-export function creemSetupProblem({ mode, apiKey, products, webhookSecret }: Config["creem"]): string | null {
+/** Payment settings that can pass parsing but cannot be used for a checkout of this kind. */
+export function creemSetupProblem({ mode, apiKey, products, webhookSecret }: Config["creem"], kind: Product["kind"]): string | null {
   const problems: string[] = [];
   const prefix = mode === "test" ? "creem_test_" : "creem_";
   if (!apiKey.startsWith(prefix) || apiKey.length === prefix.length || /\s|placeholder/i.test(apiKey)
     || (mode === "live" && apiKey.startsWith("creem_test_"))) {
     problems.push(`Set a ${mode} Creem API key.`);
   }
-  if ([...products.values()].some(id => /^prod_unset_|placeholder/i.test(id))) {
+  if (PRODUCTS.filter(product => product.kind === kind).map(product => products.get(productKey(product)) ?? "").some(id => /^prod_unset_|placeholder/i.test(id))) {
     problems.push("Replace the placeholder Creem product IDs.");
   }
   if (!creemWebhookConfigured(webhookSecret)) problems.push("Set the Creem webhook secret.");
@@ -112,6 +122,15 @@ export const DEFAULT_THRESHOLDS: Thresholds = {
   accountsPerIpPerDay: 3,
   disputesPerDay: 3,
 };
+
+/**
+ * Half of what Resend's free plan allows (100 a day, 3,000 a month), so the rest stays for sign-in
+ * codes whichever plan is in use. A minute: one a second, of Resend's 10 requests a second.
+ */
+export const DEFAULT_RELEASE_MAIL: ReleaseMailPace = { perMinute: 60, perDay: 50, perMonth: 1500 };
+
+/** Half of Resend's 10 requests a second. */
+const MAX_RELEASE_MAIL_PER_MINUTE = 300;
 
 /** Reads `name=prod_…` pairs, separated by commas, for every product we sell. */
 function parseProducts(value: string, problems: string[]): Map<string, string> {
@@ -191,6 +210,13 @@ export function parseConfig(env: Env): Config {
     disputesPerDay: whole("DISPUTES_PAUSE_PER_DAY", DEFAULT_THRESHOLDS.disputesPerDay, 1),
   };
 
+  const releaseMail: ReleaseMailPace = {
+    perMinute: whole("RELEASE_MAIL_PER_MINUTE", DEFAULT_RELEASE_MAIL.perMinute, 1),
+    perDay: whole("RELEASE_MAIL_PER_DAY", DEFAULT_RELEASE_MAIL.perDay, 1),
+    perMonth: whole("RELEASE_MAIL_PER_MONTH", DEFAULT_RELEASE_MAIL.perMonth, 1),
+  };
+  if (releaseMail.perMinute > MAX_RELEASE_MAIL_PER_MINUTE) problems.push(`RELEASE_MAIL_PER_MINUTE must be at most ${MAX_RELEASE_MAIL_PER_MINUTE}`);
+
   const websiteOrigins = new Set<string>();
   for (const origin of (env.WEBSITE_ORIGINS || DEFAULT_WEBSITE_ORIGINS).split(",").map((o) => o.trim()).filter(Boolean)) {
     try {
@@ -247,6 +273,7 @@ export function parseConfig(env: Env): Config {
     websiteOrigins,
     websiteUrl,
     thresholds,
+    releaseMail,
     openPanel,
     rentals,
     rentalsProblem,

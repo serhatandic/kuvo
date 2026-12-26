@@ -130,7 +130,8 @@ fn apply(verb: InstallVerb, source: &Path, name: &Path) -> Result<u8, Box<dyn st
     for directory in [home.root(), updates.as_path(), &install] {
         regular(directory, true)?;
     }
-    if super::refused_install_attempt(&home) {
+    if let Some(answer) = super::refused_install_attempt(&home) {
+        println!("{answer}");
         return Ok(1);
     }
     let wipe = kuvo_setup::wipe::installer_wipe(home.root(), verb == InstallVerb::Status)?;

@@ -79,11 +79,16 @@ fn within(program: &Path, goes: u32, limit: Duration) -> i32 {
     }
     let _ = app.note_restarts();
     let since = openings::now();
+    let tried = app.current().filter(|_| app.previous().is_some());
     let mut opens = Opens { app: &app, own: program, times: 0, at: Instant::now(), own_opened: false, started: Vec::new() };
     opens.again();
     let (began, mut seen, mut free) = (Instant::now(), Instant::now(), Instant::now());
     loop {
         std::thread::sleep(LOOKS);
+        // (Looked at each time: what the app noted goes once its version is confirmed.)
+        if app.closed_since(since) {
+            return 0;
+        }
         let running = opens.running();
         if !running.is_empty() || launches(&app) && opens.at.elapsed() < LAUNCHES {
             seen = Instant::now();
@@ -96,15 +101,12 @@ fn within(program: &Path, goes: u32, limit: Duration) -> i32 {
             seen = Instant::now();
         } else if cfg!(windows) {
             // (The launcher waits for it, and says so where that takes long.)
-            if running.is_empty() && !launches(&app) && !app.closed_since(since) {
+            if running.is_empty() && !launches(&app) {
                 opens.again();
             }
             return 0;
         }
         if seen.elapsed() > GONE {
-            if app.closed_since(since) {
-                return 0;
-            }
             // (All of it is gone: it was removed.)
             if opens.times == OPENS || app.opens().is_none() && !program.is_file() {
                 return 1;
@@ -112,7 +114,14 @@ fn within(program: &Path, goes: u32, limit: Duration) -> i32 {
             opens.again();
             seen = Instant::now();
         }
-        if running.is_empty() || opens.at.elapsed() < GONE {
+        if running.is_empty() {
+            continue;
+        }
+        // The new version runs and is confirmed: from here a person closes it.
+        if tried.is_some() && tried == app.current() && app.previous().is_none() && running.contains(&tried) {
+            return 0;
+        }
+        if opens.at.elapsed() < GONE {
             continue;
         }
         // It runs, and stays: it's decided, or it's the one before, which the launcher went back to by itself.
@@ -287,6 +296,30 @@ mod tests {
         });
         assert_eq!(within(&own, old, GOES), 0);
         assert_eq!((ran(&app).len(), app.openings().iter().filter(|note| matches!(note, openings::Note::Began { .. })).count()), (0, 1));
+    }
+
+    #[test]
+    fn an_app_closed_as_its_version_is_confirmed_stays_closed() {
+        // (What it noted goes as it's confirmed; closed after that, it notes nothing.)
+        for closed_first in [true, false] {
+            let folder = tempfile::tempdir().unwrap();
+            let opened = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+            let times = opened.clone();
+            let (app, own, old) = on_trial(folder.path(), move |app, id| {
+                times.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if closed_first {
+                    fs::File::options().append(true).open(app.openings_file()).unwrap().write_all(format!("ended {id}\n").as_bytes()).unwrap();
+                    std::thread::sleep(Duration::from_millis(600));
+                }
+                app.select("0.8.1", None).unwrap();
+                app.forget_openings().unwrap();
+                std::thread::sleep(Duration::from_millis(600));
+            });
+            assert_eq!(within(&own, old, GOES), 0);
+            // (Until the one that was seen last has ended.)
+            std::thread::sleep(Duration::from_secs(2));
+            assert_eq!((ran(&app).len(), opened.load(std::sync::atomic::Ordering::SeqCst)), (0, 1), "{closed_first}");
+        }
     }
 
     #[test]

@@ -232,6 +232,7 @@ impl Work {
                     // it needs it there, and nothing opens it. Goes when all supported releases read
                     // a chat without it.
                     if let Some(outcome) = answer["outcome"].as_object_mut() { outcome.remove("link"); }
+                    if let Some(then) = then(&receipt.outcome) { answer["then"] = json!(then); }
                     said(answer.to_string())
                 }
             },
@@ -360,7 +361,7 @@ impl Work {
             _ if !first["metadata"]["kuvo"]["groupChatGrant"].is_object() => {
                 if tool.named().is_none() {
                     return Err(GroupChatError::Refused(
-                        "This works in a turn the group chat gives you. From your own turn, name the chat as group_chat in group_chat_say or, as its leader, in group_chat_plan or group_chat_part.".into(),
+                        "This works in a turn the group chat gives you, which comes once this one has ended. From your own turn, name the chat as group_chat in group_chat_say or, as its leader, in group_chat_plan or group_chat_part.".into(),
                     ));
                 }
                 None
@@ -407,6 +408,24 @@ impl Work {
             tool,
         })
     }
+}
+
+/// How it goes on from there, so the leader neither waits for it in its turn nor looks for it.
+fn then(outcome: &ToolOutcome) -> Option<&'static str> {
+    Some(match outcome {
+        ToolOutcome::Opened { .. } => "Plan it now with group_chat_plan, with this group_chat.",
+        ToolOutcome::Planned { .. } => "End your turn now. The group chat then gives you one in which you choose who answers.",
+        ToolOutcome::Floor { floor, .. } | ToolOutcome::Added { floor, .. } if floor.member.is_some() => {
+            "They’re asked now. End your turn: the group chat gives you the next one with their answer."
+        }
+        ToolOutcome::Floor { .. } | ToolOutcome::Added { .. } => "End your turn now. The group chat gives you the next one.",
+        ToolOutcome::Waiting { .. } => "End your turn: the group chat gives you the next one when it’s there.",
+        ToolOutcome::Finished { result } if !result.assignments.is_empty() => {
+            "End your turn now. Kuvo hands out the work, each part once what it depends on is done, or asks the person first where it has to. You hear of a part that can’t start, and once all of it has ended."
+        }
+        ToolOutcome::Finished { .. } => "End your turn now: the group chat rests.",
+        _ => return None,
+    })
 }
 
 /// What a job lets its bot start by itself.

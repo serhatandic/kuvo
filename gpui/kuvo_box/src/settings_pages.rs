@@ -63,6 +63,19 @@ pub struct Page {
     /// It needs the person, in a word or two for beside its name in a sidebar ("Signed out").
     #[serde(default)]
     pub needs: Option<String>,
+    /// (The Vault's.) Every bot of yours, once for all its forms ([`Page::whole`]).
+    #[serde(default, deserialize_with = "crate::accounts::readable")]
+    pub bots: Vec<PageBot>,
+}
+
+/// One of a page's bots, as a form's choice draws it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct PageBot {
+    #[serde(flatten)]
+    pub choice: Choice,
+    /// It lives on another of your computers.
+    #[serde(default)]
+    pub elsewhere: bool,
 }
 
 /// What an action leads on to, on the page it answered with.
@@ -320,6 +333,12 @@ pub struct Many {
     pub value: Vec<String>,
     #[serde(default, deserialize_with = "crate::accounts::readable")]
     pub choices: Vec<Choice>,
+    /// Any of the page's bots, instead of `choices`.
+    #[serde(default)]
+    pub all: bool,
+    /// Why some may be missing (a computer that hasn't said its bots yet).
+    #[serde(default)]
+    pub line: Option<String>,
 }
 
 /// One of a list's filters: its items whose `filter` is its id (`all`: every one).
@@ -360,6 +379,23 @@ pub struct Form {
     /// Sent, its sheet closes: its row says how it goes (something that takes its time).
     #[serde(default)]
     pub behind: bool,
+    /// What it offers each of the page's bots that has no field in it: those that may not use the
+    /// item. (An older computer's form has a field for every bot, and no `rest`.)
+    #[serde(default)]
+    pub rest: Option<Rest>,
+}
+
+/// What a form offers each bot it has no field for.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Rest {
+    pub value: Value,
+    #[serde(default, deserialize_with = "crate::accounts::readable")]
+    pub choices: Vec<Choice>,
+    #[serde(default)]
+    pub can: Option<Can>,
+    /// Only the bots of the computer whose page it is: the item is kept nowhere else.
+    #[serde(default)]
+    pub here: bool,
 }
 
 impl Form {
@@ -705,7 +741,8 @@ pub struct Choice {
     /// The model it is, where it's one: a client draws its model picker for the field.
     #[serde(default)]
     pub model: Option<crate::models::Starred>,
-    /// Where it can be used, in words, for one that isn't on all of your computers.
+    /// Where it can be used, in words, for one that isn't on all of your computers; a bot's
+    /// computer, as a list of them says it on every row.
     #[serde(default)]
     pub place: Option<String>,
     /// The provider's picker description, given once for its list of models.
@@ -1086,6 +1123,40 @@ impl Page {
     /// Its rows, a list's items too.
     pub fn rows(&self) -> impl Iterator<Item = &Row> {
         self.groups.iter().flat_map(|group| &group.rows).flat_map(|row| std::iter::once(row).chain(&row.items))
+    }
+
+    /// `form`, one of this page's, with the page's bots put in where it says it offers them: as the
+    /// picks of an add sheet (those already picked first), and as a field each in an item's.
+    pub fn whole(&self, form: &Form) -> Form {
+        let mut form = form.clone();
+        for many in form.fields.iter_mut().filter_map(|field| field.many.as_mut()).filter(|many| many.all) {
+            many.choices = self.bots.iter().map(|bot| bot.choice.clone()).collect();
+            many.choices.sort_by_key(|bot| !many.value.contains(&bot.id));
+        }
+        if let Some(rest) = form.rest.take() {
+            let mut fields = Vec::new();
+            for bot in &self.bots {
+                let id = format!("bot-{}", bot.choice.id);
+                if let Some(at) = form.fields.iter().position(|field| field.id == id) {
+                    fields.push(form.fields.remove(at));
+                } else if !(rest.here && bot.elsewhere) {
+                    fields.push(Field {
+                        face: bot.choice.face.clone(),
+                        id,
+                        title: bot.choice.title.clone(),
+                        kind: FieldKind::Choice,
+                        line: bot.choice.place.clone(),
+                        value: Some(rest.value.clone()),
+                        choices: rest.choices.clone(),
+                        can: rest.can.clone(),
+                        placeholder: None, mono: false, folder: None, pairs: None, shown: None, multi: false, shows: None,
+                        secret: false, file: None, verified: false, many: None, look: None,
+                    });
+                }
+            }
+            form.fields.splice(..0, fields);
+        }
+        form
     }
 
     /// The row `row`'s action `action`, as the box finds it: the row's own, its list's Add… and
@@ -1552,6 +1623,37 @@ mod form_field_tests {
         // What's sent with the action itself is what was typed.
         assert_eq!(values["key"], json!({ "name": "id_ed25519", "data": "c2VjcmV0IGJ5dGVz" }));
         assert!(!serde_json::to_string(&checked).unwrap().contains("hunter2") && !serde_json::to_string(&checked).unwrap().contains("abc123"));
+    }
+
+    /// The Vault's page has each bot once. An item's form gets a field for each that may be added,
+    /// among those that have one, and an add sheet the picks; an older computer's form stays as it is.
+    #[test]
+    fn a_pages_bots_are_put_into_its_forms() {
+        let bot = |id: &str, title: &str| json!({ "id": id, "title": title, "place": "This Mac" });
+        let mut far = bot("bot_b", "Bee");
+        far["elsewhere"] = json!(true);
+        far["place"] = json!("Mini");
+        let page: Page = serde_json::from_value(json!({ "id": "vault", "title": "Vault", "bots": [bot("bot_a", "Ant"), far, bot("bot_c", "Cat")] })).unwrap();
+        let field = |id: &str, value: &str| json!({ "id": id, "title": id, "kind": "choice", "value": value, "choices": [{ "id": "no", "title": "Remove" }] });
+        let form = |rest: Value| {
+            let mut form = json!({ "title": "Who", "submit": "Save", "fields": [field("bot-bot_c", "own"), field("bot-bot_gone", "ask"), field("everyone", "no")] });
+            if !rest.is_null() { form["rest"] = rest; }
+            serde_json::from_value::<Form>(form).unwrap()
+        };
+        let rest = |here: bool| json!({ "value": "no", "choices": [{ "id": "own", "title": "Without asking", "verified": true }], "can": { "why": "Update Kuvo." }, "here": here });
+        let ids = |form: &Form| form.fields.iter().map(|field| field.id.clone()).collect::<Vec<_>>();
+        let whole = page.whole(&form(rest(false)));
+        assert_eq!(ids(&whole), ["bot-bot_a", "bot-bot_b", "bot-bot_c", "bot-bot_gone", "everyone"]);
+        let added = &whole.fields[1];
+        assert_eq!((added.title.as_str(), added.line.as_deref(), &added.value, added.choices[0].verified, added.why_not()), ("Bee", Some("Mini"), &Some(json!("no")), true, Some("Update Kuvo.")));
+        assert_eq!(whole.fields[2].value, Some(json!("own")), "what one may do already stays");
+        assert_eq!(ids(&page.whole(&form(rest(true)))), ["bot-bot_a", "bot-bot_c", "bot-bot_gone", "everyone"], "kept only here: none of another computer");
+        assert_eq!(page.whole(&form(Value::Null)), form(Value::Null), "an older computer's");
+
+        let add = |many: Value| serde_json::from_value::<Form>(json!({ "title": "Add", "submit": "Save", "fields": [{ "id": "who", "title": "Who", "kind": "choice", "many": many }] })).unwrap();
+        let picks = |form: &Form| form.fields[0].many.as_ref().unwrap().choices.iter().map(|choice| choice.id.clone()).collect::<Vec<_>>();
+        assert_eq!(picks(&page.whole(&add(json!({ "id": "bots", "on": "some", "value": ["bot_c"], "choices": [], "all": true })))), ["bot_c", "bot_a", "bot_b"], "the one who asked first");
+        assert_eq!(picks(&page.whole(&add(json!({ "id": "bots", "on": "some", "value": [], "choices": [{ "id": "bot_x", "title": "Old" }] })))), ["bot_x"]);
     }
 
     #[test]

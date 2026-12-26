@@ -1,7 +1,7 @@
 ---
 title: Troubleshooting
 description: The problems people run into most, and how to fix each.
-updated: 2026-12-24
+updated: 2026-12-26
 ---
 
 ## Kuvo isn't running
@@ -30,7 +30,7 @@ The side panel says **Browser Not Running**. Each computer's browser starts when
 
 ## A plan ran out
 
-The agent stops when a limit is reached. Rest the pointer on its usage circle to see when it resets, use a reset if your plan offers one, or pick another model in the message field's model menu (⇧⌘M).
+The agent stops when a limit is reached. Rest the pointer on its usage circle to see when it resets, use a reset if your plan offers one, or pick another agent's model in the message field's model menu (⇧⌘M): the [conversation goes on with it](/docs/sessions/#continue-with-another-agent).
 
 ## A session failed or stopped
 

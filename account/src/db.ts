@@ -47,6 +47,16 @@ export class Db {
     return Number(this.statement(sql).run(...params).changes);
   }
 
+  /** `run`, on the disk before it returns, so a power cut can't take it back. Not inside a transaction. */
+  runSynced(sql: string, ...params: Param[]): number {
+    this.sqlite.exec("PRAGMA synchronous = FULL");
+    try {
+      return this.run(sql, ...params);
+    } finally {
+      this.sqlite.exec("PRAGMA synchronous = NORMAL");
+    }
+  }
+
   /** Runs `work` in one transaction (nested calls join the outer one). `work` must not be async. */
   transaction<T>(work: () => T): T {
     if (this.depth > 0) return work();

@@ -1009,7 +1009,13 @@ impl Boxes {
         }
         let due: Vec<String> = {
             let state = self.state();
-            let paired = matches!(state.pairing, Some(Pairing::Paired)) || self.inner.nearest.is_none();
+            // (Asked again, as one computer turned it away, it's still paired with the others until it's told it isn't.)
+            let was_paired = state.identity.as_ref().is_some_and(|identity| state.kept.paired.as_deref() == Some(link::keys::encode(&identity.public()).as_str()));
+            let paired = match state.pairing {
+                Some(Pairing::Paired) => true,
+                Some(Pairing::Waiting(_) | Pairing::Checking(_)) => was_paired,
+                _ => false,
+            } || self.inner.nearest.is_none();
             state
                 .linked
                 .iter()

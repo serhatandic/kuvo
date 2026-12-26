@@ -433,7 +433,7 @@ async fn a_new_session_starts_on_the_configured_agent_default_model() {
 /// Settings › Permissions afterwards; what you never allow goes by your settings alone.
 #[tokio::test]
 async fn what_a_lead_never_allows_of_its_own_holds_in_what_it_starts() {
-    use kuvo_store::session_rules::{Rule, now};
+    use kuvo_store::session_rules::{Here, Rule, now};
     let home = tempfile::tempdir().unwrap();
     for folder in ["box", "run", "chats"] {
         std::fs::create_dir_all(home.path().join(folder)).unwrap();
@@ -451,7 +451,10 @@ async fn what_a_lead_never_allows_of_its_own_holds_in_what_it_starts() {
     let given = json!({ "task": "Hello", "chat": true, "startedBy": "ses_lead" });
     super::create(&engine, given.as_object().unwrap(), true).await.ok().expect("started");
     let made = Value::Object(agents.made.lock().unwrap().last().unwrap().clone());
-    let denied = |settings: &[Rule]| now(&made, Some(settings)).into_iter().filter(Rule::holds_back).collect::<Vec<_>>();
+    let denied = |settings: &[Rule]| {
+        kuvo_store::settings::save(home.path(), json!({"permissions": settings}).as_object().unwrap()).unwrap();
+        now(&made, &Here::read(home.path(), true)).into_iter().filter(Rule::holds_back).collect::<Vec<_>>()
+    };
     assert_eq!(denied(std::slice::from_ref(&push)), [push, rm.clone()]);
     assert_eq!(denied(&[]), [rm], "{made}");
 }

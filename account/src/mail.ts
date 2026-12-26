@@ -16,9 +16,35 @@ export interface Mail {
   headers?: Record<string, string>;
 }
 
+/** Emails the whole Resend account has used, as it says with each answer; null: not said. */
+export interface MailUse {
+  /** Since midnight UTC. Said only on the free plan, the only one with a daily limit. */
+  day: number | null;
+  month: number | null;
+}
+
 export interface Mailer {
   /** Resolves once the mail is accepted for delivery; rejects otherwise. */
-  send(mail: Mail): Promise<void>;
+  send(mail: Mail): Promise<MailUse | void>;
+}
+
+/** The provider answered, and didn't take the mail. Any other failure leaves open whether it did. */
+export class MailRefused extends Error {
+  readonly status: number;
+  /** Resend's name for it, such as `daily_quota_exceeded`. */
+  readonly code: string;
+  readonly reason: string;
+  readonly retryAfterSeconds: number;
+
+  constructor(status: number, body: string, retryAfter: string | null = null) {
+    super(`Resend refused the mail: ${status} ${body.slice(0, 200)}`);
+    this.status = status;
+    let said: { name?: unknown; type?: unknown; message?: unknown } | null = null;
+    try { said = JSON.parse(body); } catch { /* a proxy's page, say */ }
+    this.code = String(said?.name ?? said?.type ?? "");
+    this.reason = String(said?.message ?? "");
+    this.retryAfterSeconds = Math.max(0, Number(retryAfter) || 0);
+  }
 }
 
 function escapeHtml(value: string): string {
@@ -127,6 +153,10 @@ export function roomOnWaitlistMail(to: string, plan: PlanId): Mail {
 /** Where a list's mail sends people: the website's download page for that release. */
 const DOWNLOAD_PATHS: Record<ReleaseList, string> = { launch: "/download/", windows: "/download/windows/", linux: "/download/linux/" };
 
+export function downloadLink(list: ReleaseList, website: URL): string {
+  return new URL(DOWNLOAD_PATHS[list], website).toString();
+}
+
 /** What each list's mail says, after its subject (`<what> is out`). */
 const RELEASE_NEWS: Record<ReleaseList, string> = {
   launch: "You asked us to tell you when Kuvo was ready, and it is.",
@@ -135,14 +165,14 @@ const RELEASE_NEWS: Record<ReleaseList, string> = {
 };
 
 /**
- * The one mail a release list gets, when its release is out: what's out, where to get it, and how
+ * The one mail someone on a release list gets, when it's out: what's out, where to get it, and how
  * to unsubscribe (a link, and List-Unsubscribe headers for the mail app's own button, RFC 8058).
  * `website`: the website's origin; `unsubscribe`: this address's link (release-lists.ts).
- * Rendering only: sending it to a list isn't built yet.
+ * release-mail.ts sends it.
  */
 export function releaseOutMail(to: string, list: ReleaseList, links: { website: URL; unsubscribe: string }): Mail {
   const what = RELEASE_LISTS[list];
-  const download = new URL(DOWNLOAD_PATHS[list], links.website).toString();
+  const download = downloadLink(list, links.website);
   const news = RELEASE_NEWS[list];
   const pitch = "All your agents, all your computers, one app. Free for personal use.";
   const contact = { message: "Thanks for waiting. Questions, or something not working? Write to", email: "hello@kuvo.run" };
@@ -257,7 +287,7 @@ export class ResendMailer implements Mailer {
     this.#endpoint = endpoint;
   }
 
-  async send(mail: Mail): Promise<void> {
+  async send(mail: Mail): Promise<MailUse> {
     const response = await fetch(this.#endpoint, {
       method: "POST",
       headers: { authorization: `Bearer ${this.#apiKey}`, "content-type": "application/json",
@@ -265,7 +295,12 @@ export class ResendMailer implements Mailer {
       body: JSON.stringify({ from: this.#from, to: [mail.to], reply_to: mail.replyTo, subject: mail.subject, text: mail.text, html: mail.html, headers: mail.headers }),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!response.ok) throw new Error(`Resend refused the mail: ${response.status} ${(await response.text()).slice(0, 200)}`);
+    if (!response.ok) throw new MailRefused(response.status, await response.text(), response.headers.get("retry-after"));
+    const used = (name: string) => {
+      const value = response.headers.get(name);
+      return value !== null && /^\d{1,12}$/.test(value) ? Number(value) : null;
+    };
+    return { day: used("x-resend-daily-quota"), month: used("x-resend-monthly-quota") };
   }
 }
 

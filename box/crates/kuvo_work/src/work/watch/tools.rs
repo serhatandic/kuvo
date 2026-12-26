@@ -636,7 +636,7 @@ impl Work {
         let approvals = crate::approval::Approvals::new(&self.home, self.settings.is_mac());
         let id = data["id"].as_str().unwrap_or_default();
         let bot = self.bot_of_conversation(id).is_some() || works_for(data).is_some();
-        let mode = approvals.of(data, bot, approvals.since_for_read(), approvals.default_approval());
+        let mode = approvals.of(data, bot, &approvals.here());
         if mode.effective != crate::approval::Approval::AskFirst {
             return None;
         }

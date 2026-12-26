@@ -777,11 +777,11 @@ fn tagged_published_apps_resume_every_cutover_step() {
         files::create_private_dirs(&app.home.join("unused-system-account")).unwrap();
         let backup = tempfile::tempdir_in(root.join(tag)).unwrap();
         let original_home = backup.path().join("old");
-        files::clone_mac_entry(&app.home, &original_home, false).unwrap();
+        files::clone_mac_entry(&app.home, &original_home, false, std::process::Command::output).unwrap();
         let original_source = snapshot(&app.source);
         let reset = || {
             files::remove_tree_synced(&app.home).unwrap();
-            files::clone_mac_entry(&original_home, &app.home, false).unwrap();
+            files::clone_mac_entry(&original_home, &app.home, false, std::process::Command::output).unwrap();
         };
         let complete = || {
             let result = publish(&app, |_| {});
@@ -1569,7 +1569,7 @@ fn a_write_during_copy_is_carried_by_the_same_move() {
             assert_eq!(
                 kuvo_move::rehome_status(&home)["progress"],
                 serde_json::json!({
-                    "step": "upgrade", "title": "Bringing your settings along", "index": 5, "of": 11
+                    "step": "upgrade", "title": "Bringing your settings along", "index": 3, "of": 11
                 })
             );
             clones += 1;
@@ -1636,6 +1636,7 @@ fn fresh_native_home_has_no_private_engine() {
         &app.source.join("box"),
         Path::new("/not-the-test-account"),
         &media,
+        false,
     );
     assert_eq!(answer.exit_code(), 0, "{:?}", serde_json::to_value(answer));
     assert!(home.bin().join("kuvo-box").is_file());

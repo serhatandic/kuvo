@@ -466,11 +466,11 @@
     },
     "GET kuvo/feedback": {
       "area": "box",
-      "description": "The local app's private feedback draft and the version and OS it may include."
+      "description": "The local app's private feedback draft and the version and OS sent with it, left out while they can't be read."
     },
     "POST kuvo/feedback": {
       "area": "box",
-      "description": "Keep a local draft. Only send it to Kuvo when send is true. Reuse attempt for retries until the draft changes. States are saved, sent, unavailable, offline, uncertain, invalid, detailsChanged and limited."
+      "description": "Keep a local draft. Only send it to Kuvo when send is true, with the version and OS this computer has then where the draft has an environment. Reuse attempt for retries until the draft changes. States are saved, sent, unavailable, offline, uncertain, invalid and limited."
     },
     "GET kuvo/help": {
       "area": "box",
@@ -1818,7 +1818,7 @@
     },
     "GET kuvo/wakes/:session": {
       "area": "wakes",
-      "description": "A conversation's schedule: wakes have dueWords and dueShort; watches have nextWords and nextShort when next is known (seconds)."
+      "description": "A conversation's schedule: wakes have dueWords and dueShort; watches have nextWords and nextShort when next is known (seconds), and `waits` while their check may not run: `words` say why, and `allow` is what to ask the person before they let it run."
     },
     "GET kuvo/wakes/:session/events": {
       "area": "wakes"
@@ -1829,7 +1829,11 @@
     },
     "POST kuvo/wakes/:session/watch": {
       "area": "wakes",
-      "description": "Make a watch: a shell `check` run every so often, and a `note` for when its output changes."
+      "description": "Make a watch: a shell `check` run every so often, and a `note` for when its output changes. Refused (409) where the conversation asks before commands."
+    },
+    "POST kuvo/wakes/:session/allow": {
+      "area": "wakes",
+      "description": "The person lets a watch that waits for them (`waits.allow`) run its check: `watch` (its letters) and the `check` they were shown. Only their apps and computers."
     },
     "POST kuvo/wakes/:session/pause": {
       "area": "wakes",

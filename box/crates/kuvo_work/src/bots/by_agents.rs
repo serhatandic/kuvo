@@ -98,12 +98,12 @@ impl Bots {
     }
 
     async fn models(&self) -> Vec<reach::Usable> {
-        reach::usable_agent_models(&self.inner.engine.work_engine()).await
+        reach::usable_models(&self.inner.engine.work_engine()).await
     }
 
     /// `provider/model` and an effort as a bot keeps them, where they run here.
     async fn model_given(&self, wanted: &str, effort: Option<&str>) -> Told {
-        let models = self.models().await;
+        let models = reach::usable_models_with(&self.inner.engine.work_engine(), &json!(wanted)).await;
         let found = wanted.split_once('/')
             .and_then(|(provider, id)| reach::model_named(&json!({ "providerID": provider, "id": id }), &models));
         let Some(found) = found else {

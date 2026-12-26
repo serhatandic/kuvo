@@ -3,7 +3,7 @@
 //! Plans with nothing picked, signing in only then, the wait while checkout is open, a declined
 //! card, Settings › Account, and a sandbox's page with its plan. Clicks go through the window.
 
-use gpui::{Bounds, Entity, Focusable, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
+use gpui::{Bounds, Entity, Focusable, KeyUpEvent, Keystroke, Modifiers, Pixels, TestAppContext, VisualTestContext, px, size};
 use kuvo::area::Area;
 use kuvo::computers::{ComputersView, Shown};
 use kuvo::stand_in::cloud::{Cloud, Licence, Sandbox};
@@ -230,6 +230,13 @@ fn checkout_explains_when_to_start_again_and_when_payment_is_unknown(cx: &mut Te
         stand_in.checkout_becomes(state);
         check_payment(&page, cx);
         checkout_screen(cx, title, false, true);
+        // (Its page in the browser may have been paid meanwhile, or still be: nothing is said for certain.)
+        let says = match state {
+            "cancelled" => "If you already paid, it still counts. If not, close its page in your browser.",
+            "expired" => "If you already paid, it still counts. If not, close its page in your browser and start again.",
+            _ => "You weren’t charged. Try a different card.",
+        };
+        assert!(shown(cx, &format!("checkout-says-{says}")), "{state}");
         click(cx, "plans-paying-again");
         checkout_screen(cx, "Finish checkout in your browser", true, false);
     }
@@ -301,6 +308,21 @@ fn a_licence_held_isnt_offered_again(cx: &mut TestAppContext) {
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "plans-buy-pro") && !shown(cx, "plans-licence"));
+    // A plan that includes one stops it renewing, said before anything is bought and in the order.
+    assert!(shown(cx, "plans-own-licence"));
+    click(cx, "plans-buy-pro");
+    assert!(shown(cx, "checkout-line-4 CPUs · 8 GB memory · 50 GB disk · Work licence included, so yours stops renewing"));
+}
+
+/// Changing a Small to a plan that includes the licence says what becomes of one's own, as buying does.
+#[gpui::test]
+fn changing_to_a_plan_with_the_licence_says_what_becomes_of_your_own(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_in(vec![Sandbox::new("ci-runner", "starter", "monthly", "ready", "2026-12-28T00:00:00.000Z")], Licence::Own));
+    let (workspace, _page, cx) = open(cx, stand_in);
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans:sub_ci-runner", window, cx));
+    cx.run_until_parked();
+    assert!(shown(cx, "plans-change-licence-Medium and Large include the work licence. Pick one and yours stops renewing: it stays valid until 14 January 2027 and isn’t refunded."));
 }
 
 /// A plan or billing that changes at renewal says so on its card, billing as the box says it
@@ -478,13 +500,10 @@ fn the_waitlist_signs_in_then_joins_and_buys_nothing(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     let mut cloud = Cloud::signed_out();
     cloud.sold_out = Some("max");
-    cloud.no_launch_prices = true;
     stand_in.cloud(cloud);
     let (workspace, page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
-    // (No launch price unless the box marks one.)
-    assert!(!shown(cx, "plans-launch-line"));
     assert!(shown(cx, "plans-sold-out") && !shown(cx, "plans-buy-max") && !shown(cx, "plans-count-max"));
     assert!(shown(cx, "plans-buy-pro"), "the others are still on sale");
     click(cx, "plans-waitlist-max");
@@ -515,7 +534,6 @@ fn while_sales_are_paused_nothing_can_be_bought_and_the_waitlist_still_works(cx:
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
     cx.run_until_parked();
     assert!(shown(cx, "plans-not-on-sale"));
-    assert!(shown(cx, "plans-launch-line"));
     assert!(["starter", "pro", "max"].iter().all(|plan| shown(cx, &format!("plans-waitlist-{plan}")) && !shown(cx, &format!("plans-buy-{plan}")) && !shown(cx, &format!("plans-count-{plan}"))));
     assert!(!shown(cx, "plans-licence-get"), "the licence can't be bought while it isn't for sale");
     // Bought from a stale page: still nothing goes to checkout.
@@ -563,11 +581,11 @@ fn plans_show_the_supplied_pitches_and_work_without_them(cx: &mut TestAppContext
     }
 }
 
-/// Small includes the licence even at the rental limit. With room for two, a stepper goes no higher.
+/// At the rental limit nothing more is bought, and the licence isn't offered again. With room for two, a stepper goes no higher.
 #[gpui::test]
-fn starter_includes_the_licence_and_counts_towards_the_limit(cx: &mut TestAppContext) {
+fn small_counts_towards_the_limit(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
-    let five = ["a", "b", "c", "d", "e"].map(|name| Sandbox::new(name, "starter", "monthly", "ready", "2027-01-03T00:00:00.000Z")).to_vec();
+    let five = ["a", "b", "c", "d", "e"].map(|name| Sandbox::new(name, "pro", "monthly", "ready", "2027-01-03T00:00:00.000Z")).to_vec();
     stand_in.cloud(Cloud::signed_in(five, Licence::Included));
     let (workspace, page, cx) = open(cx, stand_in.clone());
     workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
@@ -932,7 +950,8 @@ fn files_and_terminals_on_a_waking_sandbox_say_it_wakes(cx: &mut TestAppContext)
     assert_eq!(terminal.read_with(cx, |terminal, _| terminal.state()), TerminalState::Running, "its terminal starts once it's live");
 }
 
-/// Add a Computer offers one in the cloud under its code while they're sold, and opens Plans.
+/// Add a Computer offers one in the cloud under the two free ways while they're sold, and opens
+/// Plans. In a narrow window each part still has room for its words.
 #[gpui::test]
 fn adding_a_computer_offers_one_from_kuvo_while_theyre_sold(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
@@ -940,7 +959,13 @@ fn adding_a_computer_offers_one_from_kuvo_while_theyre_sold(cx: &mut TestAppCont
     let (_workspace, page, cx) = open(cx, stand_in);
     to_settings(cx);
     click(cx, "settings-add-machine");
-    assert!(shown(cx, "add-code") && shown(cx, "add-rent"));
+    assert!(shown(cx, "add-code") && shown(cx, "add-rent") && shown(cx, "add-rent-from"));
+    assert!(bounds(cx, "add-ways").unwrap().bottom() < bounds(cx, "add-rent").unwrap().top());
+    cx.simulate_resize(size(px(640.), px(1200.)));
+    cx.run_until_parked();
+    let (words, button) = (bounds(cx, "add-join-words").unwrap(), bounds(cx, "add-join-go").unwrap());
+    assert!(words.size.width >= px(200.) && words.bottom() <= button.top(), "the button goes under the words: {words:?} {button:?}");
+    assert!(bounds(cx, "add-rent").unwrap().bottom() < bounds(cx, "add-join").unwrap().top());
     click(cx, "add-rent-go");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
 }
@@ -972,21 +997,72 @@ fn the_offer_at_the_sidebars_foot_is_closed_for_good(cx: &mut TestAppContext) {
     assert!(!shown(cx, "promo-card"));
 }
 
-/// The ⋯ menu's Computers from Kuvo opens Plans.
+/// The column's Computers from Kuvo, beside the rings, opens Plans, by click and by keyboard. It's
+/// not in the ⋯ menu too.
 #[gpui::test]
-fn the_more_menu_opens_plans(cx: &mut TestAppContext) {
+fn the_cloud_beside_the_rings_opens_plans(cx: &mut TestAppContext) {
     let stand_in = StandIn::at(Replies::Never, NOW);
     stand_in.cloud(Cloud::signed_out());
-    let (_workspace, page, cx) = open(cx, stand_in.clone());
+    let (workspace, page, cx) = open(cx, stand_in.clone());
     click(cx, "column-more");
-    click(cx, "menu-item-Computers from Kuvo");
+    assert!(shown(cx, "menu-item-Help") && !shown(cx, "menu-item-Computers from Kuvo"));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    click(cx, "column-cloud");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
+
+    // Shift-Tab from ⋯ is on it, and Return opens it.
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("add", window, cx));
+    click(cx, "leave-settings");
+    click(cx, "column-more");
+    cx.simulate_keystrokes("escape shift-tab enter");
+    // (What has the keyboard is pressed as the key comes up.)
+    cx.simulate_event(KeyUpEvent { keystroke: Keystroke::parse("enter").unwrap() });
+    cx.run_until_parked();
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
 }
 
-/// The ⋯ menu stays the way into Plans while sales are paused: Plans says what's coming
+/// The cloud stays in reach in every width of the column: right after the rings, which give way to
+/// it, apart from them as the other buttons are, and with no plan at all.
+#[gpui::test]
+fn the_cloud_stays_beside_the_rings_at_every_width(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud::signed_out());
+    let (workspace, _page, cx) = open(cx, stand_in.clone());
+    let widths = [420., 280., 216.];
+    for width in widths {
+        cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SidebarWidth(width), cx));
+        workspace.update_in(cx, |_, _, cx| cx.notify());
+        cx.run_until_parked();
+        let foot = ["more-rings", "column-cloud", "column-more", "column-settings"].map(|name| bounds(cx, name).unwrap_or_else(|| panic!("{name} at {width}")));
+        assert!(foot.windows(2).all(|pair| pair[0].right() < pair[1].left()), "at {width}: {foot:?}");
+        assert!((foot[1].left() - foot[0].right() - (foot[3].left() - foot[2].right())).abs() <= px(1.), "as far from the rings as ⋯ is from Settings, at {width}: {foot:?}");
+        assert_eq!(foot[1].size, foot[2].size);
+        assert!(shown(cx, "ring-0") && foot[3].right() <= px(width));
+    }
+    // Down to a strip of faces: under the ring, over ⋯.
+    cx.update(|_, cx| kuvo::yours::change(kuvo::yours::Change::SidebarWidth(kuvo::sidebar::COMPACT_WIDTH), cx));
+    workspace.update_in(cx, |_, _, cx| cx.notify());
+    cx.run_until_parked();
+    let foot = ["ring-0", "column-cloud", "column-more", "column-settings"].map(|name| bounds(cx, name).unwrap_or_else(|| panic!("{name} in the strip")));
+    assert!(foot.windows(2).all(|pair| pair[0].bottom() < pair[1].top()), "{foot:?}");
+}
+
+/// With no plan connected the cloud is after the empty ring that signs in.
+#[gpui::test]
+fn the_cloud_is_there_with_no_plan_connected(cx: &mut TestAppContext) {
+    let stand_in = StandIn::empty(Replies::Never);
+    stand_in.cloud(Cloud::signed_out());
+    let (_workspace, page, cx) = open(cx, stand_in);
+    assert!(bounds(cx, "no-accounts").unwrap().right() < bounds(cx, "column-cloud").unwrap().left());
+    click(cx, "column-cloud");
+    assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
+}
+
+/// The cloud stays the way into Plans while sales are paused: Plans says what's coming
 /// and lets you join the waitlist. The sidebar's offer card still waits for sales to open.
 #[gpui::test]
-fn the_more_menu_opens_plans_while_sales_are_paused(cx: &mut TestAppContext) {
+fn the_cloud_opens_plans_while_sales_are_paused(cx: &mut TestAppContext) {
     let paused = StandIn::at(Replies::Never, NOW);
     let mut cloud = Cloud::signed_out();
     cloud.paused = true;
@@ -994,8 +1070,7 @@ fn the_more_menu_opens_plans_while_sales_are_paused(cx: &mut TestAppContext) {
     let (_workspace, page, cx) = open(cx, paused);
     cx.dispatch_action(kuvo::area::ShowBots);
     assert!(!shown(cx, "promo-card"), "the sidebar's offer card waits for sales");
-    click(cx, "column-more");
-    click(cx, "menu-item-Computers from Kuvo");
+    click(cx, "column-cloud");
     assert_eq!(page.read_with(cx, |page, _| page.shown().clone()), Shown::Plans(None));
     assert!(shown(cx, "plans-page") && shown(cx, "plans-not-on-sale"));
 }
@@ -1294,4 +1369,206 @@ fn the_licence_row_says_whether_it_is_on_sale(cx: &mut TestAppContext) {
 
     refresh(cx, Cloud::signed_in(Vec::new(), Licence::Own));
     assert!(!shown(cx, "plans-licence") && !shown(cx, "plans-licence-off-sale"), "held: not offered");
+}
+
+/// Sandboxes and the work licence each have a switch, and Plans, Settings and the sidebar draw each
+/// by its own: neither, one or both on sale, signed out and in. With only the licence on sale it
+/// comes first and can be bought, and every size takes a name for when it's back.
+#[gpui::test]
+fn sandboxes_and_the_licence_are_each_sold_by_their_own_switch(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let cloud = |signed_in: bool, sandboxes: bool, licence: bool| Cloud {
+        paused: !sandboxes,
+        licence_sold: Some(licence),
+        ..if signed_in { Cloud::signed_in(Vec::new(), Licence::None) } else { Cloud::signed_out() }
+    };
+    stand_in.cloud(cloud(true, true, true));
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    for signed_in in [false, true] {
+        for (sandboxes, licence) in [(false, false), (false, true), (true, false), (true, true)] {
+            let now = format!("signed in {signed_in}, sandboxes {sandboxes}, licence {licence}");
+            stand_in.cloud(cloud(signed_in, sandboxes, licence));
+            workspace.update_in(cx, |workspace, window, cx| {
+                workspace.account().clone().update(cx, |account, cx| account.refresh(cx));
+                workspace.show_in_computers("plans", window, cx);
+            });
+            cx.run_until_parked();
+            for size in SIZES {
+                assert_eq!(shown(cx, &format!("plans-buy-{size}")), sandboxes, "{now}");
+                assert_eq!(shown(cx, &format!("plans-waitlist-{size}")), !sandboxes, "{now}");
+            }
+            assert_eq!(shown(cx, "plans-not-on-sale"), !sandboxes, "{now}");
+            assert_eq!((shown(cx, "plans-licence-get"), shown(cx, "plans-licence-off-sale")), (licence, !licence), "{now}");
+            let above = bounds(cx, "plans-licence").unwrap().bottom() < bounds(cx, "plans-sizes").unwrap().top();
+            assert_eq!(above, licence && !sandboxes, "{now}: what's on sale comes first");
+
+            workspace.update_in(cx, |workspace, window, cx| workspace.show_setting("yours/account", window, cx));
+            cx.run_until_parked();
+            assert_eq!(shown(cx, "account-see-plans"), sandboxes || licence, "{now}");
+            // The sidebar's card is about sandboxes alone.
+            cx.dispatch_action(kuvo::area::ShowBots);
+            cx.run_until_parked();
+            assert_eq!(shown(cx, "promo-card"), sandboxes, "{now}");
+        }
+    }
+    // Bought while sandboxes aren't on sale; and by its own switch, not from a page gone stale.
+    stand_in.cloud(cloud(true, false, true));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.account().clone().update(cx, |account, cx| account.refresh(cx));
+        workspace.show_in_computers("plans", window, cx);
+    });
+    cx.run_until_parked();
+    click(cx, "plans-licence-get");
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    assert_eq!(stand_in.cloud_now().unwrap().holds, vec!["licence".to_owned()]);
+    assert!(!shown(cx, "checkout-spot"), "nothing of it runs out");
+}
+
+/// A bigger plan can be picked only while there's room and sandboxes are on sale; a smaller one
+/// always. What can't be picked says why, and one refused as it's picked keeps its plan.
+#[gpui::test]
+fn a_smaller_plan_can_always_be_picked_and_a_bigger_one_needs_room(cx: &mut TestAppContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    let rented = || Cloud::signed_in(vec![Sandbox::new("ci-runner", "pro", "yearly", "ready", "2026-12-28T00:00:00.000Z")], Licence::Included);
+    stand_in.cloud(rented());
+    let (workspace, _page, cx) = open(cx, stand_in.clone());
+    let show = |cx: &mut VisualTestContext, cloud: Cloud| {
+        stand_in.cloud(cloud);
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.account().clone().update(cx, |account, cx| account.refresh(cx));
+            workspace.show_in_computers("plans:sub_ci-runner", window, cx);
+        });
+        cx.run_until_parked();
+    };
+    show(cx, rented());
+    assert!(shown(cx, "plans-switch-starter") && shown(cx, "plans-switch-max"));
+    assert!(shown(cx, "plans-summary-Pick its new plan. It keeps its sessions, bots and files."));
+    assert!(shown(cx, "plans-change-licence-Small doesn’t include the work licence: the one with this plan ends when it changes."), "Small doesn't include the licence that comes with Medium");
+
+    // The last room went after the page was read.
+    stand_in.cloud(Cloud { sold_out: Some("max"), ..rented() });
+    click(cx, "plans-switch-max");
+    assert!(stand_in.cloud_now().unwrap().changed.is_empty(), "refused");
+    assert!(shown(cx, "plans-problem") && shown(cx, "plans-current-pro"));
+
+    show(cx, Cloud { sold_out: Some("max"), ..rented() });
+    assert!(shown(cx, "plans-switch-starter") && !shown(cx, "plans-switch-max"));
+    assert!(shown(cx, "plans-summary-There isn’t room for a bigger plan right now. You can still pick a smaller one."));
+
+    show(cx, Cloud { paused: true, ..rented() });
+    assert!(shown(cx, "plans-switch-starter") && !shown(cx, "plans-switch-max"));
+    assert!(shown(cx, "plans-summary-Bigger plans aren’t on sale right now. You can still pick a smaller one."));
+    click(cx, "plans-switch-starter");
+    assert_eq!(stand_in.cloud_now().unwrap().changed, vec![("sub_ci-runner".to_owned(), "starter".to_owned())]);
+}
+
+/// Medium being paid for, its spot as `reservation` says.
+fn paying<'a>(cx: &'a mut TestAppContext, reservation: Option<(&'static str, Option<u32>, bool)>) -> (StandIn, Entity<ComputersView>, &'a mut VisualTestContext) {
+    let stand_in = StandIn::at(Replies::Never, NOW);
+    stand_in.cloud(Cloud { reservation, ..Cloud::signed_in(Vec::new(), Licence::None) });
+    let (workspace, page, cx) = open(cx, stand_in.clone());
+    workspace.update_in(cx, |workspace, window, cx| workspace.show_in_computers("plans", window, cx));
+    cx.run_until_parked();
+    click(cx, "plans-buy-pro");
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    (stand_in, page, cx)
+}
+
+fn spot(stand_in: &StandIn, change: impl FnOnce(&mut Cloud)) {
+    let mut cloud = stand_in.cloud_now().unwrap();
+    change(&mut cloud);
+    stand_in.cloud(cloud);
+}
+
+fn pass(cx: &mut VisualTestContext, seconds: u64) {
+    cx.executor().advance_clock(std::time::Duration::from_secs(seconds));
+    cx.run_until_parked();
+}
+
+/// The five minutes a sandbox is reserved count down where the person waits, by the service's time;
+/// at the end it's said what holds then, and paying late still brings the sandbox.
+#[gpui::test]
+fn a_reservation_counts_down_ends_and_can_still_be_paid(cx: &mut TestAppContext) {
+    let (stand_in, page, cx) = paying(cx, Some(("held", Some(300), true)));
+    assert!(shown(cx, "checkout-time-5:00"));
+    pass(cx, 48);
+    assert!(shown(cx, "checkout-time-4:12"));
+    pass(cx, 192);
+    assert!(shown(cx, "checkout-last-1:00"), "the last minute stands out");
+    // The computer slept: the service's time holds as soon as it's read.
+    spot(&stand_in, |cloud| cloud.reservation = Some(("held", Some(20), true)));
+    check_payment(&page, cx);
+    assert!(shown(cx, "checkout-last-0:20"));
+    // At its end how it stands is read at once.
+    spot(&stand_in, |cloud| cloud.reservation = Some(("ended", None, true)));
+    pass(cx, 20);
+    assert!(shown(cx, "checkout-spot-There’s still room. Pay in your browser and the sandbox is yours."));
+    assert!(shown(cx, "plans-paying-again") && shown(cx, "plans-paying-cancel"), "it can still be paid");
+    stand_in.checkout_becomes("paid");
+    check_payment(&page, cx);
+    assert!(shown(cx, "plans-paying-Payment received"));
+}
+
+/// Sold out once the reservation ended: it's said, whoever paid still gets theirs, and the one
+/// button joins the waitlist and lets this checkout go.
+#[gpui::test]
+fn a_spot_taken_after_the_reservation_offers_to_say_when_its_back(cx: &mut TestAppContext) {
+    let (stand_in, page, cx) = paying(cx, Some(("held", Some(2), true)));
+    spot(&stand_in, |cloud| cloud.reservation = Some(("ended", None, false)));
+    pass(cx, 2);
+    assert!(shown(cx, "plans-paying-Someone else took the last spot"));
+    assert!(!shown(cx, "plans-paying-again"), "it isn't offered for payment again");
+    click(cx, "plans-paying-tell");
+    let now = stand_in.cloud_now().unwrap();
+    assert_eq!((now.waitlisted, now.released), (vec!["pro".to_owned()], vec!["hold_1".to_owned()]));
+    assert_eq!(sheet(&page, cx), None);
+}
+
+/// Nothing reserved is said as that, with no time, and never stops the payment. A service from
+/// before reservations says nothing of one, and nor does Kuvo.
+#[gpui::test]
+fn a_checkout_with_nothing_reserved_can_be_paid(cx: &mut TestAppContext) {
+    let (stand_in, page, cx) = paying(cx, Some(("none", None, true)));
+    assert!(shown(cx, "checkout-spot") && shown(cx, "plans-paying-again") && !shown(cx, "checkout-time-5:00"));
+    spot(&stand_in, |cloud| cloud.reservation = None);
+    check_payment(&page, cx);
+    assert!(!shown(cx, "checkout-spot") && shown(cx, "plans-paying-Finish checkout in your browser"));
+    stand_in.checkout_becomes("paid");
+    check_payment(&page, cx);
+    assert!(shown(cx, "plans-paying-Payment received"));
+}
+
+/// Offline while it's paid: said, with the time still counting and nothing claimed about payment;
+/// at the end the room isn't known, so nothing is said of it. Heard again, it goes on.
+#[gpui::test]
+fn a_reservation_goes_on_while_payment_cant_be_checked(cx: &mut TestAppContext) {
+    let (stand_in, page, cx) = paying(cx, Some(("held", Some(10), true)));
+    spot(&stand_in, |cloud| cloud.refuse_state = true);
+    pass(cx, 4);
+    check_payment(&page, cx);
+    assert!(shown(cx, "checkout-unheard") && shown(cx, "checkout-last-0:06"));
+    pass(cx, 6);
+    assert!(shown(cx, "checkout-spot-You can still pay in your browser.") && shown(cx, "plans-paying-again"));
+    spot(&stand_in, |cloud| {
+        cloud.refuse_state = false;
+        cloud.checkout = "paid";
+    });
+    check_payment(&page, cx);
+    assert!(shown(cx, "plans-paying-Payment received") && !shown(cx, "checkout-unheard"));
+}
+
+/// Cancel and quitting each give the spot back at once; a checkout already paid isn't let go.
+#[gpui::test]
+fn cancel_and_quitting_give_the_spot_back(cx: &mut TestAppContext) {
+    let (stand_in, page, cx) = paying(cx, Some(("held", Some(300), true)));
+    click(cx, "plans-paying-cancel");
+    assert_eq!(stand_in.cloud_now().unwrap().released, vec!["hold_1".to_owned()]);
+    let left_open = bounds(cx, "plans-left-open").expect("its page in the browser can still be paid");
+    assert!(left_open.size.height < px(90.) && left_open.size.width > px(400.), "its words have their room: {left_open:?}");
+    click(cx, "plans-buy-pro");
+    assert_eq!(sheet(&page, cx), Some("paying"));
+    assert!(!shown(cx, "plans-left-open"));
+    // (The app's own quitting. The test's `quit` frees this window's context first.)
+    TestAppContext::update(cx, |cx| cx.shutdown());
+    assert_eq!(stand_in.cloud_now().unwrap().released, vec!["hold_1".to_owned(), "hold_2".to_owned()]);
 }

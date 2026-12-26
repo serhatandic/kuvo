@@ -10,7 +10,7 @@ import { randomId } from "./crypto.ts";
 import type { Deps } from "./deps.ts";
 import { ApiError } from "./errors.ts";
 import { adminAlertMail } from "./mail.ts";
-import { paidAudience } from "./owner-settings.ts";
+import { salesAudience } from "./owner-settings.ts";
 import type { KeyAlarm, ProviderAlarm, ProviderPauseKind } from "./providers.ts";
 import { clearAlert, raiseAlert } from "./spikes.ts";
 import { notifyWaitlist } from "./waitlist.ts";
@@ -210,7 +210,7 @@ export async function checkProviderAccess(deps: Deps): Promise<void> {
 async function alertScope(deps: Deps, provider: string, alarms: ProviderAlarm[]): Promise<boolean> {
   const scope = alarms.flatMap((alarm) => alarm.kind === "scope" ? [alarm] : []);
   if (!scope.length) return false;
-  const selling = paidAudience(deps) !== null;
+  const selling = salesAudience(deps, "rentals") !== null;
   const text = [...scope.map((alarm) => `${alarm.reason}.`.replace(/\.\.$/, ".")),
     selling ? "Nothing is paused for it: sales go on." : "Nothing is paused for it. New paid rentals are off."].join("\n\n");
   const felt = scope.find((alarm) => !alarm.checksOnly);
