@@ -1992,7 +1992,9 @@ What a client must know that the routes don't say.
   ones start is picked in Settings, for every computer or for one, and Full Access picked there is
   confirmed on those. A new bot starts in Full Access, and making it confirms that there, unless it was
   turned off there. It fails closed: Full Access works as Ask
-  First while it isn't confirmed. Auto isn't offered in this version; a conversation saved in Auto
+  First while it isn't confirmed. Each turn and each ask goes by the lower of the session's mode and what
+  the computer it runs on allows then, and `effective` says that one. A session that moves is settled as it
+  arrives, before anything of it runs: one that was never set to a mode starts as a new one there does. Auto isn't offered in this version; a conversation saved in Auto
   keeps it and works as Ask First. It stays set to what you picked, and comes back to that once it
   can. A client draws the modes its box offers.
 - **Working outside the project** is Ask by default on every box. Your settings' rules still win.

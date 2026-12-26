@@ -5,7 +5,7 @@
 
 use http::{HeaderMap, StatusCode};
 use kuvo_server::{Access, Refusal, Registry, RouteReply};
-use kuvo_store::at_computer::Presence;
+use kuvo_store::{at_computer::Presence, session_rules};
 use serde_json::{Map, Value, json};
 
 use super::{Caller, Said, receipts::{Claimed, Operation}, refused, said, session_id};
@@ -131,9 +131,14 @@ impl Work {
             }
             "watch_for_change" => {
                 // A watch runs a command whenever it's due: in Ask First, only once the user was asked.
+                // (By the rules it has, and by those it goes by here now.)
                 if own
                     .or(caller.map(|caller| (&caller.data, caller.agents)))
-                    .is_some_and(|(data, agents)| watch_went_unasked(&data["permissions"], agents))
+                    .is_some_and(|(data, agents)| {
+                        let here = session_rules::Here::read(&self.home, self.settings.is_mac());
+                        watch_went_unasked(&data["permissions"], agents)
+                            || watch_went_unasked(&json!(session_rules::now(data, &here)), agents)
+                    })
                 {
                     return refused(WATCH_AS_COMMAND);
                 }

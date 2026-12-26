@@ -1,11 +1,14 @@
 //! The rules a conversation goes by: its approval's, its own folders', and yours (Settings ›
 //! Permissions). They're kept with it, made again as yours change. What decides an ask makes them
-//! from yours as they are at that moment (`now`), so nothing is asked, allowed or refused by old ones.
+//! from what this computer says at that moment (`Here`, `now`), so nothing is asked, allowed or
+//! refused by old ones, or by what another computer allowed.
 
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Map, Value, json};
+
+use crate::new_sessions::{self, Start};
 
 /// How much a conversation's agent does on its own, least first.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
@@ -171,7 +174,9 @@ pub fn brought(session: &Value) -> Vec<Rule> {
 pub fn own(session: &Value, settings: &[Rule]) -> Vec<Rule> {
     let yours = held(settings, kuvo_os::platform::person_home().as_deref());
     let mut own = brought(session);
-    for rule in now(session, Some(settings)) {
+    // (Whatever its mode: what's never allowed is the same in each.)
+    let rules = if of_the_box(session, &kept(session)) { Vec::new() } else { kept(session) };
+    for rule in rules {
         if rule.holds_back() && !yours.contains(&rule) && !own.contains(&rule) {
             own.push(rule);
         }
@@ -216,22 +221,162 @@ pub fn yours(home: &Path, mac: bool) -> Option<Vec<Rule>> {
     (rules.is_empty() || rules.iter().any(is_readable)).then(|| read(rules))
 }
 
-/// The rules `session` (as it's kept) goes by now, with your `settings` as they are.
-pub fn now(session: &Value, settings: Option<&[Rule]>) -> Vec<Rule> {
-    let kept: Vec<Rule> = session["permissions"].as_array().into_iter().flatten().filter_map(Rule::of).collect();
-    let Some(settings) = settings else { return kept };
-    let marks = &session["metadata"]["kuvo"];
-    match (Approval::of(&marks["approval"]), Approval::of(&marks["applied"])) {
-        (Some(_), Some(applied)) if made_for(&kept, applied) => rules(applied, &kept, &brought(session), Some(settings)),
-        _ => holding(kept, settings),
+/// What this computer has a say in for every conversation on it, as it's set now. Whoever decides
+/// for one needs it, so none goes by what the conversation says alone.
+#[derive(Clone, Debug)]
+pub struct Here {
+    /// Your rules (`yours`).
+    settings: Option<Vec<Rule>>,
+    /// Whether you confirmed Full Access here.
+    full_access: bool,
+    /// How a new conversation starts here.
+    start: Approval,
+    /// When this computer first kept approvals; none: it hasn't yet.
+    since: Option<f64>,
+}
+
+impl Here {
+    /// As `home` has it. Where its approvals can't be read, nothing is confirmed.
+    pub fn read(home: &Path, mac: bool) -> Self {
+        let settings = yours(home, mac);
+        let kept = match new_sessions::read_approvals(home) {
+            Ok(kept) => kept,
+            Err(error) => {
+                eprintln!("Kuvo could not read approvals: {error}");
+                return Self { settings, full_access: false, start: Approval::AskFirst, since: Some(0.0) };
+            }
+        };
+        let mut here = Self {
+            settings,
+            full_access: kept.get("fullAccess") == Some(&Value::Bool(true)),
+            start: Approval::AskFirst,
+            since: kept.get("since").and_then(Value::as_f64),
+        };
+        here.start = here.allows(Approval::of(&json!(Start::of(&kept).here())).unwrap_or(Approval::AskFirst));
+        here
     }
+
+    /// `wanted`, or what it comes to here: Full Access that isn't confirmed on this computer asks
+    /// first, and so does Auto, which needs a sandbox no computer has yet.
+    pub fn allows(&self, wanted: Approval) -> Approval {
+        match wanted {
+            Approval::FullAccess if self.full_access => wanted,
+            Approval::Auto | Approval::FullAccess => Approval::AskFirst,
+            wanted => wanted,
+        }
+    }
+
+    /// Whether `session` is from before this computer kept approvals: it runs as it ran. (One that
+    /// came from another computer has a mode since it arrived: `arrive`.)
+    fn is_from_before(&self, session: &Value) -> bool {
+        self.since.is_none_or(|since| session["time"]["created"].as_f64().is_some_and(|created| created < since))
+    }
+}
+
+fn kept(session: &Value) -> Vec<Rule> {
+    session["permissions"].as_array().into_iter().flatten().filter_map(Rule::of).collect()
+}
+
+/// Whether the box made these rules of `session` for the approval it's kept with.
+fn of_the_box(session: &Value, kept: &[Rule]) -> bool {
+    let marks = &session["metadata"]["kuvo"];
+    Approval::of(&marks["approval"]).is_some() && Approval::of(&marks["applied"]).is_some_and(|applied| made_for(kept, applied))
+}
+
+/// Whether nobody ever kept an approval with `session`.
+fn has_no_approval(session: &Value) -> bool {
+    session["metadata"]["kuvo"]["approval"].is_null()
+}
+
+/// The mode `session` (as it's kept) goes by here now: its own, or the lower one this computer
+/// allows. None where the rules it has say it: they ask before commands without the box having made
+/// them, or it runs as it ran before there were approvals.
+pub fn mode(session: &Value, here: &Here) -> Option<Approval> {
+    let kept = kept(session);
+    let marks = &session["metadata"]["kuvo"];
+    let applied = Approval::of(&marks["applied"]);
+    let own = Approval::of(&marks["approval"]).map(|wanted| here.allows(applied.map_or(wanted, |applied| applied.min(wanted))));
+    if of_the_box(session, &kept) {
+        return own;
+    }
+    if asks_for(&kept, "shell") {
+        return None;
+    }
+    let mode = match own {
+        Some(own) => own,
+        None if !has_no_approval(session) => Approval::AskFirst,
+        None if here.is_from_before(session) => return None,
+        None => here.start,
+    };
+    // (Rules that aren't the box's are never made to allow more than they do.)
+    (mode != Approval::FullAccess).then_some(mode)
+}
+
+/// The rules `session` (as it's kept) goes by now, on this computer as it's set.
+pub fn now(session: &Value, here: &Here) -> Vec<Rule> {
+    let kept = kept(session);
+    let settings = here.settings.as_deref();
+    let Some(mode) = mode(session, here) else {
+        return match settings {
+            Some(settings) => holding(kept, settings),
+            None => kept,
+        };
+    };
+    let made = of_the_box(session, &kept);
+    if settings.is_none() && made && Approval::of(&session["metadata"]["kuvo"]["applied"]) == Some(mode) {
+        return kept;
+    }
+    let mut rules = rules(mode, &kept, &brought(session), settings);
+    if !made {
+        let own: Vec<Rule> = held_back(&kept).into_iter().filter(|rule| !rules.contains(rule)).collect();
+        rules.extend(own);
+    }
+    rules
+}
+
+/// `session` (its header) came from another computer: it's kept with the mode it goes by here
+/// before anything of it can run. What it was set to stays, for when this computer allows it. One
+/// that had no approval of its own starts as a new one here does, however old it is.
+pub fn arrive(session: &mut Map<String, Value>, here: &Here) {
+    let came = Value::Object(session.clone());
+    let marks = &came["metadata"]["kuvo"];
+    // (A subagent's goes by the conversation that started it, which comes with it.)
+    if has_no_approval(&came) && came["parentID"].as_str().is_some_and(|parent| !parent.is_empty()) {
+        return;
+    }
+    let kept = kept(&came);
+    let made = of_the_box(&came, &kept);
+    let wanted = match Approval::of(&marks["approval"]) {
+        Some(wanted) if made || marks["applied"].is_null() => wanted,
+        None if has_no_approval(&came) && !asks_for(&kept, "shell") => here.start,
+        _ => Approval::AskFirst,
+    };
+    let applied = here.allows(wanted);
+    let settings = here.settings.as_deref();
+    let held = if made { brought(&came) } else { own(&came, settings.unwrap_or_default()) };
+    session.insert("permissions".into(), json!(rules(applied, &kept, &held, settings)));
+    let metadata = object(session.entry("metadata").or_insert_with(|| json!({})));
+    let marks = object(metadata.entry("kuvo").or_insert_with(|| json!({})));
+    marks.insert("approval".into(), json!(wanted));
+    marks.insert("applied".into(), json!(applied));
+    if !held.is_empty() {
+        marks.insert("held".into(), json!(held));
+    }
+}
+
+fn object(value: &mut Value) -> &mut Map<String, Value> {
+    if !value.is_object() {
+        *value = json!({});
+    }
+    value.as_object_mut().expect("an object")
 }
 
 /// What you said yourself of those: your rules, and what's never allowed that it has besides. What
 /// its approval asks about on its own isn't among them.
-pub fn said(session: &Value, settings: Option<&[Rule]>) -> Vec<Rule> {
+pub fn said(session: &Value, here: &Here) -> Vec<Rule> {
+    let settings = here.settings.as_deref();
     let marks = &session["metadata"]["kuvo"];
-    let kept: Vec<Rule> = session["permissions"].as_array().into_iter().flatten().filter_map(Rule::of).collect();
+    let kept = kept(session);
     let own = match settings {
         Some(_) if !marks["approval"].is_null() => brought(session),
         Some(_) => kept.into_iter().filter(Rule::holds_back).collect(),
@@ -312,6 +457,10 @@ mod tests {
         Rule::new("shell", line, effect)
     }
 
+    fn here(settings: Option<&[Rule]>, full_access: bool) -> Here {
+        Here { settings: settings.map(<[Rule]>::to_vec), full_access, start: Approval::AskFirst, since: Some(100.0) }
+    }
+
     fn says<'a>(rules: &'a [Rule], line: &str) -> Option<&'a str> {
         rules.iter().rev().find(|rule| rule.action == "shell" && crate::skills::matches_glob(&rule.resource, line)).map(|rule| rule.effect.as_str())
     }
@@ -322,31 +471,31 @@ mod tests {
         let kept = rules(Approval::AskFirst, &[], &[], Some(&before));
         let session = json!({"permissions": kept, "metadata": {"kuvo": {"approval": "askFirst", "applied": "askFirst", "held": [shell("scp *", "deny")]}}});
         let after = [shell("git push *", "deny"), shell("npm test", "allow")];
-        let now = now(&session, Some(&after));
+        let now = now(&session, &here(Some(&after), true));
         assert_eq!(["git push", "npm test", "git log", "rm a", "scp a"].map(|line| says(&now, line)), [Some("deny"), Some("allow"), Some("ask"), Some("ask"), Some("deny")]);
         // (As it's kept once it's made again.)
         assert_eq!(now, rules(Approval::AskFirst, &kept, &brought(&session), Some(&after)));
         // Where your rules can't be read, it goes by those it has.
-        assert_eq!(super::now(&session, None), kept);
+        assert_eq!(super::now(&session, &here(None, true)), kept);
     }
 
     #[test]
     fn what_you_said_is_told_from_what_its_approval_asks() {
         let yours = [shell("git push *", "ask"), shell("rm *", "deny")];
         let session = json!({"permissions": rules(Approval::AskFirst, &[], &[], Some(&yours)), "metadata": {"kuvo": {"approval": "askFirst", "applied": "askFirst", "held": [shell("scp *", "deny")]}}});
-        let told = said(&session, Some(&yours));
+        let told = said(&session, &here(Some(&yours), true));
         assert_eq!(["ls", "git push", "rm a", "scp a"].map(|line| says(&told, line)), [None, Some("ask"), Some("deny"), Some("deny")]);
-        assert!(said(&json!({"permissions": rules(Approval::AskFirst, &[], &[], Some(&[])), "metadata": {"kuvo": {"approval": "askFirst", "applied": "askFirst"}}}), Some(&[])).is_empty());
+        assert!(said(&json!({"permissions": rules(Approval::AskFirst, &[], &[], Some(&[])), "metadata": {"kuvo": {"approval": "askFirst", "applied": "askFirst"}}}), &here(Some(&[]), true)).is_empty());
         // One without an approval of its own has what it never allows besides.
-        assert_eq!(says(&said(&json!({"permissions": [shell("*", "ask"), shell("dd *", "deny")]}), Some(&yours)), "dd a"), Some("deny"));
+        assert_eq!(says(&said(&json!({"permissions": [shell("*", "ask"), shell("dd *", "deny")]}), &here(Some(&yours), true)), "dd a"), Some("deny"));
     }
 
     #[test]
     fn one_without_an_approval_of_its_own_is_allowed_no_more_by_them() {
         let kept = [shell("*", "ask"), shell("git *", "allow"), shell("rm *", "deny")];
         let session = json!({"permissions": kept});
-        assert_eq!(now(&session, Some(&[shell("git *", "allow"), shell("rm *", "deny")])), kept);
-        let now = now(&session, Some(&[shell("rm *", "allow"), shell("npm *", "allow"), shell("git push *", "deny")]));
+        assert_eq!(now(&session, &here(Some(&[shell("git *", "allow"), shell("rm *", "deny")]), true)), kept);
+        let now = now(&session, &here(Some(&[shell("rm *", "allow"), shell("npm *", "allow"), shell("git push *", "deny")]), true));
         assert_eq!(["git push", "git log", "rm a", "npm test"].map(|line| says(&now, line)), [Some("deny"), Some("allow"), Some("deny"), Some("ask")]);
     }
 
@@ -404,7 +553,84 @@ mod tests {
         let many: Vec<Rule> = (0..2000).map(|at| shell(&format!("npm run part-{at} *"), "allow")).chain([shell("npm publish *", "ask"), shell("git push *", "ask")]).collect();
         let session = json!({"permissions": rules(Approval::AskFirst, &[], &[], Some(&many)), "metadata": {"kuvo": {"approval": "askFirst", "applied": "askFirst"}}});
         let from = std::time::Instant::now();
-        assert!(now(&session, Some(&many)).len() > 2000);
+        assert!(now(&session, &here(Some(&many), true)).len() > 2000);
         println!("2,000 rules made anew in {:?}", from.elapsed());
+    }
+
+    fn set_to(approval: &str, applied: &str, permissions: &[Rule]) -> Value {
+        json!({"time": {"created": 1}, "permissions": permissions, "metadata": {"kuvo": {"approval": approval, "applied": applied}}})
+    }
+
+    #[test]
+    fn a_session_goes_by_the_lower_of_its_mode_and_what_this_computer_allows() {
+        let yours = [shell("rm *", "deny")];
+        let free = rules(Approval::FullAccess, &[], &[], Some(&yours));
+        let session = set_to("fullAccess", "fullAccess", &free);
+        assert_eq!(now(&session, &here(Some(&yours), true)), free);
+        for settings in [Some(&yours[..]), None] {
+            let off = here(settings, false);
+            assert_eq!(mode(&session, &off), Some(Approval::AskFirst));
+            let now = now(&session, &off);
+            assert_eq!(["ls", "rm a"].map(|line| says(&now, line)), [Some("ask"), Some("deny")]);
+            assert!(!now.contains(&Rule::new("external_directory", "*", "allow")));
+        }
+        // Auto needs what no computer has; and a mode a computer allows is what it was set to.
+        assert_eq!(mode(&set_to("auto", "auto", &rules(Approval::Auto, &[], &[], None)), &here(None, true)), Some(Approval::AskFirst));
+        let edits = rules(Approval::AcceptEdits, &[], &[], None);
+        assert_eq!(mode(&set_to("acceptEdits", "acceptEdits", &edits), &here(None, false)), Some(Approval::AcceptEdits));
+        // One made for less than it was set to goes by that until it's made again.
+        assert_eq!(mode(&set_to("fullAccess", "askFirst", &rules(Approval::AskFirst, &[], &[], None)), &here(None, true)), Some(Approval::AskFirst));
+    }
+
+    #[test]
+    fn rules_the_box_didnt_make_never_come_to_more_than_the_mode_shown() {
+        let on = here(Some(&[]), true);
+        let asks = |session: &Value| says(&now(session, &on), "ls") == Some("ask");
+        // Its rules gone, or not made yet: its mode holds.
+        assert!(asks(&set_to("askFirst", "askFirst", &[])));
+        assert!(asks(&json!({"metadata": {"kuvo": {"approval": "askFirst"}}})));
+        assert!(!asks(&json!({"metadata": {"kuvo": {"approval": "fullAccess"}}})));
+        // One nobody set starts as a new one here; one from before approvals runs as it ran.
+        assert!(asks(&json!({"time": {"created": 200}})));
+        assert!(!asks(&json!({"time": {"created": 1}})));
+        // What it holds back of its own stays.
+        let own = json!({"time": {"created": 200}, "permissions": [shell("*", "allow"), shell("dd *", "deny")]});
+        assert_eq!(["ls", "dd a"].map(|line| says(&now(&own, &on), line).map(str::to_owned)), [Some("ask".into()), Some("deny".into())]);
+    }
+
+    #[test]
+    fn one_from_another_computer_has_its_mode_here_as_it_arrives() {
+        let arrives = |session: Value, here: &Here| {
+            let mut session = session.as_object().unwrap().clone();
+            arrive(&mut session, here);
+            Value::Object(session)
+        };
+        let marks = |session: &Value| (session["metadata"]["kuvo"]["approval"].clone(), session["metadata"]["kuvo"]["applied"].clone());
+        let free = rules(Approval::FullAccess, &[], &[], Some(&[]));
+        let (on, off) = (here(Some(&[]), true), here(Some(&[]), false));
+        let full = arrives(set_to("fullAccess", "fullAccess", &free), &off);
+        assert_eq!(marks(&full), (json!("fullAccess"), json!("askFirst")));
+        assert!(asks_for(&kept(&full), "shell"));
+        assert_eq!(marks(&arrives(full, &on)), (json!("fullAccess"), json!("fullAccess")));
+        // However old it is, one nobody set isn't from before approvals here.
+        let old = arrives(json!({"time": {"created": 1}, "permissions": [Rule::new("*", "*", "allow"), shell("dd *", "deny")]}), &on);
+        assert_eq!(marks(&old), (json!("askFirst"), json!("askFirst")));
+        assert_eq!(["ls", "dd a"].map(|line| says(&now(&old, &on), line).map(str::to_owned)), [Some("ask".into()), Some("deny".into())]);
+        // Rules changed since they were made, or a mode this box doesn't know: it asks first.
+        assert_eq!(marks(&arrives(set_to("fullAccess", "askFirst", &[]), &on)), (json!("askFirst"), json!("askFirst")));
+        assert_eq!(marks(&arrives(set_to("another", "another", &[]), &on)), (json!("askFirst"), json!("askFirst")));
+        // A subagent's goes by the conversation that came with it.
+        let child = json!({"parentID": "ses_lead", "metadata": {"kuvoSubagent": true}});
+        assert_eq!(arrives(child.clone(), &off), child);
+    }
+
+    #[test]
+    fn full_access_is_had_only_while_its_confirmed() {
+        let home = tempfile::tempdir().unwrap();
+        let session = set_to("fullAccess", "fullAccess", &rules(Approval::FullAccess, &[], &[], None));
+        new_sessions::change_approvals(home.path(), |kept| kept.insert("fullAccess".into(), json!(true))).unwrap();
+        assert_eq!(mode(&session, &Here::read(home.path(), true)), Some(Approval::FullAccess));
+        new_sessions::change_approvals(home.path(), |kept| kept.insert("fullAccess".into(), json!(false))).unwrap();
+        assert_eq!(mode(&session, &Here::read(home.path(), true)), Some(Approval::AskFirst));
     }
 }

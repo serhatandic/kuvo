@@ -66,6 +66,8 @@ struct Session {
     /// The conversation's own rules (Ask First's, an Allow it was given).
     #[serde(default)]
     permissions: Option<Vec<Value>>,
+    #[serde(default)]
+    time: Value,
 }
 
 #[derive(Deserialize)]
@@ -290,16 +292,15 @@ impl Reader {
         }
     }
 
-    /// The conversation's own mode as applied now (`fullAccess`, `askFirst`, `acceptEdits`,
-    /// `auto`), and itself with its rules, as it's kept; none where it can't be read.
-    pub async fn conduct(&self, id: &str) -> Option<(Option<String>, Value)> {
+    /// The conversation as it's kept, with what its mode and rules are told from
+    /// (`session_rules::mode`); none where it can't be read.
+    pub async fn conduct(&self, id: &str) -> Option<Value> {
         if !session_id(id) {
             return None;
         }
         let targets = self.targets().await;
         let session = self.session(&targets, id).await?;
-        let kept = serde_json::json!({"permissions": session.permissions, "metadata": {"kuvo": session.metadata.map(|notes| notes.kuvo)}});
-        Some((kept["metadata"]["kuvo"]["applied"].as_str().map(str::to_owned), kept))
+        Some(serde_json::json!({"parentID": session.parent_id, "time": session.time, "permissions": session.permissions, "metadata": {"kuvo": session.metadata.map(|notes| notes.kuvo)}}))
     }
 
     pub async fn calling(&self, id: &str, tools: &[&str], args: Option<&Value>) -> Option<String> {

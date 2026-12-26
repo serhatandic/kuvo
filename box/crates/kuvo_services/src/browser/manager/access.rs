@@ -2,8 +2,8 @@
 //! follow links, and are also used for requests the page makes itself. Kuvo's
 //! own secret places are refused to every conversation, Full Access too.
 use kuvo_engine::Engine;
-use kuvo_store::secret_places::SecretPlaces;
-use serde_json::Value;
+use kuvo_store::{secret_places::SecretPlaces, session_rules};
+use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -14,7 +14,7 @@ pub(super) struct Access {
     secret: SecretPlaces,
 }
 impl Access {
-    pub async fn for_session(engine: &Engine, secret: &SecretPlaces, session: Option<&str>) -> Self {
+    pub async fn for_session(engine: &Engine, home: &Path, secret: &SecretPlaces, session: Option<&str>) -> Self {
         let finder = engine.work_engine();
         let mut id = session.map(str::to_owned);
         let mut found = None;
@@ -31,7 +31,20 @@ impl Access {
             id = data["parentID"].as_str().map(str::to_owned);
             found = Some(data);
         }
-        let anywhere = found.as_ref().is_some_and(|data| {
+        // (Free by the rules it has, and by those it goes by here now.)
+        let now = match found.clone() {
+            Some(data) => {
+                let home = home.to_owned();
+                tokio::task::spawn_blocking(move || {
+                    let here = session_rules::Here::read(&home, kuvo_os::mac_box::mac_home(&home));
+                    json!({ "permissions": session_rules::now(&data, &here) })
+                })
+                .await
+                .ok()
+            }
+            None => None,
+        };
+        let anywhere = now.is_some() && found.iter().chain(&now).all(|data| {
             !data["permissions"]
                 .as_array()
                 .into_iter()

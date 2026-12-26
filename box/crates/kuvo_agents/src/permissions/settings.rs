@@ -34,7 +34,8 @@ pub(crate) async fn read_mcp_rules(
     read_rules(home, location, project_layers, "mcp.use").await
 }
 
-/// The rules `session` (as it's kept) goes by with yours (Settings › Permissions) as they are now.
+/// The rules `session` (as it's kept) goes by on this computer as it's set now: yours (Settings ›
+/// Permissions), and whether it allows the session's mode.
 pub(crate) async fn rules_now(home: &Path, location: ConfigLocation, session: Value) -> io::Result<Vec<Rule>> {
     made_now(home, location, session, kuvo_store::session_rules::now).await
 }
@@ -48,12 +49,12 @@ async fn made_now(
     home: &Path,
     location: ConfigLocation,
     session: Value,
-    make: fn(&Value, Option<&[kuvo_store::session_rules::Rule]>) -> Vec<kuvo_store::session_rules::Rule>,
+    make: fn(&Value, &kuvo_store::session_rules::Here) -> Vec<kuvo_store::session_rules::Rule>,
 ) -> io::Result<Vec<Rule>> {
     let home = home.to_owned();
     tokio::task::spawn_blocking(move || {
-        let yours = kuvo_store::session_rules::yours(&home, matches!(location, ConfigLocation::Desktop));
-        make(&session, yours.as_deref()).into_iter()
+        let here = kuvo_store::session_rules::Here::read(&home, matches!(location, ConfigLocation::Desktop));
+        make(&session, &here).into_iter()
             .filter_map(|rule| serde_json::to_value(rule).and_then(serde_json::from_value).ok()).collect()
     }).await.map_err(Into::into)
 }

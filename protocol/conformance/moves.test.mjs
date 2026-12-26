@@ -14,7 +14,7 @@ import { bench as conformanceBench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
 import { scriptedCodex, seedCodexSession, standInCodex } from "./codex.mjs";
-import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession, askFirst, sessionAsks } from "./claude.mjs";
+import { headers as agentHeaders, claudeEnvironment, seedSession as seedClaudeSession, askFirst, sessionAsks, answerSessionAsk } from "./claude.mjs";
 import { parkedTimers } from "./idle-counter.mjs";
 import { setWakes, wakesOf } from "./wakes.mjs";
 import { breakMessages, holdMessages, savedLine, savedQueue, saveLine, saveQueue } from "./line.mjs";
@@ -5197,4 +5197,78 @@ test("queue and wake-up changes reach the owner after a conversation moves", { t
   const cancelled = await post(wakes + "/cancel", { wake: listing.json.wakes[0].id });
   assert.equal(cancelled.status, 200, cancelled.text);
   assert.deepEqual((await request(to, "GET", wakes)).json.wakes, []);
+});
+
+test("a session that moves goes by what its new computer allows, from its first turn there", { timeout: 180000 }, async t => {
+  const { computer, relay } = await agentBench(t);
+  const here = await computer("mode-source"), there = await computer("mode-destination");
+  const { member } = seedPeerSetup(here.home, relay.url);
+  seedPeerSetup(there.home, relay.url, 2);
+  const allows = (box, fullAccess) => write(path.join(box.home, "box/approval.json"), JSON.stringify({ fullAccess, last: "askFirst", since: 10 }));
+  allows(here, true);
+  allows(there, false);
+  const directory = path.join(here.home, "chats");
+  fs.mkdirSync(directory, { recursive: true });
+  const free = [["read", "*.env"], ["read", "*.env.*"], ["doom_loop", "*"], ["external_directory", "*"]]
+    .map(([action, resource]) => ({ action, resource, effect: "allow" }));
+  const full = "ses_modeFull", old = "ses_modeOld";
+  here.agents.seed(full, { title: "Full Access", directory, permissions: free, metadata: { kuvo: { approval: "fullAccess", applied: "fullAccess" } } });
+  // From before there were approvals, and never set to one: where it was, it runs as it ran.
+  here.agents.seed(old, { title: "From long ago", directory, permissions: [{ action: "*", resource: "*", effect: "allow" }] });
+  const source = here.start(), destination = there.start();
+  const logs = () => source.log() + "\n" + destination.log();
+  const [a, b] = await Promise.all([source.ready(), destination.ready()]);
+  const mode = async (box, id) => {
+    const answer = await request(box, "GET", `kuvo/sessions/${id}/approval`);
+    assert.equal(answer.status, 200, answer.text);
+    return [answer.json.approval, answer.json.effective, answer.json.held?.reason ?? null];
+  };
+  let turns = 0;
+  /** A turn that runs one command: whether the person was asked first. */
+  const asked = async (box, at, id) => {
+    const text = `Run command ${++turns}`, call = `run${turns}`, message = `msg_mode${turns}`;
+    box.agents.script(text, [
+      { update: { sessionUpdate: "tool_call", toolCallId: call, kind: "execute", title: "make", status: "pending", rawInput: { CommandLine: "make" } } },
+      { ask: ["session/request_permission", { toolCall: { toolCallId: call }, options: [{ optionId: "yes", kind: "allow_once", name: "Allow" }, { optionId: "no", kind: "reject_once", name: "No" }] }] },
+      { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Done." } } },
+    ]);
+    const sent = await request(at, "POST", `kuvo/agents/api/session/${id}/prompt`, { id: message, text }, agentHeaders, 45000);
+    assert.equal(sent.status, 200, sent.text);
+    const over = async () => {
+      const rows = await box.agents.rows(at, id), start = rows.findIndex(row => row.id === message);
+      return start >= 0 && rows.slice(start + 1).some(row => row.type === "idle");
+    };
+    const ask = await until(async () => (await sessionAsks(at, id))[0] ?? (await over() && "none"), logs, 45000);
+    if (ask === "none") return false;
+    await answerSessionAsk(at, id, ask.id, { answer: "once" });
+    await until(over, logs, 45000);
+    return true;
+  };
+  for (const id of [full, old]) {
+    assert.deepEqual(await mode(a, id), ["fullAccess", "fullAccess", null]);
+    assert.equal(await asked(here, a, id), false, "It runs on its own where it's allowed to");
+  }
+  for (const id of [full, old]) {
+    await readyToMove(a, id, member);
+    const moved = await request(a, "POST", "kuvo/moves", { kind: "chat", id, to: member.key, receipt: true });
+    assert.equal(moved.status, 202, moved.text);
+    await moveRetired(here, moved.json.move.id, logs, 45000);
+  }
+  assert.deepEqual(await mode(b, full), ["fullAccess", "askFirst", "fullAccessOff"]);
+  assert.deepEqual(await mode(b, old), ["askFirst", "askFirst", null]);
+  for (const id of [full, old]) assert.equal(await asked(there, b, id), true, `${id} asks first on a computer that allows no more`);
+
+  // Full Access confirmed there: what was set to it has it, and the other stays as it is.
+  const app = { "x-kuvo-from": "app" };
+  const on = await request(b, "PATCH", "kuvo/approval", { fullAccess: true }, app);
+  assert.equal(on.status, 200, on.text);
+  assert.deepEqual(await mode(b, full), ["fullAccess", "fullAccess", null]);
+  assert.equal(await asked(there, b, full), false);
+  assert.deepEqual(await mode(b, old), ["askFirst", "askFirst", null]);
+  assert.equal(await asked(there, b, old), true);
+
+  // And off again: the next turn asks.
+  const off = await request(b, "PATCH", "kuvo/approval", { fullAccess: false }, app);
+  assert.equal(off.status, 200, off.text);
+  assert.equal(await asked(there, b, full), true);
 });

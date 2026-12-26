@@ -254,9 +254,11 @@ impl Approvals {
                 .iter()
                 .any(|mark| marks.contains_key(*mark))
         });
-        let before = session["time"]["created"]
-            .as_f64()
-            .is_some_and(|created| created < since);
+        // (One that came from another computer has had a mode since: `session_rules::arrive`.)
+        let before = kept.is_none()
+            && session["time"]["created"]
+                .as_f64()
+                .is_some_and(|created| created < since);
         let whole = rules.iter().any(|rule| {
             rule.resource == "*"
                 && rule.effect != "allow"

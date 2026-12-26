@@ -11,7 +11,7 @@ pub(super) async fn perform(
 ) -> io::Result<Value> {
     let name = words(&params["name"]);
     let args = &params["arguments"];
-    let rights = Access::for_session(&live.engine, &live.secret_places, caller).await;
+    let rights = Access::for_session(&live.engine, &live.home, &live.secret_places, caller).await;
     if matches!(name, "browser_navigate" | "browser_new_tab")
         && let Some(target) = live.destination(words(&args["url"]))
         && let Some(file) = rights.outside(&target)
