@@ -189,3 +189,86 @@ case "$1" in --version) echo 2.6.7 ;; serve) echo "--hostname --port" ;; api) ec
   assert.equal(await standing("opencode-agent"), undefined);
   assert.notEqual((await row("opencode-agent")).state, "notInstalled");
 });
+
+test("half a program an install left is not installed: offered again, and said why, after a failure, a cancel and a restart", {
+  skip: process.platform === "win32", timeout: 90000,
+}, async t => {
+  const { box, said, runs, install, standing, row, cancel, restart } = await installers(t, () => ({ agy: "" }));
+  const agy = path.join(box.root, ".local/bin/agy"), asked = said("agy-asked");
+  // Its installer copies straight to where the program goes, and ends or hangs halfway.
+  const half = `printf '#!/bin/sh\\necho asked >>"${asked}"; exit 1\\n' >"${agy}"; chmod 700 "${agy}"`;
+  const missing = async why => {
+    const now = await row("antigravity");
+    assert.deepEqual([now.state, now.actions.map(action => action.id).includes("install")], ["notInstalled", true], why);
+  };
+  write(said("agy-installer"), `${half}; echo "No space left on device" >&2; exit 1\n`);
+  let ended = await install("antigravity");
+  assert.deepEqual([ended.installed, ended.reason], [false, "noRoom"], JSON.stringify(ended));
+  await missing("After a failure.");
+  ended = await install("antigravity");
+  assert.deepEqual([ended.installed, ended.reason, runs("agy").length], [false, "noRoom", 2], "Try Again runs its installer again.");
+  // Known by its file: the rows never run it again.
+  const times = () => fs.readFileSync(asked, "utf8").length, before = times();
+  for (let n = 0; n < 3; n++) await missing("Asked again.");
+  assert.equal(times(), before);
+
+  // Its installer says all is well, and it isn't.
+  write(said("agy-installer"), `${half}; exit 0\n`);
+  ended = await install("antigravity");
+  assert.deepEqual([ended.installed, ended.message], [false, "Antigravity didn’t pass its check after the download. Try again."]);
+
+  // Given up halfway.
+  write(said("agy-installer"), `${half}; sleep 600\n`);
+  let going = install("antigravity");
+  await until(() => runs("agy").length === 4, "It never ran.");
+  await until(async () => fs.existsSync(agy), "It never got halfway.");
+  assert.equal((await row("antigravity")).state, "notInstalled", "While it's being written.");
+  assert.equal((await cancel("antigravity")).status, 200);
+  assert.equal((await going).cancelled, true);
+  await missing("After a cancel.");
+  await restart();
+  await missing("And by the next box.");
+
+  // Cut off by a restart, twice.
+  install("antigravity").catch(() => {});
+  const noted = () => { try { return JSON.parse(fs.readFileSync(path.join(box.home, "run/agents/installs/antigravity.json"), "utf8")).installer?.pid; } catch { return undefined; } };
+  await until(() => runs("agy").length === 5 && noted(), "It never ran again.");
+  const first = noted();
+  await restart();
+  await until(() => runs("agy").length === 6, "It never went on.");
+  await until(() => { const now = noted(); return now && now !== first; }, "It was never noted.");
+  await restart();
+  await until(async () => (await standing("antigravity"))?.state === "failed", "It never said so.");
+  await missing("After a second restart.");
+  assert.equal((await standing("antigravity")).message, "Kuvo started over while Antigravity was installing. Try again.");
+
+  write(said("agy-installer"), "\n");
+  ended = await install("antigravity");
+  assert.deepEqual([ended.installed, ended.version], [true, "1.0.0"], JSON.stringify(ended));
+  assert.notEqual((await row("antigravity")).state, "notInstalled");
+  assert.equal(fs.existsSync(path.join(box.home, "run/agents/installs/halves.json")), false);
+
+});
+
+test("half a program from before this version, which can't even start, is offered to be installed", {
+  skip: process.platform === "win32", timeout: 60000,
+}, async t => {
+  const { box, said, install, row, restart } = await installers(t, () => ({ agy: "" }));
+  const agy = path.join(box.root, ".local/bin/agy");
+  const whole = fs.openSync(process.env.KUVO_BOX_BIN, "r"), half = Buffer.alloc(300_000);
+  fs.readSync(whole, half);
+  fs.closeSync(whole);
+  write(agy, half, { mode: 0o700 });
+  await restart();
+  await until(async () => (await row("antigravity")).state === "notInstalled", "It still counts.", 20000);
+  assert.ok((await row("antigravity")).actions.some(action => action.id === "install"));
+  // One that starts, and ends without a version for a reason of its own, may be someone's: it stays.
+  write(agy, "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+  await restart();
+  await row("antigravity");
+  await new Promise(done => setTimeout(done, 4000));
+  assert.notEqual((await row("antigravity")).state, "notInstalled");
+  // Asked for by hand it's settled: that one is none, and its installer runs.
+  assert.equal((await install("antigravity")).version, "1.0.0");
+  assert.ok(fs.existsSync(said("agy-runs")));
+});

@@ -32,7 +32,7 @@ fn on_this_computer() -> Option<PathBuf> {
     let env = crate::login_path::environment();
     let home = Account::current().and_then(|account| account.home_folder(Platform::current(), &env));
     let folders: Vec<_> = home.ok().map(|home| home.join(".opencode/bin")).into_iter().collect();
-    kuvo_os::platform::which("opencode".as_ref(), &env, &folders).map(|found| found.path().to_owned())
+    whole::find("opencode", &env, &folders).map(|found| found.path().to_owned())
 }
 
 pub(super) fn is_computer(definition: &Definition) -> bool {
@@ -264,11 +264,11 @@ pub async fn install_computer_opencode(home: &Path, cancel: &tokio_util::sync::C
     };
     let stamp = file_stamp(&found.executable);
     let value = maintenance(&found, super::Newest::Read, &home.join("run/agents/program-cache")).await;
-    result.version = value.installed;
+    result.version = value.installed.or(result.version);
     result.message = value.compatibility;
     if result.version.is_none() {
-        result.installed = false;
-        return result;
+        whole::settle(home, &found.executable, false);
+        return InstallResult::failed("OpenCode", Why::Damaged, Installer::here(crate::accounts::AgentKind::OpenCode).expect("OpenCode has an installer"), "");
     }
     if result.message.is_none() {
         let root = home.to_owned();
@@ -316,11 +316,12 @@ pub(super) async fn install_windows(home: &Path) -> InstallResult {
         let downloaded = releases::download(scratch.path(), &home.join("tmp"), &package, &version).await?;
         std::fs::create_dir_all(&bin)?;
         // Do not overwrite a program outside the PATH discovery.
-        if !path.is_file() {
+        let half = path.is_file() && !whole::counts("opencode", &path, &env);
+        if half || !path.is_file() {
             let mut output = tempfile::NamedTempFile::new_in(&bin)?;
             io::copy(&mut std::fs::File::open(downloaded)?, output.as_file_mut())?;
             output.as_file().sync_all()?;
-            output.persist_noclobber(&path).map_err(|error| error.error)?;
+            if half { output.persist(&path) } else { output.persist_noclobber(&path) }.map_err(|error| error.error)?;
         }
         if !env_value(Platform::current(), &env, "PATH").is_some_and(|paths| std::env::split_paths(paths).any(|dir| dir == bin)) {
             // Never change the real user's registry while running with an isolated home.

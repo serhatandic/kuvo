@@ -352,6 +352,7 @@ impl AccountRows {
         if rows.0.notices.recover_interrupted() || migrated {
             rows.feed().emit("kuvo.updates.notices.updated", json!({}));
         }
+        crate::program_updates::whole::recall(&rows.0.home);
         rows.check_programs();
         rows.follow_programs();
         rows.resume_installs();
@@ -639,6 +640,11 @@ impl AccountRows {
         };
         let stamp = file_stamp(&definition.executable);
         let mut value = self.0.updates.maintenance(&definition, newest).await;
+        // (Half a program, whoever's installer left it: not installed, and offered to be.)
+        if value.installed.is_none() && stamp.is_some() && !crate::program_updates::whole::look(&self.0.home, &definition.executable).await {
+            tell(self.feed(), &self.0.agents, entry.account.kind.name());
+            return None;
+        }
         if entry.account.kind == AgentKind::OpenCode
             && value.compatibility.is_none() && value.installed.is_some()
             && *lock(&self.0.opencode_staged) != stamp

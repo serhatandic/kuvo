@@ -4,7 +4,7 @@
 //! one before left running and asks for it once more (`run/agents/installs`).
 
 use super::*;
-use crate::{program_updates::Told, why::Why};
+use crate::{program_updates::{Told, whole}, why::Why};
 use futures_util::future::{BoxFuture, FutureExt, Shared};
 use kuvo_os::process::{AdoptedProcess, ProcessIdentity};
 use serde::Deserialize;
@@ -109,15 +109,35 @@ impl AccountRows {
             let Ok(bytes) = std::fs::read(&file) else { continue };
             let Some(marker) = serde_json::from_slice::<Marker>(&bytes).ok().filter(|marker| marker.v == 1) else { continue };
             let _ = std::fs::remove_file(&file);
+            // (What that one left isn't known to be whole.)
+            let written = whole::written(kind);
             if marker.resumed {
                 lock(&self.0.installs.0).insert(kind, Install::Failed {
                     message: format!("Kuvo started over while {} was installing. Try again.", kind.display_name()), reason: None, details: None,
                 });
-                tokio::spawn(stop_left(marker.installer));
+                let rows = self.clone();
+                tokio::spawn(async move {
+                    stop_left(marker.installer).await;
+                    rows.look_at_left(kind).await;
+                    drop(written);
+                    tell(rows.feed(), &rows.0.agents, kind.name());
+                });
             } else {
                 let rows = self.clone();
-                tokio::spawn(async move { rows.begin_install(kind, Some(marker)).await });
+                tokio::spawn(async move {
+                    let _written = written;
+                    rows.begin_install(kind, Some(marker)).await
+                });
             }
+        }
+    }
+
+    /// What an install that was cut off left of its program, looked at.
+    async fn look_at_left(&self, kind: AgentKind) {
+        let agent = self.0.agents.roster().all().iter().find(|each| each.account.kind == kind).map(|each| each.agent.clone());
+        if let Some(there) = whole::halves_too(|| Some(agent?.program()?.executable)) {
+            whole::settle(&self.0.home, &there, false);
+            whole::version(&self.0.home, &there, None).await;
         }
     }
 
