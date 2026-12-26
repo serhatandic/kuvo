@@ -1470,6 +1470,7 @@ pub const DATA_DECLARATIONS: &[DataDeclaration] = &[
         restore: Restore::MachineLocal,
         families: &[
             "Vault integrity records",
+            "Vault records",
             "Vault values, activity and pause",
         ],
         shared: None,
