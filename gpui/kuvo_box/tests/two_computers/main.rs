@@ -815,7 +815,6 @@ fn a_half_made_bot_on_b_is_listed_unfinished_on_a_and_delete_takes_it_whole() {
     // What a making cut short leaves on B: the bot's folder and conversation, no `bot.json`.
     let folder = two.b.home.join("bots").join(id);
     let workspace = folder.join("workspace");
-    std::fs::create_dir_all(folder.join("wakes")).unwrap();
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::write(folder.join("MEMORY.md"), "# testbot's memory\n").unwrap();
     std::fs::write(folder.join("directory"), workspace.to_string_lossy().as_bytes()).unwrap();
@@ -2493,16 +2492,18 @@ fn a_remote_conversation_reopened_after_a_failed_turn_catches_up_and_stays_live(
 #[test]
 fn an_agent_on_b_knows_you_are_away_from_a_and_is_woken_once_you_are_back() {
     use kuvo_box::at_computer::Stands;
+    use kuvo_box::transport::Request;
     let two = TwoComputers::start();
     let session = "ses_waitsOnB";
     two.agents("B", "agents.seed", json!([session, { "directory": two.b.home }]));
-    until("B to list the conversation", Duration::from_secs(30), || two.on_b().where_is(session).ok());
-    let folder = std::path::Path::new(&two.b.home).join("wakes").join(session);
-    std::fs::create_dir_all(folder.join("wakes")).unwrap();
-    for (file, text) in [("session", session), ("via", "bridge"), ("directory", two.b.home.to_str().unwrap())] {
-        std::fs::write(folder.join(file), text).unwrap();
-    }
-    let wake = |name: &str, note: &str| std::fs::write(folder.join("wakes").join(name), note).unwrap();
+    let b = two.on_b();
+    until("B to list the conversation", Duration::from_secs(30), || b.where_is(session).ok());
+    let tool = |name: &str, arguments: serde_json::Value| {
+        let reply: serde_json::Value = b.value(&Request::post("kuvo/agent-tools", json!({
+            "session": session, "name": name, "arguments": arguments,
+        }))).expect("B answered the agent");
+        assert_eq!(reply["isError"], false, "{name}: {reply}");
+    };
     let told = |note: &str| -> Vec<String> {
         let prompts = two.agents("B", "agents.prompts", json!([]));
         prompts.as_array().unwrap().iter().filter_map(|prompt| prompt.as_str()).filter(|prompt| prompt.contains(note)).map(str::to_owned).collect()
@@ -2515,8 +2516,10 @@ fn an_agent_on_b_knows_you_are_away_from_a_and_is_woken_once_you_are_back() {
     assert_eq!(asked.recv_timeout(Duration::from_secs(30)).expect("A asks its app"), Duration::from_secs(300));
     app.say_at_computer("test-app", Stands::Away { since: now() - 20 * 60_000, leaves: false }, 0).expect("said on A");
 
-    wake("9999999999-Waits1-back", "Ask which database to use");
-    wake("1700000000-Timed1", "Check the deploy");
+    tool("user_at_computer", json!({ "wake_when_back": "Ask which database to use" }));
+    // Kuvo accepts a timed wake-up more than 30 seconds ahead.
+    tool("schedule_wake_up", json!({ "when": (now() / 1000 + 40).to_string(), "note": "Check the deploy" }));
+    assert_eq!(b.wake_schedule(session).unwrap().wakes.len(), 2);
     let timed = until("the timed wake-up on B", Duration::from_secs(60), || told("Check the deploy").pop());
     assert!(timed.contains("[The user has been away from their computers since "), "{timed}");
     assert!(told("Ask which database to use").is_empty(), "it waits while you're away");
@@ -2524,6 +2527,6 @@ fn an_agent_on_b_knows_you_are_away_from_a_and_is_woken_once_you_are_back() {
     app.say_at_computer("test-app", Stands::Here, 0).expect("said on A");
     let back = until("the one that waited", Duration::from_secs(90), || told("Ask which database to use").pop());
     assert!(back.contains("[The user is back."), "{back}");
-    until("nothing of it to be left", Duration::from_secs(30), || std::fs::read_dir(folder.join("wakes")).ok()?.next().is_none().then_some(()));
+    until("B's schedule to be empty", Duration::from_secs(30), || b.wake_schedule(session).ok()?.wakes.is_empty().then_some(()));
     assert_eq!(told("Ask which database to use").len(), 1);
 }
