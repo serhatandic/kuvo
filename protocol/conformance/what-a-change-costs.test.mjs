@@ -24,7 +24,7 @@ const range = n => Array.from({ length: n }, (_, at) => at);
 const print = process.env.KUVO_CHANGE_COSTS === "print";
 
 const short = { items: 12, sessions: 14, archived: 6, bots: 2, wakes: 3, vault: 6 };
-const long = { items: 300, receipts: 200, sessions: 100, archived: 150, bots: 4, wakes: 30, vault: 100 };
+const long = { notes: 1_500, items: 300, receipts: 200, sessions: 100, archived: 150, bots: 4, wakes: 30, vault: 100 };
 
 // What goes by the clock, whatever is done: `nothing` counts it, a change doesn't.
 const clockKinds = /^(activity|still|other)$/;
@@ -108,6 +108,11 @@ async function costs(t, many) {
       })) : undefined;
       seed(`ses_${name}${n}`, n, { messages: history });
     }
+    // The conversation whose turn is counted has had that many before it, each with its note for Undo.
+    if (many.notes && name === "Lab") write(path.join(box.home, "agents/sessions/ses_Lab5/agent.json"), JSON.stringify({
+      threads: { "codex-cli": { state: {}, beforePrompts: Object.fromEntries(range(many.notes).map(at => [`msg_earlier${at}`, { seen: `msg_earlier${at - 1}`, seenSteers: [] }])) } },
+      snapshots: Object.fromEntries(range(many.notes).map(at => [`msg_earlier${at}`, { before: "a".repeat(40), at: now - (many.notes - at) * 60_000, files: ["src/one.rs"], after: "b".repeat(40), until: now - (many.notes - at) * 60_000 + 1000 }])),
+    }));
     for (const n of range(many.archived)) seed(`ses_${name}Old${n}`, n + 3000, { metadata: { "kuvo.archived": true } });
     for (const n of range(many.bots)) {
       const id = `bot_helper${name}${n}`, folder = path.join(box.home, "bots", id), at = new Date(now - n * hour).toISOString();
@@ -229,9 +234,13 @@ async function costs(t, many) {
   await measure("a session renamed on another computer", () => ok(Lab("POST", "kuvo/sessions/ses_Lab3/rename", { title: "Another name" }, app)));
   await measure("a session archived", () => ok(Studio("POST", "kuvo/sessions/ses_Studio4/archive", { archived: true }, app)));
   await measure("a session out of the archive", () => ok(Studio("POST", "kuvo/sessions/ses_Studio4/archive", { archived: false }, app)));
+  // (Looked at all the while, or the last to close it folds its log away before its pages are counted.)
+  const looking = new DatabaseSync(path.join(boxes.Lab.home, "agents/sessions/ses_Lab5/messages-v1.sqlite"), { readOnly: true });
+  looking.prepare("SELECT count(*) FROM message").get();
   await measure("a turn starts", () => boxes.Lab.agents.holdTurn("ses_Lab5"));
   rows["a turn starts"].earlyHeaders = earlyHeaders;
   await measure("a turn ends", () => boxes.Lab.agents.finishTurn("ses_Lab5"));
+  looking.close();
   await measure("a bot renamed", () => ok(Studio("PATCH", "kuvo/bots/bot_helperStudio0", { name: "Renamed" }, app)));
   await measure("a wake-up added", () => ok(Studio("POST", "kuvo/wakes/ses_Studio1", { due: Math.floor(now / 1000) + 86400, note: "One more." }, app)));
   await measureThree("a Vault item added", n => ok(Studio("POST", "kuvo/vault/items", { kind: "note", name: `One more, ${n}`, values: { text: "Made up" }, who: [], inlineKey: true }, app)));
