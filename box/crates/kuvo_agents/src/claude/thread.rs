@@ -3906,9 +3906,21 @@ impl Actor {
         self.cancel_all().await?;
         self.deadline = None;
         self.notification = None;
-        let Some(turn) = self.running.take() else {
+        let Some(mut turn) = self.running.take() else {
             return Ok(());
         };
+        // This actor also answers has_message. Look up the UUID before
+        // waiting for the resident to acknowledge the exit event.
+        if !turn.took_prompt && matches!(outcome, Outcome::AgentExited(_))
+            && let Some(message) = turn.prompt.clone()
+        {
+            let receipt = SteerReceipt { thread: self.session.clone(), turn: String::new(), message, holder: None };
+            match self.resolve(receipt).await {
+                Ok(Some(true)) => turn.took_prompt = true,
+                Ok(Some(false)) => turn.sink.refused(),
+                _ => {}
+            }
+        }
         self.native_turn_ended(position.map(|position| position.sequence));
         self.last_rules = turn.sink.after_turn();
         let ended: Vec<_> = self
