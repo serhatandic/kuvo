@@ -10088,6 +10088,19 @@ fn dots_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::Pat
     Ok(())
 }
 
+/// What a Mac's box asks before starting fresh, as it words it.
+fn fresh_offer() -> kuvo_box::install::StartFresh {
+    kuvo_box::install::StartFresh {
+        title: "Start fresh on this Mac?".into(),
+        says: vec![
+            "Kuvo opens empty, without your sessions, bots, group chats, projects and settings.".into(),
+            "Nothing is deleted: it all stays on this Mac, in ~/Library/Application Support/run.kuvo.code.".into(),
+            "Kuvo won’t bring them over later by itself. The computers you added join again on their own.".into(),
+        ],
+        confirm: "Start Fresh".into(),
+    }
+}
+
 /// The app opening on a computer (`launch-*`: this Mac's row in the Welcome card as it's set up,
 /// once it's ready, and where it stopped; the quiet middle for one that isn't running; after a move,
 /// what macOS allows Kuvo Helper, `launch-moved-allow`).
@@ -10113,13 +10126,13 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
     // A move's steps, as the box lists them (`kuvo/box/rehome`'s `steps`).
     let steps: Vec<(String, gpui::SharedString)> = [
         ("plan", "Checking this Mac"),
-        ("install", "Getting ready"),
-        ("keys", "Handing over your keys"),
         ("clone", "Copying your sessions and settings"),
         ("upgrade", "Bringing your settings along"),
         ("database", "Bringing your sessions up to date"),
         ("rewrite", "Pointing everything at its new place"),
         ("check", "Checking nothing is missing"),
+        ("install", "Getting ready"),
+        ("keys", "Handing over your keys"),
         ("place", "Putting everything in place"),
         ("fix", "Reconnecting your worktrees"),
         ("clear", "Finishing up"),
@@ -10132,7 +10145,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
     let dropped = "Your browsing history moves to Kuvo. You’ll need to sign in to websites again.";
     for slug in [
         "launch-reinstall", "launch-setting-up", "launch-setting-up-step", "launch-starting", "launch-done", "launch-failed", "launch-failed-narrow", "launch-not-running",
-        "launch-moving", "launch-move-getting-ready", "launch-move-starting", "launch-move-refused", "launch-move-refused-narrow", "launch-move-refused-download", "launch-move-stuck", "launch-move-waiting-long", "launch-moved", "launch-moved-dropped", "launch-two", "launch-moved-allow",
+        "launch-moving", "launch-move-getting-ready", "launch-move-starting", "launch-move-refused", "launch-move-refused-narrow", "launch-move-refused-download", "launch-move-stuck", "launch-move-waiting-long", "launch-move-asks", "launch-move-failed", "launch-move-failed-narrow", "launch-fresh-asked", "launch-fresh-asked-narrow", "launch-fresh-failed", "launch-fresh-failed-narrow", "launch-fresh-opened", "launch-fresh-opened-narrow", "launch-moved", "launch-moved-dropped", "launch-two", "launch-moved-allow",
     ] {
         if !wanted(slug, "launch") {
             continue;
@@ -10140,7 +10153,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
         for appearance in [Appearance::Light, Appearance::Dark] {
             cx.update(|cx| Theme::set_appearance(appearance, cx));
             // (No installer is run for a picture: each stage is shown as it stands.)
-            let box_here = (slug == "launch-done").then(|| StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
+            let box_here = (slug == "launch-done" || slug.starts_with("launch-fresh-opened")).then(|| StandIn::first_run(Replies::Never, NOW, Scenario::Nothing));
             let attach: Arc<dyn Fn() -> kuvo::launch::Attached + Send + Sync> = Arc::new(move || match box_here.clone() {
                 Some(stand_in) => {
                     let boxes = kuvo::home::stand_in_boxes(stand_in);
@@ -10161,7 +10174,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
                     "launch-reinstall" => launch.show(Stage::ReinstallOffered, false, cx),
                     "launch-setting-up" => launch.show(Stage::SettingUp { verb: Verb::New, title: None, at: None }, true, cx),
                     "launch-setting-up-step" => launch.show(Stage::SettingUp { verb: Verb::New, title: Some("Downloading the engine".into()), at: None }, true, cx),
-                    "launch-moving" => launch.show_move(Stage::SettingUp { verb: Verb::Move, title: Some("Copying your sessions and settings".into()), at: Some((4, 11)) }, Moving { steps, at: Some(4), of: Some(11), ..Moving::default() }, None, cx),
+                    "launch-moving" => launch.show_move(Stage::SettingUp { verb: Verb::Move, title: Some("Copying your sessions and settings".into()), at: Some((2, 11)) }, Moving { steps, at: Some(2), of: Some(11), ..Moving::default() }, None, cx),
                     "launch-move-getting-ready" => launch.show_move(Stage::SettingUp { verb: Verb::Move, title: None, at: None }, Moving { steps, title: Some("Downloading the engine".into()), ..Moving::default() }, None, cx),
                     "launch-move-starting" => launch.show_move(Stage::Starting, Moving { steps, at: Some(11), of: Some(11), title: Some("Starting Kuvo on this Mac".into()), finishing: true, ..Moving::default() }, None, cx),
                     "launch-move-refused" | "launch-move-refused-narrow" => launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: not_yet.into(), note: None, download: None }, Moving { steps, at: Some(1), of: Some(11), stopped_at: Some(1), ..Moving::default() }, None, cx),
@@ -10171,6 +10184,13 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
                     }
                     "launch-move-stuck" => launch.show_move(Stage::Stopped { line: "Couldn’t finish moving".into(), message: stuck.into(), note: None, download: None }, Moving { steps, at: Some(11), of: Some(11), stopped_at: Some(11), ..Moving::default() }, None, cx),
                     "launch-move-waiting-long" => launch.show_move(Stage::Stopped { line: "Still moving your sessions".into(), message: "It’s taking longer than expected on this Mac. It goes on by itself. Try Again shows where it is.".into(), note: None, download: None }, Moving { steps, at: Some(6), of: Some(11), ..Moving::default() }, None, cx),
+                    "launch-move-asks" => launch.show_move(Stage::SettingUp { verb: Verb::Move, title: Some("Handing over your keys".into()), at: Some((8, 11)) }, Moving { steps, at: Some(8), of: Some(11), waits: Some("Kuvo is waiting for you: macOS asks whether it may use this Mac’s keys. Enter your Mac’s password and click Always Allow.".into()), ..Moving::default() }, None, cx),
+                    "launch-move-failed" | "launch-move-failed-narrow" | "launch-fresh-asked" | "launch-fresh-asked-narrow" => {
+                        launch.show_move(Stage::Stopped { line: "Couldn’t move your sessions".into(), message: "Kuvo couldn't move your sessions this time, and left everything as it was. Try again.".into(), note: None, download: None }, Moving { steps, at: Some(4), of: Some(11), stopped_at: Some(4), ..Moving::default() }, None, cx);
+                        launch.show_fresh(fresh_offer(), slug.starts_with("launch-fresh"), cx);
+                    }
+                    // (Begun, it isn't offered again: trying again goes on with it.)
+                    "launch-fresh-failed" | "launch-fresh-failed-narrow" => launch.show(Stage::Stopped { line: "Couldn’t start fresh".into(), message: "This computer’s disk is full, so Kuvo couldn’t be set up. Free up some space, then try again.".into(), note: None, download: None }, true, cx),
                     "launch-moved" | "launch-moved-dropped" | "launch-two" => {
                         let boxes = kuvo::home::stand_in_boxes(StandIn::at(Replies::Never, NOW));
                         let first = boxes.nearest().expect("the stand-in is the nearest box");
@@ -10187,7 +10207,7 @@ fn launch_shots(cx: &mut HeadlessAppContext, only: &[String], out: &std::path::P
                     }
                     "launch-starting" => launch.show(Stage::Starting, true, cx),
                     "launch-failed" | "launch-failed-narrow" => launch.show(Stage::Stopped { line: "Couldn’t set up Kuvo".into(), message: offline.into(), note: None, download: None }, true, cx),
-                    "launch-done" => {
+                    "launch-done" | "launch-fresh-opened" | "launch-fresh-opened-narrow" => {
                         let home = launch.home().cloned().expect("the app, open");
                         home.update(cx, |home, cx| {
                             home.set_now(NOW, cx);

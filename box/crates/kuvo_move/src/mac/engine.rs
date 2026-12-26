@@ -1,6 +1,6 @@
 use super::invalid;
 use crate::{Error, entries, metadata};
-use kuvo_store::{files, sqlite};
+use kuvo_store::sqlite;
 use rusqlite::Connection;
 use std::{
     collections::BTreeMap,
@@ -64,7 +64,7 @@ pub(super) fn admit_schema(source: &Path, work: &Path) -> Result<(), Error> {
         let name = original.file_name().expect("database entry has a name");
         let clone = scratch.path().join(name);
         let read_mark = || -> Result<Option<String>, Error> {
-            files::clone_mac_entry(&original, &clone, false)?;
+            super::bounded::clone(&original, &clone, false)?;
             for suffix in ["-wal", "-shm"] {
                 let with_suffix = |path: &Path| {
                     let mut sidecar = OsString::from(path);
@@ -73,7 +73,7 @@ pub(super) fn admit_schema(source: &Path, work: &Path) -> Result<(), Error> {
                 };
                 let from = with_suffix(&original);
                 if metadata(&from)?.is_some() {
-                    files::clone_mac_entry(&from, &with_suffix(&clone), false)?;
+                    super::bounded::clone(&from, &with_suffix(&clone), false)?;
                 }
             }
             let db = sqlite::open_index(&clone, Duration::from_secs(3))?;
@@ -99,6 +99,9 @@ pub(super) fn admit_schema(source: &Path, work: &Path) -> Result<(), Error> {
             }
         };
         let mark = read_mark().map_err(|error| {
+            if error.timed_out() {
+                return error;
+            }
             invalid(&format!(
                 "Your sessions couldn't be read ({error}). Try again."
             ))

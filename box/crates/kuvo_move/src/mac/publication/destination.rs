@@ -44,7 +44,8 @@ impl Destination {
             };
             for item in entries(&folder)? {
                 let relative = Path::new(base).join(item.file_name());
-                if archived_name(&relative).is_some() {
+                // (What's being started fresh stays marked until it's done.)
+                if relative != Path::new(crate::mac::fresh::MARK) && archived_name(&relative).is_some() {
                     candidates.push(relative);
                 }
             }
@@ -81,6 +82,11 @@ impl Destination {
         Ok(plan)
     }
 
+    /// Where what's set aside at `stamp` goes.
+    pub(in crate::mac) fn kept(disk: &Disk, stamp: u64) -> Result<PathBuf, Error> {
+        Ok(disk.path(aside(stamp)?)?)
+    }
+
     pub(super) fn contains(&self, name: &Path) -> bool {
         self.entries.iter().any(|entry| entry.relative == name)
     }
@@ -101,7 +107,7 @@ impl Destination {
         &self,
         disk: &Disk,
         time: u64,
-        mut first: impl FnMut(),
+        mut taken: impl FnMut(usize),
     ) -> Result<Option<PathBuf>, Error> {
         let aside = aside(time)?;
         for (index, entry) in self.entries.iter().enumerate() {
@@ -110,9 +116,7 @@ impl Destination {
                 (Some(meta), None) if EntryIdentity::from(&meta) == entry.identity => {
                     files::create_private_dirs(kept.parent().expect("kept copy has a parent"))?;
                     files::place_mac_entry(&original, &kept)?;
-                    if index == 0 {
-                        first();
-                    }
+                    taken(index);
                 }
                 (None, Some(meta)) if EntryIdentity::from(&meta) == entry.identity => {}
                 _ => return Err(Error::Busy(original)),

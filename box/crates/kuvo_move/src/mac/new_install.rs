@@ -1,7 +1,7 @@
 //! Admission and publication for a new Mac home.
 
 use super::{
-    Outcome, invalid,
+    Outcome, bounded, invalid,
     publication::{destination::Destination, now},
     source,
 };
@@ -60,7 +60,7 @@ pub fn new_readiness(
     engine_data: Option<&Path>,
     account: &Path,
 ) -> NewReadiness {
-    check(home, app_box, engine_data, account, None)
+    check(home, app_box, engine_data, account, None, false)
         .unwrap_or_else(|error| NewReadiness::refused(error.said()))
 }
 
@@ -70,6 +70,7 @@ fn check(
     engine_data: Option<&Path>,
     account: &Path,
     staged_engine: Option<&Path>,
+    fresh: bool,
 ) -> Result<NewReadiness, Error> {
     layout::inspect(home)?;
     let located = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
@@ -102,10 +103,11 @@ fn check(
             name.starts_with("opencode") && name.ends_with(".db")
         });
     let run = app_box.join("run");
-    if database
+    // (Starting fresh leaves that data where it is.)
+    if !fresh && (database
         || ["setup-card.json", kuvo_store::link::NAME, "serve.json", "keeper.json"]
             .iter()
-            .any(|name| run.join(name).exists())
+            .any(|name| run.join(name).exists()))
     {
         return Ok(NewReadiness::refused(
             "This Mac already has Kuvo data. Move it to the new folder instead.",
@@ -165,6 +167,7 @@ pub fn new_home(
         release,
         None,
         keeps_awake_off,
+        false,
     )
     .0
 }
@@ -174,6 +177,7 @@ pub fn new_home_from_media(
     app_box: &Path,
     account: &Path,
     media: &Home,
+    fresh: bool,
 ) -> (Outcome, Option<PathBuf>) {
     make_home(
         home,
@@ -183,6 +187,7 @@ pub fn new_home_from_media(
         Some(&media.root().join("release")),
         Some(&media.root().join("engine")),
         false,
+        fresh,
     )
 }
 
@@ -194,6 +199,7 @@ fn make_home(
     release: Option<&Path>,
     staged_engine: Option<&Path>,
     keeps_awake_off: bool,
+    fresh: bool,
 ) -> (Outcome, Option<PathBuf>) {
     let say = |result, message| Outcome {
         result,
@@ -203,7 +209,7 @@ fn make_home(
     };
     let make = || -> Result<(Outcome, Option<PathBuf>), Error> {
         let admit = || -> Result<Option<Outcome>, Error> {
-            let readiness = check(home, app_box, engine_data, account, staged_engine)?;
+            let readiness = check(home, app_box, engine_data, account, staged_engine, fresh)?;
             Ok(if readiness.made {
                 Some(say("nothing", None))
             } else {
@@ -222,13 +228,13 @@ fn make_home(
         let disk = Disk(home.root().to_owned());
         let wait = Duration::from_secs(3);
         let _layout = match layout::lock_for_move(home, wait) {
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 return Ok((say("waits", Some(WAITS.into())), None));
             }
             other => other?,
         };
         let _rehome = match OwnedLock::acquire_rehome(&disk.path("updates/rehome/lock")?, wait) {
-            Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 return Ok((say("waits", Some(WAITS.into())), None));
             }
             other => other?,
@@ -310,12 +316,13 @@ fn publish(
     }
     files::create_private_dirs(&stage)?;
     let bin = release.join("bin");
-    let output = Command::new("/bin/cp")
-        .env_clear()
-        .arg("-RLp")
-        .arg(&bin)
-        .arg(stage.join("bin"))
-        .output()?;
+    let output = bounded::copy(
+        Command::new("/bin/cp")
+            .env_clear()
+            .arg("-RLp")
+            .arg(&bin)
+            .arg(stage.join("bin")),
+    )?;
     if !output.status.success() {
         return Err(invalid(&format!(
             "{} couldn't be cloned: {}",
@@ -332,7 +339,7 @@ fn publish(
     fs::copy(release.join(PLUGIN), &plugin)?;
     fs::set_permissions(&plugin, fs::Permissions::from_mode(0o644))?;
     if !native_media {
-        files::clone_mac_entry(engine, &stage.join("engine"), true)?;
+        bounded::clone(engine, &stage.join("engine"), true)?;
     }
     if native_media {
         fs::copy(release.join("box.json"), stage.join("box.json"))?;
@@ -345,7 +352,7 @@ fn publish(
     }
     files::write_new(&stage.join(kuvo_os::mac_box::KIND_FILE), b"mac\n")?;
     files::sync_tree(&stage, &disk.0)?;
-    let set_aside = Destination::fresh(disk, began)?.take(disk, began, || {})?;
+    let set_aside = Destination::fresh(disk, began)?.take(disk, began, |_| {})?;
     for name in ["bin", "config"] {
         files::place_mac_entry(&stage.join(name), &disk.path(name)?)?;
     }

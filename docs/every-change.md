@@ -7,6 +7,10 @@ version. Versions up to 0.7.2 have their lines in the changelog.
 
 ## Unreleased
 
+- If moving from Kuvo Code 0.7 fails on a Mac, you can start fresh beside trying again. Kuvo opens empty, and everything from 0.7 stays on your Mac as it was. Computers you added join again on their own.
+- Messages that were still waiting for another computer in Kuvo Code 0.7 are brought along.
+- While moving from Kuvo Code 0.7, Kuvo says when macOS is waiting for your password, and waits as long as you need. A move that gets nowhere for 10 minutes ends and can be tried again.
+- Removing Kuvo with everything on a Mac says when that includes what Kuvo Code 0.7 left there.
 - Kuvo offers older saved logins on the same host and asks before using one on a different port. A login saved for that port takes priority.
 - Marketplace sign-ins and renewals work through your computer’s configured HTTPS proxy again.
 - Kuvo keeps updating when it can’t read or save the last update check.

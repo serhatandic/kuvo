@@ -76,13 +76,23 @@ impl Repairs {
     }
 
     pub(super) fn undo_outside(&self) -> Result<(), Error> {
+        self.edits.iter().try_for_each(|edit| self.undo_one(edit))
+    }
+
+    pub(super) fn put_back(&self) {
         for edit in &self.edits {
-            let path = &edit.original.path;
-            if self.outside.iter().any(|record| record.path == *path)
-                && read_record(path)?.as_deref() == Some(&edit.next)
-            {
-                files::rewrite_mac_entry(path, edit.original.was.as_bytes())?;
+            if let Err(error) = self.undo_one(edit) {
+                eprintln!("Starting fresh: {} stays: {error}", edit.original.path.display());
             }
+        }
+    }
+
+    fn undo_one(&self, edit: &Edit) -> Result<(), Error> {
+        let path = &edit.original.path;
+        if self.outside.iter().any(|record| record.path == *path)
+            && read_record(path)?.as_deref() == Some(&edit.next)
+        {
+            files::rewrite_mac_entry(path, edit.original.was.as_bytes())?;
         }
         Ok(())
     }

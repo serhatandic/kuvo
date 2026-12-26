@@ -228,42 +228,21 @@ impl Credentials {
     }
 
     pub(super) fn undo(&self, plan: &Plan, items: &dyn KeychainItems) -> Result<(), Error> {
+        self.0.iter().rev().try_for_each(|relocation| relocation.undo(plan, items))
+    }
+
+    /// Undoes it, also where the originals were retired already: each goes back first.
+    pub(super) fn put_back(&self, plan: &Plan, items: &dyn KeychainItems) {
         for relocation in self.0.iter().rev() {
-            let State::Copy { account, previous } = &relocation.state else {
-                continue;
-            };
-            let names = names(plan, &relocation.folder)?;
-            let source = account_item(items, &names.from, account)?;
-            let target = items.read(&names.to)?;
-            if let Some(previous) = previous {
-                let Some(kept) = account_item(items, &names.aside, previous)? else {
-                    if target.as_ref().is_some_and(|item| {
-                        &item.account == previous && Some(item) != source.as_ref()
-                    }) {
-                        continue;
-                    }
-                    return Err(changed());
-                };
-                if target.as_ref() != Some(&kept) {
-                    if let Some(target) = &target {
-                        if Some(target) != source.as_ref() {
-                            return Err(changed());
-                        }
-                        if &target.account != previous {
-                            items.delete(&names.to, &target.account)?;
-                        }
-                    }
-                    write_checked(items, &names.to, &kept)?;
+            let result = relocation.restore(plan, items).and_then(|()| relocation.undo(plan, items));
+            if let Err(error) = result {
+                eprintln!("Starting fresh: a Claude Code sign-in stays where it is: {error}");
+                // (A Keychain that doesn't answer isn't asked about each of them.)
+                if error.timed_out() {
+                    return;
                 }
-                items.delete(&names.aside, previous)?;
-            } else if let Some(target) = target {
-                if Some(&target) != source.as_ref() {
-                    return Err(changed());
-                }
-                items.delete(&names.to, &target.account)?;
             }
         }
-        Ok(())
     }
 
     pub(super) fn retire(
@@ -296,6 +275,59 @@ impl Credentials {
             {
                 items.delete(&names.aside, previous)?;
             }
+        }
+        Ok(())
+    }
+}
+
+impl Relocation {
+    fn undo(&self, plan: &Plan, items: &dyn KeychainItems) -> Result<(), Error> {
+        let State::Copy { account, previous } = &self.state else {
+            return Ok(());
+        };
+        let names = names(plan, &self.folder)?;
+        let source = account_item(items, &names.from, account)?;
+        let target = items.read(&names.to)?;
+        if let Some(previous) = previous {
+            let Some(kept) = account_item(items, &names.aside, previous)? else {
+                if target.as_ref().is_some_and(|item| {
+                    &item.account == previous && Some(item) != source.as_ref()
+                }) {
+                    return Ok(());
+                }
+                return Err(changed());
+            };
+            if target.as_ref() != Some(&kept) {
+                if let Some(target) = &target {
+                    if Some(target) != source.as_ref() {
+                        return Err(changed());
+                    }
+                    if &target.account != previous {
+                        items.delete(&names.to, &target.account)?;
+                    }
+                }
+                write_checked(items, &names.to, &kept)?;
+            }
+            items.delete(&names.aside, previous)?;
+        } else if let Some(target) = target {
+            if Some(&target) != source.as_ref() {
+                return Err(changed());
+            }
+            items.delete(&names.to, &target.account)?;
+        }
+        Ok(())
+    }
+
+    /// The original, retired once everything was in place, from the copy at its new name.
+    fn restore(&self, plan: &Plan, items: &dyn KeychainItems) -> Result<(), Error> {
+        let (State::Copy { account, .. } | State::Shared { account }) = &self.state else {
+            return Ok(());
+        };
+        let names = names(plan, &self.folder)?;
+        if items.read(&names.from)?.is_none()
+            && let Some(copy) = items.read(&names.to)?.filter(|copy| &copy.account == account)
+        {
+            write_checked(items, &names.from, &copy)?;
         }
         Ok(())
     }

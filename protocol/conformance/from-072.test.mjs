@@ -3,15 +3,13 @@
 // code wrote the folder; `mac-installer.mjs` says what else is real. (Sparkle putting the new app in the
 // old one's place, and the Keychain, are stand-ins.) The conversations open with the pinned OpenCode.
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
-import { request, until, write } from "./adapter.mjs";
-import { earlierMac, everything, mac, onMac } from "./mac-installer.mjs";
+import { request, until } from "./adapter.mjs";
+import { botSession, earlierMac, everything, mac, onMac, used } from "./mac-installer.mjs";
 
 const pinned = process.env.KUVO_CONFORMANCE_OPENCODE;
-const date = "2026-10-01T10:00:00Z";
 const sessions = {
   ses_e1f290557ffeEzeWbOYhplyf1n: "git edit",
   ses_e1f2902d8ffecmgtpdgKfSv9dT: "chat",
@@ -19,40 +17,6 @@ const sessions = {
   ses_e1f290212ffejK1oLIGU04GqkK: "in worktree",
   ses_e1f290128ffeFZrAVqV9A0yaZp: "plain",
 };
-const botSession = "ses_e1f290128ffeFZrAVqV9A0yaZp";
-
-/** What a person had in 0.7.2 beside its sessions, each file as 0.7.2 wrote it. */
-function used(before) {
-  const json = (name, value) => write(path.join(before.S, name), JSON.stringify(value, null, 2));
-  const folder = path.join(before.S, "bots/bot_a1");
-  write(path.join(folder, "MEMORY.md"), "## Job\nStay watchful\n\n## Notes\nThe build is on Fridays.\n");
-  write(path.join(folder, "workspace/notes.md"), "bot work");
-  json("bots.json", [{
-    id: "bot_a1", name: "Scout", job: "Stay watchful", instructions: "Stay watchful", jobInMemory: true,
-    look: { color: "mint", shape: "round", face: "happy" }, folder, sessionID: botSession, created: date,
-  }]);
-  json("groups.json", [{
-    id: "grp_team", name: "Release", purpose: "Plan each week’s release", members: ["bot_a1"],
-    seats: {}, heard: { bot_a1: "gm_2" }, created: date, viewed: date,
-  }]);
-  json("groups/grp_team.json", [
-    { id: "gm_1", text: "What’s left?", time: date, kind: "message" },
-    { id: "gm_2", author: "bot_a1", text: "Only the notes.", time: "2026-10-01T10:01:00Z", kind: "message" },
-  ]);
-  json("personalities.json", [{ id: "custom.keep", name: "Keep", description: "Be precise.", symbol: "star" }]);
-  json("agent-messages.json", [{
-    from: "ses_e1f290557ffeEzeWbOYhplyf1n", name: "git edit", to: "ses_far", machine: "fixture-machine", text: "Is the build green?",
-  }]);
-  const data = value => `<data>${Buffer.from(JSON.stringify(value)).toString("base64")}</data>`;
-  write(before.preferences, `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict>
-    <key>projectFolders</key><array><string>${before.repository}</string></array>
-    <key>projectSettings</key>${data({ [before.repository]: { name: "Shop", folders: [], run: "make dev" } })}
-    <key>git.branchPrefix</key><string>carried/</string>
-    <key>toolApproval</key><string>askFirst</string>
-    <key>favoriteModels</key><string>anthropic/claude-opus-4-8</string>
-  </dict></plist>`);
-  assert.equal(spawnSync("/usr/bin/plutil", ["-convert", "binary1", before.preferences]).status, 0);
-}
 
 test("Kuvo Code 0.7.2 becomes the new Kuvo with everything that was in it", onMac, async t => {
   const here = await mac(t, { earlier: earlierMac });

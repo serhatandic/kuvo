@@ -60,6 +60,12 @@ pub enum Error {
 }
 
 impl Error {
+    /// Something it waited for never answered: said in words already.
+    #[cfg(target_os = "macos")]
+    fn timed_out(&self) -> bool {
+        matches!(self, Self::Io(error) if error.kind() == io::ErrorKind::TimedOut && error.raw_os_error().is_none())
+    }
+
     /// What a person is told where this stops setting Kuvo up or a move. What it is in the code is for
     /// the log.
     pub fn said(&self) -> String {
@@ -68,7 +74,7 @@ impl Error {
             Self::Database(_) | Self::Sql(_) => UNREADABLE,
             Self::Input { .. } => UNREADABLE,
             // (One of Kuvo's own is in words already; the system's names a file or a number.)
-            Self::Io(error) if error.raw_os_error().is_some() => match error.kind() {
+            Self::Io(error) if is_the_systems(error) => match error.kind() {
                 io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => "This computer’s disk is full, so Kuvo couldn’t be set up. Free up some space, then try again.",
                 io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => "Kuvo isn’t allowed to write in its folder, .kuvo-code in your home folder. Check that you own it, then try again.",
                 _ => UNFINISHED,
@@ -80,6 +86,12 @@ impl Error {
         eprintln!("Setting Kuvo up stopped: {self}");
         words.into()
     }
+}
+
+/// Whether an error is the system's, also where Kuvo added the file it was about.
+fn is_the_systems(error: &io::Error) -> bool {
+    use io::ErrorKind::{InvalidData, InvalidInput, Other, TimedOut};
+    error.raw_os_error().is_some() || !matches!(error.kind(), InvalidData | InvalidInput | Other | TimedOut)
 }
 
 const UNFINISHED: &str = "Kuvo couldn’t finish setting up this time, and kept everything of yours. Try again.";

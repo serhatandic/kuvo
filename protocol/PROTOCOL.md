@@ -1919,10 +1919,15 @@ to the box on loopback ([one client process](../docs/architecture/one-client-pro
 - A box that an earlier Kuvo Code installed in the app's folder moves itself into `~/.kuvo-code`
   (`box.rehome`, `kuvo-box rehome`). The box decides and does each step, journalled so the move
   can be cut short and resumed. The app only shows it.
-- `kuvo-install status|new|move|update|restart`, which a release carries, is how the app learns what a
+- `kuvo-install status|new|move|fresh|update|restart`, which a release carries, is how the app learns what a
   computer holds and puts a box there. It decides nothing itself. `status` says `"switching": true`
   while a release is put in place or tried: a box that's down then comes back by itself. It
   says `"moving": true` while the box that runs brings data over to its version and may not answer.
+  Where moving an earlier Kuvo Code's data failed on a Mac, the answer that says so, and `status`, carry
+  `startFresh: {title, says, confirm}`: what to ask, a paragraph each, before running `fresh`. That makes
+  a new box without the data, which stays where it is. Show it only on a move that stopped, beside
+  trying again. Once `fresh` has begun it's gone from the answers: `status` then names `new`, which goes on
+  with it. A step of a move with `waits` (words to show) waits for the person, as for macOS's password.
   On Linux and Windows `status` names `new` for a box that's set up and doesn't run (quit, or stopped
   by anything else), unless something is bringing it back. `new` then starts it as it starts with the
   computer, with what it has: `failed` with a `message` to show, or `waits` while another starts it.

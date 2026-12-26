@@ -76,6 +76,11 @@ pub async fn run(
             eprintln!("START {:>6.0} ms {name}", began.elapsed().as_secs_f64() * 1000.0);
         }
     };
+    // (An installer is starting this computer fresh: what's still here of the Kuvo before doesn't run again.)
+    #[cfg(target_os = "macos")]
+    if kuvo_move::mac::fresh::starting_fresh(&kuvo_store::home::Home::new(home.to_owned())?) {
+        return Err(kuvo_move::mac::fresh::GOING_ON.into());
+    }
     let Some(mut resident) =
         Resident::bind_with_password(home, vault_launch.take_password()).await?
     else {
@@ -1776,9 +1781,19 @@ pub async fn run(
                 None
             }
         };
-    println!("{}", json!({"url": format!("http://127.0.0.1:{port}")}));
+    // (From now on this Kuvo is in use: starting fresh in its place isn't offered any more.)
     #[cfg(target_os = "macos")]
-    if authenticated_helper {
+    let came_up = match kuvo_store::home::Home::new(home.to_owned()).and_then(|home| kuvo_move::mac::fresh::came_up(&home)) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("kuvo-box: noting that a moved Kuvo came up: {error}");
+            false
+        }
+    };
+    println!("{}", json!({"url": format!("http://127.0.0.1:{port}")}));
+    // (What it leaves behind for good goes only once that's noted.)
+    #[cfg(target_os = "macos")]
+    if authenticated_helper && came_up {
         let home = home.to_owned();
         tokio::task::spawn_blocking(move || {
             let settlement = || -> Result<(), Box<dyn std::error::Error>> {

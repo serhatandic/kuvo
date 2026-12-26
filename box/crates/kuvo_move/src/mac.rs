@@ -12,11 +12,13 @@ use std::{
 };
 
 mod artifacts;
+mod bounded;
 mod browser;
 mod check;
 mod counts;
 mod database;
 mod engine;
+pub mod fresh;
 mod history;
 mod letters;
 mod merge;
@@ -339,11 +341,12 @@ fn prepare(
 }
 
 pub fn bundle_id(bundle: &Path) -> Result<String, Error> {
-    let result = Command::new("/usr/bin/plutil")
-        .env_clear()
-        .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
-        .arg(bundle.join("Contents/Info.plist"))
-        .output()?;
+    let result = bounded::output(
+        Command::new("/usr/bin/plutil")
+            .env_clear()
+            .args(["-extract", "CFBundleIdentifier", "raw", "-o", "-"])
+            .arg(bundle.join("Contents/Info.plist")),
+    )?;
     let id = String::from_utf8_lossy(&result.stdout);
     let id = id.trim();
     if !result.status.success()
@@ -377,7 +380,7 @@ fn clone(from: &Path, to: &Path, installed: bool) -> Result<(), Error> {
         // Placement merges and their path rewrites must be planned together.
         return Err(Error::Busy(to.into()));
     }
-    files::clone_mac_entry(from, to, installed)?;
+    bounded::clone(from, to, installed)?;
     Ok(())
 }
 
