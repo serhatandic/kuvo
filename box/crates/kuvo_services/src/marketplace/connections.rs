@@ -1473,7 +1473,7 @@ impl Connections {
         };
         let port = listener.local_addr()?.port();
         let rec = RelayRecord { port, key };
-        kuvo_store::files::write_atomic(&self.endpoint_file, &serde_json::to_vec(&rec).map_err(std::io::Error::other)?)?;
+        kuvo_store::files::write_atomic_changed(&self.endpoint_file, &serde_json::to_vec(&rec).map_err(std::io::Error::other)?)?;
         if let Ok(mut g) = self.relay.lock() { *g = Some(rec); }
         let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
         let me = self.clone();

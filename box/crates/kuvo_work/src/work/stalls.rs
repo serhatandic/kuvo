@@ -811,7 +811,7 @@ impl Stalls {
         if let Some(parent) = self.inner.path.parent() {
             let _ = kuvo_store::files::create_private_dirs(parent);
         }
-        let _ = kuvo_store::files::write_atomic(&self.inner.path, text.as_bytes());
+        let _ = kuvo_store::files::write_atomic_changed(&self.inner.path, text.as_bytes());
     }
 
     /// Called for each agent event (in tests and by the resident's follower).

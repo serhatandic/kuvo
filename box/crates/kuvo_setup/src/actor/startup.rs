@@ -147,6 +147,10 @@ impl PreparedSetup {
 
     /// The native keeper checks this resident build identifier, including the foreground Mac.
     pub fn record_build(&self, build: &str) -> Result<(), Error> {
+        let said = kuvo_store::files::read(&self.files.root().join("run/link.version"));
+        if said.is_ok_and(|said| said.as_deref() == Some(build.as_bytes())) {
+            return Ok(());
+        }
         self.files.write_bytes("run/link.version", build.as_bytes())
     }
 

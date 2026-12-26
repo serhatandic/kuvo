@@ -144,6 +144,14 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     publish(path, bytes, None, platform::replace).map_err(|error| at("replacing", path, error))
 }
 
+/// `write_atomic`, unless the file says this already.
+pub fn write_atomic_changed(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|kept| kept == bytes) {
+        return Ok(());
+    }
+    write_atomic(path, bytes)
+}
+
 /// Check for outside edits after the draft is flushed, just before replacing the file.
 /// This narrows the race with an external writer, which can still write between check and rename.
 pub fn write_atomic_checked(
