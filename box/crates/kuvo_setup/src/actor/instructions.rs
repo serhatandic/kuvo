@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Owner, Response, SetupHandle, computer_requests::ComputerRequest};
+use super::{changes, Owner, Response, SetupHandle, computer_requests::ComputerRequest};
 use crate::{Error, SharedKind, edits::Submitter, model::{Link, Role}, storage::Files};
 use kuvo_store::your_instructions;
 
@@ -118,11 +118,12 @@ impl Owner {
     pub(super) async fn instructions(
         &mut self,
         text: String,
+        seen: Option<u64>,
         reply: tokio::sync::oneshot::Sender<Result<Response, Error>>,
     ) {
         let answer = match self.link.setup().map(|setup| (setup.role, setup.position.primary.clone())) {
             Err(_) => Ok(Response::ok(json!({}))),
-            Ok((Role::Primary, _)) => self.keep_instructions(text).await,
+            Ok((Role::Primary, _)) => self.keep_instructions(text, seen).await,
             Ok((Role::Member, primary)) => {
                 // (An older main computer not heard from yet turns down a change it can't read.)
                 let main_is_older = kuvo_wire::keys::decode_exact::<32>(&primary)
@@ -133,7 +134,7 @@ impl Owner {
                         value: json!({"message": "Your main computer needs a newer version of Kuvo to change your instructions from here. It updates by itself: try again once it has."}),
                     })
                 } else {
-                    let request = ComputerRequest::Instructions { text };
+                    let request = ComputerRequest::Instructions { text, seen };
                     if let Err(error) = self.begin_computer_request(request, Submitter::Computer, reply).await {
                         eprintln!("passing your instructions to the main computer: {error}");
                     }
@@ -144,10 +145,13 @@ impl Owner {
         let _ = reply.send(answer);
     }
 
-    /// On the main computer: the text kept for the setup.
-    pub(super) async fn keep_instructions(&mut self, text: String) -> Result<Response, Error> {
+    /// On the main computer: the text kept for the setup (with `seen`, only in the place of that one).
+    pub(super) async fn keep_instructions(&mut self, text: String, seen: Option<u64>) -> Result<Response, Error> {
         let text = checked(&text).map_err(Error::Invalid)?;
         if kept(&self.link).as_deref() != Some(text.as_str()) {
+            if changes::since(&self.link, SharedKind::SetupInstructions, seen) {
+                return Ok(changes::outrun());
+            }
             self.save(SharedKind::SetupInstructions, json!(SetupInstructions { text }), None, None).await?;
         }
         Ok(Response::ok(json!({})))

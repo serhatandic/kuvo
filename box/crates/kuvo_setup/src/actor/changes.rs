@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use super::Response;
-use crate::model::Link;
+use crate::{SharedKind, model::Link};
 
 /// What a main computer that takes each change once, in order, says it answers.
 pub const FEATURE: &str = kuvo_peers::setup_lists::SETUP_CHANGES_ONCE;
@@ -82,6 +82,16 @@ pub(super) fn place(area: &str, method: &str, item: &str) -> Option<String> {
         ("instructions" | "queueUse" | "subagents", _) => Some(area.to_owned()),
         _ => None,
     }
+}
+
+/// What a change is told where another has been taken since the value it was made on.
+pub(super) fn outrun() -> Response {
+    Response { status: 409, value: json!({"message": "It changed since you read it."}) }
+}
+
+/// Whether the value of `kind` isn't change `seen` of it any more. (None said: it's made now.)
+pub(super) fn since(link: &Link, kind: SharedKind, seen: Option<u64>) -> bool {
+    seen.is_some_and(|seen| link.shared.get(&kind).map_or(0, |entry| entry.sequence) != seen)
 }
 
 pub(super) fn last(link: &Link, computer: &str, place: &str) -> u64 {

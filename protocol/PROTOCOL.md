@@ -527,7 +527,16 @@ on its own makes epoch 1. See [membership](../docs/architecture/membership-lifec
   - Any other setting is asked for again, as a change made there now, where the main's value is still the
     one it was changed from: field by field for names, choices, labels, starred models, subagents and
     usage settings. That goes once the main's own `setup-shared` is there, ten times since the last one it
-    took, and none after 30 days. Where both changed the same one, the main's stays.
+    took, and none after 30 days. Where both changed the same one, the main's stays, as it was made later. A
+    label or subagent the main deleted since stays deleted, and instructions or a switch it changed and put
+    back stay as they are.
+  - The main may have changed it while that was on its way. So a change of the instructions or the Work
+    Queue switch made earlier says `seen`, the `sequence` of the value it's for, and the main answers 409
+    where it has another by then. An older main ignores `seen`, and a change made now has none. The other
+    kinds say what they were made on already, but for a star, which is only on or off.
+  - Of one entry of a list, only what it is now is known. So one the main changed and put back, a star it
+    added and took off again, and a subagent it deleted for the second time become as they were changed alone.
+  - What isn't taken is kept where it was made, the last 20 of them, in `run/settings-not-taken.json`.
   - Where the new main's checkpoint has changes of its own in it already (it signed a new one, or a third
     computer took over from it), nothing says what they were made from. For each kind that both changed,
     all of the main's stays then, also what only the other changed. Labels added on the other are kept all
