@@ -10,10 +10,14 @@ pub(super) fn remember(store: &Store, setup: &str, id: &str, at: i64) -> Result<
     if !store::item_id(id) {
         return Err(io::Error::from(io::ErrorKind::InvalidData).into());
     }
-    if store.fence(Fence::Deleted, id)?.is_none() {
-        store.put_fence(Fence::Deleted, id, json!({"id":id,"setup":setup,"at":at}))?;
+    if crate::queue::items::has_deleted_receipt(store, Some(setup), id)? {
+        return Ok(());
     }
-    Ok(())
+    // (Another setup's record of it becomes this one's.)
+    let mut kept = store.fence(Fence::Deleted, id)?.unwrap_or_else(|| json!({"id":id}));
+    kept["setup"] = setup.into();
+    kept["at"] = at.into();
+    store.put_fence(Fence::Deleted, id, kept)
 }
 
 fn short(v: &Value) -> String {

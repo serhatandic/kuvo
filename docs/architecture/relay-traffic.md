@@ -275,6 +275,13 @@ When the first 185-byte answer was lost, the member kept the deletion through a
 a 174-byte prefix and a 187-byte answer. The main then sent a 209-byte removal
 step. The changed check did not trigger another copy during the receipt exchange.
 
+A restored main on beta 104 can't be told of a deletion. Its member holds the item as the main
+has it, so its check matches and the whole queue comes once. Before, the member left the item
+out, and the whole queue came again every 30 to 40 seconds and with each change. The member
+asks once more with its deletion check as soon as that main can compare them, also where the
+update was so quick that the connection never seemed to end. A deletion made in another setup
+counts for nothing here, so it can't cause a difference either.
+
 With 150,000 missing entries, each of `rows`, `keys` and `want` needs ten pages.
 The largest page of 16,384 entries, with a three-byte setup ID and 13-digit times,
 takes 704,552, 229,462 and 229,416 JSON bytes respectively before packing. The two

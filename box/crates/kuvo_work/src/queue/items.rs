@@ -1415,8 +1415,10 @@ fn nonce<'a>(headers: &'a HeaderMap, body: &'a Value) -> Result<&'a str, Refusal
         .ok_or_else(invalid)
 }
 
-pub(in crate::queue) fn has_deleted_receipt(store: &Store, id: &str) -> Result<bool, Error> {
-    Ok(store.fence(Fence::Deleted, id)?.is_some())
+/// Whether an item was removed for good in this setup, or while there was none. What another setup
+/// removed says nothing of this one's list.
+pub(in crate::queue) fn has_deleted_receipt(store: &Store, setup: Option<&str>, id: &str) -> Result<bool, Error> {
+    Ok(store.fence(Fence::Deleted, id)?.is_some_and(|kept| kept["setup"].as_str().zip(setup).is_none_or(|(of, setup)| of == setup)))
 }
 
 fn key(value: Value) -> String {

@@ -524,3 +524,342 @@ fn retiring_an_already_copied_row_invalidates_its_check() {
     }).unwrap();
     assert_eq!(copy_check(&store, "lab").unwrap(), steps::check_of(&store.copy_items().unwrap(), mark.position()));
 }
+
+/// Fifty changes of something else, after which an item's history no longer reaches back.
+fn go_on(row: &mut Row, from: i64) {
+    for at in from..from + 50 {
+        row.item["priority"] = if at % 2 == 0 { "low" } else { "high" }.into();
+        row.item["updated"]["at"] = at.into();
+        crate::queue::items::append_event(&mut row.item,
+            json!({"at":at,"kind":"edited","fields":["priority"],"by":{"user":true}}));
+    }
+}
+
+fn edited(row: &mut Row, key: &str, value: Value, at: i64) {
+    if value.is_null() {
+        row.item.as_object_mut().unwrap().remove(key);
+    } else {
+        row.item[key] = value;
+    }
+    row.item["updated"]["at"] = at.into();
+    crate::queue::items::append_event(&mut row.item, json!({"at":at,"kind":"edited","fields":[key],"by":{"user":true}}));
+}
+
+fn both_ways(a: &Row, b: &Row) -> Row {
+    let kept = reconcile::join(a, b);
+    assert_eq!(kept, reconcile::join(b, a), "it depends on who asks");
+    assert_eq!(kept, reconcile::join(&kept, a), "the first copy again changes it");
+    assert_eq!(kept, reconcile::join(&kept, b), "the second copy again changes it");
+    kept
+}
+
+#[test]
+fn a_link_set_on_beta_after_the_backup_outlives_an_edit_of_the_restored_main() {
+    // A link is kept in the item with the lower ID, and its history in the one it was set on.
+    for set_on in [0, 1] {
+        let mut a = base();
+        a.item["number"] = 1.into();
+        let mut b = row("usr_you", "b", 1, "Reap");
+        b.item["number"] = 2.into();
+        let backup = [a, b];
+        let ids = backup.each_ref().map(|row| row.id().unwrap().to_owned());
+        let mut member = backup.clone();
+        member[0].item["relations"] = json!([{"item":ids[1],"kind":"blocks"}]);
+        let link = |at: i64, kind: &str| json!({"at":at,"by":{"user":true},"kind":kind,"item":ids[1 - set_on],"relation":"blocks"});
+        crate::queue::items::append_event(&mut member[set_on].item, link(50, "related"));
+        let mut main = backup.clone();
+        edited(&mut main[0], "title", "Changed on the restored main".into(), 200);
+        edited(&mut main[1], "title", "This one too".into(), 200);
+
+        let home = tempfile::tempdir().unwrap();
+        let store = Store::new(home.path());
+        put_own(&store, main.to_vec());
+        let back = newer_than(member.to_vec(), &own_rows(&store).unwrap());
+        merge_own(&store, back).unwrap();
+        let kept = own_rows(&store).unwrap();
+        assert_eq!(kept[0].item["relations"][0]["item"], ids[1], "set on {set_on}");
+        assert_eq!(kept[0].item["title"], "Changed on the restored main");
+
+        // Taken off again on beta, it doesn't come back from the backup.
+        let mut unlinked = member.clone();
+        unlinked[0].item.as_object_mut().unwrap().remove("relations");
+        crate::queue::items::append_event(&mut unlinked[set_on].item, link(60, "unrelated"));
+        let mut linked = member.clone();
+        edited(&mut linked[0], "title", "Later".into(), 200);
+        for (mine, theirs) in [(&unlinked, &linked), (&linked, &unlinked)] {
+            let merged = merged_rows(mine.to_vec(), theirs.to_vec());
+            assert!(merged[0].item["relations"].is_null(), "set on {set_on}");
+            assert!(merged[0].item["notes"].to_string().contains("blocks #2"), "nobody can read what it was linked to");
+        }
+    }
+}
+
+#[test]
+fn an_item_handed_on_after_the_backup_stays_in_its_new_queue() {
+    let backup = base();
+    let mut handed = backup.clone();
+    handed.owner = "ses_other".into();
+    handed.item["owner"] = "ses_other".into();
+    handed.item["updated"]["at"] = 50.into();
+    crate::queue::items::moving::note_hand(&mut handed.item, "usr_you", "ses_other", &json!({"user":true}), 50);
+    let mut main = backup.clone();
+    edited(&mut main, "title", "Changed on the restored main".into(), 200);
+    let kept = both_ways(&handed, &main);
+    assert_eq!((kept.owner.as_str(), &kept.item["owner"]), ("ses_other", &json!("ses_other")));
+    assert_eq!(kept.item["handedBy"], "usr_you");
+    assert_eq!(kept.item["title"], "Changed on the restored main");
+    // Handed to someone else since: the later queue, and the other one can be read.
+    let mut again = backup.clone();
+    again.owner = "ses_third".into();
+    again.item["owner"] = "ses_third".into();
+    again.item["updated"]["at"] = 90.into();
+    crate::queue::items::moving::note_hand(&mut again.item, "usr_you", "ses_third", &json!({"user":true}), 90);
+    let kept = both_ways(&handed, &again);
+    assert_eq!(kept.owner, "ses_third");
+    assert!(kept.item["notes"].to_string().contains("ses_other"));
+}
+
+#[test]
+fn an_edit_followed_by_fifty_others_on_beta_outlives_the_backup() {
+    for (key, old, new) in [
+        ("body", json!("Water it"), json!("Water it twice")),
+        ("title", json!("Sow"), json!("Sow early")),
+        ("due", json!("2026-01-01"), json!("2027-01-01")),
+        ("due", json!("2026-01-01"), Value::Null),
+        ("labels", json!(["lbl_a"]), json!(["lbl_b"])),
+        ("assignee", json!({"kind":"bot","id":"bot_a","name":"A"}), json!({"kind":"bot","id":"bot_b","name":"B"})),
+    ] {
+        // The backup has its own, older edit in its history. The copy has lost both.
+        let mut backup = base();
+        edited(&mut backup, key, old.clone(), 5);
+        let mut copy = backup.clone();
+        edited(&mut copy, key, new.clone(), 20);
+        go_on(&mut copy, 51);
+        assert!(!copy.item["events"].to_string().contains(&format!("\"{key}\"")));
+        assert_eq!(both_ways(&backup, &copy).item[key], new, "{key}");
+        // Also where the restored main changed something else before it heard of the copy.
+        let mut main = backup.clone();
+        edited(&mut main, "number", json!(9), 200);
+        let kept = both_ways(&main, &copy);
+        assert_eq!(kept.item[key], new, "{key} after a later edit of the main");
+        let readable = old.as_str().map_or_else(|| old.to_string(), str::to_owned);
+        let found = kept.item["notes"].as_array().is_some_and(|notes| notes.iter().any(|note| {
+            let text = note["text"].as_str().unwrap();
+            text.contains(&readable) || text.ends_with("\n\na") || text.ends_with("\n\nA") }));
+        assert!(found, "{key}: {}", kept.item["notes"]);
+        // An edit the restored main made since is later than all of them.
+        let mut later = backup.clone();
+        let mine = if key == "due" { json!("2028-01-01") } else if old.is_string() { json!("Mine") } else { old.clone() };
+        edited(&mut later, key, mine.clone(), 200);
+        assert_eq!(both_ways(&later, &copy).item[key], mine, "{key} edited later on the main");
+    }
+}
+
+#[test]
+fn where_nothing_says_when_a_field_changed_the_row_changed_later_wins() {
+    // (Many values: with chance as the judge, some of them come out wrong.)
+    for n in 0..16 {
+        let mut old = base();
+        old.item["due"] = json!(format!("2026-01-{:02}", n + 1));
+        old.item["updated"]["at"] = 7.into();
+        let mut new = base();
+        new.item["due"] = json!(format!("2027-02-{:02}", n + 1));
+        new.item["updated"]["at"] = 9.into();
+        let kept = both_ways(&old, &new);
+        assert_eq!(kept.item["due"], new.item["due"]);
+        assert!(kept.item["notes"].to_string().contains(old.item["due"].as_str().unwrap()));
+    }
+    // No history ever tells of progress, however full it is.
+    let mut copy = base();
+    copy.item["progress"] = json!({"value":0.9});
+    go_on(&mut copy, 51);
+    let mut main = base();
+    main.item["progress"] = json!({"value":0.1});
+    edited(&mut main, "number", json!(9), 200);
+    let kept = both_ways(&main, &copy);
+    assert_eq!(kept.item["progress"]["value"], 0.1);
+    assert!(kept.item["notes"].to_string().contains("90%"));
+}
+
+#[test]
+fn what_loses_to_an_empty_field_can_still_be_read() {
+    let mut a = base();
+    edited(&mut a, "due", json!("2026-05-05"), 5);
+    let mut cleared = base();
+    edited(&mut cleared, "due", Value::Null, 9);
+    let kept = both_ways(&a, &cleared);
+    assert!(kept.item["due"].is_null());
+    assert!(kept.item["notes"].to_string().contains("2026-05-05"));
+}
+
+#[test]
+fn moving_an_item_within_its_status_does_not_undo_a_status_chosen_elsewhere() {
+    let mut done = base();
+    done.item["status"] = "done".into();
+    done.item["doneAt"] = 50.into();
+    done.item["updated"]["at"] = 50.into();
+    crate::queue::items::append_event(&mut done.item, json!({"at":50,"kind":"done","by":{"user":true}}));
+    let mut dragged = base();
+    dragged.item["order"] = 4.into();
+    dragged.item["updated"]["at"] = 200.into();
+    crate::queue::items::append_event(&mut dragged.item, json!({"at":200,"kind":"moved","from":"todo","to":"todo","by":{"user":true}}));
+    let kept = both_ways(&done, &dragged);
+    assert_eq!((&kept.item["status"], &kept.item["doneAt"]), (&json!("done"), &json!(50)));
+}
+
+#[test]
+fn an_older_copy_that_went_on_has_no_conflict_and_nothing_to_send_back() {
+    let mut old = base();
+    edited(&mut old, "title", "Sow".into(), 5);
+    let mut now = old.clone();
+    edited(&mut now, "title", "Sow early".into(), 8);
+    edited(&mut now, "title", "Sow late".into(), 9);
+    edited(&mut now, "due", json!("2026-05-05"), 10);
+    assert_eq!(both_ways(&old, &now), now, "an ordinary edit was called a conflict");
+    assert!(newer_than(vec![old], &[now]).is_empty());
+}
+
+#[test]
+fn a_deletion_on_beta_stands_against_edits_of_a_copy_that_was_never_deleted() {
+    let mut deleted = base();
+    deleted.item["removed"] = json!({"at":50,"by":{"user":true}});
+    deleted.item["updated"]["at"] = 50.into();
+    crate::queue::items::append_event(&mut deleted.item, json!({"at":50,"kind":"deleted","by":{"user":true}}));
+    let mut live = base();
+    edited(&mut live, "title", "Changed on the restored main".into(), 200);
+    let kept = both_ways(&deleted, &live);
+    assert_eq!(kept.item["removed"]["at"], 50, "an edit counted as bringing it back");
+    // Brought back later, it's there. Deleted once more after that, it's gone.
+    let mut restored = deleted.clone();
+    restored.item.as_object_mut().unwrap().remove("removed");
+    restored.item["updated"]["at"] = 60.into();
+    crate::queue::items::append_event(&mut restored.item, json!({"at":60,"kind":"restored","by":{"user":true}}));
+    let kept = both_ways(&deleted, &restored);
+    assert!(kept.item["removed"].is_null());
+    let mut again = deleted.clone();
+    again.item["removed"]["at"] = 70.into();
+    again.item["updated"]["at"] = 70.into();
+    crate::queue::items::append_event(&mut again.item, json!({"at":70,"kind":"deleted","by":{"user":true}}));
+    assert_eq!(both_ways(&restored, &again).item["removed"]["at"], 70);
+}
+
+#[test]
+fn quick_stops_and_starts_leave_nothing_behind_once_history_moves_on() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path());
+    put_own(&store, vec![base()]);
+    let mut size = Vec::new();
+    for n in 0..200_i64 {
+        let at = 1_000 + n * 10;
+        for (after, kind) in [(0, "started"), (1, "stopped"), (2, "started"), (3, "linked")] {
+            let mut now = own_rows(&store).unwrap().remove(0);
+            crate::queue::items::append_event(&mut now.item, json!({"at":at + after,"kind":kind,"by":{"session":"ses_one"}}));
+            put_own(&store, vec![now]);
+        }
+        let kept = own_rows(&store).unwrap().remove(0);
+        size.push(kept.item["revisions"].as_object().map_or(0, |all| all.keys().filter(|key| key.starts_with("e:")).count()));
+    }
+    assert!(size[199] <= 50 && size[199] == size[120], "{size:?}");
+    // A line taken out while it still counts stays out, and a computer that kept an old mark says nothing.
+    let kept = own_rows(&store).unwrap().remove(0);
+    let mut before = kept.clone();
+    before.item["revisions"]["e:gone"] = json!([1_001, "a", "gone", "null"]);
+    assert_eq!(reconcile::join(&before, &kept), kept);
+    assert!(newer_than(vec![before], &[kept]).is_empty());
+}
+
+#[test]
+fn a_deletion_from_another_setup_neither_hides_an_item_nor_stops_a_new_one() {
+    let home = tempfile::tempdir().unwrap();
+    let store = Store::new(home.path());
+    let id = base().id().unwrap().to_owned();
+    store.put_fence(kuvo_store::work_queue::Fence::Deleted, &id, json!({"setup":"before","id":id,"at":2})).unwrap();
+    let mark = Mark { setup: "lab".into(), main: "main".into(), term: 2, seq: 1, check: "first".into() };
+    replace_marked(&store, mark, vec![base()]).unwrap();
+    assert_eq!(store.copy_items().unwrap().len(), 1, "another setup's deletion hid it");
+    assert_eq!(copy_check(&store, "lab").unwrap(), "first", "and it would be sent again and again");
+    crate::queue::copies::deletions::remember(&store, "lab", &id, 9).unwrap();
+    assert_eq!(store.deleted("lab").unwrap(), [(id, 9)], "this setup's own deletion is never told");
+}
+
+/// The main changes an item and goes away unheard. The next one changes it too, and the first comes
+/// back: `stamped` where each saves its changes as this version does, else as beta 104 does.
+fn two_mains(stamped: bool) {
+    let note = |id: &str, at: i64, text: &str| json!({"id":id,"at":at,"by":{"user":true},"text":text});
+    let noted = |row: &mut Row, id: &str, at: i64, text: &str| {
+        let number = row.item["noteSequence"].as_u64().unwrap_or_default() + 1;
+        let mut added = note(id, at, text);
+        added["number"] = number.into();
+        let notes = row.item.as_object_mut().unwrap().entry("notes").or_insert(json!([]));
+        notes.as_array_mut().unwrap().push(added);
+        row.item["noteSequence"] = number.into();
+        row.item["mentionIndex"]["notes"].as_array_mut().unwrap().push(json!([]));
+        row.item["updated"]["at"] = at.into();
+    };
+    let mut start = base();
+    noted(&mut start, "gone", 3, "Taken off by the first");
+    noted(&mut start, "stays", 4, "Stays");
+    let change = |was: &Row, computer: &str, at: i64, change: &dyn Fn(&mut Row)| {
+        let mut now = was.clone();
+        change(&mut now);
+        if stamped { reconcile::record(&was.item, &mut now.item, computer, at); }
+        now
+    };
+    let studio = change(&start, "studio", 100, &|row| {
+        noted(row, "studio", 100, "Said on the first");
+        row.item["notes"].as_array_mut().unwrap().retain(|note| note["id"] != "gone");
+        row.item["mentionIndex"]["notes"].as_array_mut().unwrap().pop();
+        crate::queue::items::append_event(&mut row.item, json!({"at":101,"kind":"note-deleted","noteId":"gone","by":{"user":true}}));
+        edited(row, "due", json!("2027-01-01"), 102);
+        edited(row, "body", json!("As the first has it"), 103);
+    });
+    let lab = change(&start, "lab", 200, &|row| {
+        noted(row, "lab", 200, "Said on the second");
+        edited(row, "title", json!("Titled on the second"), 201);
+        edited(row, "body", json!("As the second has it"), 202);
+    });
+
+    let home = tempfile::tempdir().unwrap();
+    let (first, second) = (Store::new(&home.path().join("studio")), Store::new(&home.path().join("lab")));
+    let first_mark = MainMark { term: 1, seq: 7, ..next() };
+    store_as_main(&first, &first_mark, &studio);
+    store_as_main(&second, &MainMark { seq: 9, ..next() }, &lab);
+    // It hears who the main is now, takes its queue, and gives back what only it has.
+    step_down(&first, "lab".into(), "lab".into(), first_mark.position()).unwrap();
+    let whole = |second: &Store| (Mark { setup: "lab".into(), main: "lab".into(), term: 2, seq: 9, check: read_main(second).unwrap().check }, own_rows(second).unwrap());
+    let (mark, rows) = whole(&second);
+    replace_marked(&first, mark, rows).unwrap();
+    let back = merges_for_main(&first, "lab").unwrap();
+    assert_eq!(back.len(), 1, "it has nothing to give back");
+    merge_own(&second, back).unwrap();
+    let kept = own_rows(&second).unwrap().remove(0);
+    let texts: Vec<_> = kept.item["notes"].as_array().unwrap().iter().map(|note| note["text"].as_str().unwrap()).collect();
+    for said in ["Stays", "Said on the first", "Said on the second"] {
+        assert_eq!(texts.iter().filter(|text| **text == said).count(), 1, "{said}: {texts:?}");
+    }
+    assert!(!texts.contains(&"Taken off by the first"), "it came back: {texts:?}");
+    assert_eq!((&kept.item["title"], &kept.item["due"], &kept.item["body"]),
+        (&json!("Titled on the second"), &json!("2027-01-01"), &json!("As the second has it")));
+    assert_eq!(texts.iter().filter(|text| text.contains("As the first has it")).count(), 1, "{texts:?}");
+    // (Without stamps nobody knows for sure that the title was as it is on the first since long ago.)
+    assert_eq!(texts.len(), if stamped { 4 } else { 5 }, "{texts:?}");
+    // The first has the same then, with nothing left to give.
+    let (mark, rows) = whole(&second);
+    replace_marked(&first, mark, rows).unwrap();
+    assert_eq!(copy_rows(&first).unwrap()[0].item, kept.item);
+    for left in merges_for_main(&first, "lab").unwrap() {
+        assert_eq!(reconcile::join(&kept, &left).item, kept.item, "stamped: {stamped}");
+        panic!("it stays to be given");
+    }
+}
+
+fn store_as_main(store: &Store, mark: &MainMark, row: &Row) {
+    store.adopt(Place::Own, vec![row.clone()], Vec::new()).unwrap();
+    write_main(store, mark).unwrap();
+}
+
+#[test]
+fn what_two_mains_each_changed_in_the_same_item_is_kept_from_both() {
+    two_mains(true);
+    two_mains(false);
+}

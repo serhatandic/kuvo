@@ -6,6 +6,7 @@
 
 use super::{
     copies::{older, files::{MainMark, Mark, Row}, steps::{self, Diff}, waiting::{self, Waiting}},
+    items::has_deleted_receipt,
     store::{self, Error, Item, Items, Store},
 };
 use kuvo_store::{
@@ -601,22 +602,30 @@ impl Store {
 
     /// A copy or a merge carries its own stamps. Receiving it isn't an edit.
     pub(super) fn adopt(&self, place: Place, put: Vec<Row>, gone: Vec<String>) -> Result<(), Error> {
-        self.adopt_rows(place, put, gone).map(drop)
+        let setup = match &place {
+            Place::Merge(setup) => Some(setup.clone()),
+            _ => self.state::<Mark>(state::COPY)?.map(|mark| mark.setup),
+        };
+        self.adopt_rows(place, put, gone, Some(setup.as_deref())).map(drop)
     }
 
     /// The position still belongs to this delivery when a local receipt
     /// withholds a row. Its check and any steps leading to it no longer do.
     /// An empty check is the existing instruction to count the actual rows.
-    pub(super) fn adopt_copy(&self, mut mark: Mark, put: Vec<Row>, gone: Vec<String>) -> Result<bool, Error> {
+    /// `withholds`: the main can be told of what was removed for good. A copy of one that can't
+    /// (beta 104) is what that main has: without a row of its, the copy would never be at its check,
+    /// and the whole queue would come again for each change and each minute.
+    pub(super) fn adopt_copy(&self, mut mark: Mark, put: Vec<Row>, gone: Vec<String>, withholds: bool) -> Result<bool, Error> {
         self.change(|| {
-            let exact = self.adopt_rows(Place::Copy, put, gone)?;
+            let exact = self.adopt_rows(Place::Copy, put, gone, withholds.then_some(Some(mark.setup.as_str())))?;
             if !exact { mark.check.clear(); }
             self.put_state(state::COPY, &mark)?;
             Ok(exact)
         })
     }
 
-    fn adopt_rows(&self, place: Place, put: Vec<Row>, mut gone: Vec<String>) -> Result<bool, Error> {
+    /// `withholds`: rows removed for good in this setup are left out.
+    fn adopt_rows(&self, place: Place, put: Vec<Row>, mut gone: Vec<String>, withholds: Option<Option<&str>>) -> Result<bool, Error> {
         let mut exact = true;
         // Copies, checked steps and pending returns can race a permanent
         // removal. Reject the ID even if the sender lost its own receipt.
@@ -625,7 +634,7 @@ impl Store {
         } else {
             let mut live = Vec::with_capacity(put.len());
             for row in put {
-                if let Some(id) = row.id() && self.fence(Fence::Deleted, id)?.is_some() {
+                if let Some(id) = row.id() && let Some(setup) = withholds && has_deleted_receipt(self, setup, id)? {
                     exact = false;
                     gone.push(id.into());
                 } else {

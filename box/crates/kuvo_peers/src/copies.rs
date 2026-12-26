@@ -49,13 +49,13 @@ impl Offer {
 
     /// An ask from the same place is answered by it: still being sent, or sent a moment ago.
     pub fn answers(&self, from: &str, at: (u64, u64)) -> bool {
-        self.from == from && self.recent(at)
+        self.from == from && self.at == at && (self.sending() || self.sent.get().is_some_and(|sent| sent.elapsed() < OFFER_AGAIN))
     }
 
-    /// This position is still on the way or just went, regardless of the
-    /// requesting computer's starting point.
-    pub fn recent(&self, at: (u64, u64)) -> bool {
-        self.at == at && (self.sending() || self.sent.get().is_some_and(|sent| sent.elapsed() < OFFER_AGAIN))
+    /// The member asks from another place than this was for, and the list is still the same: what
+    /// was sent moved it there.
+    pub fn arrived(&self, from: &str, at: (u64, u64)) -> bool {
+        self.at == at && self.from != from
     }
 }
 
@@ -229,6 +229,7 @@ mod tests {
         let (offer, _) = Offer::new("base", (2, 7));
         assert!(offer.answers("base", (2, 7)));
         assert!(!offer.answers("base", (2, 8)));
+        assert!(!offer.arrived("base", (2, 7)) && offer.arrived("after", (2, 7)) && !offer.arrived("after", (2, 8)));
     }
 
     impl PageRow for &str {

@@ -10,7 +10,7 @@ use super::files::Row;
 use crate::queue::{items::notes, mentions::Index, store};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 const CLOCK: &str = "revisions";
 #[derive(Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
@@ -157,7 +157,7 @@ pub(in crate::queue) fn record(before: &Value, item: &mut Value, computer: &str,
     if before["events"] != item["events"] {
         let prior = store::array(before.get("events"));
         let after = store::array(item.get("events"));
-        let skip = if after.len() == 50 {
+        let skip = if after.len() == HISTORY {
             prior.iter().position(|event| event == &after[0]).unwrap_or(0)
         } else {
             0
@@ -186,55 +186,168 @@ pub(in crate::queue) fn record(before: &Value, item: &mut Value, computer: &str,
                 map.remove(&key);
             }
         }
+        forget_lines(item);
     }
 }
 
-fn last_edit<'a>(item: &'a Value, key: &str) -> Option<&'a Value> {
-    store::array(item.get("events")).iter().rev().find(|e| {
-        e["fields"].as_array().is_some_and(|list| list.iter().any(|f| f == key))
-            || key == "status" && matches!(e["kind"].as_str(), Some("moved" | "done"))
-            || key.strip_prefix("n:").is_some_and(|id| e["noteId"] == id)
-    })
+/// An item keeps its last lines of history, this many.
+const HISTORY: usize = 50;
+
+/// When each item's links were set and taken off. A link is kept in the item with the lower ID and
+/// its history in the one it was set on, so it takes both items to tell. And each item's number, to
+/// name it by.
+#[derive(Default)]
+pub(in crate::queue) struct Links {
+    events: HashMap<String, Vec<Value>>,
+    numbers: HashMap<String, u64>,
 }
 
-fn version(item: &Value, key: &str, value: &Value) -> Stamp {
-    let value = words(key, value);
-    let hash = check(value);
-    if let Ok(saved) = Stamp::deserialize(&item[CLOCK][key]) {
-        if saved.2 == hash {
-            return saved;
+impl Links {
+    pub fn of<'a>(items: impl IntoIterator<Item = (&'a str, Option<&'a Value>, Option<&'a Value>)>) -> Self {
+        let mut links = Self::default();
+        for (id, number, events) in items {
+            if let Some(number) = number.and_then(Value::as_u64) {
+                links.numbers.insert(id.to_owned(), number);
+            }
+            for event in store::array(events) {
+                if matches!(event["kind"].as_str(), Some("related" | "unrelated")) && let Some(other) = event["item"].as_str() {
+                    links.events.entry(id.min(other).to_owned()).or_default().push(event.clone());
+                }
+            }
         }
-        // A beta 104 writer preserved a stamp on a value it replaced.
-        let edited = if key == "removed" { time(value) } else { last_edit(item, key).map(time).unwrap_or_default() };
-        return Stamp(edited.max(saved.0.saturating_add(1)), String::new(), hash, saved.2);
+        links
     }
-    let event = last_edit(item, key);
-    let at = if let Some(event) = event {
-        time(event)
-    } else if key.starts_with("n:") {
-        time(value)
-    } else if key == "removed" && value.is_object() {
-        time(value)
-    } else {
+
+    pub fn of_rows(rows: &[Row]) -> Self {
+        Self::of(rows.iter().filter_map(|row| Some((row.id()?, row.item.get("number"), row.item.get("events")))))
+    }
+}
+
+/// One of the two copies of an item.
+#[derive(Clone, Copy)]
+struct Side<'a> {
+    item: &'a Value,
+    links: &'a [Value],
+    numbers: &'a HashMap<String, u64>,
+}
+
+impl<'a> Side<'a> {
+    fn new(row: &'a Row, links: &'a Links) -> Self {
+        Self {
+            item: &row.item,
+            links: row.id().and_then(|id| links.events.get(id)).map_or(&[], Vec::as_slice),
+            numbers: &links.numbers,
+        }
+    }
+
+    /// When a field was changed last, as far as its history says.
+    fn edited(self, key: &str) -> Option<i64> {
+        if key == "relations" {
+            return self.links.iter().map(time).max();
+        }
+        let handing = matches!(key, "owner" | "handed" | "handedBy");
+        let event = store::array(self.item.get("events")).iter().rev().find(|e| {
+            let kind = e["kind"].as_str().unwrap_or_default();
+            e["fields"].as_array().is_some_and(|list| list.iter().any(|f| f == key))
+                || key.strip_prefix("n:").is_some_and(|id| e["noteId"] == id)
+                || handing && kind == "handed"
+                || key == "removed" && kind == "restored"
+                // An item moved within its status is only in another place.
+                || matches!(key, "status" | "doneAt" | "order") && kind == "done"
+                || matches!(key, "status" | "doneAt") && kind == "moved" && e["from"] != e["to"]
+                || key == "order" && kind == "moved"
+        });
+        let handed = store::array(self.item.get("handed")).last().filter(|_| handing);
+        event.into_iter().chain(handed).map(time).max()
+    }
+
+    fn known(self, key: &str) -> bool {
+        !self.item[CLOCK][key].is_null() || self.edited(key).is_some()
+    }
+
+    /// Up to when the field can have been changed without a trace: its history is full, and has
+    /// nothing of it any more. None: it says when, or that it never was.
+    fn unseen(self, key: &str) -> Option<i64> {
+        let events = store::array(self.item.get("events"));
+        // (No line of the history ever tells of progress, links or files.)
+        let told = key.starts_with("n:") || matches!(key, "title" | "body" | "status" | "doneAt" | "order" | "priority" | "labels"
+            | "due" | "assignee" | "removed");
+        (told && events.len() >= HISTORY && !self.known(key)).then(|| time(&events[0]))
+    }
+
+    /// Whether this copy went on from `earlier` just as that one is. Then the other one has nothing
+    /// of its own: what differs was changed here, after it.
+    fn follows(self, earlier: Self) -> bool {
+        let list = |item: &'a Value, key: &str| store::array(item.get(key));
+        let has = |key: &str| {
+            let mut here = list(self.item, key).iter();
+            list(earlier.item, key).iter().all(|entry| here.any(|other| other == entry))
+        };
+        // Its last change is one that can be looked up here. (Not every change says what it was.)
+        let changed = time(&earlier.item["updated"]);
+        ["events", "notes"].iter().filter_map(|key| list(earlier.item, key).last()).chain([&earlier.item["created"]])
+            .any(|last| time(last) == changed)
+            && has("events") && has("notes")
+            && earlier.links.iter().all(|event| self.links.contains(event))
+            && earlier.item[CLOCK].as_object().into_iter().flatten()
+                .filter(|(key, _)| !key.starts_with("e:") && !key.starts_with("h:"))
+                .all(|(key, stamp)| {
+                    let here = &self.item[CLOCK][key];
+                    here == stamp || here[0].as_i64() > stamp[0].as_i64()
+                })
+    }
+
+    fn version(self, key: &str, value: &Value) -> Stamp {
+        let value = words(key, value);
+        let hash = check(value);
+        let deleted = key == "removed" && value.is_object();
+        let edited = if deleted { Some(time(value)) } else { self.edited(key) };
+        if let Ok(saved) = Stamp::deserialize(&self.item[CLOCK][key]) {
+            if saved.2 == hash {
+                return saved;
+            }
+            // A beta 104 writer preserved a stamp on a value it replaced.
+            return Stamp(edited.unwrap_or_default().max(saved.0.saturating_add(1)), String::new(), hash, saved.2);
+        }
         // An earlier release dates the row even for a change to another field.
         // Without a corresponding event we know only when the field was born.
-        time(&item["created"])
-    };
-    Stamp(at, String::new(), hash, String::new())
+        let at = edited.unwrap_or_else(|| time(if key.starts_with("n:") { value } else { &self.item["created"] }));
+        Stamp(at, String::new(), hash, String::new())
+    }
 }
 
-/// A beta 104 restore unsets `removed` without leaving a field stamp. A later
-/// write to the live item proves it was live after this unstamped deletion.
-/// Use that evidence only to order this pair, never as another field's edit
-/// time. Remember the successor of this particular deletion even when both
-/// writers predate stamps. A permanent deletion is handled before this merge.
-fn legacy_restore(live: &Value, deleted: &Value, version: &mut Stamp, removal: &Stamp) {
-    if live["removed"].is_null() && deleted["removed"].is_object()
-        && live[CLOCK]["removed"].is_null() && deleted[CLOCK]["removed"].is_null()
-        && time(&live["updated"]) > time(&deleted["removed"])
-    {
-        version.0 = removal.0.saturating_add(1);
-        version.3 = removal.2.clone();
+/// The history moved on past a line that was taken out: no older copy can bring it back.
+fn forget_lines(item: &mut Value) {
+    let events = store::array(item.get("events"));
+    let start = events.first().filter(|_| events.len() >= HISTORY)
+        .map(|event| item[CLOCK][format!("h:{}", check(event))][0].as_i64().unwrap_or_else(|| time(event)));
+    let Some(map) = item.get_mut(CLOCK).and_then(Value::as_object_mut) else { return };
+    if let Some(start) = start {
+        map.retain(|key, stamp| !key.starts_with("e:") || stamp[0].as_i64().is_none_or(|at| at >= start));
+    }
+    if map.is_empty() {
+        item.as_object_mut().expect("an item").remove(CLOCK);
+    }
+}
+
+/// A value as a comment says it.
+fn spoken(value: &Value, numbers: &HashMap<String, u64>) -> String {
+    let text = |key: &str| value[key].as_str().map(str::to_owned);
+    match value {
+        Value::Null => "(cleared)".to_owned(),
+        Value::String(text) if text == "usr_you" => "Your own".to_owned(),
+        // (A label's ID is made of its name.)
+        Value::String(text) => text.strip_prefix("lbl_").map_or_else(|| text.clone(), |name| name.replace('-', " ")),
+        Value::Array(all) => all.iter().map(|value| spoken(value, numbers)).collect::<Vec<_>>().join("\n"),
+        Value::Object(_) => match (value["kind"].as_str(), value["item"].as_str(), value["value"].as_f64()) {
+            (Some(kind), Some(item), _) => match numbers.get(item) {
+                Some(number) => format!("{kind} #{number}"),
+                None => format!("{kind} {item}"),
+            },
+            (_, _, Some(done)) => format!("{}% {}", (done * 100.).round(), value["note"].as_str().unwrap_or_default()).trim_end().to_owned(),
+            _ => text("name").or_else(|| text("url")).unwrap_or_else(|| value.to_string()),
+        },
+        value => value.to_string(),
     }
 }
 
@@ -260,9 +373,13 @@ fn bindings(winner: &Value, other: &Value) -> Value {
     ranges
 }
 
+/// `first` is the row that was changed later.
 struct Merge<'a> {
     first: &'a Value,
     other: &'a Value,
+    sides: (Side<'a>, Side<'a>),
+    /// Whether the first went on from the other, and the other from the first.
+    follows: (bool, bool),
     result: Value,
     conflicts: BTreeMap<String, Value>,
 }
@@ -335,43 +452,72 @@ impl Merge<'_> {
         edits["additions"] = additions.into();
     }
 
-    /// Pick one field. A stamped replacement of the other value always follows it.
+    /// Whether the other's value is the one set last: a stamped replacement of a value always
+    /// follows it, and a copy that went on from the other one has the later value of everything.
+    /// Else the later date wins, and where none is known, the row that was changed later.
+    fn takes_other(&self, key: &str, a: &Value, b: &Value, left: &Stamp, right: &Stamp) -> bool {
+        let same = left.2 == right.2;
+        if left.3.is_empty() != right.3.is_empty() && (same || left.3 == right.2 || right.3 == left.2) {
+            return !right.3.is_empty();
+        }
+        if same || !left.3.is_empty() && !right.3.is_empty() {
+            return right > left;
+        }
+        let (first, other) = self.sides;
+        // Setting a link or a number doesn't date the row. Nobody is known to have taken it off.
+        if matches!(key, "relations" | "number") && !first.known(key) && !other.known(key) && a.is_null() != b.is_null() {
+            return a.is_null();
+        }
+        match self.follows {
+            (false, true) if left.3.is_empty() => return true,
+            (true, false) if right.3.is_empty() => return false,
+            _ => {}
+        }
+        let unseen = |side: Side, value: &Value, against: &Value, stamp: &Stamp| {
+            // A comment that isn't there may never have been. An item that isn't deleted was brought
+            // back only where that deletion could be known: its stamp would have come along.
+            let can = if key == "removed" { value.is_null() && stamp.3.is_empty() }
+                else { !key.starts_with("n:") || !value.is_null() && !against.is_null() };
+            side.unseen(key).filter(|_| can)
+        };
+        match (unseen(first, a, b, right), unseen(other, b, a, left)) {
+            (Some(_), Some(_)) => false,
+            (Some(until), None) => right.0 > until,
+            (None, Some(until)) => left.0 <= until,
+            (None, None) => right.0 > left.0,
+        }
+    }
+
+    /// Picks one field. What loses can still be read in the item.
     fn choose(&mut self, key: &str, a: &Value, b: &Value) -> bool {
         if same_default(key, a, b) && self.first[CLOCK][key].is_null() && self.other[CLOCK][key].is_null() {
             return false;
         }
-        let mut left = version(self.first, key, a);
-        let mut right = version(self.other, key, b);
-        if key == "removed" {
-            legacy_restore(self.first, self.other, &mut left, &right);
-            legacy_restore(self.other, self.first, &mut right, &left);
+        let (first, other) = self.sides;
+        let (left, right) = (first.version(key, a), other.version(key, b));
+        let take = self.takes_other(key, a, b, &left, &right);
+        let (mut won, lost, new, old) = if take { (right, left, b, a) } else { (left, right, a, b) };
+        let (loser, follows) = if take { (first, self.follows.1) } else { (other, self.follows.0) };
+        let known = loser.known(key);
+        // A value the winning copy itself went on from was replaced there. It didn't lose.
+        let replaced = won.3 == lost.2 || follows && (key != "relations" || known);
+        let conflict = won.2 != lost.2 && !replaced && (!old.is_null() || known);
+        if conflict && won.3.is_empty() {
+            // Remember the decision: what it was made by goes with time.
+            won.0 = won.0.max(lost.0.saturating_add(1));
+            won.3.clone_from(&lost.2);
         }
-        let take =
-            if left.3.is_empty() != right.3.is_empty() && (left.2 == right.2 || left.3 == right.2 || right.3 == left.2) {
-                !right.3.is_empty()
-            } else {
-                right > left
-            };
-        let (won, lost, old) = if take { (&right, &left, a) } else { (&left, &right, b) };
-        let (winner, loser) = if take {
-            (self.other, self.first)
-        } else {
-            (self.first, self.other)
-        };
         if !won.3.is_empty() || !lost.3.is_empty() {
             // An unstamped field of an old writer may win by its edit event. Keeping
             // the losing stamp would turn it into another edit on every merge.
-            set(&mut self.result, key, won);
+            set(&mut self.result, key, &won);
         }
-        if won.2 != lost.2
-            && won.3 != lost.2
-            && (!key.starts_with("n:") || a[0]["text"] != b[0]["text"])
-            // A real value on the original item is evidence too. It can predate
-            // stamps or outlive the 50 events through which we knew its author.
-            && (!lost.3.is_empty() || last_edit(loser, key).is_some() || !old.is_null())
-            && (!won.3.is_empty() || last_edit(winner, key).is_some()
-                || winner["created"] == loser["created"] && !words(key, if take { b } else { a }).is_null())
-            && (matches!(
+        let comment = key.starts_with("n:");
+        let readable = if comment {
+            // (A comment deleted as it was stays deleted.)
+            a[0]["text"] != b[0]["text"] && (known || !new.is_null())
+        } else {
+            matches!(
                 key,
                 "title"
                     | "body"
@@ -385,18 +531,17 @@ impl Merge<'_> {
                     | "files"
                     | "relations"
                     | "source"
-            ) || key.starts_with("n:"))
-        {
-            let (name, value) = if key.starts_with("n:") {
-                ("comment", &old[0]["text"])
-            } else {
-                (key, old)
+                    | "owner"
+            )
+        };
+        if conflict && readable {
+            let (name, value) = match key {
+                _ if comment => ("comment", &old[0]["text"]),
+                "owner" => ("queue", old),
+                "relations" => ("link", old),
+                key => (key, old),
             };
-            let text = match value {
-                Value::Null => "(cleared)".to_owned(),
-                Value::String(text) => text.clone(),
-                value => value.to_string(),
-            };
+            let text = spoken(value, loser.numbers);
             let id = format!("recovered-{}", check(&json!([key, lost])));
             let note = json!({"id":id,"by":{"user":true},"at":won.0,
                 "text":format!("Two copies had different edits. Kuvo kept the later one. The other {name} was\n\n{text}")});
@@ -432,7 +577,7 @@ impl Merge<'_> {
                     corrected[1].as_str().unwrap_or_default().to_owned(),
                 )
             });
-            let skip = events.len().saturating_sub(50);
+            let skip = events.len().saturating_sub(HISTORY);
             if let Some(map) = self.result.get_mut(CLOCK).and_then(Value::as_object_mut) {
                 map.retain(|k, _| {
                     k.strip_prefix("h:")
@@ -446,6 +591,7 @@ impl Merge<'_> {
                     .map(|(_, event)| event)
                     .collect::<Vec<_>>()
             );
+            forget_lines(&mut self.result);
         }
     }
 
@@ -471,6 +617,8 @@ impl Merge<'_> {
                 if a[0]["text"] == b[0]["text"] {
                     note[1] = bindings(&value[1], &other[1]);
                 }
+                // (A note is only ever given a higher number: the higher one was given later.)
+                note[2] = json!(value[2].as_u64().max(other[2].as_u64()));
                 kept.insert(key.clone(), note);
             }
         }
@@ -496,13 +644,18 @@ impl Merge<'_> {
         let mut used = HashSet::new();
         let mut notes = Vec::new();
         let mut ranges = Vec::new();
-        let skip = entries.len().saturating_sub(200);
-        for entry in entries.into_iter().skip(skip) {
-            let mut note = entry[0].clone();
+        let mut entries: Vec<_> = entries.into_iter().map(|entry| {
             let number = entry[2].as_u64().filter(|n| used.insert(*n)).unwrap_or_else(|| {
                 high = high.saturating_add(1);
                 high
             });
+            (number, entry)
+        }).collect();
+        // In the order they have from now on, so the same merge again changes nothing.
+        entries.sort_by_key(|(number, _)| *number);
+        let skip = entries.len().saturating_sub(200);
+        for (number, entry) in entries.into_iter().skip(skip) {
+            let mut note = entry[0].clone();
             note["number"] = number.into();
             notes.push(note);
             ranges.push(entry[1].clone());
@@ -526,20 +679,31 @@ impl Merge<'_> {
     }
 }
 
+/// Two copies of an item, with nothing else of the queues they're from.
 pub(in crate::queue) fn join(a: &Row, b: &Row) -> Row {
-    if a.item == b.item && b.made.is_empty() {
-        return a.clone();
+    let links = [a, b].map(|row| Links::of_rows(std::slice::from_ref(row)));
+    join_in((a, &links[0]), (b, &links[1]))
+}
+
+/// Two copies of an item, each with the links of the queue it's from.
+pub(in crate::queue) fn join_in(a: (&Row, &Links), b: (&Row, &Links)) -> Row {
+    if a.0.item == b.0.item && a.0.owner == b.0.owner && b.0.made.is_empty() {
+        return a.0.clone();
     }
     let rank = |row: &Row| (row.changed_at() as i64, clock(&row.item), check(&row.item));
-    let (first, other) = if rank(a) >= rank(b) { (a, b) } else { (b, a) };
+    let (later, earlier) = if rank(a.0) >= rank(b.0) { (a, b) } else { (b, a) };
+    let (first, other) = (later.0, earlier.0);
+    let sides = (Side::new(first, later.1), Side::new(other, earlier.1));
     let mut merge = Merge {
         first: &first.item,
         other: &other.item,
+        sides,
+        follows: (sides.0.follows(sides.1), sides.1.follows(sides.0)),
         result: first.item.clone(),
         conflicts: Default::default(),
     };
     let mut body = &first.item;
-    for key in fields(&first.item, &other.item) {
+    for key in fields(&first.item, &other.item).into_iter().filter(|key| *key != "owner") {
         if merge.choose(key, &first.item[key], &other.item[key]) {
             if key == "body" {
                 body = &other.item;
@@ -550,6 +714,11 @@ pub(in crate::queue) fn join(a: &Row, b: &Row) -> Row {
                 merge.result.as_object_mut().unwrap().remove(key);
             }
         }
+    }
+    // (Whose it is counts, also where a row doesn't repeat it.)
+    let owner = if merge.choose("owner", &json!(first.owner), &json!(other.owner)) { &other.owner } else { &first.owner };
+    if merge.result.get("owner").is_some() || owner != &first.owner {
+        merge.result["owner"] = owner.as_str().into();
     }
     let changed = |prefix: &str| {
         [&first.item, &other.item].into_iter().any(|item| {
@@ -571,13 +740,12 @@ pub(in crate::queue) fn join(a: &Row, b: &Row) -> Row {
         merge.notes(body);
     }
     merge.offline_edits();
-    let owner = merge.result["owner"].as_str().unwrap_or(&first.owner).to_owned();
-    let mut made = a.made.clone();
-    made.extend(b.made.iter().cloned());
+    let mut made = a.0.made.clone();
+    made.extend(b.0.made.iter().cloned());
     made.sort();
     made.dedup();
     Row {
-        owner,
+        owner: owner.clone(),
         item: merge.result,
         made,
     }

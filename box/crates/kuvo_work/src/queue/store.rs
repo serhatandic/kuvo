@@ -1,4 +1,4 @@
-use super::{saved::{Place, Saved}, status};
+use super::{copies::reconcile::Links, saved::{Place, Saved}, status};
 use kuvo_store::{
     format::{self, Fields},
     locks::{LINE_LIMIT, Turn},
@@ -217,11 +217,12 @@ impl Store {
         let Some(mark) = view.state::<super::copies::files::Mark>(kuvo_store::work_queue::state::COPY)? else { return Ok(copy) };
         let pending = view.items(&Place::Merge(mark.setup));
         if pending.is_empty() { return Ok(copy) }
+        let links = [&copy, &pending].map(|items| super::copies::files::links_of(items));
         let mut items = copy.as_ref().clone();
         let mut positions: HashMap<String, usize> = items.iter().enumerate().map(|(i, item)| (item.id.clone(), i)).collect();
         for item in pending.iter() {
             if let Some(index) = positions.get(&item.id).copied() {
-                items[index] = combined(&items[index], item);
+                items[index] = combined((&items[index], &links[0]), (item, &links[1]));
             } else {
                 positions.insert(item.id.clone(), items.len());
                 items.push(item.clone());
@@ -288,11 +289,12 @@ impl Store {
         } else if own.is_empty() {
             copy
         } else {
+            let links = [&copy, &own].map(|items| super::copies::files::links_of(items));
             let mut positions: HashMap<&str, usize> = HashMap::new();
             let mut all: Vec<Arc<Item>> = Vec::with_capacity(own.len() + copy.len());
             for item in copy.iter().chain(own.iter()) {
                 match positions.get(item.id.as_str()) {
-                    Some(&index) => all[index] = combined(&all[index], item),
+                    Some(&index) => all[index] = combined((&all[index], &links[0]), (item, &links[1])),
                     None => {
                         positions.insert(&item.id, all.len());
                         all.push(item.clone());
@@ -307,9 +309,9 @@ impl Store {
 
 }
 
-fn combined(copy: &Arc<Item>, item: &Arc<Item>) -> Arc<Item> {
+fn combined((copy, links): (&Arc<Item>, &Links), (item, others): (&Arc<Item>, &Links)) -> Arc<Item> {
     let row = super::copies::files::row_of;
-    let joined = super::copies::reconcile::join(&row(copy), &row(item));
+    let joined = super::copies::reconcile::join_in((&row(copy), links), (&row(item), others));
     let mut merged = Item::read(&joined.owner, &joined.item).expect("two valid items");
     merged.on_main = true;
     merged.seen_holds = copy.seen_holds.clone();

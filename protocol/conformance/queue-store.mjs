@@ -157,3 +157,5 @@ export const savedFence = (root, kind, id) => read(root, db => {
 
 /** A backup that predates the final removal of this item. */
 export const forgetDeletion = (root, id) => open(root, db => db.prepare("DELETE FROM fence WHERE kind = 'deleted' AND id = ?").run(id));
+export const rememberDeletion = (root, id, value) => open(root, db =>
+  db.prepare("INSERT OR REPLACE INTO fence (kind, id, json) VALUES ('deleted', ?, ?)").run(id, JSON.stringify(value)));

@@ -116,18 +116,36 @@ The newest stamp per field or note wins. An older writer retains the map and can
 a value without renewing its stamp. A mismatched value check identifies that successor.
 Its time comes from the field's own edit event where available, at least one above its
 old stamp. The computer is empty when its identity is unknown.
-Without a stamp, use the field's own change event, the note or removal date, or the
-creation date. An unrelated edit never dates the field. No reader can recover edits
-absent from all surviving copies. Competing values are recorded as ordinary notes
-with deterministic IDs so they survive rollback and a repeated merge. The usual
-limits of 200 notes and 50 events apply.
+Without a stamp (`copies/reconcile.rs`, `takes_other`):
+
+- A copy that went on from the other one has the later value of every field. It did where
+  it holds the other's last change, and all its notes and history.
+- Otherwise the field's own change event dates it, or the note or removal date. `related`
+  and `unrelated` date a link, in whichever of the two items they are: the link itself is
+  kept in the item with the lower ID. `handed` dates the queue. `moved` within one status
+  dates only the order. An unrelated edit never dates a field.
+- A full history (50) with no event for a field can have lost it. The field then counts as
+  changed at an unknown time up to the oldest event. It wins against an earlier date and
+  loses to a later one.
+- Where neither side has a date, the row that was changed later wins. Chance never decides.
+
+With two mains editing at once and more than 50 later events, the true order can't be known.
+The rule above falls back, and the other value can be read. A value that lost is recorded
+as an ordinary note with a deterministic ID, also where the winner is empty, so it survives
+rollback and a repeated merge. The winner gets a stamp that names it as the successor, so a
+later merge with either copy says the same. No reader can recover edits absent from all
+surviving copies. The usual limits of 200 notes and 50 events apply.
+
+An `e:` entry goes once the item's 50 events all are later than it: no older copy can bring
+that line back.
 
 The state of a soft deletion must outlive the 50 visible events. Beta 104 clears
-`removed` on restore. Where neither side has a stamp for it, a later write on the
-live branch is evidence that the item was live after the deletion. The merge records
-the live state as the successor of that particular removal. It uses one tick after
-the removal, independent of the time of any subsequent title or priority change.
-This inference for two unstamped versions depends on their clock order.
+`removed` on restore. Where neither side has a stamp for it, a live copy with fewer than
+50 events and no `restored` was never restored, so the deletion stands whatever else was
+edited. With a full history that starts after the deletion, the live state is the successor
+of that particular removal. It uses one tick after the removal, independent of the time of
+any subsequent title or priority change. This inference for two unstamped versions depends
+on their clock order.
 
 Offline edits keep one chain of revision bases. A client with an unknown base must
 refresh. Merge outstanding choices by ID, decisions by operation and additions by key.
@@ -147,7 +165,8 @@ fields of the new history. Peers save the expanded step so that an older reader 
 still take over.
 
 A permanent deletion is final, unlike a move or a soft deletion. Its existing `deleted`
-fence can include the setup. Copies keep only the address and deletion time in that setup.
+fence can include the setup, and then counts only there: another setup's fence neither hides
+an item nor is told. Copies keep only the address and deletion time in that setup.
 There is one receipt per permanently removed item. At one removal per day this adds 365
 receipts in a year. Neither time away nor a change of main proves that a backup cannot
 return the item, so the receipt stays for the life of the queue. A member running beta 104
@@ -157,7 +176,11 @@ Each incoming row, including a pending return, is subject to local deletion rece
 If an incoming row is withheld or normalized, the copy keeps the position and
 discards the sender's check and the steps leading to it. A local removal without
 a replacement check invalidates the old one in the same transaction. The next
-comparison counts the rows actually stored, including after restart. An announcement
+comparison counts the rows actually stored, including after restart. A main without
+`work-queue.recovery` can't be told of a deletion, so the copy holds its rows as they are:
+withholding one would bring the whole queue again with each comparison. Taking the queue
+over still leaves them out. While receipts differ, a main sends the whole queue once for each
+of its positions. An announcement
 cannot answer a request the member has yet to send.
 The member repeats the check until the main confirms agreement with `deleted: true`
 in the check, step reply or last page. A whole queue alone cannot settle a difference.

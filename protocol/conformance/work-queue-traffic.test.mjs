@@ -13,7 +13,7 @@ import { boxBinary, until } from "./adapter.mjs";
 import { asksWhich } from "./acp.mjs";
 import { bench } from "./bench.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
-import { forgetActs, forgetSteps, forgetDeletion, savedFence, savedChanges, savedRows, savedState, savedSteps, saveItems, saveOlderItems } from "./queue-store.mjs";
+import { forgetActs, forgetSteps, forgetDeletion, rememberDeletion, savedFence, savedChanges, savedRows, savedState, savedSteps, saveState, saveItems, saveOlderItems } from "./queue-store.mjs";
 
 const previous = process.env.KUVO_CONFORMANCE_PREVIOUS_BOX_BIN;
 const root = box => path.join(box.home, "run", "work-queue");
@@ -534,3 +534,115 @@ test("a lost deletion answer is requested again after the whole copy arrives", {
     "Retrying a deletion repeated the same whole queue");
   assert.ok(!rows().some(row => row.id === old.id));
 });
+
+// A restored main on beta 104 can't be told of the permanent deletion Lab knows. What it has is the
+// queue: Lab holds it as it is, and doesn't ask for all of it again and again.
+test("the whole queue comes once from a beta 104 main that has an item permanently deleted elsewhere", {
+  timeout: 300000, skip: !beta104 && "Supply the beta 104 executable in KUVO_QUEUE_104.",
+}, async t => {
+  const old = item(2, { sessions: [], removed: stamp });
+  const { boxes, ask, start, runs, rows, level, logs } = await setUp(t, [item(1, { sessions: [] }), old, item(3, { sessions: [] })]);
+  const main = root(boxes.Studio), copy = root(boxes.Lab), app = { "x-kuvo-from": "app" };
+  const edit = async fields => {
+    const answer = await ask.Studio("PATCH", "kuvo/work-queue/items/1", fields, app);
+    assert.equal(answer.status, 200, answer.text);
+  };
+  await edit({ priority: "high" });
+  await until(() => savedFence(copy, "deleted", old.id), logs, 30000);
+  await level();
+  await Promise.all([runs.Studio.stop(), runs.Lab.stop()]);
+  forgetSteps(main);
+  forgetDeletion(main, old.id);
+  const { removed, ...live } = old;
+  saveItems(main, "usr_you", [...rows(), live]);
+  wholes.length = 0;
+  await start("Studio", beta104);
+  await start("Lab");
+  await level();
+  for (let n = 0; n < 6; n++) {
+    await edit({ title: "Changed " + n });
+    await level();
+    await delay(15000);
+  }
+  assert.ok(wholes.length <= 1, "The whole queue came again: " + wholes);
+  // Once the main can be told, the item goes there too.
+  await runs.Studio.stop();
+  await start("Studio");
+  await until(() => !rows().some(row => row.id === old.id), () => "The deletion never got there. " + logs(), 60000);
+  await level();
+  await delay(20000);
+  assert.ok(wholes.length <= 2, "The whole queue came again: " + wholes);
+});
+
+test("a permanent deletion from another setup hides nothing here, and the whole queue comes once", { timeout: 200000 }, async t => {
+  const { boxes, ask, start, runs, rows, level } = await setUp(t, [item(1, { sessions: [] }), item(2, { sessions: [] })]);
+  await runs.Lab.stop();
+  rememberDeletion(root(boxes.Lab), item(2).id, { id: item(2).id, setup: "another", at: 2 });
+  wholes.length = 0;
+  // (A new copy, as after leaving the other setup.)
+  saveItems(root(boxes.Lab), "usr_you", [], "copy");
+  saveState(root(boxes.Lab), "copy");
+  await start("Lab");
+  await level();
+  for (let n = 0; n < 3; n++) {
+    const answer = await ask.Studio("PATCH", "kuvo/work-queue/items/1", { title: "Changed " + n }, { "x-kuvo-from": "app" });
+    assert.equal(answer.status, 200, answer.text);
+    await level();
+    await delay(15000);
+  }
+  assert.equal(rows().length, 2);
+  assert.equal(wholes.length, 1, "The whole queue came again: " + wholes);
+});
+
+// Studio, the main, changes an item and goes away before anyone hears it. Spare takes over and
+// changes the same item. Studio comes back.
+for (const [spare, name] of [[undefined, ""], [beta104 ?? "none", ", the second on beta 104"]]) {
+  test("what two main computers each changed in the same item is kept from both" + name, {
+    timeout: 240000, skip: spare === "none" && "Supply the beta 104 executable in KUVO_QUEUE_104.",
+  }, async t => {
+    const note = (id, number) => ({ id, number, ...stamp, text: "Note " + id });
+    const { boxes, runs, leases, keys, relay, address, ask, logs } = await setUp(t, [
+      item(1, { sessions: [], body: "As it was", notes: [note("gone", 1), note("stays", 2)], noteSequence: 2 }),
+    ], { others: ["Spare"], spare });
+    const { Studio, Spare } = boxes;
+    const change = async (computer, fields) => {
+      const answer = await ask[computer]("PATCH", "kuvo/work-queue/items/1", fields, { "x-kuvo-from": "app" }, 60000);
+      assert.ok(answer.status < 300, answer.text + logs());
+    };
+    await until(() => leases.lease?.holder === keys.Studio, logs, 60000, 50);
+    const deaf = [relay.pause(address.Studio, address.Lab), relay.pause(address.Studio, address.Spare)];
+    await change("Studio", { comment: { text: "Said on the first" } });
+    await change("Studio", { noteDelete: { id: "gone" } });
+    await change("Studio", { due: "2027-01-01" });
+    await change("Studio", { body: "As the first has it" });
+    runs.Studio.child.kill("SIGKILL");
+    await runs.Studio.exited;
+    deaf.forEach(hears => hears());
+    const claims = leases.disconnect(keys.Lab);
+    leases.advance(125000);
+    await until(() => savedState(root(Spare), "main")?.ready, logs, 90000, 50);
+    claims();
+    const now = () => kept(Spare)[0].json, texts = () => now().notes.map(note => note.text);
+    assert.deepEqual([now().body, texts()], ["As it was", ["Note gone", "Note stays"]], "It had heard the first one.");
+    await change("Spare", { comment: { text: "Said on the second" } });
+    await change("Spare", { title: "Titled on the second" });
+    await change("Spare", { body: "As the second has it" });
+    if (spare) {
+      // (Beta 104 keeps the item whole as it changed last. Studio's part comes in once it's updated.)
+      await runs.Spare.stop();
+      await start(Spare);
+    }
+    async function start(box) { runs.Spare = box.start(); await runs.Spare.ready(); }
+    const back = Studio.start();
+    await back.ready();
+    await until(() => texts().includes("Said on the first") && ["Lab", "Studio"].every(name => isDeepStrictEqual(kept(boxes[name], "copy"), kept(Spare))),
+      () => `${JSON.stringify(now())}\n${back.log().slice(-1500)}\n${logs()}`, 90000, 100);
+    const said = texts();
+    for (const text of ["Note stays", "Said on the first", "Said on the second"]) assert.equal(said.filter(each => each === text).length, 1, said.join());
+    assert.ok(!said.includes("Note gone"), "The deleted note came back.");
+    assert.equal(said.filter(text => text.includes("As the first has it")).length, 1, said.join());
+    assert.equal(said.length, spare ? 5 : 4, said.join());
+    assert.deepEqual([now().title, now().due, now().body], ["Titled on the second", "2027-01-01", "As the second has it"]);
+    assert.equal(savedRows(root(Studio)).length, 0);
+  });
+}

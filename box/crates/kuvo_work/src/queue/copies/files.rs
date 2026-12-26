@@ -1,7 +1,7 @@
 //! The rules of the copies as they're kept (`saved`): the main's count of its changes, a member's
 //! read copy of the main's items and how far it goes, and the queue changing hands.
 
-use super::reconcile;
+use super::reconcile::{self, Links};
 use super::steps::{self, Applying, Diff};
 use crate::queue::{saved::{Place, View}, store::{self, Error, Store}};
 use kuvo_store::work_queue::{Made, change, state};
@@ -137,6 +137,10 @@ pub fn item_rows(items: &[Arc<store::Item>]) -> Vec<Row> {
     items.iter().map(|item| row_of(item)).collect()
 }
 
+pub(in crate::queue) fn links_of(items: &[Arc<store::Item>]) -> Links {
+    Links::of(items.iter().map(|item| (item.id.as_str(), item.saved.get("number"), item.saved.get("events"))))
+}
+
 pub(in crate::queue) fn row_of(item: &store::Item) -> Row {
     Row::new(item.owner.clone(), Value::Object((*item.saved).clone()))
 }
@@ -181,9 +185,9 @@ fn replace(store: &Store, place: Place, rows: Vec<Row>) -> Result<(), Error> {
     store.adopt(place, rows, gone)
 }
 
-fn replace_copy(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), Error> {
+fn replace_copy(store: &Store, mark: Mark, rows: Vec<Row>, withholds: bool) -> Result<(), Error> {
     let gone = absent(store, &Place::Copy, &rows)?;
-    store.adopt_copy(mark, rows, gone).map(drop)
+    store.adopt_copy(mark, rows, gone, withholds).map(drop)
 }
 
 /// What became of changes another computer sent.
@@ -197,6 +201,11 @@ pub enum Took {
 
 /// The main's changes, taken into the copy: all of them, with what others asked for in them, or none.
 pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Result<Took, Error> {
+    take_steps_of(store, setup, main, diffs, true)
+}
+
+/// `withholds`: see `Store::adopt_copy`.
+pub fn take_steps_of(store: &Store, setup: &str, main: &str, diffs: &[Diff], withholds: bool) -> Result<Took, Error> {
     let Some(last) = diffs.last() else { return Ok(Took::In) };
     let view = store.view()?;
     let Some(mark) = view.state::<Mark>(state::COPY)?.filter(|mark| mark.setup == setup) else { return Ok(Took::Not(String::new())) };
@@ -228,7 +237,7 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
             store.put_made(&id, Made { item, answer: None, at: kuvo_store::now_ms() })?;
         }
         let mark = Mark { setup: setup.into(), main: main.into(), term: at.0, seq: at.1, check };
-        if store.adopt_copy(mark, done.rows, done.gone.clone())? {
+        if store.adopt_copy(mark, done.rows, done.gone.clone(), withholds)? {
             for (before, diff) in kept { store.put_step(before, &diff)?; }
         }
         settle_merges(store, setup, &done.gone)
@@ -240,7 +249,7 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
 pub fn apply_marked(store: &Store, mark: Mark, rows: Vec<Row>, gone: &[String]) -> Result<(), Error> {
     validate_rows(&rows)?;
     store.change(|| {
-        store.adopt_copy(mark.clone(), rows, gone.to_vec())?;
+        store.adopt_copy(mark.clone(), rows, gone.to_vec(), true)?;
         settle_merges(store, &mark.setup, gone)
     })
 }
@@ -351,12 +360,17 @@ fn held_in(view: &View, setup: &str) -> Result<Option<(steps::Position, String)>
 /// until the main has it: it's of an earlier main, or of this one from before it was put back to an
 /// earlier day. (What the main deleted for good since is among them: it says so, `merge_own`.)
 pub fn replace_marked(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), Error> {
+    replace_marked_of(store, mark, rows, true)
+}
+
+/// `withholds`: see `Store::adopt_copy`.
+pub fn replace_marked_of(store: &Store, mark: Mark, rows: Vec<Row>, withholds: bool) -> Result<(), Error> {
     validate_rows(&rows)?;
     store.change(|| {
         if checked_mark(store)?.is_some_and(|kept| kept.setup == mark.setup) {
             let mut changes = Vec::new();
             for row in newer_than(copy_rows(store)?, &rows) {
-                if !crate::queue::items::has_deleted_receipt(store, row.id().expect("valid item"))? {
+                if !crate::queue::items::has_deleted_receipt(store, Some(&mark.setup), row.id().expect("valid item"))? {
                     changes.push(row);
                 }
             }
@@ -385,18 +399,19 @@ pub fn replace_marked(store: &Store, mark: Mark, rows: Vec<Row>) -> Result<(), E
                 }
             }
         }
-        replace_copy(store, mark.clone(), rows)?;
+        replace_copy(store, mark.clone(), rows, withholds)?;
         settle_merges(store, &mark.setup, &[])
     })
 }
 
 pub fn merged_rows(kept: Vec<Row>, incoming: Vec<Row>) -> Vec<Row> {
+    let links = [&kept, &incoming].map(|rows| Links::of_rows(rows));
     let mut positions = HashMap::<String, usize>::new();
     let mut merged: Vec<Row> = Vec::new();
     for row in kept.into_iter().chain(incoming) {
         let Some(id) = row.id().map(str::to_owned) else { continue };
         if let Some(index) = positions.get(&id).copied() {
-            merged[index] = reconcile::join(&merged[index], &row);
+            merged[index] = reconcile::join_in((&merged[index], &links[0]), (&row, &links[1]));
         } else {
             positions.insert(id, merged.len());
             merged.push(row);
@@ -459,7 +474,7 @@ pub(super) fn take_over(store: &Store, main: &MainMark, given: Option<Replica>) 
             };
             let mut live = Vec::new();
             for row in merged_rows(own_rows(store)?, merged_rows(base, pending)) {
-                if !crate::queue::items::has_deleted_receipt(store, row.id().expect("valid row"))? {
+                if !crate::queue::items::has_deleted_receipt(store, Some(&main.setup), row.id().expect("valid row"))? {
                     live.push(row);
                 }
             }
@@ -503,9 +518,11 @@ pub(super) fn returning(store: &Store, setup: &str, patches: bool) -> Result<Vec
     let copy = view.items(&Place::Copy);
     let by_id: HashMap<_, _> = copy.iter().map(|item| (item.id.as_str(), item)).collect();
     let mut rows = Vec::new();
-    for mut row in made_rows(view.items(&Place::Merge(setup.into())).iter(), &made) {
+    let pending = made_rows(view.items(&Place::Merge(setup.into())).iter(), &made);
+    let links = [links_of(&copy), Links::of_rows(&pending)];
+    for mut row in pending {
         if let Some(base) = row.id().and_then(|id| by_id.get(id)) {
-            row = reconcile::join(&row_of(base), &row);
+            row = reconcile::join_in((&row_of(base), &links[0]), (&row, &links[1]));
             if let Some(missing) = store.kept_change(change::MERGE_MADE, &format!("{setup} {}", base.id))? {
                 let missing: HashSet<String> = serde_json::from_value(missing).map_err(io::Error::other)?;
                 row.made.retain(|id| missing.contains(id));
@@ -579,11 +596,12 @@ fn settle_merges(store: &Store, setup: &str, gone: &[String]) -> Result<(), Erro
     if pending.is_empty() { return Ok(()) }
     let copy = view.items(&Place::Copy);
     let by_id: HashMap<_, _> = copy.iter().map(|item| (&item.id, item)).collect();
+    let links = [&copy, &pending].map(|items| links_of(items));
     let settled = pending.iter()
         .filter(|item| gone.contains(&item.id)
             || by_id.get(&item.id).is_some_and(|kept| {
                 let row = row_of(kept);
-                reconcile::join(&row, &row_of(item)).item == row.item
+                reconcile::join_in((&row, &links[0]), (&row_of(item), &links[1])).item == row.item
             }))
         .map(|item| item.id.clone()).collect();
     store.save_items(place, Vec::new(), settled)
@@ -617,13 +635,14 @@ pub fn retire_merges(store: &Store, setup: &str, retired: &[RetiredMerge]) -> Re
 /// What `mine` has that `theirs` lacks, or changed later than it: what a computer that held the
 /// queue under an earlier main gives the new one, so no change of its is lost.
 pub fn newer_than(mine: Vec<Row>, theirs: &[Row]) -> Vec<Row> {
+    let links = [theirs, &mine].map(Links::of_rows);
     let theirs: HashMap<_, _> = theirs.iter().filter_map(|row| Some((row.id()?, row))).collect();
     mine.into_iter()
         .filter_map(|row| {
             let Some(main) = theirs.get(row.id()?) else {
                 return Some(row);
             };
-            let mut merged = reconcile::join(main, &row);
+            let mut merged = reconcile::join_in((main, &links[0]), (&row, &links[1]));
             merged.made = row.made;
             (merged.item != main.item).then_some(merged)
         })
@@ -637,16 +656,18 @@ pub fn merge_own(store: &Store, rows: Vec<Row>) -> Result<Vec<RetiredMerge>, Err
     let mut live = Vec::new();
     let own = store.view()?.items(&Place::Own);
     let kept: HashMap<_, _> = own.iter().map(|item| (item.id.as_str(), item)).collect();
+    let links = [links_of(&own), Links::of_rows(&rows)];
+    let setup = checked_main(store)?.map(|main| main.setup);
     for row in rows {
         let id = row.id().expect("validated row");
-        if crate::queue::items::has_deleted_receipt(store, id)? {
+        if crate::queue::items::has_deleted_receipt(store, setup.as_deref(), id)? {
             retired.push(RetiredMerge {
                 id: id.into(),
                 digest: row_digest(&row),
             });
         } else if let Some(item) = kept.get(id) {
             let here = row_of(item);
-            let merged = reconcile::join(&here, &row);
+            let merged = reconcile::join_in((&here, &links[0]), (&row, &links[1]));
             if merged.item != here.item || !merged.made.is_empty() {
                 live.push(merged);
             }
@@ -723,7 +744,7 @@ pub fn step_down(store: &Store, setup: String, main: String, (term, seq): steps:
             _ => String::new(),
         };
         let rows = merged_rows(copy_rows(store)?, own_rows(store)?);
-        replace_copy(store, Mark { setup, main, term, seq, check }, rows)?;
+        replace_copy(store, Mark { setup, main, term, seq, check }, rows, true)?;
         replace(store, Place::Own, Vec::new())?;
         store.remove_state(state::MAIN)
     })

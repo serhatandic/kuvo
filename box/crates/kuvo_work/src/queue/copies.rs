@@ -288,6 +288,9 @@ fn a_new_main_waits_for_a_changed_copy_after_a_refusal() {
 struct MemberSide {
     asking: Asking,
     checking_deletions: bool,
+    /// Its last ask couldn't compare what was removed for good: the main was on a release that can't.
+    /// One that updates is back so soon that the connection can look like the same one.
+    deletions_unasked: bool,
     merge: Option<(ComputerKey, Offer)>,
     checking_merge: bool,
     pages: QueuePages,
@@ -669,6 +672,7 @@ impl Copies {
         // it after the answer goes again. A lost answer repeats the small ask alone.
         let check = !member.checking_merge && member.merge.as_ref().is_some_and(|(_, offer)| !offer.answers(&setup, RETURN_POSITION));
         member.checking_merge |= check;
+        let check = check || member.deletions_unasked && view.advertises(&main, kuvo_peers::WORK_QUEUE_RECOVERY);
         let due = member.asking.due(main, Instant::now());
         drop(member);
         if check || due == Some(Duration::ZERO) {
@@ -1118,6 +1122,7 @@ impl Copies {
             files::Said::At
         };
         let answers = whole.is_some() || said["from"].is_string();
+        let withholds = self.0.peers.view().advertises(&main, kuvo_peers::WORK_QUEUE_RECOVERY);
         let (held, sender) = (setup.to_owned(), kuvo_wire::keys::encode(&main));
         // (What changes nothing here, as most of a minute's mail, never takes the queue's turn.)
         let check = whole.as_ref().map(|(mark, ..)| mark.check.clone()).or_else(|| last.clone()).unwrap_or_default();
@@ -1138,7 +1143,7 @@ impl Copies {
             }
             if let Some((mark, rows, from)) = whole {
                 if files::replaces(store, &held, &mark.check, &from)? {
-                    files::replace_marked(store, mark, rows)?;
+                    files::replace_marked_of(store, mark, rows, withholds)?;
                     if files::checked_mark(store)?.is_some_and(|mark| mark.check.is_empty()) {
                         return Ok(Some(Took::Not(files::copy_check(store, &held)?)));
                     }
@@ -1148,7 +1153,7 @@ impl Copies {
                 return Ok(Some(Took::In));
             }
             if let files::Said::Changes(diffs) = &what {
-                let took = files::take_steps(store, &held, &sender, diffs)?;
+                let took = files::take_steps_of(store, &held, &sender, diffs, withholds)?;
                 if took == Took::In && files::checked_mark(store)?.is_some_and(|mark| mark.check.is_empty()) {
                     return Ok(Some(Took::Not(files::copy_check(store, &held)?)));
                 }
@@ -1207,6 +1212,7 @@ impl Copies {
             // Reserve both checks before yielding to read the copy. A
             // matching announcement during that read answers neither one.
             member.checking_deletions = recovery;
+            member.deletions_unasked = !recovery;
         }
         if self.asked_older(setup, main).await? {
             return Ok(());
@@ -1264,9 +1270,10 @@ impl Copies {
         let deletions_checked = self.compare_before_steps(setup, from, deleted, &[]).await?;
         // A withheld row changes the member's starting check. While the
         // receipts still differ, repeat only that exchange. Resending the
-        // same rows cannot make the member accept the deleted item.
+        // same rows cannot make the member accept the deleted item, however
+        // long the exchange takes.
         if main.offers.get(&from).is_some_and(|offer| offer.answers(at, mark.position())
-            || deleted.is_string() && !deletions_checked && offer.recent(mark.position())) {
+            || deleted.is_string() && !deletions_checked && !at.is_empty() && offer.arrived(at, mark.position())) {
             return Ok(());
         }
         // (The queue and what was asked for in it of one moment. Where it has moved on since, the next
