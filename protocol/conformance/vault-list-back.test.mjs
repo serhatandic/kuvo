@@ -170,13 +170,13 @@ test("a login that waited for the main stays while the main can't take it, and c
   assert.equal((await main.ask("DELETE", `${VAULT}/items/${gone.id}`, undefined, app)).status, 200);
   await until(() => !values(desk).includes(gone.id), "the removed one's password stayed", 90_000, 500);
   assert.equal(pending(desk).length, 1);
-  // The main now knows of a computer that's older than the Vault's shared changes.
+  // The main now knows of a computer that's older than the Vault's shared changes, as that one said it earlier.
   const typed = await main.ask("POST", `${VAULT}/items`, { kind: "login", name: "Typed", sites: ["other.example.test"], values: { password: secret("Other") } }, app);
   assert.equal(typed.status, 200, typed.text);
   await main.process.stop();
   const file = path.join(main.computer.home, "run/peer-agents.json");
   const heard = announcedAgents(main.computer.home), was = heard[desk.key];
-  fs.writeFileSync(file, JSON.stringify({ ...heard, [desk.key]: { ...was, features: was.features.filter(name => name !== "vault.grants-default") } }));
+  fs.writeFileSync(file, JSON.stringify({ ...heard, [desk.key]: { ...was, at: was.at - 1, features: was.features.filter(name => name !== "vault.grants-default") } }));
   main = await starts(main.computer);
   const refused = await without(fixture, main, desk, /"kind":"answer".*"status":409/, { lets: true });
   held.like = null;

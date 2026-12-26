@@ -124,8 +124,8 @@ export async function without(fixture, from, to, like, { lets = false, silent = 
   const release = fixture.relay.intercept(address(from), address(to), packet => {
     const frame = wire.readFrame(packet.payload);
     if (frame?.kind !== wire.Frame.mail) return false;
-    const { vaultCopies: mail, agents } = JSON.parse(wire.openOneWay(frame.body, key, sender).payload);
-    if (silent && agents) return held.push(packet) > 0;
+    const { vaultCopies: mail, agents, agentsDelta } = JSON.parse(wire.openOneWay(frame.body, key, sender).payload);
+    if (silent && (agents || agentsDelta)) return held.push(packet) > 0;
     if (!mail || !dropped.like?.test(Buffer.from(mail.data, "base64url").toString())) return false;
     dropped.count++;
     return !lets;
