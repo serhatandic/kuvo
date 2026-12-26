@@ -7,6 +7,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { boxBinary, until, write } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
+import { readSetup, seedEarlierSetup } from "./setup-store.mjs";
 
 const words = fs.readFileSync(new URL("../../box/resources/shared/bot-words.json", import.meta.url));
 const slow = 60000;
@@ -178,6 +179,9 @@ test("a pin made while the main computer is on an earlier Kuvo counts here, and 
   let main = a.start();
   const lab = await joins(leases, a.connect(await main.ready()), b);
   await main.stop();
+  // (As the earlier main would have saved it itself.)
+  const file = path.join(a.home, "run/link.json");
+  seedEarlierSetup(file, readSetup(file));
   main = a.start(boxBinary(previous));
   await main.ready();
   await until(async () => (await lab.ask("GET", "kuvo/bots")).json.elsewhere?.some(row => row.id === "bot_mira"), "Lab never listed Mira.", slow, 200);
