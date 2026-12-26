@@ -50,7 +50,9 @@ pub mod once;
 pub mod own_tools;
 pub mod shown;
 pub mod queue_preferences;
+pub mod row_groups;
 pub mod vault_list;
+pub mod vault_rows;
 pub mod wakes;
 pub mod work_queue;
 

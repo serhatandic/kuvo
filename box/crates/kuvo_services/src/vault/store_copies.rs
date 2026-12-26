@@ -95,6 +95,16 @@ impl Vault {
     }
 
     pub(in crate::vault) fn check_fleet_health(&mut self) -> Result<()> {
+        self.check_health(true)
+    }
+
+    /// The same for a pause, which doesn't need to know who may use what: it's what the person has
+    /// left where that was changed from outside.
+    pub(in crate::vault) fn check_fleet_pausable(&mut self) -> Result<()> {
+        self.check_health(false)
+    }
+
+    fn check_health(&mut self, permissions: bool) -> Result<()> {
         if self.locked() {
             return Err(self.locked_error());
         }
@@ -102,13 +112,15 @@ impl Vault {
             return Ok(());
         }
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+        self.recover_when_due()?;
         let roster: Option<Vec<Item>> = self.read_for_change(File::Items)?;
         let pause: Option<Pause> = self.read_for_change(File::Paused)?;
         if roster.as_ref().is_some_and(|items| !items.is_empty()) && pause.is_none() {
             return Err(Error::refused(409, TAMPERED));
         }
-        let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
+        if permissions {
+            let _: Option<Vec<Grant>> = self.read_for_change(File::Grants)?;
+        }
         Activity::new(&self.home).check(&[])
     }
 
@@ -385,12 +397,12 @@ impl Vault {
             return Err(bad_intent());
         }
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+        self.recover_when_due()?;
         let transaction = Transaction {
             activity: pending.activity.clone(),
             ..Default::default()
         };
-        self.start_transaction(&transaction)?;
+        self.start_transaction(transaction)?;
         files::remove_file_synced(&self.home.join(GRANT_PENDING).join(revision))
             .map_err(|error| Error::disk("Couldn't retire the permission change.", error))
     }
@@ -429,7 +441,7 @@ impl Vault {
             return Ok(());
         }
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+        self.recover_when_due()?;
         let local_items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         let mut local: Vec<Grant> = self.read_for_change(File::Grants)?.unwrap_or_default();
         let managed: BTreeSet<&str> = local_items.iter().filter(|item| item.revision.is_some()).map(|item| item.id.as_str()).collect();
@@ -450,7 +462,7 @@ impl Vault {
             grants: Some(self.plan(File::Grants, local)?),
             ..Default::default()
         };
-        self.start_transaction(&transaction)
+        self.start_transaction(transaction)
     }
 
     pub(in crate::vault) fn prepare_fleet_edit(
@@ -583,7 +595,7 @@ impl Vault {
             whose.entry(&grant.item).or_default().push(grant);
         }
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+        self.recover_when_due()?;
         let (mut proposals, mut size) = (Vec::new(), 0);
         for legacy in legacy {
             let Ok(values) = self.backend_values(&legacy.id) else { continue };
@@ -609,21 +621,32 @@ impl Vault {
 
     /// The same for many, up to this many bytes of values; and the IDs of those whose values aren't
     /// here. Each keeps its revision: its values are the ones here, so there's nothing to keep again.
+    /// One whose values can't be read now is neither: it's still to be given back.
     pub(in crate::vault) fn prepare_fleet_returns(&mut self, setup: &str, here: &str, items: Vec<Returned>, at: Option<At>, before: Option<String>, bytes: usize) -> Result<(Vec<Proposal>, Vec<String>)> {
-        let kept: HashMap<String, Option<String>> = self.fleet_items()?.into_iter()
-            .filter(|kept| kept.fleet_setup.as_deref() == Some(setup)).map(|kept| (kept.id, kept.revision)).collect();
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
-        let (mut made, mut without, mut size) = (Vec::new(), Vec::new(), 0);
+        self.recover_when_due()?;
+        // (Where what's here can't be told now, nothing is said not to be: it's still to be given back.)
+        let kept: HashMap<String, Option<String>> = self.read_for_change::<Vec<Item>>(File::Items)?.unwrap_or_default().into_iter()
+            .filter(|kept| kept.fleet_setup.as_deref() == Some(setup)).map(|kept| (kept.id, kept.revision)).collect();
+        let (mut made, mut without, mut unread, mut size) = (Vec::new(), Vec::new(), Vec::new(), 0);
         for Returned { mut item, grants, paused, changed } in items {
             let id = item.id.clone();
             let Some(revision) = item.revision.clone().filter(|_| kept.get(&id) == Some(&item.revision)) else {
                 without.push(id);
                 continue;
             };
-            let Ok(values) = self.backend_values(&id) else {
-                without.push(id);
-                continue;
+            let values = match self.backend_values(&id) {
+                Ok(values) => values,
+                // (Changed from outside: no longer the ones that were kept.)
+                Err(error) if error.status == 409 => {
+                    without.push(id);
+                    continue;
+                }
+                // (It holds up no other. After a few it's all of them: a Keychain that doesn't answer.)
+                Err(error) => {
+                    unread.push(error);
+                    if unread.len() == 3 { break } else { continue }
+                }
             };
             if values.keys().ne(item.fields.iter()) {
                 without.push(id);
@@ -657,7 +680,10 @@ impl Vault {
                 by: "vault-return".into(),
             });
         }
-        Ok((made, without))
+        match unread.pop() {
+            Some(error) if made.is_empty() && without.is_empty() => Err(error),
+            _ => Ok((made, without)),
+        }
     }
 
     /// Names items here as the setup's list does.
@@ -666,7 +692,7 @@ impl Vault {
             return Ok(());
         }
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+        self.recover_when_due()?;
         let mut items: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         for item in &mut items {
             if let Some(name) = named.remove(&item.id) {
@@ -674,7 +700,7 @@ impl Vault {
             }
         }
         let transaction = Transaction { items: Some(self.plan(File::Items, items)?), ..Default::default() };
-        self.start_transaction(&transaction)
+        self.start_transaction(transaction)
     }
 
     /// Many new items on their way to the list, in one file: their only copy until they're kept.
@@ -801,7 +827,7 @@ impl Vault {
     pub(in crate::vault) fn install_many(&mut self, copies: Vec<(Item, Values)>, catalogue: &Catalogue, activity: Vec<Entry>, brought: &BTreeSet<String>, here: &str) -> Result<()> {
         self.make_for_copy()?;
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+        self.recover_when_due()?;
         let mut current: Vec<Item> = self.read_for_change(File::Items)?.unwrap_or_default();
         let had_items = !current.is_empty();
         let mut places: HashMap<String, usize> = current.iter().enumerate().map(|(n, item)| (item.id.clone(), n)).collect();
@@ -845,7 +871,7 @@ impl Vault {
             values: Some(ValueChange::PutMany(puts)),
             activity,
         };
-        self.start_transaction(&transaction)
+        self.start_transaction(transaction)
     }
 
     /// Keeps a new item the main can't take, for the person to decide about.
@@ -968,7 +994,7 @@ impl Vault {
         self.make_for_copy()?;
         super::super::cut("vault made")?;
         let _writer = Writer::acquire(&self.home)?;
-        self.recover_locked()?;
+        self.recover_when_due()?;
         let roster: Option<Vec<Item>> = self.read_for_change(File::Items)?;
         if roster.is_none() && !self.on_host() {
             match std::fs::read_dir(self.home.join("box/vault/values")) {
@@ -1037,7 +1063,7 @@ impl Vault {
             activity: activity.into_iter().collect(),
             ..Default::default()
         };
-        self.start_transaction(&transaction)
+        self.start_transaction(transaction)
     }
 }
 

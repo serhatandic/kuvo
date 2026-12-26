@@ -574,3 +574,49 @@ fn a_bots_panel_comes_back_after_a_group_chat(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(shown(cx, "side-panel"));
 }
+
+/// Opened again on one of the Marketplace's pages, with nothing to go back to: the page's place in
+/// the title bar leads up, and from elsewhere the Marketplace opens at its front page.
+#[gpui::test]
+fn a_marketplace_page_opened_again_still_leads_up(cx: &mut TestAppContext) {
+    let (_folder, path) = kept();
+    let stand_in = || {
+        let stand_in = StandIn::at(Replies::Never, NOW);
+        stand_in.marketplace_sample(kuvo::stand_in::marketplace::Sample::InUse);
+        stand_in
+    };
+    let page = |home: &Entity<Home>, cx: &mut VisualTestContext| {
+        workspace(home, cx).update_in(cx, |workspace, window, cx| {
+            workspace.show_area(Area::Marketplace, window, cx);
+            workspace.marketplace().update(cx, |view, cx| view.open_skill_page("release", window, cx));
+        });
+        cx.run_until_parked();
+        assert!(shown(cx, "market-skill-page"));
+    };
+    {
+        let (home, cx) = open_over(cx, &path, stand_in(), |_, _| {});
+        page(&home, cx);
+    }
+    {
+        let (home, cx) = open_over(cx, &path, stand_in(), |_, _| {});
+        assert_eq!(workspace(&home, cx).read_with(cx, |workspace, _| workspace.area()), Area::Marketplace);
+        if !shown(cx, "market-skill-page") {
+            page(&home, cx);
+        }
+        let up = cx.debug_bounds("window-up").expect("the way up");
+        cx.simulate_click(up.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(shown(cx, "market-tabs") && !shown(cx, "market-skill-page"));
+        page(&home, cx);
+        cx.dispatch_action(kuvo::area::ShowSessions);
+        cx.run_until_parked();
+    }
+    let (home, cx) = open_over(cx, &path, stand_in(), |_, _| {});
+    assert_eq!(workspace(&home, cx).read_with(cx, |workspace, _| workspace.area()), Area::Sessions);
+    for press in ["column-more", "menu-item-Marketplace"] {
+        let at = cx.debug_bounds(press).unwrap_or_else(|| panic!("{press} isn't on screen"));
+        cx.simulate_click(at.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+    }
+    assert!(shown(cx, "market-tabs") && !shown(cx, "market-skill-page"));
+}

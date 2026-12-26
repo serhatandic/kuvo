@@ -11,6 +11,7 @@ mod fold;
 mod folder;
 mod integration;
 mod key;
+mod project;
 mod proposal;
 mod rest;
 mod several;
@@ -183,6 +184,7 @@ fn question_prefix(scope: &str, question: &Question) -> String {
 pub struct AskCard {
     client: BoxClient,
     session: String,
+    project: project::Start,
     asks: Vec<Ask>,
     /// Whether `asks` is the box's last list whole (none left out, none answered from here since):
     /// only then is where each is among them as its box says it (`of`).
@@ -305,6 +307,7 @@ impl AskCard {
             prefixes: HashMap::new(),
             client,
             session,
+            project: Default::default(),
             asks: Vec::new(),
             as_told: true,
             place: AskPlace::default(),
@@ -434,6 +437,7 @@ impl AskCard {
         let mut now: Vec<Ask> = asks.asks.into_iter().filter(|ask| *ask != Ask::Unknown).collect();
         now.retain(|ask| !self.untold.iter().any(|untold| untold.closed && untold.ask == ask.id()));
         now.splice(0..0, self.changing.clone().map(Ask::Question));
+        now.extend(self.asks.iter().filter(|ask| matches!(ask, Ask::Project { .. })).cloned());
         let was = std::mem::replace(&mut self.asks, now);
         self.as_told = self.asks.len() == told && self.changing.is_none();
         self.keep_taken_back(was, whole);
@@ -953,6 +957,11 @@ impl AskCard {
             return;
         }
         if self.in_field(window, cx) { return; }
+        if self.scroll_project(key) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let digit = key.parse::<usize>().ok().filter(|_| key.len() == 1 && key != "0");
         // (On one of its buttons, Return is that button's.)
         let enter = key == "enter" && self.focus.is_focused(window);
@@ -1006,6 +1015,7 @@ impl Render for AskCard {
             window.focus(&self.first_focus(cx), cx);
         }
         let card = match self.shown().cloned() {
+            Some(Ask::Project { .. }) => self.project_frame(window, cx).into_any_element(),
             Some(Ask::Permission(permission)) => self.permission(&permission, window, cx).into_any_element(),
             Some(Ask::Question(question) | Ask::Browser(question)) => self.question(&question, window, cx).into_any_element(),
             Some(Ask::Vault(vault)) => self.vault(&vault, window, cx).into_any_element(),

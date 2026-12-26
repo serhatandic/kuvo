@@ -16,6 +16,8 @@ import { stopFixtureHolders } from "./claude.mjs";
 import { recordRelayLease } from "./stand-ins/relay-lease-stand-in.mjs";
 import { announcedAgents, seedPeerSetup } from "./peer-fixture.mjs";
 import { sessionOf } from "./engine.mjs";
+import { askToolsAs } from "./tool-door.mjs";
+import { hasWire, relayDesktop } from "./paired.mjs";
 import { editItem, forgetActs, refuseSaves, saveChange, saveItems, saveState, savedChanges, savedFence, savedItem, savedItems,
   savedReceipt, savedReceipts, savedRows, savedState, saveReceipt, waitAgain } from "./queue-store.mjs";
 
@@ -156,7 +158,7 @@ test("a Work Queue saved by a later version is left as it is, and the computer s
   saveItems(queueRoot(studio), "usr_you", [{ id: "wqi_abcdefghijklmnopqrst", title: "From a later version", status: "todo" }]);
   const file = path.join(queueRoot(studio), "queue.db");
   const db = new DatabaseSync(file);
-  db.exec("PRAGMA user_version = 2; PRAGMA wal_checkpoint(TRUNCATE);");
+  db.exec("PRAGMA user_version = 3; PRAGMA wal_checkpoint(TRUNCATE);");
   db.close();
   const bytes = readFileSync(file);
   const ask = studio.connect(await studio.start().ready());
@@ -165,7 +167,7 @@ test("a Work Queue saved by a later version is left as it is, and the computer s
     return !queueOpening(answer) && answer;
   }, "The queue never left the opening state", 20000);
   assert.equal(refused.status, 409, refused.text);
-  assert.match(refused.json.message, /Work Queue format version 2 is unsupported/);
+  assert.match(refused.json.message, /Work Queue format version 3 is unsupported/);
   assert.equal((await ask("GET", "kuvo/setup")).status, 200);
   assert.deepEqual(readFileSync(file), bytes);
 });
@@ -3007,11 +3009,11 @@ for (const older of ["main", "member"]) test(`with an older ${older} computer, l
   const joined = await lab.join(invite.json.code);
   assert.equal(joined.code, 0, joined.log);
   await first.stop();
-  for (const each of [studio, lab]) rmSync(queueRoot(each), { recursive: true, force: true });
-  saveItems(queueRoot(studio), "usr_you", [own, far, shared]);
-  // (Only the join needed this version: a released one has its whole setup in one file.)
-  const link = path.join((older === "main" ? studio : lab).home, "run", "link.json");
+  // (Nor does it read the setup where this version keeps it.)
+  const link = path.join((older === "main" ? studio : lab).home, "run/link.json");
   seedEarlierSetup(link, readSetup(link));
+  for (const each of [studio, lab]) rmSync(queueRoot(each), { recursive: true, force: true });
+  saveItems(queueRoot(studio), "usr_you", [own, far, shared], "own", older === "main" ? 1 : undefined);
   const mainRecord = await studio.start(older === "main" ? released : undefined).ready(), main = await connectQueue(studio, mainRecord);
   const member = await connectQueue(lab, await lab.start(older === "member" ? released : undefined).ready());
   const status = async (ask, row) => (await ask("GET", "kuvo/work-queue/items/" + row.id)).json?.item?.status;
@@ -5552,9 +5554,12 @@ async function mainOfTwelveHundred(t, { body = unpacked, older = false } = {}) {
   const packets = [];
   relay.intercept(Buffer.from(main.address, "base64url"), Buffer.from(member.address, "base64url"), ({ payload }) => {
     packets.push({ at: performance.now(), bytes: payload.length });
-    return false;
+    return payload.length >= 20000 && parts().length > most;
   });
   const parts = () => packets.filter(packet => packet.bytes >= 20000);
+  // No part after the next `count` reaches Lab, until it's asked for all: the mail stays part way.
+  let most = Infinity;
+  const only = count => { most = parts().length + count; };
   // (Each request names itself if it fails.)
   const named = (name, call) => async (method, route, ...rest) => {
     const started = performance.now();
@@ -5586,7 +5591,7 @@ async function mainOfTwelveHundred(t, { body = unpacked, older = false } = {}) {
     assert.equal(reply.status, 200, reply.text);
     return { started, answered: performance.now(), took: performance.now() - started };
   };
-  return { studio, lab, items, ask, start, crash, parts, labState, caughtUp, sameQueue, edit };
+  return { studio, lab, items, ask, start, crash, parts, only, labState, caughtUp, sameQueue, edit };
 }
 
 test("a main's Work Queue writes answer while it mails a member its whole queue of 1,200 items, and the member ends with the main's queue", { timeout: 240000 }, async t => {
@@ -5628,21 +5633,24 @@ test("a main's Work Queue writes answer while it mails a member its whole queue 
 
 test("a main or member switched off while the main mails the whole queue still ends with the main's queue on both", { timeout: 300000 }, async t => {
   const setting = await mainOfTwelveHundred(t);
-  const { studio, lab, items, start, crash, parts, labState, caughtUp, sameQueue, edit } = setting;
+  const { studio, lab, items, start, crash, parts, only, labState, caughtUp, sameQueue, edit } = setting;
   let ask = setting.ask;
+  only(10);
   await start("Lab", lab);
   // Studio is switched off part way through mailing Lab the queue, just after a change.
   await until(() => parts().length >= 10, "Studio never mailed Lab its queue.", 60000, 5);
   await edit(ask, items[0], { title: "Changed before Studio went off" });
   assert.equal(labState(), undefined, "Lab took its copy before Studio went off");
   await crash("Studio");
+  const before = parts().length;
+  only(10);
   ask = await start("Studio", studio);
   // Lab asks the restarted Studio again; part way through, Lab is switched off, just after a change.
-  const before = parts().length;
   await until(() => parts().length >= before + 10, "Studio never mailed Lab its queue again.", 90000, 5);
   await edit(ask, items[1], { title: "Changed before Lab went off" });
   assert.equal(labState(), undefined, "Lab took its copy before it went off");
   await crash("Lab");
+  only(Infinity);
   await edit(ask, items[2], { title: "Changed while Lab was off" });
   const far = await start("Lab", lab);
   await edit(ask, items[3], { title: "Changed as Lab came back" });
@@ -6296,17 +6304,8 @@ test("an agent names the latest GitHub title when adding or editing work that al
 
 // Rust's relay gives a native child its parent's MCP key. Exercise that actual
 // boundary, not a route supplied with the child's already-known session ID.
-let nativeQueueRequest = 0;
-async function nativeQueueMcp(home, session, name, args, claim) {
-  const relay = JSON.parse(readFileSync(path.join(home,"run/agents/relay.json"),"utf8"));
-  assert.ok(relay.keys[session], "The agent did not get a relay key.");
-  const response = await fetch(`http://127.0.0.1:${relay.port}/mcp`, {method:"POST",headers:{
-    Authorization:"Bearer "+relay.keys[session],"Content-Type":"application/json",Accept:"application/json,text/event-stream"
-  },body:JSON.stringify({jsonrpc:"2.0",id:++nativeQueueRequest,method:"tools/call",params:{name,arguments:args,_meta:{"ai.opencode/sessionID":claim}}})});
-  assert.equal(response.status, 200);
-  const words = await response.text();
-  return JSON.parse(words.startsWith("{") ? words : words.split("\n").find(line=>line.startsWith("data:")).slice(5)).result;
-}
+const nativeQueueMcp = (home, session, name, args, claim) =>
+  askToolsAs(home, session, { method: "tools/call", params: { name, arguments: args, _meta: { "ai.opencode/sessionID": claim } } });
 
 test("Kuvo tools refuse unknown parameters before doing work", { timeout: 45000 }, async t => {
   const { computer } = await bench(t, { agents: true });

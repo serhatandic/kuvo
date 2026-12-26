@@ -254,7 +254,7 @@ pub fn set_aside(run: &super::Run<'_>, source: &Path, real: bool, mut done: impl
     {
         eprintln!("Starting fresh beside what still runs of the earlier Kuvo Code: {error}");
     }
-    given_back::put_back(home, account, run.system_account, source, &helper);
+    given_back::put_back(home, account, run.system_account, source, &helper)?;
     done();
     let began = now();
     let kept = Destination::fresh(&disk, began)?.take(&disk, began, |_| done())?;

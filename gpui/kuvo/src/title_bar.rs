@@ -45,6 +45,7 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
     let left = frame.left(cx);
     let c = cx.theme().colors.clone();
     let (title, beside) = workspace.title(cx);
+    let up = workspace.up(cx);
     let in_sessions = workspace.area() == Area::Sessions && !workspace.client().gate().is_held();
     let archived = in_sessions && workspace.opened_is_archived();
     let more_menu = if in_sessions {
@@ -132,8 +133,10 @@ pub fn render(workspace: &mut Workspace, column: Option<Pixels>, narrow: bool, w
     // The title is the bar's strongest words; where it is, quieter beside it.
     let words = Words {
         face: bot_face.map(|face| div().debug_selector(|| "bot-chat-title".into()).child(face).into_any_element()),
+        up: up.as_ref().map_or_else(Vec::new, |up| [(false, true), (true, true), (true, false)].map(|(mark, parted)| way_up(up, mark, parted, cx)).into()),
         title: title.map(|title| div().debug_selector(|| "window-title".into()).truncate().text_role(TextRole::WindowTitle).text_color(c.text).child(title).into_any_element()),
-        beside: beside.map(|beside| div().debug_selector(|| "window-context".into()).truncate().text_role(TextRole::WindowContext).text_color(c.text_faint).child(beside).into_any_element()),
+        // (Where it leads up, that's said before it.)
+        beside: beside.filter(|_| up.is_none()).map(|beside| div().debug_selector(|| "window-context".into()).truncate().text_role(TextRole::WindowContext).text_color(c.text_faint).child(beside).into_any_element()),
         after: members.into_iter().map(|members| buttons(members).into_any_element())
             .chain(archived.then(|| div().child(Chip::new("is-archived", "Archived")).into_any_element())).collect(),
         after_stays: members_open,
@@ -393,6 +396,24 @@ fn session_more_menu(workspace: &Workspace, session: &str, cx: &Context<Workspac
         .flex_none()
         .child(buttons(menu))
         .children(popover)
+        .into_any_element()
+}
+
+/// Where a page belongs, before its title, and the way up to it: by its name, or by its area's `mark`
+/// where the title needs the room, `parted` from it by a chevron while there's room for that too.
+fn way_up(up: &crate::workspace::Up, mark: bool, parted: bool, cx: &Context<Workspace>) -> AnyElement {
+    let button = match mark {
+        true => Button::icon_only("window-up", up.area.icon(), up.name.clone()),
+        false => Button::new("window-up", up.name.clone()).quiet().label_max_w(px(160.)).label_size(TypeSize::Small),
+    };
+    let said = format!("Go to {}", up.name);
+    let button = button.ghost().size(ButtonSize::Small).hanging().accessible_name(said.clone()).tooltip(said)
+        .when(up.front, |button| button.tooltip_keys(up.area.keys()))
+        .on_click(cx.listener(|this, _, window, cx| this.go_up(window, cx)));
+    // (Its wash starts clear of the divider; its own room parts it from the chevron.)
+    div().flex().items_center().pl(space::S1)
+        .child(crate::shot_points::capture("window-up".into(), div().debug_selector(|| "window-up".into()).child(buttons(button))))
+        .children(parted.then(kuvo_ui::OpensMark::new))
         .into_any_element()
 }
 

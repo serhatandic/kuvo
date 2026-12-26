@@ -9,7 +9,8 @@
 use super::*;
 use super::rows::{asks_first, is_pause, login};
 use kuvo_peers::copies::{ASKING_AGAIN, PAGE_BYTES, Pages, page_ends};
-use kuvo_store::vault_list::{self, At, Change, GROUPS, Head, Missing, Recent, Row, Settled, VaultList, carried, changed_groups};
+use kuvo_store::row_groups::GROUPS;
+use kuvo_store::vault_list::{self, At, Change, Head, Missing, Recent, Row, Settled, VaultList, carried, changed_groups};
 use kuvo_wire::json::canonical;
 use std::collections::{BTreeSet, HashSet};
 
@@ -453,8 +454,7 @@ impl List {
         let result = if page.of > MOST_PAGES {
             Err(Error::refused(413, "This computer can’t take a Vault list over 64 pages. Shorten the list on the main computer to sync it again."))
         } else {
-            pages.add((page.at.0, page.at.1), page.page, page.of, rows_in(page.rows))
-                .map_err(|error| Error::refused(413, error.to_string()))
+            Ok(pages.add((page.at.0, page.at.1), page.page, page.of, rows_in(page.rows)))
         };
         let rows = match result {
             Ok(Some(rows)) => rows,

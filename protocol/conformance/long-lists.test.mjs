@@ -25,13 +25,20 @@ async function setup(t, reader) {
   let record;
   /** The conversations Lab's own window lists, once they're as `is` wants them. */
   const listed = async is => {
-    const line = await openLine(record, "", "kuvo/setup/sessions/list/events", app, 120000);
+    // (Asked again while that computer only just started and says it isn't ready, as an app does.)
+    const line = await until(async () => {
+      const line = await openLine(record, "", "kuvo/setup/sessions/list/events", app, 120000);
+      if (line.status !== 503) return line;
+      line.close();
+    }, "Its list was never ready.", 30000);
+    assert.equal(line.status, 200);
     let count = 0;
     try {
       for await (const frame of line.frames()) {
         count = Object.keys(frame.sessions ?? {}).length;
         if (frame.sessions && is(frame.sessions)) return frame.sessions;
       }
+      throw new Error("The list's line ended");
     } catch (error) { throw new Error(`${error.message}: it lists ${count}`); } finally { line.close(); }
   };
   return {

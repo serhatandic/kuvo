@@ -12,20 +12,17 @@ pub(in crate::mac) const LEFT: &str = "updates/put-back.json";
 /// How long the new Kuvo goes on trying.
 const TRIES_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// `source`: the earlier app's folder. `helper`: Kuvo Helper of the release that starts fresh.
-pub(in crate::mac) fn put_back(home: &Home, account: &Path, system: &Path, source: &Path, helper: &Path) {
+/// `source`: the earlier app's folder. `helper`: Kuvo Helper of the release that starts fresh. An error only
+/// where what stays couldn't be noted, before anything here is set aside: the next start does it again.
+pub(in crate::mac) fn put_back(home: &Home, account: &Path, system: &Path, source: &Path, helper: &Path) -> Result<(), Error> {
     let disk = Disk(home.root().to_owned());
     match disk.path(PENDING).map_err(Into::into).and_then(|path| read_pending(&path)) {
         Ok(Some(publication)) if publication.plan.to == home.root() && publication.plan.from == source => {
-            let kept = disk.path(LEFT).map_err(Error::from).and_then(|left| {
-                if publication.put_back(home, account, system, None) {
-                    Ok(files::remove_file_synced(&left)?)
-                } else {
-                    write_json(&left, &publication, false)
-                }
-            });
-            if let Err(error) = kept {
-                eprintln!("Starting fresh: what the move changed isn't tried again: {error}");
+            let left = disk.path(LEFT)?;
+            if publication.put_back(home, account, system, None) {
+                files::remove_file_synced(&left)?;
+            } else {
+                write_json(&left, &publication, false)?;
             }
         }
         Ok(Some(_)) => eprintln!("Starting fresh: the move's record is about other folders."),
@@ -36,6 +33,7 @@ pub(in crate::mac) fn put_back(home: &Home, account: &Path, system: &Path, sourc
     if matches!(copies, Ok(Some(_))) {
         keychain::for_fresh(helper, "uncopy", home.root(), account);
     }
+    Ok(())
 }
 
 /// Tries again what couldn't be put back as this Kuvo was made, until it's done, the earlier app's folder

@@ -35,7 +35,8 @@ async function start(name, i, fresh = false) {
   const setup = seedPeerSetup(box.home, relay.url, i + 1, 3, undefined, fresh ? {} : shared);
   const peer = [setup.main, setup.member, setup.spare][i];
   if (!i) {
-    saveItems(path.join(box.home, "run/work-queue"), "usr_you", items);
+    // (The release before has each item whole.)
+    saveItems(path.join(box.home, "run/work-queue"), "usr_you", items, "own", older && i === olderIndex ? 1 : undefined);
     for (let n = 0; n < 180; n++) {
       box.agents.seed("ses_archived" + n, { title: "Review release changes for project " + n,
         directory: box.home, metadata: { "kuvo.archived": true } });

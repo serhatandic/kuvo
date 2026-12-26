@@ -408,7 +408,17 @@ impl Fleet {
                         && item.revision != now.revision
                         && self.older_than(&id, at, time).await?
                     {
-                        match self.changes_again(resident, setup, item, at, now).await {
+                        let again = match self.again_from_here(resident, setup, item, now).await {
+                            Ok(Some(proposal)) => taken(self.put_forward(resident, setup, Proposal { changed: Some(at), ..proposal }).await),
+                            Ok(None) => Ok(false),
+                            // (Its password can't be read now, which holds up no other.)
+                            Err(error) => {
+                                later = Some(error);
+                                kept.insert(id.clone());
+                                Ok(false)
+                            }
+                        };
+                        match again {
                             Ok(true) => return Ok(true),
                             Ok(false) => {}
                             // (No answer: not to be waited for once more for each.)
@@ -441,7 +451,11 @@ impl Fleet {
         }
         let more = !lost.is_empty();
         if more {
-            settled.extend(self.returns(resident, setup, lost).await?);
+            match self.returns(resident, setup, lost).await {
+                Ok(decided) => settled.extend(decided),
+                // (What was told besides isn't told once more for it.)
+                Err(error) => later = Some(error),
+            }
         }
         if !settled.is_empty() {
             self.on_list(move |list| list.told(&settled).map(|()| ((), false))).await?;
@@ -504,12 +518,12 @@ impl Fleet {
         self.on_list(move |list| Ok((list.older_than(&id, at, Some(time))?, false))).await
     }
 
-    async fn changes_again(&self, resident: &Arc<Resident>, setup: &Current, mut item: Item, at: At, now: &Item) -> Result<bool> {
+    /// The item as it is here, over the one in the list. None: this computer hasn't that one's password.
+    async fn again_from_here(&self, resident: &Arc<Resident>, setup: &Current, mut item: Item, now: &Item) -> Result<Option<Proposal>> {
         // (Whose it was first is as the list says: another computer may have brought it back.)
         item.origin.clone_from(&now.origin);
         let (id, here, before) = (setup.id.clone(), self.here()?, now.revision.clone());
-        let Some(proposal) = blocking(resident, move |vault| vault.prepare_fleet_return(&id, &here, item, None, before)).await? else { return Ok(false) };
-        taken(self.put_forward(resident, setup, Proposal { changed: Some(at), ..proposal }).await)
+        blocking(resident, move |vault| vault.prepare_fleet_return(&id, &here, item, None, before)).await
     }
 
     /// The person removes an item that only this computer still keeps (`unlisted`).

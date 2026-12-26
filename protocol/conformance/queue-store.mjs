@@ -6,15 +6,16 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-const source = new URL("../../box/crates/kuvo_store/src/work_queue.rs", import.meta.url);
-const schema = () => readFileSync(source, "utf8").match(/db\.execute_batch\(\s*"([^"]+)"/)[1];
+const source = name => readFileSync(new URL("../../box/crates/kuvo_store/src/work_queue" + name, import.meta.url), "utf8");
+const schema = version => source(".rs").match(/db\.execute_batch\(\s*"([^"]+)"/)[1] + (version === 1 ? "" : source("/rows.rs").match(/TABLES: &str = "([^"]+)"/)[1]);
+const version = db => db.prepare("PRAGMA user_version").get().user_version;
 
-/** `root` is the computer's `run/work-queue` folder. */
-function open(root, use) {
+/** `root` is the computer's `run/work-queue` folder; `as`: the version a new database is made in. */
+function open(root, use, as = 2) {
   mkdirSync(root, { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(path.join(root, "queue.db"), { timeout: 10000 });
   try {
-    if (db.prepare("PRAGMA user_version").get().user_version === 0) db.exec(schema() + "PRAGMA user_version = 1; PRAGMA journal_mode = WAL;");
+    if (version(db) === 0) db.exec(schema(as) + `PRAGMA user_version = ${as}; PRAGMA journal_mode = WAL;`);
     db.exec("BEGIN IMMEDIATE");
     const answer = use(db);
     db.exec("COMMIT");
@@ -26,7 +27,46 @@ function read(root, use, none) {
   if (!existsSync(file)) return none;
   const db = new DatabaseSync(file, { readOnly: true, timeout: 10000 });
   // (Kuvo makes the file a moment before its tables.)
-  try { return db.prepare("PRAGMA user_version").get().user_version === 0 ? none : use(db); } finally { db.close(); }
+  try {
+    db.exec("BEGIN");
+    return version(db) === 0 ? none : use(db);
+  } finally { db.close(); }
+}
+
+/** The items in `place`, each put together from its rows as Kuvo does it (`work_queue/rows.rs`). */
+export function wholeItems(db, place) {
+  const items = db.prepare("SELECT id, owner, json FROM item WHERE place = ? ORDER BY owner, id").all(place)
+    .map(row => ({ id: row.id, owner: row.owner, json: JSON.parse(row.json) }));
+  // (0.8.0-beta.104 keeps each whole.)
+  if (version(db) === 1) return items.map(({ owner, json }) => ({ owner, json }));
+  const of = (table, order) => {
+    const query = db.prepare(`SELECT * FROM ${table} WHERE place = ? AND item = ? ORDER BY ${order}`);
+    return id => query.all(place, id).map(row => ({ ...row, json: row.json === null ? undefined : JSON.parse(row.json) }));
+  };
+  const notes = of("note", "n"), events = of("event", "n"), mentions = of("mention", "n"), parts = of("part", "field, key"),
+    versions = of("version", "n"), said = of("said", "field, n");
+  return items.map(({ id, owner, json }) => {
+    const all = { notes: notes(id), events: events(id) };
+    for (const [field, rows] of Object.entries(all)) if (rows.length) json[field] = rows.map(row => row.json);
+    if (Array.isArray(json.mentionIndex)) [json.mentionIndex] = json.mentionIndex;
+    else if (json.mentionIndex) {
+      const at = new Map(mentions(id).map(row => [row.n, row.json])), body = at.get(0) ?? [], ofNotes = all.notes.map(row => at.get(row.n) ?? []);
+      json.mentionIndex = { body, notes: ofNotes, targets: [...new Set([body, ...ofNotes].flat().map(range => range.item).filter(Boolean))] };
+    }
+    for (const row of parts(id)) {
+      const name = row.field.split(".").at(-1), into = row.field.includes(".") ? json[row.field.split(".")[0]] : json;
+      if (typeof row.key === "string") (into[name] ??= {})[row.key] = row.json;
+      else if (name === "body") into.body = row.json;
+      else (into[name] ??= []).push(row.json);
+    }
+    const kept = versions(id), values = said(id);
+    if (kept.length) json.offlineEdits.versions = kept.map(({ n, json }) => {
+      const fields = {};
+      for (const row of values) if (row.n <= n) fields[row.field] = row.json;
+      return { ...json, fields: JSON.parse(JSON.stringify(fields)) };
+    });
+    return { owner, json };
+  });
 }
 
 export function putItem(root, owner, item, place = "own") {
@@ -34,22 +74,29 @@ export function putItem(root, owner, item, place = "own") {
 }
 /** Items put there while Kuvo is off aren't in the main's count, so it counts on afresh and each copy is renewed. */
 const uncounted = (db, place) => place === "own" && db.exec("UPDATE state SET json = json_remove(json, '$.check') WHERE name = 'main'");
+/** Whole in its own row, as Kuvo reads one that has none of its own for its entries: it takes it apart with its next change. */
 function put(db, owner, item, place) {
   uncounted(db, place);
+  forget(db, place, "= ?", item.id);
+  const json = version(db) === 1 || item.mentionIndex === undefined ? item : { ...item, mentionIndex: [item.mentionIndex] };
   db.prepare("INSERT OR REPLACE INTO item (place, id, owner, number, status, removed, json) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run(place, item.id, owner, item.number ?? null, item.status ?? null, item.removed ? 1 : 0, JSON.stringify(item));
+    .run(place, item.id, owner, item.number ?? null, item.status ?? null, item.removed ? 1 : 0, JSON.stringify(json));
+}
+function forget(db, place, which, ...given) {
+  if (version(db) === 1) return;
+  for (const table of ["note", "event", "mention", "part", "version", "said"]) db.prepare(`DELETE FROM ${table} WHERE place = ? AND item ${which}`).run(place, ...given);
 }
 /** `items` are all there is of `owner`'s. */
-export function saveItems(root, owner, items, place = "own") {
+export function saveItems(root, owner, items, place = "own", as) {
   open(root, db => {
     uncounted(db, place);
+    forget(db, place, "IN (SELECT id FROM item WHERE place = ? AND owner = ?)", place, owner);
     db.prepare("DELETE FROM item WHERE place = ? AND owner = ?").run(place, owner);
     for (const item of items) put(db, owner, item, place);
-  });
+  }, as);
 }
 /** Every item kept in `place`, each with whose queue it's in. */
-export const savedRows = (root, place = "own") => read(root, db => db.prepare("SELECT owner, json FROM item WHERE place = ? ORDER BY owner, id").all(place)
-    .map(row => ({ owner: row.owner, json: JSON.parse(row.json) })), []);
+export const savedRows = (root, place = "own") => read(root, db => wholeItems(db, place), []);
 export const savedItems = (root, owner, place = "own") =>
   savedRows(root, place).filter(row => row.owner === owner).map(row => row.json);
 /** Undefined: it isn't kept there, or, with `owner`, not in that queue. */

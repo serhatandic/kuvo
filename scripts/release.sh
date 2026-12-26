@@ -31,6 +31,10 @@
 #       whose folder holds the gh it's run with.)
 #   scripts/release.sh check <version> [--from <address>]
 #       the published release, from its links, as a computer sees it.
+#   scripts/release.sh image <version>
+#       the image rented computers start from, made again from that published release (scripts/release-image.sh).
+#       Ship and publish end with it; where it can't be made, the release is as published as ever.
+#       With --clear at the end it makes none, and only deletes what an earlier one left at Boat.
 #   scripts/release.sh status <version>
 #
 # A test release: the same steps with --test <folder> (after the version), whose keys stand in for every
@@ -105,6 +109,7 @@ release_of() {
 }
 
 source "$here/release-preflight.sh"
+source "$here/release-image.sh"
 
 # --- Keys ---------------------------------------------------------------------------------------
 
@@ -618,6 +623,7 @@ write("sparkle.seed", Buffer.from(sparkle.privateKey.export({ format: "jwk" }).d
 const raw = key => key.export({ type: "spki", format: "der" }).subarray(-32).toString("base64");
 write("keys.json", JSON.stringify({ release: raw(release.publicKey), sparkle: raw(sparkle.publicKey) }, null, 2) + "\n", 0o644);
 write("address", address + "\n", 0o644);
+write("boat-key", "boat_test_" + crypto.randomBytes(16).toString("hex") + "\n"); // For a stand-in for Boat.
 write("test-keys", "Test keys for scripts/release.sh: a release signed with them is a test's, and never published.\n", 0o644);
 EOF
     say "Test keys in $folder; their release is served at $address. Its release key's public half (KUVO_TEST_RELEASE_KEY): $(json "$folder/keys.json" release)"
@@ -950,6 +956,7 @@ verify_publication() {
         die "all of $VERSION is published, but its links, read as a computer reads them, didn't check (above). The same command only reads them again."
     date -u +%FT%TZ > "$R/done/publish"
     say "Kuvo $VERSION is published: $GITHUB/tag/v$VERSION"
+    image_after_release
 }
 
 ship() {
@@ -1304,6 +1311,7 @@ status_of() {
         [[ "$name" != latest-appcast || "$LANE" == before ]] || continue
         if [[ -e "$R/done/$name" ]]; then say "  ✓ $name  $(cat "$R/done/$name")"; else say "  · $name"; fi
     done
+    image_status
     [[ ! -d "$R/release" ]] || say "  staged: $R/release ($(du -sh "$R/release" | cut -f1))"
 }
 status() { release_of "$@"; status_of; }
@@ -1346,6 +1354,7 @@ case "${1:-}" in
     publish) shift; [[ $# -ge 1 ]] || usage; publication "$@" ;;
     check) shift; [[ $# -ge 1 ]] || usage; check "$@" ;;
     status) shift; [[ $# -ge 1 ]] || usage; status "$@" ;;
+    image) shift; [[ $# -ge 1 ]] || usage; image "$@" ;;
     test-keys) shift; test_keys "$@" ;;
     site) shift; [[ $# -ge 1 ]] || usage; site "$@" ;;
     *) usage ;;

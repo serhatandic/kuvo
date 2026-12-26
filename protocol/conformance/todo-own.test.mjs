@@ -10,6 +10,7 @@ import path from "node:path";
 import test from "node:test";
 import { request, until } from "./adapter.mjs";
 import { headers, result, scriptedClaude, streams, toolResult } from "./claude.mjs";
+import { askToolsAs } from "./tool-door.mjs";
 
 test("an agent's to-do list is never said back to it, and its step is an ordinary step", { timeout: 180000 }, async () => {
   const claude = await scriptedClaude();
@@ -57,16 +58,7 @@ test("an agent's to-do list is never said back to it, and its step is an ordinar
 
     // A long turn that left its list untouched: Kuvo's tools answer only what they answer, and
     // offer no to-do tool.
-    const relay = JSON.parse(fs.readFileSync(path.join(claude.home, "run/agents/relay.json"), "utf8"));
-    assert.ok(relay.keys[id], "Its agent holds no key to Kuvo's tools.");
-    const mcp = async (method, params) => {
-      const response = await fetch(`http://127.0.0.1:${relay.port}/mcp`, { method: "POST", headers: {
-        Authorization: "Bearer " + relay.keys[id], "Content-Type": "application/json", Accept: "application/json,text/event-stream",
-      }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
-      assert.equal(response.status, 200);
-      const text = await response.text();
-      return JSON.parse(text.startsWith("{") ? text : text.split("\n").find(line => line.startsWith("data:")).slice(5)).result;
-    };
+    const mcp = (method, params) => askToolsAs(claude.home, id, { method, params });
     try {
       const answered = await mcp("tools/call", { name: "call_tool", arguments: projects });
       assert.equal(answered.isError ?? false, false, JSON.stringify(answered));

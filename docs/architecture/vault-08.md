@@ -107,6 +107,12 @@ computer. The app does so whether or not the other box says `local`, so older bo
 aren't asked either; an older app reading a newer box gets the refusal. A value Show read is never sent
 back with Save (it goes as unchanged).
 
+### This computer's own records
+
+The items this computer has and who may use them are rows in `box/vault/vault.db`, signed with the Vault's
+key ([stored formats](stored-formats.md#the-vaults-records)); the values stay in the Keychain or in
+`box/vault/values/`. A change writes its rows and its value, never the lists.
+
 ### The setup's list
 
 The list of a setup's items, with who may use each, isn't in the setup document: every computer has it in

@@ -532,34 +532,26 @@ pub fn project_opencode(home: &Path) -> io::Result<()> {
     files::write_atomic(&projected, b"")
 }
 
+/// The settings files that are the person's own for an OpenCode server started with `env`, there or
+/// not, in the order it reads them.
+pub fn native_opencode_files(env: &kuvo_os::platform::Environment) -> Vec<PathBuf> {
+    let given = |name| kuvo_os::platform::env_value(kuvo_os::platform::Platform::current(), env, name).map(PathBuf::from);
+    let folders = given("XDG_CONFIG_HOME").map(|config| config.join("opencode")).into_iter().chain(given("OPENCODE_CONFIG_DIR"));
+    folders.flat_map(|dir| ["opencode.json", "opencode.jsonc"].map(|name| dir.join(name))).chain(given("OPENCODE_CONFIG")).collect()
+}
+
 /// Kuvo's existing launch settings above the terminal's native config. Never
 /// overlay a provider, endpoint, plugin or sign-in definition: a terminal
 /// credential could otherwise be sent to the old config's endpoint.
 pub fn opencode_overlay(home: &Path, env: &kuvo_os::platform::Environment) -> io::Result<Value> {
-    use kuvo_os::platform::{Platform, env_value};
-    let platform = Platform::current();
     let file = desktop_file(home);
     let mut private = read_opencode(&file)?.unwrap_or_default();
     if let Some(jsonc) = read_opencode(&file.with_extension("jsonc"))? {
         merge_fields(&mut private, jsonc);
     }
     let mut native = Map::new();
-    let mut read_folder = |dir: &Path| -> io::Result<()> {
-        for name in ["opencode.json", "opencode.jsonc"] {
-            if let Some(fields) = read_opencode(&dir.join(name))? {
-                merge_fields(&mut native, fields);
-            }
-        }
-        Ok(())
-    };
-    if let Some(config) = env_value(platform, env, "XDG_CONFIG_HOME") {
-        read_folder(&PathBuf::from(config).join("opencode"))?;
-    }
-    if let Some(config) = env_value(platform, env, "OPENCODE_CONFIG_DIR") {
-        read_folder(&PathBuf::from(config))?;
-    }
-    if let Some(config) = env_value(platform, env, "OPENCODE_CONFIG") {
-        if let Some(fields) = read_opencode(Path::new(config))? {
+    for file in native_opencode_files(env) {
+        if let Some(fields) = read_opencode(&file)? {
             merge_fields(&mut native, fields);
         }
     }
@@ -717,6 +709,16 @@ fn save_opencode(file: &Path, fields: &Map<String, Value>) -> io::Result<()> {
 }
 
 pub fn settings_object(bytes: &[u8]) -> Result<Value, &'static str> {
+    let value: Value = serde_json::from_slice(&settings_text(bytes)?)
+        .map_err(|_| "The settings file isn't valid JSON.")?;
+    if !value.is_object() {
+        return Err("The settings file isn't a JSON object.");
+    }
+    Ok(value)
+}
+
+/// A settings file as JSON: without its comments and the commas after a last item.
+pub fn settings_text(bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     let mut text = bytes.to_vec();
     let mut input = bytes.iter().copied().enumerate().peekable();
@@ -782,12 +784,7 @@ pub fn settings_object(bytes: &[u8]) -> Result<Value, &'static str> {
         }
         at += 1;
     }
-    let value: Value =
-        serde_json::from_slice(&text).map_err(|_| "The settings file isn't valid JSON.")?;
-    if !value.is_object() {
-        return Err("The settings file isn't a JSON object.");
-    }
-    Ok(value)
+    Ok(text)
 }
 
 #[cfg(test)]

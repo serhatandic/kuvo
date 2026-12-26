@@ -144,7 +144,7 @@ fn moved(ix: usize, release: &Release, cx: &mut Context<Workspace>) -> impl Into
             Some(opens) => row.opens(cx.listener(move |this, _, window, cx| match opens {
                 Opens::Computers => this.show_in_computers("this", window, cx),
                 Opens::Vault => this.show_setting("Vault", window, cx),
-                Opens::Area(area) => this.show_area(area, window, cx),
+                Opens::Area(area) => this.open_by_name(area, window, cx),
             })),
             None => row,
         }

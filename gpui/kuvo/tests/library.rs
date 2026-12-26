@@ -107,6 +107,12 @@ fn a_bot_or_a_kind_narrows_it_by_the_boxs_own_filter(cx: &mut TestAppContext) {
     click(cx, "menu-item-Your sessions");
     assert_eq!(title(&workspace, cx), (Some("Your sessions".into()), Some("Library".into())));
     assert!(shown(cx, "library-item-lib_06"));
+
+    // The title bar says whose they are in the Library, and leads back to everyone's.
+    click(cx, "window-up");
+    assert_eq!(title(&workspace, cx), (Some("Library".into()), None));
+    assert!(!shown(cx, "window-up"));
+    assert_eq!(asked(&stand_in).last().map(String::as_str), Some("kind=document"), "the kind picked stays");
 }
 
 #[gpui::test]

@@ -152,8 +152,11 @@ impl Runtime {
     /// Conversations whose live holders may still have a tools credential, including
     /// idle background work. Incomplete inventory must not revoke any keys.
     pub async fn take_up_tools(&self, relay: &crate::tool_relay::ToolRelay) -> io::Result<()> {
-        relay.port().await?;
+        relay.listen(None).await?;
         let mut held = std::collections::BTreeSet::new();
+        // (Those told of a port before there was the socket.)
+        let mut told = std::collections::BTreeSet::new();
+        let told_until = relay.told_port().unwrap_or_default();
         for record in self.holders.retention_records().await.map_err(|error| {
             io::Error::new(error.kind(), "Could not read every holder record.")
         })? {
@@ -161,20 +164,26 @@ impl Runtime {
                 continue;
             }
             let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid holder session metadata.");
-            held.extend(record.turns().map_err(|_| invalid())?.into_values().map(|turn| turn.session));
+            let mut sessions = record.turns().map_err(|_| invalid())?.into_values().map(|turn| turn.session)
+                .collect::<std::collections::BTreeSet<_>>();
             if let Some(session) = record.meta.get("session") {
-                held.insert(session.as_str().ok_or_else(invalid)?.to_owned());
+                sessions.insert(session.as_str().ok_or_else(invalid)?.to_owned());
             }
-            if let Some(sessions) = record.meta.get("backgroundSessions") {
-                held.extend(sessions.as_object().ok_or_else(invalid)?.keys().cloned());
+            if let Some(working) = record.meta.get("backgroundSessions") {
+                sessions.extend(working.as_object().ok_or_else(invalid)?.keys().cloned());
             }
-            if let Some(sessions) = record.meta.get("sessions") {
-                for note in sessions.as_object().ok_or_else(invalid)?.values() {
-                    held.insert(note.get("session").and_then(serde_json::Value::as_str)
+            if let Some(notes) = record.meta.get("sessions") {
+                for note in notes.as_object().ok_or_else(invalid)?.values() {
+                    sessions.insert(note.get("session").and_then(serde_json::Value::as_str)
                         .ok_or_else(invalid)?.to_owned());
                 }
             }
+            if record.started < told_until {
+                told.extend(sessions.iter().cloned());
+            }
+            held.append(&mut sessions);
         }
+        relay.keep_told(&told)?;
         relay.keep_keys(&held)
     }
 

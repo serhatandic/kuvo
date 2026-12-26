@@ -73,12 +73,6 @@ pub struct Row {
     pub made: Vec<String>,
 }
 
-impl kuvo_peers::copies::PageRow for Row {
-    fn bytes(&self) -> usize {
-        serde_json::to_vec(self).map_or(usize::MAX, |json| json.len())
-    }
-}
-
 impl Row {
     pub fn new(owner: impl Into<String>, item: Value) -> Self {
         Self { owner: owner.into(), item, made: Vec::new() }
@@ -203,7 +197,7 @@ pub fn take_steps(store: &Store, setup: &str, main: &str, diffs: &[Diff]) -> Res
     for diff in diffs {
         let before = applying.check.clone();
         if !applying.take(diff) { return Ok(Took::Not(own)); }
-        kept.push((before, diff));
+        kept.push((before, Diff { was: std::mem::take(&mut applying.was), ..diff.clone() }));
     }
     let (at, check) = (applying.at, applying.check.clone());
     let done = applying.done(diffs)?;
@@ -245,7 +239,7 @@ pub fn has_check(store: &Store, setup: &str, check: &str) -> Result<bool, Error>
 /// Whether the changes kept here lead from `check` to `own`. (They can lead somewhere else: this
 /// computer took a whole queue since that didn't come of them.)
 fn went_on(store: &Store, check: &str, own: &str) -> Result<bool, Error> {
-    Ok(store.steps_since(check)?.is_some_and(|steps| steps.last().is_some_and(|last| last["check"] == own)))
+    store.steps_lead(check, own)
 }
 
 /// The main says its queue is at `check`: the same, and kept that it's this main's.
@@ -678,7 +672,7 @@ mod tests {
         assert_eq!(read_mark(&peer), Some(Mark { setup: "lab".into(), main: "next".into(), term: 2, seq: 8, check: main.check }));
         // The old one, back as a member, is where the others were.
         write_main(&peer, &MainMark { setup: "lab".into(), term: 1, seq: 7, ready: true, check: "checked".into() }).unwrap();
-        let taken = take_steps(&peer, "lab", "next", &[Diff { at: None, items: Vec::new(), check: "other".into() }]).unwrap();
+        let taken = take_steps(&peer, "lab", "next", &[Diff { check: "other".into(), ..Diff::default() }]).unwrap();
         assert!(matches!(taken, Took::Not(_)));
     }
 
@@ -754,7 +748,7 @@ mod tests {
         write_main(&store, &MainMark { setup: "lab".into(), term: 2, seq: 7, ready: true, check: String::new() }).unwrap();
         step_down(&store, "lab".into(), "own".into(), (2, 7)).unwrap();
         let theirs = Mark { setup: "lab".into(), main: "theirs".into(), term: 2, seq: 8, check: "theirs".into() };
-        let changed = [Diff { at: None, items: Vec::new(), check: "theirs".into() }];
+        let changed = [Diff { check: "theirs".into(), ..Diff::default() }];
         assert!(matches!(take_steps(&store, "lab", "theirs", &changed).unwrap(), Took::Not(_)), "nothing of its own leads there");
         replace_marked(&store, theirs.clone(), vec![row("usr_you", "a", 3, "Before"), row("usr_you", "c", 6, "Theirs")]).unwrap();
         assert_eq!(titles(&pending_merges(&store, "lab").unwrap()), [("usr_you".into(), "Added alone".into()), ("usr_you".into(), "Edited alone".into())]);
@@ -879,6 +873,23 @@ mod tests {
         replace_marked(&peer, Mark { setup: "lab".into(), main: "new".into(), term: 2, seq: 2, check: String::new() }, whole).unwrap();
         merge_own(&next, pending_merges(&peer, "lab").unwrap()).unwrap();
         assert_eq!(own_rows(&next).unwrap()[0].item["title"], "Confirmed");
+    }
+
+    /// A new main took the queue over from its own older copy when the furthest one took longer than
+    /// half a minute to arrive.
+    #[test]
+    fn a_long_copy_on_a_slow_line_is_waited_for() {
+        let mut catching = CatchUp::new("lab", 2);
+        catching.answers.insert([2; 32], holds((1, 7), "theirs"));
+        assert_eq!(catching.next_giver(&holds((1, 6), "own")), Some([2; 32]));
+        let mut now = catching.giver.unwrap().1;
+        for page in 0..200 {
+            now += std::time::Duration::from_secs(29);
+            assert!(catching.waits(now), "page {page}");
+            let rows = vec![row("usr_you", &format!("wqi_{page}"), 9, "Theirs")];
+            assert_eq!(catching.page(now, (1, 7), page, 200, rows).map(|rows| rows.len()), (page == 199).then_some(200));
+        }
+        assert!(!catching.waits(now + std::time::Duration::from_secs(30)), "one that stopped sending isn't");
     }
 
     #[test]

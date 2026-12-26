@@ -29,6 +29,8 @@ use tokio::sync::{Notify, mpsc, oneshot};
 
 #[path = "inbox/now.rs"]
 mod now;
+#[path = "inbox/outstanding.rs"]
+mod outstanding;
 #[path = "inbox/queue.rs"]
 mod queue;
 #[path = "inbox/reads.rs"]
@@ -76,6 +78,7 @@ struct Script {
     opening: Option<Arc<Notify>>,
     /// The next turn waits for cancellation before it can send its prompt.
     starting: Option<Arc<Notify>>,
+    refuse_after_stop: Option<Arc<Notify>>,
     /// Its turns say their first words only once this says so, and say so back once they're
     /// answered (saved, or kept to be).
     words: Option<Arc<Notify>>,
@@ -129,6 +132,7 @@ fn script() -> Shared {
         gate: None,
         opening: None,
         starting: None,
+        refuse_after_stop: None,
         words: None,
         spoke: 0,
         resolve: None,
@@ -291,9 +295,13 @@ impl Thread for StandThread {
         Box::pin(async move {
             let starting = script.lock().unwrap().starting.take();
             if let Some(starting) = starting {
+                let (release, released) = oneshot::channel();
+                script.lock().unwrap().release.push(release);
                 starting.notify_one();
-                input.start_cancel.cancelled().await;
-                return Err(std::io::ErrorKind::Interrupted.into());
+                tokio::select! {
+                    _ = input.start_cancel.cancelled() => return Err(std::io::ErrorKind::Interrupted.into()),
+                    _ = released => return Err(std::io::Error::other("Lost the connection before the write")),
+                }
             }
             let continuity = script.lock().unwrap().continuity;
             let text = match &input.kind {
@@ -303,6 +311,14 @@ impl Thread for StandThread {
                         sink.save_fresh_state(json!({"nativeID":"replacement"}).as_object().unwrap().clone()).await?;
                     }
                     sink.handover(&prompt.id, self.1).await?.apply(&mut prompt);
+                    sink.sending().await?;
+                    let refusal = script.lock().unwrap().refuse_after_stop.take();
+                    if let Some(sent) = refusal {
+                        sent.notify_one();
+                        input.start_cancel.cancelled().await;
+                        sink.refused();
+                        return Err(std::io::Error::other("The agent declined the request"));
+                    }
                     prompt.text
                 }
                 TurnKind::Prompt(prompt) => prompt.text.clone(),
@@ -329,6 +345,13 @@ impl Thread for StandThread {
         self.0.lock().unwrap().steering != Steering::Never
     }
 
+    fn has_message<'a>(&'a self, _: &'a str) -> AdapterCall<'a, Option<bool>> {
+        // Only one reply is available, even for a write carrying several requests.
+        let mut script = self.0.lock().unwrap();
+        let answer = if script.receipts { script.resolve.take() } else { None };
+        Box::pin(async move { Ok(answer) })
+    }
+
     fn resolve_steer(&self, _: SteerReceipt) -> AdapterCall<'_, Option<bool>> {
         let answer = self.0.lock().unwrap().resolve;
         Box::pin(async move { Ok(answer) })
@@ -351,9 +374,12 @@ async fn run(
     };
     if mode == Mode::NeverStarts {
         // The adapter can take controls, but it never reports a native start.
-        let _ = stopped.recv().await;
+        let outcome = tokio::select! {
+            _ = stopped.recv() => Outcome::Interrupted,
+            outcome = released => outcome.unwrap_or(Outcome::Interrupted),
+        };
         let _ = sink.event(say(TurnEvent::Finished(TurnResult {
-            outcome: Outcome::Interrupted,
+            outcome,
             took_prompt: false,
             missed: Vec::new(),
         }))).await;
@@ -455,7 +481,7 @@ impl ActiveTurn for StandTurn {
                 }
                 Steering::InDoubt => Steer::InDoubt(SteerReceipt {
                     thread: "native".into(),
-                    turn: "turn".into(),
+                    turn: if script.receipts { "turn".into() } else { String::new() },
                     message: prompt.id,
                     holder: None,
                 }),
@@ -3304,6 +3330,49 @@ async fn late_native_offer_after_stop_is_declined_until_next_user_message() {
     case.settled(&id, 3).await;
 }
 
+// A turn its agent began was handed nothing to have a receipt for: it goes on all the same when its
+// process goes.
+#[tokio::test]
+async fn a_turn_its_agent_began_goes_on_after_its_process_is_lost() {
+    let mut case = Case::new().await;
+    let id = case.create("ses_ownexits");
+    case.with(|script| script.continuity = true);
+    case.send(&id, "first", Delivery::Steer).await;
+    case.settled(&id, 1).await;
+    let own = case.with(|script| {
+        script.mode = Mode::Works;
+        script.own_turns.clone().unwrap()
+    });
+    assert!(own.offer(&id, "codex-cli").await);
+    until("its own turn", || case.with(|script| script.spoke) == 2).await;
+    let turn = case.with(|script| script.turns[1].0.clone());
+    case.with(|script| script.mode = Mode::Replies);
+    case.release(Outcome::AgentExited(None));
+    case.settled(&id, 2).await;
+    assert_eq!(case.idles(&id).await[1]["outcome"], "succeeded");
+    assert_eq!(case.with(|script| script.turns[2].0.clone()), turn);
+    assert_eq!(case.runs().len(), 3);
+}
+
+// Beta 104 kept no receipts: the turn it left to be tried again goes on here.
+#[tokio::test]
+async fn a_turn_an_earlier_kuvo_left_to_be_tried_again_goes_on_without_receipts() {
+    let mut case = Case::new().await;
+    case.with(|script| script.continuity = true);
+    let id = case.create("ses_earlierretry");
+    let turn = case.waits_to_retry(&id).await;
+    let handover = case.hands_over().await;
+    let file = case.root.join("agents/sessions").join(&id).join("agent.json");
+    let mut agent: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    agent.as_object_mut().unwrap().remove("promptReceipts");
+    std::fs::write(&file, agent.to_string()).unwrap();
+    case.with(|script| script.mode = Mode::Replies);
+    let _before = case.next(handover).await;
+    case.settled(&id, 2).await;
+    assert_eq!(case.idles(&id).await[0]["outcome"], "succeeded");
+    assert_eq!(case.with(|script| script.turns[3].0.clone()), turn);
+}
+
 #[tokio::test]
 async fn an_idle_thread_opened_before_the_resident_can_offer_its_next_turn() {
     let scratch = tempfile::tempdir().unwrap();
@@ -4769,8 +4838,11 @@ async fn a_suggestion_knows_how_they_write_and_what_the_conversation_is_for() {
         }
         std::fs::write(&file, header.to_string()).unwrap();
         for n in 0..20 {
+            // (Each turn over before the next message: what's waited for below is the suggestion alone.)
             on.case.send(&id, &if n == 10 { long.clone() } else { format!("Ask {n}.") }, Delivery::Steer).await;
+            turn_idle(&mut on.case.events, &id).await;
             on.case.hears(&id, "[Message from Mira] [note] Still building.", Delivery::Steer).await;
+            turn_idle(&mut on.case.events, &id).await;
         }
         let asked = on.asked();
         let mut shown = on.suggestions.watch(&id);

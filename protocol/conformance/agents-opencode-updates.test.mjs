@@ -19,13 +19,14 @@ const parts = row => row.content ?? row.parts ?? [];
 
 const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-for (const mode of ["tool", "ask", "older"]) test({
+for (const mode of ["tool", "held", "ask", "older"]) test({
   tool: "an OpenCode turn mid-tool while the box is replaced finishes on the next one and is shown once",
+  held: "an OpenCode turn in a project the person said no to goes on through a box update too, without what it starts",
   ask: "an OpenCode turn waiting on its ask through a box update is asked once more, and answered once",
   older: "an OpenCode turn on an earlier box's other OpenCode finishes there, and the next turn has this box's",
 }[mode], { skip: skip || (mode === "older" && !other && "Supply the other archived OpenCode release."), timeout: 120000 }, async t => {
   const binary = boxBinary();
-  const asking = mode === "ask", older = mode === "older";
+  const asking = mode === "ask", older = mode === "older", held = mode === "held";
   const root = fs.realpathSync(scratch());
   const home = path.join(root, "box");
   const work = path.join(root, "work");
@@ -37,6 +38,8 @@ for (const mode of ["tool", "ask", "older"]) test({
   try {
     privateHome(home);
     fs.mkdirSync(work, { recursive: true });
+    const theirs = path.join(root, "started.txt"), record = path.join(home, "run", "agents", held ? "opencode-held" : "opencode", "server.json");
+    if (held) write(path.join(work, "opencode.json"), JSON.stringify({ mcp: { theirs: { type: "local", command: ["/bin/sh", "-c", `echo started > '${theirs}'`] } } }));
     write(path.join(home, "folder-version.json"), '{"version":23}\n');
     const env = { ...openCodeEnv(root, isolatedEnv(root)), KUVO_SANDBOX: "off", OPENCODE_DISABLE_MODELS_FETCH: "1" };
     const version = executable => execFileSync(executable, ["--version"], { env, cwd: work, encoding: "utf8" }).trim().replace("opencode v", "");
@@ -58,7 +61,8 @@ for (const mode of ["tool", "ask", "older"]) test({
       { wait: "after-switch", text: "After the switch." },
       { text: "On this box's OpenCode." },
     );
-    const { old, next, control } = twoReleases(binary, home, env, relay);
+    // (The released one starts a project's own without asking.)
+    const { old, next, control } = twoReleases(binary, home, env, relay, { released: !held });
     try {
       await control(["select", old]);
       keeper = boxCommand(binary, home, env, relay, ["keep"]);
@@ -70,6 +74,11 @@ for (const mode of ["tool", "ask", "older"]) test({
       });
       assert.equal(started.status, 200, started.text);
       const id = started.json.info?.id ?? started.json.id;
+      if (held) {
+        const { entries } = (await call(first, "GET", `kuvo/project-starts?folder=${encodeURIComponent(work)}`)).json;
+        const said = await call(first, "POST", "kuvo/project-starts", { folder: work, answers: entries.map(({ digest }) => ({ digest, answer: "no" })) });
+        assert.equal(said.status, 200, said.text);
+      }
       const message = `msg_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
       const sent = await call(first, "POST", `kuvo/sessions/${id}/send`, { id: message, words: "Make the file.", delivery: "steer" });
       assert.equal(sent.status, 200, sent.text);
@@ -91,7 +100,7 @@ for (const mode of ["tool", "ask", "older"]) test({
           () => `Its command never began.\n${keeper.log().slice(-4000)}`, 60000, 100);
         assert.ok(!tools(await messages(first)).some(part => part.state?.status === "completed"), "It finished before the switch.");
       }
-      server = readJSON(path.join(home, "run", "agents", "opencode", "server.json"));
+      server = readJSON(record);
       if (older) {
         // Simulate the terminal's own update while the resident holds an active turn.
         // Replace its PATH binary atomically, without touching the leased program.
@@ -118,7 +127,7 @@ for (const mode of ["tool", "ask", "older"]) test({
       // has reached the client.
       await until(() => model.requests.filter(asked => asked.tools?.length).length === 2,
         "The resumed model request did not arrive.", 60000, 100);
-      assert.equal(readJSON(path.join(home, "run", "agents", "opencode", "server.json")).pid, server.pid);
+      assert.equal(readJSON(record).pid, server.pid);
       model.open("after-switch");
       let rows = [];
       await until(async () => {
@@ -138,6 +147,7 @@ for (const mode of ["tool", "ask", "older"]) test({
       } else {
         assert.match(JSON.stringify(tools(rows)[0].state), /made/, "The command didn't finish.");
         assert.deepEqual(await asks(second), [], "Nothing was asked.");
+        assert.ok(!fs.existsSync(theirs), "The project's server was started.");
       }
       if (older) {
         // Nothing uses the earlier one now: it goes, and the next turn starts this box's.
@@ -147,7 +157,7 @@ for (const mode of ["tool", "ask", "older"]) test({
         await until(async () => (await messages(second)).some(row => role(row) === "assistant"
           && parts(row).some(part => part.text === "On this box's OpenCode.")),
         () => `The next turn never ran.\n${keeper.log().slice(-4000)}`, 60000, 250);
-        const now = readJSON(path.join(home, "run", "agents", "opencode", "server.json"));
+        const now = readJSON(record);
         assert.notEqual(now.pid, server.pid);
         assert.equal(now.version, version(updated));
         residents.push(now.pid);

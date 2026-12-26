@@ -402,3 +402,53 @@ test("Send Now leaves a first message still in OpenCode's inbox to OpenCode", {s
     assert.ok(!next.text.includes("The words of msg_stalled."), next.text);
   });
 });
+
+test("Stop during a retry leaves a receipted first message in OpenCode's inbox", {skip, timeout: 90000}, async () => {
+  await scripted(async ({log, heard, waits, send, call, route, rows, ended}) => {
+    await send("msg_before");
+    await ended(1);
+    write(log + ".start-stall", "");
+    write(log + ".exit-after-admitting", "");
+    await send("msg_stalled");
+    await waits(async () => (await rows()).some(row => row.metadata?.kuvo?.nativeAttempt),
+      "The lost OpenCode process didn't lead to a retry.");
+    const stop = await call("POST", route + "/stop", {});
+    assert.equal(stop.status, 200, stop.text);
+    await ended(2);
+    await send("msg_next");
+    const next = await waits(() => heard("prompt").find(row => row.id === "msg_next"), "The next message never arrived.");
+    assert.equal(prompts(heard, "msg_stalled"), 1);
+    assert.deepEqual(heard("take-back"), []);
+    assert.ok(!next.text.includes("The words of msg_stalled."), next.text);
+  }, {KUVO_TEST_RETRY_MS: "60000"});
+});
+
+test("Losing only the first POST response doesn't repeat an accepted OpenCode request", {skip, timeout: 60000}, async () => {
+  await scripted(async ({send, ended, heard, call, route}) => {
+    await send("msg_lostresponse");
+    const first = await ended(1);
+    assert.equal(first.find(row => row.type === "idle").outcome, "succeeded");
+    assert.deepEqual((await call("GET", route + "/queue?items=1")).json.items ?? [], []);
+    await send("msg_next");
+    await ended(2);
+    assert.equal(heard("prompt").filter(row => row.text.includes("The words of msg_lostresponse.")).length, 1);
+  });
+});
+
+test("A lost POST without a receipt stays unconfirmed until Send Again", {skip, timeout: 60000}, async () => {
+  await scripted(async ({send, ended, heard, call, route, log, waits}) => {
+    await send("msg_noreceipt");
+    await ended(1);
+    const waiting = async () => (await call("GET", route + "/queue?items=1")).json.items ?? [];
+    await waits(async () => (await waiting()).some(item => item.id === "msg_noreceipt" && /not confirmed/.test(item.deliveryLine)),
+      "The unconfirmed message did not stay in the queue.", 6000);
+    await send("msg_other");
+    await ended(2);
+    const count = () => heard("prompt").filter(row => row.text.includes("The words of msg_noreceipt.")).length;
+    assert.equal(count(), 1);
+    write(log + ".allow", "yes");
+    const again = await call("POST", route + "/queue/msg_noreceipt/now", {});
+    assert.equal(again.status, 200, again.text);
+    await waits(async () => count() === 2 && !(await waiting()).length, "Send Again didn't settle the start.");
+  });
+});

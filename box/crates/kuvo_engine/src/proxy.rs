@@ -173,9 +173,13 @@ async fn forward(engine: Engine, request: DispatchRequest, cancel: CancellationT
             return down(&engine).await.reply();
         }
     }
-    let mut outgoing = lease.request(request.method.clone(), &request.path);
+    let body = serde_json::from_slice::<Value>(&request.body).ok();
+    let Some(way) = lease.way(&request.method, &request.path, &request.headers, body.as_ref()).await else {
+        return Refusal::new(StatusCode::CONFLICT, crate::opening::REFUSED).reply();
+    };
+    let mut outgoing = lease.request(request.method.clone(), &way.path);
     for &name in REQUEST_HEADERS {
-        if let Some(value) = request.headers.get(name).filter(|value| !value.is_empty()) {
+        if let Some(value) = way.headers.get(name).filter(|value| !value.is_empty()) {
             outgoing = outgoing.header(name, value);
         }
     }

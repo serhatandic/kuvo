@@ -2,7 +2,7 @@
 //! command's server started for each of an agent's connections, with
 //! its keys in its environment;
 //! a URL's reached with its headers and sign-in added. The agent is given
-//! only the relay's address and its conversation's key.
+//! only the relay's socket and its conversation's key.
 //!
 //! One that can't be reached, or turns down its sign-in, never stops the
 //! agent's turn: some agents end their whole session when one server fails
@@ -74,9 +74,17 @@ pub struct ComputerServers {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RelayedServer {
     pub name: String,
-    pub url: String,
-    /// The `Authorization` header: the conversation's key.
-    pub authorization: String,
+    /// The program that is this server for the agent that starts it (`kuvo-box mcp`).
+    pub program: ServerProgram,
+}
+
+/// A program an agent starts as one of the computer's servers.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ServerProgram {
+    pub command: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// How long a call may take, with Kuvo restarting during it.
     pub timeout: Duration,
 }
 
@@ -90,10 +98,10 @@ pub struct Launch {
 /// Where the computer's servers come from: the host reads them with the
 /// box's sign-ins, refreshes those and connects them again.
 pub trait ServerHost: Send + Sync + 'static {
-    /// The servers for a conversation's `directory` as the host has them,
+    /// The servers for the conversation `_session` in `directory` as the host has them,
     /// read `fresh` (your sign-ins renewed where they ran out) or as it last
     /// knew them.
-    fn servers<'a>(&'a self, _directory: &'a Path, _fresh: bool) -> BoxFuture<'a, ComputerServers> {
+    fn servers<'a>(&'a self, _session: &'a str, _directory: &'a Path, _fresh: bool) -> BoxFuture<'a, ComputerServers> {
         async { ComputerServers::default() }.boxed()
     }
 
@@ -125,13 +133,13 @@ pub trait ServerHost: Send + Sync + 'static {
 
     /// Connect it again: the host refreshes your sign-in if it can, or finds
     /// it needs one (and says so where you sign in).
-    fn reconnect<'a>(&'a self, _directory: &'a Path, _name: &'a str) -> BoxFuture<'a, ()> {
+    fn reconnect<'a>(&'a self, _session: &'a str, _directory: &'a Path, _name: &'a str) -> BoxFuture<'a, ()> {
         async {}.boxed()
     }
 
     /// Whether `name`, as last read for `directory`, is one the box signs in to (its sign-in, not
     /// its settings, gives its token).
-    fn signs_in(&self, _directory: &Path, _name: &str) -> bool {
+    fn signs_in(&self, _session: &str, _directory: &Path, _name: &str) -> bool {
         false
     }
 }
@@ -175,6 +183,15 @@ struct Served {
     servers: HashMap<String, ComputerServer>,
 }
 
+impl Served {
+    fn of(directory: &Path, found: &ComputerServers) -> Self {
+        Self {
+            directory: directory.to_owned(),
+            servers: found.servers.iter().map(|each| (each.name.clone(), each.clone())).collect(),
+        }
+    }
+}
+
 struct StandIn {
     session: String,
     name: String,
@@ -216,6 +233,13 @@ impl Servers {
             .into_iter()
             .filter_map(|at| self.running.remove(&at))
             .collect()
+    }
+
+    /// Those running for `session` that it isn't given any more, let go of.
+    fn ungiven(&mut self, session: &str) -> Vec<Arc<Program>> {
+        let given = self.served.get(session).map(|served| &served.servers);
+        let gone = self.running.keys().filter(|(at, name, _)| at == session && given.is_none_or(|given| !given.contains_key(name))).cloned().collect::<Vec<_>>();
+        gone.into_iter().filter_map(|at| self.running.remove(&at)).collect()
     }
 
     pub(super) fn stop_all(&mut self) -> Vec<Arc<Program>> {
@@ -309,10 +333,10 @@ impl ToolRelay {
             .collect()
     }
 
-    /// The computer's servers for a conversation's `directory`, as the host
+    /// The computer's servers for `session` in `directory`, as the host
     /// last read them (every few seconds).
-    pub async fn computer_servers(&self, directory: &Path) -> ComputerServers {
-        self.0.host.servers(directory, false).await
+    pub async fn computer_servers(&self, session: &str, directory: &Path) -> ComputerServers {
+        self.0.host.servers(session, directory, false).await
     }
 
     /// The computer's servers for `session`, whose commands run in
@@ -338,50 +362,45 @@ impl ToolRelay {
                     directory: directory.to_owned(),
                     servers: HashMap::new(),
                 });
+                state.servers.ungiven(session).iter().for_each(|program| program.stop());
                 return Ok(Vec::new());
             }
         }
         let key = self.hold(session, holder).await?;
-        let port = self.port().await?;
+        let Some(command) = self.state().forwarder.clone() else { return Ok(Vec::new()) };
         let mut state = self.state();
-        state.servers.served.insert(
-            session.to_owned(),
-            Served {
-                directory: directory.to_owned(),
-                servers: found
-                    .servers
-                    .iter()
-                    .map(|each| (each.name.clone(), each.clone()))
-                    .collect(),
-            },
-        );
+        state.servers.served.insert(session.to_owned(), Served::of(directory, found));
+        state.servers.ungiven(session).iter().for_each(|program| program.stop());
         let times = state.servers.set_right.get(session);
-        Ok(found
+        found
             .servers
             .iter()
             .map(|each| {
                 let again = times
                     .and_then(|times| times.get(&each.name))
                     .map_or(String::new(), |times| format!("?again={times}"));
-                RelayedServer {
+                let at = format!("{}{again}", percent_encoding::utf8_percent_encode(&each.name, percent_encoding::NON_ALPHANUMERIC));
+                let env = self.forwarder_env(&format!("Bearer {key}"), each.timeout)?;
+                Ok(RelayedServer {
                     name: each.name.clone(),
-                    url: format!(
-                        "http://127.0.0.1:{port}/mcp/{}{again}",
-                        percent_encoding::utf8_percent_encode(&each.name, percent_encoding::NON_ALPHANUMERIC)
-                    ),
-                    authorization: format!("Bearer {key}"),
-                    timeout: each.timeout,
-                }
+                    program: ServerProgram {
+                        command: command.clone(),
+                        args: vec!["mcp".into()],
+                        env: env.into_iter().chain([(crate::tool_forwarder::SERVER, at)])
+                            .map(|(name, value)| (name.to_owned(), value)).collect(),
+                        timeout: each.timeout + super::FORWARDER_WAITS,
+                    },
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// The servers the box signs in to, as OpenCode's one server reaches them through the relay
     /// (with the engine's key), so it uses the box's sign-ins rather than signing in itself. Read
     /// for `directory`, the computer's own settings.
     pub async fn engine_servers(&self, directory: &Path) -> io::Result<Vec<RelayedServer>> {
-        let mut found = self.0.host.servers(directory, false).await;
-        found.servers.retain(|server| self.0.host.signs_in(directory, &server.name));
+        let mut found = self.0.host.servers(super::ENGINE_SESSION, directory, false).await;
+        found.servers.retain(|server| self.0.host.signs_in(super::ENGINE_SESSION, directory, &server.name));
         let mut names = found.servers.iter().map(|server| server.name.as_str()).collect::<Vec<_>>();
         names.sort_unstable();
         found.key = names.join(" ");
@@ -493,6 +512,23 @@ impl ToolRelay {
         started
     }
 
+    /// Its agent was at work when Kuvo restarted: its servers are looked up, as its next message
+    /// would have them, without those of a project that's held for it.
+    pub(super) async fn know_servers(&self, session: &str) {
+        if self.state().servers.served.contains_key(session) {
+            return;
+        }
+        let Some(directory) = self.0.host.integration_directory(session, false).await else { return };
+        let found = self.0.host.servers(session, &directory, false).await;
+        self.state().servers.served.entry(session.to_owned()).or_insert_with(|| Served::of(&directory, &found));
+    }
+
+    /// The names of those `session` has.
+    #[cfg(test)]
+    pub(super) fn served(&self, session: &str) -> std::collections::BTreeSet<String> {
+        self.state().servers.served.get(session).into_iter().flat_map(|served| served.servers.keys().cloned()).collect()
+    }
+
     pub(super) async fn answer_server(
         &self,
         parts: Parts,
@@ -500,6 +536,7 @@ impl ToolRelay {
         session: &str,
         name: &str,
     ) -> Response<Body> {
+        self.know_servers(session).await;
         let (served, entry) = {
             let state = self.state();
             let served = state.servers.served.get(session).cloned();
@@ -580,7 +617,7 @@ impl ToolRelay {
             let (relay, host) = (self.clone(), host.clone());
             let (directory, name, session) = (served.directory.clone(), name.to_owned(), session.to_owned());
             async move {
-                let found = host.servers(&directory, true);
+                let found = host.servers(&session, &directory, true);
                 let found = if brief { tokio::time::timeout_at(deadline, found).await.ok()? } else { found.await };
                 let renewed = found.servers.into_iter().find(|server| server.name == name)?;
                 let ServerKind::Remote { .. } = renewed.kind else { return None };
@@ -620,8 +657,8 @@ impl ToolRelay {
                     _ => {
                         let host = host.clone();
                         let directory = served.directory.clone();
-                        let named = name.to_owned();
-                        let asked = async move { host.reconnect(&directory, &named).await }.boxed().shared();
+                        let (named, session) = (name.to_owned(), session.to_owned());
+                        let asked = async move { host.reconnect(&session, &directory, &named).await }.boxed().shared();
                         tokio::spawn(asked.clone());
                         state.servers.refusals.insert(at.clone(), (setup, asked.clone()));
                         asked

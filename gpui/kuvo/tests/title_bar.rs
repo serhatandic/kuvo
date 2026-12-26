@@ -125,7 +125,7 @@ fn a_group_chat_shows_fewer_members_before_none(cx: &mut TestAppContext) {
     stand_in.group_chat_is_called(LONG);
     let (_, cx) = open(cx, stand_in);
     click(cx, "group-group_chat_search");
-    assert!(bounds(cx, "group-members-face-bot_docs").is_some() && bounds(cx, "group-members-more-4").is_some());
+    assert!(bounds(cx, "group-members-face-bot_docs").is_some() && bounds(cx, "group-members-more-3").is_some());
     cx.simulate_resize(size(px(NARROWEST), px(900.)));
     cx.run_until_parked();
     assert!(bounds(cx, "group-members-face-bot_mira").is_some() && bounds(cx, "group-members-more-5").is_some());
@@ -160,5 +160,39 @@ fn a_bots_and_a_sessions_title_stay_readable_too(cx: &mut TestAppContext) {
             click(cx, row);
             assert_eq!(holds(cx, &format!("{said}, {text:?}"), None), long, "{said}");
         }
+    }
+}
+
+/// A page's place is its way up, so it's there at every width: by its name while the title has
+/// room beside it, else by its mark, and never over the title or the bar's buttons.
+#[gpui::test]
+fn the_way_up_is_there_at_every_width(cx: &mut TestAppContext) {
+    let (workspace, cx) = open(cx, StandIn::at(Replies::Never, NOW));
+    for title in ["Release", LONG] {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.marketplace().update(cx, |view, cx| view.open_skill_page(title, window, cx));
+            workspace.show_area(kuvo::area::Area::Marketplace, window, cx);
+        });
+        cx.run_until_parked();
+        let mut ways = std::collections::HashSet::new();
+        for appears in [Frame::Mac, Frame::Windows { maximized: false }] {
+            frame(cx, appears);
+            for column in [280., 440.] {
+                cx.update(|_, cx| yours::change(Change::SidebarWidth(column), cx));
+                for width in (NARROWEST as usize..=1500).step_by(60) {
+                    cx.simulate_resize(size(px(width as f32), px(900.)));
+                    cx.run_until_parked();
+                    let at = format!("“{title}”, {width} wide, its column {column}");
+                    let up = bounds(cx, "window-up").unwrap_or_else(|| panic!("{at}: no way up"));
+                    let titled = bounds(cx, "window-title").unwrap_or_else(|| panic!("{at}: titled"));
+                    let bell = bounds(cx, "notifications").unwrap();
+                    assert!(up.right() <= titled.left() && titled.right() <= bell.left(), "{at}: {up:?} {titled:?} {bell:?}");
+                    assert!(titled.size.width >= px(40.), "{at}: {:?} of the title is left", titled.size.width);
+                    ways.insert(up.size.width > px(40.));
+                }
+            }
+        }
+        assert!(ways.contains(&true), "“{title}”: by its name where there's room");
+        assert!(ways.contains(&false), "“{title}”: by its mark once the title would be cut short");
     }
 }

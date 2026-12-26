@@ -1454,6 +1454,11 @@ fn instruction_entries(folder: &Path, id: &str) -> io::Result<Map<String, Value>
     Ok(entries)
 }
 
+/// Where a conversation's header is.
+pub(crate) fn header_file(home: &Path, id: &str) -> Option<PathBuf> {
+    valid_id(id).then(|| home.join("agents/sessions").join(id).join("session.json"))
+}
+
 /// Read the portable conversation's own saved limit without opening its agent.
 pub(crate) fn saved_header(home: &Path, id: &str) -> Option<Map<String, Value>> {
     if !valid_id(id) { return None; }
@@ -1534,6 +1539,12 @@ fn validate_agent(agent: &Map<String, Value>) -> Result<(), String> {
                 ));
             }
         }
+    }
+    if agent.get("missedPrompts").is_some_and(|ids| !strings(ids)) {
+        return Err("missedPrompts must be a list of message IDs".into());
+    }
+    if let Some(saved) = agent.get("promptReceipts") {
+        handover::receipts::validate(saved)?;
     }
     if let Some(inbox) = agent.get("inbox") {
         let inputs = inbox.as_array().ok_or("inbox must be an array")?;
@@ -1620,12 +1631,12 @@ fn cut_threads(
         .iter()
         .filter_map(|row| row["id"].as_str())
         .collect();
+    handover::receipts::remove(agent, &removed_ids);
     let first = cut
         .removed
         .first()
         .and_then(|row| row["id"].as_str())
         .ok_or(ErrorKind::NotFound)?;
-    slots(folder, header, agent)?;
     let before = native_earlier::held(agent);
     let threads = slots(folder, header, agent)?;
     // (A slot it can't read is refused, never dropped: its native IDs stay as they were.)

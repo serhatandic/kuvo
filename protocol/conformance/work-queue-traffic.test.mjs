@@ -36,7 +36,8 @@ async function setUp(t, items, { others = [], away = [], main, member, spare } =
   const who = address => names.find(name => address.equals(addresses[name])), addresses = address;
   for (const to of names) relay.intercept(null, address[to], packet => { sent.push({ from: who(packet.from), to, bytes: packet.payload.length }); return false; });
   boxes.Lab.agents.seed(session, { title: "Worker" });
-  saveItems(root(boxes.Studio), "usr_you", items);
+  // (The release before has each item whole.)
+  saveItems(root(boxes.Studio), "usr_you", items, "own", main && 1);
   const versions = { Studio: main, Lab: member, Spare: spare };
   const runs = Object.fromEntries(names.filter(name => !away.includes(name)).map(name =>
     [name, boxes[name].start(versions[name] && boxBinary(versions[name]), { KUVO_TEST_RELAY_TRAFFIC: "1" })]));

@@ -1064,7 +1064,8 @@ impl AreaView {
             "label" => ready(&self.queue).and_then(|queue| queue.labels.iter().find(|label| label.id == id).map(|label| label.name.clone())),
             _ if key == crate::queue::NO_LABEL_KEY => Some("No Label".into()),
             "computer" => ready(&self.computers).and_then(|computers| computers.iter().find(|computer| computer.key == id).map(|computer| computer.name.clone())),
-            "item" => ready(&self.queue).and_then(|queue| queue.items.iter().chain(&queue.removed).find(|item| item.id == id).map(|item| item.title.clone())),
+            "item" => ready(&self.queue).and_then(|queue| queue.items.iter().chain(&queue.removed).find(|item| item.id == id).map(|item| item.title.clone()))
+                .or_else(|| self.queue_page.as_ref()?.read(cx).item_title(id)).or_else(|| Some("Item".into())),
             "this" => Some(self.this_box.to_string()),
             _ => Some(key.to_owned()),
         };
