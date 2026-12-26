@@ -212,7 +212,7 @@ command it left running is still at work, it goes on as it is until that ends.
 not at all. So there's a second server for every held project, of the same program and with the same
 database, started with project settings off (`OPENCODE_CONFIG_PROJECT_DISABLE`). It starts with the first
 conversation that needs it and ends, updates and is taken up by the next box as the shared one is
-(`run/agents/opencode-held`).
+(`run/agents/opencode-held`). The two never start at the same moment, as each brings their database up to date.
 
 - The project's instructions go with Kuvo's own. Its skills, commands and agents, and what it denies or
   has asked about, are in a file for each folder, which a plugin of Kuvo's on that server gives OpenCode

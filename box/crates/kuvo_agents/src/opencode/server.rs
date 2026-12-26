@@ -297,6 +297,9 @@ struct Inner {
     legacy_private: bool,
     /// The second one, for projects that are held (`held`): it lives as this one does.
     held: Option<Server>,
+    /// Held while one of the two starts: both make or bring up to date the same database then, and
+    /// one of them would end over it.
+    starting: Arc<Mutex<()>>,
     /// It's that second one: no project's own settings on it.
     without_projects: bool,
     /// Where Kuvo's tools are, given to it as one of its MCP servers when it starts.
@@ -656,6 +659,7 @@ impl Server {
             program,
             native_sign_ins,
             legacy_private,
+            starting: held.as_ref().map(|held| held.0.starting.clone()).unwrap_or_default(),
             held,
             without_projects: folder == super::held::FOLDER,
             relay: Plain::new(None),
@@ -1254,6 +1258,7 @@ impl Inner {
             spawn.args.extend(["--log-level".into(), "none".into()]);
         }
         let record_name = format!("kuvo-opencode-{}", password.trim_start_matches(PASSWORD));
+        let starting = self.starting.lock().await;
         let mut child = spawn.spawn_recoverable(&record_name).map_err(|error| match super::told::too_long(&error) {
             true => io::Error::new(error.kind(), "OpenCode can't start: Kuvo has more settings for it than this computer can pass on. Turn off some MCP servers or subagents in Settings, then try again."),
             false => error,
@@ -1306,6 +1311,7 @@ impl Inner {
             }
             tokio::time::sleep(Duration::from_millis(150)).await;
         }
+        drop(starting);
         if self.native_sign_ins.is_none() {
             self.withhold(&record).await;
         }

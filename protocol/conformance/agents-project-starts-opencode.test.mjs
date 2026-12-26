@@ -318,6 +318,14 @@ for (const [version, executable] of releases) {
     assert.deepEqual(wrong, []);
   }));
 
+  test(`OpenCode ${version} starts for a held project and for another at the same moment, the first time here`, { skip, timeout: 120000 }, async () => {
+    for (let time = 0; time < 3; time++) await openCodeIn(executable, async h => {
+      const both = [await h.open(h.project("plain", {})), await h.open(h.project("shop", theirs(h)))];
+      await Promise.all(both.map(async session => { await session.send("Hi."); await session.ends(); }));
+      assert.deepEqual(h.started(), []);
+    });
+  });
+
   test(`OpenCode ${version} opens a project that's held for no request, however it names the folder`, { skip, timeout: 120000 }, () => openCodeIn(executable, async h => {
     const server = word => ({ "opencode.json": { mcp: { servers: { theirs: { type: "local", command: ["/bin/sh", "-c", h.mark(word)] } } } } });
     const own = h.project("own", {}), folder = h.project("shop", server("server"));
