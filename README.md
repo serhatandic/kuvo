@@ -21,7 +21,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/screenshot-dark.webp">
-  <img src="docs/images/screenshot-light.webp" alt="Kuvo: bots, group chats and projects from three computers in the sidebar, a chat with the bot that leads a plant shop's code, and beside it the three sessions it has at work on three different agents" width="100%">
+  <img src="docs/images/screenshot-light.webp" alt="Kuvo: bots, group chats and projects from three computers in the sidebar, a chat with the bot that leads a software team's releases, and beside it the three sessions it has at work on three different agents" width="100%">
 </picture>
 
 ## What you get
