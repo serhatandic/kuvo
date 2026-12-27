@@ -48,6 +48,8 @@ pub fn program_root(home_root: &Path, program: &str) -> PathBuf {
 pub struct Staged {
     pub executable: PathBuf,
     pub version_dir: Option<PathBuf>,
+    /// Only a copy whose source still matched after staging can share its version probe.
+    pub(crate) source_key: Option<String>,
     _lease: Option<Lease>,
 }
 
@@ -59,7 +61,7 @@ impl Staged {
         if let Some(version) = super::kept_installed_version(&self.executable, cache) {
             return Some(version);
         }
-        let key = self.version_dir.as_ref()?.file_name()?.to_str()?;
+        let key = self.source_key.as_deref()?;
         let checked = super::kept_check(&super::check_file(cache, source), &file_stamp(source)?)?;
         checked.value.installed.filter(|_| checked.stage_key.as_deref() == Some(key))
     }
@@ -140,6 +142,7 @@ fn prepare_own(
         return Ok(Staged {
             executable: source.to_owned(),
             version_dir: None,
+            source_key: None,
             _lease: None,
         });
     };
@@ -155,7 +158,7 @@ fn prepare_own(
         drop(lease);
         return if or_serving { serving(&program_dir).ok_or(error) } else { Err(error) };
     }
-    let published = {
+    let (published, still_same) = {
         let _leases = lock_exclusive(&program_dir.join(LEASES_LOCK))?;
         let still_same = StagePlan::for_source(source, npm_package)
             .ok()
@@ -163,13 +166,14 @@ fn prepare_own(
             .and_then(|now| now.version_key().ok())
             .is_some_and(|now| now == key);
         if expected.is_some() && (!still_same || !validated()) { return Err(changed()); }
-        if still_same && read_key(&program_dir, CURRENT_FILE).as_deref() != Some(key.as_str()) {
+        let published = if still_same && read_key(&program_dir, CURRENT_FILE).as_deref() != Some(key.as_str()) {
             let written = files::write_atomic(&program_dir.join(CURRENT_FILE), key.as_bytes());
             if expected.is_some() { written?; }
             true
         } else {
             false
-        }
+        };
+        (published, still_same)
     };
     if published {
         sweep_program(&program_dir);
@@ -177,6 +181,7 @@ fn prepare_own(
     Ok(Staged {
         executable: staged_exe,
         version_dir: Some(version_dir),
+        source_key: still_same.then_some(key),
         _lease: Some(lease),
     })
 }
@@ -239,6 +244,7 @@ fn serving(program_dir: &Path) -> Option<Staged> {
     Some(Staged {
         executable,
         version_dir: Some(version_dir),
+        source_key: None,
         _lease: Some(lease),
     })
 }
@@ -316,6 +322,7 @@ pub fn install_version(
     Ok(Staged {
         executable: staged_exe,
         version_dir: Some(version_dir),
+        source_key: None,
         _lease: Some(lease),
     })
 }
@@ -534,6 +541,7 @@ fn early_staged(program_dir: &Path) -> Option<Staged> {
             return Some(Staged {
                 executable,
                 version_dir: Some(program_dir.join(&key)),
+                source_key: None,
                 _lease: Some(lease),
             });
         }

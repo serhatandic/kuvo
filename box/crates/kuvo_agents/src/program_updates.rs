@@ -323,6 +323,8 @@ use kuvo_store::now_ms_u64 as now_ms;
 #[derive(Default)]
 struct Known {
     newest: HashMap<String, (Instant, Option<String>)>,
+    /// One installed Codex and its staged copy have the same stage key.
+    codex: Option<(String, Arc<tokio::sync::OnceCell<String>>)>,
 }
 
 fn known() -> &'static Plain<Known> {
@@ -378,6 +380,24 @@ async fn stage_key(definition: &Definition) -> Option<String> {
     tokio::task::spawn_blocking(move || store::codex_key(&source)).await.ok()?
 }
 
+/// Starting a server can race the first background check, or finish before it
+/// starts. Share just the local read, without waiting for the registry. Keep only
+/// the last stage and let the next caller retry a failed read.
+pub(crate) async fn codex_version(key: &str, read: impl Future<Output = Option<String>>) -> Option<String> {
+    let cell = {
+        let mut known = lock(known());
+        match &known.codex {
+            Some((same, cell)) if same == key => cell.clone(),
+            _ => {
+                let cell = Arc::new(tokio::sync::OnceCell::new());
+                known.codex = Some((key.to_owned(), cell.clone()));
+                cell
+            }
+        }
+    };
+    cell.get_or_try_init(|| async { read.await.ok_or(()) }).await.ok().cloned()
+}
+
 /// One file per executable, kept across resident restarts. A path is local to this computer.
 fn check_file(folder: &Path, executable: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
@@ -426,6 +446,13 @@ pub async fn maintenance(definition: &Definition, newest: Newest, folder: &Path)
         // (One that didn't say its version may have been too busy to: it's asked again.)
         if let Some(before) = same.filter(|before| before.value.installed.is_some()) {
             return before.value.installed.clone();
+        }
+        if let Some(stage) = &key {
+            return codex_version(stage, async {
+                let version = installed_version(&definition.executable).await?;
+                // An update during the read mustn't give a running older copy the new version.
+                (stage_key(definition).await.as_ref() == Some(stage)).then_some(version)
+            }).await;
         }
         installed_version(&definition.executable).await
     };

@@ -123,6 +123,16 @@ test("the background version read is cached, and reopening Settings or restartin
     assert.equal(versions(),2);
   }));
 
+test("Settings reuses the version the model picker read from the staged program first", { timeout: 90000 }, () =>
+  withPrograms({ installed: "1.0.0", latest: "2.0.0" }, async box => {
+    const versions = () => box.codex.heard().filter(line => line.version).length;
+    const picker = await box.ask("kuvo/models/offered", "GET");
+    assert.equal(picker.status, 200, picker.text);
+    assert.equal(versions(), 1);
+    assert.equal((await box.known())[provider].version, "1.0.0");
+    assert.equal(versions(), 1, "the installed program and the copy just staged are the same version");
+  }));
+
 test("Update All: the box picks a program behind once, answers as it starts, a second client sees it under way, then how it went", { timeout: 90000 }, () =>
   withPrograms({ installed: "1.0.0", latest: "2.0.0", work: true, prepare: (codex) => {
     codex.go("codex-update-waits");

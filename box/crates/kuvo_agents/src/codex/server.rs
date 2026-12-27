@@ -496,11 +496,11 @@ impl Shared {
     ) -> io::Result<Arc<Server>> {
         let mut halted = self.shutdowns.subscribe();
         let program = self.program.clone();
-        let (mut launch, _staged, version) = {
+        let (mut launch, staged, version) = {
             let compaction = compaction.to_owned();
             tokio::task::spawn_blocking(move || program.launch(&compaction)).await??
         };
-        self.program.with_hook(&mut launch, version).await;
+        self.program.with_hook(&mut launch, &staged, version).await;
         // Keep the evidence with the holder, not the resident. A later resident
         // must never assume the running process re-read auth.json during handover.
         launch.meta.insert(
@@ -515,7 +515,7 @@ impl Shared {
                 }
             })
             .await?;
-        drop(_staged);
+        drop(staged);
         let server = self.serve(
             controller,
             compaction.to_owned(),

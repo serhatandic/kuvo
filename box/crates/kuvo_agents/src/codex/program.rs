@@ -259,11 +259,12 @@ impl Program {
 
     /// `launch` with the hook its steps are weighed by, where its Codex has such hooks. (An earlier
     /// one wouldn't start with it.)
-    pub async fn with_hook(&self, launch: &mut Start, kept: Option<String>) {
-        let Some(executable) = launch.command.first().cloned() else { return };
-        let version = match kept {
-            Some(version) => Some(version),
-            None => crate::program_updates::installed_version(&executable).await,
+    pub async fn with_hook(&self, launch: &mut Start, staged: &crate::program_updates::store::Staged, kept: Option<String>) {
+        let read = crate::program_updates::installed_version(&staged.executable);
+        let version = match (kept, staged.source_key.as_deref()) {
+            (Some(version), _) => Some(version),
+            (None, Some(stage)) => crate::program_updates::codex_version(stage, read).await,
+            (None, None) => read.await,
         };
         if version.is_some_and(|version| super::weigh::fits(&version)) {
             launch.command.extend(super::weigh::arguments().map(PathBuf::from));
