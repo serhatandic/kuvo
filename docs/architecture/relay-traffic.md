@@ -415,7 +415,7 @@ A's setup lists and usage open, and adds a second reader. The line test in
 `gpui/kuvo_box/tests/line.rs` also removes, moves, renames and adds rows among 2,000
 subagents in one 223-byte JSON update, then skips a revision and repairs only that section.
 
-In 60.58 seconds there were 61 local ticks and **0 bytes of Activity data**. The paired
+In 60.50 seconds there were 61 local ticks and **0 bytes of Activity data**. The paired
 connection carried 8,783 bytes total, including probes and heartbeats. Reopening after
 a title changed cost 1,324 bytes including subscription changes.
 
@@ -439,31 +439,80 @@ uses its paired connection to B.
 
 | Change | Before, bytes | Now, bytes |
 | --- | ---: | ---: |
-| Start a command after 12 commands and 2,146 bytes of prose, via A | 2,374 | 1,215 |
-| Start a command after 120 and 21,386 bytes, via A | 13,736 | 1,686 |
-| Five more bytes of output after 2,968, via A | 413 | 364 |
-| Five more after 29,681, via A | 17,339 | 368 |
+| Start a command after 12 commands and 2,146 bytes of prose, via A | 2,374 | 1,273 |
+| Start a command after 120 and 21,386 bytes, via A | 13,736 | 1,307 |
+| Five more bytes of output after 2,968, via A | 413 | 362 |
+| Five more after 29,681, via A | 17,339 | 867 |
 | Five more after 2,968, direct | 3,322 | 429 |
 | Five more after 29,681, direct | 30,036 | 431 |
+| End the turn after 12 commands, via A | 125,043 | 5,681 |
+| End the turn after 120 commands, via A | 932,274 | 8,863 |
 
 The box uses the same tool labels as on the page. A reader that asks for appends
 checks the input, output prefix and finished text against what it has. A missed
 change or a failed check asks for that page. Completing the 29,686-byte output
-took 1,671 bytes via A and 1,472 direct, including the labels. The test checks
+took 1,159 bytes via A and 1,472 direct, including the labels. The test checks
 the completed tool against B's page and limits each append and completion to
 2,500 bytes. Older readers continue to receive full events.
 
-The first 12 and 120 commands took 111,217 and 1,055,496 bytes. The next result
-added 7,722 and 7,731 bytes of new text and cost 5,133 and 5,237 bytes via A.
-One large cost remains. At the **end of the turn**, the reader still asks for
-the final page with its outcome and marks. That interval cost 125,043 and
-932,274 bytes respectively. The page still compares against the last page
-read before the turn, so it can repeat content already received as events.
-The execution and idle events in `kuvo_agents/src/inbox.rs` don't carry the final
-message ID, timestamp or turn summary needed by `kuvo_box/src/messages.rs`.
+The first 12 and 120 commands took 109,827 and 1,051,884 bytes. The next result
+added 7,722 and 7,731 bytes of new text and cost 5,144 and 5,265 bytes via A.
 
 `agents-session-reads.test.mjs` follows four agents on one computer. The other
-three replies of 16,000 bytes each produced 106,653 bytes of JSON events on the
+three replies of 16,000 bytes each produced 106,614 bytes of JSON events on the
 unfiltered feed, zero on the selected conversation and zero in the model picker.
 Those are event sizes before relay framing. `follow-apart.test.mjs` checks an
 older reader and an older owner separately.
+
+### When the turn ends
+
+The two-computer `traffic::finishing_*` tests use scripted agents through
+their respective adapters, with about 2.3 KB of new text and 7.7 KB of
+output per command. A receives the result events and draws the commands
+before B is allowed to finish. These are bytes sent by B from then until A
+shows the final page, including the idle mark. The tests compare its rows
+with B's own page and require under 32,000 bytes at every size. The left
+number in each pair is from the build before turn-end reuse.
+
+| Agent | Path | 1 command | 20 commands | 120 commands |
+| --- | --- | ---: | ---: | ---: |
+| Claude Code | Via A | 11,197 → 4,378 | 125,151 → 5,042 | 600,758 → 8,463 |
+| Claude Code | Direct | 14,776 → 4,520 | 220,332 → 5,256 | 1,064,038 → 8,955 |
+| Codex | Via A | 13,957 → 5,091 | 191,666 → 5,396 | 921,301 → 8,580 |
+| Codex | Direct | 23,653 → 4,922 | 373,574 → 5,397 | 1,815,387 → 9,671 |
+| OpenCode | Via A | 9,706 → 4,117 | 124,315 → 4,464 | 598,464 → 7,696 |
+| OpenCode | Direct | 14,578 → 4,300 | 218,454 → 4,776 | 1,058,365 → 7,864 |
+
+The stream itself is counted separately. With 120 commands via A it took
+1,053,211 bytes for Claude Code, 1,049,463 for Codex and 1,047,923 for
+OpenCode. Under concurrent load a writer can run ahead of the last few
+steps available for tool labels. The ordinary event still carries the
+result, but the reader may request a page for the missing label while the
+turn is running. The Codex stream reached 2,284,227 bytes in one such run.
+
+The last page read can predate an entire turn. The app and the nearest box
+now each name the text and tool blocks they already received as events.
+The owner supplies the final IDs, times, outcome, summary and other marks.
+An unchanged tool can be one reference. A tool with a corrected label can
+still reuse its long input and output. A reader checks the reconstructed page
+against the owner's digest before drawing or keeping it. A failed check
+requests that page again. The saved conversation stays the same.
+
+The optional `heard` parameter takes at most 3,840 bytes in the request
+(360 names). The reader uses up to 8 MiB of candidates for the next read.
+Anything outside those limits travels normally. Between boxes the existing
+stream compresses the remaining marks. A direct app read can take those
+marks compressed when that saves bytes.
+
+### Starting a computer
+
+A lease renewal could repeat three signed documents just sent on the same
+connection, before the member reported what it held. In five concurrent
+test starts, matching the sender, recipient and complete signed envelope
+identified duplicates of 1,111, 469 and 1,139 bytes, 2,719 extra bytes in
+an affected start. The first two 1,111-byte frames carried different
+documents. After the change there were no duplicate documents in five
+starts. A successful write suppresses only the same signed copy for that
+member until a fresh inventory, reconnection or ten seconds, whichever
+comes first. The socket test checks both the quiet renewal and immediate
+repair when the member reports missing copies.

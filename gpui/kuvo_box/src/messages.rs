@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use kuvo_wire::page::{checked, restore_tool};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -1506,45 +1507,6 @@ fn keep_tools(step: &mut Step, before: &Step) {
             }
         }
     }
-}
-
-fn checked(value: &Value, mark: &Value) -> bool {
-    mark.as_str().is_some_and(|expected| kuvo_wire::keys::encode(&kuvo_wire::json::digest(value)) == expected)
-}
-
-/// Reuse only the bytes the writer checked. A mismatch leaves the displayed
-/// step intact and asks for its page, just like a missing step.
-fn restore_tool(next: &mut Value, shown: &Value, data: &Value) -> Option<()> {
-    if let Some(mark) = data.get("inputCheck") {
-        let input = shown.get("input")?;
-        let input = if shown["status"] == "streaming" {
-            serde_json::from_str(input.as_str()?).ok()?
-        } else {
-            input.clone()
-        };
-        checked(&input, mark).then_some(())?;
-        next["input"] = input;
-    }
-    if let Some(append) = data.get("output") {
-        let previous = shown["metadata"]["output"].as_str()?;
-        let at = usize::try_from(append["at"].as_u64()?).ok()?;
-        let prefix = previous.get(..at)?;
-        checked(&Value::String(prefix.to_owned()), &append["check"]).then_some(())?;
-        let output = prefix.to_owned() + append["delta"].as_str()?;
-        if append["result"] == true {
-            next.get_mut("content")?.get_mut(0)?.as_object_mut()?.insert("text".into(), output.into());
-        } else {
-            next.get_mut("metadata")?.as_object_mut()?.insert("output".into(), output.into());
-        }
-    }
-    if let Some(parts) = data.get("outputParts") {
-        let output = next["metadata"].get("output")?.clone();
-        for index in parts.as_array()? {
-            let index = usize::try_from(index.as_u64()?).ok()?;
-            next["content"].get_mut(index)?.as_object_mut()?.insert("text".into(), output.clone());
-        }
-    }
-    Some(())
 }
 
 /// What of `delta` is new after `text`: all of it, or (where the bridge says where it goes, in

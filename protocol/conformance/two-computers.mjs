@@ -26,8 +26,11 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { boxBinary, relayAddress, readJSON, until } from "./adapter.mjs";
 import { bench } from "./bench.mjs";
-import { claudeEnvironment, seedSession } from "./claude.mjs";
-import { standInCodex } from "./codex.mjs";
+import { claudeEnvironment, seedSession, streams, result, toolResult, stopPids } from "./claude.mjs";
+import { standInCodex, seedCodexSession } from "./codex.mjs";
+import { seedAcpSession } from "./acp.mjs";
+import { openCodeEnv, openCodeProgram, opencodePid } from "./opencode-model.mjs";
+import { fileURLToPath } from "node:url";
 import { slowBun, writeStandInCursorSdk } from "./cursor.mjs";
 import * as artifacts from "./artifacts-db.mjs";
 import { seedPeerSetup } from "./peer-fixture.mjs";
@@ -88,7 +91,8 @@ try {
       Object.assign(env, bun.env);
     };
   }
-  if (process.env.KUVO_TEST_CLAUDE_ON_B === "1") {
+  const agent = process.env.KUVO_TEST_AGENT_ON_B;
+  if (agent === "claude" || process.env.KUVO_TEST_CLAUDE_ON_B === "1") {
     b.env.PATH = claudeEnvironment(boxB ?? boxBinary(), b.home, b.env, { turns: true }).PATH;
     b.agents.seed = (id, options) => seedSession(b.home, id, options);
     b.agents.go = (name) => fs.writeFileSync(path.join(b.env.HOME, name), "");
@@ -97,6 +101,47 @@ try {
       scripts[text] = steps;
       fs.writeFileSync(path.join(b.env.HOME, "claude-script.json"), JSON.stringify(scripts));
     };
+  }
+  // The same turn, held after its last result, through each agent's native interface.
+  if (agent === "claude") {
+    b.agents.commands = (prompt, commands) => b.agents.script(prompt, [
+      ...commands.flatMap(({ id, command, text, output }) => [
+        ...streams("$UUID", [{ type: "text", text }, { type: "tool_use", id, name: "Bash", input: { command } }]),
+        toolResult(id, output),
+      ]),
+      { until: prompt }, ...streams("$UUID", [{ type: "text", text: "Done." }]), result(["$UUID"]),
+    ]);
+  } else if (agent === "codex") {
+    const bin = standInCodex(b.env.HOME);
+    b.env.PATH = bin + path.delimiter + b.env.PATH;
+    b.agents.seed = id => seedCodexSession(b.home, id);
+    b.agents.commands = (prompt, commands) => {
+      const steps = commands.flatMap(({ id, command, text, output }) => [
+        ["item/completed", { item: { type: "agentMessage", id: "msg_" + id, text } }],
+        ["item/started", { item: { type: "commandExecution", id, command, status: "inProgress" } }],
+        ["item/completed", { item: { type: "commandExecution", id, command, status: "completed", exitCode: 0, aggregatedOutput: output } }],
+      ]);
+      steps.push({ until: prompt }, ["item/completed", { item: { type: "agentMessage", id: "last", text: "Done." } }]);
+      fs.writeFileSync(path.join(b.env.HOME, "codex-script.json"), JSON.stringify({ [prompt]: steps }));
+    };
+  } else if (agent === "opencode") {
+    const root = path.dirname(b.env.HOME), log = path.join(root, "heard.jsonl");
+    const program = openCodeProgram(root, b.home);
+    const fixture = fileURLToPath(new URL("./opencode-rewind-stand-in.mjs", import.meta.url));
+    fs.mkdirSync(path.dirname(program), { recursive: true });
+    const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+    fs.writeFileSync(program, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} ${quote(log)} "$@"\n`, { mode: 0o755 });
+    Object.assign(b.env, openCodeEnv(root, b.env));
+    b.agents.seed = id => seedAcpSession(b.home, id, "opencode-agent", { model: "default" });
+    b.agents.commands = (_, commands) => fs.writeFileSync(log + ".commands", JSON.stringify(commands));
+    b.agents.go = async () => {
+      const { port } = readJSON(path.join(b.home, "run/agents/opencode/server.json"));
+      const native = fs.readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line)).findLast(row => row.kind === "prompt").session;
+      const done = await fetch(`http://127.0.0.1:${port}/api/session/${native}/fixture-end`,
+        { method: "POST", body: JSON.stringify({ words: "Done." }) });
+      assert.equal(done.status, 200);
+    };
+    cleanups.push(() => stopPids([opencodePid(b.home)]));
   }
   if (process.env.KUVO_TEST_AGENT_UPDATE === "1") {
     // Both computers only consult a local registry. Only B has a newer Codex release.

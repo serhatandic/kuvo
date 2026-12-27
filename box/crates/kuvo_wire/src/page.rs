@@ -10,6 +10,9 @@ use std::collections::VecDeque;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+mod words;
+pub use words::{Turn, Words, checked, restore_tool, reuse, reuse_for_app};
+
 /// The longest page anyone puts together.
 pub const MOST: usize = 64 * 1024 * 1024;
 /// How many pages are remembered, by their rows' digests only (some kilobytes each), and how many
@@ -127,9 +130,20 @@ pub struct Page {
 /// checks that it's the page its name says. The page to name next (none from an earlier release,
 /// whose answers are whole and unnamed).
 pub fn whole(answer: &mut Value, had: Option<&Page>) -> Result<Option<Page>, Missing> {
+    whole_with(answer, had, &Words::default())
+}
+
+/// Put back words delivered during this turn before checking the page.
+pub fn whole_with(answer: &mut Value, had: Option<&Page>, words: &Words) -> Result<Option<Page>, Missing> {
     let Some(fields) = answer.as_object_mut() else { return Ok(None) };
     let (since, named) = (fields.remove("since"), fields.remove("page"));
-    let goes_on = since.is_some();
+    let heard = fields.remove("heard") == Some(Value::Bool(true));
+    let goes_on = since.is_some() || heard;
+    if heard {
+        let data = fields.get_mut("data").ok_or(Missing)?;
+        words.recover(data)?;
+        if since.is_none() && length(data) > MOST { return Err(Missing); }
+    }
     if let Some(since) = since {
         let had = had.filter(|had| since == had.name).ok_or(Missing)?;
         let data = fields.get_mut("data").and_then(Value::as_array_mut).ok_or(Missing)?;

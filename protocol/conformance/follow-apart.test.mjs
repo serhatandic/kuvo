@@ -2,6 +2,7 @@
 // followed after it was quiet for longer than a follow nobody keeps lasts, and with nothing followed
 // nothing is said. KUVO_LEAD_BIN, where given, is an earlier release on either side.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -65,6 +66,31 @@ async function followed(t, { studio: onStudio, lab: onLab } = {}) {
     } else {
       assert.equal(end.text, undefined);
       assert.equal(typeof end.textCheck, "string");
+    }
+    if (id === "first") {
+      await until(() => data("session.execution.succeeded"), "the turn never finished", 20000);
+      const answer = words.join("");
+      const hint = createHash("sha256").update(answer).digest().subarray(0, 8).toString("base64url");
+      for (const box of [main, other]) {
+        // An older client names no words. A newer client can also open a
+        // released owner's page directly, without its local resident.
+        const base = "kuvo/sessions/ses_far/open?limit=100&since=";
+        const read = await box.ask("GET", base + (onStudio ? "" : "&heard=" + hint), undefined, app);
+        assert.equal(read.status, 200, read.text);
+        const compact = !onStudio && (box === main || !onLab);
+        assert.equal(read.json.heard === true, compact);
+        const has = text => read.json.data.some(row => row.content?.some(part => part.type === "text" && text(part.text)));
+        if (compact) {
+          assert.ok(has(text => text?.$heard === 0));
+          assert.ok(!read.text.includes(answer));
+        } else {
+          assert.ok(has(text => text === answer));
+        }
+        const legacy = await box.ask("GET", base, undefined, app);
+        assert.equal(legacy.json.heard, undefined);
+        assert.ok(legacy.text.includes(answer));
+        assert.equal(legacy.json.page, read.json.page);
+      }
     }
     if (id === "second") {
       await until(() => data("session.tool.success"), "the tool never ended", 20000);
